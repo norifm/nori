@@ -1532,17 +1532,21 @@ pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) 
         };
         let have = (start_ms, start_ms + x.len() as i64 * 1000 / rate as i64);
         let t0 = nori_time::Instant::now();
-        let grid = match beats::window(&row, end, have) {
+        let read = match beats::window(&row, end, have) {
             Some((from, to)) => {
                 let at = |ms: i64| ((ms - start_ms) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
-                beats_model.read(&x[at(from)..at(to)], rate, end, from)
+                match beats_model.read(&x[at(from)..at(to)], rate, end, from) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        nori_core::alog::info(&format!("beat model on the {end:?} of {id}: {e}"));
+                        continue;
+                    }
+                }
             }
-            None => None,
+            None => beats::EndRead::default(),
         };
-        let stored = core.analysis_neural_store(id, end, grid);
-        checked |= stored.is_ok();
-        let used = stored.unwrap_or(false);
-        nori_core::alog::info(&match grid {
+        let used = core.analysis_neural_store(id, end, &read).unwrap_or(false);
+        nori_core::alog::info(&match read.grid {
             Some(g) => format!(
                 "beat model on the {end:?} of {id}: {:.2} bpm (conf {:.2}, stab {:.2}), {} to the bar, {}, {} ms",
                 g.bpm,
@@ -1601,9 +1605,33 @@ impl Model<'_> {
     }
 }
 
-impl Drop for Model<'_> {
-    fn drop(&mut self) {
-        self.release();
+/// Beat This! through tract (`neural-beats`).
+#[cfg(feature = "neural-beats")]
+pub(crate) struct BeatModel(nori_player::automix::neural::BeatThis);
+
+#[cfg(feature = "neural-beats")]
+impl BeatModel {
+    /// The model and the heap it took (1 where the heap is not counted).
+    fn load(client: &Client) -> Option<(BeatModel, u64)> {
+        let file = nori_core::model_download::ensure(client)?;
+        let t0 = nori_time::Instant::now();
+        let before = nori_core::heap::live_bytes();
+        let loaded = nori_core::model_download::read(&file).and_then(|bytes| nori_player::automix::neural::BeatThis::from_weights(&bytes).map_err(|e| e.to_string()));
+        match loaded {
+            Ok(m) => {
+                let bytes = before.zip(nori_core::heap::live_bytes()).map_or(1, |(a, b)| (b - a).max(1) as u64);
+                nori_core::alog::info(&format!("beat model loaded in {} ms, {} KB", t0.elapsed().as_millis(), bytes / 1024));
+                Some((BeatModel(m), bytes))
+            }
+            Err(e) => {
+                nori_core::alog::info(&format!("loading the beat model: {e}"));
+                None
+            }
+        }
+    }
+
+    fn read(&self, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> Result<beats::EndRead, String> {
+        beats::read(&self.0, x, rate, end, from_ms)
     }
 }
 
@@ -1640,19 +1668,9 @@ impl BeatModel {
     }
 }
 
-#[cfg(all(test, feature = "neural-beats"))]
-#[test]
-fn workers_share_the_model_only_while_active() {
-    let analyses = Analyses::new(|| None);
-    let models = &analyses.models;
-    let mut queue = Model { models, loaded: Some(models.acquire()) };
-    let downloads = Model { models, loaded: Some(models.acquire()) };
-    assert!(Arc::ptr_eq(queue.loaded.as_ref().unwrap(), downloads.loaded.as_ref().unwrap()));
-    assert!(analyses.model_bytes() > 0);
-    queue.release();
-    assert!(analyses.model_bytes() > 0);
-    drop(downloads);
-    assert_eq!(analyses.model_bytes(), 0);
+    fn read(&self, _: &[f32], _: u32, _: MixEnd, _: i64) -> Result<beats::EndRead, String> {
+        Ok(beats::EndRead::default())
+    }
 }
 
 /// Plays along with a jam's host (a [`nori_core::remote::Follower`]'s lead): the host's songs queued
