@@ -127,16 +127,18 @@ fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
     let mut windows = 0;
     for end in [MixEnd::Intro, MixEnd::Outro] {
         let (x, start_ms) = match end {
-            MixEnd::Intro => (ends.head().to_vec(), 0),
-            MixEnd::Outro => {
-                let (x, s) = ends.tail();
-                (x.to_vec(), s)
-            }
+            MixEnd::Intro => (ends.head(), 0),
+            MixEnd::Outro => ends.tail(),
         };
-        let n = (30 * rate as usize).min(x.len());
-        let piece = if end == MixEnd::Intro { &x[..n] } else { &x[x.len() - n..] };
-        let g = beats::read(model, piece, rate, end, start_ms);
-        assert!(g.is_some_and(|g| (g.bpm - 120.0).abs() < 2.0), "a click every half second is 120 bpm: {g:?}");
+        let row = nori_player::types::TrackAnalysis { silence_end_ms: secs as i64 * 1000, ..Default::default() };
+        let have = (start_ms, start_ms + x.len() as i64 * 1000 / rate as i64);
+        let (from, to) = beats::window(&row, end, have).unwrap();
+        let at = |ms| ((ms - start_ms) * rate as i64 / 1000) as usize;
+        let g = beats::read(model, &x[at(from)..at(to)], rate, end, from);
+        let first = g.beats.first().unwrap().at_ms;
+        let last = g.beats.last().unwrap().at_ms;
+        assert!(first < from + 1_000 && last > to - 1_000 && to - from == 60_000, "{end:?} tracked {first}..{last} ms");
+        assert!(g.grid.is_some_and(|g| (g.bpm - 120.0).abs() < 2.0), "a click every half second is 120 bpm: {g:?}");
         windows += 1;
     }
     assert_eq!(windows, 2);
@@ -179,6 +181,6 @@ fn beat_model_heap_is_bounded() {
     let after = LIVE.load(Ordering::Relaxed) - base;
     eprintln!("after the model is dropped: {:.1} MiB", mb(after));
     assert!(after < 1 << 20, "model retained {:.1} MiB after drop", mb(after));
-    // The model's run does not grow with the song: both windows are 30 s whatever its length.
+    // The model's run does not grow with the song: both windows are 60 s whatever its length.
     assert!((runs[1] - runs[0]).abs() < 4 << 20, "a longer song costs the model no more: {runs:?}");
 }
