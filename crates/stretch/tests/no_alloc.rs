@@ -21,8 +21,10 @@ fn processing_never_allocates() {
     let mut s = Stretch::preset_cheaper(ch, rate as f32);
     let mut out = vec![0f32; 2048 * ch];
     let mut flushed = vec![0f32; s.output_latency() * ch];
-    let n = allocations(|| {
-    for _ in 0..2 {
+    let before = ALLOCS.with(Cell::get);
+    // Untransposed, then a key change up and down.
+    for transpose in [1.0, 2f32.powf(2.0 / 12.0), 2f32.powf(-1.0 / 12.0)] {
+        s.set_transpose_factor(transpose, None);
         for (i, block) in x.chunks(256 * ch).enumerate() {
             // AutoMix's range of ratios, 0.5 to 2.
             let ratio = 0.5 + 1.5 * (i % 64) as f64 / 63.0;
