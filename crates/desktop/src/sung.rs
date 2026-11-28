@@ -6,7 +6,7 @@ use nori_core::{LyricLine, LyricWord};
 use nori_look::lyrics::{GLOW_FADE_MS, HELD_MS, RISE_MIN_MS, SETTLE_MS};
 use skia_safe::font_arguments::variation_position::Coordinate;
 use skia_safe::font_arguments::VariationPosition;
-use skia_safe::{Font, FontArguments, FontMgr, FourByteTag, Typeface};
+use skia_safe::{Font, FontArguments, FontMgr, FontStyle, FourByteTag, Typeface};
 
 use crate::LyricPiece;
 
@@ -49,24 +49,106 @@ pub struct Laid {
 /// Inter, which app.slint bundles and draws every text in: the pieces are measured in the face they are drawn in.
 const INTER: &[u8] = include_bytes!("../../../android/app/src/main/res/font/inter.ttf");
 
-/// Inter, read from the same file the window draws with, at the two weights lines are drawn in. Made once:
-/// each variation is a new typeface, and Skia keeps a font face and glyph cache for every typeface.
+/// Inter, read from the same file the window draws with, at the two weights lines are drawn in, plus the
+/// system's font manager for scripts Inter does not cover (CJK, emoji, etc.). Made once: each variation is a
+/// new typeface, and Skia keeps a font face and glyph cache for every typeface.
 #[derive(Clone)]
 pub struct Faces {
     bold: Typeface,
     regular: Typeface,
+    mgr: FontMgr,
 }
 
 impl Faces {
     pub fn inter() -> Option<Faces> {
-        let face = FontMgr::new().new_from_data(skia_safe::Data::new_copy(INTER), None)?;
-        Some(Faces { bold: weighted(&face, 700.0), regular: weighted(&face, 400.0) })
+        let mgr = FontMgr::new();
+        let face = mgr.new_from_data(skia_safe::Data::new_copy(INTER), None)?;
+        Some(Faces { bold: weighted(&face, 700.0), regular: weighted(&face, 400.0), mgr })
+    }
+
+    fn style(&self, line: &LyricLine, part: Part) -> FontStyle {
+        if line.background || part == Part::Backing { FontStyle::normal() } else { FontStyle::bold() }
     }
 
     /// Backing vocals, alone on their line or sung over it, are drawn lighter.
     fn font(&self, line: &LyricLine, part: Part, size: f32) -> Font {
         Font::from_typeface(if line.background || part == Part::Backing { &self.regular } else { &self.bold }.clone(), size)
     }
+
+    /// Measures `text` as Slint draws it: in Inter where Inter has the glyph, else in the system fallback
+    /// typeface Skia matches for that character (so CJK ideographs, kana and hangul keep their full width
+    /// rather than measuring as Inter's narrow missing-glyph box).
+    fn measure(&self, font: &Font, style: FontStyle, text: &str) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        if text.chars().all(|c| font.unichar_to_glyph(c as i32) != 0) {
+            return font.measure_str(text, None).0;
+        }
+        let size = font.size();
+        let mut total = 0.0;
+        let mut at = 0;
+        let bytes = text.len();
+        while at < bytes {
+            let ch = text[at..].chars().next().unwrap();
+            let ch_len = ch.len_utf8();
+            if font.unichar_to_glyph(ch as i32) != 0 {
+                let start = at;
+                at += ch_len;
+                while at < bytes {
+                    let next = text[at..].chars().next().unwrap();
+                    if font.unichar_to_glyph(next as i32) == 0 {
+                        break;
+                    }
+                    at += next.len_utf8();
+                }
+                total += font.measure_str(&text[start..at], None).0;
+            } else if let Some(fb) = self.mgr.match_family_style_character("", style, &[], ch as i32) {
+                let fb_font = Font::from_typeface(fb, size);
+                let start = at;
+                at += ch_len;
+                while at < bytes {
+                    let next = text[at..].chars().next().unwrap();
+                    if font.unichar_to_glyph(next as i32) != 0 || fb_font.unichar_to_glyph(next as i32) == 0 {
+                        break;
+                    }
+                    at += next.len_utf8();
+                }
+                total += fb_font.measure_str(&text[start..at], None).0;
+            } else {
+                // No fallback font installed for this script: keep wide East Asian glyphs full-width.
+                total += if is_wide(ch) { size } else { font.measure_str(&text[at..at + ch_len], None).0 };
+                at += ch_len;
+            }
+        }
+        total
+    }
+}
+
+/// Whether `c` is a full-width East Asian character (CJK ideographs, kana, hangul, fullwidth forms).
+fn is_wide(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFD
+            | 0x30000..=0x3FFFD
+    )
+}
+
+/// Whether a line can wrap directly around `c` without a space (CJK ideographs and kana; Hangul wraps at spaces).
+fn is_breakable_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FFFD)
 }
 
 /// `face` at `weight`, at the optical size Slint draws it in: the variable font's default (Inter's text
@@ -98,8 +180,9 @@ fn byte_at(s: &str, u: u32) -> usize {
 pub fn lay(faces: &Faces, index: usize, line: &LyricLine, part: Part, size: f32, width: f32) -> Laid {
     let key = (index, part, size.to_bits(), width.to_bits());
     let font = faces.font(line, part, size);
+    let style = faces.style(line, part);
     let (spacing, _) = font.metrics();
-    let measure = |s: &str| font.measure_str(s, None).0;
+    let measure = |s: &str| faces.measure(&font, style, s);
     let (text, words) = part.of(line);
     let total = units(text);
     // Cut at word edges: one piece per timed word, plus the gaps.
@@ -138,18 +221,18 @@ pub fn lay(faces: &Faces, index: usize, line: &LyricLine, part: Part, size: f32,
             parts.push((from, e, k));
         }
     }
-    // Greedy wrap by runs between spaces.
+    // Greedy wrap by runs between spaces (and between CJK pieces, which carry no spaces).
     let mut pieces = Vec::new();
     let mut x = 0.0;
     let mut row = 0;
     let mut i = 0;
     while i < parts.len() {
-        // A run ends with the part that ends in a space.
         let mut j = i;
         loop {
             let (s, e, _) = parts[j];
             let t = &text[byte_at(text, s)..byte_at(text, e)];
-            if t.ends_with(char::is_whitespace) || j + 1 == parts.len() {
+            let next_cjk = parts.get(j + 1).is_some_and(|&(ns, ne, _)| text[byte_at(text, ns)..byte_at(text, ne)].starts_with(is_breakable_cjk));
+            if t.ends_with(char::is_whitespace) || t.ends_with(is_breakable_cjk) || next_cjk || j + 1 == parts.len() {
                 break;
             }
             j += 1;
@@ -257,24 +340,31 @@ impl Laid {
         self.key == (index, part, size.to_bits(), width.to_bits())
     }
 
-    /// `text` (the line laid) with a line end for the space at each of its row breaks: drawn so, a line
-    /// takes the rows its pieces take, sung or not.
+    /// `text` (the line laid) with a line end at each of its row breaks (replacing the space where a break
+    /// fell on one, inserting a line end where CJK wrapped without a space): drawn so, a line takes the rows
+    /// its pieces take, sung or not.
     pub fn rows(&self, text: &str) -> String {
-        let mut out: Vec<char> = text.chars().collect();
         let mut at = Vec::new();
         for pair in self.pieces.windows(2) {
             if pair[1].row > pair[0].row {
                 at.push(pair[1].start);
             }
         }
-        let mut units = 0;
-        for c in out.iter_mut() {
-            units += c.len_utf16() as u32;
-            if at.contains(&units) && c.is_whitespace() {
-                *c = '\n';
+        let mut out = String::with_capacity(text.len() + at.len());
+        let mut units = 0u32;
+        for c in text.chars() {
+            let next = units + c.len_utf16() as u32;
+            if at.contains(&units) && !out.ends_with('\n') {
+                out.push('\n');
             }
+            if at.contains(&next) && c.is_whitespace() {
+                out.push('\n');
+            } else {
+                out.push(c);
+            }
+            units = next;
         }
-        out.into_iter().collect()
+        out
     }
 }
 
@@ -375,6 +465,43 @@ mod tests {
         let f = frame(&l, &line.words, 6.0, 1000, 1.0, 0.3, 4.0);
         assert_eq!(f.first().map(|p| p.a0), Some(1.0));
         assert_eq!(f.last().map(|p| p.a1), Some(0.3));
+    }
+
+    /// Japanese and Korean active lyric pieces measure full-width (via fallback or em width), never Inter's
+    /// narrow missing-glyph box, and space-free CJK lines wrap cleanly with `\n` inserted in `rows()`.
+    #[test]
+    fn cjk_lyrics_measure_full_width_and_wrap() {
+        let faces = faces();
+        let size = 24.0;
+        let w = |s, e| LyricWord { start_ms: s as i64 * 100, end_ms: e as i64 * 100, start: s, end: e };
+        let ja = LyricLine {
+            start_ms: 0,
+            end_ms: 2000,
+            text: "君のことが好きだよ".into(),
+            words: vec![w(0, 1), w(1, 2), w(2, 4), w(4, 5), w(5, 7), w(7, 9)],
+            ..Default::default()
+        };
+        let laid_ja = lay(&faces, 0, &ja, Part::Lead, size, 1000.0);
+        for p in &laid_ja.pieces {
+            let chars = p.text.chars().count() as f32;
+            assert!(p.w >= chars * size * 0.85, "piece {:?} width {} too narrow for {} full-width chars at {}px", p.text, p.w, chars, size);
+        }
+        let ko = LyricLine {
+            start_ms: 0,
+            end_ms: 2000,
+            text: "사랑해요 너를".into(),
+            words: vec![w(0, 4), w(5, 7)],
+            ..Default::default()
+        };
+        let laid_ko = lay(&faces, 0, &ko, Part::Lead, size, 1000.0);
+        assert!(laid_ko.pieces[0].w >= 4.0 * size * 0.85, "Korean piece width {} too narrow", laid_ko.pieces[0].w);
+
+        // Space-free Japanese wraps within a narrow width and `rows` inserts line breaks at those boundaries.
+        let narrow = lay(&faces, 0, &ja, Part::Lead, size, 100.0);
+        assert!(narrow.pieces.iter().map(|p| p.row).max().unwrap_or(0) > 0, "Japanese line wraps");
+        let rows = narrow.rows(&ja.text);
+        assert!(rows.contains('\n'), "rows inserts newline on CJK wrap: {rows:?}");
+        assert_eq!(rows.replace('\n', ""), ja.text);
     }
 
 }
