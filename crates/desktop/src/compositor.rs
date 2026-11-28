@@ -207,6 +207,9 @@ struct Shared {
     on_shown: RefCell<Option<ShownChanged>>,
     /// Run on the mouse's back (false) and forward (true) buttons.
     on_history: RefCell<Option<History>>,
+    /// Run once the main window exists on Windows, with its HWND (for SMTC and taskbar thumbnail buttons).
+    #[cfg(target_os = "windows")]
+    on_window: RefCell<Option<Box<dyn FnOnce(isize)>>>,
     /// The clipboard, opened at the first copy and kept for the app's life: on X11 the text copied is served
     /// from this handle, so with no clipboard manager it would go with a handle dropped after the copy.
     clipboard: RefCell<Option<arboard::Clipboard>>,
@@ -391,6 +394,8 @@ pub fn install() -> Result<Compositor, String> {
         on_press_away: RefCell::new(None),
         on_shown: RefCell::new(None),
         on_history: RefCell::new(None),
+        #[cfg(target_os = "windows")]
+        on_window: RefCell::new(None),
         clipboard: RefCell::new(None),
     });
     slint::platform::set_platform(Box::new(Platform { shared: shared.clone(), event_loop: RefCell::new(Some(event_loop)) })).map_err(|e| format!("the platform: {e}"))?;
@@ -398,6 +403,12 @@ pub fn install() -> Result<Compositor, String> {
 }
 
 impl Compositor {
+    /// Runs `f` once the main window exists on Windows, with its HWND.
+    #[cfg(target_os = "windows")]
+    pub fn on_window(&self, f: impl FnOnce(isize) + 'static) {
+        *self.0.on_window.borrow_mut() = Some(Box::new(f));
+    }
+
     /// Puts `text` on the system clipboard, where it stays after the call.
     pub fn copy(&self, text: String) -> Result<(), arboard::Error> {
         self.0.with_clipboard(|c| c.set_text(text))
@@ -841,6 +852,15 @@ impl ApplicationHandler<Wake> for Runner {
         }
         #[cfg(target_os = "macos")]
         unified_toolbar(&window);
+        #[cfg(target_os = "windows")]
+        if let Some(f) = self.shared.on_window.borrow_mut().take() {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = window.window_handle() {
+                if let RawWindowHandle::Win32(w) = h.as_raw() {
+                    f(w.hwnd.get());
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         {
             let refresh = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).filter(|rate| *rate > 0).unwrap_or(60_000);

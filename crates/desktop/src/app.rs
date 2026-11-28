@@ -998,6 +998,11 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
         let (pick_art, pick_app) = (art.clone(), me.clone());
         let pick_compositor = compositor.clone();
         ui.on_pick_art(move |covers, _rev| pick_image(&pick_art, &pick_app, covers, |images| pick_compositor.mosaic(images)));
+        let mpris = nori_mpris::Mpris::for_app(crate::APP_ID).ok().map(Arc::new);
+        #[cfg(target_os = "windows")]
+        if let Some(m) = mpris.clone() {
+            compositor.on_window(move |hwnd| m.attach(hwnd));
+        }
         RefCell::new(App {
             ui: ui.as_weak(),
             top: top(ui),
@@ -1006,7 +1011,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             compositor,
             tx,
             inbox,
-            mpris: nori_mpris::Mpris::for_app(crate::APP_ID).ok().map(Arc::new),
+            mpris,
             root,
             session: None,
             art,

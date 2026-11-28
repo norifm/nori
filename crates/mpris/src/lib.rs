@@ -1,10 +1,14 @@
 //! The system's media controls: MPRIS (`org.mpris.MediaPlayer2`) on the Linux session bus (zbus), served on
-//! one thread with async-io's poller beside it, its position read on request; on macOS, Now Playing and the media keys (MediaPlayer's info and
-//! command centers), told the position and rate at each change and running on from there by themselves.
-//! Nothing ticks.
+//! one thread with async-io's poller beside it, its position read on request; on macOS, Now Playing and the
+//! media keys (MediaPlayer's info and command centers), told the position and rate at each change and running
+//! on from there by themselves; on Windows, System Media Transport Controls (SMTC), `WM_APPCOMMAND`, and
+//! taskbar thumbnail toolbar buttons (`ITaskbarList3`). Nothing ticks.
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+
+#[cfg(any(target_os = "windows", test))]
+mod win;
 
 /// Client callbacks, called on the bus thread.
 pub trait Controls: Send + Sync + 'static {
@@ -41,7 +45,7 @@ pub struct Now {
 }
 
 /// What the system's controls show.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
     Playing,
@@ -49,7 +53,7 @@ enum Status {
     Stopped,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 impl Now {
     /// By the state alone: a song whose details are still on their way (another device's queue) plays.
     fn status(&self) -> Status {
@@ -750,11 +754,13 @@ impl Controls for Current {
 }
 
 /// The process's media controls: one bus name on Linux (`org.mpris.MediaPlayer2.<name>`), Now Playing
-/// on macOS, whichever session is open.
+/// on macOS, SMTC and taskbar thumbnail buttons on Windows, whichever session is open.
 pub struct Mpris {
     current: Arc<Current>,
     #[cfg(target_os = "linux")]
     served: bus::Served,
+    #[cfg(target_os = "windows")]
+    win: win::Handle,
 }
 
 impl Mpris {
@@ -772,7 +778,8 @@ impl Mpris {
     }
 
     /// [`Mpris::start`] for a windowed app, whose main thread runs the system's event loop: on macOS, Now
-    /// Playing and the media keys (their commands arrive on that loop). Called on the main thread.
+    /// Playing and the media keys (their commands arrive on that loop); on Windows, call [`Mpris::attach`]
+    /// once the main window's HWND is created. Called on the main thread.
     pub fn for_app(desktop_entry: &str) -> Result<Mpris, String> {
         #[cfg(target_os = "macos")]
         {
@@ -781,8 +788,19 @@ impl Mpris {
             mac::listen(current.clone());
             Ok(Mpris { current })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            let _ = desktop_entry;
+            Ok(Mpris { current: Arc::new(Current::default()), win: win::Handle::new() })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         Mpris::start(desktop_entry)
+    }
+
+    /// Binds Windows SMTC, `WM_APPCOMMAND`, and taskbar thumbnail buttons to the main window's `hwnd`.
+    #[cfg(target_os = "windows")]
+    pub fn attach(&self, hwnd: isize) {
+        self.win.attach(hwnd, self.current.clone());
     }
 
     /// Media keys drive `controls` from now on; None while no session is open.
@@ -791,21 +809,25 @@ impl Mpris {
         self.changed();
     }
 
-    /// The song or the playback changed: emits PropertiesChanged for status and metadata (Linux), or
-    /// tells Now Playing (macOS).
+    /// The song or the playback changed: emits PropertiesChanged for status and metadata (Linux), tells
+    /// Now Playing (macOS), or updates SMTC and the taskbar Play/Pause button (Windows).
     pub fn changed(&self) {
         #[cfg(target_os = "linux")]
         self.served.changed();
         #[cfg(target_os = "macos")]
         mac::show(self.current.clone());
+        #[cfg(target_os = "windows")]
+        self.win.notify();
     }
 
-    /// The position jumped: emits Seeked (Linux), or tells Now Playing the place (macOS).
+    /// The position jumped: emits Seeked (Linux), or tells Now Playing / SMTC the place (macOS / Windows).
     pub fn seeked(&self) {
         #[cfg(target_os = "linux")]
         self.served.seeked();
         #[cfg(target_os = "macos")]
         mac::show(self.current.clone());
+        #[cfg(target_os = "windows")]
+        self.win.notify();
     }
 }
 
