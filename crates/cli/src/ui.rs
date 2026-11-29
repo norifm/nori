@@ -1245,7 +1245,14 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
             line.spans.insert(0, Span::raw("  "));
             line
         }
-        crate::app::DownloadRow::Song(list, i) => {
+        crate::app::DownloadRow::Song(list, i, Some(why)) => {
+            let failure = crate::text::download_failure(*why);
+            let song = &list[*i];
+            let title = tags.named(&song.title, song.source_marked, &song.source);
+            let title = fit(&title, w.saturating_sub(failure.width() + 5).max(8));
+            Line::from(vec![Span::styled(format!("  {title}"), Style::default().fg(t.ink)), Span::styled(format!(" · {failure}"), t.dim())])
+        }
+        crate::app::DownloadRow::Song(list, i, None) => {
             let mut line = item_line(&Item::Song(list.to_vec(), *i), w.saturating_sub(2), t, false, false, tags);
             line.spans.insert(0, Span::raw("  "));
             line
@@ -1874,7 +1881,7 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let l = match &app.lyrics {
         Words::Found(l) => l,
         Words::Looking => return empty(f, area, t, "Looking for lyrics…"),
-        Words::Failed => return empty(f, area, t, "No lyrics"),
+        Words::Failed => return empty(f, area, t, crate::text::LYRICS_FAILED),
         Words::Nothing => return empty(f, area, t, if app.song.is_some() { "No lyrics" } else { "Nothing playing" }),
     };
     if l.pick.lyrics.lines.is_empty() {

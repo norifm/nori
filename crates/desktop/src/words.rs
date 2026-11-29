@@ -79,10 +79,24 @@ pub fn scrobbler_detail(a: &nori_core::settings::SavedScrobbler) -> String {
 }
 
 /// Why a scrobbling account didn't sign in.
-pub fn scrobbler_failure(e: &nori_core::transport::NetError) -> String {
+pub fn scrobbler_failure(e: &NetError) -> &'static str {
     match e {
-        nori_core::transport::NetError::Transport { .. } => "Couldn’t reach it.".into(),
-        e => format!("Refused: {e}"),
+        NetError::Transport { kind: FailureKind::Timeout, .. } => "The scrobbling service did not answer in time. Try again.",
+        NetError::Transport { .. } => "Could not reach the scrobbling service. Check your connection.",
+        NetError::Api { code: 4, .. } | NetError::Http { status: 401 | 403 } => "The service refused the sign-in. Check your token or account credentials.",
+        NetError::Api { code: 10 | 13, .. } => "Check your Last.fm API key and shared secret.",
+        NetError::Api { code: 14, .. } => "Allow nori on Last.fm before finishing sign-in.",
+        NetError::Api { code: 15, .. } => "Your Last.fm approval expired. Start sign-in again.",
+        NetError::Api { code: 29, .. } | NetError::Http { status: 429 } => "Too many sign-in attempts. Try again later.",
+        NetError::Parse { .. } => "The service sent an unexpected sign-in response. Check the service address.",
+        _ => "Could not sign in to the scrobbling service. Try again later.",
+    }
+}
+
+pub fn scrobbler_approval_failed(e: &NetError) -> &'static str {
+    match e {
+        NetError::Parse { .. } => "Last.fm did not send an approval token. Start sign-in again.",
+        _ => scrobbler_failure(e),
     }
 }
 
@@ -158,25 +172,29 @@ pub fn backup_failed(f: &nori_host::desktop::BackupFailure) -> String {
     use nori_host::desktop::BackupFailure as F;
     match f {
         F::Backup(E::NoPassword) => "Set a password for the backup".into(),
-        F::Backup(E::WrongPassword) => "Wrong password".into(),
+        F::Backup(E::WrongPassword) => "Could not unlock the backup. Check the password and file.".into(),
         F::Backup(E::NotABackup) => "That isn't a nori backup".into(),
         F::Backup(E::Newer) => "Made by a newer nori: update to restore it".into(),
         F::Backup(E::Damaged) => "The backup is damaged".into(),
         F::Backup(E::Database) => "The settings couldn't be read or saved".into(),
-        F::ReadFile(e) => format!("Could not read the backup file: {e}"),
-        F::WriteFile(e) => format!("Could not save the backup file: {e}"),
+        F::ReadFile(_) => "Could not read the backup file. Check that it exists and you can open it.".into(),
+        F::WriteFile(_) => "Could not save the backup file. Check free space or choose another folder.".into(),
     }
 }
 
 /// What a restore brought back, the plugins that didn't come back as they were named.
 pub fn restored(r: &nori_core::backup::Restored) -> String {
     use nori_plugins::PluginReturn as P;
-    let mut said = vec!["Restored".to_string()];
+    let status = match r.warning {
+        Some(nori_core::backup::RestoreWarning::Favorites) => "Settings restored. Some favorites could not be saved.",
+        None => "Restored",
+    };
+    let mut said = vec![status.to_string()];
     said.extend(r.plugins.iter().filter_map(|p| match &p.outcome {
         P::AsKept => None,
         P::Other { version } => Some(format!("{} came back at {version}", p.id)),
         P::FromFile => Some(format!("{} was installed from a file: install it again", p.id)),
-        P::Unavailable { .. } => Some(format!("{} wasn't found in its repo", p.id)),
+        P::Unavailable { reason } => Some(format!("{} could not be restored. {reason}", p.id)),
     }));
     said.join(" · ")
 }
@@ -425,16 +443,15 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
 /// Why a plugin wasn't installed.
 pub fn plugin_refused(r: &nori_plugins::Refusal) -> String {
     use nori_plugins::Refusal;
-    let why = match r {
-        Refusal::Unreadable(what) => format!("can’t be read ({what})"),
-        Refusal::Api(v) => format!("made for plugin API {v}"),
-        Refusal::Needs(what) => format!("needs: {}", what.join(", ")),
-        Refusal::Id => "its id isn’t a reverse domain name".into(),
-        Refusal::UnknownKey(key) => format!("changes {key}, which nori doesn’t have"),
-        Refusal::Signature => "its signature doesn’t match its author’s key".into(),
-        Refusal::OtherKey => "it isn’t signed by the author it was installed from (remove the plugin to install it)".into(),
-    };
-    format!("Not installed: {why}")
+    match r {
+        Refusal::Unreadable(_) => "Could not read the plugin package. Get a fresh copy and try again.".into(),
+        Refusal::Api(v) => format!("This plugin requires API version {v}. Check for a compatible version of nori or the plugin."),
+        Refusal::Needs(what) => format!("This plugin requires features unavailable in this version of nori ({}).", what.join(", ")),
+        Refusal::Id => "The plugin ID is invalid.".into(),
+        Refusal::UnknownKey(key) => format!("The plugin uses an unknown setting ({key})."),
+        Refusal::Signature => "Could not verify the plugin's signature.".into(),
+        Refusal::OtherKey => "The signing key differs from the installed plugin's key. Get a package signed by the original author.".into(),
+    }
 }
 
 /// Why safe mode keeps a plugin from running.
@@ -501,11 +518,16 @@ pub fn host(url: &str) -> &str {
 
 /// Why a repo couldn't be read or added.
 pub fn repo_problem(p: nori_plugins::RepoProblem) -> &'static str {
+    use nori_plugins::RepoProblem as P;
     match p {
-        nori_plugins::RepoProblem::Unreachable => "No connection",
-        nori_plugins::RepoProblem::NotFound => "Not found",
-        nori_plugins::RepoProblem::NotARepo => "Not a nori repo",
-        _ => "Could not read the repo",
+        P::Unreachable => "Could not reach the repository. Check your connection.",
+        P::NotFound => "Repository index missing. Check the address.",
+        P::Authentication => "The repository requires sign-in.",
+        P::Forbidden => "The repository denied access.",
+        P::RateLimited => "The repository is busy. Try again later.",
+        P::Server => "The repository server returned an error. Try again later.",
+        P::Http => "The repository refused the request.",
+        P::NotARepo => "Invalid nori repository index. Check the address.",
     }
 }
 
@@ -790,6 +812,87 @@ pub fn songs_caption(n: usize, seconds: u64) -> String {
 /// "FLAC 24/96.0", "MP3 320 kbps".
 pub fn quality(s: &Song) -> Option<String> {
     numbers::quality(&s.suffix, s.bit_depth, s.sampling_rate, s.bit_rate)
+}
+
+pub fn playback_error(kind: nori_core::model::PlaybackError) -> &'static str {
+    use nori_core::model::PlaybackError as E;
+    match kind {
+        E::Output => "Could not play through the audio output. Check the device or choose another output.",
+        E::Network => "Could not reach the music server. Check your connection.",
+        E::Source => "Could not read the song from its source. Check that you still have access.",
+        E::Audio => "The audio is unsupported or damaged.",
+        E::MissingFile => "The song file is missing.",
+        E::Other => "Playback failed. Try playing the song again.",
+    }
+}
+
+pub fn playlist_load_failed(e: &NetError) -> String {
+    let why = match e {
+        NetError::Db { .. } => "Could not read the saved playlists.",
+        NetError::Http { status: 401 } | NetError::Api { code: 40, .. } => "Sign in again.",
+        NetError::Http { status: 403 } | NetError::Api { code: 50, .. } => "The server denied access.",
+        NetError::Http { status } => return format!("Could not load playlists (HTTP {status})."),
+        NetError::Parse { .. } => "The server sent an unexpected reply.",
+        NetError::Transport { kind: FailureKind::Timeout, .. } => "The server timed out. Try again.",
+        NetError::Transport { .. } => "Check your connection and server address.",
+        _ => "Try again or check your server.",
+    };
+    format!("Could not load playlists. {why}")
+}
+
+pub fn sound_error(e: &nori_core::settings::SoundError) -> &'static str {
+    use nori_core::settings::SoundError as E;
+    match e {
+        E::NoFilters => "The preset has no filters.",
+        E::Db(_) => "Could not save the sound settings.",
+    }
+}
+
+pub fn plugin_menu_failed(e: nori_plugins::MenuError) -> &'static str {
+    match e {
+        nori_plugins::MenuError::Unavailable => "The plugin is unavailable. Check that it is still installed and on.",
+        nori_plugins::MenuError::ActionFailed => "The plugin could not complete the action.",
+    }
+}
+
+pub fn download_failure(why: Option<nori_core::transfers::DownloadFailure>) -> String {
+    use nori_core::transfers::DownloadFailure as E;
+    match why {
+        Some(E::Authentication) => "Sign in again",
+        Some(E::Forbidden) => "Access denied",
+        Some(E::NotFound) => "Song file missing",
+        Some(E::Network) => "Could not reach the server",
+        Some(E::Timeout) => "The server timed out",
+        Some(E::Storage) => "Could not save the file",
+        Some(E::Http { status }) => return format!("Server error (HTTP {status})"),
+        Some(E::Other) | None => "Download failed",
+    }.into()
+}
+
+pub const LYRICS_FAILED: &str = "Could not load lyrics.";
+
+pub fn update_failed(e: &NetError) -> String {
+    let why = match e {
+        NetError::Transport { kind: FailureKind::Timeout, .. } => "The update service timed out. Try again.",
+        NetError::Transport { .. } => "Could not reach the update service. Check your connection.",
+        NetError::Http { status: 403 | 429 } => "The update service limited access. Try again later.",
+        NetError::Http { status } => return format!("Could not check for updates (HTTP {status}). Try again later."),
+        NetError::Parse { .. } => "The update service sent an unexpected reply. Try again later.",
+        _ => "Try again later.",
+    };
+    format!("Could not check for updates. {why}")
+}
+
+pub fn beat_failure(why: nori_core::beat_model::BeatFailure) -> String {
+    use nori_core::beat_model::BeatFailure as E;
+    let why = match why {
+        E::Network => "The download server could not be reached.",
+        E::Http => "The download server refused the request.",
+        E::InvalidResponse => "The download server sent an unexpected reply.",
+        E::WrongFile => "The downloaded file did not pass verification.",
+        E::Storage => "The file could not be saved.",
+    };
+    format!("Could not download the AutoMix beat model. {why} nori will try again at the next song.")
 }
 
 pub fn net_error(e: &NetError) -> String {
@@ -1121,20 +1224,14 @@ pub fn jam_ended(host: Option<&str>) -> String {
 }
 
 pub const JAM_OWN: &str = "That's your own jam";
-pub const JAM_INVITE_ENDED: &str = "This jam has ended";
+pub const JAM_INVITE_ENDED: &str = "This jam has ended. Ask the host for a new invite.";
 
 /// Why a jam was not joined.
 pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
     match e {
         nori_host::JoinError::Own => JAM_OWN.into(),
         nori_host::JoinError::Ended => JAM_INVITE_ENDED.into(),
-        nori_host::JoinError::Failed(e) => {
-            let reason = match e {
-                nori_core::remote::JamError::Request { error } => net_error(error),
-                _ => e.to_string(),
-            };
-            format!("Couldn't join the jam ({reason})")
-        }
+        nori_host::JoinError::Failed(e) => jam_failed(e, false),
     }
 }
 
@@ -1166,7 +1263,29 @@ pub fn jam_along(l: nori_core::remote::Listening) -> &'static str {
 }
 
 pub const JAM_UNSUPPORTED: &str = "Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.";
-pub const JAM_FAILED: &str = "Couldn't start the jam. Jams need octo-fiesta in front of your server.";
+pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
+    use nori_core::remote::JamError;
+    let action = if hosting { "start" } else { "join" };
+    let help = match e {
+        JamError::UnsupportedRelay => return JAM_UNSUPPORTED.into(),
+        JamError::InvalidInvite => return NOT_AN_INVITE.into(),
+        JamError::BrowserLan => "Use the nori app on the host's local network.".into(),
+        JamError::InvalidReply => "The relay sent an unexpected reply. Check the relay and try again.".into(),
+        JamError::Local { reason } => format!("{}. Check your local network and try again.", reason.trim_end_matches('.')),
+        JamError::Request { error } => match error {
+            NetError::Transport { kind: FailureKind::Timeout, .. } => "The request timed out. Check the connection and try again.".into(),
+            NetError::Transport { kind: FailureKind::Tls, .. } => "The server's certificate was not accepted. Check the server address and certificate.".into(),
+            NetError::Transport { .. } if hosting => "Could not reach the server. Check your connection and server address.".into(),
+            NetError::Transport { .. } => "Could not reach the host. Check your connection and ask the host if the jam is still open.".into(),
+            NetError::Http { status: 401 | 403 } if hosting => "The server denied access. Check your server sign-in.".into(),
+            NetError::Http { status: 401 | 403 } if !hosting => "The host refused the invite. Ask for a fresh link.".into(),
+            NetError::Http { status: 404 } if !hosting => "The host could not find the jam. Ask for a fresh link.".into(),
+            NetError::Http { status } => format!("The request failed (HTTP {status}). Try again later."),
+            _ => "The request failed. Check the connection and try again.".into(),
+        },
+    };
+    format!("Could not {action} the jam. {help}")
+}
 /// Under the invite, when the server's address is a home network's.
 pub fn jam_home_only(address: &str) -> String {
     format!("This invite only works on your home network ({address}). Set a public address in the server settings for guests elsewhere.")
@@ -1218,7 +1337,8 @@ pub fn pair_failed(e: nori_core::remote::PairError, name: Option<&str>) -> Strin
         PairError::NotACode => "That is not a pairing link. Copy the whole link from the other device.".into(),
         PairError::Own => "That is this computer’s own code.".into(),
         PairError::Unavailable => "This profile doesn’t pair: devices signed in to one server find each other.".into(),
-        PairError::Incompatible | PairError::Unreachable => format!("Can’t reach {who}. Is it on this network, with remote control on?"),
+        PairError::Incompatible => format!("{at_start} uses an incompatible pairing version. Update nori on both devices and copy a new link."),
+        PairError::Unreachable => format!("Can’t reach {who}. Is it on this network, with remote control on?"),
         PairError::TimedOut => format!("{at_start} didn’t answer in time."),
         PairError::Refused => format!("{at_start} turned the code down. Paste the one it shows now."),
     }
@@ -1272,8 +1392,9 @@ pub const CERT_SET: &str = "Imported";
 pub fn cert_error(e: nori_core::cert::CertError) -> &'static str {
     use nori_core::cert::CertError;
     match e {
-        CertError::WriteFile => "The client certificate could not be saved.",
-        CertError::ReadFile | CertError::ReadIdentity => "The file can’t be read.",
+        CertError::WriteFile => "Could not save the client certificate. Check free space and try again.",
+        CertError::ReadFile => "Could not read the certificate file. Check that you can open it.",
+        CertError::ReadIdentity => "Could not read the saved client certificate. Import it again.",
         CertError::Password => "The password doesn’t open this certificate.",
         CertError::NotPkcs12 => "This isn’t a .p12 certificate with its key.",
         CertError::Unsupported => "This certificate is encrypted in a way nori doesn’t read.",
@@ -1563,6 +1684,34 @@ pub fn about_facts(version: &str, debug: bool, os: &str, arch: &str) -> AboutFac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_point_to_the_failed_operation() {
+        use nori_core::backup::{RestoreWarning, Restored};
+        use nori_core::remote::{JamError, PairError};
+        use nori_host::desktop::BackupFailure;
+        use nori_plugins::{PluginRestored, PluginReturn};
+
+        let error = NetError::Http { status: 503 };
+        assert!(playlist_load_failed(&error).contains("load playlists (HTTP 503)"));
+        assert!(update_failed(&error).contains("check for updates (HTTP 503)"));
+        assert!(jam_failed(&JamError::Request { error }, true).contains("HTTP 503"));
+        assert!(!jam_failed(&JamError::Local { reason: "No local network address is available".into() }, true).contains("octo-fiesta"));
+        assert!(jam_join_failed(&nori_host::JoinError::Failed(JamError::UnsupportedRelay)).contains("octo-fiesta"));
+        assert!(pair_failed(PairError::Incompatible, Some("Desk")).contains("Update nori on both devices"));
+        assert!(backup_failed(&BackupFailure::ReadFile("os error 2".into())).contains("read the backup file"));
+        assert!(!backup_failed(&BackupFailure::WriteFile("os error 28".into())).contains("os error"));
+        assert!(restored(&Restored {
+            warning: Some(RestoreWarning::Favorites),
+            settings: nori_core::settings::SettingChange { prefs: Default::default(), effect: 0, server: false },
+            plugins: vec![PluginRestored { id: "fm.nori.test".into(), version: "1.0".into(), outcome: PluginReturn::Unavailable { reason: "Repository denied access".into() } }],
+        }).contains("Some favorites could not be saved. · fm.nori.test could not be restored. Repository denied access"));
+        let sound_db = sound_error(&nori_core::settings::SoundError::Db("sqlite busy".into()));
+        assert!(sound_db.contains("save the sound settings") && !sound_db.contains("Db") && !sound_db.contains("sqlite"));
+        assert!(playback_error(nori_core::model::PlaybackError::Output).contains("audio output"));
+        assert!(playback_error(nori_core::model::PlaybackError::Network).contains("music server"));
+    }
+
 
     #[test]
     fn progress_names_the_song_then_the_work_after_it() {

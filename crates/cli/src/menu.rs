@@ -224,10 +224,9 @@ impl App {
 
     /// The account's playlists to add `songs` to, a new one first.
     pub(crate) fn pick_playlist(&mut self, songs: Vec<Song>) {
-        // The playlists come from the core (`Data::PlaylistChoices`), after New playlist.
-        let options = vec![(crate::text::NEW_PLAYLIST.to_string(), String::new())];
+
         self.cmds.push(Cmd::Load(crate::backend::Req::PlaylistChoices(songs.clone())));
-        self.overlay = Some(Overlay::Picker { title: crate::text::ADD_TO_PLAYLIST.into(), options, sel: Sel::default(), target: Target::Playlist { songs, choices: Vec::new() } });
+        self.overlay = Some(Overlay::Picker { title: crate::text::LOADING_PLAYLISTS.into(), options: Vec::new(), sel: Sel::default(), target: Target::Playlist { songs, choices: Vec::new() } });
     }
 
     /// Asks before downloads `ids` are removed.

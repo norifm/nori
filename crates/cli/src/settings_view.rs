@@ -1282,7 +1282,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "autoMix" => {
             let state = match &s.beat_model {
                 BeatModel::Unavailable | BeatModel::Unused => String::new(),
-                BeatModel::Failed { why } => format!("The beat model's download didn't work ({}). It tries again at the next song.", text::beat_failure(*why)),
+                BeatModel::Failed { why } => text::beat_failure(*why),
                 BeatModel::Downloading => format!("Downloading the beat model (about {} MB)…", s.beat_model_mb),
                 BeatModel::Absent | BeatModel::Ready => "Uses more battery while songs are measured".into(),
             };

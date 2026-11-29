@@ -402,7 +402,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
             let detail = match &s.beat_model {
                 BeatModel::Unavailable | BeatModel::Unused => String::new(),
                 BeatModel::Downloading => format!("Downloading the beat model (about {} MB)…", s.beat_model_mb),
-                BeatModel::Failed { .. } => "The beat model's download didn't work. It tries again at the next song.".into(),
+                BeatModel::Failed { why } => words::beat_failure(*why),
                 BeatModel::Absent | BeatModel::Ready => "Uses more battery while songs are measured".into(),
             };
             return ("AutoMix".into(), detail);
@@ -2578,7 +2578,7 @@ mod tests {
         assert_eq!((rows[1].title.as_str(), rows[1].button.as_str(), PluginAct::of(&rows[1].name)), ("Friend", "Remove", Some(PluginAct::RemoveRepo(friend.url.clone()))));
         assert_eq!(PluginAct::of(&rows[1].control), Some(PluginAct::RenameRepo(friend.url.clone())), "the row renames it");
         assert!(rows[1].detail.ends_with("1 plugin"), "{}", rows[1].detail);
-        assert!(rows[2].detail.ends_with("Not found"), "{}", rows[2].detail);
+        assert!(rows[2].detail.ends_with("Repository index missing. Check the address."), "{}", rows[2].detail);
         assert_eq!(rows[0].control, "", "nori's own keeps its name");
         assert_eq!(PluginAct::of(&slint::Model::row_data(&plugin_top(&p, false).tools, 0).unwrap().name), Some(PluginAct::AddRepo));
     }

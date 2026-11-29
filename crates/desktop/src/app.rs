@@ -2699,9 +2699,11 @@ impl App {
                 self.stats_server = server.or(self.stats_server);
                 show_stats(&ui, &page, self.stats_server);
             }
-            Data::Page(PageGot::Downloads(d)) if ui.get_view() == View::Downloads => {
+            Data::Downloads(d, failures) if ui.get_view() == View::Downloads => {
                 let s = &d.sections;
                 ui.set_downloads_line(words::download_queue(s.active.len() + s.queued.len(), s.failed.len()).into());
+                let failed: Vec<SharedString> = s.failed.iter().zip(failures).map(|(song, why)| format!("{} · {}", song.title, words::download_failure(why)).into()).collect();
+                ui.set_failed_downloads(ModelRc::new(VecModel::from(failed)));
                 ui.set_downloaded_albums(cards(d.stored.albums.iter().map(album_card)));
                 self.songs = d.stored.songs;
                 ui.set_more_songs(false);
@@ -2717,7 +2719,7 @@ impl App {
                 self.show_page_songs();
             }
             Data::Page(PageGot::ArtistAbout(a)) if shown => show_about(&ui, &a),
-            Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade(_) | PageGot::Downloads(_) | PageGot::Stats { .. }) => {}
+            Data::Downloads(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade(_) | PageGot::Downloads(_) | PageGot::Stats { .. }) => {}
         }
     }
 
@@ -3902,7 +3904,7 @@ impl App {
                 self.lyrics = None;
                 ui.set_lyrics_lines(ModelRc::default());
                 ui.set_lyrics_active(-1);
-                ui.set_lyrics_note(if self.heard.is_some() { "No lyrics for this song".into() } else { "".into() });
+                ui.set_lyrics_note(if matches!(now, LyricsNow::Failed { .. }) { words::LYRICS_FAILED.into() } else { "".into() });
                 ui.set_lyrics_waiting(false);
             }
         }
@@ -3924,18 +3926,15 @@ impl App {
     /// Opens the playlist picker for `songs`: the core is asked which playlists they may go into and what
     /// each has of them, shown when they come.
     fn pick_playlist(&mut self, songs: Vec<Song>) {
+        let Some(session) = &self.session else { return };
+        session.playlist_choices(songs.clone());
+        self.picking = songs;
         let ui = self.ui();
         ui.set_picker_name("".into());
         ui.set_picker_naming(false);
+        ui.set_picker_loading(true);
         ui.set_picker_open(true);
         self.picker_shown(Vec::new());
-        self.picking = songs.clone();
-        let Some(client) = self.session.as_ref().map(|s| s.client.clone()) else { return };
-        let tx = self.tx.clone();
-        nori_host::spawn("nori-choices", move || {
-            let choices = nori_core::transport::block_on(client.playlist_choices(songs.clone())).unwrap_or_default();
-            tx.send(Msg::Choices(songs, choices));
-        });
     }
 
     /// The queue's songs in play order go into a playlist picked next.
@@ -4598,7 +4597,12 @@ impl App {
     fn plugin_menu_run(&self, kind: usize, i: usize, items: nori_plugins::Items) {
         let Some(entry) = self.plugin_menus.get(kind).and_then(|m| m.get(i)).cloned() else { return };
         let host = self.plugin_host().clone();
-        nori_host::spawn("nori-plugin-menu", move || { let _ = nori_core::transport::block_on(host.run_menu(entry, items)); });
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-plugin-menu", move || {
+            if let Err(e) = nori_core::transport::block_on(host.run_menu(entry, items)) {
+                tx.send(Msg::Note { text: words::plugin_menu_failed(e).into(), error: true });
+            }
+        });
     }
 
     /// Runs plugin menu action `i` of an album's, artist's or playlist's menu (`Card::kind` `kind`) on
@@ -5155,14 +5159,14 @@ impl App {
         let tx = self.tx.clone();
         if nori_core::scrobblers::scrobbler_sign_in(form.kind) == ScrobblerSignIn::Browser && self.scrobbler_approved.is_none() {
             nori_host::spawn("nori-scrobbler", move || {
-                let approval = nori_core::transport::block_on(client.scrobbler_approval(form)).map_err(|e| words::scrobbler_failure(&e));
+                let approval = nori_core::transport::block_on(client.scrobbler_approval(form)).map_err(|e| words::scrobbler_approval_failed(&e).to_string());
                 tx.send(Msg::ScrobblerApproval(approval));
             });
             return;
         }
         let Some(profile) = self.editing.clone() else { return };
         nori_host::spawn("nori-scrobbler", move || {
-            let account = nori_core::transport::block_on(client.sign_in_scrobbler(form)).map_err(|e| words::scrobbler_failure(&e));
+            let account = nori_core::transport::block_on(client.sign_in_scrobbler(form)).map_err(|e| words::scrobbler_failure(&e).to_string());
             tx.send(Msg::ScrobblerSignedIn { profile, account });
         });
     }
@@ -5330,8 +5334,7 @@ impl App {
                         self.ui().set_buffering(*b);
                         self.advancing();
                     }
-                    Event::Error { message, .. } => self.say(&format!("Could not play: {message}"), true),
-                    Event::Waiting(true) => self.say("Waiting for the server…", true),
+                    Event::Error { kind, .. } => self.say(words::playback_error(*kind), true),
                     _ => {}
                 }
                 self.follow();
@@ -5364,8 +5367,17 @@ impl App {
             Msg::PlaylistRefused(why) => self.say(&self.refusal_line(&why), true),
             Msg::Shared(Some(link)) => self.copy(link, words::LINK_COPIED),
             Msg::Choices(songs, choices) => {
-                if self.ui().get_picker_open() && self.picking == songs {
-                    self.picker_shown(choices);
+                let ui = self.ui();
+                if ui.get_picker_open() && ui.get_picker_loading() && self.picking == songs {
+                    ui.set_picker_loading(false);
+                    match choices {
+                        Ok(choices) => self.picker_shown(choices),
+                        Err(e) => {
+                            ui.set_picker_open(false);
+                            self.picking.clear();
+                            self.say(&words::playlist_load_failed(&e), true);
+                        }
+                    }
                 }
             }
             Msg::Offer(offer) => {
@@ -5412,7 +5424,7 @@ impl App {
                 self.plugins_read();
                 self.welcome_on(if on { WelcomeEvent::Installed { plugin } } else { WelcomeEvent::InstallRefused { plugin } });
             }
-            Msg::Jam(Err(e)) => self.say(&format!("{} ({e})", words::JAM_FAILED), true),
+            Msg::Jam(Err(e)) => self.say(&words::jam_failed(&e, true), true),
             Msg::Joined(Ok(pass)) => self.joined(pass),
             Msg::Joined(Err(e)) => {
                 let ui = self.ui();
@@ -5486,7 +5498,7 @@ impl App {
                             }
                             words::autoeq_applied(&name)
                         }
-                        Err(e) => format!("{e:?}"),
+                        Err(e) => words::sound_error(&e).into(),
                     },
                     Ok(None) => words::AUTOEQ_NO_CURVE.into(),
                     Err(e) => e,
@@ -5628,7 +5640,7 @@ impl App {
                 self.settings_shown();
                 self.jam_shown();
                 self.plugins_read();
-                self.welcome_restore(&words::restored(&r), false, false);
+                self.welcome_restore(&words::restored(&r), r.warning.is_some(), false);
                 // On the welcome, the profiles it brought back open the app.
                 if self.session.is_none() {
                     if let Some(p) = r.settings.prefs.active_server().cloned() {
@@ -6548,7 +6560,7 @@ impl App {
                 self.on_session(|s| s.applied(change.effect));
             }
             Ok(None) => {}
-            Err(e) => self.say(&format!("{e:?}"), true),
+            Err(e) => self.say(words::sound_error(&e), true),
         }
         self.settings_shown();
     }
@@ -6658,7 +6670,7 @@ impl App {
         let (client, tx) = (s.client.clone(), self.tx.clone());
         nori_host::spawn("nori-autoeq", move || {
             let name = entry.name.clone();
-            let curve = nori_core::transport::block_on(client.autoeq_curve(entry)).map_err(|e| e.to_string());
+            let curve = nori_core::transport::block_on(client.autoeq_curve(entry)).map_err(|e| words::net_error(&e));
             tx.send(Msg::AutoEqCurve(name, curve));
         });
     }
@@ -6669,7 +6681,7 @@ impl App {
         self.ui().set_eq_autoeq_busy(true);
         let (client, tx) = (s.client.clone(), self.tx.clone());
         nori_host::spawn("nori-autoeq", move || {
-            let done = nori_core::transport::block_on(client.autoeq_update(true, false)).map(|_| ()).map_err(|e| e.to_string());
+            let done = nori_core::transport::block_on(client.autoeq_update(true, false)).map(|_| ()).map_err(|e| words::net_error(&e));
             tx.send(Msg::AutoEqList(done));
         });
     }
@@ -6691,7 +6703,7 @@ impl App {
             return;
         }
         if let Err(e) = s.core.profile_save_sound(name.to_string(), prefs.sound()) {
-            self.say(&format!("{e:?}"), true);
+            self.say(words::sound_error(&e), true);
         }
         self.settings_shown();
     }
@@ -11307,7 +11319,7 @@ pub(crate) mod tests {
         let ui = window();
         ui.window().set_size(slint::PhysicalSize::new(1280, 820));
         let choice = |title: &str, full: bool| PlaylistChoice { title: title.into(), full, ..Default::default() };
-        ui.set_picker_choices(ModelRc::new(VecModel::from(vec![choice("Road trip", true), choice("Rain", false)])));
+        ui.set_picker_loading(true);
         ui.set_picker_open(true);
         let did = Rc::new(RefCell::new(Vec::new()));
         let seen = did.clone();
@@ -11324,6 +11336,12 @@ pub(crate) mod tests {
             press(ui.window(), x, y, slint::platform::PointerEventButton::Left);
             settle();
         };
+        settle();
+        assert!(middle(&ui, "Loading playlists…").is_some());
+        assert!(middle(&ui, "New playlist").is_none());
+
+        ui.set_picker_choices(ModelRc::new(VecModel::from(vec![choice("Road trip", true), choice("Rain", false)])));
+        ui.set_picker_loading(false);
         settle();
         // The sheet's rows under its title: New playlist, then the playlists; one that has the song takes nothing.
         // Placed from the sheet's top: it stands in the middle of the window.

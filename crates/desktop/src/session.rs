@@ -97,7 +97,7 @@ pub enum Msg {
     /// A plugin's cast started, changed or ended.
     Cast,
     /// The jam asked for opened, or why not.
-    Jam(Result<(), String>),
+    Jam(Result<(), nori_core::remote::JamError>),
     /// The first run's preview covers, decoded (`setup::decode_covers`).
     SetupCovers(Vec<Vec<u8>>),
     /// A plugin picked on the welcome installed and on, or not.
@@ -126,7 +126,7 @@ pub enum Msg {
     /// A link to a song from the server, to copy; None when it made none.
     Shared(Option<String>),
     /// The playlists song `0` may go into, each with what it has of it; empty when they could not be read.
-    Choices(Vec<nori_core::Song>, Vec<nori_core::menus::PlaylistChoice>),
+    Choices(Vec<nori_core::Song>, Result<Vec<nori_core::menus::PlaylistChoice>, nori_core::transport::NetError>),
     /// A queue another device or app left on the server, worth offering here, or none.
     Offer(Option<nori_core::library::QueueOffer>),
     /// A plugin installed (its id), or why not.
@@ -207,6 +207,7 @@ pub enum Req {
 pub enum Data {
     Home(HomePart),
     Page(PageGot),
+    Downloads(Box<nori_host::pages::Downloads>, Vec<Option<nori_core::transfers::DownloadFailure>>),
 }
 
 /// Desktop-only settings, stored as app values in the database.
@@ -270,7 +271,19 @@ impl Session {
         let send = self.sender();
         match req.clone() {
             Req::Home(rows) => self.host.read_home(rows, true, move |r| send(Msg::Data(req.clone(), r.map(Data::Home).map_err(|e| net_error(&e))))),
-            Req::Page(ask) => self.host.read_page(ask, move |r| send(Msg::Data(req.clone(), r.map(Data::Page).map_err(|e| page_failed(&e))))),
+            Req::Page(ask) => {
+                let core = self.host.core.clone();
+                self.host.read_page(ask, move |r| {
+                    let data = r.map(|got| match got {
+                        PageGot::Downloads(d) => {
+                            let failures = core.download_failures(d.sections.failed.iter().map(nori_core::Keyed::key).collect());
+                            Data::Downloads(d, failures)
+                        }
+                        other => Data::Page(other),
+                    });
+                    send(Msg::Data(req.clone(), data.map_err(|e| page_failed(&e))));
+                })
+            }
         }
     }
 
@@ -291,10 +304,15 @@ impl Session {
     /// Starts hosting a jam on the server's relay; [`Msg::Jam`] says whether it opened.
     pub fn jam_open(&self) {
         let (Some(r), send) = (self.remote(), self.sender()) else { return };
-        nori_host::spawn("nori-jam", move || send(Msg::Jam(nori_core::transport::block_on(r.jam_open()).map(drop).map_err(|e| match e {
-                nori_core::remote::JamError::Request { error } => net_error(&error),
-                _ => e.to_string(),
-            }))));
+        nori_host::spawn("nori-jam", move || send(Msg::Jam(block_on(r.jam_open()).map(drop))));
+    }
+
+    pub fn playlist_choices(&self, songs: Vec<nori_core::Song>) {
+        let (client, send) = (self.client.clone(), self.sender());
+        nori_host::spawn("nori-choices", move || {
+            let choices = block_on(client.playlist_choices(songs.clone()));
+            send(Msg::Choices(songs, choices));
+        });
     }
 
     /// Searches the server (after a typing pause).
@@ -366,7 +384,7 @@ fn worded(s: Said) -> Msg {
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => Msg::Update { version, page },
             UpdateFound::Latest(latest) => note(format!("You have the latest version ({latest})"), false),
-            UpdateFound::Failed(e) => note(format!("Could not check: {}", net_error(&e)), true),
+            UpdateFound::Failed(e) => note(crate::words::update_failed(&e), true),
         },
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
         Said::Curve(n) => {

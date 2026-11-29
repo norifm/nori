@@ -8880,6 +8880,7 @@ export component AppWindow inherits Window {
     callback open-decade(int);
     // Downloads: what is on its way ("4 to go · 1 failed"), the albums kept (the songs are `songs`).
     in property <string> downloads-line;
+    in property <[string]> failed-downloads;
     in property <[Card]> downloaded-albums;
     callback open-downloaded-album(string);
     callback clear-history();
@@ -9389,6 +9390,7 @@ export component AppWindow inherits Window {
     // Adding a song to a playlist: the sheet open, the playlists offered (the core's `playlist_choices`, by
     // index), whether a new one is being named, and its name.
     in-out property <bool> picker-open;
+    in property <bool> picker-loading;
     in property <[PlaylistChoice]> picker-choices;
     in-out property <bool> picker-naming;
     in-out property <string> picker-name;
@@ -11286,6 +11288,29 @@ export component AppWindow inherits Window {
                                     text: root.downloads-line;
                                     color: Theme.dim;
                                     font-size: 13px;
+                                }
+                            }
+                            if root.failed-downloads.length > 0: failures := Rectangle {
+                                property <length> seen-from: -downloads-flick.content-y - self.y;
+                                property <length> seen-to: self.seen-from + downloads-flick.height;
+                                height: 34px + root.failed-downloads.length * 32px;
+                                SectionTitle {
+                                    x: root.page-gutter;
+                                    text: "Failed";
+                                    height: 26px;
+                                }
+                                for line[i] in root.failed-downloads: Rectangle {
+                                    y: 26px + i * 32px;
+                                    height: 32px;
+                                    if self.y + self.height > failures.seen-from && self.y < failures.seen-to: Text {
+                                        x: root.page-gutter;
+                                        width: parent.width - 2 * self.x;
+                                        height: parent.height;
+                                        text: line;
+                                        color: Theme.dim;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
                                 }
                             }
                             if root.downloaded-albums.length > 0: kept-albums := ShelfView {
@@ -13814,7 +13839,11 @@ export component AppWindow inherits Window {
         if root.picker-open: Dialog {
             title: "Add to playlist";
             dismissed => { root.picker-open = false; }
-            DialogGroup {
+            if root.picker-loading: Text {
+                text: "Loading playlists…";
+                color: Theme.dim;
+            }
+            if !root.picker-loading: DialogGroup {
                 if !root.picker-naming: MenuLine {
                     icon: Icons.plus;
                     text: "New playlist";

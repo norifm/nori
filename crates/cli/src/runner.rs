@@ -444,7 +444,11 @@ impl Runner {
                 });
             }
             PluginCmd::Menu(entry, items) => {
-                return nori_host::spawn("nori-plugin-menu", move || { let _ = block_on(host.run_menu(entry, items)); });
+                return nori_host::spawn("nori-plugin-menu", move || {
+                    if let Err(e) = block_on(host.run_menu(entry, items)) {
+                        let _ = tx.send(Msg::Note { text: crate::text::plugin_menu_failed(e).into(), error: true });
+                    }
+                });
             }
             PluginCmd::Ask(song) => {
                 return nori_host::spawn("nori-plugin-slots", move || {
@@ -643,7 +647,7 @@ impl Runner {
                 }
                 prefs_changed(app);
                 self.plugin(app, crate::app::PluginCmd::Read);
-                return app.say(said, false);
+                return app.say(said, r.warning.is_some());
             }
             Msg::Restored(Err(f)) => return app.say(crate::text::backup_failed(f), true),
             Msg::SupportRefreshed | Msg::SupportMonthly(Ok(_)) => prefs_changed(app),
@@ -1249,7 +1253,7 @@ impl Runner {
                 let effect = match tool.tool().map(|t| self.root.app.settings.sound_tool(t)) {
                     Some(Ok(change)) => change.map(|c| c.effect),
                     Some(Err(e)) => {
-                        app.say(format!("{e:?}"), true);
+                        app.say(crate::text::sound_error(&e), true);
                         None
                     }
                     None => None,

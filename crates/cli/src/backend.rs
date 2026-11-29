@@ -68,7 +68,7 @@ pub enum Msg {
     /// What plugins override of the settings changed: the settings are read again.
     Overridden,
     /// Whether the jam asked for opened, or why not.
-    Jam(Result<(), String>),
+    Jam(Result<(), nori_core::remote::JamError>),
     /// A device paired (its name), or what to say of why not.
     Paired(Result<String, String>),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
@@ -261,7 +261,7 @@ pub enum Data {
     /// A playlist's page, and whether the profile may change it.
     Playlist(Box<PlaylistDetail>, bool),
     Downloads(Box<Downloads>),
-    DownloadProgress(Box<nori_core::transfers::DownloadSections>),
+    DownloadProgress(Box<nori_core::transfers::DownloadSections>, Vec<Option<nori_core::transfers::DownloadFailure>>),
     /// None once the downloads are done.
     Work(Option<Box<nori_core::transfers::Progress>>),
     Facts(Box<Facts>),
@@ -274,6 +274,7 @@ pub struct Downloads {
     pub active: Vec<Song>,
     pub queued: Vec<Song>,
     pub failed: Vec<Song>,
+    pub failures: Vec<Option<nori_core::transfers::DownloadFailure>>,
     pub stored: nori_core::library::DownloadedLibrary,
     /// How many songs this session had finished when `stored` was read; more means read it again.
     pub finished: usize,
@@ -380,12 +381,13 @@ impl Session {
         };
         if let Some(ask) = ask {
             let (client, prefs) = (self.client.clone(), self.core.session.settings.current().unwrap_or_default());
+            let core = self.core.clone();
             // Whether the profile may change a playlist, as that playlist's source's account.
             let editable = move |p: &nori_core::Playlist| {
                 let user = nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), p.source.clone()).map(|s| s.user).unwrap_or_default();
                 client.playlist_editable_in(p, &user)
             };
-            return self.host.read_page(ask, move |r| send(r.map(|got| data_of(got, &editable)).map_err(|e| page_failed(&e))));
+            return self.host.read_page(ask, move |r| send(r.map(|got| data_of(got, &editable, &core)).map_err(|e| page_failed(&e))));
         }
         match req {
             Req::Row { row, offset } => {
@@ -448,7 +450,7 @@ impl Session {
             }
             Req::PlaylistChoices(songs) => {
                 let client = self.client.clone();
-                nori_host::spawn("nori-read", move || send(block_on(client.playlist_choices(songs)).map(Data::PlaylistChoices).map_err(|e| unreachable(&e))));
+                nori_host::spawn("nori-read", move || send(block_on(client.playlist_choices(songs)).map(Data::PlaylistChoices).map_err(|e| crate::text::playlist_load_failed(&e))));
             }
             Req::DownloadsSize => {
                 let core = self.core.clone();
@@ -456,7 +458,10 @@ impl Session {
             }
             Req::DownloadProgress => {
                 let core = self.core.clone();
-                nori_host::spawn("nori-read", move || send(core.download_sections().map(|s| Data::DownloadProgress(Box::new(s))).map_err(|e| e.to_string())));
+                nori_host::spawn("nori-read", move || send(core.download_sections().map(|s| {
+                    let failures = core.download_failures(s.failed.iter().map(nori_core::Keyed::key).collect());
+                    Data::DownloadProgress(Box::new(s), failures)
+                }).map_err(|e| e.to_string())));
             }
             Req::Work => send(Ok(Data::Work(self.host.progress().map(Box::new)))),
             Req::Facts => {
@@ -487,10 +492,7 @@ impl Session {
         let Some(r) = self.remote() else { return };
         let (tx, me) = (self.tx.clone(), self.id);
         nori_host::spawn("nori-jam", move || {
-            let opened = block_on(r.jam_open()).map(drop).map_err(|e| match e {
-                nori_core::remote::JamError::Request { error } => net_error(&error),
-                _ => e.to_string(),
-            });
+            let opened = block_on(r.jam_open()).map(drop);
             let _ = tx.send(Msg::From(me, Box::new(Msg::Jam(opened))));
         });
     }
@@ -532,7 +534,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => note(format!("nori {version} is out: {page}"), false),
             UpdateFound::Latest(latest) => note(format!("You have the latest version ({latest})"), false),
-            UpdateFound::Failed(e) => note(format!("Could not check: {}", net_error(&e)), true),
+            UpdateFound::Failed(e) => note(crate::text::update_failed(&e), true),
         },
         Said::Engine(e) => Msg::Engine(e),
         Said::Lyrics(now) => Msg::Lyrics(now),
@@ -564,7 +566,7 @@ fn worded(s: Said) -> Option<Msg> {
 }
 
 /// A page read's answer as a screen's data; a playlist says whether the profile may change it.
-fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool) -> Data {
+fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: &nori_core::Core) -> Data {
     match got {
         PageGot::Albums(v) => Data::Albums(v),
         PageGot::Artists(v) => Data::Artists(v),
@@ -589,7 +591,8 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool) -> Dat
         PageGot::Stats { page, server } => Data::Stats(page, server),
         PageGot::Downloads(d) => {
             let nori_host::pages::Downloads { sections, stored } = *d;
-            Data::Downloads(Box::new(Downloads { finished: sections.finished.len(), active: sections.active, queued: sections.queued, failed: sections.failed, stored }))
+            let failures = core.download_failures(sections.failed.iter().map(nori_core::Keyed::key).collect());
+            Data::Downloads(Box::new(Downloads { finished: sections.finished.len(), active: sections.active, queued: sections.queued, failed: sections.failed, failures, stored }))
         }
     }
 }

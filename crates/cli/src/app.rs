@@ -2408,7 +2408,7 @@ impl App {
                 self.panel = Panel::Queue;
                 self.invite();
             }
-            Msg::Jam(Err(e)) => self.say(format!("{} ({e})", crate::text::JAM_FAILED), true),
+            Msg::Jam(Err(e)) => self.say(crate::text::jam_failed(&e, true), true),
             Msg::Paired(Ok(name)) => {
                 if matches!(self.overlay, Some(Overlay::Pair { .. })) {
                     self.overlay = None;
@@ -2457,7 +2457,7 @@ impl App {
                     let cmd = Box::new(Cmd::Scrobbler { profile, change: ScrobblerChange::SignIn(form) });
                     self.overlay = Some(crate::text::scrobbler_allow(kind, &a.page, cmd));
                 }
-                Err(e) => self.say(crate::text::scrobbler_refused(&e), true),
+                Err(e) => self.say(crate::text::scrobbler_approval_failed(&e), true),
             },
             Msg::IdentityChosen(Err(e)) => self.say(crate::text::identity_failed(&e), true),
             // The runner opens these, and the profiles a jam is joined and left with.
@@ -2529,23 +2529,22 @@ impl App {
                 self.home.offer.still(here, s == State::Playing);
             }
             Event::Song { .. } | Event::Looped { .. } => {}
-            Event::Error { id, message, .. } => {
-                let what = id.and_then(|id| self.shared.song(&id)).map_or_else(|| "The output".to_string(), |s| format!("“{}”", s.title));
-                self.say(format!("{what} would not play: {message}"), true);
+            Event::Error { id, kind, .. } => {
+                let message = crate::text::playback_error(kind);
+                match id.and_then(|id| self.shared.song(&id)) {
+                    Some(song) => self.say(format!("“{}” · {message}", song.title), true),
+                    None => self.say(message, true),
+                }
             }
             Event::Buffering(on) => self.now.buffering = on,
-            Event::Stopped { .. } => self.say("Playback stopped: too many songs in a row would not play", true),
             Event::Output { name } => {
                 self.say(format!("Playing on {name}"), false);
                 self.output = name;
             }
             Event::Title(t) => self.say(format!("On air: {t}"), false),
-            Event::Bridge { .. } => self.say("The network is gone", true),
-            Event::Waiting(true) => self.say("The server could not be reached: trying again", true),
-            Event::Waiting(false) => {}
             Event::Mixing(on) => self.now.mixing = on,
             // How a jam's host is followed is the core's jam controls' to show.
-            Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
+            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(_) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
         }
     }
 
@@ -2639,16 +2638,22 @@ impl App {
             }
             // An index that cannot be read offers nothing to browse; the field still searches.
             (Req::Browse, Err(_)) => self.search.browse = SearchBrowse::default(),
-            (Req::PlaylistChoices(asked), Ok(Data::PlaylistChoices(choices))) => match &mut self.overlay {
-                Some(Overlay::Picker { options, target: Target::Playlist { songs, choices: offered }, .. }) if *songs == asked => {
-                    options.truncate(1);
-                    let (prefs, kinds) = (&self.prefs, &self.settings.own.kinds);
-                    let named = |source: &Option<String>| crate::text::source_name(prefs, kinds, source);
-                    options.extend(choices.iter().enumerate().map(|(i, c)| (crate::text::playlist_choice(c, asked.len(), named), i.to_string())));
-                    *offered = choices;
+            (Req::PlaylistChoices(asked), answer) if matches!(&self.overlay, Some(Overlay::Picker { target: Target::Playlist { songs, .. }, .. }) if *songs == asked) => {
+                match answer {
+                    Ok(Data::PlaylistChoices(choices)) => {
+                        let (prefs, kinds) = (&self.prefs, &self.settings.own.kinds);
+                        let named = |source: &Option<String>| crate::text::source_name(prefs, kinds, source);
+                        let mut options = vec![(crate::text::NEW_PLAYLIST.into(), String::new())];
+                        options.extend(choices.iter().enumerate().map(|(i, c)| (crate::text::playlist_choice(c, asked.len(), named), i.to_string())));
+                        self.overlay = Some(Overlay::Picker { title: crate::text::ADD_TO_PLAYLIST.into(), options, sel: Sel::default(), target: Target::Playlist { songs: asked, choices } });
+                    }
+                    Err(e) => {
+                        self.overlay = None;
+                        self.say(e, true);
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             (Req::Favorites, Ok(Data::Favorites(v))) => self.library.favorites = Load::Ready(v),
             (Req::Favorites, Err(e)) => self.library.favorites = Load::Failed(e),
             (Req::Songs { ref sort, starred, ref filter, .. }, _) if (sort, starred, filter) != (&self.library.song_sort, self.library.songs_favorites, &self.library.songs_filter) => self.dirty = false,
@@ -2713,10 +2718,10 @@ impl App {
                 self.downloads_at = d.refresh_at();
                 self.downloads = Load::Ready(d);
             }
-            (Req::DownloadProgress, Ok(Data::DownloadProgress(s))) => match &mut self.downloads {
+            (Req::DownloadProgress, Ok(Data::DownloadProgress(s, failures))) => match &mut self.downloads {
                 Load::Ready(d) if d.finished == s.finished.len() => {
                     let s = *s;
-                    (d.active, d.queued, d.failed) = (s.active, s.queued, s.failed);
+                    (d.active, d.queued, d.failed, d.failures) = (s.active, s.queued, s.failed, failures);
                     self.downloads_at = d.refresh_at();
                 }
                 _ => self.cmds.push(Cmd::Load(Req::Downloads)),
@@ -4437,7 +4442,7 @@ impl App {
                 let rows = self.downloads.ready()?.rows();
                 match rows.get(self.downloads_sel.at)? {
                     DownloadRow::Album(a) => Some(Item::DownloadedAlbum((*a).clone())),
-                    DownloadRow::Song(songs, i) => Some(Item::Song(songs.to_vec(), *i)),
+                    DownloadRow::Song(songs, i, _) => Some(Item::Song(songs.to_vec(), *i)),
                     DownloadRow::Header(_) => None,
                 }
             }
@@ -5721,13 +5726,14 @@ impl Downloads {
     /// Downloads page rows.
     pub fn rows(&self) -> Vec<DownloadRow<'_>> {
         let mut out = Vec::new();
-        for (title, list) in [("Downloading", &self.active), ("Waiting", &self.queued), ("Failed", &self.failed), ("Songs", &self.stored.songs)] {
+        for (title, list, failures) in [("Downloading", &self.active, None), ("Waiting", &self.queued, None), ("Failed", &self.failed, Some(&self.failures)), ("Songs", &self.stored.songs, None)] {
             if list.is_empty() {
                 continue;
             }
             out.push(DownloadRow::Header(format!("{title} ({})", list.len())));
             for i in 0..list.len() {
-                out.push(DownloadRow::Song(list.as_slice(), i));
+                let failure = failures.map(|f| f.get(i).copied().flatten().unwrap_or(nori_core::transfers::DownloadFailure::Other));
+                out.push(DownloadRow::Song(list, i, failure));
             }
         }
         if !self.stored.albums.is_empty() {
@@ -5742,7 +5748,7 @@ impl Downloads {
 pub enum DownloadRow<'a> {
     Header(String),
     Album(&'a Album),
-    Song(&'a [Song], usize),
+    Song(&'a [Song], usize, Option<nori_core::transfers::DownloadFailure>),
 }
 
 /// How long a status note shows.

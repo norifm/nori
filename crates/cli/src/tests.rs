@@ -1587,9 +1587,9 @@ fn downloads_refresh_in_sight_with_progress_only() {
 
     let sections = |finished: Vec<Song>| Box::new(DownloadSections { active: vec![song.clone()], queued: vec![], failed: vec![], finished });
     a.cmds.clear();
-    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections(vec![])))));
+    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections(vec![]), vec![]))));
     assert!(a.cmds.is_empty() && a.downloads_at.is_some(), "same finished count: no library read, the next tick set");
-    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections(vec![song.clone()])))));
+    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections(vec![song.clone()]), vec![]))));
     assert!(matches!(a.cmds.last(), Some(Cmd::Load(Req::Downloads))), "a song finished: the stored library is read again");
 }
 
@@ -1849,8 +1849,11 @@ fn a_jam_starts_around_the_song_picked() {
     a.cmds.clear();
     key(&mut a, KeyCode::Char('i'));
     assert!(a.cmds.is_empty() && matches!(a.overlay, Some(Overlay::Invite { .. })));
-    a.handle(Msg::Jam(Err("HTTP 404".into())));
-    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.ends_with("(HTTP 404)")));
+    use nori_core::remote::JamError;
+    a.handle(Msg::Jam(Err(JamError::Local { reason: "No local network address is available".into() })));
+    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("Check your local network") && !n.0.contains("octo-fiesta")));
+    a.handle(Msg::Jam(Err(JamError::UnsupportedRelay)));
+    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("octo-fiesta")));
 }
 
 /// The screen as a camera sees it on a dark terminal: a cell's upper and lower halves lit where the code
@@ -1944,7 +1947,7 @@ fn joining_a_jam_with_its_invite_link() {
     assert!(matches!(&a.overlay, Some(Overlay::Join { text, .. }) if text == link), "no typing while it joins");
     a.handle(Msg::Joined(Err(crate::text::jam_join_failed(&nori_host::JoinError::Failed(nori_core::remote::JamError::Request { error: nori_core::transport::NetError::Http { status: 404 } })))));
     let s = draw(&mut a, 120, 30);
-    assert!(s.contains("Couldn't join the jam (HTTP 404)") && !s.contains(crate::text::JOINING), "{s}");
+    assert!(s.contains("The host could not find the jam.") && s.contains("fresh link.") && !s.contains(crate::text::JOINING), "{s}");
     key(&mut a, KeyCode::Esc);
     assert!(a.overlay.is_none());
 
@@ -2430,6 +2433,8 @@ fn the_menu_lists_what_the_core_offers() {
         sel.at = at;
     }
     key(&mut a, KeyCode::Enter);
+    let Some(Cmd::Load(asked)) = a.cmds.last().cloned() else { panic!("expected playlist choices load") };
+    a.handle(Msg::Data(asked, Ok(Data::PlaylistChoices(vec![]))));
     key(&mut a, KeyCode::Enter);
     chars(&mut a, "Mine");
     key(&mut a, KeyCode::Enter);
@@ -2744,7 +2749,7 @@ fn the_browser_searches_narrows_and_opens_the_offer_shown() {
     assert!(line("Lyrics plus").contains("nori's own") && line("Lyrics plus").contains("Install ›"), "{s}");
     assert!(line("Gain about").contains("Update ›"), "{s}");
     assert!(line("Radio about").contains("Installed ›") && line("Radio about").contains("friend.example"), "{s}");
-    assert!(s.contains("gone.example · Not found"), "one quiet line:\n{s}");
+    assert!(s.contains("gone.example · Repository index missing. Check the address."), "one quiet line:\n{s}");
     assert!(s.find("Gain about") < s.find("Lyrics plus"), "by name:\n{s}");
 
     // The chips narrow to a repo.
@@ -2820,7 +2825,7 @@ fn the_browser_searches_narrows_and_opens_the_offer_shown() {
     a.handle(Msg::RepoAdded(nori_plugins::RepoAdd::Failed { problem: nori_plugins::RepoProblem::NotFound }));
     let s = draw(&mut a, 140, 40);
     dump("plugins-add-repo-failed", &s);
-    assert!(s.contains("Not found") && !s.contains("Looking…"), "{s}");
+    assert!(s.contains("Repository index missing. Check the address.") && !s.contains("Looking…"), "{s}");
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(PluginCmd::AddRepo("someone/plugins".into()))), "asked again");
     a.handle(Msg::RepoAdded(nori_plugins::RepoAdd::Added { repo: friend.clone() }));
@@ -2907,7 +2912,7 @@ fn words_wrap_to_the_width() {
 fn a_refused_plugin_says_why() {
     let mut a = app();
     a.handle(Msg::Installed(Err(nori_plugins::Refusal::Needs(vec!["timers".into()]))));
-    assert!(matches!(&a.note, Some((t, true, _)) if t == "Not installed: needs: timers"), "{:?}", a.note);
+    assert!(matches!(&a.note, Some((t, true, _)) if t == "This plugin requires features unavailable in this version of nori (timers)."), "{:?}", a.note);
 }
 
 /// A plugin `name` that `repo` offers at 2.0.0 and 1.0.0, installed here at `installed`.
@@ -4463,4 +4468,46 @@ fn history_opens_the_listening_stats() {
     assert!(draw(&mut a, 120, 40).contains("plays on your server account"));
     key(&mut a, KeyCode::Esc);
     assert_eq!(a.view, View::History);
+}
+
+#[test]
+fn a_failed_playlist_load_closes_its_picker() {
+    let mut a = app();
+    let songs = vec![Song::only_id("s".into())];
+    a.pick_playlist(songs.clone());
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Picker { options, .. }) if options.is_empty()));
+    let asked = Req::PlaylistChoices(songs.clone());
+    let error = crate::text::playlist_load_failed(&nori_core::transport::NetError::Http { status: 403 });
+    a.handle(Msg::Data(asked.clone(), Err(error)));
+    assert!(a.overlay.is_none());
+    assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains("denied access")));
+
+    a.pick_playlist(songs);
+    a.handle(Msg::Data(asked, Ok(Data::PlaylistChoices(Vec::new()))));
+    assert!(matches!(&a.overlay, Some(Overlay::Picker { options, .. }) if options.len() == 1 && options[0].0 == "New playlist"));
+}
+
+#[test]
+fn playback_errors_keep_their_cause_when_playback_stops() {
+    use nori_core::model::PlaybackError as E;
+    let mut a = app();
+    for (kind, cause) in [(E::Output, "audio output"), (E::Network, "music server"), (E::MissingFile, "file is missing"), (E::Audio, "unsupported or damaged")] {
+        a.handle(Msg::Engine(nori_engine::Event::Error { id: None, kind, message: "decoder diagnostic".into() }));
+        a.handle(Msg::Engine(nori_engine::Event::Stopped { plays: 1 }));
+        assert!(a.note.as_ref().is_some_and(|n| n.1 && n.0.contains(cause) && !n.0.contains("diagnostic")), "{kind:?}: {:?}", a.note);
+    }
+}
+
+#[test]
+fn downloads_show_the_reason_for_each_failed_song() {
+    use nori_core::transfers::{DownloadFailure, DownloadSections};
+    let mut a = app();
+    a.view = View::Downloads;
+    a.handle(Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::default()))));
+    let failed = [("1", "Blue"), ("2", "Rain")].into_iter().map(|(id, title)| Song { id: id.into(), title: title.into(), ..Default::default() }).collect();
+    let sections = Box::new(DownloadSections { active: vec![], queued: vec![], failed, finished: vec![] });
+    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections, vec![Some(DownloadFailure::NotFound), Some(DownloadFailure::Storage)]))));
+    let drawn = draw(&mut a, 120, 30);
+    assert!(drawn.contains("Blue · Song file missing") && drawn.contains("Rain · Could not save the file"), "{drawn}");
 }
