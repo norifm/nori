@@ -6,6 +6,102 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-29
+
+### Added
+
+- Search opens on a top result with kind chips on every client
+- Every item opens its menu on right-click or a long press
+- Desktop gets Genres, History, Downloads, song sort and filter
+- The terminal lists genres and opens a genre's songs
+- Web gets song sort, History, Genres and a playlist filter
+- The terminal filters lists with / and shows listening stats
+- The iPod lists a genre's songs, History and listening stats
+- Listening stats on the desktop and the web, from History
+- Every client shows an artist's biography and similar artists
+- The queue says which album what plays next comes from
+- The web's queue rows show artist, album and the playing bars
+- The web shows the profile avatar in the top bar
+- The web's settings have Downloads and storage
+- The web's equalizer has AutoEQ headphones and sound profiles
+- The web's Albums page finds albums as you type
+- Show all keeps going past the shelf on the desktop and the web
+- A profile can go through a SOCKS5 proxy (#181)
+- The web's settings have an about page; the terminal's says AGPL
+- The desktop's about page lists its version and licenses
+- The terminal's about lists its libraries and the data it uses
+- Provider pages open from a saved copy and fill in as they load
+- Clients move a provider page's items as its newer answer comes
+- The core sketches what a page shows while it loads
+- Android pages show placeholders while they load
+- Web pages show placeholders while they load
+- Desktop pages show placeholders while they load
+- Terminal pages show placeholders while they load
+- Ipod pages show placeholders while they load
+- Local files as a profile (#184)
+- A profile can merge several sources (#183)
+- Merge profiles from their menu instead of every edit page
+- Support Windows media controls and taskbar shortcuts
+- Filter library albums and songs by metadata
+- Make web docker image runnable with navidrome proxy
+
+### Changed
+
+- The core picks Android's and the iPod's cover stand-in
+- The core picks what the library's Shuffle plays
+- The core picks the listening stats' periods and numbers
+
+### Fixed
+
+- Dialogs act on what they were opened for and close on a new page
+- The desktop's Artists pane shows the artist, not the last page
+- A page lights the tab it was opened from on desktop and web
+- A missing mix says it is gone on Android, naming no id
+- Back goes back one page, from the mouse too
+- A song found by search plays alone on the desktop and the iPod
+- Desktop and terminal keep a search only once it is sent or used
+- An artist's top songs are asked by its id where a provider needs it
+- The player no longer shows the last song after it ends
+- See all opens on the albums home shows, newest first (fixes #177)
+- Android auto reaches every artist and album initial (fixes #178)
+- Setting sliders show a knob and their value at the row's end
+- Equalizer presets read as buttons and Auto pre-amp says less
+- The Plugins tab names its button and no longer repeats its name
+- The output device is in Sound and About is a settings tab
+- Dialogs stand in the middle with buttons of one type size
+- Settings, the equalizer and sign-in share the pages' frame
+- Home's mixes, Continue card and shelf arrows keep to the grid
+- Now Playing names the song in large Literata
+- Album, playlist and artist heads fit a wide window
+- Android's library names its Favorites, Downloads and History
+- Search opens at once and browses genres and decades as on Android
+- Pages center their content on a wide window
+- Song lists sit on the page, not on a plate
+- The web's rows show whole cards, as the desktop's do
+- The web's spacing and sizes match the desktop's (#180)
+- A selected artist row is raised, not filled
+- Home's For you band hugs its cards
+- Android auto shows every song of a long playlist or favorites
+- The full player keeps its controls on screen on short phones
+- About no longer repeats support nori
+- Each client credits exactly what it ships
+- The desktop's copies stay on the clipboard on linux
+- The player's controls keep their width in a small window
+- Parse subsonic albums that repeat name as title and album (#188)
+- Enhanced lrc lines that overlap are shown together (fixes #187)
+- No stale second media card after a long pause
+- Measure fallback lyric glyphs and embed the Windows app icon
+- Start a fresh shuffled queue on page shuffle and mix shuffle seeds
+
+### Performance
+
+- A search typed over stops its plugin's requests at once
+- Covers show at once from the copy already kept
+- Provider covers come at the sizes their image server keeps ready
+- Desktop, web and terminal pages open on what their tile knew
+- A provider plugin's info never waits behind its reads
+- A plugin's long playlist shows its first page while the rest load
+
 ## [1.1.1] - 2026-11-26
 
 ### Fixed
