@@ -83,6 +83,7 @@ fn value(col: &str) -> String {
         }
         "artists" => "(SELECT group_concat(json_extract(value, '$.id') || char(31) || json_extract(value, '$.name'), char(30)) FROM json_each(o.json, '$.artists'))".to_string(),
         "release_types" => "(SELECT group_concat(value, char(30)) FROM json_each(o.json, '$.releaseTypes'))".to_string(),
+        "moods" => "(SELECT group_concat(value, char(30)) FROM json_each(o.json, '$.moods'))".to_string(),
         _ => j(&camel(col)),
     }
 }

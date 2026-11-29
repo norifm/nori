@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use nori_core::pages::ArtistAbout;
-use nori_core::browse::{AlbumSort, HistoryAfter, LibrarySection, ProfileRules};
+use nori_core::browse::{AlbumSort, HistoryAfter, LibraryFacets, LibraryFilter, LibrarySection, ProfileRules};
 use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
@@ -737,6 +737,8 @@ pub struct Library {
     /// shelf starts (`browse::artist_rows`).
     pub album_sort: AlbumSort,
     pub albums_favorites: bool,
+    pub albums_filter: LibraryFilter,
+    pub albums_facets: Option<LibraryFacets>,
     pub album_shelves: Vec<u32>,
     pub artists: Load<Vec<Artist>>,
     pub artists_sel: Sel,
@@ -750,6 +752,8 @@ pub struct Library {
     /// The songs' order, one of `browse::song_sorts`, and whether only the favorites are listed.
     pub song_sort: String,
     pub songs_favorites: bool,
+    pub songs_filter: LibraryFilter,
+    pub songs_facets: Option<LibraryFacets>,
     pub playlists_sel: Sel,
     /// The starred songs.
     pub favorites: Load<Vec<Song>>,
@@ -770,6 +774,8 @@ impl Default for Library {
             albums_sel: Sel::default(),
             album_sort: nori_core::browse::album_sort_saved(Default::default()),
             albums_favorites: false,
+            albums_filter: LibraryFilter::default(),
+            albums_facets: None,
             album_shelves: Vec::new(),
             artists: Load::Idle,
             artists_sel: Sel::default(),
@@ -782,6 +788,8 @@ impl Default for Library {
             songs_sel: Sel::default(),
             song_sort: nori_core::browse::song_sort_saved(Default::default()),
             songs_favorites: false,
+            songs_filter: LibraryFilter::default(),
+            songs_facets: None,
             playlists_sel: Sel::default(),
             favorites: Load::Idle,
             favorites_sel: Sel::default(),
@@ -1524,6 +1532,20 @@ pub enum Target {
     SupportCurrency,
     /// What to do with the monthly payment: its card and receipts, stopping it or keeping it going.
     SupportMonthly,
+    /// Metadata filter category picker for Albums (`albums`) or Songs (`!albums`).
+    FilterMenu { albums: bool },
+    /// Metadata filter value picker for one facet of Albums or Songs.
+    FilterValue { albums: bool, field: FilterField },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterField {
+    Genre,
+    Year,
+    Grouping,
+    Mood,
+    ReleaseType,
+    Compilation,
 }
 
 impl Target {
@@ -1577,8 +1599,8 @@ impl Target {
                 (!name.is_empty()).then_some(Cmd::EditPlaylist { playlist, change: nori_host::session::PlaylistChange::Rename { name }, said })
             }
             Target::Identity => value.parse().ok().map(Cmd::ChooseIdentity),
-            // The Support page keeps these itself.
-            Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly => None,
+            // The Support page and library filters keep these themselves.
+            Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly | Target::FilterMenu { .. } | Target::FilterValue { .. } => None,
             Target::Level(l) => value.parse().ok().map(|v| Cmd::Level(l, v)),
             Target::Plugin { plugin, row, kind } => {
                 use nori_plugins::{RowKind, Value};
@@ -2092,7 +2114,11 @@ impl App {
                 // The order it was left in (`album_sort_saved`).
                 l.album_sort = nori_core::browse::album_sort_saved(self.prefs.list_prefs.clone());
                 l.album_pages.reset();
-                self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, offset })));
+                let filter = l.albums_filter.clone();
+                self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, filter: filter.clone(), offset })));
+                if self.rules.indexed && l.albums_facets.is_none() {
+                    self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: true }));
+                }
             }
             View::Artists if matches!(l.artists, Load::Idle) => {
                 l.artists = Load::Loading;
@@ -2102,7 +2128,11 @@ impl App {
                 l.songs = Load::Loading;
                 l.song_sort = nori_core::browse::song_sort_saved(self.prefs.list_prefs.clone());
                 l.song_pages.reset();
-                self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, offset })));
+                let filter = l.songs_filter.clone();
+                self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
+                if self.rules.indexed && l.songs_facets.is_none() {
+                    self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: false }));
+                }
             }
             View::History if matches!(l.history, Load::Idle) => {
                 l.history = Load::Loading;
@@ -2561,11 +2591,11 @@ impl App {
                 self.home.settle(true);
             }
             (Req::Home, Err(e)) => self.home.error = Some(e),
-            // An order left since is not shown.
-            (Req::Albums { sort, favorites, .. }, _) if (sort, favorites) != (self.library.album_sort, self.library.albums_favorites) => self.dirty = false,
-            (Req::Albums { sort, favorites, offset }, Ok(Data::Albums(v))) => {
+            // An order or filter left since is not shown.
+            (Req::Albums { sort, favorites, ref filter, .. }, _) if (sort, favorites, filter) != (self.library.album_sort, self.library.albums_favorites, &self.library.albums_filter) => self.dirty = false,
+            (Req::Albums { sort, favorites, filter, offset }, Ok(Data::Albums(v))) => {
                 let l = &mut self.library;
-                if !l.album_pages.answered(&offset, nori_core::browse::next_album_page(sort, favorites, offset, ALBUM_PAGE, v.len() as u32)) {
+                if !l.album_pages.answered(&offset, nori_core::browse::next_album_page(sort, favorites && filter.is_empty(), offset, ALBUM_PAGE, v.len() as u32)) {
                     return self.dirty = false;
                 }
                 match &mut l.albums {
@@ -2621,7 +2651,7 @@ impl App {
             },
             (Req::Favorites, Ok(Data::Favorites(v))) => self.library.favorites = Load::Ready(v),
             (Req::Favorites, Err(e)) => self.library.favorites = Load::Failed(e),
-            (Req::Songs { ref sort, starred, .. }, _) if (sort, starred) != (&self.library.song_sort, self.library.songs_favorites) => self.dirty = false,
+            (Req::Songs { ref sort, starred, ref filter, .. }, _) if (sort, starred, filter) != (&self.library.song_sort, self.library.songs_favorites, &self.library.songs_filter) => self.dirty = false,
             (Req::Songs { offset, .. }, Ok(Data::Songs(v, exhausted))) => {
                 if !self.library.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
                     return self.dirty = false;
@@ -2642,6 +2672,14 @@ impl App {
                     l.songs = Load::Failed(e);
                 }
             }
+            (Req::LibraryFacets { albums }, Ok(Data::LibraryFacets(facets))) => {
+                if albums {
+                    self.library.albums_facets = Some(facets);
+                } else {
+                    self.library.songs_facets = Some(facets);
+                }
+            }
+            (Req::LibraryFacets { .. }, Err(_)) => self.dirty = false,
             (Req::History(after), Ok(Data::History(page))) => {
                 let l = &mut self.library;
                 if !l.history_pages.answered(&after, page.next.map(Some)) {
@@ -3599,6 +3637,11 @@ impl App {
                                 self.cmds.push(if value == "card" { Cmd::SupportCard } else { Cmd::SupportMonthly { stop: value == "stop" } });
                                 None
                             }
+                            Target::FilterMenu { albums } => self.filter_menu_picked(albums, &value),
+                            Target::FilterValue { albums, field } => {
+                                self.filter_value_picked(albums, field, &value);
+                                None
+                            }
                             Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
                             Target::Sources(profile) if value == "new" => {
                                 self.login.source_for = Some(profile);
@@ -3899,6 +3942,7 @@ impl App {
                 self.stats_choose(self.stats.period, all[(at + 1) % all.len()]);
             }
             Action::Favorites => self.favorites_toggle(),
+            Action::Filter => self.open_filter(),
             Action::Radio => {
                 if let Some(s) = self.song.as_ref().filter(|_| self.rules.radio) {
                     self.cmds.push(Cmd::PlayFetch(Fetch::Radio(s.id.clone(), s.source.clone()), false));
@@ -4148,6 +4192,7 @@ impl App {
         self.home.asked = false;
         let l = &mut self.library;
         (l.albums, l.artists, l.songs, l.playlists, l.genres, l.favorites) = (Load::Idle, Load::Idle, Load::Idle, Load::Idle, Load::Idle, Load::Idle);
+        (l.albums_facets, l.songs_facets) = (None, None);
         let reads_index = matches!(self.view, View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Favorites);
         if reads_index && self.pages.is_empty() && !self.full {
             self.go(self.view);
@@ -4314,13 +4359,15 @@ impl App {
             View::Albums => {
                 let len = l.albums.ready().map_or(0, Vec::len);
                 if l.albums_sel.at + 50 >= len {
-                    self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, offset })));
+                    let filter = l.albums_filter.clone();
+                    self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, filter: filter.clone(), offset })));
                 }
             }
             View::Songs => {
                 let len = l.songs.ready().map_or(0, Vec::len);
                 if l.songs_sel.at + 50 >= len {
-                    self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, offset })));
+                    let filter = l.songs_filter.clone();
+                    self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
                 }
             }
             View::History => {
@@ -4557,6 +4604,144 @@ impl App {
         self.reload_list();
     }
 
+    /// Opens the metadata filter picker for the open Albums or Songs list.
+    fn open_filter(&mut self) {
+        if self.page().is_some() || self.full || !self.rules.indexed {
+            return self.dirty = false;
+        }
+        let albums = match self.view {
+            View::Albums => true,
+            View::Songs => false,
+            _ => return self.dirty = false,
+        };
+        let (facets, filter) = if albums {
+            (&self.library.albums_facets, &self.library.albums_filter)
+        } else {
+            (&self.library.songs_facets, &self.library.songs_filter)
+        };
+        let Some(facets) = facets else {
+            self.cmds.push(Cmd::Load(Req::LibraryFacets { albums }));
+            return;
+        };
+        if facets.is_empty() && filter.is_empty() {
+            self.say(crate::text::NO_METADATA_FILTERS, false);
+            return;
+        }
+        let mut options = Vec::new();
+        let row = |name: &str, current: Option<String>| format!("{name} · {}", current.unwrap_or_else(|| crate::text::ANY.into()));
+        if !facets.genres.is_empty() || filter.genre.is_some() {
+            options.push((row("Genre", filter.genre.clone()), "genre".into()));
+        }
+        if !facets.years.is_empty() || filter.year_from > 0 {
+            let cur = (filter.year_from > 0).then(|| filter.year_from.to_string());
+            options.push((row("Year", cur), "year".into()));
+        }
+        if !facets.groupings.is_empty() || filter.grouping.is_some() {
+            options.push((row("Grouping", filter.grouping.clone()), "grouping".into()));
+        }
+        if !facets.moods.is_empty() || filter.mood.is_some() {
+            options.push((row("Mood", filter.mood.clone()), "mood".into()));
+        }
+        if albums && (!facets.release_types.is_empty() || filter.release_type.is_some()) {
+            options.push((row("Release type", filter.release_type.clone()), "release_type".into()));
+        }
+        if albums && (facets.has_compilations || filter.compilation.is_some()) {
+            let cur = filter.compilation.map(|c| if c { crate::text::COMPILATIONS } else { crate::text::NOT_COMPILATIONS }.into());
+            options.push((row("Compilation", cur), "compilation".into()));
+        }
+        if !filter.is_empty() {
+            options.push((crate::text::CLEAR_FILTERS.into(), "clear".into()));
+        }
+        let title = if albums { crate::text::FILTER_ALBUMS } else { crate::text::FILTER_SONGS }.into();
+        self.overlay = Some(Overlay::Picker { title, options, sel: Sel::default(), target: Target::FilterMenu { albums } });
+    }
+
+    fn filter_menu_picked(&mut self, albums: bool, value: &str) -> Option<Overlay> {
+        if value == "clear" {
+            if albums {
+                self.library.albums_filter = LibraryFilter::default();
+            } else {
+                self.library.songs_filter = LibraryFilter::default();
+            }
+            self.reload_list();
+            return None;
+        }
+        let (field, title) = match value {
+            "genre" => (FilterField::Genre, "Genre"),
+            "year" => (FilterField::Year, "Year"),
+            "grouping" => (FilterField::Grouping, "Grouping"),
+            "mood" => (FilterField::Mood, "Mood"),
+            "release_type" => (FilterField::ReleaseType, "Release type"),
+            "compilation" => (FilterField::Compilation, "Compilation"),
+            _ => return None,
+        };
+        let (facets, filter) = if albums {
+            (self.library.albums_facets.as_ref()?, &self.library.albums_filter)
+        } else {
+            (self.library.songs_facets.as_ref()?, &self.library.songs_filter)
+        };
+        let mut options = vec![(crate::text::ANY.to_string(), String::new())];
+        let current = match field {
+            FilterField::Genre => {
+                options.extend(facets.genres.iter().cloned().map(|v| (v.clone(), v)));
+                filter.genre.clone().unwrap_or_default()
+            }
+            FilterField::Year => {
+                options.extend(facets.years.iter().map(|y| { let s = y.to_string(); (s.clone(), s) }));
+                if filter.year_from > 0 { filter.year_from.to_string() } else { String::new() }
+            }
+            FilterField::Grouping => {
+                options.extend(facets.groupings.iter().cloned().map(|v| (v.clone(), v)));
+                filter.grouping.clone().unwrap_or_default()
+            }
+            FilterField::Mood => {
+                options.extend(facets.moods.iter().cloned().map(|v| (v.clone(), v)));
+                filter.mood.clone().unwrap_or_default()
+            }
+            FilterField::ReleaseType => {
+                options.extend(facets.release_types.iter().cloned().map(|v| (v.clone(), v)));
+                filter.release_type.clone().unwrap_or_default()
+            }
+            FilterField::Compilation => {
+                options.push((crate::text::COMPILATIONS.into(), "1".into()));
+                options.push((crate::text::NOT_COMPILATIONS.into(), "0".into()));
+                match filter.compilation {
+                    Some(true) => "1".into(),
+                    Some(false) => "0".into(),
+                    None => String::new(),
+                }
+            }
+        };
+        let at = options.iter().position(|(_, v)| *v == current).unwrap_or(0);
+        Some(Overlay::Picker {
+            title: title.into(),
+            options,
+            sel: Sel { at, ..Sel::default() },
+            target: Target::FilterValue { albums, field },
+        })
+    }
+
+    fn filter_value_picked(&mut self, albums: bool, field: FilterField, value: &str) {
+        let filter = if albums { &mut self.library.albums_filter } else { &mut self.library.songs_filter };
+        let opt = (!value.is_empty()).then(|| value.to_string());
+        match field {
+            FilterField::Genre => filter.genre = opt,
+            FilterField::Year => {
+                let y = value.parse::<u32>().unwrap_or(0);
+                (filter.year_from, filter.year_to) = (y, y);
+            }
+            FilterField::Grouping => filter.grouping = opt,
+            FilterField::Mood => filter.mood = opt,
+            FilterField::ReleaseType => filter.release_type = opt,
+            FilterField::Compilation => filter.compilation = match value {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            },
+        }
+        self.reload_list();
+    }
+
     /// The open albums or songs read again from the top, in their order and filter.
     fn reload_list(&mut self) {
         let l = &mut self.library;
@@ -4564,12 +4749,14 @@ impl App {
             View::Albums => {
                 (l.albums, l.album_shelves, l.albums_sel) = (Load::Loading, Vec::new(), Sel::default());
                 l.album_pages.reset();
-                self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, offset })));
+                let filter = l.albums_filter.clone();
+                self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, filter: filter.clone(), offset })));
             }
             View::Songs => {
                 (l.songs, l.songs_sel) = (Load::Loading, Sel::default());
                 l.song_pages.reset();
-                self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, offset })));
+                let filter = l.songs_filter.clone();
+                self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
             }
             _ => {}
         }

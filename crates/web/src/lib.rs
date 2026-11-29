@@ -609,11 +609,15 @@ impl Nori {
         Ok(Value::Array(v).to_string())
     }
 
-    /// The next page of album grid `list` in `sort`'s order (with `favorites`, the starred albums, whole):
-    /// `{ albums, more }`, or null when none is to be read (one on its way, or the last in). `first` reads
-    /// the grid from its first page again. A page that failed is read again with the next call.
-    pub async fn album_page(&self, list: u32, sort: String, favorites: bool, first: bool) -> Result<String, JsValue> {
+    /// The next page of album grid `list` in `sort`'s order (with `favorites`, the starred albums, whole, or
+    /// narrowed by `filter_json`): `{ albums, more }`, or null when none is to be read (one on its way, or the
+    /// last in). `first` reads the grid from its first page again. A page that failed is read again with the next call.
+    pub async fn album_page(&self, list: u32, sort: String, favorites: bool, first: bool, filter_json: Option<String>) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let filter: nori_core::browse::LibraryFilter = match filter_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => serde_json::from_str(s).map_err(|e| error(e.to_string()))?,
+            _ => Default::default(),
+        };
         let offset = {
             let mut grids = self.grids.borrow_mut();
             if first {
@@ -629,7 +633,7 @@ impl Nori {
             }
         };
         let user = self.active().filter(|_| self.rules().account).map(|p| p.user);
-        let read = pages::album_page(&client, sort, favorites, offset, user.as_deref()).await;
+        let read = pages::album_page(&client, sort, favorites, offset, filter, user.as_deref()).await;
         let mut grids = self.grids.borrow_mut();
         let pages = grids.iter_mut().find(|(l, _)| *l == list).map(|(_, p)| p);
         match read {
@@ -847,6 +851,15 @@ impl Nori {
             json!({ "name": s.name(), "way": way })
         });
         Value::from(orders.collect::<Vec<_>>()).to_string()
+    }
+
+    /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
+    pub fn library_facets(&self, albums: bool) -> Result<String, JsValue> {
+        let facets = match self.client().filter(|_| self.rules().indexed) {
+            Some(c) => c.core().library_facets(albums).map_err(|e| error(e.to_string()))?,
+            None => Default::default(),
+        };
+        serde_json::to_string(&facets).map_err(|e| error(e.to_string()))
     }
 
     /// The songs list's orders, in the order offered (`browse::song_sorts`): each by name (`TITLE`, ...).

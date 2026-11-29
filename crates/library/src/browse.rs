@@ -371,6 +371,81 @@ pub fn artist_rows(albums: Vec<Album>) -> Vec<u32> {
     (0..albums.len()).filter(|&i| i == 0 || !same(&albums[i - 1], &albums[i])).map(|i| i as u32).collect()
 }
 
+/// Metadata filters over the Albums grid or Songs list; every field is optional (None / 0 = unfiltered).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default, rename_all = "camelCase")]
+pub struct LibraryFilter {
+    pub genre: Option<String>,
+    pub year_from: u32,
+    pub year_to: u32,
+    pub grouping: Option<String>,
+    pub mood: Option<String>,
+    /// Albums only: `Some(true)` compilations only, `Some(false)` non-compilations only.
+    pub compilation: Option<bool>,
+    /// Albums only: release type tag (e.g. "Album", "EP", "Single", "Live").
+    pub release_type: Option<String>,
+}
+
+impl LibraryFilter {
+    pub fn is_empty(&self) -> bool {
+        self.genre.is_none()
+            && self.year_to == 0
+            && self.grouping.is_none()
+            && self.mood.is_none()
+            && self.compilation.is_none()
+            && self.release_type.is_none()
+    }
+
+    pub fn count(&self) -> u32 {
+        self.genre.is_some() as u32
+            + (self.year_to > 0) as u32
+            + self.grouping.is_some() as u32
+            + self.mood.is_some() as u32
+            + self.compilation.is_some() as u32
+            + self.release_type.is_some() as u32
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_filter_empty(filter: LibraryFilter) -> bool {
+    filter.is_empty()
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_filter_count(filter: LibraryFilter) -> u32 {
+    filter.count()
+}
+
+/// Distinct metadata values present in the offline index, offered by the library filter UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default, rename_all = "camelCase")]
+pub struct LibraryFacets {
+    pub genres: Vec<String>,
+    pub years: Vec<u32>,
+    pub groupings: Vec<String>,
+    pub moods: Vec<String>,
+    pub release_types: Vec<String>,
+    pub has_compilations: bool,
+}
+
+impl LibraryFacets {
+    pub fn is_empty(&self) -> bool {
+        self.genres.is_empty()
+            && self.years.is_empty()
+            && self.groupings.is_empty()
+            && self.moods.is_empty()
+            && self.release_types.is_empty()
+            && !self.has_compilations
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_facets_empty(facets: LibraryFacets) -> bool {
+    facets.is_empty()
+}
+
 /// The songs list's order as it was left (by title the first time), by [`song_sorts`] name.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn song_sort_saved(prefs: std::collections::HashMap<String, String>) -> String {

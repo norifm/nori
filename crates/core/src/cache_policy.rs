@@ -205,7 +205,7 @@ struct Saved {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum SavedPage {
-    Album { album: Album, songs: Vec<Song>, disc_titles: Vec<crate::DiscTitle> },
+    Album { album: Box<Album>, songs: Vec<Song>, disc_titles: Vec<crate::DiscTitle> },
     Artist { artist: Artist, albums: Vec<Album>, songs: Vec<Song> },
     About(ArtistInfo),
     Playlist { playlist: Playlist, songs: Vec<Song> },
@@ -215,7 +215,7 @@ impl SavedPage {
     /// What of `page`, `read`'s answer, is saved: an album, an artist (and its about part) or a playlist.
     fn of(read: &Read, page: &Page) -> Option<SavedPage> {
         Some(match (read, page) {
-            (Read::AlbumById { .. }, Page::AlbumPage { v }) => SavedPage::Album { album: v.album.clone(), songs: v.songs.clone(), disc_titles: v.disc_titles.clone() },
+            (Read::AlbumById { .. }, Page::AlbumPage { v }) => SavedPage::Album { album: Box::new(v.album.clone()), songs: v.songs.clone(), disc_titles: v.disc_titles.clone() },
             (Read::ArtistById { .. }, Page::ArtistPage { v }) => SavedPage::Artist { artist: v.artist.clone(), albums: v.albums.clone(), songs: v.songs.clone() },
             (Read::ArtistAbout { .. }, Page::About { v }) => SavedPage::About(v.clone()),
             (Read::PlaylistById { .. }, Page::PlaylistPage { v }) => SavedPage::Playlist { playlist: v.playlist.clone(), songs: v.songs.clone() },
@@ -225,7 +225,7 @@ impl SavedPage {
 
     fn page(self) -> Page {
         match self {
-            SavedPage::Album { album, songs, disc_titles } => Page::AlbumPage { v: AlbumDetail::new(album, songs, disc_titles) },
+            SavedPage::Album { album, songs, disc_titles } => Page::AlbumPage { v: AlbumDetail::new(*album, songs, disc_titles) },
             SavedPage::Artist { artist, albums, songs } => Page::ArtistPage { v: ArtistDetail::new(artist, albums, songs) },
             SavedPage::About(v) => Page::About { v },
             SavedPage::Playlist { playlist, songs } => Page::PlaylistPage { v: PlaylistDetail::new(playlist, songs) },

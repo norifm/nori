@@ -179,6 +179,14 @@ pub struct Song {
     pub music_brainz_id: Option<String>,
     pub bpm: u32,
     pub comment: Option<String>,
+    /// OpenSubsonic / ID3 TIT1 / Vorbis GROUPING.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub grouping: Option<String>,
+    /// OpenSubsonic `moods` / Vorbis MOOD.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub moods: Vec<String>,
     /// The profile's other source it comes from, by that source's saved id; None for the profile's
     /// own. Set where sources are merged, never by a source itself.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -362,6 +370,14 @@ pub struct Album {
     pub created: Option<String>,
     pub explicit_status: ExplicitStatus,
     pub music_brainz_id: Option<String>,
+    /// OpenSubsonic / ID3 TIT1 / Vorbis GROUPING.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub grouping: Option<String>,
+    /// OpenSubsonic `moods` / Vorbis MOOD.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub moods: Vec<String>,
     /// OpenSubsonic: when this release came out.
     #[serde(deserialize_with = "item_date")]
     #[cfg_attr(feature = "ffi", uniffi(default))]

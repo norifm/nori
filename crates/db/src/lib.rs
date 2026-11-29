@@ -143,8 +143,8 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     upgrade::items(&c)?;
     upgrade::downloads(&c)?;
     c.execute_batch(items::TABLE)?;
-
     c.execute_batch(items::DOWNLOADS)?;
+    add_metadata_columns(&c)?;
     c.execute_batch(SCHEMA)?;
     c.execute_batch(SOURCES)?;
     c.execute_batch(favorites::TABLE)?;
@@ -165,6 +165,20 @@ fn connect(path: &str) -> rusqlite::Result<Connection> {
     // that reads before it writes waits its turn (busy_timeout) instead of failing on a write meanwhile.
     c.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     Ok(c)
+}
+
+/// Adds `grouping` and `moods` columns to `items` and `downloads` on databases created before they existed.
+fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
+    for table in ["items", "downloads"] {
+        let have: Vec<String> = c.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
+        if !have.iter().any(|h| h == "grouping") {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN grouping TEXT;"))?;
+        }
+        if !have.iter().any(|h| h == "moods") {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN moods TEXT;"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Deletes this server's obsolete LRC lyrics cache (`lrclib2|` keys), via an index range scan.

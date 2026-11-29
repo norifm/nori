@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS items(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL
   title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
   year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
-  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, name TEXT, song_count INTEGER,
+  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, name TEXT, song_count INTEGER,
   release_types TEXT, is_compilation INTEGER, artist_image_url TEXT, album_count INTEGER,
   title_key BLOB, album_key BLOB, artist_key BLOB, name_key BLOB,
   UNIQUE(server, kind, id));
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts 
   title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
   year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
-  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT,
+  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT,
   PRIMARY KEY(server, id)) WITHOUT ROWID;
 ";
 
@@ -59,9 +59,9 @@ pub fn download_params(song: &Song, ts: i64) -> Vec<Value> {
 
 /// A song's columns, in [`song`]'s order; the query names the table `i`. The last is the source whose
 /// rows it is in: NULL for the connection's own ([`crate::IN_PROFILE`]).
-pub const SONG: &str = "i.id, i.title, i.album, i.artist, i.album_id, i.artist_id, i.cover_art, i.duration, i.track, i.disc_number, i.year, i.genre, i.suffix, i.content_type, i.bit_rate, i.size, i.sampling_rate, i.bit_depth, i.user_rating, i.starred, i.is_external, i.replay_gain, i.artists, i.created, i.play_count, i.played, i.path, i.explicit_status, i.channel_count, i.music_brainz_id, i.bpm, i.comment, nullif(i.server, sid())";
+pub const SONG: &str = "i.id, i.title, i.album, i.artist, i.album_id, i.artist_id, i.cover_art, i.duration, i.track, i.disc_number, i.year, i.genre, i.suffix, i.content_type, i.bit_rate, i.size, i.sampling_rate, i.bit_depth, i.user_rating, i.starred, i.is_external, i.replay_gain, i.artists, i.created, i.play_count, i.played, i.path, i.explicit_status, i.channel_count, i.music_brainz_id, i.bpm, i.comment, i.grouping, i.moods, nullif(i.server, sid())";
 /// An album's columns, in [`album`]'s order, its source last as in [`SONG`].
-pub const ALBUM: &str = "i.id, i.name, i.artist, i.artist_id, i.cover_art, i.song_count, i.duration, i.year, i.genre, i.starred, i.is_external, i.release_types, i.is_compilation, i.user_rating, i.play_count, i.created, i.explicit_status, i.music_brainz_id, nullif(i.server, sid())";
+pub const ALBUM: &str = "i.id, i.name, i.artist, i.artist_id, i.cover_art, i.song_count, i.duration, i.year, i.genre, i.starred, i.is_external, i.release_types, i.is_compilation, i.user_rating, i.play_count, i.created, i.explicit_status, i.music_brainz_id, i.grouping, i.moods, nullif(i.server, sid())";
 /// An artist's columns, in [`artist`]'s order, its source last as in [`SONG`].
 pub const ARTIST: &str = "i.id, i.name, i.cover_art, i.artist_image_url, i.album_count, i.starred, i.is_external, nullif(i.server, sid())";
 
@@ -104,12 +104,14 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
         music_brainz_id: r.get(g(29))?,
         bpm: number(r, g(30))?,
         comment: r.get(g(31))?,
+        grouping: r.get(g(32))?,
+        moods: r.get::<_, Option<String>>(g(33))?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         source: None,
         source_marked: false,
         line: String::new(),
     }
     .dressed();
-    Ok(in_source(song, r.get(g(32))?))
+    Ok(in_source(song, r.get(g(34))?))
 }
 
 /// The album whose [`ALBUM`] columns start at `at`.
@@ -127,13 +129,15 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         genre: r.get(g(8))?,
         starred: flag(r, g(9))?,
         is_external: flag(r, g(10))?,
-        release_types: r.get::<_, Option<String>>(g(11))?.map(|t| t.split(RECORD).map(str::to_string).collect()).unwrap_or_default(),
+        release_types: r.get::<_, Option<String>>(g(11))?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         is_compilation: flag(r, g(12))?,
         user_rating: number(r, g(13))? as u8,
         play_count: number(r, g(14))?,
         created: r.get(g(15))?,
         explicit_status: explicit(number(r, g(16))?),
         music_brainz_id: r.get(g(17))?,
+        grouping: r.get(g(18))?,
+        moods: r.get::<_, Option<String>>(g(19))?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         // Not kept: only an artist's page orders by them, and it reads the server's answer.
         release_date: None,
         original_release_date: None,
@@ -142,7 +146,7 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         subtitle: String::new(),
     }
     .dressed();
-    Ok(in_source(album, r.get(g(18))?))
+    Ok(in_source(album, r.get(g(20))?))
 }
 
 /// The artist whose [`ARTIST`] columns start at `at`.
@@ -247,7 +251,7 @@ impl Item for Song {
     const COLUMNS: &'static [&'static str] = &[
         "title", "album", "artist", "album_id", "artist_id", "cover_art", "duration", "track", "disc_number", "year", "genre", "suffix", "content_type", "bit_rate", "size",
         "sampling_rate", "bit_depth", "user_rating", "starred", "is_external", "replay_gain", "artists", "created", "play_count", "played", "path", "explicit_status",
-        "channel_count", "music_brainz_id", "bpm", "comment",
+        "channel_count", "music_brainz_id", "bpm", "comment", "grouping", "moods",
     ];
     const SORTED: &'static [&'static str] = &["title", "album", "artist"];
     fn id(&self) -> &str {
@@ -289,6 +293,8 @@ impl Item for Song {
             opt(&self.music_brainz_id),
             int(self.bpm),
             opt(&self.comment),
+            opt(&self.grouping),
+            if self.moods.is_empty() { Value::Null } else { Value::Text(self.moods.join(&RECORD.to_string())) },
         ]
     }
 }
@@ -297,7 +303,7 @@ impl Item for Album {
     const KIND: ItemKind = ItemKind::Album;
     const COLUMNS: &'static [&'static str] = &[
         "name", "artist", "artist_id", "cover_art", "song_count", "duration", "year", "genre", "starred", "is_external", "release_types", "is_compilation", "user_rating",
-        "play_count", "created", "explicit_status", "music_brainz_id",
+        "play_count", "created", "explicit_status", "music_brainz_id", "grouping", "moods",
     ];
     const SORTED: &'static [&'static str] = &["name", "artist"];
     fn id(&self) -> &str {
@@ -325,6 +331,8 @@ impl Item for Album {
             opt(&self.created),
             int(explicit_number(self.explicit_status)),
             opt(&self.music_brainz_id),
+            opt(&self.grouping),
+            if self.moods.is_empty() { Value::Null } else { Value::Text(self.moods.join(&RECORD.to_string())) },
         ]
     }
 }

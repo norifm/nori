@@ -115,6 +115,17 @@ export const W = {
   topAlbums: "Top albums",
   topGenres: "Top genres",
   filter: "Filter",
+  filterSongs: "Filter songs",
+  any: "Any",
+  genre: "Genre",
+  year: "Year",
+  grouping: "Grouping",
+  mood: "Mood",
+  releaseType: "Release type",
+  compilation: "Compilation",
+  compilations: "Compilations",
+  notCompilations: "Not compilations",
+  nothingMatchesFilter: "Nothing matches these filters",
   nothingMatches: (q: string) => `Nothing here has “${q}” in its name`,
   /** The album grid's orders, by the server's names (`album_sorts`). */
   albumSorts: {

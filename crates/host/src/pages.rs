@@ -2,7 +2,7 @@
 //! then the server's when it differs. Home's shelves come in the core's order (`browse::home_shelves`),
 //! all that is stored at once (`home::home_kept`), then the server's answers.
 
-use nori_core::browse::{favorites_in_order, home_pinned, home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf};
+use nori_core::browse::{favorites_in_order, home_pinned, home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf, LibraryFacets, LibraryFilter};
 pub use nori_core::home::ShelfItems;
 use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
 use nori_core::cache_policy::{Page, Read};
@@ -24,15 +24,18 @@ pub type PageReader<'a> = dyn FnMut(&mut dyn FnMut(Page)) -> Result<(), NetError
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageAsk {
     /// The albums in `sort`'s order, a page from `offset` (more follow while pages come full); with
-    /// `favorites`, the starred ones only, all on one page (`browse::next_album_page`).
-    Albums { sort: AlbumSort, offset: u32, favorites: bool },
+    /// `favorites`, the starred ones only, all on one page (`browse::next_album_page`). A non-empty `filter`
+    /// queries the offline index (`Core::albums_filtered`).
+    Albums { sort: AlbumSort, offset: u32, favorites: bool, filter: LibraryFilter },
     Artists,
     Playlists,
     /// What the account has starred.
     Favorites,
     /// The songs list in order `sort` (a `browse::song_sorts` name), turned around when `reversed`, only the
-    /// favorites with `favorites`, a page from `offset` (`Client::songs_listed`).
-    Songs { sort: String, reversed: bool, favorites: bool, offset: u32 },
+    /// favorites with `favorites`, narrowed by `filter`, a page from `offset` (`Client::songs_listed_filtered`).
+    Songs { sort: String, reversed: bool, favorites: bool, offset: u32, filter: LibraryFilter },
+    /// The metadata values present in the offline index for filtering Albums (`albums`) or Songs (`!albums`).
+    LibraryFacets { albums: bool },
     /// The genres with songs (`Core::genres_listed`).
     Genres,
     /// A genre's songs, by name.
@@ -91,6 +94,7 @@ pub enum PageGot {
     Playlists(Vec<Playlist>),
     Favorites(Box<Starred>),
     Songs { songs: Vec<Song>, exhausted: bool },
+    LibraryFacets(LibraryFacets),
     Genres(Vec<GenreTile>),
     /// A genre's songs and a cover of them.
     Genre { songs: Vec<Song>, cover: Option<String> },
@@ -197,10 +201,13 @@ impl Handle {
         let pages_in = |source: Option<String>, read: Read, make: &dyn Fn(Page) -> Option<PageGot>| reading(&mut |got| read_pages_in(&self.client, source.clone(), read.clone(), got), make);
         let pages = |read: Read, make: &dyn Fn(Page) -> Option<PageGot>| pages_in(None, read, make);
         match ask {
+            PageAsk::Albums { sort, offset, favorites, filter } if !filter.is_empty() => each(
+                self.core.albums_filtered(sort, false, favorites, filter, offset, ALBUM_PAGE).map(PageGot::Albums).map_err(PageFailed::Stored),
+            ),
             PageAsk::Albums { sort, favorites: true, .. } => {
                 pages(Read::StarredItems, &|p| if let Page::StarredPage { v } = p { Some(PageGot::Albums(favorites_in_order(v.albums, sort, false))) } else { None });
             }
-            PageAsk::Albums { sort, offset, favorites: false } => {
+            PageAsk::Albums { sort, offset, favorites: false, .. } => {
                 let read = Read::AlbumList { kind: sort, size: ALBUM_PAGE as i32, offset: offset as i32, genre: None };
                 pages(read, &|p| if let Page::Albums { v } = p { Some(PageGot::Albums(v)) } else { None });
             }
@@ -223,10 +230,11 @@ impl Handle {
                 Ok(None) => Err(PageFailed::NotDownloaded),
                 Err(e) => Err(PageFailed::Stored(e)),
             }),
-            PageAsk::Songs { sort, reversed, favorites, offset } => each(match block_on(self.client.songs_listed(sort, reversed, favorites, 0, 0, offset)) {
+            PageAsk::Songs { sort, reversed, favorites, offset, filter } => each(match block_on(self.client.songs_listed_filtered(sort, reversed, favorites, filter, offset)) {
                 Ok(p) => Ok(PageGot::Songs { songs: p.songs, exhausted: p.exhausted }),
                 Err(e) => Err(PageFailed::Net(e)),
             }),
+            PageAsk::LibraryFacets { albums } => each(self.core.library_facets(albums).map(PageGot::LibraryFacets).map_err(PageFailed::Stored)),
             PageAsk::Genres => pages(Read::GenreList, &|p| if let Page::Genres { v } = p { Some(PageGot::Genres(self.core.genres_listed(v))) } else { None }),
             PageAsk::Genre(name) => each(match block_on(self.client.genre_songs(name.clone())) {
                 Ok(songs) => Ok(PageGot::Genre { songs, cover: self.core.genre_cover(name).ok().flatten() }),
@@ -377,8 +385,8 @@ mod tests {
 
     #[test]
     fn only_a_first_read_is_sketched() {
-        let albums = |offset| PageAsk::Albums { sort: AlbumSort::Newest, offset, favorites: false };
-        let songs = |offset| PageAsk::Songs { sort: String::new(), reversed: false, favorites: false, offset };
+        let albums = |offset| PageAsk::Albums { sort: AlbumSort::Newest, offset, favorites: false, filter: LibraryFilter::default() };
+        let songs = |offset| PageAsk::Songs { sort: String::new(), reversed: false, favorites: false, offset, filter: LibraryFilter::default() };
         let row = |offset| PageAsk::HomeRow { row: HomeRow::Recent, offset };
         for (ask, want) in [
             (albums(0), Some(Reading::Albums)),

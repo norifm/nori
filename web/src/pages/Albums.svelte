@@ -8,8 +8,10 @@
   import { player } from "../state/player.svelte";
   import { go } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
+  import type { LibraryFacets, LibraryFilter } from "../state/types";
   import { W } from "../words";
   import AlbumGrid from "../ui/AlbumGrid.svelte";
+  import FilterDialog, { facetsOffered, filterChips, filterEmpty, removeFilterField } from "../ui/FilterDialog.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
 
@@ -18,12 +20,18 @@
   let kept = $state("");
   let favorites = $state(false);
   let filter = $state("");
-  void Promise.all([ask<string>("album_sorts"), ask<string>("album_sort")]).then(([all, k]) => {
+  let metaFilter = $state<LibraryFilter>({});
+  let facets = $state<LibraryFacets | null>(null);
+  let filterOpen = $state(false);
+  void Promise.all([ask<string>("album_sorts"), ask<string>("album_sort"), ask<string>("library_facets", true).catch(() => "")]).then(([all, k, f]) => {
     sorts = JSON.parse(all);
     kept = k;
+    if (f) facets = JSON.parse(f);
   });
   const sort = $derived(named || kept);
   const way = $derived(sorts.find((s) => s.name === sort)?.way ?? "");
+  const chips = $derived(filterChips(metaFilter));
+  const showFilter = $derived(facetsOffered(facets, metaFilter));
 
   function choose(s: string) {
     void ask("keep_album_sort", s);
@@ -39,7 +47,7 @@
     </div>
   {/snippet}
   {#if sort}
-    <AlbumGrid {sort} {favorites} {filter} top="albums">
+    <AlbumGrid {sort} {favorites} {filter} {metaFilter} top="albums">
       {#snippet head()}
         <div class="bar">
           <button
@@ -54,9 +62,22 @@
           <button class="chip filter" class:on={favorites} aria-pressed={favorites} onclick={() => (favorites = !favorites)}>
             <Icon name={favorites ? "sealed" : "seal"} />{W.favorites}
           </button>
+          {#if showFilter}
+            <button class="chip filter" class:on={!filterEmpty(metaFilter)} aria-pressed={!filterEmpty(metaFilter)} onclick={() => (filterOpen = true)}>
+              <Icon name="filter-list" />{W.filter}
+            </button>
+          {/if}
+          {#each chips as c (c.field)}
+            <button class="chip on active-filter" onclick={() => (metaFilter = removeFilterField(metaFilter, c.field))}>
+              {c.label}<Icon name="xmark" />
+            </button>
+          {/each}
         </div>
       {/snippet}
     </AlbumGrid>
+  {/if}
+  {#if filterOpen && facets}
+    <FilterDialog albums={true} {facets} filter={metaFilter} onchange={(next) => (metaFilter = next)} close={() => (filterOpen = false)} />
   {/if}
 </Page>
 
@@ -72,6 +93,7 @@
   /* The order raised, the filter quiet until it is on; both edged, so the filter reads as a control. */
   .bar {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     margin: 0 0 18px;
   }

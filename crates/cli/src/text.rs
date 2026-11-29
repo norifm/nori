@@ -1135,7 +1135,7 @@ pub mod hints {
     type Hints = &'static [(&'static str, &'static str)];
     pub const HOME: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("/", "search"), ("1-9", "go"), ("F", "player"), ("?", "keys")];
     pub const LIBRARY: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
-    pub const SORTED: Hints = &[("enter", "open"), ("m", "menu"), ("S", "sort"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
+    pub const SORTED: Hints = &[("enter", "open"), ("m", "menu"), ("S", "sort"), ("T", "filter"), ("[ ]", "section"), ("/", "search"), ("F", "player"), ("?", "keys")];
     pub const OFFER: Hints = &[("enter", "resume"), ("d", "close"), ("/", "search"), ("1-9", "go"), ("?", "keys")];
     pub const HISTORY: Hints = &[("enter", "play"), ("m", "menu"), ("#", "listening stats"), ("c", "clear"), ("?", "keys")];
     pub const STATS: Hints = &[("[ ]", "period"), ("*", "this device, all devices"), ("↑ ↓", "scroll"), ("esc", "back"), ("?", "keys")];
@@ -1182,6 +1182,37 @@ pub const UNREACHABLE: &str = "unreachable";
 pub const SORT_BY: &str = "Sort by";
 /// Over a list showing only the favorites.
 pub const FAVORITES_ONLY: &str = "Favorites only";
+pub const FILTER_ALBUMS: &str = "Filter albums";
+pub const FILTER_SONGS: &str = "Filter songs";
+pub const CLEAR_FILTERS: &str = "Clear filters";
+pub const ANY: &str = "Any";
+pub const COMPILATIONS: &str = "Compilations";
+pub const NOT_COMPILATIONS: &str = "Not compilations";
+pub const NO_METADATA_FILTERS: &str = "No metadata filters in this library";
+
+/// Active metadata filter labels for display in the list header.
+pub fn filter_chips(f: &nori_core::browse::LibraryFilter) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(g) = &f.genre {
+        out.push(g.clone());
+    }
+    if f.year_from > 0 {
+        out.push(if f.year_to > f.year_from { format!("{}–{}", f.year_from, f.year_to) } else { f.year_from.to_string() });
+    }
+    if let Some(g) = &f.grouping {
+        out.push(g.clone());
+    }
+    if let Some(m) = &f.mood {
+        out.push(m.clone());
+    }
+    if let Some(r) = &f.release_type {
+        out.push(r.clone());
+    }
+    if let Some(c) = f.compilation {
+        out.push(if c { COMPILATIONS } else { NOT_COMPILATIONS }.into());
+    }
+    out
+}
 pub const FOR_YOU: &str = "For you";
 pub const SAVE_AS_PLAYLIST: &str = "Save as playlist";
 pub const NEW_PLAYLIST: &str = "New playlist";

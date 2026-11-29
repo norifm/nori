@@ -6,8 +6,9 @@
   import { reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { ui } from "../state/ui.svelte";
-  import type { Song } from "../state/types";
+  import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
   import { W } from "../words";
+  import FilterDialog, { facetsOffered, filterChips, filterEmpty, removeFilterField } from "../ui/FilterDialog.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
@@ -16,15 +17,21 @@
   let sorts = $state<string[]>([]);
   let sort = $state<Sort>();
   let favorites = $state(false);
-  void Promise.all([ask<string>("song_sorts"), ask<string>("song_sort")]).then(([all, kept]) => {
+  let metaFilter = $state<LibraryFilter>({});
+  let facets = $state<LibraryFacets | null>(null);
+  let filterOpen = $state(false);
+  void Promise.all([ask<string>("song_sorts"), ask<string>("song_sort"), ask<string>("library_facets", false).catch(() => "")]).then(([all, kept, f]) => {
     sorts = JSON.parse(all);
     sort = JSON.parse(kept);
+    if (f) facets = JSON.parse(f);
   });
+  const chips = $derived(filterChips(metaFilter));
+  const showFilter = $derived(facetsOffered(facets, metaFilter));
   // Read once the order is known, and again whenever it or the filter changes; not shown before.
   const page = reading("songs", () => {
-    const [by, starred] = [sort, favorites];
+    const [by, starred, filter] = [sort, favorites, metaFilter];
     if (!by) return new Promise<Song[]>(() => {});
-    return read<{ songs: Song[] }>({ kind: "songs", sort: by.name, reversed: by.reversed, favorites: starred }).then((p) => p.songs ?? []);
+    return read<{ songs: Song[] }>({ kind: "songs", sort: by.name, reversed: by.reversed, favorites: starred, filter }).then((p) => p.songs ?? []);
   });
 
   async function choose(name: string) {
@@ -53,9 +60,22 @@
       <button class="chip filter" class:on={favorites} aria-pressed={favorites} onclick={() => (favorites = !favorites)}>
         <Icon name={favorites ? "sealed" : "seal"} />{W.favorites}
       </button>
+      {#if showFilter}
+        <button class="chip filter" class:on={!filterEmpty(metaFilter)} aria-pressed={!filterEmpty(metaFilter)} onclick={() => (filterOpen = true)}>
+          <Icon name="filter-list" />{W.filter}
+        </button>
+      {/if}
+      {#each chips as c (c.field)}
+        <button class="chip on active-filter" onclick={() => (metaFilter = removeFilterField(metaFilter, c.field))}>
+          {c.label}<Icon name="xmark" />
+        </button>
+      {/each}
     </div>
   {/if}
-  {#if page.data?.length}<SongList songs={page.data} kind="Songs" />{:else}<p class="empty">{favorites ? W.noFavoriteSongs : W.noLibrarySongs}</p>{/if}
+  {#if page.data?.length}<SongList songs={page.data} kind="Songs" />{:else}<p class="empty">{!filterEmpty(metaFilter) ? W.nothingMatchesFilter : favorites ? W.noFavoriteSongs : W.noLibrarySongs}</p>{/if}
+  {#if filterOpen && facets}
+    <FilterDialog albums={false} {facets} filter={metaFilter} onchange={(next) => (metaFilter = next)} close={() => (filterOpen = false)} />
+  {/if}
 </Page>
 
 <style>
@@ -66,6 +86,7 @@
   /* As the Albums page's bar: the order raised, the filter quiet until it is on. */
   .bar {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     margin: 0 0 18px;
   }

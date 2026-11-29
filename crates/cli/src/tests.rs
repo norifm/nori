@@ -487,10 +487,11 @@ fn the_library_has_its_places_and_orders() {
     key(&mut a, KeyCode::Char('S'));
     let artist = nori_core::browse::AlbumSort::ArtistRows;
     assert_eq!(a.library.album_sort, artist);
-    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::album_sort_kept(artist)), Cmd::Load(Req::Albums { sort: artist, favorites: false, offset: 0 })]);
+    let no_filter = nori_core::browse::LibraryFilter::default();
+    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::album_sort_kept(artist)), Cmd::Load(Req::Albums { sort: artist, favorites: false, filter: no_filter.clone(), offset: 0 })]);
     a.handle(Msg::Data(albums_req(), Ok(Data::Albums(albums[..1].to_vec()))));
     assert!(a.library.albums.ready().is_none(), "an order left since is not shown");
-    a.handle(Msg::Data(Req::Albums { sort: artist, favorites: false, offset: 0 }, Ok(Data::Albums(albums.clone()))));
+    a.handle(Msg::Data(Req::Albums { sort: artist, favorites: false, filter: no_filter.clone(), offset: 0 }, Ok(Data::Albums(albums.clone()))));
     let s = draw(&mut a, 120, 30);
     let lines: Vec<&str> = s.lines().map(str::trim_end).collect();
     let ann = lines.iter().position(|l| l.trim_start().starts_with("Ann")).unwrap_or_else(|| panic!("{s}"));
@@ -504,11 +505,11 @@ fn the_library_has_its_places_and_orders() {
     // *: only the favorites, in the order chosen; another order keeps them so.
     a.go(View::Albums);
     key(&mut a, KeyCode::Char('*'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: artist, favorites: true, offset: 0 })));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: artist, favorites: true, filter: no_filter.clone(), offset: 0 })));
     key(&mut a, KeyCode::Char('S'));
     let year = orders[2];
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: year, favorites: true, offset: 0 })));
-    a.handle(Msg::Data(Req::Albums { sort: year, favorites: true, offset: 0 }, Ok(Data::Albums(albums[..1].to_vec()))));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: year, favorites: true, filter: no_filter.clone(), offset: 0 })));
+    a.handle(Msg::Data(Req::Albums { sort: year, favorites: true, filter: no_filter.clone(), offset: 0 }, Ok(Data::Albums(albums[..1].to_vec()))));
     assert!(!a.library.album_pages.more(), "the favorites come whole");
     assert!(draw(&mut a, 120, 30).contains("Favorites only   Sort by  Year"));
 
@@ -518,16 +519,55 @@ fn the_library_has_its_places_and_orders() {
     assert!(a.cmds.contains(&Cmd::Load(songs_req())));
     a.cmds.clear();
     key(&mut a, KeyCode::Char('S'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "ARTIST".into(), starred: false, offset: 0 })));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "ARTIST".into(), starred: false, filter: no_filter.clone(), offset: 0 })));
     for _ in 0..6 {
         key(&mut a, KeyCode::Char('S'));
     }
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "TITLE".into(), starred: false, offset: 0 })), "round to the first");
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "TITLE".into(), starred: false, filter: no_filter.clone(), offset: 0 })), "round to the first");
     key(&mut a, KeyCode::Char('*'));
     key(&mut a, KeyCode::Char('S'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "ARTIST".into(), starred: true, offset: 0 })));
-    a.handle(Msg::Data(Req::Songs { sort: "ARTIST".into(), starred: true, offset: 0 }, Ok(Data::Songs(vec![song("1", "Kept", 100)], true))));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "ARTIST".into(), starred: true, filter: no_filter.clone(), offset: 0 })));
+    a.handle(Msg::Data(Req::Songs { sort: "ARTIST".into(), starred: true, filter: no_filter, offset: 0 }, Ok(Data::Songs(vec![song("1", "Kept", 100)], true))));
     assert!(draw(&mut a, 120, 30).contains("Favorites only   Sort by  Artist"));
+}
+
+#[test]
+fn albums_and_songs_filter_by_metadata_and_clear() {
+    use nori_core::browse::{LibraryFacets, LibraryFilter};
+    let mut a = app();
+    a.go(View::Albums);
+    assert!(a.cmds.contains(&Cmd::Load(Req::LibraryFacets { albums: true })), "{:?}", a.cmds);
+    let facets = LibraryFacets {
+        genres: vec!["Jazz".into(), "Rock".into()],
+        years: vec![2020, 1998],
+        groupings: vec!["Live".into()],
+        moods: vec!["Calm".into()],
+        release_types: vec!["Album".into(), "EP".into()],
+        has_compilations: true,
+    };
+    a.handle(Msg::Data(Req::LibraryFacets { albums: true }, Ok(Data::LibraryFacets(facets))));
+    a.cmds.clear();
+    // T opens the metadata filter menu; Enter picks Genre, Down picks Jazz, Enter applies.
+    key(&mut a, KeyCode::Char('T'));
+    let menu = draw(&mut a, 120, 30);
+    assert!(menu.contains("Filter albums") && menu.contains("Genre · Any") && menu.contains("Release type · Any") && menu.contains("Compilation · Any"), "{menu}");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    let want = LibraryFilter { genre: Some("Jazz".into()), ..Default::default() };
+    assert_eq!(a.library.albums_filter, want);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: a.library.album_sort, favorites: false, filter: want.clone(), offset: 0 })));
+    a.handle(Msg::Data(Req::Albums { sort: a.library.album_sort, favorites: false, filter: want, offset: 0 }, Ok(Data::Albums(vec![album("a1", "Kind")]))));
+    let shown = draw(&mut a, 120, 30);
+    assert!(shown.contains("Jazz   Sort by  Title"), "{shown}");
+    // Clear filters from the bottom of the filter menu.
+    key(&mut a, KeyCode::Char('T'));
+    for _ in 0..6 {
+        key(&mut a, KeyCode::Down);
+    }
+    key(&mut a, KeyCode::Enter);
+    assert!(a.library.albums_filter.is_empty());
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Albums { sort: a.library.album_sort, favorites: false, filter: LibraryFilter::default(), offset: 0 })));
 }
 
 #[test]
@@ -2122,12 +2162,12 @@ fn the_main_screens() {
 
 /// The albums' first page in the first order.
 fn albums_req() -> Req {
-    Req::Albums { sort: nori_core::browse::AlbumSort::ByName, favorites: false, offset: 0 }
+    Req::Albums { sort: nori_core::browse::AlbumSort::ByName, favorites: false, filter: Default::default(), offset: 0 }
 }
 
 /// The songs' first page by title.
 fn songs_req() -> Req {
-    Req::Songs { sort: "TITLE".into(), starred: false, offset: 0 }
+    Req::Songs { sort: "TITLE".into(), starred: false, filter: Default::default(), offset: 0 }
 }
 
 /// Home: the queue another device left first, to carry on with or close, as the phone's Continue card;
@@ -3491,7 +3531,7 @@ fn local_files_are_added_with_nothing_to_type() {
 fn pages_are_read_again_once_the_index_fills() {
     let mut a = app();
     a.go(View::Albums);
-    a.handle(Msg::Data(Req::Albums { sort: a.library.album_sort, favorites: false, offset: 0 }, Ok(Data::Albums(Vec::new()))));
+    a.handle(Msg::Data(Req::Albums { sort: a.library.album_sort, favorites: false, filter: Default::default(), offset: 0 }, Ok(Data::Albums(Vec::new()))));
     a.go(View::Home);
     a.cmds.clear();
     a.handle(Msg::Indexed("Offline index: 2 songs, 1 albums, 1 artists".into()));

@@ -57,6 +57,8 @@ pub enum Action {
     Sort,
     /// The list's favorites only, or everything.
     Favorites,
+    /// Metadata filters on the albums or songs list.
+    Filter,
     /// The menu of what is selected, or of the song playing in the full player.
     Menu,
     /// Starts a jam around the selected item.
@@ -204,6 +206,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "i", Action::Jam, "Start a jam with it: it plays, and friends with the link ask for songs", [(Char('i'), N)]),
     b!(List, "S", Action::Sort, "The albums' or the songs' next order", [(Char('S'), S), (Char('S'), N)]),
     b!(List, "*", Action::Favorites, "The albums or songs: only the favorites, or all; the stats: this device or all devices", [(Char('*'), S), (Char('*'), N)]),
+    b!(List, "T", Action::Filter, "Filter albums or songs by genre, year, grouping, mood or type", [(Char('T'), S), (Char('T'), N)]),
     b!(List, "#", Action::Stats, "In History: the listening stats", [(Char('#'), N), (Char('#'), S)]),
     b!(List, "c", Action::ClearHistory, "In History: clear it", [(Char('c'), N)]),
     b!(List, "[ ]", Action::GroupBack, "The library's section, the settings' group, the search's kind or the stats' period, before or after", [(Char('['), N)]),

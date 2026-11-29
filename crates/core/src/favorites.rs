@@ -22,7 +22,7 @@ fn item_kind(kind: Starrable) -> ItemKind {
 /// An item's record, as a favorite kept here holds it.
 pub(crate) enum Record {
     Song(Box<Song>),
-    Album(Album),
+    Album(Box<Album>),
     Artist(Artist),
 }
 
@@ -32,7 +32,7 @@ impl Record {
         let (songs, albums, artists) = records(page);
         match kind {
             Starrable::Song => songs.into_iter().find(|s| s.id == id).map(|s| Record::Song(Box::new(s.clone()))),
-            Starrable::Album => albums.into_iter().find(|a| a.id == id).map(|a| Record::Album(a.clone())),
+            Starrable::Album => albums.into_iter().find(|a| a.id == id).map(|a| Record::Album(Box::new(a.clone()))),
             Starrable::Artist => artists.into_iter().find(|a| a.id == id).map(|a| Record::Artist(a.clone())),
         }
     }

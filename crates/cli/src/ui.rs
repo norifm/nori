@@ -669,17 +669,19 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Genres => (state(&l.genres), false, "genre", "genres"),
         _ => (state(&l.playlists), false, "playlist", "playlists"),
     };
-    let (order, favorites) = match view {
-        View::Albums => (Some(crate::text::album_sort(l.album_sort)), l.albums_favorites),
-        View::Songs => (Some(crate::text::song_sort(&l.song_sort)), l.songs_favorites),
-        _ => (None, false),
+    let (order, favorites, chips) = match view {
+        View::Albums => (Some(crate::text::album_sort(l.album_sort)), l.albums_favorites, crate::text::filter_chips(&l.albums_filter)),
+        View::Songs => (Some(crate::text::song_sort(&l.song_sort)), l.songs_favorites, crate::text::filter_chips(&l.songs_filter)),
+        _ => (None, false, Vec::new()),
     };
+    let filtered = !chips.is_empty();
     let caption = match &loaded {
         Ok(Some(n)) => crate::text::count(*n as u64, one, many) + if more { "+" } else { "" },
         _ => String::new(),
     };
+    let active = if chips.is_empty() { String::new() } else { format!("{}   ", chips.join(" · ")) };
     let only = if favorites { format!("{}   ", crate::text::FAVORITES_ONLY) } else { String::new() };
-    let sort = order.map_or_else(String::new, |o| format!("{only}{}  {o} ", crate::text::SORT_BY));
+    let sort = order.map_or_else(String::new, |o| format!("{active}{only}{}  {o} ", crate::text::SORT_BY));
     put(f, Paragraph::new(spread(vec![Span::styled(caption, t.dim())], Span::styled(sort, t.dim()), area.width as usize)), row_of(area, 0));
     let mut body = below(area, 1);
     if view == View::Artists && l.artists_filter.shown() {
@@ -689,7 +691,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     match loaded {
         Err(e) => return failed(f, body, t, &e),
         Ok(None) => return sketch(f, body, t, shown, reading, false),
-        Ok(Some(_)) if lines.is_empty() && l.artists_filter.shown() && view == View::Artists => return empty(f, body, t, "Nothing matches"),
+        Ok(Some(_)) if lines.is_empty() && ((l.artists_filter.shown() && view == View::Artists) || filtered) => return empty(f, body, t, "Nothing matches"),
         Ok(Some(_)) if lines.is_empty() => return empty(f, body, t, "Nothing here yet"),
         Ok(Some(_)) => {}
     }

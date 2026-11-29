@@ -9,7 +9,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use nori_core::browse::AlbumSort;
+use nori_core::browse::{AlbumSort, LibraryFacets, LibraryFilter};
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::menus::{PageKind, PlaylistEdit};
 use nori_core::offer::Offered;
@@ -38,7 +38,7 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, Card, Credits, Detail, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, Card, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
@@ -627,12 +627,20 @@ pub struct App {
     album_pages: Paged<u32>,
     album_sort: AlbumSort,
     albums_favorites: bool,
+    albums_filter: LibraryFilter,
+    albums_facets: Option<LibraryFacets>,
     /// The songs list's pages, its order (a `browse::song_sorts` name, turned around or not), and whether
     /// only the favorites.
     song_pages: Paged<u32>,
     song_sort: String,
     song_reversed: bool,
     songs_favorites: bool,
+    songs_filter: LibraryFilter,
+    songs_facets: Option<LibraryFacets>,
+    /// Which list the open metadata filter dialog edits (`true`: Albums, `false`: Songs), and the facet
+    /// currently being chosen (None: the facet list).
+    filter_for_albums: bool,
+    filter_picking: Option<String>,
     /// The history's pages: where each starts.
     history_pages: Paged<Option<nori_core::browse::HistoryAfter>>,
     /// The tab Downloads or History was opened from, which Back returns to.
@@ -891,6 +899,30 @@ fn albums_paged(list: &mut Vec<nori_core::Album>, pages: &mut Paged<u32>, sort: 
     pages.ask()
 }
 
+fn filter_chips(f: &LibraryFilter) -> ModelRc<FilterChip> {
+    let mut out = Vec::new();
+    if let Some(g) = &f.genre {
+        out.push(FilterChip { field: "genre".into(), label: g.as_str().into() });
+    }
+    if f.year_from > 0 {
+        let label = if f.year_to > f.year_from { format!("{}–{}", f.year_from, f.year_to) } else { f.year_from.to_string() };
+        out.push(FilterChip { field: "year".into(), label: label.into() });
+    }
+    if let Some(g) = &f.grouping {
+        out.push(FilterChip { field: "grouping".into(), label: g.as_str().into() });
+    }
+    if let Some(m) = &f.mood {
+        out.push(FilterChip { field: "mood".into(), label: m.as_str().into() });
+    }
+    if let Some(r) = &f.release_type {
+        out.push(FilterChip { field: "release_type".into(), label: r.as_str().into() });
+    }
+    if let Some(c) = f.compilation {
+        out.push(FilterChip { field: "compilation".into(), label: if c { "Compilations" } else { "Not compilations" }.into() });
+    }
+    ModelRc::new(VecModel::from(out))
+}
+
 /// The library's Home shelves of `rows`, empty until read.
 fn home_shelves(rows: &[nori_core::settings::HomeRow]) -> Vec<Shelf> {
     let shapes = home_shapes(&rows.iter().map(|&r| row_holds(r)).collect::<Vec<_>>());
@@ -1057,6 +1089,10 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             song_sort: String::new(),
             song_reversed: false,
             songs_favorites: false,
+            songs_filter: LibraryFilter::default(),
+            songs_facets: None,
+            filter_for_albums: true,
+            filter_picking: None,
             history_pages: Paged::new(None),
             place_from: View::Home,
             stats_period: nori_core::browse::StatsPeriod::OPENED,
@@ -1064,6 +1100,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             stats_server: None,
             album_sort: AlbumSort::ByName,
             albums_favorites: false,
+            albums_filter: LibraryFilter::default(),
+            albums_facets: None,
             backdrop: None,
             dyed_on: None,
             page_cover: None,
@@ -1614,11 +1652,22 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_play_chosen_artist, h, |a, shuffle| a.play_chosen_artist(shuffle));
     on!(ui.on_album_sort_chosen, h, |a, at| a.sort_albums(at as usize));
     on!(ui.on_albums_favorites_toggled, h, |a| a.toggle_album_favorites());
+    on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(true));
+    on!(ui.on_albums_filter_removed, h, |a, field| a.remove_meta_filter(true, field.as_str()));
     on!(ui.on_song_sort_chosen, h, |a, at| a.sort_songs(at as usize));
     on!(ui.on_songs_favorites_toggled, h, |a| {
         a.songs_favorites = !a.songs_favorites;
         a.reload_songs();
     });
+    on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(false));
+    on!(ui.on_songs_filter_removed, h, |a, field| a.remove_meta_filter(false, field.as_str()));
+    on!(ui.on_meta_filter_field_opened, h, |a, field| a.pick_meta_filter_field(field.as_str()));
+    on!(ui.on_meta_filter_back, h, |a| {
+        a.filter_picking = None;
+        a.show_meta_filter_dialog();
+    });
+    on!(ui.on_meta_filter_picked, h, |a, value| a.apply_meta_filter_value(value.as_str()));
+    on!(ui.on_meta_filter_cleared, h, |a| a.clear_meta_filter());
     on!(ui.on_shuffle_library, h, |a, albums| a.shuffle_library(albums));
     on!(ui.on_open_place, h, |a, view| a.open_place(view));
     on!(ui.on_open_genre, h, |a, name| a.open_page(PageAsk::Genre(name.into())));
@@ -1857,6 +1906,12 @@ impl App {
                 ui.set_favorites_offered(s.rules().stars);
                 ui.set_library_tabs(library_tabs(&s.rules()));
                 ui.set_can_shuffle(s.rules().account);
+                self.albums_filter = LibraryFilter::default();
+                self.albums_facets = None;
+                self.songs_filter = LibraryFilter::default();
+                self.songs_facets = None;
+                self.filter_picking = None;
+                ui.set_meta_filter_open(false);
                 self.session = Some(s);
                 self.update_plugins();
                 // The last profile's song leaves the screen; the new one's, if it has one, comes with follow.
@@ -2041,9 +2096,10 @@ impl App {
             View::Albums => {
                 self.album_sort = nori_core::browse::album_sort_saved(self.root.app.settings.current().unwrap_or_default().list_prefs);
                 self.show_album_sorts();
+                self.load_facets_if_needed(true);
                 self.album_pages.reset();
-                let (sort, favorites) = (self.album_sort, self.albums_favorites);
-                self.album_pages.ask().map(|offset| Req::Page(PageAsk::Albums { sort, offset, favorites }))
+                let (sort, favorites, filter) = (self.album_sort, self.albums_favorites, self.albums_filter.clone());
+                self.album_pages.ask().map(|offset| Req::Page(PageAsk::Albums { sort, offset, favorites, filter: filter.clone() }))
             }
             View::Shelf => self.row_open(),
             View::Artists => Some(Req::Page(PageAsk::Artists)),
@@ -2058,6 +2114,7 @@ impl App {
                 let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
                 self.song_sort = nori_core::browse::song_sort_saved(lists.clone());
                 self.song_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Songs);
+                self.load_facets_if_needed(false);
                 self.reload_songs();
                 None
             }
@@ -2483,12 +2540,12 @@ impl App {
             Data::Page(got) if matches!(req, Req::Page(PageAsk::HomeRow { .. })) => self.row_page(&req, got),
             Data::Page(PageGot::Albums(v)) => {
                 // Pages of the list, each asked for once the one before came full.
-                let Req::Page(PageAsk::Albums { sort, offset, favorites }) = req else { return };
-                if (sort, favorites) != (self.album_sort, self.albums_favorites) {
+                let Req::Page(PageAsk::Albums { sort, offset, favorites, filter }) = req else { return };
+                if (sort, favorites, &filter) != (self.album_sort, self.albums_favorites, &self.albums_filter) {
                     return;
                 }
-                if let Some(next) = albums_paged(&mut self.lists.albums, &mut self.album_pages, sort, favorites, offset, &v) {
-                    self.on_session(|s| s.load(Req::Page(PageAsk::Albums { sort, offset: next, favorites })));
+                if let Some(next) = albums_paged(&mut self.lists.albums, &mut self.album_pages, sort, favorites && filter.is_empty(), offset, &v) {
+                    self.on_session(|s| s.load(Req::Page(PageAsk::Albums { sort, offset: next, favorites, filter })));
                 }
                 self.narrowed();
             }
@@ -2520,8 +2577,8 @@ impl App {
                 self.show_songs();
             }
             Data::Page(PageGot::Songs { songs: v, exhausted }) => {
-                let Req::Page(PageAsk::Songs { sort, reversed, favorites, offset }) = req else { return };
-                if (sort, reversed, favorites) != (self.song_sort.clone(), self.song_reversed, self.songs_favorites) {
+                let Req::Page(PageAsk::Songs { sort, reversed, favorites, offset, filter }) = req else { return };
+                if (sort, reversed, favorites, &filter) != (self.song_sort.clone(), self.song_reversed, self.songs_favorites, &self.songs_filter) {
                     return;
                 }
                 if !self.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
@@ -2531,6 +2588,19 @@ impl App {
                 self.songs.extend(v);
                 ui.set_more_songs(self.song_pages.more());
                 self.show_songs();
+            }
+            Data::Page(PageGot::LibraryFacets(facets)) => {
+                let Req::Page(PageAsk::LibraryFacets { albums }) = req else { return };
+                if albums {
+                    self.albums_facets = Some(facets);
+                    self.show_album_sorts();
+                } else {
+                    self.songs_facets = Some(facets);
+                    self.show_song_sorts();
+                }
+                if ui.get_meta_filter_open() && self.filter_for_albums == albums {
+                    self.show_meta_filter_dialog();
+                }
             }
             // Page details apply only if that page is still shown.
             Data::Page(PageGot::Album(d)) if shown => {
@@ -2945,6 +3015,10 @@ impl App {
     fn show_album_sorts(&self) {
         let ui = self.ui();
         ui.set_albums_favorites(self.albums_favorites);
+        let offered = self.session.as_ref().is_some_and(|s| s.rules().indexed)
+            && (self.albums_facets.as_ref().is_some_and(|f| !f.is_empty()) || !self.albums_filter.is_empty());
+        ui.set_albums_filter_offered(offered);
+        ui.set_albums_filter_chips(filter_chips(&self.albums_filter));
         let sorts = nori_core::browse::album_sorts();
         ui.set_album_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|&s| SharedString::from(words::album_sort(s))).collect::<Vec<_>>())));
         let way = |s| match nori_core::browse::album_sort_direction(s) {
@@ -2985,7 +3059,7 @@ impl App {
         self.show_album_sorts();
         self.album_pages.reset();
         if let Some(offset) = self.album_pages.ask() {
-            self.load(Req::Page(PageAsk::Albums { sort: self.album_sort, offset, favorites: self.albums_favorites }));
+            self.load(Req::Page(PageAsk::Albums { sort: self.album_sort, offset, favorites: self.albums_favorites, filter: self.albums_filter.clone() }));
         }
     }
 
@@ -2994,6 +3068,10 @@ impl App {
         use nori_core::browse::{song_sort_direction, song_sorts, sort_way, SortDirection};
         let ui = self.ui();
         ui.set_songs_favorites(self.songs_favorites);
+        let offered = self.session.as_ref().is_some_and(|s| s.rules().indexed)
+            && (self.songs_facets.as_ref().is_some_and(|f| !f.is_empty()) || !self.songs_filter.is_empty());
+        ui.set_songs_filter_offered(offered);
+        ui.set_songs_filter_chips(filter_chips(&self.songs_filter));
         let sorts = song_sorts();
         ui.set_song_sorts(ModelRc::new(VecModel::from(sorts.iter().map(|s| SharedString::from(words::song_sort(&s.name))).collect::<Vec<_>>())));
         let way = |name: &str, reversed| match sort_way(song_sort_direction(name.into()), reversed) {
@@ -3027,8 +3105,187 @@ impl App {
         self.show_song_sorts();
         self.song_pages.reset();
         if let Some(offset) = self.song_pages.ask() {
-            self.load(Req::Page(PageAsk::Songs { sort: self.song_sort.clone(), reversed: self.song_reversed, favorites: self.songs_favorites, offset }));
+            self.load(Req::Page(PageAsk::Songs { sort: self.song_sort.clone(), reversed: self.song_reversed, favorites: self.songs_favorites, offset, filter: self.songs_filter.clone() }));
         }
+    }
+
+    fn load_facets_if_needed(&self, albums: bool) {
+        let missing = if albums { self.albums_facets.is_none() } else { self.songs_facets.is_none() };
+        if missing && self.session.as_ref().is_some_and(|s| s.rules().indexed) {
+            self.on_session(|s| s.load(Req::Page(PageAsk::LibraryFacets { albums })));
+        }
+    }
+
+    fn open_meta_filter(&mut self, albums: bool) {
+        self.filter_for_albums = albums;
+        self.filter_picking = None;
+        self.load_facets_if_needed(albums);
+        self.show_meta_filter_dialog();
+        self.ui().set_meta_filter_open(true);
+    }
+
+    fn pick_meta_filter_field(&mut self, field: &str) {
+        self.filter_picking = Some(field.to_string());
+        self.show_meta_filter_dialog();
+    }
+
+    fn show_meta_filter_dialog(&self) {
+        let ui = self.ui();
+        let albums = self.filter_for_albums;
+        let filter = if albums { &self.albums_filter } else { &self.songs_filter };
+        let empty = LibraryFacets::default();
+        let facets = if albums { self.albums_facets.as_ref() } else { self.songs_facets.as_ref() }.unwrap_or(&empty);
+        ui.set_meta_filter_any(!filter.is_empty());
+        if let Some(field) = &self.filter_picking {
+            ui.set_meta_filter_picking(true);
+            let title = match field.as_str() {
+                "genre" => "Genre",
+                "year" => "Year",
+                "grouping" => "Grouping",
+                "mood" => "Mood",
+                "release_type" => "Release type",
+                "compilation" => "Compilation",
+                _ => "Filter",
+            };
+            ui.set_meta_filter_title(title.into());
+            let mut choices = Vec::new();
+            let push = |out: &mut Vec<FilterChoice>, value: &str, label: &str, chosen: bool| {
+                out.push(FilterChoice { value: value.into(), label: label.into(), chosen });
+            };
+            match field.as_str() {
+                "genre" => {
+                    push(&mut choices, "", "Any", filter.genre.is_none());
+                    for g in &facets.genres {
+                        push(&mut choices, g, g, filter.genre.as_deref() == Some(g.as_str()));
+                    }
+                }
+                "year" => {
+                    push(&mut choices, "", "Any", filter.year_from == 0);
+                    for &y in &facets.years {
+                        let s = y.to_string();
+                        push(&mut choices, &s, &s, filter.year_from == y && filter.year_to == y);
+                    }
+                }
+                "grouping" => {
+                    push(&mut choices, "", "Any", filter.grouping.is_none());
+                    for g in &facets.groupings {
+                        push(&mut choices, g, g, filter.grouping.as_deref() == Some(g.as_str()));
+                    }
+                }
+                "mood" => {
+                    push(&mut choices, "", "Any", filter.mood.is_none());
+                    for m in &facets.moods {
+                        push(&mut choices, m, m, filter.mood.as_deref() == Some(m.as_str()));
+                    }
+                }
+                "release_type" => {
+                    push(&mut choices, "", "Any", filter.release_type.is_none());
+                    for r in &facets.release_types {
+                        push(&mut choices, r, r, filter.release_type.as_deref() == Some(r.as_str()));
+                    }
+                }
+                "compilation" => {
+                    push(&mut choices, "", "Any", filter.compilation.is_none());
+                    push(&mut choices, "1", "Compilations", filter.compilation == Some(true));
+                    push(&mut choices, "0", "Not compilations", filter.compilation == Some(false));
+                }
+                _ => {}
+            }
+            ui.set_meta_filter_choices(ModelRc::new(VecModel::from(choices)));
+        } else {
+            ui.set_meta_filter_picking(false);
+            ui.set_meta_filter_title(if albums { "Filter albums" } else { "Filter songs" }.into());
+            let mut rows = Vec::new();
+            let mut add = |field: &str, label: &str, value: Option<String>| {
+                let active = value.is_some();
+                rows.push(FilterRow {
+                    field: field.into(),
+                    label: label.into(),
+                    value: value.unwrap_or_else(|| "Any".into()).into(),
+                    active,
+                });
+            };
+            if !facets.genres.is_empty() || filter.genre.is_some() {
+                add("genre", "Genre", filter.genre.clone());
+            }
+            if !facets.years.is_empty() || filter.year_from > 0 {
+                add("year", "Year", (filter.year_from > 0).then(|| filter.year_from.to_string()));
+            }
+            if !facets.groupings.is_empty() || filter.grouping.is_some() {
+                add("grouping", "Grouping", filter.grouping.clone());
+            }
+            if !facets.moods.is_empty() || filter.mood.is_some() {
+                add("mood", "Mood", filter.mood.clone());
+            }
+            if albums && (!facets.release_types.is_empty() || filter.release_type.is_some()) {
+                add("release_type", "Release type", filter.release_type.clone());
+            }
+            if albums && (facets.has_compilations || filter.compilation.is_some()) {
+                add("compilation", "Compilation", filter.compilation.map(|c| if c { "Compilations" } else { "Not compilations" }.into()));
+            }
+            ui.set_meta_filter_rows(ModelRc::new(VecModel::from(rows)));
+        }
+    }
+
+    fn apply_meta_filter_value(&mut self, value: &str) {
+        let Some(field) = self.filter_picking.take() else { return };
+        let filter = if self.filter_for_albums { &mut self.albums_filter } else { &mut self.songs_filter };
+        let opt = (!value.is_empty()).then(|| value.to_string());
+        match field.as_str() {
+            "genre" => filter.genre = opt,
+            "year" => {
+                let y = value.parse::<u32>().unwrap_or(0);
+                (filter.year_from, filter.year_to) = (y, y);
+            }
+            "grouping" => filter.grouping = opt,
+            "mood" => filter.mood = opt,
+            "release_type" => filter.release_type = opt,
+            "compilation" => filter.compilation = match value {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            },
+            _ => {}
+        }
+        self.show_meta_filter_dialog();
+        if self.filter_for_albums {
+            self.reload_albums();
+        } else {
+            self.reload_songs();
+        }
+    }
+
+    fn remove_meta_filter(&mut self, albums: bool, field: &str) {
+        let filter = if albums { &mut self.albums_filter } else { &mut self.songs_filter };
+        match field {
+            "genre" => filter.genre = None,
+            "year" => (filter.year_from, filter.year_to) = (0, 0),
+            "grouping" => filter.grouping = None,
+            "mood" => filter.mood = None,
+            "release_type" => filter.release_type = None,
+            "compilation" => filter.compilation = None,
+            _ => return,
+        }
+        if self.ui().get_meta_filter_open() && self.filter_for_albums == albums {
+            self.show_meta_filter_dialog();
+        }
+        if albums {
+            self.reload_albums();
+        } else {
+            self.reload_songs();
+        }
+    }
+
+    fn clear_meta_filter(&mut self) {
+        if self.filter_for_albums {
+            self.albums_filter = LibraryFilter::default();
+            self.reload_albums();
+        } else {
+            self.songs_filter = LibraryFilter::default();
+            self.reload_songs();
+        }
+        self.filter_picking = None;
+        self.show_meta_filter_dialog();
     }
 
     /// The library's Shuffle: random albums, each whole (`albums`), or random songs.
@@ -3088,8 +3345,8 @@ impl App {
                 self.song_pages.failed(offset);
                 *offset == 0
             }
-            // A page without its about part is still the page.
-            Req::Page(PageAsk::ArtistAbout(..)) => false,
+            // A page without its about part or facets is still the page.
+            Req::Page(PageAsk::ArtistAbout(..) | PageAsk::LibraryFacets { .. }) => false,
             Req::Page(PageAsk::HomeRow { offset, .. }) => {
                 if let Some(v) = &mut self.row_view {
                     v.pages.failed(offset);
@@ -3130,7 +3387,7 @@ impl App {
                 self.load(Req::Page(PageAsk::History(after)));
             }
         } else if let Some(offset) = self.song_pages.ask() {
-            self.load(Req::Page(PageAsk::Songs { sort: self.song_sort.clone(), reversed: self.song_reversed, favorites: self.songs_favorites, offset }));
+            self.load(Req::Page(PageAsk::Songs { sort: self.song_sort.clone(), reversed: self.song_reversed, favorites: self.songs_favorites, offset, filter: self.songs_filter.clone() }));
         }
     }
 
@@ -5098,6 +5355,8 @@ impl App {
             Msg::Note { text, error } => self.say(&text, error),
             Msg::Indexed(text) => {
                 self.say(&text, false);
+                self.albums_facets = None;
+                self.songs_facets = None;
                 // What was read before a library of files was first scanned had nothing to show.
                 let view = self.ui().get_view();
                 if matches!(view, View::Home | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Favorites) {
@@ -9710,7 +9969,7 @@ pub(crate) mod tests {
         };
         let idle = step(1000);
         ui.set_loading(true);
-        ui.set_sketch(ModelRc::new(VecModel::from(sketch(&Req::Page(PageAsk::Albums { sort: nori_core::browse::AlbumSort::Newest, offset: 0, favorites: false })))));
+        ui.set_sketch(ModelRc::new(VecModel::from(sketch(&Req::Page(PageAsk::Albums { sort: nori_core::browse::AlbumSort::Newest, offset: 0, favorites: false, filter: Default::default() })))));
         let blank = step(1);
         assert!(step(100).as_slice() == blank.as_slice(), "nothing shows inside the quick-load time");
         step(200);

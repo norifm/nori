@@ -120,12 +120,29 @@ pub fn group(entries: &[Entry], pictures: &[String], found: &dyn Fn(&str) -> Opt
             (None, many) => (many.join(", "), None, true),
         };
         let mut genres: HashMap<&str, usize> = HashMap::new();
+        let mut groupings: HashMap<&str, usize> = HashMap::new();
+        let mut moods: Vec<String> = Vec::new();
+        let mut release_types: Vec<String> = Vec::new();
         for e in &songs {
             if let Some(g) = &e.tags.genre {
                 *genres.entry(g).or_default() += 1;
             }
+            if let Some(g) = &e.tags.grouping {
+                *groupings.entry(g).or_default() += 1;
+            }
+            for m in &e.tags.moods {
+                if !moods.iter().any(|x| x.eq_ignore_ascii_case(m)) {
+                    moods.push(m.clone());
+                }
+            }
+            for r in &e.tags.release_types {
+                if !release_types.iter().any(|x| x.eq_ignore_ascii_case(r)) {
+                    release_types.push(r.clone());
+                }
+            }
         }
         let genre = genres.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
+        let grouping = groupings.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
         let year = songs.iter().filter_map(|e| e.tags.year).min().unwrap_or(0);
         let mut seconds = 0;
         for e in &songs {
@@ -151,6 +168,9 @@ pub fn group(entries: &[Entry], pictures: &[String], found: &dyn Fn(&str) -> Opt
                 duration: seconds,
                 year,
                 genre,
+                grouping,
+                moods,
+                release_types,
                 is_compilation: compilation,
                 created: songs.iter().map(|e| e.added.clone()).min(),
                 ..Default::default()
@@ -206,6 +226,8 @@ fn song(e: &Entry, album_id: &str, album: &str, artists: Vec<ArtistRef>, cover: 
         music_brainz_id: t.recording.clone(),
         bpm: t.bpm.unwrap_or(0),
         comment: t.comment.clone(),
+        grouping: t.grouping.clone(),
+        moods: t.moods.clone(),
         ..Default::default()
     }
     .dressed()

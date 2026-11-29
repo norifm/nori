@@ -5,10 +5,13 @@ import android.app.Application
 import androidx.lifecycle.viewModelScope
 import dev.nori.music.ffi.favoritesInOrder
 import dev.nori.music.ffi.library.AlbumSort
+import dev.nori.music.ffi.library.LibraryFacets
+import dev.nori.music.ffi.library.LibraryFilter
 import dev.nori.music.ffi.library.albumSortKept
 import dev.nori.music.ffi.library.albumSortSaved
 import dev.nori.music.ffi.library.albumsExhausted
 import dev.nori.music.ffi.library.artistRows
+import dev.nori.music.ffi.library.libraryFilterEmpty
 import dev.nori.music.ffi.library.songSortKept
 import dev.nori.music.ffi.library.songSortSaved
 import dev.nori.music.ffi.library.SortDirection
@@ -400,6 +403,8 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
     }
 }
 
+private fun emptyLibraryFilter() = LibraryFilter(null, 0u, 0u, null, null, null, null)
+
 /**
  * The album grid: one sort order at a time, pages appended as the list nears its end; with [favorites],
  * the starred albums in that order, all at once. In artist rows, also those albums a row per artist ([rows]).
@@ -415,6 +420,10 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
     val reversed: StateFlow<Boolean> = _reversed
     private val _favorites = MutableStateFlow(false)
     val favorites: StateFlow<Boolean> = _favorites
+    private val _filter = MutableStateFlow(emptyLibraryFilter())
+    val filter: StateFlow<LibraryFilter> = _filter
+    private val _facets = MutableStateFlow<LibraryFacets?>(null)
+    val facets: StateFlow<LibraryFacets?> = _facets
     private val _albums = MutableStateFlow(Grown.empty<Album>())
     val albums: StateFlow<List<Album>> = _albums
     private val _none = MutableStateFlow(false)
@@ -426,7 +435,14 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
     private var rowStarts: List<Int> = emptyList()
     private val pages = Pager(viewModelScope)
 
-    init { loadMore() }
+    init {
+        loadMore()
+        if (nori.rules.indexed) viewModelScope.launch {
+            nori.library.indexVersion.collect {
+                _facets.value = runCatching { nori.library.libraryFacets(albums = true) }.getOrNull()
+            }
+        }
+    }
 
     /** Order [s] tapped: another order in its own way, the same one turned around where it can turn (the core's `sort_picked`). */
     fun pick(s: AlbumSort) {
@@ -444,6 +460,14 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
 
     fun setFavorites(on: Boolean) { _favorites.value = on; reset() }
 
+    fun setFilter(next: LibraryFilter) {
+        if (next == _filter.value) return
+        _filter.value = next
+        reset()
+    }
+
+    fun clearFilter() = setFilter(emptyLibraryFilter())
+
     private fun reset() {
         pages.reset()
         _albums.value = Grown.empty()
@@ -456,10 +480,17 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
     fun loadMore() {
         val sort = _sort.value
         val reversed = _reversed.value
-        if (_favorites.value) return pages.next { loadFavorites(sort, reversed); false }
+        val fav = _favorites.value
+        val filter = _filter.value
+        val filtered = !libraryFilterEmpty(filter)
+        if (fav && !filtered) return pages.next { loadFavorites(sort, reversed); false }
         pages.next {
             val offset = _albums.value.size
-            val read = if (reversed) flow { emit(nori.library.albumsIndexed(sort, true, offset, pageSize)) } else nori.library.albums(sort, pageSize, offset)
+            val read = when {
+                filtered -> flow { emit(nori.library.albumsFiltered(sort, reversed, fav, filter, offset, pageSize)) }
+                reversed -> flow { emit(nori.library.albumsIndexed(sort, true, offset, pageSize)) }
+                else -> nori.library.albums(sort, pageSize, offset)
+            }
             var more = true
             read.collect { page ->
                 val all = _albums.value.from(offset, page)
@@ -605,6 +636,10 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
     val reversed: StateFlow<Boolean> = _reversed
     private val _starred = MutableStateFlow(false)
     val starredOnly: StateFlow<Boolean> = _starred
+    private val _filter = MutableStateFlow(emptyLibraryFilter())
+    val filter: StateFlow<LibraryFilter> = _filter
+    private val _facets = MutableStateFlow<LibraryFacets?>(null)
+    val facets: StateFlow<LibraryFacets?> = _facets
     private val _songs = MutableStateFlow(Grown.empty<Song>())
     val songs: StateFlow<List<Song>> = _songs
     private val _read = MutableStateFlow(false)
@@ -613,7 +648,14 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
     private var years: IntRange? = null
     private val pages = Pager(viewModelScope)
 
-    init { loadMore() }
+    init {
+        loadMore()
+        if (nori.rules.indexed) viewModelScope.launch {
+            nori.library.indexVersion.collect {
+                _facets.value = runCatching { nori.library.libraryFacets(albums = false) }.getOrNull()
+            }
+        }
+    }
 
     fun setYears(range: IntRange?) { if (range != years) { years = range; reset() } }
     /** Order [s] tapped: another order in its own way, the same one turned around (the core's `sort_picked`). */
@@ -627,6 +669,12 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
         reset()
     }
     fun setStarredOnly(on: Boolean) { _starred.value = on; reset() }
+    fun setFilter(next: LibraryFilter) {
+        if (next == _filter.value) return
+        _filter.value = next
+        reset()
+    }
+    fun clearFilter() = setFilter(emptyLibraryFilter())
     private fun reset() { pages.reset(); _songs.value = Grown.empty(); _read.value = false; loadMore() }
 
     fun loadMore() {
@@ -634,8 +682,10 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
         val turned = _reversed.value
         val st = _starred.value
         val y = years
+        val base = _filter.value
+        val effective = if (y != null) base.copy(yearFrom = y.first.toUInt(), yearTo = y.last.toUInt()) else base
         pages.next {
-            val next = nori.library.songsListed(s.name, turned, st, (y?.first ?: 0).toUInt(), (y?.last ?: 0).toUInt(), _songs.value.size.toUInt())
+            val next = nori.library.songsListedFiltered(s.name, turned, st, effective, _songs.value.size.toUInt())
             _songs.value = _songs.value.plus(next.songs)
             _read.value = true
             !next.exhausted

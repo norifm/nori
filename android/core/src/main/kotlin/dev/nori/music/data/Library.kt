@@ -395,9 +395,21 @@ class Library(
     suspend fun songsListed(sort: String, reversed: Boolean, starredOnly: Boolean, yearFrom: UInt, yearTo: UInt, offset: UInt) =
         withContext(Dispatchers.IO) { lifted { client.songsListed(sort, reversed, starredOnly, yearFrom, yearTo, offset) } }
 
+    /** A page of the songs list narrowed by [filter] (the core's `songs_listed_filtered`). */
+    suspend fun songsListedFiltered(sort: String, reversed: Boolean, starredOnly: Boolean, filter: dev.nori.music.ffi.library.LibraryFilter, offset: UInt) =
+        withContext(Dispatchers.IO) { lifted { client.songsListedFiltered(sort, reversed, starredOnly, filter, offset) } }
+
     /** A page of the indexed albums in [sort]'s order turned around, which the server cannot list (the core's `albums_indexed`). */
     suspend fun albumsIndexed(sort: AlbumSort, reversed: Boolean, offset: Int, size: Int): List<Album> =
         withContext(Dispatchers.IO) { core.albumsIndexed(sort, reversed, offset.toUInt(), size.toUInt()) }
+
+    /** A page of the indexed albums narrowed by [starredOnly] and [filter] (the core's `albums_filtered`). */
+    suspend fun albumsFiltered(sort: AlbumSort, reversed: Boolean, starredOnly: Boolean, filter: dev.nori.music.ffi.library.LibraryFilter, offset: Int, size: Int): List<Album> =
+        withContext(Dispatchers.IO) { core.albumsFiltered(sort, reversed, starredOnly, filter, offset.toUInt(), size.toUInt()) }
+
+    /** Metadata filter values present in the offline index for Albums ([albums]) or Songs (![albums]). */
+    suspend fun libraryFacets(albums: Boolean): dev.nori.music.ffi.library.LibraryFacets =
+        withContext(Dispatchers.IO) { core.libraryFacets(albums) }
 
     suspend fun sync(): IngestStats = withContext(Dispatchers.IO) { lifted { client.syncLibrary() } }.also { stats ->
         if (stats != indexed) {

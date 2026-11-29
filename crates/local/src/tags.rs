@@ -30,6 +30,9 @@ pub struct Tags {
     pub disc: Option<u32>,
     pub year: Option<u32>,
     pub genre: Option<String>,
+    pub grouping: Option<String>,
+    pub moods: Vec<String>,
+    pub release_types: Vec<String>,
     /// Tagged as part of a compilation.
     pub compilation: bool,
     pub gain: Option<ReplayGain>,
@@ -182,6 +185,25 @@ fn take(tags: &mut Tags, revision: &MetadataRevision) {
             StandardTag::RecordingYear(y) | StandardTag::ReleaseYear(y) | StandardTag::OriginalReleaseYear(y) => tags.year = tags.year.or(Some(*y as u32)),
             StandardTag::RecordingDate(s) | StandardTag::ReleaseDate(s) => tags.year = tags.year.or_else(|| year_of(s)),
             StandardTag::Genre(s) => tags.genre = tags.genre.take().or_else(|| text(s)),
+            StandardTag::Grouping(s) => tags.grouping = tags.grouping.take().or_else(|| text(s)),
+            StandardTag::Mood(s) => {
+                for part in s.split([';', ',']) {
+                    if let Some(m) = text(part) {
+                        if !tags.moods.iter().any(|x| x.eq_ignore_ascii_case(&m)) {
+                            tags.moods.push(m);
+                        }
+                    }
+                }
+            }
+            StandardTag::MusicBrainzReleaseType(s) => {
+                for part in s.split([';', '/']) {
+                    if let Some(r) = text(part) {
+                        if !tags.release_types.iter().any(|x| x.eq_ignore_ascii_case(&r)) {
+                            tags.release_types.push(r);
+                        }
+                    }
+                }
+            }
             StandardTag::CompilationFlag(on) => tags.compilation = *on,
             StandardTag::ReplayGainTrackGain(s) => gain(tags).track_gain = decibels(s),
             StandardTag::ReplayGainTrackPeak(s) => gain(tags).track_peak = decibels(s),
@@ -227,11 +249,12 @@ mod tests {
 
     #[test]
     fn a_flac_file_reads_its_tags_length_and_picture() {
-        let comments = ["TITLE=Opening", "ARTIST=Ann", "ARTIST=Bo", "ALBUMARTIST=Ann", "ALBUM=First", "TRACKNUMBER=3", "DISCNUMBER=2", "DATE=1997-05-21", "GENRE=Jazz", "COMPILATION=1", "REPLAYGAIN_TRACK_GAIN=-6.20 dB", "REPLAYGAIN_TRACK_PEAK=0.988"];
+        let comments = ["TITLE=Opening", "ARTIST=Ann", "ARTIST=Bo", "ALBUMARTIST=Ann", "ALBUM=First", "TRACKNUMBER=3", "DISCNUMBER=2", "DATE=1997-05-21", "GENRE=Jazz", "GROUPING=Late Night", "MOOD=Relaxed; Atmospheric", "RELEASETYPE=album;live", "COMPILATION=1", "REPLAYGAIN_TRACK_GAIN=-6.20 dB", "REPLAYGAIN_TRACK_PEAK=0.988"];
         let r = read_flac(flac(440.0, &comments, Some(b"\x89PNG"))).unwrap();
         let t = &r.tags;
         assert_eq!((t.title.as_deref(), t.artists.as_slice(), t.album_artist.as_deref(), t.album.as_deref()), (Some("Opening"), &["Ann".to_string(), "Bo".to_string()][..], Some("Ann"), Some("First")));
         assert_eq!((t.track, t.disc, t.year, t.genre.as_deref(), t.compilation), (Some(3), Some(2), Some(1997), Some("Jazz"), true));
+        assert_eq!((t.grouping.as_deref(), t.moods.as_slice(), t.release_types.as_slice()), (Some("Late Night"), &["Relaxed".to_string(), "Atmospheric".to_string()][..], &["album".to_string(), "live".to_string()][..]));
         assert_eq!(t.gain.as_ref().map(|g| (g.track_gain, g.track_peak)), Some((Some(-6.2), Some(0.988))));
         assert_eq!((t.duration_ms, t.sample_rate, t.channels, t.picture), (1000, 8000, 2, true));
         assert_eq!(picture(Box::new(Cursor::new(flac(440.0, &[], Some(b"\x89PNG")))), "flac").as_deref(), Some(&b"\x89PNG"[..]));

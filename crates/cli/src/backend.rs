@@ -189,12 +189,14 @@ impl Msg {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Req {
     Home,
-    /// The albums in a `browse::album_sorts` order, `favorites` only the starred.
-    Albums { sort: nori_core::browse::AlbumSort, favorites: bool, offset: u32 },
+    /// The albums in a `browse::album_sorts` order, `favorites` only the starred, narrowed by `filter`.
+    Albums { sort: nori_core::browse::AlbumSort, favorites: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     Artists,
     Playlists,
-    /// The songs in a `browse::song_sorts` order, `starred` only the favorites.
-    Songs { sort: String, starred: bool, offset: u32 },
+    /// The songs in a `browse::song_sorts` order, `starred` only the favorites, narrowed by `filter`.
+    Songs { sort: String, starred: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
+    /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
+    LibraryFacets { albums: bool },
     /// This device's listening history from where a page left off.
     History(Option<nori_core::browse::HistoryAfter>),
     /// The listening stats of `source`'s plays in `period`; `sync` asks the server account's new plays first.
@@ -242,6 +244,7 @@ pub enum Data {
     Artists(Vec<nori_core::Artist>),
     Playlists(Vec<nori_core::Playlist>),
     Songs(Vec<Song>, bool),
+    LibraryFacets(nori_core::browse::LibraryFacets),
     History(nori_core::browse::HistoryPage),
     /// The listening stats, and how the server account's plays stood when asked for.
     Stats(Box<nori_core::browse::StatsPage>, Option<nori_core::browse::ServerHistory>),
@@ -354,7 +357,7 @@ impl Session {
             let _ = tx.send(Msg::From(id, Box::new(Msg::Data(asked.clone(), r))));
         };
         let ask = match req.clone() {
-            Req::Albums { sort, favorites, offset } => Some(PageAsk::Albums { sort, offset, favorites }),
+            Req::Albums { sort, favorites, filter, offset } => Some(PageAsk::Albums { sort, offset, favorites, filter }),
             Req::Artists => Some(PageAsk::Artists),
             Req::Playlists => Some(PageAsk::Playlists),
             Req::Album(id, source) => Some(PageAsk::Album(id, source)),
@@ -365,7 +368,8 @@ impl Session {
             Req::Mix(id) => Some(PageAsk::Mix(id)),
             Req::Favorites => Some(PageAsk::Favorites),
             // The index's songs in the order asked for (the server's own for a profile that keeps none).
-            Req::Songs { sort, starred, offset } => Some(PageAsk::Songs { sort, reversed: false, favorites: starred, offset }),
+            Req::Songs { sort, starred, filter, offset } => Some(PageAsk::Songs { sort, reversed: false, favorites: starred, offset, filter }),
+            Req::LibraryFacets { albums } => Some(PageAsk::LibraryFacets { albums }),
             Req::History(after) => Some(PageAsk::History(after)),
             Req::Stats { period, source, sync } => Some(PageAsk::Stats { period, source, sync }),
             Req::Downloads => Some(PageAsk::Downloads),
@@ -564,6 +568,7 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool) -> Dat
         PageGot::Playlists(v) => Data::Playlists(v),
         PageGot::Favorites(s) => Data::Favorites(s.songs),
         PageGot::Songs { songs, exhausted } => Data::Songs(songs, exhausted),
+        PageGot::LibraryFacets(f) => Data::LibraryFacets(f),
         PageGot::Album(d) => Data::Album(d),
         PageGot::Artist(d) => Data::Artist(d),
         PageGot::ArtistAbout(a) => Data::ArtistAbout(a),

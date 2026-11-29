@@ -48,6 +48,25 @@ export type PlaylistChoice = { playlist: Playlist; adds: string[]; holds: number
 export type Genre = { name: string; songCount: number; cover?: string };
 /** A decade with songs in the index: its first year. */
 export type Decade = { start: number; songCount: number };
+/** Metadata filter over the Albums grid or Songs list (`browse::LibraryFilter`). */
+export type LibraryFilter = {
+  genre?: string | null;
+  yearFrom?: number;
+  yearTo?: number;
+  grouping?: string | null;
+  mood?: string | null;
+  compilation?: boolean | null;
+  releaseType?: string | null;
+};
+/** Distinct metadata values present in the offline index (`browse::LibraryFacets`). */
+export type LibraryFacets = {
+  genres: string[];
+  years: number[];
+  groupings: string[];
+  moods: string[];
+  releaseTypes: string[];
+  hasCompilations: boolean;
+};
 
 /** A song of the queue the player shows, in play order: its list `index`, who asked for it in a jam. */
 export type QueueSong = Partial<Song> & { index: number; by?: string };

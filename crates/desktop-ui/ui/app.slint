@@ -324,6 +324,27 @@ export struct SettingRow {
     lit: [bool],
 }
 
+// One active metadata filter chip in a library ListBar.
+export struct FilterChip {
+    field: string,
+    label: string,
+}
+
+// One facet row in the metadata filter dialog (Genre, Year, Grouping, Mood, Release type, Compilation).
+export struct FilterRow {
+    field: string,
+    label: string,
+    value: string,
+    active: bool,
+}
+
+// One selectable value inside a facet's choice list.
+export struct FilterChoice {
+    value: string,
+    label: string,
+    chosen: bool,
+}
+
 // One the signed-in account may act as (a channel): its name, what tells it apart, its picture, and whether
 // the account acts as it now.
 export struct IdentityLine {
@@ -2433,6 +2454,10 @@ component ListBar inherits HorizontalLayout {
     in property <string> filter;
     in property <bool> filtered;
     callback filter-toggled();
+    in property <bool> meta-offered;
+    in property <[FilterChip]> meta-chips;
+    callback meta-opened();
+    callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
     height: 34px;
@@ -2499,6 +2524,42 @@ component ListBar inherits HorizontalLayout {
             font-size: 14px;
             font-weight: 500;
             vertical-alignment: center;
+        }
+    }
+    if root.meta-offered: BarPill {
+        raised: root.meta-chips.length > 0;
+        clicked => { root.meta-opened(); }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.filter-list;
+            colour: root.meta-chips.length > 0 ? Theme.accent : Theme.dim;
+            width: 16px;
+            height: 16px;
+        }
+        Text {
+            text: "Filter";
+            color: root.meta-chips.length > 0 ? Theme.text : Theme.dim;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+    for chip in root.meta-chips: BarPill {
+        raised: true;
+        clicked => { root.meta-removed(chip.field); }
+        Text {
+            text: chip.label;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.xmark;
+            colour: Theme.dim;
+            width: 13px;
+            height: 13px;
         }
     }
     if root.shuffle: Rectangle {
@@ -2571,6 +2632,10 @@ component Grid inherits Remembered {
     in property <string> filter;
     in property <bool> filtered;
     callback filter-toggled();
+    in property <bool> meta-offered;
+    in property <[FilterChip]> meta-chips;
+    callback meta-opened();
+    callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
     // More cards may follow: the next page is asked for as the end comes within a screen, or when the cards
@@ -2632,6 +2697,10 @@ component Grid inherits Remembered {
         filter: root.filter;
         filtered: root.filtered;
         filter-toggled => { root.filter-toggled(); }
+        meta-offered: root.meta-offered;
+        meta-chips: root.meta-chips;
+        meta-opened => { root.meta-opened(); }
+        meta-removed(f) => { root.meta-removed(f); }
         shuffle: root.shuffle;
         shuffled => { root.shuffled(); }
     }
@@ -8769,6 +8838,10 @@ export component AppWindow inherits Window {
     // The top pill's library tabs: the sections the profile has.
     in property <LibraryTabs> library-tabs;
     callback albums-favorites-toggled();
+    in property <bool> albums-filter-offered;
+    in property <[FilterChip]> albums-filter-chips;
+    callback albums-filter-opened();
+    callback albums-filter-removed(string);
     // The Songs tab's orders, the way each runs (as `album-sort-ways`), the one in use, and whether it lists
     // only the favorites.
     in property <[string]> song-sorts;
@@ -8777,6 +8850,21 @@ export component AppWindow inherits Window {
     callback song-sort-chosen(int);
     in property <bool> songs-favorites;
     callback songs-favorites-toggled();
+    in property <bool> songs-filter-offered;
+    in property <[FilterChip]> songs-filter-chips;
+    callback songs-filter-opened();
+    callback songs-filter-removed(string);
+    // Metadata filter sheet for Albums and Songs.
+    in-out property <bool> meta-filter-open;
+    in property <string> meta-filter-title;
+    in property <bool> meta-filter-picking;
+    in property <bool> meta-filter-any;
+    in property <[FilterRow]> meta-filter-rows;
+    in property <[FilterChoice]> meta-filter-choices;
+    callback meta-filter-field-opened(string);
+    callback meta-filter-back();
+    callback meta-filter-picked(string);
+    callback meta-filter-cleared();
     // The library's Shuffle, where the account's library is: random albums each whole, or random songs.
     in property <bool> can-shuffle;
     callback shuffle-library(/* albums */ bool);
@@ -9253,7 +9341,7 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.source-list-open || root.source-add-open || root.delete-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.source-list-open || root.source-add-open || root.delete-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
@@ -9274,6 +9362,7 @@ export component AppWindow inherits Window {
         root.login-proxy-open = false;
         root.login-cert-open = false;
         root.login-folders-open = false;
+        root.meta-filter-open = false;
     }
     // A dialog closed: the page's keys come back.
     changed dialog-open => {
@@ -10591,6 +10680,10 @@ export component AppWindow inherits Window {
                             filter: root.favorites-offered ? "Favorites" : "";
                             filtered: root.albums-favorites;
                             filter-toggled => { root.albums-favorites-toggled(); }
+                            meta-offered: root.albums-filter-offered;
+                            meta-chips: root.albums-filter-chips;
+                            meta-opened => { root.albums-filter-opened(); }
+                            meta-removed(f) => { root.albums-filter-removed(f); }
                             width: rows-scroll.width - 2 * root.page-gutter;
                             shuffle: root.can-shuffle;
                             shuffled => { root.shuffle-library(true); }
@@ -10631,6 +10724,10 @@ export component AppWindow inherits Window {
                         filter: root.view == View.albums && root.favorites-offered ? "Favorites" : "";
                         filtered: root.albums-favorites;
                         filter-toggled => { root.albums-favorites-toggled(); }
+                        meta-offered: root.view == View.albums && root.albums-filter-offered;
+                        meta-chips: root.view == View.albums ? root.albums-filter-chips : [];
+                        meta-opened => { root.albums-filter-opened(); }
+                        meta-removed(f) => { root.albums-filter-removed(f); }
                         shuffle: root.view == View.albums && root.can-shuffle;
                         shuffled => { root.shuffle-library(true); }
                         cards: root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
@@ -10876,6 +10973,10 @@ export component AppWindow inherits Window {
                                 filter: root.favorites-offered ? "Favorites" : "";
                                 filtered: root.songs-favorites;
                                 filter-toggled => { root.songs-favorites-toggled(); }
+                                meta-offered: root.songs-filter-offered;
+                                meta-chips: root.songs-filter-chips;
+                                meta-opened => { root.songs-filter-opened(); }
+                                meta-removed(f) => { root.songs-filter-removed(f); }
                                 shuffle: root.can-shuffle;
                                 shuffled => { root.shuffle-library(false); }
                             }
@@ -14211,6 +14312,116 @@ export component AppWindow inherits Window {
                             : "Continue on " + root.scrobbler-kinds[root.scrobbler-adding].name;
                         clicked => { root.scrobbler-sign-in(); }
                     }
+                }
+            }
+        }
+
+        if root.meta-filter-open: Dialog {
+            title: root.meta-filter-title;
+            back: root.meta-filter-picking;
+            went-back => { root.meta-filter-back(); }
+            dismissed => { root.meta-filter-open = false; }
+            if !root.meta-filter-picking: DialogGroup {
+                for r[i] in root.meta-filter-rows: Rectangle {
+                    height: 40px;
+                    border-radius: MenuShape.inner;
+                    background: fr-ta.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        spacing: 10px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: r.label;
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: r.value;
+                            color: r.active ? Theme.accent : Theme.dim;
+                            font-size: 13px;
+                            font-weight: r.active ? 500 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            glyph: Icons.nav-arrow-right;
+                            colour: Theme.dim;
+                            width: 18px;
+                            height: 18px;
+                        }
+                    }
+                    if i < root.meta-filter-rows.length - 1: Rectangle {
+                        x: 10px;
+                        y: parent.height - 1px;
+                        width: parent.width - 20px;
+                        height: 1px;
+                        background: Theme.hairline;
+                    }
+                    fr-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.meta-filter-field-opened(r.field); }
+                    }
+                }
+            }
+            if root.meta-filter-picking: DialogGroup {
+                Flickable {
+                    height: min(filter-choices.preferred-height, 360px);
+                    content-width: self.width;
+                    content-height: filter-choices.preferred-height;
+                    filter-choices := VerticalLayout {
+                        for c[i] in root.meta-filter-choices: Rectangle {
+                            height: 36px;
+                            border-radius: MenuShape.inner;
+                            background: fc-ta.has-hover ? Theme.hover : transparent;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: c.label;
+                                    color: c.chosen ? Theme.text : Theme.text;
+                                    font-size: 13.5px;
+                                    font-weight: c.chosen ? 500 : 400;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if c.chosen: Icon {
+                                    y: (parent.height - self.height) / 2;
+                                    glyph: Icons.check;
+                                    colour: Theme.accent;
+                                    width: 16px;
+                                    height: 16px;
+                                }
+                            }
+                            if i < root.meta-filter-choices.length - 1: Rectangle {
+                                x: 10px;
+                                y: parent.height - 1px;
+                                width: parent.width - 20px;
+                                height: 1px;
+                                background: Theme.hairline;
+                            }
+                            fc-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.meta-filter-picked(c.value); }
+                            }
+                        }
+                    }
+                }
+            }
+            if !root.meta-filter-picking: HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                if root.meta-filter-any: SmallButton {
+                    text: "Clear";
+                    clicked => { root.meta-filter-cleared(); }
+                }
+                SmallButton {
+                    text: "Done";
+                    clicked => { root.meta-filter-open = false; }
                 }
             }
         }
