@@ -73,7 +73,7 @@ The docs for a change go in one of three places:
 |---|---|---|
 | Developer docs | `docs/developers/` in this repository | With the code, in the same commit |
 | User docs | `src/content/docs/docs/` in `norifm/norifm.com` (private) | When a change alters what users see |
-| Internal notes | `TODO.md` and `docs/research/` | Never published |
+| Internal notes | `docs/research/` | Never published |
 
 The writing rules and lint (`docs-lint.py`) live in `norifm/norifm.com` under
 `.claude/skills/writing-docs/`.

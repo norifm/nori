@@ -40,4 +40,4 @@ these pages.
 | [iPod internals](ipod-internals.md) | iPod work | The iPod app: its build, its audio, its limits |
 | [Supporting nori](support.md) | Support page work | The Support page and its payment service |
 
-`TODO.md` lists ideas for later, and `docs/research/` holds research and plans. Neither is published.
+`docs/research/` holds research and plans and is never published.

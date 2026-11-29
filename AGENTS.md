@@ -122,8 +122,7 @@ wanted, as a commit in that repository. Write and review every doc with the `wri
 in `norifm/norifm.com` (`.claude/skills/writing-docs/`).
 
 Besides the developer docs, this repository keeps what development needs, never published: decisions
-the owner asked to save, research and plans. `TODO.md` lists ideas for later, built only when the owner
-asks; `docs/research/plugins.md` is the plugin plan.
+the owner asked to save, research and plans (`docs/research/plugins.md` is the plugin plan).
 
 ## Boundaries
 
