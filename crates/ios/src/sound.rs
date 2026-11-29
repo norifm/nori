@@ -4,12 +4,14 @@
 use std::ffi::c_char;
 
 use nori_core::profiles::{device_rows, output_port, sheet, ChoiceKind, OutputPort};
+use nori_core::client::NetResult;
+use nori_core::settings::SoundError;
 use nori_core::settings_store::SoundTool;
-use nori_core::client::Client;
+use nori_core::transport::{block_on, NetError};
 use nori_core::{AutoEqEntry, Core};
 use serde_json::{json, Value};
 
-use crate::pages::owned;
+use crate::pages::{action, owned};
 use crate::output::route_key;
 use crate::session::{c_text, server, with_session};
 
@@ -99,17 +101,19 @@ fn browse_json(core: &Core, query: String) -> Value {
     })
 }
 
-/// Fetches `entry`'s curve. `Ok(None)`: AutoEQ has none, and the core hides the entry from now on.
-fn curve(client: &Client, entry: AutoEqEntry) -> Result<Option<String>, ()> {
-    nori_core::transport::block_on(client.autoeq_curve(entry)).map_err(|_| ())
-}
+const ERROR_NO_FILTERS: i32 = 19;
 
-/// 1 curve applied, 0 AutoEQ has none for it, -1 the request failed.
-fn fetched(r: Result<Option<String>, ()>, apply: impl FnOnce(String) -> bool) -> i32 {
-    match r {
-        Ok(Some(text)) => i32::from(apply(text)),
-        Ok(None) => 0,
-        Err(()) => -1,
+/// The action's value is true when applied and false when AutoEQ has no curve for the entry.
+fn fetched(result: NetResult<Option<String>>, apply: impl FnOnce(String) -> Option<Result<(), SoundError>>) -> *mut c_char {
+    match result {
+        Ok(Some(text)) => match apply(text) {
+            Some(Ok(())) => action(Ok(true)),
+            Some(Err(SoundError::NoFilters)) => owned(&json!({ "error": ERROR_NO_FILTERS })),
+            Some(Err(SoundError::Db(reason))) => action(Err::<bool, _>(NetError::Db { reason })),
+            None => std::ptr::null_mut(),
+        },
+        Ok(None) => action(Ok(false)),
+        Err(error) => action(Err::<bool, _>(error)),
     }
 }
 
@@ -197,7 +201,7 @@ pub unsafe extern "C" fn nori_ios_device_assign(
 
 /// Fetches AutoEQ curve (name, source, form, target, path) and saves it as `output`'s own sound,
 /// loaded at once when it is the output playing. Blocks on the network: call it off the main thread.
-/// 1 kept, 0 AutoEQ has no curve for it, -1 the request failed.
+/// The action value says whether a curve was applied.
 ///
 /// # Safety
 /// Every string is NUL-terminated UTF-8.
@@ -209,23 +213,19 @@ pub unsafe extern "C" fn nori_ios_device_adopt(
     form: *const c_char,
     target: *const c_char,
     path: *const c_char,
-) -> i32 {
+) -> *mut c_char {
     let output = c_text(output);
     let entry = unsafe { entry_of(name, source, form, target, path) };
     let live = output == route_key();
-    let Some((client, _)) = server() else { return 0 };
+    let Some((client, _)) = server() else { return std::ptr::null_mut() };
     let name = entry.name.clone();
-    let got = curve(&client, entry);
-    with_session(|s| {
-        fetched(got, |text| match s.core.device_adopt(output.clone(), name, text, live) {
-            Ok(effect) => {
-                s.device_effect(&output, effect);
-                true
-            }
-            Err(_) => false,
+    fetched(block_on(client.autoeq_curve(entry)), |text| {
+        with_session(|s| {
+            let effect = s.core.device_adopt(output.clone(), name, text, live)?;
+            s.device_effect(&output, effect);
+            Ok(())
         })
     })
-    .unwrap_or(0)
 }
 
 /// Takes `output` out of the list with whatever was chosen for it.
@@ -265,20 +265,19 @@ pub unsafe extern "C" fn nori_ios_autoeq_browse(query: *const c_char) -> *mut c_
     with_session(|s| owned(&browse_json(&s.core, query))).unwrap_or(std::ptr::null_mut())
 }
 
-/// Downloads the AutoEQ list now. Blocks on the network: call it off the main thread. The headphones
-/// kept, or -1 when the request failed.
+/// Downloads the AutoEQ list now. Blocks on the network. The action's value is the count kept.
 #[no_mangle]
-pub extern "C" fn nori_ios_autoeq_update() -> i32 {
-    let Some((client, core)) = server() else { return -1 };
-    match nori_core::transport::block_on(client.autoeq_update(true, false)) {
-        // None: a download already running; the count is what is kept so far.
-        Ok(n) => n.or_else(|| core.autoeq_count().ok()).map_or(0, |n| n as i32),
-        Err(_) => -1,
-    }
+pub extern "C" fn nori_ios_autoeq_update() -> *mut c_char {
+    let Some((client, core)) = server() else { return std::ptr::null_mut() };
+    action(block_on(client.autoeq_update(true, false)).and_then(|count| match count {
+        Some(n) => Ok(n),
+        // An update is already running.
+        None => core.autoeq_count().map_err(Into::into),
+    }))
 }
 
-/// Fetches AutoEQ curve (name, source, form, target, path) and makes it the current sound, as
-/// Android's browser does. Blocks on the network. 1 applied, 0 AutoEQ has none, -1 the request failed.
+/// Fetches an AutoEQ curve and applies it to the current sound. Blocks on the network.
+/// The action value says whether a curve was applied.
 ///
 /// # Safety
 /// Every string is NUL-terminated UTF-8.
@@ -289,24 +288,17 @@ pub unsafe extern "C" fn nori_ios_autoeq_apply(
     form: *const c_char,
     target: *const c_char,
     path: *const c_char,
-) -> i32 {
+) -> *mut c_char {
     let entry = unsafe { entry_of(name, source, form, target, path) };
-    let Some((client, _)) = server() else { return 0 };
-    let got = curve(&client, entry);
-    with_session(|s| {
-        fetched(got, |text| {
-            match s.core.session.settings.sound_tool(SoundTool::Import { text }) {
-                Ok(change) => {
-                    if let Some(change) = change {
-                        s.applied(change.effect);
-                    }
-                    true
-                }
-                Err(_) => false,
+    let Some((client, _)) = server() else { return std::ptr::null_mut() };
+    fetched(block_on(client.autoeq_curve(entry)), |text| {
+        with_session(|s| {
+            if let Some(change) = s.core.session.settings.sound_tool(SoundTool::Import { text })? {
+                s.applied(change.effect);
             }
+            Ok(())
         })
     })
-    .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -380,10 +372,18 @@ mod tests {
     }
 
     #[test]
-    fn a_curve_answer_maps_to_kept_missing_or_failed() {
-        assert_eq!(fetched(Ok(Some("x".into())), |_| true), 1);
-        assert_eq!(fetched(Ok(Some("x".into())), |_| false), 0);
-        assert_eq!(fetched(Ok(None), |_| unreachable!()), 0);
-        assert_eq!(fetched(Err(()), |_| unreachable!()), -1);
+    fn missing_curves_and_failed_curves_have_different_answers() {
+        fn answer(p: *mut c_char) -> Value {
+            let v = serde_json::from_str(&c_text(p)).unwrap();
+            unsafe { crate::nori_ios_free(p) };
+            v
+        }
+        assert_eq!(answer(fetched(Ok(Some("x".into())), |_| Some(Ok(()))))["value"], true);
+        assert_eq!(answer(fetched(Ok(None), |_| unreachable!()))["value"], false);
+        let invalid = answer(fetched(Ok(Some("x".into())), |_| Some(Err(SoundError::NoFilters))));
+        assert_eq!(invalid["error"], ERROR_NO_FILTERS);
+        let denied = answer(fetched(Err(NetError::Http { status: 403 }), |_| unreachable!()));
+        assert_eq!(denied["error"], crate::account::LOGIN_HTTP);
+        assert_eq!(denied["detail"], "HTTP 403 (access denied)");
     }
 }

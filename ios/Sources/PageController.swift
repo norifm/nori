@@ -373,8 +373,13 @@ class PageController: TablePage {
             save.addAction { [weak self] in
                 guard let token = self?.token else { return }
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let made = name.withCString { taken(nori_ios_save_list(token, $0)) }
-                    DispatchQueue.main.async { Toast.show(made.map(Say.playlistCreated) ?? Say.failed) }
+                    let result: Result<String, BridgeFailure> = name.withCString { takeAction(nori_ios_save_list(token, $0)) }
+                    DispatchQueue.main.async {
+                        switch result {
+                        case .success(let name): Toast.show(Say.playlistCreated(name))
+                        case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotCreatePlaylist))
+                        }
+                    }
                 }
             }
             return [save]
@@ -396,13 +401,13 @@ class PageController: TablePage {
                 b = GlyphButton(Glyph.draw(act == 2 ? Iconoir.checkCircle : Iconoir.download, 24), Say.downloadEntry(Int(act), line["n"] ?? 0), quiet: true)
                 b.addAction { [weak self] in
                     guard let self else { return }
-                    PageController.download(act, n: line["n"] ?? 0, from: self) { nori_ios_download_act(token, $0) }
+                    PageController.download(act, n: line["n"] ?? 0, from: self) { .success(Int(nori_ios_download_act(token, $0))) }
                 }
             case 1:
                 b = GlyphButton(Glyph.draw(Iconoir.download, 24), Say.downloadEverything, quiet: true)
                 b.addAction { [weak self] in
                     guard let self else { return }
-                    PageController.download(0, n: 0, from: self) { act in arg.withCString { nori_ios_collection_download_act(kind, $0, act) } }
+                    PageController.download(0, n: 0, from: self) { act in arg.withCString { takeAction(nori_ios_collection_download_act(kind, $0, act)) } }
                 }
             case 2:
                 b = GlyphButton(Glyph.queue, Say.addToQueue, quiet: true)
@@ -427,20 +432,24 @@ class PageController: TablePage {
 
     /// Runs download act `act` off the main thread, a removal of `n` only after a yes; a removal says how
     /// many and has pages read again.
-    static func download(_ act: Int32, n: Int, from host: UIViewController, run: @escaping (Int32) -> Int32) {
+    static func download(_ act: Int32, n: Int, from host: UIViewController, run: @escaping (Int32) -> Result<Int, BridgeFailure>) {
         guard act == 2 else { return perform(act, run: run) }
         let ask = Sheet(Say.removeDownloadsTitle(n), Say.removeDownloadsNote(n))
         ask.add(Say.remove, glyph: Glyph.draw(Iconoir.trash, 20), destructive: true) { perform(act, run: run) }
         ask.show(from: host)
     }
 
-    private static func perform(_ act: Int32, run: @escaping (Int32) -> Int32) {
+    private static func perform(_ act: Int32, run: @escaping (Int32) -> Result<Int, BridgeFailure>) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let done = run(act)
-            guard act == 2 else { return }
+            let result = run(act)
             DispatchQueue.main.async {
-                Toast.show(Say.downloadsRemoved(Int(done)))
-                NotificationCenter.default.post(name: .noriDownloads, object: nil)
+                switch result {
+                case .success(let count) where act == 2:
+                    Toast.show(Say.downloadsRemoved(count))
+                    NotificationCenter.default.post(name: .noriDownloads, object: nil)
+                case .success: break
+                case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotDownload))
+                }
             }
         }
     }
@@ -684,10 +693,12 @@ class PageController: TablePage {
             let token = self.token
             action = UIContextualAction(style: .destructive, title: Say.remove) { [weak self] _, _, done in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let ok = nori_ios_playlist_edit(token, index, NORI_EDIT_REMOVE) == 1
+                    let result: Result<Bool, BridgeFailure> = takeAction(nori_ios_playlist_edit(token, index, NORI_EDIT_REMOVE))
                     DispatchQueue.main.async {
-                        done(ok)
-                        if ok { self?.reload() } else { Toast.show(Say.failed) }
+                        switch result {
+                        case .success: done(true); self?.reload()
+                        case .failure(let error): done(false); Toast.show(Say.failure(error, during: Say.couldNotEditPlaylist))
+                        }
                     }
                 }
             }
@@ -733,8 +744,9 @@ class PageController: TablePage {
         }
         // The download entries need the songs (stored, else the server's): read off the main thread.
         DispatchQueue.global(qos: .userInitiated).async {
-            let raw = item.external ? nil : item.ref.withCString { nori_ios_collection_download_entries(kind, $0) }
-            let entries = takenJSON(raw) as? [[String: Int]] ?? []
+            let downloads: Result<[[String: Int]], BridgeFailure> = item.external || !Core.shared.rules.downloads
+                ? .success([])
+                : item.ref.withCString { takeAction(nori_ios_collection_download_entries(kind, $0)) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 let sheet = Sheet(item.title, item.subtitle.isEmpty ? nil : item.subtitle, cover: item.cover)
@@ -744,8 +756,13 @@ class PageController: TablePage {
                 sheet.add(Say.shuffle, glyph: Glyph.draw(Iconoir.shuffle, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 1) } }
                 sheet.add(Say.playNext, glyph: Glyph.draw(Iconoir.playlistPlay, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 1) } }
                 sheet.add(Say.addToQueue, glyph: Glyph.draw(Iconoir.playlist, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 0) } }
-                PageController.add(entries, to: sheet, from: self) { act in
-                    item.ref.withCString { nori_ios_collection_download_act(kind, $0, act) }
+                switch downloads {
+                case .success(let entries):
+                    PageController.add(entries, to: sheet, from: self) { act in
+                        item.ref.withCString { takeAction(nori_ios_collection_download_act(kind, $0, act)) }
+                    }
+                case .failure(let error):
+                    Toast.show(Say.failure(error, during: Say.couldNotLoadSongs))
                 }
                 if kind != NORI_PAGE_PLAYLIST && !item.external && Core.shared.rules.stars {
                     let on = Core.shared.isFavorite(item)
@@ -763,7 +780,7 @@ class PageController: TablePage {
 
     /// Download entries (`nori_ios_download_entries`) as lines of `sheet`; `run` does one off the main
     /// thread and answers the songs it touched. A removal says how many and has pages read again.
-    static func add(_ entries: [[String: Int]], to sheet: Sheet, from host: UIViewController, run: @escaping (Int32) -> Int32) {
+    static func add(_ entries: [[String: Int]], to sheet: Sheet, from host: UIViewController, run: @escaping (Int32) -> Result<Int, BridgeFailure>) {
         // Two entries: partly downloaded, so removal names how many it gives back.
         let partly = entries.count > 1
         for e in entries {
@@ -780,9 +797,12 @@ class PageController: TablePage {
         let ask = Sheet(Say.deleteNamed(playlist.title) + "?")
         ask.add(Say.deleteNamed(playlist.title), glyph: Glyph.draw(Iconoir.trash, 20), destructive: true) { [weak self] in
             DispatchQueue.global(qos: .userInitiated).async {
-                let ok = playlist.ref.withCString { nori_ios_playlist_delete($0) } == 1
+                let result: Result<Bool, BridgeFailure> = playlist.ref.withCString { takeAction(nori_ios_playlist_delete($0)) }
                 DispatchQueue.main.async {
-                    if ok { self?.reload() } else { Toast.show(Say.failed) }
+                    switch result {
+                    case .success: self?.reload()
+                    case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotDeletePlaylist))
+                    }
                 }
             }
         }

@@ -11,6 +11,8 @@ use nori_core::remote::Discovery;
 use nori_core::rules::QueueMoment;
 use nori_core::settings::SavedServer;
 use nori_core::settings::StoredPrefs;
+use nori_core::transport::NetError;
+use nori_core::PlaybackError;
 use nori_engine::{AudioOutput, Event, State};
 use nori_host::session::{Note, Open, Out, Said, Session};
 use nori_host::Level;
@@ -31,7 +33,7 @@ pub const REPORT_SONG: i32 = 2;
 pub const REPORT_LOOPED: i32 = 3;
 /// A seek or jump landed, or a position tick. [`Report::ms`] is the position.
 pub const REPORT_POSITION: i32 = 4;
-/// A song or the output failed. [`Report::id`] may be empty; [`Report::text`] is the message.
+/// Playback failed. [`Report::flag`] is the NORI_PLAYBACK_* code, [`Report::text`] the diagnostic.
 pub const REPORT_ERROR: i32 = 5;
 /// The music changed output. [`Report::text`] is the device name.
 pub const REPORT_OUTPUT: i32 = 6;
@@ -39,7 +41,8 @@ pub const REPORT_OUTPUT: i32 = 6;
 pub const REPORT_BUFFERING: i32 = 7;
 /// Playback stopped by itself. [`Report::jumps`] is the play number.
 pub const REPORT_STOPPED: i32 = 8;
-/// Something done or failed, for a status line. [`Report::text`] is a short English note.
+/// A note. [`Report::flag`] is its code, [`Report::index`] its count or failure code, and
+/// [`Report::text`] the failure detail.
 pub const REPORT_NOTE: i32 = 9;
 /// The server answered (`flag` 1) or did not (`flag` 0, [`Report::text`] is why).
 pub const REPORT_REACHABLE: i32 = 10;
@@ -61,8 +64,7 @@ pub const REPORT_AWAKE: i32 = 17;
 pub const REPORT_REMOTE: i32 = 18;
 /// Another device set the volume; the app sets the system's. [`Report::ms`] is it in thousandths.
 pub const REPORT_VOLUME: i32 = 19;
-/// A jam joined (`flag` 1: the guest profile is the active one, to open) or not (`flag` 0: [`Report::index`]
-/// is why, a `NORI_LOGIN_*` code, [`Report::text`] its detail).
+/// A jam join result. [`Report::flag`] is the NORI_JAM_* code.
 pub const REPORT_JAM_JOINED: i32 = 20;
 /// The jam left: `flag` 1 when the profile to go back to is the active one (to open), 0 when there is none.
 pub const REPORT_JAM_LEFT: i32 = 21;
@@ -164,10 +166,6 @@ fn deliver_one(said: Said) {
         Said::Engine(Event::LongPause | Event::Focus(_)) | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden => return,
         _ => {}
     }
-    emit(&said);
-}
-
-fn emit(said: &Said) {
     emit_packed(pack(said));
 }
 
@@ -221,7 +219,7 @@ fn state_code(s: State) -> i32 {
     }
 }
 
-fn pack(said: &Said) -> Packed {
+fn pack(said: Said) -> Packed {
     let mut p = Packed {
         kind: REPORT_NOTE,
         state: 0,
@@ -233,7 +231,7 @@ fn pack(said: &Said) -> Packed {
         text: c(""),
     };
     match said {
-        Said::Engine(e) => pack_event(&mut p, e),
+        Said::Engine(e) => pack_event(&mut p, &e),
         Said::Lyrics(now) => {
             p.kind = REPORT_LYRICS;
             p.id = c(&now.song().map(|k| k.text().into_owned()).unwrap_or_default());
@@ -244,9 +242,9 @@ fn pack(said: &Said) -> Packed {
         }
         Said::Note(n) => {
             p.kind = REPORT_NOTE;
-            let (code, count, detail) = note(n);
+            let (code, value, detail) = note(n);
             p.flag = code;
-            p.index = count;
+            p.index = value;
             p.text = c(&detail);
         }
         Said::Reachable(Ok(())) => {
@@ -275,7 +273,7 @@ fn pack(said: &Said) -> Packed {
         }
         Said::Curve(n) => {
             p.kind = REPORT_CURVE;
-            let (output, curve, offer) = match n {
+            let (output, curve, offer) = match &n {
                 CurveNotice::Offer { output, entry } => (output, &entry.name, true),
                 CurveNotice::Applied { output, curve, .. } => (output, curve, false),
             };
@@ -315,7 +313,15 @@ fn pack_event(p: &mut Packed, e: &Event) {
             p.ms = *ms;
             p.jumps = *jumps;
         }
-        Event::Error { id, message, .. } => {
+        Event::Error { id, kind, message } => {
+            p.flag = match kind {
+                PlaybackError::Output => 1,
+                PlaybackError::Network => 2,
+                PlaybackError::Source => 3,
+                PlaybackError::Audio => 4,
+                PlaybackError::MissingFile => 5,
+                PlaybackError::Other => 6,
+            };
             p.kind = REPORT_ERROR;
             p.id = c(&id.as_ref().map(|k| k.text().into_owned()).unwrap_or_default());
             p.text = c(message);
@@ -377,24 +383,29 @@ pub const NOTE_INDEX_STOPPED: i32 = 13;
 pub const NOTE_DONE: i32 = 14;
 pub const NOTE_CURVE_FAILED: i32 = 16;
 
-/// A note as its code, a count where it has one, and the failure's English detail for the log.
-fn note(n: &Note) -> (i32, i32, String) {
+/// A note's code, count or failure code, and any failure detail.
+fn note(n: Note) -> (i32, i32, String) {
     let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
     match n {
-        Note::Queued { next: true, songs } => (NOTE_QUEUED_NEXT, count(*songs), String::new()),
-        Note::Queued { next: false, songs } => (NOTE_QUEUED_LAST, count(*songs), String::new()),
+        Note::Queued { next: true, songs } => (NOTE_QUEUED_NEXT, count(songs), String::new()),
+        Note::Queued { next: false, songs } => (NOTE_QUEUED_LAST, count(songs), String::new()),
         Note::NothingToPlay => (NOTE_NOTHING_TO_PLAY, 0, String::new()),
-        Note::SongsFailed(e) => (NOTE_SONGS_FAILED, 0, e.to_string()),
+        Note::SongsFailed(e) => failed_note(NOTE_SONGS_FAILED, e),
         Note::NothingToPutBack => (NOTE_NOTHING_TO_PUT_BACK, 0, String::new()),
-        Note::Downloading(n) => (NOTE_DOWNLOADING, count(*n), String::new()),
-        Note::DownloadFailed(e) => (NOTE_DOWNLOAD_FAILED, 0, e.to_string()),
-        Note::StarFailed(e) => (NOTE_STAR_FAILED, 0, e.to_string()),
+        Note::Downloading(n) => (NOTE_DOWNLOADING, count(n), String::new()),
+        Note::DownloadFailed(e) => failed_note(NOTE_DOWNLOAD_FAILED, e.into()),
+        Note::StarFailed(e) => failed_note(NOTE_STAR_FAILED, e),
         Note::Indexing => (NOTE_INDEXING, 0, String::new()),
         Note::Indexed(t) => (NOTE_INDEXED, count(t.songs as usize), String::new()),
-        Note::IndexStopped(e) => (NOTE_INDEX_STOPPED, 0, e.to_string()),
+        Note::IndexStopped(e) => failed_note(NOTE_INDEX_STOPPED, e),
         Note::Done(_) => (NOTE_DONE, 0, String::new()),
-        Note::CurveFailed(e) => (NOTE_CURVE_FAILED, 0, e.to_string()),
+        Note::CurveFailed(e) => failed_note(NOTE_CURVE_FAILED, e),
     }
+}
+
+fn failed_note(note: i32, error: NetError) -> (i32, i32, String) {
+    let (code, detail) = crate::account::fail(error);
+    (note, code, detail.unwrap_or_default())
 }
 
 /// The output went away or the system took the audio: the engine's answer. Called from the shim's
@@ -838,6 +849,38 @@ mod tests {
         Report, ReportFn, REPORT_ERROR, REPORT_POSITION, REPORT_SONG, REPORT_STATE, REPORT_VOLUME,
         STATE_PAUSED, STATE_PLAYING,
     };
+
+    #[test]
+    fn playback_reports_distinguish_output_and_audio_failures() {
+        use nori_core::PlaybackError;
+        let codes: Vec<_> = [PlaybackError::Output, PlaybackError::Network, PlaybackError::Source,
+            PlaybackError::Audio, PlaybackError::MissingFile, PlaybackError::Other]
+            .into_iter()
+            .map(|kind| {
+                let p = super::pack(super::Said::Engine(super::Event::Error {
+                    id: None, kind, message: "diagnostic".into(),
+                }));
+                assert_eq!(p.kind, REPORT_ERROR);
+                p.flag
+            })
+            .collect();
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn failed_notes_report_the_cause() {
+        use nori_core::{transport::{FailureKind, NetError}, CoreError};
+        use super::{pack, Note, Said};
+        let p = pack(Said::Note(Note::SongsFailed(NetError::Transport {
+            kind: FailureKind::Timeout, detail: None,
+        })));
+        assert_eq!((p.flag, p.index), (super::NOTE_SONGS_FAILED, crate::account::LOGIN_TIMEOUT));
+        let p = pack(Said::Note(Note::DownloadFailed(CoreError::Db {
+            reason: "storage is full".into(),
+        })));
+        assert_eq!((p.flag, p.index), (super::NOTE_DOWNLOAD_FAILED, crate::account::LOGIN_DATABASE));
+        assert_eq!(p.text.to_str().unwrap(), "storage is full");
+    }
 
     struct Sink {
         got: Mutex<Vec<Rec>>,

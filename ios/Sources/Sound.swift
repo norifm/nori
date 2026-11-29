@@ -259,19 +259,24 @@ final class DevicePage: TablePage {
             let (code, profile): (Int32, String) = indexPath.row < fixed.count
                 ? (fixed[indexPath.row].code, "")
                 : (3, profiles[indexPath.row - fixed.count])
-            run(curve: false) { key.withCString { k in profile.withCString { p in nori_ios_device_assign(k, code, p) } } }
+            run(curve: false) {
+                let kept = key.withCString { k in profile.withCString { p in nori_ios_device_assign(k, code, p) } }
+                return kept == 1 ? .success(true) : .failure(BridgeFailure(code: nil, detail: nil))
+            }
         case 1 where indexPath.row < curves.count:
             let c = curves[indexPath.row]
-            run(curve: true) { key.withCString { k in c.withC { f in nori_ios_device_adopt(k, f[0], f[1], f[2], f[3], f[4]) } } }
+            run(curve: true) {
+                key.withCString { k in c.withC { f in takeAction(nori_ios_device_adopt(k, f[0], f[1], f[2], f[3], f[4])) } }
+            }
         case 1 where listed > 0:
             navigationController?.pushViewController(AutoEqPage(for: output), animated: true)
         case 1:
             busy(self, true)
             DispatchQueue.global(qos: .userInitiated).async {
-                let n = nori_ios_autoeq_update()
+                let result: Result<Int, BridgeFailure> = takeAction(nori_ios_autoeq_update())
                 DispatchQueue.main.async {
                     busy(self, false)
-                    if n < 0 { Toast.show(Say.failed) }
+                    if case .failure(let error) = result { Toast.show(Say.failure(error, during: Say.couldNotUpdateAutoEQ)) }
                     self.load()
                 }
             }
@@ -281,18 +286,17 @@ final class DevicePage: TablePage {
         }
     }
 
-    /// Runs a choice off the main thread, then goes back to the list. `curve`: the door answers 0 when
-    /// AutoEQ has no curve, rather than for a choice not kept.
-    private func run(curve: Bool, _ choose: @escaping () -> Int32) {
+    /// Runs a choice off the main thread, then goes back to the list when it takes effect.
+    private func run(curve: Bool, _ choose: @escaping () -> Result<Bool, BridgeFailure>) {
         busy(self, true)
         DispatchQueue.global(qos: .userInitiated).async {
             let kept = choose()
             DispatchQueue.main.async {
                 busy(self, false)
                 switch kept {
-                case 1: self.navigationController?.popViewController(animated: true)
-                case 0 where curve: Toast.show(Say.autoeqNoCurve); self.load()
-                default: Toast.show(Say.failed)
+                case .success(true): self.navigationController?.popViewController(animated: true)
+                case .success(false): Toast.show(Say.autoeqNoCurve); self.load()
+                case .failure(let error): Toast.show(Say.failure(error, during: curve ? Say.couldNotApplyCurve : Say.failed))
                 }
             }
         }
@@ -385,10 +389,10 @@ final class AutoEqPage: TablePage, UISearchBarDelegate {
     @objc private func download() {
         busy(self, true)
         DispatchQueue.global(qos: .userInitiated).async {
-            let n = nori_ios_autoeq_update()
+            let result: Result<Int, BridgeFailure> = takeAction(nori_ios_autoeq_update())
             DispatchQueue.main.async {
                 busy(self, false)
-                if n < 0 { Toast.show(Say.failed) }
+                if case .failure(let error) = result { Toast.show(Say.failure(error, during: Say.couldNotUpdateAutoEQ)) }
                 self.query(self.asked)
             }
         }
@@ -434,25 +438,25 @@ final class AutoEqPage: TablePage, UISearchBarDelegate {
         let key = output?.key
         busy(self, true)
         DispatchQueue.global(qos: .userInitiated).async {
-            let kept: Int32 = c.withC { f in
-                guard let key else { return nori_ios_autoeq_apply(f[0], f[1], f[2], f[3], f[4]) }
-                return key.withCString { nori_ios_device_adopt($0, f[0], f[1], f[2], f[3], f[4]) }
+            let kept: Result<Bool, BridgeFailure> = c.withC { f in
+                guard let key else { return takeAction(nori_ios_autoeq_apply(f[0], f[1], f[2], f[3], f[4])) }
+                return key.withCString { takeAction(nori_ios_device_adopt($0, f[0], f[1], f[2], f[3], f[4])) }
             }
             DispatchQueue.main.async {
                 busy(self, false)
                 switch kept {
-                case 1 where key == nil:
+                case .success(true) where key == nil:
                     Toast.show(Say.autoeqApplied(c.name))
-                case 1:
+                case .success(true):
                     // Back past the device page to the list, which shows the new choice.
                     if let list = self.navigationController?.viewControllers.first(where: { $0 is SoundPage }) {
                         self.navigationController?.popToViewController(list, animated: true)
                     }
-                case 0:
+                case .success(false):
                     Toast.show(Say.autoeqNoCurve)
                     self.query(self.asked)
-                default:
-                    Toast.show(Say.failed)
+                case .failure(let error):
+                    Toast.show(Say.failure(error, during: Say.couldNotApplyCurve))
                 }
             }
         }

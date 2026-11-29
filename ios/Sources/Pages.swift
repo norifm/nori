@@ -115,6 +115,9 @@ final class ItemCell: UITableViewCell {
         case "song" where item.progress != nil:
             let p = item.progress!
             line = Say.downloading(percent: p.percent, speed: p.speed, left: p.left)
+        case "song" where item.downloadFailure != nil:
+            let failure = item.downloadFailure!
+            line = Say.downloadFailure(failure.kind, failure.detail)
         case "song":
             line = numbered ? (item.seconds > 0 ? Fmt.clock(ms: item.seconds * 1000) : "")
                 : [item.subtitle, item.seconds > 0 ? Fmt.clock(ms: item.seconds * 1000) : ""].filter { !$0.isEmpty }.joined(separator: " · ")

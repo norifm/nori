@@ -33,6 +33,7 @@ enum Say {
         case NORI_PAIR_FAILED_OWN: return "That is this iPod's own code."
         case NORI_PAIR_FAILED_UNAVAILABLE: return "This profile doesn't pair: devices signed in to one server find each other."
         case NORI_PAIR_FAILED_UNREACHABLE: return "Can't reach \(who). Is it on this network, with remote control on?"
+        case NORI_PAIR_FAILED_INCOMPATIBLE: return "\(atStart) uses an incompatible version of nori. Update both devices."
         case NORI_PAIR_FAILED_TIMED_OUT: return "\(atStart) didn't answer in time."
         default: return "\(atStart) turned the code down. Paste the one it shows now."
         }
@@ -152,28 +153,68 @@ enum Say {
     }
     static func albums(_ n: Int) -> String { n == 1 ? "1 album" : "\(n) albums" }
 
-    static func note(_ code: Int32, _ count: Int) -> String? {
+    static func note(_ code: Int32, _ count: Int, _ detail: String = "") -> String? {
         switch code {
         case NORI_NOTE_QUEUED_NEXT: return "Playing next: \(songs(count))"
         case NORI_NOTE_QUEUED_LAST: return "Added to the queue: \(songs(count))"
         case NORI_NOTE_NOTHING_TO_PLAY: return "Nothing to play"
-        case NORI_NOTE_SONGS_FAILED: return "Could not load the songs"
+        case NORI_NOTE_SONGS_FAILED: return failure(Int32(clamping: count), detail, during: couldNotLoadSongs)
         case NORI_NOTE_NOTHING_TO_PUT_BACK: return "Nothing to put back"
         case NORI_NOTE_DOWNLOADING: return "Downloading \(songs(count))"
-        case NORI_NOTE_DOWNLOAD_FAILED: return "Could not download"
-        case NORI_NOTE_STAR_FAILED: return "Could not change the favorite"
+        case NORI_NOTE_DOWNLOAD_FAILED: return failure(Int32(clamping: count), detail, during: couldNotDownload)
+        case NORI_NOTE_STAR_FAILED: return failure(Int32(clamping: count), detail, during: "Could not change the favorite")
         case NORI_NOTE_INDEXING: return "Filling the offline index…"
         case NORI_NOTE_INDEXED: return "Offline index: \(songs(count))"
-        case NORI_NOTE_INDEX_STOPPED: return "The offline index stopped"
-        case NORI_NOTE_CURVE_FAILED: return "Could not fetch the sound curve for these headphones"
+        case NORI_NOTE_INDEX_STOPPED: return failure(Int32(clamping: count), detail, during: "The offline index stopped")
+        case NORI_NOTE_CURVE_FAILED: return failure(Int32(clamping: count), detail, during: couldNotFetchCurve)
         default: return nil
         }
     }
 
     static let waitingForServer = "Waiting for the server…"
 
-    static func playbackError(_ detail: String) -> String {
-        detail.isEmpty ? "This song could not be played" : "This song could not be played: \(detail)"
+    static func playbackError(_ kind: Int32) -> String {
+        switch kind {
+        case NORI_PLAYBACK_OUTPUT: return "The audio output could not play."
+        case NORI_PLAYBACK_NETWORK: return "Could not reach the server to play this song."
+        case NORI_PLAYBACK_SOURCE: return "Could not read this song from its source."
+        case NORI_PLAYBACK_AUDIO: return "This song’s audio is unsupported or damaged."
+        case NORI_PLAYBACK_MISSING: return "This song could not be found."
+        default: return "This song could not be played."
+        }
+    }
+
+    static let couldNotLoadSongs = "Could not load the songs"
+    static let couldNotDownload = "Could not download"
+    static let couldNotAddToPlaylist = "Could not add to the playlist"
+    static let couldNotCreatePlaylist = "Could not create the playlist"
+    static let couldNotEditPlaylist = "Could not edit the playlist"
+    static let couldNotDeletePlaylist = "Could not delete the playlist"
+    static let couldNotFetchCurve = "Could not fetch the sound curve"
+    static let couldNotApplyCurve = "Could not apply the sound curve"
+    static let couldNotUpdateAutoEQ = "Could not download the AutoEQ list"
+
+    static func failure(_ error: BridgeFailure, during action: String) -> String {
+        guard let code = error.code else { return action }
+        return failure(code, error.detail, during: action)
+    }
+
+    private static func failure(_ code: Int32, _ detail: String?, during action: String) -> String {
+        let cause = code == NORI_LOGIN_NOT_SUBSONIC ? "The server returned an invalid response." : failure(code, detail)
+        return "\(action). \(cause)"
+    }
+
+    static func downloadFailure(_ kind: Int32, _ detail: String?) -> String {
+        switch kind {
+        case NORI_DOWNLOAD_AUTHENTICATION: return "Sign in again to download."
+        case NORI_DOWNLOAD_FORBIDDEN: return "This account cannot download this song."
+        case NORI_DOWNLOAD_NOT_FOUND: return "This song could not be found."
+        case NORI_DOWNLOAD_NETWORK: return "Could not reach the server to download."
+        case NORI_DOWNLOAD_TIMEOUT: return "The download timed out."
+        case NORI_DOWNLOAD_STORAGE: return "Could not save the download."
+        case NORI_DOWNLOAD_HTTP: return failure(NORI_LOGIN_HTTP, detail, during: couldNotDownload)
+        default: return couldNotDownload
+        }
     }
 
     /// A failure code from login or a page read.
@@ -184,11 +225,19 @@ enum Say {
         case NORI_LOGIN_UNREACHABLE: return "Nothing is answering at that address. Is the port right, and is the server running?"
         case NORI_LOGIN_TIMEOUT: return "The server did not answer in time."
         case NORI_LOGIN_CERTIFICATE: return "The server's certificate was not accepted."
-        case NORI_LOGIN_HTTP: return "HTTP \(detail ?? "")"
+        case NORI_LOGIN_IO:
+            if let detail, !detail.isEmpty { return detail }
+            return "The network request failed."
+        case NORI_LOGIN_HTTP:
+            guard let detail, !detail.isEmpty else { return "The server returned an HTTP error." }
+            return "The server returned \(detail)."
+        case NORI_ERROR_NO_FILTERS: return "The sound curve has no usable filters."
         case NORI_LOGIN_PASSWORD: return "Wrong user name or password."
         case NORI_LOGIN_FORBIDDEN: return "This user is not allowed to do that."
         case NORI_LOGIN_NOT_SUBSONIC: return "That address answered, but not like a Subsonic server. Check the URL."
-        case NORI_LOGIN_DATABASE: return detail.map { "The database: \($0)" } ?? "The database would not open."
+        case NORI_LOGIN_DATABASE:
+            guard let detail, !detail.isEmpty else { return "Could not access the database." }
+            return "Database error. \(detail)"
         case NORI_LOGIN_CLEARTEXT: return "Cleartext HTTP was refused; use https://"
         case NORI_LOGIN_METERED: return "This server is set to Wi-Fi only."
         case NORI_LOGIN_PROXY: return "The proxy is host:port, SOCKS5 only. Its login goes in its user and password fields."
@@ -197,7 +246,7 @@ enum Say {
         case NORI_LOGIN_PROXY_NO_ROUTE: return "The proxy could not reach the server. Check the server's address."
         default:
             if let detail, !detail.isEmpty { return detail }
-            return "The server did not answer."
+            return "The request could not be completed."
         }
     }
 
@@ -279,6 +328,7 @@ enum Say {
     static let nothingPlaying = "Nothing playing"
     static let lookingForLyrics = "Looking for lyrics…"
     static let noLyrics = "No lyrics for this song"
+    static let lyricsFailed = "Could not look up lyrics"
     static let noServer = "No profile yet"
     static let noServerDetail = "Add one in Settings → Profiles."
     static let couldNotLoad = "Could not load this page"
@@ -717,7 +767,17 @@ enum Say {
     static let notAnInvite = "That is not a jam invite. Paste the whole link the host sent you."
     static let ownJam = "That's your own jam"
     static let jamInviteEnded = "This jam has ended"
-    static func jamJoinFailed(_ why: String) -> String { "Couldn't join the jam (\(why))" }
+    static func jamJoinFailed(_ kind: Int32, code: Int32, detail: String) -> String {
+        switch kind {
+        case NORI_JAM_OWN: return ownJam
+        case NORI_JAM_INVALID_INVITE: return notAnInvite
+        case NORI_JAM_UNSUPPORTED_RELAY: return "This server does not support the nori jam relay."
+        case NORI_JAM_BROWSER_LAN: return "Local network jams require the nori app."
+        case NORI_JAM_INVALID_REPLY: return "The jam host returned an invalid reply."
+        case NORI_JAM_LOCAL: return "Could not set up the local jam connection."
+        default: return failure(code, detail, during: "Could not join the jam")
+        }
+    }
     static let leaveJam = "Leave"
     static let jamLeft = "You left the jam"
     static let curveOffered = "Tune the sound for these headphones?"

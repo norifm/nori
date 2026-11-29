@@ -217,6 +217,25 @@ int32_t nori_ios_pair(const char *link);
 #define NORI_PAIR_FAILED_UNREACHABLE 3
 #define NORI_PAIR_FAILED_TIMED_OUT 4
 #define NORI_PAIR_FAILED_REFUSED 5
+#define NORI_PAIR_FAILED_INCOMPATIBLE 6
+
+/// Playback failure kinds (`NORI_REPORT_ERROR` index).
+#define NORI_PLAYBACK_OUTPUT 1
+#define NORI_PLAYBACK_NETWORK 2
+#define NORI_PLAYBACK_SOURCE 3
+#define NORI_PLAYBACK_AUDIO 4
+#define NORI_PLAYBACK_MISSING 5
+#define NORI_PLAYBACK_OTHER 6
+
+/// Per-song download failure kinds.
+#define NORI_DOWNLOAD_AUTHENTICATION 1
+#define NORI_DOWNLOAD_FORBIDDEN 2
+#define NORI_DOWNLOAD_NOT_FOUND 3
+#define NORI_DOWNLOAD_NETWORK 4
+#define NORI_DOWNLOAD_TIMEOUT 5
+#define NORI_DOWNLOAD_STORAGE 6
+#define NORI_DOWNLOAD_HTTP 7
+#define NORI_DOWNLOAD_OTHER 8
 /// Forgets paired device `id`.
 void nori_ios_forget(const char *id);
 
@@ -295,8 +314,8 @@ char *nori_ios_page_actions(uint64_t token, int32_t kind, int32_t refreshable);
 int32_t nori_ios_history_clear(void);
 /// Draws mix `id` again. Blocks.
 void nori_ios_mix_refresh(const char *id);
-/// Plays the library shuffled: whole random albums (1) or random songs. Blocks; 1 when it plays.
-int32_t nori_ios_shuffle_library(int32_t albums);
+/// Plays the library shuffled: whole random albums (1) or random songs. Blocks; JSON action result to free.
+char *nori_ios_shuffle_library(int32_t albums);
 /// Saves list `token` as a playlist named after `title` (the mix's name); the name it took, to free, or
 /// NULL. Blocks.
 char *nori_ios_save_list(uint64_t token, const char *title);
@@ -315,7 +334,7 @@ void nori_ios_play_collection(int32_t kind, const char *id, int32_t shuffle);
 void nori_ios_enqueue_collection(int32_t kind, const char *id, int32_t next);
 /// Download entries for an album, playlist or artist by id (a card's menu); as the list doors. Block.
 char *nori_ios_collection_download_entries(int32_t kind, const char *id);
-int32_t nori_ios_collection_download_act(int32_t kind, const char *id, int32_t act);
+char *nori_ios_collection_download_act(int32_t kind, const char *id, int32_t act);
 
 /// Song 1, album 2, artist 3, by its item's `ref`.
 void nori_ios_star(int32_t kind, const char *id, int32_t on);
@@ -458,9 +477,9 @@ char *nori_ios_output_look(void);
 char *nori_ios_device_sheet(const char *output);
 /// `profile` names a saved profile for choice 3. 1 when kept.
 int32_t nori_ios_device_assign(const char *output, int32_t choice, const char *profile);
-/// Saves an AutoEQ curve as `output`'s sound. Blocks on the network. 1 kept, 0 no curve, -1 failed.
-int32_t nori_ios_device_adopt(const char *output, const char *name, const char *source,
-                              const char *form, const char *target, const char *path);
+/// Saves an AutoEQ curve as `output`'s sound. Blocks on the network; JSON action result to free.
+char *nori_ios_device_adopt(const char *output, const char *name, const char *source,
+                            const char *form, const char *target, const char *path);
 void nori_ios_device_forget(const char *output);
 /// The answer to the last AutoEQ report (NORI_REPORT_CURVE): the curve offered applied, or the one applied undone.
 void nori_ios_curve_answer(void);
@@ -469,11 +488,11 @@ void nori_ios_analyse_downloads(void);
 
 /// The AutoEQ list's hits, JSON to free: {short, count, hits: [{name, source, form, target, path}]}.
 char *nori_ios_autoeq_browse(const char *query);
-/// Downloads the AutoEQ list. Blocks on the network. The headphones kept, or -1.
-int32_t nori_ios_autoeq_update(void);
-/// Makes an AutoEQ curve the current sound. Blocks on the network. 1 applied, 0 no curve, -1 failed.
-int32_t nori_ios_autoeq_apply(const char *name, const char *source, const char *form,
-                              const char *target, const char *path);
+/// Downloads the AutoEQ list. Blocks on the network; JSON action result to free.
+char *nori_ios_autoeq_update(void);
+/// Makes an AutoEQ curve the current sound. Blocks on the network; JSON action result to free.
+char *nori_ios_autoeq_apply(const char *name, const char *source, const char *form,
+                            const char *target, const char *path);
 
 /// The song menu (crates/ios/src/menu.rs). A song is (list token, index); the playing song is kept as
 /// a one-song list first. Doors marked "blocks" are called off the main thread.
@@ -487,18 +506,17 @@ char *nori_ios_song_menu(uint64_t token, int32_t index, int32_t starred, int32_t
 int32_t nori_ios_song_act(uint64_t token, int32_t index, int32_t action, int32_t on);
 /// The server's link to the song, to free; NULL when none. Blocks.
 char *nori_ios_song_share(uint64_t token, int32_t index);
-/// Playlist edits; a playlist is named by its item's `ref`. Block; 1 when done, 2 when the playlist is
-/// one source's and takes only that source's songs.
-int32_t nori_ios_playlist_add(uint64_t token, int32_t index, const char *playlist);
-int32_t nori_ios_playlist_create(uint64_t token, int32_t index, const char *name);
-int32_t nori_ios_queue_playlist_add(const char *playlist);
-int32_t nori_ios_queue_playlist_create(const char *name);
+/// Playlist edits; a playlist is named by its item's `ref`. Block; JSON action result to free.
+char *nori_ios_playlist_add(uint64_t token, int32_t index, const char *playlist);
+char *nori_ios_playlist_create(uint64_t token, int32_t index, const char *name);
+char *nori_ios_queue_playlist_add(const char *playlist);
+char *nori_ios_queue_playlist_create(const char *name);
 /// What a song of a playlist list offers to change, as bits (0 unless the account may change it), and one done.
 #define NORI_EDIT_MOVE_UP 1
 #define NORI_EDIT_MOVE_DOWN 2
 #define NORI_EDIT_REMOVE 4
 int32_t nori_ios_playlist_edits(uint64_t token, int32_t index);
-int32_t nori_ios_playlist_edit(uint64_t token, int32_t index, int32_t edit);
+char *nori_ios_playlist_edit(uint64_t token, int32_t index, int32_t edit);
 /// A tap on a song row: plays the list from it, or keeps the playing song going (1: open the player).
 int32_t nori_ios_tap_song(uint64_t token, int32_t index);
 /// A song row's swipe to the left (left 1) or right, by the swipeLeft/swipeRight settings: -1 nothing.
@@ -508,7 +526,7 @@ int32_t nori_ios_tap_song(uint64_t token, int32_t index);
 #define NORI_SWIPE_UNFAVORITE 3
 #define NORI_SWIPE_DOWNLOAD 4
 int32_t nori_ios_row_swipe(int32_t left, int32_t starred);
-int32_t nori_ios_playlist_delete(const char *playlist);
+char *nori_ios_playlist_delete(const char *playlist);
 /// The sleep timer (the core's): its choices as JSON to free [{minutes, end, songs}], and one set (all
 /// zeros: off).
 char *nori_ios_sleep_choices(void);
@@ -598,6 +616,19 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 #define NORI_LOGIN_PROXY_UNREACHABLE 15
 #define NORI_LOGIN_PROXY_LOGIN 16
 #define NORI_LOGIN_PROXY_NO_ROUTE 17
+#define NORI_LOGIN_IO 18
+#define NORI_ERROR_NO_FILTERS 19
+
+/// Jam join report codes (`NORI_REPORT_JAM_JOINED` flag).
+#define NORI_JAM_REQUEST 0
+#define NORI_JAM_JOINED 1
+#define NORI_JAM_ENDED 2
+#define NORI_JAM_INVALID_INVITE 3
+#define NORI_JAM_UNSUPPORTED_RELAY 4
+#define NORI_JAM_BROWSER_LAN 5
+#define NORI_JAM_INVALID_REPLY 6
+#define NORI_JAM_LOCAL 7
+#define NORI_JAM_OWN 8
 
 /// What the open profile offers, as JSON to free, NULL with none: {asks, account, sections: [the library's
 /// sections, as the core's LibrarySection numbers, in order]}. A jam guest's asks the host for what it

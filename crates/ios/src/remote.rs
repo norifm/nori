@@ -182,7 +182,8 @@ fn pair_error_code(e: PairError) -> i32 {
         PairError::NotACode => 0,
         PairError::Own => 1,
         PairError::Unavailable => 2,
-        PairError::Incompatible | PairError::Unreachable => 3,
+        PairError::Unreachable => 3,
+        PairError::Incompatible => 6,
         PairError::TimedOut => 4,
         PairError::Refused => 5,
     }

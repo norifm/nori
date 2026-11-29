@@ -11,7 +11,9 @@ use nori_core::browse::{album_sort_direction, album_sort_kept, album_sort_saved,
 use nori_core::cache_policy::{Page, Read};
 use nori_core::home::HomePlace;
 use nori_core::numbers::{self, POINT};
-use nori_core::client::Starrable;
+use nori_core::client::{NetResult, Starrable};
+use nori_core::transfers::DownloadFailure;
+use nori_core::transport::{HttpStatus, NetError};
 use nori_core::menus::{download_entries, page_actions, playlist_edits, DownloadAct, PageAction, PageKind, PlaylistEdit, SongDownload};
 use nori_core::pages::release_groups;
 use nori_core::mixes::board::{MixLookup, MixTile, FAVOURITES_MIX};
@@ -223,18 +225,27 @@ fn with_source_marks(s: &nori_host::session::Session, mut v: Value) -> Value {
 }
 
 fn send_error(token: u64, e: &nori_core::transport::NetError) {
-    send(token, &failure(e));
+    send(token, &failure(e.clone()));
 }
 
 /// A failure as a page's answer says it: its code and detail.
-fn failure(e: &nori_core::transport::NetError) -> Value {
-    let (code, detail) = crate::account::fail(e.clone());
+fn failure(e: NetError) -> Value {
+    let (code, detail) = crate::account::fail(e);
     json!({ "error": code, "detail": detail.unwrap_or_default() })
+}
+
+/// An action's success value or its failure as owned JSON.
+pub(crate) fn action(result: NetResult<impl Into<Value>>) -> *mut c_char {
+    let value = match result {
+        Ok(value) => json!({ "value": value.into() }),
+        Err(error) => failure(error),
+    };
+    owned(&value)
 }
 
 /// A failed server search, kept as its fallback's reason in the page's own words ([`failure`]).
 fn search_failure(e: &nori_core::transport::NetError) -> String {
-    failure(e).to_string()
+    failure(e.clone()).to_string()
 }
 
 fn cover(c: &Option<String>) -> &str {
@@ -644,7 +655,13 @@ fn home_row(token: u64, client: &nori_core::client::Client, core: &nori_core::Co
             }
         }
         HomeShelf::Songs { sort, descending, limit } => {
-            let songs = core.browse_songs(sort, descending, false, 0, 0, offset, limit).unwrap_or_default();
+            let songs = match core.browse_songs(sort, descending, false, 0, 0, offset, limit) {
+                Ok(songs) => songs,
+                Err(e) => {
+                    paging::failed(token, at);
+                    return send_error(token, &e.into());
+                }
+            };
             let from = if offset == 0 { None } else { extend_list(token, &songs) }.unwrap_or(0);
             let v = json!({
                 "more": more(songs.len()), "from": offset,
@@ -687,6 +704,29 @@ fn with_progress(core: &nori_core::Core, rows: &mut Value) {
             }
         }
     });
+}
+
+fn download_failure(failure: Option<DownloadFailure>) -> (i32, Option<String>) {
+    match failure {
+        Some(DownloadFailure::Authentication) => (1, None),
+        Some(DownloadFailure::Forbidden) => (2, None),
+        Some(DownloadFailure::NotFound) => (3, None),
+        Some(DownloadFailure::Network) => (4, None),
+        Some(DownloadFailure::Timeout) => (5, None),
+        Some(DownloadFailure::Storage) => (6, None),
+        Some(DownloadFailure::Http { status }) => (7, Some(HttpStatus(status).to_string())),
+        Some(DownloadFailure::Other) | None => (8, None),
+    }
+}
+
+fn with_download_failures(core: &nori_core::Core, rows: &mut Value) {
+    let Some(items) = rows["items"].as_array_mut() else { return };
+    let failures = core.download_failures(items.iter().map(row_key).collect());
+    for (item, reason) in items.iter_mut().zip(failures) {
+        let (code, detail) = download_failure(reason);
+        item["downloadFailure"] = json!(code);
+        item["downloadDetail"] = json!(detail);
+    }
 }
 
 /// What the downloads are doing, for the Downloads page's card: `stage` "download" with the batch's facts
@@ -1012,11 +1052,14 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             }
         }
         PAGE_DOWNLOADS => {
-            let library = core.downloaded_library().unwrap_or_default();
+            let library = match core.downloaded_library() {
+                Ok(library) => library,
+                Err(e) => return send_error(token, &e.into()),
+            };
             let stored = library.songs;
             let (active, queued, failed) = match core.download_sections() {
                 Ok(s) => (s.active, s.queued, s.failed),
-                Err(_) => Default::default(),
+                Err(e) => return send_error(token, &e.into()),
             };
             let mut all = Vec::new();
             // What is kept, by album, above the lists.
@@ -1035,6 +1078,8 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 let mut rows = songs_section(key, songs, all.len());
                 if key == "active" {
                     with_progress(&core, &mut rows);
+                } else if key == "failed" {
+                    with_download_failures(&core, &mut rows);
                 }
                 out.push(rows);
                 all.extend(songs.iter().cloned());
@@ -1372,9 +1417,13 @@ fn act_on(s: &nori_host::session::Session, songs: Vec<Song>, act: i32, playlist:
 
 /// The songs of album, playlist or artist `id` (its item's `ref`; `kind` as in [`nori_ios_read`]), each
 /// saying its source: the stored copy, then the source's; offline the stored one alone.
-fn collection_songs(core: &nori_core::Core, client: &Arc<nori_core::client::Client>, kind: i32, id: String) -> Vec<Song> {
+fn collection_songs(core: &nori_core::Core, client: &Arc<nori_core::client::Client>, kind: i32, id: String) -> NetResult<Vec<Song>> {
     if kind == PAGE_DOWNLOADED_ALBUM {
-        return core.downloaded_album(id).ok().flatten().map(|a| a.songs).unwrap_or_default();
+        return Ok(core.downloaded_album(id)?.map(|a| a.songs).unwrap_or_default());
+    }
+    if let PAGE_ARTIST = kind {
+        let it = ItemRef::taken(&id);
+        return nori_core::transport::block_on(Fetch::Artist(it.id, it.source).songs(client));
     }
     let it = ItemRef::taken(&id);
     let mut songs = Vec::new();
@@ -1383,13 +1432,12 @@ fn collection_songs(core: &nori_core::Core, client: &Arc<nori_core::client::Clie
         Page::PlaylistPage { v } => songs = v.songs,
         _ => {}
     };
-    let _ = match kind {
-        PAGE_ARTIST => return fetch(kind, id).map(|f| nori_core::transport::block_on(f.songs(client)).unwrap_or_default()).unwrap_or_default(),
+    match kind {
         PAGE_ALBUM => nori_host::session::read_pages_in(client, it.source.clone(), Read::AlbumById { id: it.id }, &mut take),
         PAGE_PLAYLIST => nori_core::transport::block_on(client.clone().read_each_playlist(it.id.clone(), it.at(), &mut take)),
         _ => Ok(()),
-    };
-    songs
+    }?;
+    Ok(songs)
 }
 
 /// List `token`'s download entries ([`entries_of`]) as JSON to free.
@@ -1506,14 +1554,18 @@ pub unsafe extern "C" fn nori_ios_mix_refresh(id: *const c_char) {
     nori_core::transport::block_on(client.mix_ensure(id, true));
 }
 
-/// Plays the library shuffled: random albums each whole (`albums` 1), or random songs. Blocks; 1 when it
-/// plays.
+/// Plays a random album (`albums` 1), or random songs. Blocks. The action's value is true when it
+/// plays, false when the request succeeded with no songs.
 #[no_mangle]
-pub extern "C" fn nori_ios_shuffle_library(albums: i32) -> i32 {
-    let Some((client, _)) = server() else { return 0 };
+pub extern "C" fn nori_ios_shuffle_library(albums: i32) -> *mut c_char {
+    let Some((client, _)) = server() else { return std::ptr::null_mut() };
     match nori_core::transport::block_on(client.shuffle_library(albums != 0)) {
-        Ok((songs, from)) if !songs.is_empty() => with_session(|s| s.play(songs, 0, false, Some(from))).map_or(0, |()| 1),
-        _ => 0,
+        Ok((songs, _)) if songs.is_empty() => action(Ok(false)),
+        Ok((songs, from)) => with_session(|s| {
+            s.play(songs, 0, false, Some(from));
+            action(Ok(true))
+        }).unwrap_or(std::ptr::null_mut()),
+        Err(error) => action(Err::<bool, _>(error)),
     }
 }
 
@@ -1525,7 +1577,7 @@ pub extern "C" fn nori_ios_download_act(token: u64, act: i32) -> i32 {
     with_session(|s| act_on(s, songs, act, playlist)).unwrap_or(0)
 }
 
-/// [`nori_ios_download_entries`] for an album, playlist or artist by id, as a card's menu has it. Blocks.
+/// The download entries for a collection card, as an action's JSON value. Blocks.
 ///
 /// # Safety
 /// `id` is NUL-terminated UTF-8.
@@ -1533,22 +1585,27 @@ pub extern "C" fn nori_ios_download_act(token: u64, act: i32) -> i32 {
 pub unsafe extern "C" fn nori_ios_collection_download_entries(kind: i32, id: *const c_char) -> *mut c_char {
     let id = c_text(id);
     let Some((client, core)) = server() else { return std::ptr::null_mut() };
-    let songs = collection_songs(&core, &client, kind, id);
-    with_session(|s| owned(&entries_of(s, &songs))).unwrap_or(std::ptr::null_mut())
+    match collection_songs(&core, &client, kind, id) {
+        Ok(songs) => with_session(|s| action(Ok(entries_of(s, &songs)))).unwrap_or(std::ptr::null_mut()),
+        Err(error) => action(Err::<Value, _>(error)),
+    }
 }
 
-/// [`nori_ios_download_act`] for an album, playlist or artist by id. Blocks.
+/// Runs a collection's download entry, returning the song count as an action's JSON value. Blocks.
 ///
 /// # Safety
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_collection_download_act(kind: i32, id: *const c_char, act: i32) -> i32 {
+pub unsafe extern "C" fn nori_ios_collection_download_act(kind: i32, id: *const c_char, act: i32) -> *mut c_char {
     let id = c_text(id);
-    let Some((client, core)) = server() else { return 0 };
-    let songs = collection_songs(&core, &client, kind, id.clone());
+    let Some((client, core)) = server() else { return std::ptr::null_mut() };
+    let songs = match collection_songs(&core, &client, kind, id.clone()) {
+        Ok(songs) => songs,
+        Err(error) => return action(Err::<i32, _>(error)),
+    };
     // A playlist of the profile's own source is kept downloaded as it changes.
     let kept = Some(ItemRef::taken(&id)).filter(|it| kind == PAGE_PLAYLIST && it.at() == nori_core::sources::PlaylistAt::Source { source: None }).map(|it| it.id);
-    with_session(|s| act_on(s, songs, act, kept)).unwrap_or(0)
+    with_session(|s| action(Ok(act_on(s, songs, act, kept)))).unwrap_or(std::ptr::null_mut())
 }
 
 /// What album, artist or playlist `id` (its item's `ref`) plays, `kind` as in [`nori_ios_read`].
@@ -1813,8 +1870,8 @@ pub extern "C" fn nori_ios_lyrics_closed() {
     with_session(|s| s.lyrics_view(false));
 }
 
-/// What the lyrics view shows for `song`, as JSON to free (no lines when there are none, or the lookup
-/// failed); NULL while they are looked up.
+/// What the lyrics view shows for `song`, as JSON to free. `failed` marks a lookup error. NULL while
+/// the lookup runs.
 ///
 /// # Safety
 /// `song` is NUL-terminated UTF-8.
@@ -1824,10 +1881,9 @@ pub unsafe extern "C" fn nori_ios_lyrics_page(song: *const c_char) -> *mut c_cha
     let Some(now) = with_session(|s| s.lyrics_now()).filter(|n| n.song() == Some(&song)) else {
         return std::ptr::null_mut();
     };
-    let failed = Lyrics::default();
     let l = match &now {
         LyricsNow::Shown { pick, .. } => &pick.lyrics,
-        LyricsNow::Failed { .. } => &failed,
+        LyricsNow::Failed { .. } => return owned(&json!({ "id": song.text(), "failed": true })),
         LyricsNow::NoSong | LyricsNow::Looking { .. } => return std::ptr::null_mut(),
     };
     let lines: Vec<Value> = l

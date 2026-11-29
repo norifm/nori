@@ -39,8 +39,11 @@ enum SongMenu {
                                                              (NORI_EDIT_REMOVE, Say.removeFromPlaylist, Iconoir.xmark)]
                 for (edit, words, glyph) in lines where edits & edit != 0 {
                     sheet.add(words, glyph: Glyph.draw(glyph, 20), destructive: edit == NORI_EDIT_REMOVE) {
-                        off({ nori_ios_playlist_edit(token, Int32(index), edit) }) { ok in
-                            if ok == 1 { edited?() } else { Toast.show(Say.failed) }
+                        off({ takeAction(nori_ios_playlist_edit(token, Int32(index), edit)) }) { (result: Result<Bool, BridgeFailure>) in
+                            switch result {
+                            case .success: edited?()
+                            case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotEditPlaylist))
+                            }
                         }
                     }
                 }
@@ -156,7 +159,7 @@ enum SongMenu {
             SleepTimer.pick(from: host)
         case 11:
             off({ nori_ios_song_act(token, i, 11, 0) }) { n in
-                if n < 0 { Toast.show(Say.failed) } else if n == 0, let words = Say.note(NORI_NOTE_NOTHING_TO_PLAY, 0) { Toast.show(words) }
+                if n == 0, let words = Say.note(NORI_NOTE_NOTHING_TO_PLAY, 0) { Toast.show(words) }
             }
         case 13:
             let on = item["on"] as? Bool ?? true
@@ -181,7 +184,7 @@ enum SongMenu {
     }
 
     /// Runs `work` off the main thread and hands its answer to `done` on it.
-    private static func off(_ work: @escaping () -> Int32, _ done: @escaping (Int32) -> Void) {
+    private static func off<T>(_ work: @escaping () -> T, _ done: @escaping (T) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let answer = work()
             DispatchQueue.main.async { done(answer) }
@@ -199,9 +202,8 @@ enum SongMenu {
     }
 
     /// The playlists, a new one first: `add` puts what was asked about into the playlist whose `ref` it is
-    /// given (answering 2 when that playlist takes only its own source's songs), `create` into a new one
-    /// of the name it is given; each answers 1 when done.
-    private static func pickPlaylist(from host: UIViewController, add: @escaping (UnsafePointer<CChar>) -> Int32, create: @escaping (UnsafePointer<CChar>) -> Int32) {
+    /// given, and `create` into a new one of the name it is given.
+    private static func pickPlaylist(from host: UIViewController, add: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?, create: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?) {
         var asked: UInt64 = 0
         asked = Core.shared.read(NORI_PAGE_PLAYLISTS) { a in
             // The stored copy is enough to pick from; the server's later answer is not waited for.
@@ -211,8 +213,12 @@ enum SongMenu {
             sheet.add(Say.newPlaylist) { newPlaylist(from: host, create: create) }
             for p in playlists {
                 sheet.add(p.title) {
-                    off({ p.ref.withCString { add($0) } }) { done in
-                        Toast.show(done == 1 ? Say.addedToPlaylist(p.title) : done == 2 ? Say.takesOnlyItsSongs(p.title, on: p.on) : Say.failed)
+                    off({ p.ref.withCString { takeAction(add($0)) } }) { (result: Result<Bool, BridgeFailure>) in
+                        switch result {
+                        case .success(true): Toast.show(Say.addedToPlaylist(p.title))
+                        case .success(false): Toast.show(Say.takesOnlyItsSongs(p.title, on: p.on))
+                        case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotAddToPlaylist))
+                        }
                     }
                 }
             }
@@ -220,7 +226,7 @@ enum SongMenu {
         }
     }
 
-    private static func newPlaylist(from host: UIViewController, create: @escaping (UnsafePointer<CChar>) -> Int32) {
+    private static func newPlaylist(from host: UIViewController, create: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?) {
         let ask = UIAlertController(title: Say.newPlaylist, message: nil, preferredStyle: .alert)
         ask.view.tintColor = .black
         ask.addTextField { field in
@@ -231,8 +237,11 @@ enum SongMenu {
         ask.addAction(UIAlertAction(title: Say.create, style: .default) { _ in
             let name = ask.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? ""
             guard !name.isEmpty else { return }
-            off({ name.withCString { create($0) } }) { done in
-                Toast.show(done == 1 ? Say.playlistCreated(name) : Say.failed)
+            off({ name.withCString { takeAction(create($0)) } }) { (result: Result<Bool, BridgeFailure>) in
+                switch result {
+                case .success: Toast.show(Say.playlistCreated(name))
+                case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotCreatePlaylist))
+                }
             }
         })
         host.present(ask, animated: true)

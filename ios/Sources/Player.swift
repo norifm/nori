@@ -887,7 +887,7 @@ final class LyricsCard: UITableViewController {
         backings = rows.map { $0["b"] as? String ?? "" }
         if lines.isEmpty {
             synced = false
-            lines = [Say.noLyrics]
+            lines = [d["failed"] as? Bool == true ? Say.lyricsFailed : Say.noLyrics]
         }
         clock = song.withCString { nori_ios_lyric_clock($0, Int64(Core.shared.now.position)) }
         sweeps = clock.map { nori_ios_lyric_sweeps($0) == 1 } ?? false

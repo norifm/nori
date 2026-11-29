@@ -86,8 +86,14 @@ final class LibraryPage: UIViewController {
         let albums: Int32 = kind == NORI_PAGE_ALBUMS ? 1 : 0
         let shuffle: (() -> Void)? = Core.shared.rules.account ? {
             DispatchQueue.global(qos: .userInitiated).async {
-                if nori_ios_shuffle_library(albums) == 0 {
-                    DispatchQueue.main.async { Toast.show(Say.note(NORI_NOTE_NOTHING_TO_PLAY, 0) ?? Say.failed) }
+                let result: Result<Bool, BridgeFailure> = takeAction(nori_ios_shuffle_library(albums))
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success(false):
+                        if let words = Say.note(NORI_NOTE_NOTHING_TO_PLAY, 0) { Toast.show(words) }
+                    case .success: break
+                    case .failure(let error): Toast.show(Say.failure(error, during: Say.couldNotLoadSongs))
+                    }
                 }
             }
         } : nil

@@ -40,10 +40,12 @@ struct Item {
     let by: String
     /// A song's download mark (`dl`): 0 none, 1 on its way, 2 downloaded.
     let download: Int
+    let downloadFailure: (kind: Int32, detail: String?)?
 
     init(_ d: [String: Any]) {
         by = d["by"] as? String ?? ""
         download = d["dl"] as? Int ?? 0
+        downloadFailure = (d["downloadFailure"] as? Int32).map { ($0, d["downloadDetail"] as? String) }
         progress = (d["pct"] as? Int).map { ($0, d["bps"] as? Int ?? 0, d["eta"] as? Int ?? -1) }
         covers = d["covers"] as? [String] ?? []
         kind = d["k"] as? String ?? ""
@@ -248,6 +250,21 @@ func taken(_ p: UnsafeMutablePointer<CChar>?) -> String? {
 func takenJSON(_ p: UnsafeMutablePointer<CChar>?) -> Any? {
     guard let text = taken(p), let data = text.data(using: .utf8) else { return nil }
     return try? JSONSerialization.jsonObject(with: data)
+}
+
+/// A failed action's code and safe detail. An absent code means the action could not start.
+struct BridgeFailure: Error {
+    let code: Int32?
+    let detail: String?
+}
+
+func takeAction<T>(_ p: UnsafeMutablePointer<CChar>?) -> Result<T, BridgeFailure> {
+    let answer = takenJSON(p) as? [String: Any] ?? [:]
+    if let code = answer["error"] as? Int32 {
+        return .failure(BridgeFailure(code: code, detail: answer["detail"] as? String))
+    }
+    if let value = answer["value"] as? T { return .success(value) }
+    return .failure(BridgeFailure(code: nil, detail: nil))
 }
 
 extension Notification.Name {
@@ -480,12 +497,12 @@ final class Core {
             refresh()
             readJam()
             NotificationCenter.default.post(name: .noriDevices, object: nil)
-        case NORI_REPORT_JAM_JOINED where flag == 2:
+        case NORI_REPORT_JAM_JOINED where flag == NORI_JAM_ENDED:
             Toast.show(Say.jamInviteEnded)
-        case NORI_REPORT_JAM_JOINED where flag != 0:
+        case NORI_REPORT_JAM_JOINED where flag == NORI_JAM_JOINED:
             switchProfile(nil)
         case NORI_REPORT_JAM_JOINED:
-            Toast.show(Say.jamJoinFailed(Say.failure(count, text)))
+            Toast.show(Say.jamJoinFailed(flag, code: count, detail: text))
         case NORI_REPORT_PAIRED where flag != 0:
             Toast.show(Say.pairedWith(text))
             NotificationCenter.default.post(name: .noriDevices, object: nil)
@@ -498,11 +515,11 @@ final class Core {
         case NORI_REPORT_VOLUME:
             systemVolume?.set(Float(ms) / 1000)
         case NORI_REPORT_ERROR:
-            Toast.show(Say.playbackError(text))
+            Toast.show(Say.playbackError(flag))
         case NORI_REPORT_WAITING where flag != 0:
             Toast.show(Say.waitingForServer)
         case NORI_REPORT_NOTE:
-            if let words = Say.note(flag, Int(count)) {
+            if let words = Say.note(flag, Int(count), text) {
                 Toast.show(words)
             }
         case NORI_REPORT_LYRICS:

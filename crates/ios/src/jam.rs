@@ -5,7 +5,7 @@
 use std::ffi::c_char;
 
 use nori_core::browse::ProfileRules;
-use nori_core::remote::{Controls, JamControls, JamView, Listening, Reach};
+use nori_core::remote::{Controls, JamControls, JamError, JamView, Listening, Reach};
 use serde_json::{json, Value};
 
 use crate::pages::owned;
@@ -21,6 +21,31 @@ pub const JOIN_CLOSED: i32 = 2;
 pub const JOIN_OWN: i32 = 3;
 /// The invite is to a jam this iPod opened, ended since. One the server says ended is reported as flag 2.
 pub const JOIN_ENDED: i32 = 4;
+
+const JAM_REQUEST: i32 = 0;
+const JAM_JOINED: i32 = 1;
+const JAM_ENDED: i32 = 2;
+const JAM_INVALID_INVITE: i32 = 3;
+const JAM_UNSUPPORTED_RELAY: i32 = 4;
+const JAM_BROWSER_LAN: i32 = 5;
+const JAM_INVALID_REPLY: i32 = 6;
+const JAM_LOCAL: i32 = 7;
+const JAM_OWN: i32 = 8;
+
+fn join_failure(error: JamError) -> (i32, i32, Option<String>) {
+    let kind = match error {
+        JamError::InvalidInvite => JAM_INVALID_INVITE,
+        JamError::UnsupportedRelay => JAM_UNSUPPORTED_RELAY,
+        JamError::BrowserLan => JAM_BROWSER_LAN,
+        JamError::InvalidReply => JAM_INVALID_REPLY,
+        JamError::Local { .. } => JAM_LOCAL,
+        JamError::Request { error } => {
+            let (code, detail) = crate::account::fail(error);
+            return (JAM_REQUEST, code, detail);
+        }
+    };
+    (kind, 0, None)
+}
 
 /// `r` for the app: `{"asks", "account", "sections": [LibrarySection as numbers, in order], "settings":
 /// [SettingsPart as numbers]}`.
@@ -89,8 +114,7 @@ pub extern "C" fn nori_ios_jam() -> *mut c_char {
 }
 
 /// Joins the jam invite `link` is to, its guest profile named `name`, on a thread of its own: a
-/// [`JOIN_STARTED`] answer comes as a `REPORT_JAM_JOINED`: flag 1 joined (the app opens the active
-/// profile), 2 the jam has ended, 0 failed.
+/// [`JOIN_STARTED`] answer comes as a `REPORT_JAM_JOINED` with its JAM_* flag.
 ///
 /// # Safety
 /// Both are NUL-terminated UTF-8, or NULL.
@@ -109,17 +133,13 @@ pub unsafe extern "C" fn nori_ios_jam_join(link: *const c_char, name: *const c_c
     nori_host::spawn("nori-ios-jam-join", move || match nori_host::jam_join(transport, &app.settings, link, DEVICE_NAME, remote) {
         Ok(pass) => {
             nori_host::jam_joined(&app.settings, pass, &name);
-            report(REPORT_JAM_JOINED, 1, 0, "");
+            report(REPORT_JAM_JOINED, JAM_JOINED, 0, "");
         }
-        // Answered above, before joining started.
-        Err(nori_host::JoinError::Own) => {}
-        Err(nori_host::JoinError::Ended) => report(REPORT_JAM_JOINED, 2, 0, ""),
+        Err(nori_host::JoinError::Own) => report(REPORT_JAM_JOINED, JAM_OWN, 0, ""),
+        Err(nori_host::JoinError::Ended) => report(REPORT_JAM_JOINED, JAM_ENDED, 0, ""),
         Err(nori_host::JoinError::Failed(e)) => {
-            let (code, detail) = match e {
-                nori_core::remote::JamError::Request { error } => crate::account::fail(error),
-                _ => (crate::account::LOGIN_OTHER, Some(e.to_string())),
-            };
-            report(REPORT_JAM_JOINED, 0, code, &detail.unwrap_or_default());
+            let (kind, code, detail) = join_failure(e);
+            report(REPORT_JAM_JOINED, kind, code, &detail.unwrap_or_default());
         }
     });
     JOIN_STARTED
@@ -198,5 +218,16 @@ mod tests {
             playing: true, paused_here: false };
         let j = jam_json(&v, Some(admin));
         assert_eq!((&j["play"], &j["skip"], &j["seek"], &j["playing"]), (&json!(2), &json!(2), &json!(2), &json!(true)), "an admin's reach the host");
+    }
+
+    #[test]
+    fn a_lan_connection_failure_keeps_its_network_cause() {
+        use nori_core::transport::{FailureKind, NetError};
+        let error = JamError::Request { error: NetError::Transport {
+            kind: FailureKind::NoRoute, detail: None,
+        } };
+        assert_eq!(join_failure(error), (JAM_REQUEST, crate::account::LOGIN_UNREACHABLE, None));
+        assert_eq!(join_failure(JamError::InvalidInvite).0, JAM_INVALID_INVITE);
+        assert_eq!(join_failure(JamError::UnsupportedRelay).0, JAM_UNSUPPORTED_RELAY);
     }
 }

@@ -8,7 +8,7 @@ use nori_core::providers::{form_fields, form_taken, log_in, FormField, Platform}
 use nori_core::proxy::{proxy_address, proxy_from_form, ProxyError};
 use nori_core::settings::{profile_icons, profile_letter, servers_removed, ProfileIcon, SavedServer, ServerKind, ServerList, StoredPrefs};
 use nori_core::settings_store::Settings;
-use nori_core::transport::{block_on, FailureKind, NetError};
+use nori_core::transport::{block_on, FailureKind, HttpStatus, NetError};
 use nori_http::Http;
 
 pub const LOGIN_OK: i32 = 0;
@@ -30,6 +30,7 @@ pub const LOGIN_PROXY: i32 = 14;
 pub const LOGIN_PROXY_UNREACHABLE: i32 = 15;
 pub const LOGIN_PROXY_LOGIN: i32 = 16;
 pub const LOGIN_PROXY_NO_ROUTE: i32 = 17;
+pub const LOGIN_IO: i32 = 18;
 
 fn owned(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_else(|_| CString::new("").unwrap())
@@ -178,9 +179,10 @@ pub(crate) fn fail(e: NetError) -> (i32, Option<String>) {
             FailureKind::ProxyUnreachable => (LOGIN_PROXY_UNREACHABLE, None),
             FailureKind::ProxyLogin => (LOGIN_PROXY_LOGIN, None),
             FailureKind::ProxyNoRoute => (LOGIN_PROXY_NO_ROUTE, None),
-            FailureKind::Io | FailureKind::Other => (LOGIN_OTHER, detail),
+            FailureKind::Io => (LOGIN_IO, detail),
+            FailureKind::Other => (LOGIN_OTHER, detail),
         },
-        NetError::Http { status } => (LOGIN_HTTP, Some(status.to_string())),
+        NetError::Http { status } => (LOGIN_HTTP, Some(HttpStatus(status).to_string())),
         NetError::Api { code: 40, .. } => (LOGIN_PASSWORD, None),
         NetError::Api { code: 50, .. } => (LOGIN_FORBIDDEN, None),
         NetError::Api { reason, .. } => (LOGIN_OTHER, Some(reason)),
