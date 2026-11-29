@@ -33,8 +33,24 @@ sw.addEventListener("message", (e) => {
 sw.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   const path = url.pathname.slice(new URL(sw.registration.scope).pathname.length);
-  // The server's API and songs go to the network as they are.
-  if (e.request.method !== "GET" || url.origin !== location.origin || path.startsWith("rest/") || path.startsWith("nori/")) return;
+  // The server's API, songs, runtime config, and proxied Navidrome routes go to the network as they are.
+  if (
+    e.request.method !== "GET" ||
+    url.origin !== location.origin ||
+    path === "navi" ||
+    path === "app" ||
+    path === "nori-config.json" ||
+    path === "healthz" ||
+    path.startsWith("rest/") ||
+    path.startsWith("nori/") ||
+    path.startsWith("navi/") ||
+    path.startsWith("app/") ||
+    path.startsWith("api/") ||
+    path.startsWith("auth/") ||
+    path.startsWith("share/") ||
+    path.startsWith("plugin-http")
+  )
+    return;
   const file = path === "" || e.request.mode === "navigate" ? "index.html" : path;
   if (!FILES.includes(file) && !file.startsWith("pkg/") && !file.endsWith(".woff2")) return;
   e.respondWith(

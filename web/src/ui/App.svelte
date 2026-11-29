@@ -6,6 +6,7 @@
   // server's form, or a folder asked for); once its first profile is in, it asks its questions over the app.
   import { ask, boot, facts, onMovedAway, playerSoon, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
+  import { hostConfig } from "../state/hostConfig.svelte";
   import { drawn } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { refreshTheme } from "../state/theme.svelte";
@@ -138,6 +139,7 @@
 
   async function start() {
     if (await updated()) return;
+    const configReady = hostConfig.load();
     player.listen();
     remote.follow();
     onMovedAway(() => {
@@ -150,11 +152,27 @@
       return;
     }
     void refreshTheme();
+    await configReady;
     if (await ask<boolean>("resume")) enter();
     else {
       own = await isServer(location.origin);
       if (own) url = location.origin;
       first = await ask<boolean>("first_run");
+      const auto = hostConfig.autoLogin;
+      const autoUrl = (auto?.url || (own ? location.origin : "")).replace(/\/$/, "");
+      if (first && auto && autoUrl) {
+        try {
+          await ask("login", autoUrl, auto.user, auto.password);
+          enter();
+          return;
+        } catch (err) {
+          failed = String((err as Error).message ?? err);
+          url = autoUrl;
+          user = auto.user;
+          password = "";
+          first = false;
+        }
+      }
       if (first) await welcomeOn({ kind: "read" });
       phase = "login";
     }

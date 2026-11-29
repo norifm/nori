@@ -5,7 +5,8 @@
   // Home comes with the shell; the other pages and the full player load once the first page has drawn,
   // so the first paint carries only what it shows.
   import { untrack, type Component } from "svelte";
-  import { drawn } from "../state/library.svelte";
+  import { hostConfig } from "../state/hostConfig.svelte";
+  import { drawn, library } from "../state/library.svelte";
   import { itemMenu } from "../state/menus";
   import { player } from "../state/player.svelte";
   import { route } from "../state/route.svelte";
@@ -60,6 +61,11 @@
   $effect(() => {
     void route.visit;
     untrack(() => ui.closeAll());
+  });
+  $effect(() => {
+    void ui.profilesRev;
+    void library.rev;
+    if (hostConfig.navidromeUi) void hostConfig.refreshProfile();
   });
 
   const playing = $derived(!!player.song);

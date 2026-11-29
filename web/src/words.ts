@@ -665,4 +665,8 @@ export const W = {
   restarted: "The player stopped and started again where it was.",
   elsewhere: "nori is open in another tab",
   useHere: "Use here",
+  openInNavidrome: "Open in Navidrome",
+  openAlbumInNavidrome: "Open album in Navidrome",
+  openArtistInNavidrome: "Open artist in Navidrome",
+  openPlaylistInNavidrome: "Open playlist in Navidrome",
 };

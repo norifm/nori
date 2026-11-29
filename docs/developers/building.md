@@ -259,8 +259,22 @@ brotli module. Without them, a first load costs about three times the bytes.
 A service worker keeps the shell and modules of one build. A new build takes over at the next load,
 which reloads the page once.
 
-Every push to master that touches `web/` builds the image `ghcr.io/norifm/nori-web`. It holds only
-`web/dist`, at its root, for a server's image to copy (`web/Dockerfile`).
+Every push to master that touches `web/` builds the multi-arch (`linux/amd64`, `linux/arm64`) image
+`ghcr.io/norifm/nori-web` (`web/Dockerfile`). It runs a non-root Caddy server on port `8080` (`PORT`)
+with precompressed `.br`/`.gz` serving, `/healthz`, and optional reverse proxying:
+
+- Default (no environment variables): serves the standalone web player at `/`.
+- `NORI_NAVIDROME_URL` (for example `http://navidrome:4533`): proxies `/rest/*` and `/nori/*` so the
+  web client and native Subsonic clients can connect through the same origin.
+- `NORI_NAVIDROME_PROXY_ALL=true` (requires `NORI_NAVIDROME_URL`): also proxies Navidrome's web UI
+  and internal APIs (`/app/*`, `/auth/*`, `/api/*`, `/share/*`, `/ping`), redirects `/navi` to
+  `/app/`, and shows an Open in Navidrome button in the web client. Never exposes `/metrics`.
+- `NORI_DANGEROUS_AUTO_LOGIN=true` with `NORI_DANGEROUS_USER` and `NORI_DANGEROUS_PASSWORD` (and
+  `NORI_DANGEROUS_SERVER_URL` if `NORI_NAVIDROME_URL` is unset): serves first-visit auto-login
+  credentials from `/nori-config.json` with `Cache-Control: no-store`. Use only behind a VPN, private
+  LAN, or SSO.
+
+To copy only the static files into another image, build with `--target files`.
 
 ## Build the iPod app
 

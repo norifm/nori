@@ -48,11 +48,13 @@ Every file is on the [latest release](https://github.com/norifm/nori/releases/la
 | Windows | x86-64 | `nori-desktop-<version>-windows-x86_64.zip`, or `nori-cli-…` for the terminal app |
 | macOS and Linux | x86-64 or ARM64 | `.dmg`, `.deb`, AppImage, Flatpak or an archive |
 | iPod touch, 6th generation | iOS 12.2 or later, jailbroken | `nori-ipod-<version>.ipa` |
+| Web (Docker) | Docker, modern browser | `ghcr.io/norifm/nori-web:latest` |
 
 On Android, take `armeabi-v7a` for 32-bit phones and TV boxes, and `x86_64` for emulators and
 Chromebooks. The [install guide](https://norifm.com/docs/start/install/#windows-macos-and-linux) covers
 the desktop and terminal packages. The [iPod guide](https://norifm.com/docs/clients/ipod/) covers the
-iPod. A web client is in development in `web/` and is not released yet.
+iPod, and the [web guide](https://norifm.com/docs/clients/web/) covers self-hosting the web client with
+Docker.
 
 ## Build
 

@@ -5,6 +5,8 @@
   // it, the top bar's and the player's, edge to edge with them.
   import type { Snippet } from "svelte";
   import { ask } from "../rpc";
+  import { hostConfig } from "../state/hostConfig.svelte";
+  import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
@@ -20,7 +22,12 @@
 </script>
 
 <div class="page" class:narrow class:has-back={back} class:titled={!!title}>
-  {#if back}<button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>{/if}
+  {#if back && !title && !ui.wide && hostConfig.navidromeUi}
+    <div class="mobile-bar">
+      <button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>
+      <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
+    </div>
+  {:else if back}<button class="glyph back" aria-label={W.back} title={W.back} onclick={() => history.back()}><Icon name="arrow-left" /></button>{/if}
   {#if title}
     <header class="page-head">
       <h1>{title}</h1>
@@ -30,6 +37,9 @@
         </span>
       {/if}
       {@render head?.()}
+      {#if !ui.wide && hostConfig.navidromeUi}
+        <a class="glyph quiet navi-btn" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
+      {/if}
     </header>
   {/if}
   {#if error}<p class="empty">{W.failed(error)}</p>
@@ -46,6 +56,19 @@
   }
   .back {
     margin: 0 0 2px -12px;
+  }
+  .mobile-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .navi-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .navi-btn :global(.icon) {
+    width: 20px;
+    height: 20px;
   }
   .back :global(.icon) {
     width: 22px;

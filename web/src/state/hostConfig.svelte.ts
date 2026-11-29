@@ -1,0 +1,93 @@
+// Runtime configuration served by the container at ./nori-config.json (no-store).
+// Absent on static hosts and in dev; defaults to nothing enabled.
+
+import { ask } from "../rpc";
+import { route } from "./route.svelte";
+import type { Profiles } from "./types";
+import { W } from "../words";
+
+export type AutoLogin = {
+  url?: string;
+  user: string;
+  password: string;
+};
+
+type RawHostConfig = {
+  navidromeUi?: boolean;
+  autoLogin?: Partial<AutoLogin>;
+};
+
+class HostConfig {
+  /** Whether Navidrome's web UI is proxied on this origin (/navi, /app/*). */
+  navidromeUi = $state(false);
+  /** Whether the active profile points at this origin's Subsonic server. */
+  sameServer = $state(true);
+  /** Optional credentials supplied by NORI_DANGEROUS_AUTO_LOGIN. */
+  autoLogin: AutoLogin | null = null;
+  private loaded: Promise<void> | null = null;
+
+  load(): Promise<void> {
+    if (this.loaded) return this.loaded;
+    this.loaded = (async () => {
+      try {
+        const res = await fetch("nori-config.json", { cache: "no-store" });
+        if (!res.ok) return;
+        const ct = res.headers.get("content-type") ?? "";
+        if (!ct.includes("json")) return;
+        const raw = (await res.json()) as RawHostConfig;
+        this.navidromeUi = raw.navidromeUi === true;
+        if (typeof raw.autoLogin?.user === "string" && raw.autoLogin.user && typeof raw.autoLogin?.password === "string" && raw.autoLogin.password) {
+          this.autoLogin = {
+            url: typeof raw.autoLogin.url === "string" && raw.autoLogin.url ? raw.autoLogin.url : undefined,
+            user: raw.autoLogin.user,
+            password: raw.autoLogin.password,
+          };
+        }
+      } catch {
+        // Static hosts and dev servers do not serve nori-config.json.
+      }
+    })();
+    return this.loaded;
+  }
+
+  /** Tracks whether the active profile is on this origin so item IDs map safely into Navidrome. */
+  async refreshProfile(): Promise<void> {
+    if (!this.navidromeUi) return;
+    try {
+      const profiles = JSON.parse(await ask<string>("profiles")) as Profiles;
+      const on = profiles.list.find((p) => p.on);
+      this.sameServer = !!on && on.kind === "subsonic" && (!on.host || on.host === location.host);
+    } catch {
+      this.sameServer = false;
+    }
+  }
+
+  /** Navidrome URL and label matching the current page when viewing this server's library. */
+  target = $derived.by((): { href: string; label: string } => {
+    const serverItem = this.sameServer && !!route.arg && !route.sub && !route.arg.startsWith("ext-");
+    switch (route.top) {
+      case "album":
+        if (serverItem) return { href: `/app/#/album/${encodeURIComponent(route.arg)}/show`, label: W.openAlbumInNavidrome };
+        break;
+      case "artist":
+        if (serverItem) return { href: `/app/#/artist/${encodeURIComponent(route.arg)}/show`, label: W.openArtistInNavidrome };
+        break;
+      case "playlist":
+        if (serverItem) return { href: `/app/#/playlist/${encodeURIComponent(route.arg)}/show`, label: W.openPlaylistInNavidrome };
+        break;
+      case "albums":
+        return { href: "/app/#/album", label: W.openInNavidrome };
+      case "artists":
+        return { href: "/app/#/artist", label: W.openInNavidrome };
+      case "songs":
+        return { href: "/app/#/song", label: W.openInNavidrome };
+      case "playlists":
+        return { href: "/app/#/playlist", label: W.openInNavidrome };
+      case "favorites":
+        return { href: "/app/#/album?filter=%7B%22starred%22%3Atrue%7D", label: W.openInNavidrome };
+    }
+    return { href: "/navi", label: W.openInNavidrome };
+  });
+}
+
+export const hostConfig = new HostConfig();
