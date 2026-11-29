@@ -48,7 +48,7 @@
       choice ??= b.first;
       if (fresh >= 0) void thank(fresh);
     } catch (e) {
-      failed = String(e);
+      failed = W.pageFailed(e);
     }
   }
   async function refresh() {

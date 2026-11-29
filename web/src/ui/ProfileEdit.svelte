@@ -49,7 +49,7 @@
       remote.switched();
       history.back();
     } catch (err) {
-      failed = W.signInFailed(String((err as Error).message ?? err));
+      failed = W.signInFailed(err);
     }
     busy = false;
   }

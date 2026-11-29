@@ -4,6 +4,7 @@
 
 import * as rpc from "../rpc";
 import { ask, facts, unlessElsewhere } from "../rpc";
+import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
@@ -57,45 +58,54 @@ class Player {
     return s?.node ? { ctx: s.ctx, node: s.node } : null;
   }
 
-  /** The sound card, made on the first Play (a browser starts audio only after a click on the page):
-   * an AudioWorklet the player worker feeds over its own port. */
-  soundCard(): Promise<void> {
-    if (this.sound) {
-      void this.sound.ctx.resume();
-      return this.sound.made;
+  /** Gets audio ready before a playback command. The browser can resume it on a user gesture. */
+  async soundCard(resume = true): Promise<boolean> {
+    try {
+      if (!this.sound) {
+        const ctx = new AudioContext({ latencyHint: "playback" });
+        ctx.onstatechange = () => this.heldNow();
+        const made = this.attach(ctx).then((node) => {
+          this.sound!.node = node;
+          this.onCard();
+        }).catch((e) => {
+          this.sound = undefined;
+          void ctx.close().catch(() => {});
+          throw e;
+        });
+        this.sound = { ctx, made };
+      }
+      const { ctx, made } = this.sound;
+      await Promise.all([made, resume && ctx.state !== "running" ? ctx.resume() : undefined]);
+      return true;
+    } catch (e) {
+      this.audioFailed(e);
+      return false;
     }
-    const ctx = new AudioContext({ latencyHint: "playback" });
-    void ctx.resume();
-    ctx.onstatechange = () => this.heldNow();
-    this.sound = { ctx, made: this.attach(ctx) };
-    return this.sound.made;
   }
 
-  /** Adds the worklet to `ctx`, the sound card being made, and joins it to the player worker. */
+  /** Adds the worklet to `ctx` and joins it to the player worker. */
   private async attach(ctx: AudioContext) {
-    try {
-      await ctx.audioWorklet.addModule(workletUrl);
-      const node = new AudioWorkletNode(ctx, "nori-out", { outputChannelCount: [2] });
-      node.connect(ctx.destination);
-      this.sound!.node = node;
-      this.onCard();
-      facts.rate = ctx.sampleRate;
-      // The sound card's clock, which the worklet's times are on.
-      Object.defineProperty(facts, "audioTime", { get: () => ctx.currentTime, enumerable: true, configurable: true });
-      if (!rpc.player) ui.say(W.loadingPlayer);
-      // A new line each time the player worker starts (again, after a crash).
-      await rpc.soundTo(() => {
-        const line = new MessageChannel();
-        node.port.postMessage(line.port1, [line.port1]);
-        return { port: line.port2, rate: ctx.sampleRate, ear: ctx.baseLatency + (ctx.outputLatency || 0) };
-      });
-      if (ui.toast === W.loadingPlayer) ui.say("");
-    } catch (e) {
-      // A failed setup is made again by the next Play.
-      this.sound = undefined;
-      void ctx.close();
-      throw e;
-    }
+    await ctx.audioWorklet.addModule(workletUrl);
+    const node = new AudioWorkletNode(ctx, "nori-out", { outputChannelCount: [2] });
+    node.connect(ctx.destination);
+    facts.rate = ctx.sampleRate;
+    // The sound card's clock, which the worklet's times are on.
+    Object.defineProperty(facts, "audioTime", { get: () => ctx.currentTime, enumerable: true, configurable: true });
+    if (!rpc.player) ui.say(W.loadingPlayer);
+    // A new line each time the player worker starts (again, after a crash).
+    await rpc.soundTo(() => {
+      const line = new MessageChannel();
+      node.port.postMessage(line.port1, [line.port1]);
+      return { port: line.port2, rate: ctx.sampleRate, ear: ctx.baseLatency + (ctx.outputLatency || 0) };
+    });
+    if (ui.toast === W.loadingPlayer) ui.say("");
+    return node;
+  }
+
+  private audioFailed(error: unknown) {
+    if (error instanceof rpc.Elsewhere) return;
+    console.warn("Browser audio setup failed", error);
+    ui.say(W.playbackFailed({ kind: "output" }));
   }
 
   /** The browser holds the sound card while the session plays here. */
@@ -105,57 +115,61 @@ class Player {
 
   /** A click anywhere lets a held sound card play. */
   unhold() {
-    if (this.sound?.ctx.state === "suspended") void this.sound.ctx.resume();
+    if (this.held && this.sound?.ctx.state === "suspended") {
+      void this.sound.ctx.resume().catch((e) => this.audioFailed(e));
+    }
+  }
+
+  private async command(call: string, args: unknown[], audio: boolean, empty?: string): Promise<boolean> {
+    if (audio && !(await this.soundCard())) return false;
+    try {
+      const result = await ask(call, ...args);
+      await this.refresh();
+      if (empty && result === 0) {
+        ui.say(empty);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      if (!(e instanceof rpc.Elsewhere)) ui.say(W.playbackFailed(e));
+      return false;
+    }
   }
 
   /** Plays `songs` from `start`; `kind` and `id` name the page they are the list of. Call from a click. */
-  async play(songs: Song[], start: number, shuffle = false, kind = "", id = "") {
-    await this.soundCard();
-    await ask("play", JSON.stringify(songs), start, shuffle, kind, id);
-    await this.refresh();
+  play(songs: Song[], start: number, shuffle = false, kind = "", id = "") {
+    return this.command("play", [JSON.stringify(songs), start, shuffle, kind, id], true);
   }
 
-  async enqueue(songs: Song[], next: boolean) {
-    await this.soundCard();
-    await ask("enqueue", JSON.stringify(songs), next);
-    await this.refresh();
+  enqueue(songs: Song[], next: boolean) {
+    return this.command("enqueue", [JSON.stringify(songs), next], true);
   }
 
   /** A radio from `song`. */
-  async radio(song: Song) {
-    await this.soundCard();
-    if ((await ask<number>("radio", song.id)) === 0) ui.say(W.mixEmpty);
-    await this.refresh();
+  radio(song: Song) {
+    return this.command("radio", [song.id], true, W.mixEmpty);
   }
 
   /** An album, a playlist, or everything an artist has in the library. */
-  async playWhole(kind: Whole, id: string, shuffle: boolean, source?: string | null, mixed = false) {
-    await this.soundCard();
-    if ((await ask<number>("play_whole", kind, id, shuffle, source ?? null, mixed)) === 0) ui.say(W.nothingToPlay);
-    await this.refresh();
+  playWhole(kind: Whole, id: string, shuffle: boolean, source?: string | null, mixed = false) {
+    return this.command("play_whole", [kind, id, shuffle, source ?? null, mixed], true, W.nothingToPlay);
   }
 
   /** An album, a playlist, or everything an artist has, after the song playing (`next`) or at the end. */
-  async queueWhole(kind: Whole, id: string, next: boolean, source?: string | null, mixed = false) {
-    await this.soundCard();
-    if ((await ask<number>("queue_whole", kind, id, next, source ?? null, mixed)) === 0) ui.say(W.nothingToPlay);
-    await this.refresh();
+  queueWhole(kind: Whole, id: string, next: boolean, source?: string | null, mixed = false) {
+    return this.command("queue_whole", [kind, id, next, source ?? null, mixed], true, W.nothingToPlay);
   }
 
   /** The Library's Shuffle: random albums, each whole, or random songs. */
-  async shuffleLibrary(albums: boolean) {
-    await this.soundCard();
-    if ((await ask<number>("shuffle_library", albums)) === 0) ui.say(W.nothingToPlay);
-    await this.refresh();
+  shuffleLibrary(albums: boolean) {
+    return this.command("shuffle_library", [albums], true, W.nothingToPlay);
   }
 
   /** One of the session's controls (`toggle`, `next`, `seek`, ...). */
   async control(call: string, ...args: unknown[]) {
     if (!rpc.player) return;
-    // Playing here needs the sound card; a press is the click that lets it start.
-    if ((call === "toggle" || call === "play_on") && !this.elsewhere) await this.soundCard();
-    await ask(call, ...args);
-    await this.refresh();
+    const starts = (call === "toggle" && !this.playing) || call === "play_on" || call === "jump" || call === "next" || call === "previous";
+    await this.command(call, args, starts && !this.elsewhere && !this.now?.jam);
   }
 
   /** Takes song `q` out of the queue and offers its undo for as long as the core keeps it. */
@@ -208,7 +222,7 @@ class Player {
     this.heldNow();
     if (n?.id !== before || n?.system !== shown) this.songChanged();
     // Music handed over from another device plays here: the sound card is made for it.
-    if (n?.state === "Playing" && !n.device && !n.jam && !this.sound) void this.soundCard().catch(() => {});
+    if (n?.state === "Playing" && !n.device && !n.jam && !this.sound) void this.soundCard(false);
   }
 
   private songChanged() {
@@ -281,16 +295,20 @@ class Player {
       })();
     });
     rpc.onSaid((s) => {
-      if (s.kind === "engine" || s.kind === "remote" || s.kind === "starred") void this.refresh().catch(unlessElsewhere);
+      if (s.kind === "playbackError") {
+        ui.say(W.playbackFailed(s.error));
+        void this.refresh().catch(unlessElsewhere);
+      } else if (s.kind === "engine" || s.kind === "remote" || s.kind === "starred") void this.refresh().catch(unlessElsewhere);
       else if (s.kind === "lyrics") {
         const now = s as unknown as LyricsNow;
         if (now.song !== this.shown?.song) this.line = -1;
         this.lyrics = now.state === "shown" ? { state: "shown", song: now.song, lyrics: now.lyrics, origin: now.origin, timing: now.timing } : { state: now.state, song: now.song };
         if (now.state === "shown") facts.lyrics = { song: now.song, lines: now.lyrics.lines?.length ?? 0, synced: now.lyrics.synced, timing: now.timing };
       } else if (s.kind === "note") {
-        const n = s.note as { what: string; songs?: number; next?: boolean };
+        const n = s.note as { what: string; songs?: number; next?: boolean; error?: Failure };
         if (n.what === "queued") ui.say(W.queued(n.songs ?? 0, !!n.next));
         else if (n.what === "songsFailed") ui.say(W.songsFailed);
+        else if (n.what === "starFailed") ui.say(W.starFailed(n.error));
       } else if (s.kind === "reachable" && !s.ok) ui.say(W.offline);
     });
     // What the sound card heard, asked for when read (the headless check's), so nothing is sent while playing.

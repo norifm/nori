@@ -5,6 +5,7 @@
   // (saved, used, removed) and the output's balance, mono and limiter. What it draws comes from the core
   // (crates/web/src/eq.rs); every edit answers with the page as it is then.
   import { ask } from "../rpc";
+  import { failure } from "../errors";
   import { route } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Equalizer } from "../state/types";
@@ -29,13 +30,14 @@
   let fetching = $state(false);
   let note = $state("");
   let profileName = $state("");
+  let savingProfile = $state(false);
 
   async function load() {
     try {
       eq = JSON.parse(await ask<string>("equalizer"));
       extras = JSON.parse(await ask<string>("eq_extras"));
     } catch (e) {
-      failed = String(e);
+      failed = W.pageFailed(e);
     }
   }
   $effect(() => {
@@ -53,7 +55,7 @@
       await ask("autoeq_download");
       extras = JSON.parse(await ask<string>("eq_extras"));
     } catch (e) {
-      note = String((e as Error)?.message ?? e);
+      note = W.eq.autoeqFailed(e);
     }
     fetching = false;
   }
@@ -70,16 +72,29 @@
         note = W.eq.autoeqApplied(name);
       }
     } catch (e) {
-      note = String((e as Error)?.message ?? e);
+      note = W.eq.autoeqFailed(e);
     }
     fetching = false;
   }
   async function saveProfile() {
-    const name = profileName.trim();
-    if (!name) return;
-    profileName = "";
-    await ask("sound_profile_save", name);
-    extras = JSON.parse(await ask<string>("eq_extras"));
+    const input = profileName;
+    const name = input.trim();
+    if (!name || savingProfile) return;
+    savingProfile = true;
+    try {
+      await ask("sound_profile_save", name);
+    } catch (e) {
+      ui.say(W.eq.saveFailed(failure(e).detail));
+      return;
+    } finally {
+      savingProfile = false;
+    }
+    if (profileName === input) profileName = "";
+    try {
+      extras = JSON.parse(await ask<string>("eq_extras"));
+    } catch {
+      ui.say(W.eq.profilesRefreshFailed);
+    }
   }
   async function removeProfile(name: string) {
     await ask("sound_profile_delete", name);
@@ -299,7 +314,7 @@
       {/each}
       <form class="save" onsubmit={(e) => (e.preventDefault(), void saveProfile())}>
         <input class="field" placeholder={W.eq.saveAs} aria-label={W.eq.saveAs} bind:value={profileName} />
-        <button class="chip" disabled={!profileName.trim()}>{W.eq.save}</button>
+        <button class="chip" disabled={savingProfile || !profileName.trim()}>{W.eq.save}</button>
       </form>
     </div>
 

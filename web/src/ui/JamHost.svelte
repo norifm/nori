@@ -22,7 +22,7 @@
     try {
       await remote.act(f);
     } catch (e) {
-      said = W.failed(String((e as Error).message ?? e));
+      said = W.jamFailed(e, false);
     }
   };
   $effect(() => {

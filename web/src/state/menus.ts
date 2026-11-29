@@ -64,10 +64,14 @@ export function itemMenu(e: MouseEvent) {
 
 /** Plays album, playlist, artist or mix `id` and opens a jam around it, as a song's Start jam does. */
 async function jamWith(kind: Whole, id: string) {
-  await player.playWhole(kind, id, false);
-  await remote.act(() => ask("jam_open"));
-  await player.refresh();
-  ui.show("devices");
+  if (!(await player.playWhole(kind, id, false))) return;
+  try {
+    await remote.act(() => ask("jam_open"));
+    await player.refresh();
+    ui.show("devices");
+  } catch (e) {
+    ui.say(W.jamFailed(e, false));
+  }
 }
 
 /** Deletes playlist `id` (called `name`) once asked whether to; whether it was. */

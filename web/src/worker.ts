@@ -2,6 +2,8 @@
 // `{ id, error }`), hands on the session's reports (`{ said }`), and feeds the AudioWorklet over its own
 // port. Which module it runs (core or player) is the page's choice, in the worker's URL.
 
+import { failure } from "./errors";
+
 type Module = {
   default: (init?: { module_or_path: WebAssembly.Module }) => Promise<unknown>;
   Nori: { open(tell: (said: string) => void, wake: () => void): Promise<Record<string, (...a: unknown[]) => unknown>> };
@@ -55,6 +57,7 @@ const ready = (async () => {
   nori = await m.Nori.open(tell, wake);
   scope.postMessage({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player, codecs } });
 })();
+void ready.catch((err) => scope.postMessage({ startupError: failure(err) }));
 
 /** The pull buffer, kept between passes; a transferred one is detached (length 0) and so replaced. */
 let out = new Float32Array(0);
@@ -119,9 +122,9 @@ function audio(port: MessagePort, rate: number, ear: number) {
 
 scope.onmessage = async (e: MessageEvent) => {
   if (e.data.handed) return hand(e.data.handed);
-  await ready;
   const { id, call, args } = e.data as { id: number; call: string; args: unknown[] };
   try {
+    await ready;
     let value: unknown;
     if (call === "audio") audio(args[0] as MessagePort, args[1] as number, args[2] as number);
     else if (call === "heard") value = await diagnose();
@@ -132,7 +135,7 @@ scope.onmessage = async (e: MessageEvent) => {
     }
     scope.postMessage({ id, value });
   } catch (err) {
-    scope.postMessage({ id, error: String(err) });
+    scope.postMessage({ id, error: failure(err) });
     // A panic in Rust aborts the module: nothing it holds can be used any more.
     if (err instanceof WebAssembly.RuntimeError) scope.postMessage({ crashed: String(err) });
   }

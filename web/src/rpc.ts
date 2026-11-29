@@ -4,6 +4,7 @@
 // databases. Only one worker may hold them, so only one tab runs nori at a time (a Web Lock), and a
 // worker that crashed is started again over the saved session.
 
+import { RpcError } from "./errors";
 
 export type Said = { kind: string; [k: string]: unknown };
 export type Heard = { played: number; dry: number; dryAt: number[]; peak: number; silences: [number, number][]; lastLoud: number; soundAt: number; freshAt: number };
@@ -16,8 +17,9 @@ export const facts: Record<string, unknown> = { shellMs: Math.round(performance.
 
 /** Where this tab's line to the worker is. Calls wait while a worker is on its way (booting, switching
  * to the player, restarting after a crash) and fail once none will come (another tab has nori). */
-type Phase = "booting" | "lockedOut" | "core" | "switching" | "player" | "restarting" | "movedAway";
+type Phase = "booting" | "lockedOut" | "core" | "switching" | "player" | "restarting" | "movedAway" | "failed";
 let phase: Phase = "booting";
+let workerFailure: unknown;
 
 let worker: Worker;
 let build: Build = { kind: "core" };
@@ -100,6 +102,8 @@ function start(b: Build): Promise<void> {
         if (m.ready.codecs) facts.codecs = m.ready.codecs;
         up = true;
         ready();
+      } else if (m.startupError) {
+        failed(new RpcError(m.startupError));
       } else if (m.crashed) {
         crashed(w, m.crashed);
       } else if (m.said) {
@@ -110,18 +114,24 @@ function start(b: Build): Promise<void> {
         if (waiting.size === 0) quiet.splice(0).forEach((r) => r());
         if (m.error !== undefined) {
           facts.error = m.error;
-          c?.failed(new Error(m.error));
+          c?.failed(new RpcError(m.error));
         } else c?.done(m.value);
       }
     };
   });
 }
 
-function send<T>(call: string, args: unknown[]): Promise<T> {
+function send<T>(call: string, args: unknown[], transfer: Transferable[] = []): Promise<T> {
   const id = ++calls;
   return new Promise((done, failed) => {
     waiting.set(id, { done: done as (v: unknown) => void, failed });
-    worker.postMessage({ id, call, args });
+    try {
+      worker.postMessage({ id, call, args }, transfer);
+    } catch (e) {
+      waiting.delete(id);
+      if (waiting.size === 0) quiet.splice(0).forEach((r) => r());
+      failed(e);
+    }
   });
 }
 
@@ -130,6 +140,7 @@ function send<T>(call: string, args: unknown[]): Promise<T> {
 export async function ask<T = unknown>(call: string, ...args: unknown[]): Promise<T> {
   await gate;
   if (phase === "lockedOut" || phase === "movedAway") throw new Elsewhere("nori is open in another tab");
+  if (phase === "failed") throw workerFailure;
   return send<T>(call, args);
 }
 
@@ -152,19 +163,25 @@ export async function handFolder(id: string, files: unknown[]) {
  * goes, the new one opens the profile signed in last. */
 async function replace(b: Build, answered: boolean) {
   while (phase === "booting" || phase === "switching" || phase === "restarting") await gate;
+  if (phase === "failed") throw workerFailure;
   if (phase !== "core" && phase !== "player") return;
   enter(answered ? "switching" : "restarting");
   if (answered) await settled();
   else dropWaiting(() => new Error("the worker stopped"));
   worker.terminate();
-  await start(b);
-  player = b.kind === "player";
-  if (folderFiles) await send("local_files", folderFiles);
-  await send("resume", []);
-  if (sound && player) {
-    const { port, rate, ear } = sound();
-    worker.postMessage({ id: ++calls, call: "audio", args: [port, rate, ear] }, [port]);
+  try {
+    await start(b);
+    if (folderFiles) await send("local_files", folderFiles);
+    await send("resume", []);
+    if (sound && b.kind === "player") await connectSound(sound());
+  } catch (e) {
+    worker.terminate();
+    workerFailure = e;
+    player = false;
+    enter("failed");
+    throw e;
   }
+  player = b.kind === "player";
   enter(b.kind);
   if (player) {
     up.forEach((f) => f());
@@ -180,10 +197,10 @@ function crashed(w: Worker, why: string) {
   if (w !== worker || restart) return;
   facts.crashes = ((facts.crashes as number) ?? 0) + 1;
   facts.crashed = why;
-  restart = replace(build, false).then(() => {
-    restart = undefined;
-    restarted.forEach((f) => f());
-  });
+  restart = replace(build, false)
+    .then(() => restarted.forEach((f) => f()))
+    .catch((e) => console.error("Could not restart the worker", e))
+    .finally(() => (restart = undefined));
 }
 
 let switching: Promise<void> | undefined;
@@ -204,7 +221,10 @@ export function playerUp(): Promise<void> {
     await replace({ kind: "player", module, file }, true);
     facts.playerSwitchMs = Math.round(performance.now() - t1);
     facts.playerReadyAt = Math.round(performance.now());
-  })();
+  })().catch((e) => {
+    switching = undefined;
+    throw e;
+  });
   return switching;
 }
 
@@ -213,12 +233,15 @@ type Line = { port: MessagePort; rate: number; ear: number };
 /** Makes a new line to the sound card. */
 let sound: (() => Line) | undefined;
 
+function connectSound({ port, rate, ear }: Line) {
+  return send("audio", [port, rate, ear], [port]);
+}
+
 /** Joins the sound card to the player worker, now and after every restart. */
 export async function soundTo(line: () => Line) {
   await playerUp();
+  await connectSound(line());
   sound = line;
-  const { port, rate, ear } = line();
-  worker.postMessage({ id: ++calls, call: "audio", args: [port, rate, ear] }, [port]);
 }
 
 /** Starts the player module when the browser is idle after the first page, unless data is to be saved
@@ -227,7 +250,7 @@ export function playerSoon() {
   const save = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
   facts.playerEarly = !save;
   if (save) return;
-  const go = () => void playerUp();
+  const go = () => void playerUp().catch((e) => console.error("Could not load the player", e));
   if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 2000 });
   else setTimeout(go, 200);
 }

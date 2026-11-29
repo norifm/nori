@@ -7,12 +7,13 @@
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { ui } from "../state/ui.svelte";
+  import type { Failure } from "../errors";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, places = false, error, ready = true, sketch, head, children }: { title?: string; back?: boolean; narrow?: boolean; places?: boolean; error?: string; ready?: boolean; sketch?: string; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, places = false, error, ready = true, sketch, head, children }: { title?: string; back?: boolean; narrow?: boolean; places?: boolean; error?: Failure | string; ready?: boolean; sketch?: string; head?: Snippet; children: Snippet } = $props();
   /** `places`: a library page, with the places the profile keeps (History) beside its title, a pill each
    *  with its glyph and its name, as Android's. */
   let kept = $state<string[]>([]);
@@ -42,7 +43,7 @@
       {/if}
     </header>
   {/if}
-  {#if error}<p class="empty">{W.failed(error)}</p>
+  {#if error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
   {:else}
     {#if sketch}<Reads {ready} reading={sketch} />{/if}
     {#if ready}{@render children()}{:else if !sketch}<p class="loading">{W.loading}</p>{/if}

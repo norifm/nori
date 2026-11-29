@@ -9,19 +9,21 @@ use std::sync::Arc;
 use nori_core::look::clock_on;
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::race::LyricsPick;
+use nori_core::remote::JamError;
 use nori_core::rules::QueueMoment;
 use nori_core::settings::SavedServer;
 use nori_core::{LyricsTiming, OriginKind, PageOrigin, Song};
-use nori_engine::{AudioOutput, Body, ByteSource, Feed, Filling, OpenError, OutputFormat, State};
+use nori_engine::{AudioOutput, Body, ByteSource, Event, Feed, Filling, OpenError, OutputFormat, State};
 use nori_host::session::{Driven, Note, Open, Said, Session};
 use nori_look::lyrics::LyricClock;
+use nori_player::queue::PlaybackError;
 use nori_tasks::{Local, OneThread};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
 use crate::fetch::Fetch;
-use crate::{error, Nori};
+use crate::{error, error_value, net_error, net_failure, Nori};
 
 /// How far ahead of the ear the worklet is kept fed, ms.
 const AHEAD_MS: u64 = 500;
@@ -388,7 +390,7 @@ impl Nori {
     /// Plays a radio seeded by song `id`: the songs played (0: the server had none).
     pub async fn radio(&self, id: String) -> Result<usize, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let songs = client.radio(id).await.map_err(error)?;
+        let songs = client.radio(id).await.map_err(net_error)?;
         let n = songs.len();
         if n > 0 {
             self.with(|h| h.play_radio(songs));
@@ -401,7 +403,7 @@ impl Nori {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let what = whole(&kind, id, source, mixed.unwrap_or(false))?;
         let from = what.origin();
-        let songs = what.songs(&client).await.map_err(error)?;
+        let songs = what.songs(&client).await.map_err(net_error)?;
         let n = songs.len();
         if n > 0 {
             self.with(|h| h.play(songs, 0, shuffle, Some(from)));
@@ -413,7 +415,7 @@ impl Nori {
     /// the songs added (0: none).
     pub async fn queue_whole(&self, kind: String, id: String, next: bool, source: Option<String>, mixed: Option<bool>) -> Result<usize, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let songs = whole(&kind, id, source, mixed.unwrap_or(false))?.songs(&client).await.map_err(error)?;
+        let songs = whole(&kind, id, source, mixed.unwrap_or(false))?.songs(&client).await.map_err(net_error)?;
         let n = songs.len();
         if n > 0 {
             self.with(|h| h.enqueue(songs, next));
@@ -425,7 +427,7 @@ impl Nori {
     /// `shuffle_all`): the songs played (0: none).
     pub async fn shuffle_library(&self, albums: bool) -> Result<usize, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let (songs, from) = client.shuffle_library(albums).await.map_err(error)?;
+        let (songs, from) = client.shuffle_library(albums).await.map_err(net_error)?;
         let n = songs.len();
         if n > 0 {
             self.with(|h| h.play(songs, 0, false, Some(from)));
@@ -727,8 +729,8 @@ impl Nori {
 
     /// Starts hosting a jam; its invite link (null when one is being started already).
     pub async fn jam_open(&self) -> Result<Option<String>, JsValue> {
-        let remote = self.with(|h| h.remote()).flatten().ok_or_else(|| error("remote control is off"))?;
-        remote.jam_open().await.map_err(error)
+        let remote = self.with(|h| h.remote()).flatten().ok_or_else(|| error_value(json!({ "kind": "remoteOff" })))?;
+        remote.jam_open().await.map_err(jam_error)
     }
 
     /// Ends the jam this device hosts.
@@ -791,7 +793,7 @@ impl Nori {
         use nori_core::remote::JamJoin;
         let remote = self.with(|h| h.remote()).flatten();
         let transport: Arc<dyn nori_core::transport::Transport> = Arc::new(Fetch(()));
-        let pass = match nori_core::remote::jam_join(transport, self.app.settings.clone(), remote, link, name.clone()).await.map_err(error)? {
+        let pass = match nori_core::remote::jam_join(transport, self.app.settings.clone(), remote, link, name.clone()).await.map_err(jam_error)? {
             JamJoin::Joined { pass } => pass,
             JamJoin::Own => return Ok("own".into()),
             JamJoin::Ended => return Ok("ended".into()),
@@ -877,7 +879,18 @@ fn timing(t: LyricsTiming) -> Value {
 /// A report of the session's as the page takes it.
 fn told(s: &Said) -> Option<Value> {
     Some(match s {
-        Said::Engine(e) => json!({ "kind": "engine", "event": format!("{e:?}") }),
+        Said::Engine(Event::Error { id, kind, message }) => {
+            let kind = match kind {
+                PlaybackError::Output => "output",
+                PlaybackError::Network => "network",
+                PlaybackError::Source => "source",
+                PlaybackError::Audio => "audio",
+                PlaybackError::MissingFile => "missingFile",
+                PlaybackError::Other => "other",
+            };
+            json!({ "kind": "playbackError", "song": id.as_ref().map(|id| id.text()), "error": { "kind": kind, "detail": message } })
+        }
+        Said::Engine(_) => json!({ "kind": "engine" }),
         // Told with its timing as it is kept (`Nori::show_lyrics`).
         Said::Lyrics(_) => return None,
         Said::Search(_) => return None,
@@ -898,11 +911,23 @@ fn note(n: &Note) -> Value {
     match n {
         Note::Queued { next, songs } => json!({ "what": "queued", "next": next, "songs": songs }),
         Note::NothingToPlay => json!({ "what": "nothingToPlay" }),
-        Note::SongsFailed(e) => json!({ "what": "songsFailed", "why": e.to_string() }),
+        Note::SongsFailed(e) => json!({ "what": "songsFailed", "error": net_failure(e) }),
         Note::NothingToPutBack => json!({ "what": "nothingToPutBack" }),
-        Note::StarFailed(e) => json!({ "what": "starFailed", "why": e.to_string() }),
+        Note::StarFailed(e) => json!({ "what": "starFailed", "error": net_failure(e) }),
         _ => json!({ "what": "other" }),
     }
+}
+
+fn jam_error(e: JamError) -> JsValue {
+    let kind = match &e {
+        JamError::UnsupportedRelay => "unsupportedRelay",
+        JamError::InvalidInvite => "invalidInvite",
+        JamError::BrowserLan => "browserLan",
+        JamError::InvalidReply => "invalidRelayReply",
+        JamError::Local { .. } => "localJam",
+        JamError::Request { error } => return error_value(net_failure(error)),
+    };
+    error_value(json!({ "kind": kind, "detail": e.to_string() }))
 }
 
 /// The songs of an album, playlist or artist of `source` (None: the profile's own), as the page names its kind.

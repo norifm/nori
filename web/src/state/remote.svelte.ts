@@ -7,6 +7,7 @@ import { W } from "../words";
 import { library } from "./library.svelte";
 import { player } from "./player.svelte";
 import { go } from "./route.svelte";
+import { ui } from "./ui.svelte";
 import type { Devices, Jam } from "./types";
 
 class Remote {
@@ -41,13 +42,18 @@ class Remote {
   /** Moves the music to device `id`, or here (""). */
   async pick(id: string) {
     // Music moving here plays here: the sound card is made in this click.
-    if (!id) await player.soundCard();
-    await this.act(() => ask("pick", id));
-    await player.refresh();
+    if (!id && !(await player.soundCard())) return;
+    try {
+      await this.act(() => ask("pick", id));
+      await player.refresh();
+    } catch (e) {
+      if (!(e instanceof rpc.Elsewhere)) ui.say(W.playbackFailed(e));
+    }
   }
 
   /** Joins the jam `link` invites to: "joined" (the guest's profile is open), "own" or "ended". */
   async join(link: string, name: string): Promise<string> {
+    await rpc.playerUp();
     const said = await ask<string>("jam_join", link.trim(), name.trim() || W.jamGuestName);
     if (said === "joined") this.joined();
     return said;
@@ -60,8 +66,12 @@ class Remote {
 
   async listen(on: boolean) {
     // Listening along plays here: the sound card is made in this click.
-    if (on) await player.soundCard();
-    await this.act(() => ask("jam_listen", on));
+    if (on && !(await player.soundCard())) return;
+    try {
+      await this.act(() => ask("jam_listen", on));
+    } catch (e) {
+      if (!(e instanceof rpc.Elsewhere)) ui.say(W.jamFailed(e, true));
+    }
   }
 
   /** In a jam or out of it: Home, in the profile open now. */

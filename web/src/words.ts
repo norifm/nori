@@ -1,6 +1,8 @@
 // Every word the web client shows, as the Android app words it (android/app/src/main/res/values). The core says
 // what happened; the words are the client's.
 
+import { failure } from "./errors";
+
 const plural = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
 /** A length: "3:07", or "1:02:03" from an hour. */
 const clock = (ms: number) => {
@@ -11,6 +13,65 @@ const clock = (ms: number) => {
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 };
 
+const serverUnreachable = "The browser couldn’t reach the server. Check the address, HTTPS, and whether the server allows requests from this site (CORS).";
+
+function serverProblem(error: unknown, signingIn = false): string | undefined {
+  const e = failure(error);
+  switch (e.kind) {
+    case "transport":
+      switch (e.failureKind) {
+        case "Other": return "Check the server address.";
+        case "Timeout": return "The server took too long to respond. Try again.";
+        default: return serverUnreachable;
+      }
+    case "http":
+      switch (e.status) {
+        case 401: return signingIn ? "Check your username and password (HTTP 401)." : "The server requires sign-in (HTTP 401).";
+        case 403: return "The server denied access (HTTP 403).";
+        case 404: return signingIn ? "The server’s Subsonic API wasn’t found (HTTP 404). Check the server address." : "The requested resource wasn’t found (HTTP 404).";
+        case 429: return "The server is receiving too many requests (HTTP 429). Try again in a moment.";
+        default:
+          return e.status && e.status >= 500 ? `The server returned an error (HTTP ${e.status}). Try again later.` : `The server refused the request (HTTP ${e.status}).`;
+      }
+    case "api":
+      switch (e.apiCode) {
+        case 40: return "Check your username and password.";
+        case 50: return "This account doesn’t have access.";
+        case 70: return "The requested item wasn’t found on the server.";
+        default: return e.detail || "The Subsonic server rejected the request.";
+      }
+    case "parse": return "The server didn’t return a valid Subsonic response. Check the server address.";
+    case "storage": return "Couldn’t access the browser’s saved data.";
+  }
+}
+
+function playbackFailed(error: unknown): string {
+  const e = failure(error);
+  switch (e.kind) {
+    case "output": return "Couldn’t start audio in this browser. Check your audio output.";
+    case "network": return serverUnreachable;
+    case "audio": return "This track’s audio format is unsupported or the file is damaged.";
+    case "missingFile": return "This track couldn’t be found.";
+    case "source": return e.detail || "Couldn’t read this track.";
+    case "api":
+      if (e.apiCode === 70) return "This track couldn’t be found.";
+      break;
+  }
+  return serverProblem(e) || "Couldn’t play this track.";
+}
+
+function jamFailed(error: unknown, joining: boolean): string {
+  const e = failure(error);
+  switch (e.kind) {
+    case "browserLan": return "Local network jams need the installed nori app.";
+    case "invalidInvite": return "This jam invite link is invalid. Check that you copied the whole link.";
+    case "unsupportedRelay": return "This server doesn’t support the nori jam relay.";
+    case "invalidRelayReply": return "The jam relay sent an invalid response.";
+    case "remoteOff": return "Turn on remote control and jams in Settings.";
+    default: return serverProblem(e) || (joining ? "Couldn’t join the jam." : "Couldn’t update the jam.");
+  }
+}
+
 export const W = {
   appName: "nori",
   server: "Server",
@@ -18,7 +79,10 @@ export const W = {
   password: "Password",
   signIn: "Sign In",
   signingIn: "Signing In",
-  signInFailed: (why: string) => `Could not sign in: ${why}`,
+  signInFailed: (error: unknown) => `Couldn’t sign in. ${serverProblem(error, true) ?? "Try again."}`,
+  startupFailed: "Couldn’t start nori. Reload the page to try again.",
+  pageFailed: (error: unknown) => `Couldn’t load this page. ${serverProblem(error) ?? "Try again."}`,
+  playbackFailed,
   signOut: "Sign out",
   // The first run: the welcome, where the music is, then the questions once it signs in (the core's `setup`).
   welcomeTitle: "Welcome to nori",
@@ -207,6 +271,7 @@ export const W = {
   history: "History",
   queueFrom: (album: string) => `From ${album}`,
   noLyrics: "No lyrics",
+  lyricsFailed: "Couldn’t check lyrics. Reopen Lyrics to try again.",
   lyricsLoading: "Looking for lyrics",
   lyricsInfo: "Lyrics",
   lyricsFrom: "Source",
@@ -323,6 +388,7 @@ export const W = {
   pluginInstall: "Install",
   pluginInstalling: "Installing…",
   pluginInstallFailed: "Couldn’t install it. Nothing changed.",
+  pluginCatalogRefreshFailed: "Couldn’t refresh the plugin catalog.",
   pluginRefused: {
     NotListed: "It isn’t the package its repo lists. Nothing changed.",
     Signature: "Its signature doesn’t match its author’s key. Nothing changed.",
@@ -545,6 +611,9 @@ export const W = {
     profiles: "Profiles",
     profileUse: (outputs: string[]) => (outputs.length ? `Used on ${outputs.join(", ")}` : ""),
     saveAs: "Save the sound as…",
+    saveFailed: (detail?: string | null) => `Couldn’t save the sound profile.${detail ? ` ${detail}` : ""}`,
+    profilesRefreshFailed: "Saved the sound profile. Couldn’t refresh the list.",
+    autoeqFailed: (error: unknown) => `Couldn’t load AutoEQ data. ${serverProblem(error) ?? "Try again."}`,
     save: "Save",
     removeProfile: "Remove",
     preamp: "Pre-amp",
@@ -617,6 +686,7 @@ export const W = {
   jamLeave: "Leave Jam",
   jamStarting: "Starting",
   jamUnavailable: "Jams need the relay on your server (octo-fiesta in front of it).",
+  jamFailed,
   jamOwn: "That is your own Jam.",
   jamEnded: "That Jam has ended.",
   jamInvite: "Invite",
@@ -661,6 +731,7 @@ export const W = {
   tapToPlay: "Click to play here",
   queued: (n: number, next: boolean) => `${plural(n, "song", "songs")} ${next ? "plays next" : "added to the queue"}`,
   songsFailed: "The songs could not be fetched.",
+  starFailed: (error: unknown) => `Couldn’t update the favorite. ${serverProblem(error) ?? "Try again."}`,
   offline: "The server cannot be reached.",
   restarted: "The player stopped and started again where it was.",
   elsewhere: "nori is open in another tab",

@@ -7,7 +7,7 @@ use std::future::poll_fn;
 use js_sys::Uint8Array;
 use nori_engine::{Filling, Next, OpenError};
 use nori_tasks::{Local, Tasks};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortController, ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit, Response, WorkerGlobalScope};
 
@@ -68,29 +68,26 @@ async fn run(mut fill: Filling, wake: impl Fn()) {
     }
 }
 
-fn failed(e: JsValue) -> OpenError {
-    OpenError::Failed(format!("{e:?}"))
-}
-
 /// Asks for `url` from byte `from`: the body, where it starts and the resource's length.
 async fn ask(url: &str, from: u64) -> Result<(Open, u64, Option<u64>), OpenError> {
-    let abort = AbortController::new().map_err(failed)?;
+    let abort = AbortController::new().map_err(|_| OpenError::Refused("The browser could not prepare the audio request".into()))?;
     let init = RequestInit::new();
     init.set_signal(Some(&abort.signal()));
-    let req = Request::new_with_str_and_init(url, &init).map_err(failed)?;
+    let req = Request::new_with_str_and_init(url, &init).map_err(|_| OpenError::Refused("The browser could not create the audio request".into()))?;
     if from > 0 {
         let _ = req.headers().set("Range", &format!("bytes={from}-"));
     }
     let scope: WorkerGlobalScope = js_sys::global().unchecked_into();
-    let answer: Response = JsFuture::from(scope.fetch_with_request(&req)).await.map_err(failed)?.unchecked_into();
+    let answer: Response = JsFuture::from(scope.fetch_with_request(&req)).await
+        .map_err(|_| OpenError::Failed("The browser could not reach the audio source".into()))?.unchecked_into();
     let range = answer.headers().get("Content-Range").ok().flatten();
     let (start, len) = match answer.status() {
         200 => (0, answer.headers().get("Content-Length").ok().flatten().and_then(|l| l.parse().ok())),
-        206 => content_range(range.as_deref()).ok_or_else(|| OpenError::Failed(format!("a partial answer without its range: {range:?}")))?,
+        206 => content_range(range.as_deref()).ok_or_else(|| OpenError::Refused("The partial audio response has no valid Content-Range header".into()))?,
         416 => return Err(OpenError::PastEnd { len: range.as_deref().and_then(|r| r.strip_prefix("bytes */")).and_then(|n| n.parse().ok()) }),
         status => return Err(OpenError::Status(status)),
     };
-    let stream = answer.body().ok_or_else(|| OpenError::Failed("an answer without a body".into()))?;
+    let stream = answer.body().ok_or_else(|| OpenError::Refused("The audio response had no body".into()))?;
     let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
     Ok((Open { reader, abort }, start, len))
 }
@@ -104,7 +101,8 @@ fn content_range(range: Option<&str>) -> Option<(u64, Option<u64>)> {
 
 /// The body's next chunk; None at its end.
 async fn read(reader: &ReadableStreamDefaultReader) -> Result<Option<Vec<u8>>, String> {
-    let got: ReadableStreamReadResult = JsFuture::from(reader.read()).await.map_err(|e| format!("{e:?}"))?.unchecked_into();
+    let got: ReadableStreamReadResult = JsFuture::from(reader.read()).await
+        .map_err(|_| "The browser lost the audio stream".to_string())?.unchecked_into();
     if got.get_done().unwrap_or(false) {
         return Ok(None);
     }

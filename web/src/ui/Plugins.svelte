@@ -27,11 +27,16 @@
   void ask<string>("plugin_categories").then((j) => (order = JSON.parse(j)));
 
   async function offered() {
-    const stands = host!.installed.map((i) => ({ id: i.plugin.id, version: i.plugin.version, held: !!i.held, fromFile: !!i.fromFile }));
-    await ask<string>("plugin_offers", host!.proxied, JSON.stringify(stands)).then(
-      (j) => (offers = JSON.parse(j)),
-      () => (failed = true),
-    );
+    try {
+      const stands = host!.installed.map((i) => ({ id: i.plugin.id, version: i.plugin.version, held: !!i.held, fromFile: !!i.fromFile }));
+      offers = JSON.parse(await ask<string>("plugin_offers", host!.proxied, JSON.stringify(stands)));
+      failed = false;
+      return true;
+    } catch (e) {
+      console.warn("Plugin catalog refresh failed", e);
+      failed = true;
+      return false;
+    }
   }
 
   void (async () => {
@@ -87,6 +92,7 @@
   /** Reads a package, shows what it is and may reach, and installs it when the user agrees. */
   async function get(key: string, pack: () => Promise<Uint8Array>, listed?: Version, fromFile = false) {
     busy = key;
+    let installed = false;
     try {
       const read: Read = await host!.read(await pack(), listed);
       const p = read.plugin;
@@ -97,13 +103,14 @@
         const line = [...about, ...(may.length ? [W.pluginMayTitle, ...may.map((l) => `· ${l}`)] : [])].filter(Boolean).join("\n");
         if (await ui.confirm(p.name, line, W.pluginInstall)) {
           await host!.install(read, fromFile);
-          await offered();
+          installed = true;
         }
       }
     } catch (e) {
       console.warn(`plugin install: ${e}`);
       ui.say(e instanceof Refused ? W.pluginRefused[e.why] : W.pluginInstallFailed);
     }
+    if (installed && !(await offered())) ui.say(W.pluginCatalogRefreshFailed);
     busy = "";
   }
 

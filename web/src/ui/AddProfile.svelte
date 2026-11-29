@@ -30,7 +30,7 @@
       else await ask("login", addr, user.trim(), password);
       added();
     } catch (err) {
-      failed = W.signInFailed(String((err as Error).message ?? err));
+      failed = W.signInFailed(err);
     }
     busy = false;
   }

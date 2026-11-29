@@ -2,7 +2,7 @@
 
 use nori_core::transport::{Exchange, FailureKind, HttpHeader, Network, Transport, TransportError, TransportResponse};
 use nori_tasks::OneThread;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response, WorkerGlobalScope};
 
@@ -10,8 +10,8 @@ use web_sys::{Request, RequestInit, Response, WorkerGlobalScope};
 /// `ByteSource`), `()` where nothing plays.
 pub struct Fetch<W = ()>(pub W);
 
-fn failed(kind: FailureKind, e: JsValue) -> TransportError {
-    TransportError::Failed { kind, detail: Some(format!("{e:?}")) }
+fn failed(kind: FailureKind, detail: &str) -> TransportError {
+    TransportError::Failed { kind, detail: Some(detail.into()) }
 }
 
 /// The bytes at `url` as the worker's `fetch` answers them.
@@ -22,10 +22,9 @@ pub async fn fetch(x: Exchange) -> Result<TransportResponse, TransportError> {
     if let Some((body, _)) = payload {
         init.set_body(&js_sys::Uint8Array::from(body));
     }
-    if x.timeout_ms > 0 {
-        init.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(x.timeout_ms)));
-    }
-    let req = Request::new_with_str_and_init(&x.url, &init).map_err(|e| failed(FailureKind::Other, e))?;
+    let timeout = (x.timeout_ms > 0).then(|| web_sys::AbortSignal::timeout_with_u32(x.timeout_ms));
+    init.set_signal(timeout.as_ref());
+    let req = Request::new_with_str_and_init(&x.url, &init).map_err(|_| failed(FailureKind::Other, "The browser could not create the request"))?;
     for (k, v) in &x.headers {
         let _ = req.headers().set(k, v);
     }
@@ -33,10 +32,19 @@ pub async fn fetch(x: Exchange) -> Result<TransportResponse, TransportError> {
         let _ = req.headers().set("Content-Type", kind);
     }
     let scope: WorkerGlobalScope = js_sys::global().unchecked_into();
-    let answer = JsFuture::from(scope.fetch_with_request(&req)).await.map_err(|e| failed(FailureKind::Connect, e))?;
+    let request_failed = |kind, detail| {
+        if timeout.as_ref().is_some_and(web_sys::AbortSignal::aborted) {
+            failed(FailureKind::Timeout, "The browser stopped waiting for the server")
+        } else {
+            failed(kind, detail)
+        }
+    };
+    let answer = JsFuture::from(scope.fetch_with_request(&req)).await
+        .map_err(|_| request_failed(FailureKind::Connect, "The browser could not reach the server"))?;
     let answer: Response = answer.unchecked_into();
     let status = answer.status();
-    let body = JsFuture::from(answer.array_buffer().map_err(|e| failed(FailureKind::Other, e))?).await.map_err(|e| failed(FailureKind::Other, e))?;
+    let body_failed = |_| request_failed(FailureKind::Io, "The browser could not read the server response");
+    let body = JsFuture::from(answer.array_buffer().map_err(body_failed)?).await.map_err(body_failed)?;
     // A browser keeps cookies itself and never shows them to a page, `set-cookie` among the headers.
     let mut headers = Vec::new();
     if let Ok(Some(entries)) = js_sys::try_iter(&answer.headers()) {

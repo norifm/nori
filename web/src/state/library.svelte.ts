@@ -2,6 +2,8 @@
 // (a playlist edited, a heart, another profile opened); the changes themselves are the core's.
 
 import { tick } from "svelte";
+import { failure, type Failure } from "../errors";
+import { W } from "../words";
 import { ask, facts } from "../rpc";
 import { route } from "./route.svelte";
 
@@ -44,9 +46,9 @@ async function shown(top: string, error?: string) {
 
 /** A page's read (`reader` names what it reads from its props, read inside it): `data` once in, read
  * again on every visit and change. Called while a component starts. */
-export function reading<T>(top: string, reader: () => Promise<T>): { readonly data: T | undefined; readonly error: string | undefined } {
+export function reading<T>(top: string, reader: () => Promise<T>): { readonly data: T | undefined; readonly error: Failure | undefined } {
   let data = $state.raw<T>();
-  let error = $state<string>();
+  let error = $state.raw<Failure>();
   $effect(() => {
     void route.visit;
     void library.rev;
@@ -60,8 +62,8 @@ export function reading<T>(top: string, reader: () => Promise<T>): { readonly da
       },
       (e) => {
         if (gone) return;
-        error = String((e as Error)?.message ?? e);
-        void shown(top, error);
+        error = failure(e);
+        void shown(top, W.pageFailed(error));
       },
     );
     return () => {

@@ -168,7 +168,7 @@ impl Nori {
     pub fn sound_profile_save(&self, name: String) -> Result<(), JsValue> {
         let client = self.client().ok_or_else(|| crate::error("not signed in"))?;
         let sound = self.app.settings.current().unwrap_or_default().sound();
-        client.core().profile_save_sound(name, sound).map_err(|e| crate::error(format!("{e:?}")))
+        client.core().profile_save_sound(name, sound).map_err(crate::error)
     }
 
     pub fn sound_profile_delete(&self, name: String) -> Result<(), JsValue> {

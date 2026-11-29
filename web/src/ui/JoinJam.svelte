@@ -19,7 +19,7 @@
       if (r === "joined") close();
       else said = r === "own" ? W.jamOwn : W.jamEnded;
     } catch (err) {
-      said = W.failed(String((err as Error).message ?? err));
+      said = W.jamFailed(err, true);
     }
     busy = false;
   }

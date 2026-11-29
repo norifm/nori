@@ -27,6 +27,7 @@ use nori_core::browse::ProfileRules;
 use nori_core::settings::SavedServer;
 use nori_core::settings_pages::{self, SettingsClient, SettingsPage};
 use nori_core::settings_store::Settings;
+use nori_core::transport::NetError;
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
@@ -34,6 +35,25 @@ use fetch::Fetch;
 
 fn error(e: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&e.to_string())
+}
+
+fn net_failure(e: &NetError) -> Value {
+    match e {
+        NetError::Transport { kind, detail } => json!({ "kind": "transport", "failureKind": format!("{kind:?}"), "detail": detail }),
+        NetError::Http { status } => json!({ "kind": "http", "status": status, "detail": e.to_string() }),
+        NetError::Api { code, reason } => json!({ "kind": "api", "apiCode": code, "detail": reason }),
+        NetError::Parse { reason } => json!({ "kind": "parse", "detail": reason }),
+        NetError::Db { reason } => json!({ "kind": "storage", "detail": reason }),
+        NetError::LocalScan { reason } => json!({ "kind": "localScan", "detail": reason }),
+    }
+}
+
+fn net_error(e: NetError) -> JsValue {
+    error_value(net_failure(&e))
+}
+
+fn error_value(value: Value) -> JsValue {
+    js_sys::JSON::parse(&value.to_string()).expect("serialized JSON")
 }
 
 /// The databases: the app's settings and every profile's, in one file as on the other clients.
@@ -159,7 +179,7 @@ impl Nori {
     /// Its library is read by `sync_index` once its files are handed (`local_files`).
     pub async fn add_local(&self, id: String, name: String) -> Result<(), JsValue> {
         let form = SavedServer { id, kind: nori_core::settings::ServerKind::Local, name, ..Default::default() };
-        let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(error)?;
+        let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(net_error)?;
         self.enter(profile)
     }
 
@@ -175,7 +195,7 @@ impl Nori {
     pub async fn login_source(&self, to: String, url: String, user: String, password: String) -> Result<(), JsValue> {
         self.may_change()?;
         let form = SavedServer { id: nori_core::settings::new_server_id(), name: user.clone(), url, user, password, ..Default::default() };
-        let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(error)?;
+        let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(net_error)?;
         self.attach_source(&to, profile)
     }
 
@@ -326,7 +346,7 @@ impl Nori {
     pub async fn profile_edit(&self, id: String, url: String, user: String, password: String) -> Result<(), JsValue> {
         self.may_change()?;
         let form = SavedServer { url, user, password, ..self.saved(&id)? };
-        let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(error)?;
+        let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(net_error)?;
         self.enter(profile)
     }
 
@@ -452,7 +472,7 @@ impl Nori {
     /// Signs in to `url` and keeps the profile, the active one from now on (`providers::log_in`).
     pub async fn login(&self, url: String, user: String, password: String) -> Result<(), JsValue> {
         let form = SavedServer { id: nori_core::settings::new_server_id(), name: user.clone(), url, user, password, ..Default::default() };
-        let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(error)?;
+        let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(net_error)?;
         self.enter(profile)
     }
 
@@ -594,7 +614,7 @@ impl Nori {
     /// Reads a page (`{ kind, ... }`, see `pages::Ask`): its JSON.
     pub async fn read(&self, ask: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        pages::read(&client, &ask, self.user().as_deref()).await.map_err(error)
+        pages::read(&client, &ask, self.user().as_deref()).await
     }
 
     /// Where songs `ids` (JSON) can be added (`Client::playlist_choices`): `[{ playlist, adds, holds }]`,
@@ -651,7 +671,7 @@ impl Nori {
                 if let Some(p) = pages {
                     p.failed(&offset);
                 }
-                Err(error(e))
+                Err(e)
             }
         }
     }
@@ -957,7 +977,7 @@ impl Nori {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let prefs = self.app.settings.current().unwrap_or_default();
         let row = nori_core::browse::home_rows_shown(prefs.home_rows, self.rules().account).into_iter().find(|r| format!("{r:?}") == row).ok_or_else(|| error(format!("no home row {row}")))?;
-        pages::home_row_page(&client, row, offset, self.user().as_deref()).await.map(|v| v.to_string()).map_err(error)
+        pages::home_row_page(&client, row, offset, self.user().as_deref()).await.map(|v| v.to_string())
     }
 
     /// Home's "For you" (`pages::mixes`), on the season's paper for the date, zone and `system_dark` as
@@ -974,7 +994,7 @@ impl Nori {
     /// Mix `id`'s page (`pages::mix`).
     pub async fn mix_page(&self, id: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        pages::mix(&client, id).await.map_err(error)
+        pages::mix(&client, id).await
     }
 
     /// The Library page's sections a browser has, in their order (`browse::library_sections_shown`), by

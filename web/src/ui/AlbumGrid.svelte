@@ -77,7 +77,7 @@
 
 {@render head?.()}
 <Reads ready={first.data !== undefined || !!first.error} reading="Albums" />
-{#if first.error}<p class="empty">{W.failed(first.error)}</p>
+{#if first.error}<p class="empty">{W.pageFailed(first.error)}</p>
 {:else if first.data && !albums.length && filter.trim()}<p class="empty"><Icon name="search" />{W.nothingMatches(filter.trim())}</p>
 {:else if first.data && !albums.length && !filterEmpty(metaFilter)}<p class="empty"><Icon name="filter-list" />{W.nothingMatchesFilter}</p>
 {:else if first.data && !albums.length && favorites}<p class="empty"><Icon name="seal" />{W.noFavoriteAlbums}</p>

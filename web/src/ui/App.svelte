@@ -80,12 +80,13 @@
     e.preventDefault();
     const t0 = performance.now();
     busy = true;
+    failed = "";
     try {
       await ask("login", url.replace(/\/$/, ""), user, password);
       facts.loginMs = Math.round(performance.now() - t0);
       await addedSource("subsonic");
     } catch (err) {
-      failed = String((err as Error).message ?? err);
+      failed = W.signInFailed(err);
     }
     busy = false;
   }
@@ -166,7 +167,7 @@
           enter();
           return;
         } catch (err) {
-          failed = String((err as Error).message ?? err);
+          failed = W.signInFailed(err);
           url = autoUrl;
           user = auto.user;
           password = "";
@@ -194,7 +195,10 @@
     }
   }
 
-  void start();
+  void start().catch((err) => {
+    console.error("Could not start nori", err);
+    failed = W.startupFailed;
+  });
 </script>
 
 {#if phase === "in"}
@@ -232,7 +236,7 @@
     <input class="field" bind:value={user} aria-label={W.user} placeholder={W.user} autocomplete="username" />
     <input class="field" type="password" bind:value={password} aria-label={W.password} placeholder={W.password} autocomplete="current-password" />
     <button class="pill" disabled={busy}>{busy ? W.signingIn : W.signIn}</button>
-    {#if failed}<p class="error">{W.signInFailed(failed)}</p>{/if}
+    {#if failed}<p class="error">{failed}</p>{/if}
     {#if first}<button type="button" class="text-action" onclick={back}>{W.back}</button>{/if}
   </form>
 {:else if phase === "elsewhere"}
@@ -241,7 +245,7 @@
     <button class="pill" id="use-here" onclick={() => void takeOver()}>{W.useHere}</button>
   </div>
 {:else}
-  <p class="loading">{W.appName}</p>
+  <p class="loading" role="status">{failed || W.appName}</p>
 {/if}
 
 <style>

@@ -97,7 +97,13 @@ impl Files for WebFiles {
     }
 
     fn open(&self, path: &str) -> io::Result<Box<dyn MediaSource>> {
-        let file = self.file(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not among the files handed"))?;
+        let file = self.file(path).ok_or_else(|| {
+            if self.0.borrow().folder.is_none() {
+                io::Error::new(io::ErrorKind::PermissionDenied, "Allow nori to read your music folder again")
+            } else {
+                io::Error::new(io::ErrorKind::NotFound, "This track is missing from the chosen music folder")
+            }
+        })?;
         let reader = FileReaderSync::new().map_err(js_error)?;
         Ok(Box::new(BlobSource { len: file.size() as u64, blob: OneThread(file.into()), reader: OneThread(reader), pos: 0 }))
     }
@@ -118,8 +124,8 @@ impl Files for WebFiles {
     }
 }
 
-fn js_error(e: JsValue) -> io::Error {
-    io::Error::other(format!("{e:?}"))
+fn js_error(_: JsValue) -> io::Error {
+    io::Error::other("The browser could not read the local music file")
 }
 
 /// A file read a slice at a time.
