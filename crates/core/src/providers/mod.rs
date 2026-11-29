@@ -967,13 +967,14 @@ impl Client {
         if others.is_empty() {
             return self.core.provider().sync(self).await;
         }
-        let mut total = crate::IngestStats { artists: 0, albums: 0, songs: 0 };
+        let mut total = crate::IngestStats::default();
         let mut synced = false;
         let mut err = None;
         let add = |total: &mut crate::IngestStats, s: crate::IngestStats| {
             total.artists += s.artists;
             total.albums += s.albums;
             total.songs += s.songs;
+            total.skipped_files += s.skipped_files;
         };
         let own_rules = self.core.rules();
         if own_rules.indexed || own_rules.rescans {

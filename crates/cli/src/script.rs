@@ -379,7 +379,7 @@ pub fn main(argv: Vec<String>) {
         loop {
             match events.recv_timeout(Duration::from_secs(600)) {
                 Ok(Event::Song { index, .. }) => println!("now: {}", title_at(index)),
-                Ok(Event::Error { id, message }) => println!("error: {} {message}", id.map(|k| k.to_string()).unwrap_or_default()),
+                Ok(Event::Error { id, message, .. }) => println!("error: {} {message}", id.map(|k| k.to_string()).unwrap_or_default()),
                 Ok(Event::State(State::Ended)) => break,
                 Ok(Event::State(State::Idle)) if cli.songs.lock().unwrap().is_empty() => break,
                 Ok(_) => {}
@@ -415,7 +415,7 @@ pub fn main(argv: Vec<String>) {
                 Event::Song { index, .. } => println!("now: {}", shown(index)),
                 Event::State(s) => println!("{s:?}"),
                 Event::Position { index, ms, .. } => println!("  {} at {}", shown(index), clock(ms)),
-                Event::Error { id, message } => println!("error: {} {message}", id.map(|k| k.to_string()).unwrap_or_default()),
+                Event::Error { id, message, .. } => println!("error: {} {message}", id.map(|k| k.to_string()).unwrap_or_default()),
                 Event::Output { name } => println!("output: {name}"),
                 Event::Stopped { .. } => println!("stopped"),
                 Event::Buffering(on) => println!("{}", if on { "buffering" } else { "playing again" }),

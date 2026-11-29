@@ -292,7 +292,7 @@ impl Client {
             return Ok(page);
         }
         // Asked with nothing kept, the source's answer always comes back.
-        self.read_fetch(read, None, None).await?.ok_or_else(|| crate::transport::NetError::Parse { reason: "no answer".into() })
+        self.read_fetch(read, None, None).await?.ok_or_else(|| crate::transport::NetError::Parse { reason: "The music source did not return the requested page".into() })
     }
 
     /// [`Client::read_cached`] with a closure.

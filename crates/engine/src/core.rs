@@ -403,7 +403,7 @@ impl Resolving {
             let reader = Box::new(std::io::Cursor::new(head).chain(reader));
             return Ok(crate::source::Body { reader, ..body });
         }
-        let playlist = hls::read_playlist(&head, reader, served).map_err(|e| OpenError::Failed(format!("an HLS playlist that can't be played: {e}")))?;
+        let playlist = hls::read_playlist(&head, reader, served).map_err(|e| OpenError::Refused(format!("Could not play the HLS playlist: {e}")))?;
         if !named {
             // Its text went into the client's cache as the song's; the song is its segments.
             self.bytes.forget(address);
@@ -596,9 +596,8 @@ impl Downloader {
     }
 
     fn take(&self) -> Option<ItemKey> {
-        let pending = self.pending();
         let mut w = self.work.lock();
-        let id = pending.into_iter().find(|id| !w.busy.contains(id) && !w.failed.contains(id));
+        let id = self.pending().into_iter().find(|id| !w.busy.contains(id) && !w.failed.contains(id));
         match &id {
             Some(id) => {
                 w.busy.insert(id.clone());
@@ -610,20 +609,21 @@ impl Downloader {
 
     fn run(&self) {
         while let Some(id) = self.take() {
-            let ok = self.fetch(&id);
+            let core = self.core();
+            let result = self.fetch(&id).and_then(|()| {
+                core.download_settle(vec![id.clone()], vec![true]).map_err(|e| (transfers::DownloadFailure::Storage, e.to_string()))
+            });
             let now = nori_core::db::now_ms();
             let mut w = self.work.lock();
             w.busy.remove(&id);
-            if !ok {
+            if let Err((reason, detail)) = result {
+                nori_core::alog::info(&format!("download {id}: {detail}"));
                 w.failed.insert(id.clone());
-                drop(w);
-                self.core().transfers().with(|t| t.followed(&id, transfers::FAILED, now));
+                core.transfers().with(|t| t.failed(&id, reason, now));
                 continue;
             }
-            drop(w);
-            let core = self.core();
             core.transfers().with(|t| t.followed(&id, transfers::COMPLETED, now));
-            let _ = core.download_settle(vec![id.clone()], vec![true]);
+            drop(w);
             self.store.drop_copies(&id);
             self.analyses.saved(vec![id]);
         }
@@ -632,7 +632,9 @@ impl Downloader {
     /// Fetches `id` whole into the store at the download quality. A broken connection is taken up at
     /// once where it broke, until [`DOWNLOAD_TRIES`] in a row bring nothing; a refused one fails the
     /// download until the next [`Downloader::start`].
-    fn fetch(&self, id: &ItemKey) -> bool {
+    fn fetch(&self, id: &ItemKey) -> Result<(), (transfers::DownloadFailure, String)> {
+        use transfers::DownloadFailure as Failure;
+        let storage = |e: std::io::Error| (Failure::Storage, format!("Could not save the download: {e}"));
         let now = nori_core::db::now_ms();
         let core = self.core().clone();
         let slot = core.transfers().with(|t| {
@@ -641,20 +643,35 @@ impl Downloader {
         });
         let quality = core.session.settings.in_effect(|p| nori_core::stream::StreamQuality { bit_rate: p.download.bit_rate.max(0) as u32, format: p.download.format.clone() });
         let part = self.store.download_part(id, &format!("{}{}", quality.bit_rate, quality.format));
-        let Some(url) = self.client.download_target(id.clone(), quality).map(|t| t.url) else { return false };
+        let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
-        let size = || std::fs::metadata(&part).map_or(0, |m| m.len());
+        let size = || match std::fs::metadata(&part) {
+            Ok(m) => Ok(m.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(storage(e)),
+        };
         // Measured as it downloads from the first byte; one taken up is measured from the disk later.
         let hint = core.session.song(id).or_else(|| core.download_song(id)).map(|s| s.suffix).filter(|s| !s.is_empty());
-        let mut taker = if size() == 0 { self.analyses.measure_download_as_it_comes(id, hint.as_deref()) } else { None };
+        let mut taker = if size()? == 0 { self.analyses.measure_download_as_it_comes(id, hint.as_deref()) } else { None };
         let mut idle = 0;
         loop {
-            let have = size();
+            let have = size()?;
             let body = match self.bytes.open(&url, have) {
                 Ok(b) => b,
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
-                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return std::fs::rename(&part, self.store.download_path(id)).is_ok(),
-                Err(_) => return false,
+                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return std::fs::rename(&part, self.store.download_path(id)).map_err(storage),
+                Err(e) => {
+                    let reason = match e {
+                        OpenError::Status(401 | 407) => Failure::Authentication,
+                        OpenError::Status(403) => Failure::Forbidden,
+                        OpenError::Status(404 | 410) => Failure::NotFound,
+                        OpenError::Status(408 | 504) | OpenError::TimedOut => Failure::Timeout,
+                        OpenError::Status(status) => Failure::Http { status },
+                        OpenError::Failed(_) => Failure::Network,
+                        _ => Failure::Other,
+                    };
+                    return Err((reason, e.to_string()));
+                }
             };
             // A rangeless server sends everything again: the file starts over.
             let append = body.start == have;
@@ -662,37 +679,40 @@ impl Downloader {
                 taker = None;
             }
             let file = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part);
-            let Ok(mut file) = file else { return false };
+            let mut file = file.map_err(storage)?;
             let (mut at, mut reader) = (if append { have } else { 0 }, body.reader);
-            let broke = loop {
+            let read_error = loop {
                 match reader.read(&mut chunk) {
-                    Ok(0) => break false,
+                    Ok(0) => break None,
                     Ok(n) => {
-                        if file.write_all(&chunk[..n]).is_err() {
-                            return false;
-                        }
+                        file.write_all(&chunk[..n]).map_err(storage)?;
                         if let Some(t) = taker.as_mut() {
                             t.take(&chunk[..n]);
                         }
                         at += n as u64;
                         core.transfers().with(|t| t.note(slot, body.len.unwrap_or(0) as i64, at as i64, nori_core::db::now_ms()));
                     }
-                    Err(_) => break true,
+                    Err(e) => break Some(e),
                 }
             };
-            if !broke && body.len.is_none_or(|l| at == l) && file.flush().is_ok() {
+            if read_error.is_none() && body.len.is_none_or(|l| at == l) {
+                file.flush().map_err(storage)?;
                 #[allow(clippy::drop_non_drop, reason = "closes the file before the rename; wasm's File has no Drop")]
                 drop(file);
-                let kept = std::fs::rename(&part, self.store.download_path(id)).is_ok();
+                let kept = std::fs::rename(&part, self.store.download_path(id)).map_err(storage);
                 if let Some(t) = taker.take() {
-                    t.end(kept);
+                    t.end(kept.is_ok());
                 }
                 return kept;
             }
             // Progress is past what was on disk: a connection that starts over must get further.
             idle = if at > have { 0 } else { idle + 1 };
             if idle >= DOWNLOAD_TRIES {
-                return false;
+                return Err(match read_error {
+                    Some(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => (Failure::Timeout, "The download timed out".into()),
+                    Some(e) => (Failure::Network, format!("The download was interrupted: {e}")),
+                    None => (Failure::Network, "The download ended before all bytes arrived".into()),
+                });
             }
         }
     }

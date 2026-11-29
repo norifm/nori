@@ -198,7 +198,7 @@ impl Provider for Local {
         let folders = self.folders.read().clone();
         let total = scan::scan(&client.core, &*self.files, &folders, |p| *self.progress.lock() = p).await;
         *self.progress.lock() = None;
-        Ok(total?)
+        total
     }
 
     fn sync_progress(&self) -> Option<SyncProgress> {
@@ -359,11 +359,13 @@ mod tests {
         library(&music);
         let c = opened(&music, Arc::new(nori_local::Disk::folders()));
         block(c.sync_library()).unwrap();
+        std::fs::write(music.join("broken.flac"), b"not an audio file").unwrap();
+        assert_eq!(block(c.sync_library()).unwrap().skipped_files, 1);
         let up = song(&c, "Up");
         block(c.write(Write::Star { kind: Starrable::Song, id: up.id.clone(), on: true })).unwrap();
         std::fs::rename(&music, dir.join("away")).unwrap();
-        let n = block(c.sync_library()).unwrap();
-        assert_eq!(n.songs, 4, "nothing dropped");
+        assert!(matches!(block(c.sync_library()), Err(crate::transport::NetError::LocalScan { .. })));
+        assert_eq!(c.core.index_size().unwrap().songs, 4, "nothing dropped");
         std::fs::rename(dir.join("away"), &music).unwrap();
         block(c.sync_library()).unwrap();
         let back = song(&c, "Up");

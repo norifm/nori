@@ -64,7 +64,7 @@ pub trait Reading {
 pub trait Songs {
     type Reading: Reading;
     /// Opens `id` from `from_ms`. An error is a song that will not play.
-    fn open(&mut self, id: &ItemKey, from_ms: i64) -> Result<Self::Reading, String>;
+    fn open(&mut self, id: &ItemKey, from_ms: i64) -> Result<Self::Reading, (PlaybackError, String)>;
     /// Length as tagged, album and track number, for the planner and seek bar.
     fn about(&self, id: &ItemKey) -> WindowSong;
     /// `id` plays next; a platform may prefetch it.
@@ -404,7 +404,7 @@ pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
     /// Song changes with their time; the platform drains them.
     pub changes: Vec<(i64, usize)>,
     /// Failed songs (id, reason); the platform drains them.
-    pub failures: Vec<(ItemKey, String)>,
+    pub failures: Vec<(ItemKey, PlaybackError, String)>,
     pub errors: ErrorRun,
     /// Stop at the end of this song ([`Player::pause_at_end`]).
     stop_after: Option<usize>,
@@ -615,7 +615,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let Some(read) = self.head.read_mut() else { return };
         match self.tracks.open(&id, ms) {
             Ok(r) => read.remaking = Some(Opening { index: i, from_ms: ms, offset_us, r }),
-            Err(why) => self.app.log(&format!("{id} would not open again ({why}): its ending plays as it was made")),
+            Err((_, why)) => self.app.log(&format!("{id} would not open again ({why}): its ending plays as it was made")),
         }
         self.remade();
     }
@@ -832,7 +832,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         };
         let (r, from_ms) = match r {
             Ok(r) => r,
-            Err(why) => return self.fail(i, PlaybackError::Other, why),
+            Err((kind, why)) => return self.fail(i, kind, why),
         };
         let offset = self.fresh_offset();
         self.call(|e, _, a| e.flush(a));
@@ -951,7 +951,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let offset = self.periods.iter().find(|p| p.index == i).map_or_else(|| self.fresh_offset(), |p| p.offset_us);
         let r = match self.tracks.open(&self.id_at(i), ms) {
             Ok(r) => r,
-            Err(why) => return self.fail(i, PlaybackError::Other, why),
+            Err((kind, why)) => return self.fail(i, kind, why),
         };
         self.call(|e, _, a| e.flush(a));
         self.burst.restart();
@@ -1013,7 +1013,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let id = self.id_at(i);
         let next = self.next_of(i);
         let said = format!("{id} will not play ({why})");
-        self.failures.push((id, why));
+        self.failures.push((id, kind, why));
         let decided = match self.app.on_error(kind, next.is_some()) {
             Some(d) => d,
             None => self.errors.failed(kind, false, false, next.is_some()),
@@ -1541,7 +1541,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             if !matches!(read.after, After::Opened { index, .. } if index == n) {
                 read.after = match tracks.open(&queue.read(|q| q.ids()[n].clone()), 0) {
                     Ok(r) => After::Opened { index: n, r, waited: false },
-                    Err(why) => After::Failed((n, PlaybackError::Other, why)),
+                    Err((kind, why)) => After::Failed((n, kind, why)),
                 };
             }
             let After::Opened { r: next, waited, .. } = &mut read.after else { return false };

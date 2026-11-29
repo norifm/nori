@@ -1942,7 +1942,7 @@ fn joining_a_jam_with_its_invite_link() {
     assert!(draw(&mut a, 120, 30).contains(crate::text::JOINING));
     key(&mut a, KeyCode::Char('x'));
     assert!(matches!(&a.overlay, Some(Overlay::Join { text, .. }) if text == link), "no typing while it joins");
-    a.handle(Msg::Joined(Err(crate::text::jam_join_failed(&nori_host::JoinError::Failed(nori_core::transport::NetError::Http { status: 404 })))));
+    a.handle(Msg::Joined(Err(crate::text::jam_join_failed(&nori_host::JoinError::Failed(nori_core::remote::JamError::Request { error: nori_core::transport::NetError::Http { status: 404 } })))));
     let s = draw(&mut a, 120, 30);
     assert!(s.contains("Couldn't join the jam (HTTP 404)") && !s.contains(crate::text::JOINING), "{s}");
     key(&mut a, KeyCode::Esc);
@@ -3042,7 +3042,7 @@ fn a_plugins_action_ends_a_songs_menu() {
     key(&mut a, KeyCode::Enter);
     let Some(Cmd::Plugin(crate::app::PluginCmd::Menu(entry, items))) = a.cmds.pop() else { panic!("{:?}", a.cmds) };
     assert_eq!(items, nori_plugins::Items::Songs(vec![songs[0].clone()]));
-    block_on(plugins.run_menu(entry, items));
+    block_on(plugins.run_menu(entry, items)).unwrap();
     assert_eq!(*heard.0.lock().unwrap(), [("count".to_string(), vec!["One".to_string()])]);
 }
 

@@ -2529,7 +2529,7 @@ impl App {
                 self.home.offer.still(here, s == State::Playing);
             }
             Event::Song { .. } | Event::Looped { .. } => {}
-            Event::Error { id, message } => {
+            Event::Error { id, message, .. } => {
                 let what = id.and_then(|id| self.shared.song(&id)).map_or_else(|| "The output".to_string(), |s| format!("“{}”", s.title));
                 self.say(format!("{what} would not play: {message}"), true);
             }

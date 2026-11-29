@@ -4598,7 +4598,7 @@ impl App {
     fn plugin_menu_run(&self, kind: usize, i: usize, items: nori_plugins::Items) {
         let Some(entry) = self.plugin_menus.get(kind).and_then(|m| m.get(i)).cloned() else { return };
         let host = self.plugin_host().clone();
-        nori_host::spawn("nori-plugin-menu", move || nori_core::transport::block_on(host.run_menu(entry, items)));
+        nori_host::spawn("nori-plugin-menu", move || { let _ = nori_core::transport::block_on(host.run_menu(entry, items)); });
     }
 
     /// Runs plugin menu action `i` of an album's, artist's or playlist's menu (`Card::kind` `kind`) on

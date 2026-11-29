@@ -331,7 +331,15 @@ pub enum Refusal {
 /// For logs (uniffi gives no message).
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Unreadable(reason) => f.write_str(reason),
+            Self::Api(version) => write!(f, "The plugin requires API version {version}"),
+            Self::Needs(interfaces) => write!(f, "The plugin requires unavailable host interfaces ({})", interfaces.join(", ")),
+            Self::Id => f.write_str("The plugin ID must be a reverse DNS name"),
+            Self::UnknownKey(key) => write!(f, "The plugin overrides an unknown setting ({key})"),
+            Self::Signature => f.write_str("The plugin package signature could not be verified"),
+            Self::OtherKey => f.write_str("The plugin package does not match the installed plugin's signing key"),
+        }
     }
 }
 
@@ -345,7 +353,7 @@ impl Manifest {
 
     /// `wasm`'s `nori:plugin` section, as installing keeps it beside the plugin (`manifest.bin`).
     pub(crate) fn section(wasm: &[u8]) -> Result<Vec<u8>, Refusal> {
-        custom_section(wasm, "nori:plugin").ok_or_else(|| Refusal::Unreadable("no nori:plugin section (built without the SDK's plugin!)".into()))
+        custom_section(wasm, "nori:plugin").ok_or_else(|| Refusal::Unreadable("The WebAssembly component is missing the nori:plugin manifest section".into()))
     }
 
     /// The manifest kept beside an installed plugin, whatever API it was built for: one left behind by a
@@ -356,7 +364,7 @@ impl Manifest {
 
     /// The manifest in a `nori:plugin` section's bytes.
     pub(crate) fn of_section(section: &[u8]) -> Result<Manifest, Refusal> {
-        let m = Manifest::decode(section).ok_or_else(|| Refusal::Unreadable("its manifest section can't be read".into()))?;
+        let m = Manifest::decode(section).ok_or_else(|| Refusal::Unreadable("The plugin manifest section is malformed".into()))?;
         if m.api != API {
             return Err(Refusal::Api(m.api));
         }

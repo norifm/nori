@@ -157,8 +157,8 @@ mod native {
             Err(TransportError::Failed { kind: FailureKind::Timeout | FailureKind::Interrupted, .. }) => Err(PairError::TimedOut),
             Err(_) => Err(PairError::Unreachable),
             Ok(r) if r.status == 401 || r.status == 403 => Err(PairError::Refused),
-            // Anything else answering there is not a nori door: the device is not where its code says.
-            Ok(r) => serde_json::from_slice::<Member>(&r.body).ok().filter(|m| r.status == 200 && !m.id.is_empty()).ok_or(PairError::Unreachable),
+            Ok(r) if r.status == 200 => serde_json::from_slice::<Member>(&r.body).ok().filter(|m| !m.id.is_empty()).ok_or(PairError::Incompatible),
+            Ok(_) => Err(PairError::Unreachable),
         }
     }
 
@@ -236,7 +236,7 @@ mod native {
                     }
                     // Its door answered: the code is no longer good anywhere.
                     Err(PairError::Refused) => return Err(PairError::Refused),
-                    // Not there at this address: the reason the likeliest one gave stands.
+                    Err(PairError::Incompatible) => failed = Some(PairError::Incompatible),
                     Err(e) => {
                         failed.get_or_insert(e);
                     }
@@ -363,8 +363,8 @@ mod native {
                 (answer(401, "{}"), Err(PairError::Refused)),
                 (answer(403, "{}"), Err(PairError::Refused)),
                 (answer(404, "{}"), Err(PairError::Unreachable)),
-                (answer(200, "<html>"), Err(PairError::Unreachable)),
-                (answer(200, "{}"), Err(PairError::Unreachable)),
+                (answer(200, "<html>"), Err(PairError::Incompatible)),
+                (answer(200, "{}"), Err(PairError::Incompatible)),
                 (answer(500, desk), Err(PairError::Unreachable)),
             ];
             for (got, want) in cases {

@@ -130,7 +130,7 @@ data class AutoEqHit(val entry: dev.nori.music.ffi.model.AutoEqEntry, val captio
 /** A line for the snackbar about the device that just connected, with the one thing it offers to do. */
 data class EqNotice(val message: String, val action: String, val source: dev.nori.music.ffi.devices.CurveNotice)
 
-data class SyncUi(val running: Boolean = false, val indexed: IngestStats = IngestStats(0u, 0u, 0u), val error: String? = null)
+data class SyncUi(val running: Boolean = false, val indexed: IngestStats = IngestStats(0u, 0u, 0u, 0u), val error: String? = null)
 
 /** What lives on the phone: streamed music, covers, lyrics found online, finished downloads and the library index. */
 data class StorageUi(
@@ -836,7 +836,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
      */
     fun importClientCert(profile: SavedServer, uri: android.net.Uri, password: String): SavedServer {
         val app = getApplication<Application>()
-        val p12 = app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw dev.nori.music.ffi.cert.CertException.File()
+        val p12 = app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw dev.nori.music.ffi.cert.CertException.ReadFile()
         return dev.nori.music.ffi.cert.importClientCert(app.filesDir.path, profile, p12, password)
     }
 

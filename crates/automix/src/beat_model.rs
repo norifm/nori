@@ -37,6 +37,8 @@ pub enum State {
 #[repr(u8)]
 pub enum BeatFailure {
     Network,
+    Http,
+    InvalidResponse,
     /// The checkpoint or the weights made from it did not match their pins.
     WrongFile,
     Storage,

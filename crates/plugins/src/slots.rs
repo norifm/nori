@@ -34,6 +34,25 @@ pub enum Items {
     Playlists(Vec<Playlist>),
 }
 
+/// Why a plugin menu action could not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Error), uniffi::export(Display))]
+pub enum MenuError {
+    Unavailable,
+    ActionFailed,
+}
+
+impl std::fmt::Display for MenuError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => "The plugin is unavailable",
+            Self::ActionFailed => "The plugin could not complete the menu action",
+        })
+    }
+}
+
+impl std::error::Error for MenuError {}
+
 /// A plugin's lines in a song's info.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -90,15 +109,17 @@ impl Plugins {
     }
 
     /// Runs `entry`'s action on `items`.
-    pub async fn run_menu(&self, entry: MenuEntry, items: Items) {
-        let Some(w) = self.worker(&entry.plugin) else { return };
+    pub async fn run_menu(&self, entry: MenuEntry, items: Items) -> Result<(), MenuError> {
+        let w = self.worker(&entry.plugin).ok_or(MenuError::Unavailable)?;
         let items: Vec<t::Item> = match items {
             Items::Songs(v) => v.iter().map(|s| t::Item::Song(song_out(s))).collect(),
             Items::Albums(v) => v.iter().map(|a| t::Item::Album(album_out(a))).collect(),
             Items::Artists(v) => v.iter().map(|a| t::Item::Artist(artist_out(a))).collect(),
             Items::Playlists(v) => v.iter().map(|p| t::Item::Playlist(playlist_out(p))).collect(),
         };
-        w.call(move |s, p| p.nori_plugin_slots().call_menu(s, &entry.action, &items)).await;
+        w.call(move |s, p| p.nori_plugin_slots().call_menu(s, &entry.action, &items))
+            .await
+            .ok_or(MenuError::ActionFailed)
     }
 
     /// The lines plugins add to `song`'s info, each plugin's under its name in `lang`.

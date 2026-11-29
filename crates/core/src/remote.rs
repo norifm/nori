@@ -656,9 +656,10 @@ pub enum RelaySupport {
 /// What a relay request's answer says of the relay; None when the network, not the server, answered.
 fn support(got: &Result<Vec<u8>, NetError>) -> Option<RelaySupport> {
     match got {
-        Ok(body) => Some(if answer(body).is_some() { RelaySupport::Supported } else { RelaySupport::Unsupported }),
-        Err(NetError::Http { status: 404 | 405 } | NetError::Api { .. } | NetError::Parse { .. }) => Some(RelaySupport::Unsupported),
-        Err(_) => None,
+        Ok(body) if answer(body).is_some() => Some(RelaySupport::Supported),
+        Ok(body) if matches!(refusal_code(body), Some(0 | 70)) => Some(RelaySupport::Unsupported),
+        Err(NetError::Http { status: 404 | 405 }) => Some(RelaySupport::Unsupported),
+        _ => None,
     }
 }
 
@@ -2096,7 +2097,7 @@ impl Remote {
     /// Starts hosting a jam; its invite link. Needs the relay. None when there is nothing to start: a
     /// jam is hosted or being started already, or it was ended before the relay opened it (that one is
     /// closed again at once).
-    pub async fn jam_open(self: Arc<Self>) -> Result<Option<String>, NetError> {
+    pub async fn jam_open(self: Arc<Self>) -> Result<Option<String>, JamError> {
         #[derive(Deserialize)]
         struct Opened {
             room: String,
@@ -2104,8 +2105,10 @@ impl Remote {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.client.core.lan_only() { return self.open_lan_jam(); }
+        #[cfg(target_arch = "wasm32")]
+        if self.client.core.lan_only() { return Err(JamError::BrowserLan); }
         if self.relay() == RelaySupport::Unsupported {
-            return Err(NetError::Http { status: 404 });
+            return Err(JamError::UnsupportedRelay);
         }
         let attempt = {
             let mut i = self.inner.lock();
@@ -2121,8 +2124,11 @@ impl Remote {
         self.shown.changed();
         let url = self.relay_url("noriRemote.open", &[("dev", self.id.clone()), ("name", self.me.name.clone())]);
         let opened = async {
-            let body = transport::get(&*self.client.transport, url, 0).await?;
-            serde_json::from_slice::<Opened>(&body).map_err(|e| NetError::Parse { reason: e.to_string() })
+            let body = transport::get(&*self.client.transport, url, 0).await.map_err(jam_request)?;
+            if matches!(refusal_code(&body), Some(0 | 70)) {
+                return Err(JamError::UnsupportedRelay);
+            }
+            serde_json::from_slice::<Opened>(&body).ok().filter(|o| !o.room.is_empty() && !o.invite.is_empty()).ok_or(JamError::InvalidReply)
         };
         let opened = match opened.await {
             Ok(o) => o,
@@ -2485,10 +2491,44 @@ pub fn own_invite(settings: Arc<Settings>, remote: Option<Arc<Remote>>, link: St
     hosted_invites(&settings).contains(&invite).then_some(JamJoin::Ended)
 }
 
+/// Why a jam could not be opened or joined.
+#[derive(Debug)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Error), uniffi::export(Display))]
+pub enum JamError {
+    UnsupportedRelay,
+    InvalidInvite,
+    BrowserLan,
+    InvalidReply,
+    Local { reason: String },
+    Request { error: NetError },
+}
+
+impl std::fmt::Display for JamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedRelay => f.write_str("The server does not provide the nori jam relay"),
+            Self::InvalidInvite => f.write_str("Invalid jam invitation link"),
+            Self::BrowserLan => f.write_str("Local network jams require a native client"),
+            Self::InvalidReply => f.write_str("The jam relay returned an invalid reply"),
+            Self::Local { reason } => f.write_str(reason),
+            Self::Request { error } => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for JamError {}
+
+fn jam_request(error: NetError) -> JamError {
+    match error {
+        NetError::Http { status: 404 | 405 } => JamError::UnsupportedRelay,
+        error => JamError::Request { error },
+    }
+}
+
 /// Joins the jam `link` invites to as `name`, unless it is this device's own ([`own_invite`]) or the
 /// server no longer knows the invite.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, remote: Option<Arc<Remote>>, link: String, name: String) -> Result<JamJoin, NetError> {
+pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, remote: Option<Arc<Remote>>, link: String, name: String) -> Result<JamJoin, JamError> {
     #[derive(Deserialize)]
     struct Joined {
         key: String,
@@ -2496,13 +2536,13 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     if let Some(own) = own_invite(settings, remote, link.clone()) {
         return Ok(own);
     }
-    let (servers, invite) = nori_remote::parse_invite(&link).ok_or_else(|| NetError::Parse { reason: "not a jam invite".into() })?;
+    let (servers, invite) = nori_remote::parse_invite(&link).ok_or(JamError::InvalidInvite)?;
     let local = invite.strip_prefix("lan-");
-    if local.is_some() && !servers.iter().all(|s| nori_remote::is_home_only(s)) { return Err(NetError::Parse { reason: "LAN invitation requires a local address".into() }); }
+    if local.is_some() && !servers.iter().all(|s| nori_remote::is_home_only(s)) { return Err(JamError::InvalidInvite); }
     #[cfg(not(target_arch = "wasm32"))]
-    let nonce = if local.is_some() { lan::new_secret().map_err(|e| NetError::Parse { reason: e.to_string() })? } else { String::new() };
+    let nonce = if local.is_some() { lan::new_secret().map_err(|e| JamError::Local { reason: format!("Could not create the jam secret: {e}") })? } else { String::new() };
     #[cfg(target_arch = "wasm32")]
-    let nonce = if local.is_some() { return Err(NetError::Parse { reason: "LAN jams need a native client".into() }); } else { String::new() };
+    let nonce = if local.is_some() { return Err(JamError::BrowserLan); } else { String::new() };
     if let Some(local) = local {
         // The host's kind rides after the secret ([`Remote::open_lan_jam`]); the door knows the secret alone.
         let (secret, kind) = local.split_once('~').map_or((local, None), |(s, k)| (s, crate::settings::ServerKind::from_id(k)));
@@ -2523,19 +2563,21 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
                 Err(e) => _ = failed.get_or_insert(e.into()),
             }
         }
-        return Err(failed.unwrap_or(NetError::Parse { reason: "no door to reach".into() }));
+        return Err(failed.map_or(JamError::InvalidInvite, |error| JamError::Request { error }));
     }
     let server = servers.into_iter().next().unwrap_or_default();
     let url = api::Server::with(&server, api::Auth::ApiKey(&nori_remote::guest_key(&invite))).url("noriRemote.join", &[("name".into(), name)]);
     let body = match transport::get(&*transport, url, 0).await {
         Err(NetError::Http { status: 401 }) => return Ok(JamJoin::Ended),
-        got => got?,
+        got => got.map_err(jam_request)?,
     };
     // The relay takes an invite only while its jam lasts.
-    if refusal_code(&body) == Some(40) {
-        return Ok(JamJoin::Ended);
+    match refusal_code(&body) {
+        Some(40) => return Ok(JamJoin::Ended),
+        Some(0 | 70) => return Err(JamError::UnsupportedRelay),
+        _ => {}
     }
-    let joined: Joined = serde_json::from_slice(&body).map_err(|e| NetError::Parse { reason: e.to_string() })?;
+    let joined: Joined = serde_json::from_slice(&body).ok().filter(|j: &Joined| !j.key.is_empty()).ok_or(JamError::InvalidReply)?;
     Ok(JamJoin::Joined { pass: JamPass { url: server, api_key: nori_remote::guest_key(&joined.key), kind: crate::settings::ServerKind::Subsonic } })
 }
 
@@ -3124,15 +3166,15 @@ impl Remote {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_lan_jam(self: &Arc<Self>) -> Result<Option<String>, NetError> {
-        let secret = lan::new_secret().map_err(|e| NetError::Parse { reason: e.to_string() })?;
+    fn open_lan_jam(self: &Arc<Self>) -> Result<Option<String>, JamError> {
+        let secret = lan::new_secret().map_err(|e| JamError::Local { reason: format!("Could not create the jam secret: {e}") })?;
         let ips = door_ips();
-        if ips.is_empty() { return Err(NetError::Parse { reason: "no network address".into() }); }
+        if ips.is_empty() { return Err(JamError::Local { reason: "No local network address is available".into() }); }
         let link = {
             let mut i = self.inner.lock();
             if !matches!(i.host, HostJam::None) || self.me.kind == DeviceKind::Guest { return Ok(None); }
             if i.door.is_none() { i.door = self.open_door(); }
-            let door = i.door.as_ref().ok_or_else(|| NetError::Parse { reason: "LAN listener unavailable".into() })?;
+            let door = i.door.as_ref().ok_or_else(|| JamError::Local { reason: "Could not open the local jam listener".into() })?;
             let servers: Vec<String> = ips.iter().map(|ip| format!("http://{}", std::net::SocketAddr::new(*ip, door.port()))).collect();
             // The host's kind rides in the invite: its guests play from the same provider.
             let invite = format!("lan-{secret}~{}", self.client.core.kind().id());

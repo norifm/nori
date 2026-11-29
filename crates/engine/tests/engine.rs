@@ -921,7 +921,7 @@ fn dead_device_stops_and_play_reopens() {
     rig.die.store(true, Ordering::Release);
     let stopped = |r: &Rig| {
         let e = r.events.lock();
-        e.iter().any(|e| matches!(e, Event::Error { message, .. } if message.contains("the output stopped: the sound server died"))) && e.last() == Some(&Event::State(State::Idle))
+        e.iter().any(|e| matches!(e, Event::Error { message, kind: nori_player::queue::PlaybackError::Output, .. } if message.contains("Audio output stopped: the sound server died"))) && e.last() == Some(&Event::State(State::Idle))
     };
     assert!(rig.wait_for(10, stopped), "the engine stops and says so: {:?}", rig.events.lock());
     assert!(rig.wait_for(5, |r| r.shut.load(Ordering::Relaxed) >= 1), "and lets the dead device go");

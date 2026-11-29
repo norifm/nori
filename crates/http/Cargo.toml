@@ -21,7 +21,8 @@ base64 = "0.22"
 # rustls, no OpenSSL: one small TLS stack that builds the same everywhere.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 
+# Classify TLS errors wrapped by socket I/O and validate saved client keys.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
-# The HTTPS proxy a test goes through.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

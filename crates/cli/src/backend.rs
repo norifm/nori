@@ -487,7 +487,10 @@ impl Session {
         let Some(r) = self.remote() else { return };
         let (tx, me) = (self.tx.clone(), self.id);
         nori_host::spawn("nori-jam", move || {
-            let opened = block_on(r.jam_open()).map(drop).map_err(|e| net_error(&e));
+            let opened = block_on(r.jam_open()).map(drop).map_err(|e| match e {
+                nori_core::remote::JamError::Request { error } => net_error(&error),
+                _ => e.to_string(),
+            });
             let _ = tx.send(Msg::From(me, Box::new(Msg::Jam(opened))));
         });
     }

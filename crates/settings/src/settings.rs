@@ -1043,13 +1043,16 @@ pub enum SoundError {
 
 impl From<rusqlite::Error> for SoundError {
     fn from(e: rusqlite::Error) -> Self {
-        SoundError::Db(e.to_string())
+        SoundError::Db(nori_model::sqlite_reason(&e))
     }
 }
 
 impl From<nori_model::CoreError> for SoundError {
     fn from(e: nori_model::CoreError) -> Self {
-        SoundError::Db(e.to_string())
+        match e {
+            nori_model::CoreError::Db { reason } => SoundError::Db(reason),
+            _ => SoundError::Db(e.to_string()),
+        }
     }
 }
 

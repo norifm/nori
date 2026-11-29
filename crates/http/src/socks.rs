@@ -39,7 +39,13 @@ pub(crate) fn connect(s: &mut (impl Read + Write), host: &str, port: u16, login:
     let [version, reply, _, bound] = read(s)?;
     socks5(version)?;
     if reply != 0 {
-        return Err(failed(FailureKind::ProxyNoRoute, format!("the proxy did not connect (SOCKS5 reply {reply})")));
+        return Err(failed(FailureKind::ProxyNoRoute, match reply {
+            2 => "The proxy denied the connection".into(),
+            3 => "The proxy could not reach the destination network".into(),
+            4 => "The proxy could not reach the destination host".into(),
+            5 => "The destination refused the proxy's connection".into(),
+            _ => format!("The proxy could not connect (SOCKS5 reply {reply})"),
+        }));
     }
     // The address the proxy connected from, and its port: not needed.
     let bound = match bound {
@@ -81,7 +87,7 @@ fn not_socks5() -> io::Error {
 
 /// A name's, user's or password's length as SOCKS5 sends it: one byte.
 fn length(part: &[u8]) -> io::Result<u8> {
-    u8::try_from(part.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "longer than SOCKS5 carries"))
+    u8::try_from(part.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "SOCKS5 host names and credentials are limited to 255 bytes"))
 }
 
 /// A failure of the proxy, as its kind, inside the I/O failure the connector returns ([`crate::failure`]

@@ -51,6 +51,7 @@ struct Server {
     hosts: ServerHosts,
     headers: HashMap<String, String>,
     agent: Agent,
+    identity_error: Option<String>,
 }
 
 /// What a request sends, again at each redirect it follows.
@@ -68,13 +69,18 @@ impl Agents {
     /// Sends `ask`, following each redirect as a hop of its own: a hop to the profile's server goes over
     /// its agent with its headers, any other over the plain agent without them. An `Authorization` header
     /// asked for goes only where the first hop went (its scheme, host and port), as on Android.
-    fn send(&self, ask: Ask) -> Result<Response<ureq::Body>, ureq::Error> {
+    fn send(&self, ask: Ask) -> Result<Response<ureq::Body>, TransportError> {
         let (mut method, mut url, mut body) = (ask.method, ask.url.to_string(), ask.body);
         let origin = |url: &str| url::Url::parse(url).ok().map(|u| u.origin());
         let first = origin(&url);
         for _ in 0..=MAX_REDIRECTS {
             let same_origin = origin(&url) == first;
             let server = self.server.as_deref().filter(|s| s.hosts.policy(&url).server);
+            if let Some(detail) = server.and_then(|s| s.identity_error.as_ref()) {
+                if url.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://")) {
+                    return Err(TransportError::Failed { kind: FailureKind::Tls, detail: Some(detail.clone()) });
+                }
+            }
             let agent = server.map_or(&self.plain, |s| &s.agent);
             let mut req = http::Request::builder().method(method.clone()).uri(&url);
             for (name, value) in ask.headers.iter().filter(|(name, _)| same_origin || !name.eq_ignore_ascii_case("authorization")) {
@@ -88,9 +94,9 @@ impl Agents {
                     if let Some(kind) = kind {
                         req = req.header("Content-Type", kind);
                     }
-                    run(agent, req.body(bytes)?, ask.timeout_ms)?
+                    run(agent, req.body(bytes).map_err(|e| failure(e.into()))?, ask.timeout_ms).map_err(failure)?
                 }
-                None => run(agent, req.body(())?, ask.timeout_ms)?,
+                None => run(agent, req.body(()).map_err(|e| failure(e.into()))?, ask.timeout_ms).map_err(failure)?,
             };
             let status = r.status().as_u16();
             let location = r.headers().get("location").and_then(|l| l.to_str().ok());
@@ -100,7 +106,7 @@ impl Agents {
             }
             url = next.into();
         }
-        Err(ureq::Error::TooManyRedirects)
+        Err(failure(ureq::Error::TooManyRedirects))
     }
 }
 
@@ -138,14 +144,16 @@ impl Http {
 
     /// [`Http::new`] for `profile`, its client certificate kept under `data`: through its proxy where it
     /// has one, in place of the environment's; its server's requests with its headers, and its TLS
-    /// accepting any certificate or sending its own where it says so. A certificate that can't be read is
-    /// left out, so the server says what it lacks.
+    /// accepting any certificate or sending its own where it says so.
     pub fn for_profile(profile: &SavedServer, data: &Path) -> Arc<Http> {
-        let own = match nori_core::cert::client_identity(&data.to_string_lossy(), profile.clone()) {
-            Ok(identity) => identity.and_then(tls_cert),
-            Err(e) => {
-                nori_core::alog::info(&format!("http: the client certificate: {e}"));
-                None
+        let imported = nori_core::cert::client_identity(&data.to_string_lossy(), profile.clone())
+            .map_err(|e| format!("Could not load the saved client identity: {e}"))
+            .and_then(|identity| identity.map(tls_cert).transpose());
+        let (own, identity_error) = match imported {
+            Ok(own) => (own, None),
+            Err(detail) => {
+                nori_core::alog::info(&format!("http: {detail}"));
+                (None, Some(detail))
             }
         };
         let proxied = || match &profile.proxy {
@@ -157,7 +165,7 @@ impl Http {
             false => proxied(),
         };
         let hosts = ServerHosts::new(Some(profile.url.clone()), Some(profile.alt_url.clone()), profile.wifi_only);
-        let server = Server { hosts, headers: profile.headers.clone(), agent: agent(server_config) };
+        let server = Server { hosts, headers: profile.headers.clone(), agent: agent(server_config), identity_error };
         Arc::new(Http { agents: Agents { plain: agent(proxied()), server: Some(Arc::new(server)) } })
     }
 
@@ -166,7 +174,7 @@ impl Http {
     }
 
     /// A GET of `url` with `headers`.
-    fn get_of(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response<ureq::Body>, ureq::Error> {
+    fn get_of(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response<ureq::Body>, TransportError> {
         self.agents.send(Ask { method: Method::GET, url, headers, body: None, timeout_ms: 0 })
     }
 
@@ -190,7 +198,7 @@ impl Http {
             Some(range) => &[("Range", range)],
             None => &[],
         };
-        let r = self.get_of(url, headers).map_err(|e| e.to_string())?;
+        let r = self.get_of(url, headers).map_err(stream_failure)?;
         let status = r.status().as_u16();
         let header = |name: &str| r.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         // Range past the end (the length was an estimate): report the real length, asking for it when
@@ -211,10 +219,16 @@ impl Http {
     }
 }
 
-/// `identity` as TLS sends it; None for a key TLS does not take.
-fn tls_cert(identity: nori_core::cert::Identity) -> Option<ClientCert> {
+/// The saved identity in the TLS client's certificate and key formats.
+fn tls_cert(identity: nori_core::cert::Identity) -> Result<ClientCert, String> {
+    let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(identity.key.clone().into());
+    let provider = rustls::crypto::ring::default_provider();
+    let chain_der = identity.chain.iter().cloned().map(Into::into).collect::<Vec<_>>();
+    rustls::sign::CertifiedKey::from_der(chain_der, key_der, &provider)
+        .map_err(|e| format!("The saved client certificate or private key cannot be used for TLS: {e}"))?;
     let chain: Vec<Certificate<'static>> = identity.chain.iter().map(|c| Certificate::from_der(c).to_owned()).collect();
-    Some(ClientCert::new_with_certs(&chain, tls_key(&identity.key)?))
+    let key = tls_key(&identity.key).ok_or_else(|| "Could not convert the saved client private key for TLS".to_string())?;
+    Ok(ClientCert::new_with_certs(&chain, key))
 }
 
 /// PKCS#8 key `der` as TLS takes it. ureq names a DER key's kind only in a type of its own it keeps
@@ -234,26 +248,66 @@ fn socks5(proxy: &SavedProxy) -> ureq::Proxy {
 
 fn failure(e: ureq::Error) -> TransportError {
     use std::io::ErrorKind;
-    let kind = match &e {
-        ureq::Error::HostNotFound => FailureKind::UnknownHost,
-        ureq::Error::ConnectionFailed => FailureKind::Connect,
-        ureq::Error::Timeout(_) => FailureKind::Timeout,
-        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => FailureKind::Tls,
-        ureq::Error::BadUri(_) | ureq::Error::Http(_) => FailureKind::Other,
-        ureq::Error::Io(io) => match io.get_ref().and_then(|e| e.downcast_ref::<socks::Failed>()) {
-            Some(proxy) => proxy.kind,
-            None => match io.kind() {
-                ErrorKind::ConnectionRefused => FailureKind::Connect,
-                ErrorKind::TimedOut => FailureKind::Timeout,
-                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof => FailureKind::Interrupted,
-                // std's lookup failure has no kind of its own: a name that cannot be resolved (no network).
-                _ if io.to_string().starts_with("failed to lookup address") => FailureKind::UnknownHost,
-                _ => FailureKind::Io,
-            },
-        },
-        _ => FailureKind::Io,
+    use ureq::Error;
+    let (kind, detail) = match e {
+        Error::HostNotFound => (FailureKind::UnknownHost, None),
+        Error::ConnectionFailed => (FailureKind::Connect, None),
+        Error::Timeout(_) => (FailureKind::Timeout, None),
+        Error::Tls(reason) => (FailureKind::Tls, Some(format!("TLS setup failed: {reason}"))),
+        Error::Rustls(e) => (FailureKind::Tls, Some(tls_detail(&e))),
+        Error::TlsRequired | Error::Pem(_) => (FailureKind::Tls, None),
+        Error::RequireHttpsOnly(_) => (FailureKind::Cleartext, None),
+        Error::BadUri(_) => (FailureKind::Other, Some("Invalid HTTP URL".into())),
+        Error::Http(e) => (FailureKind::Other, Some(format!("Invalid HTTP request: {e}"))),
+        Error::InvalidProxyUrl => (FailureKind::Other, Some("Invalid proxy URL".into())),
+        Error::ConnectProxyFailed(reason) => {
+            let status = reason.strip_prefix("proxy server responded ").and_then(|s| s.split_once('/')).and_then(|(s, _)| s.parse().ok());
+            match status {
+                Some(status) => {
+                    let kind = if status == 407 { FailureKind::ProxyLogin } else { FailureKind::ProxyNoRoute };
+                    (kind, Some(format!("Proxy returned {}", nori_core::transport::HttpStatus(status))))
+                }
+                None => (FailureKind::ProxyUnreachable, None),
+            }
+        }
+        Error::TooManyRedirects | Error::RedirectFailed => (FailureKind::Other, Some("The server's HTTP redirect could not be followed".into())),
+        Error::Protocol(e) => (FailureKind::Other, Some(format!("Invalid HTTP response: {e}"))),
+        Error::Io(io) => {
+            let cause = io.get_ref();
+            if let Some(proxy) = cause.and_then(|e| e.downcast_ref::<socks::Failed>()) {
+                (proxy.kind, Some(proxy.to_string()))
+            } else if let Some(e) = cause.and_then(|e| e.downcast_ref::<rustls::Error>()) {
+                (FailureKind::Tls, Some(tls_detail(e)))
+            } else {
+                match io.kind() {
+                    ErrorKind::ConnectionRefused => (FailureKind::Connect, None),
+                    ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown => (FailureKind::NoRoute, None),
+                    ErrorKind::TimedOut => (FailureKind::Timeout, None),
+                    ErrorKind::Interrupted | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof => (FailureKind::Interrupted, None),
+                    // The standard resolver reports failed lookups as an I/O error without a DNS kind.
+                    _ if io.to_string().starts_with("failed to lookup address") => (FailureKind::UnknownHost, None),
+                    _ => (FailureKind::Io, Some(format!("Network I/O failed: {io}"))),
+                }
+            }
+        }
+        _ => (FailureKind::Io, Some(e.to_string())),
     };
-    TransportError::Failed { kind, detail: Some(e.to_string()) }
+    TransportError::Failed { kind, detail }
+}
+
+fn tls_detail(error: &rustls::Error) -> String {
+    match error {
+        rustls::Error::InvalidCertificate(_) => format!("TLS certificate verification failed: {error}"),
+        _ => format!("TLS handshake failed: {error}"),
+    }
+}
+
+fn stream_failure(e: TransportError) -> OpenError {
+    match e {
+        TransportError::Failed { kind: FailureKind::Timeout, .. } => OpenError::TimedOut,
+        TransportError::Failed { kind: FailureKind::Other | FailureKind::Tls | FailureKind::Cleartext | FailureKind::ProxyLogin, .. } => OpenError::Refused(e.to_string()),
+        _ => OpenError::Failed(e.to_string()),
+    }
 }
 
 /// Parses `bytes 100-199/1000` into (start, total length).
@@ -268,8 +322,8 @@ fn unsatisfied_range(v: &str) -> Option<u64> {
     v.strip_prefix("bytes ")?.trim().strip_prefix("*/")?.trim().parse().ok()
 }
 
-fn response(r: Result<Response<ureq::Body>, ureq::Error>) -> Result<TransportResponse, TransportError> {
-    let r = r.map_err(failure)?;
+fn response(r: Result<Response<ureq::Body>, TransportError>) -> Result<TransportResponse, TransportError> {
+    let r = r?;
     let status = r.status().as_u16();
     let headers = r.headers().iter().filter_map(|(name, value)| Some(HttpHeader { name: name.as_str().to_string(), value: value.to_str().ok()?.to_string() })).collect();
     let body = r.into_body().with_config().limit(MAX_ANSWER).read_to_vec().map_err(failure)?;
@@ -446,13 +500,19 @@ impl<In: ureq::unversioned::transport::Transport> Connector<In> for Sockets {
         let (stream, waits) = match socks {
             Some(proxy) if !skips_proxy(host.to_string()) => {
                 let reached = details.resolver.resolve(proxy.uri(), details.config, details.timeout).and_then(|addrs| tcp(&addrs, timeout));
-                let mut stream = reached.map_err(|e| socks::failed(FailureKind::ProxyUnreachable, e))?;
+                let mut stream = reached.map_err(|e| socks::failed(FailureKind::ProxyUnreachable, format!("Could not reach the SOCKS5 proxy: {}", failure(e))))?;
                 stream.set_read_timeout(timeout)?;
                 stream.set_write_timeout(timeout)?;
                 let decoded = |part: &str| percent_encoding::percent_decode_str(part).collect::<Vec<u8>>();
                 let login = proxy.username().map(|user| (decoded(user), decoded(proxy.password().unwrap_or_default())));
                 let port = details.uri.port_u16().unwrap_or(if details.needs_tls() { 443 } else { 80 });
-                socks::connect(&mut stream, host, port, login.as_ref().map(|(u, p)| (u.as_slice(), p.as_slice()))).map_err(|e| timed_out(e, details.timeout))?;
+                socks::connect(&mut stream, host, port, login.as_ref().map(|(u, p)| (u.as_slice(), p.as_slice()))).map_err(|e| {
+                    if e.get_ref().is_some_and(|e| e.is::<socks::Failed>()) {
+                        e
+                    } else {
+                        socks::failed(FailureKind::ProxyUnreachable, format!("SOCKS5 handshake failed: {e}"))
+                    }
+                })?;
                 (stream, timeout)
             }
             // A local destination, whose lookup ureq left to the proxy.
@@ -661,6 +721,23 @@ mod tests {
             let TransportError::Failed { kind, .. } = failure(ureq::Error::Io(io));
             assert_eq!(kind, want);
         }
+        let error = failure(ureq::Error::ConnectProxyFailed("proxy server responded 407/407".into()));
+        assert!(matches!(error, TransportError::Failed { kind: FailureKind::ProxyLogin, .. }));
+        assert_eq!(error.to_string(), "Proxy returned HTTP 407 (proxy authentication required)");
+        let tls = ureq::Error::Io(Error::new(ErrorKind::InvalidData, rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)));
+        let error = failure(tls);
+        assert!(matches!(error, TransportError::Failed { kind: FailureKind::Tls, .. }));
+        assert!(error.to_string().starts_with("TLS certificate verification failed"));
+    }
+
+    #[test]
+    fn a_missing_saved_identity_fails_before_a_request() {
+        let dir = nori_testdir::TempDir::new("http-identity");
+        let profile = SavedServer { url: "https://localhost".into(), client_cert: "missing.p12".into(), ..Default::default() };
+        let http = Http::for_profile(&profile, dir.path());
+        let error = http.get_of("https://localhost", &[]).err().unwrap();
+        assert!(matches!(error, TransportError::Failed { kind: FailureKind::Tls, .. }));
+        assert!(error.to_string().contains("saved client certificate"));
     }
 
     /// A part asks a range with its end, and its body says where it starts in the whole and how long the

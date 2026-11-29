@@ -497,6 +497,7 @@ struct Stream {
     at_us: i64,
     duration_us: i64,
     ended: bool,
+    decode_failure: Option<&'static str>,
     /// The first buffer was decoded while opening (to learn the true format) and not handed out.
     primed: bool,
     /// An MP4's encoder delay and music end, in decoder frames, from `iTunSMPB` or the edit list
@@ -588,9 +589,9 @@ impl Stream {
             }
         }
         let reader = symphonia::default::get_probe().probe(&h, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| e.to_string())?;
-        let track = reader.default_track(TrackType::Audio).ok_or("no audio in it")?;
-        let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio in it")?;
-        let rate = params.sample_rate.ok_or("no sample rate")?;
+        let track = reader.default_track(TrackType::Audio).ok_or("The container has no audio track")?;
+        let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("The container has no audio track")?;
+        let rate = params.sample_rate.ok_or("The audio track has no sample rate")?;
         let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
         let codec = Codec::of(params.codec);
         let delay_known = track.delay.is_some();
@@ -605,7 +606,7 @@ impl Stream {
             (Some(Codec::Aac), _) if mode == Mode::Play => Inner::Coded(Box::new(Decoder::whole_aac(platform.aac, rate, channels, params.extra_data.as_deref())?)),
             (Some(c), _) => Inner::Coded(Box::new(Decoder::new(c, rate, channels, params.extra_data.as_deref(), c == Codec::Mp3 && delay_known)?)),
             (None, Some(p)) => Inner::Pcm(p),
-            _ => return Err(format!("{:?} is not decoded here", params.codec)),
+            _ => return Err(format!("Unsupported audio codec ({:?})", params.codec)),
         };
         let (track_delay, track_padding) = (track.delay, track.padding);
         let discards = match (padded, track.time_base) {
@@ -686,6 +687,7 @@ impl Stream {
             at_us: 0,
             duration_us,
             ended: false,
+            decode_failure: None,
             primed: false,
             mp4,
             discards,
@@ -826,7 +828,12 @@ impl Stream {
                         self.buf.clear();
                         return true;
                     }
-                    Took::Broken | Took::Done => {
+                    Took::Broken => {
+                        self.decode_failure = Some("The audio decoder could not continue");
+                        self.ended = true;
+                        return false;
+                    }
+                    Took::Done => {
                         self.ended = true;
                         return false;
                     }
@@ -840,6 +847,9 @@ impl Stream {
                         return true;
                     }
                     other => {
+                        if matches!(other, Err(SymphoniaError::DecodeError(_) | SymphoniaError::Unsupported(_))) {
+                            self.decode_failure = Some("The audio container has invalid or unsupported data");
+                        }
                         // A chained Ogg stream's next song.
                         if matches!(other, Err(SymphoniaError::ResetRequired)) && self.chain_on() {
                             continue;
@@ -852,6 +862,7 @@ impl Stream {
                     Inner::Coded(dec) => match dec.decode_lent(packet.data) {
                         Ok(lent) => (packet, lent.samples, None, lent.channels.max(1), lent.rate),
                         Err(nori_player::decode::Fault::Broken) => {
+                            self.decode_failure = Some("The audio decoder could not continue");
                             self.ended = true;
                             return false;
                         }
@@ -1384,7 +1395,10 @@ impl Demuxed {
             if !opened.as_ref().is_ok_and(|s| s.cut_short) || !loader.refetch() {
                 let state = match opened {
                     Ok(s) => State::Open(Box::new(s)),
-                    Err(why) => State::Failed(PlaybackError::Other, why),
+                    Err(why) => {
+                        let (kind, why) = loader.playback_failure().unwrap_or((PlaybackError::Audio, why));
+                        State::Failed(kind, why)
+                    }
                 };
                 return Demuxed { state, loader: Some((loader, engine)) };
             }
@@ -1451,14 +1465,13 @@ impl Demuxed {
 
     /// Why the song failed: the loader's failure if any (more telling than the reader's).
     fn failure(&self, why: String) -> (PlaybackError, String) {
-        self.loader_failure().unwrap_or((PlaybackError::Other, why))
+        self.loader_failure().unwrap_or((PlaybackError::Audio, why))
     }
 
     /// The loader's failure: the network's, unless the server answered with an error status or the loader died.
     fn loader_failure(&self) -> Option<(PlaybackError, String)> {
         let (l, _) = self.loader.as_ref()?;
-        let e = l.error()?;
-        Some((if l.failed_on_network() { PlaybackError::Network } else { PlaybackError::Other }, e))
+        l.playback_failure()
     }
 }
 
@@ -1509,7 +1522,11 @@ impl Reading for Demuxed {
         match &self.state {
             State::Failed(kind, why) => Some((*kind, why.clone())),
             // Ended early because the bytes stopped, or read through without a frame.
-            State::Open(s) if s.ended => self.loader_failure().or_else(|| (s.frame == Some(0)).then(|| (PlaybackError::Other, "the song holds no audio".into()))),
+            State::Open(s) if s.ended => self.loader_failure().or_else(|| {
+                s.decode_failure
+                    .or_else(|| (s.frame == Some(0)).then_some("The audio track contains no decodable frames"))
+                    .map(|why| (PlaybackError::Audio, why.into()))
+            }),
             _ => None,
         }
     }
@@ -1520,7 +1537,7 @@ impl Reading for Demuxed {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.fill())) {
             Ok(more) => more,
             Err(p) => {
-                self.state = State::Failed(PlaybackError::Other, format!("the song could not be decoded: {}", panic_words(&*p)));
+                self.state = State::Failed(PlaybackError::Audio, format!("the song could not be decoded: {}", panic_words(&*p)));
                 false
             }
         }

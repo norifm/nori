@@ -419,6 +419,7 @@
     <string name="client_cert_password">Its password</string>
     <string name="import_client_cert">Choose a .p12 file</string>
     <string name="replace_client_cert">Choose another file</string>
+    <string name="cert_write_file">The client certificate could not be saved.</string>
     <string name="cert_file">The file can’t be read.</string>
     <string name="cert_password">The password doesn’t open this certificate.</string>
     <string name="cert_not_pkcs12">This isn’t a .p12 certificate with its key.</string>

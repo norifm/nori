@@ -291,7 +291,10 @@ impl Session {
     /// Starts hosting a jam on the server's relay; [`Msg::Jam`] says whether it opened.
     pub fn jam_open(&self) {
         let (Some(r), send) = (self.remote(), self.sender()) else { return };
-        nori_host::spawn("nori-jam", move || send(Msg::Jam(nori_core::transport::block_on(r.jam_open()).map(drop).map_err(|e| net_error(&e)))));
+        nori_host::spawn("nori-jam", move || send(Msg::Jam(nori_core::transport::block_on(r.jam_open()).map(drop).map_err(|e| match e {
+                nori_core::remote::JamError::Request { error } => net_error(&error),
+                _ => e.to_string(),
+            }))));
     }
 
     /// Searches the server (after a typing pause).

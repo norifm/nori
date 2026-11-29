@@ -435,6 +435,7 @@ enum Say {
     static func certError(_ code: Int32) -> String {
         switch code {
         case NORI_CERT_FILE: return "The file can’t be read."
+        case NORI_CERT_WRITE_FILE: return "The client certificate could not be saved."
         case NORI_CERT_PASSWORD: return "The password doesn’t open this certificate."
         case NORI_CERT_UNSUPPORTED: return "This certificate is encrypted in a way nori doesn’t read."
         default: return "This isn’t a .p12 certificate with its key."

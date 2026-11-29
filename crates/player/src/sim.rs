@@ -397,10 +397,10 @@ impl DerefMut for Tracks {
 impl Songs for Tracks {
     type Reading = Reading;
 
-    fn open(&mut self, key: &ItemKey, from_ms: i64) -> Result<Reading, String> {
+    fn open(&mut self, key: &ItemKey, from_ms: i64) -> Result<Reading, (crate::queue::PlaybackError, String)> {
         let id = key.id.as_str();
         if self.broken.iter().any(|b| b == id) {
-            return Err(format!("{id} is broken"));
+            return Err((crate::queue::PlaybackError::Audio, format!("{id} is broken")));
         }
         let audio = &self.get(id).audio;
         let mut r = Reading::new(audio, from_ms * audio.format().rate as i64 / 1000);

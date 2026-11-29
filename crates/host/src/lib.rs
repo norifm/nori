@@ -105,7 +105,7 @@ pub enum JoinError {
     Own,
     /// The jam has ended.
     Ended,
-    Failed(NetError),
+    Failed(nori_core::remote::JamError),
 }
 
 /// Joins the jam `link` invites to (blocking), named as the active profile's user, else `device`; never

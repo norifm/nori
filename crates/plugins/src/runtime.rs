@@ -60,11 +60,11 @@ pub(crate) fn component(dir: &Path) -> Result<Component, Refusal> {
             return Ok(c);
         }
     }
-    let wasm = std::fs::read(dir.join("plugin.wasm")).map_err(|e| Refusal::Unreadable(e.to_string()))?;
-    let bytes = engine().precompile_component(&wasm).map_err(|e| Refusal::Unreadable(e.to_string()))?;
+    let wasm = std::fs::read(dir.join("plugin.wasm")).map_err(|e| Refusal::Unreadable(format!("Could not read the plugin component: {e}")))?;
+    let bytes = engine().precompile_component(&wasm).map_err(|e| Refusal::Unreadable(format!("Could not compile the WebAssembly component: {e}")))?;
     let _ = std::fs::write(&compiled, &bytes).and_then(|_| std::fs::write(&key_file, &key));
     // SAFETY: just made by this engine.
-    unsafe { Component::deserialize(engine(), &bytes) }.map_err(|e| Refusal::Unreadable(e.to_string()))
+    unsafe { Component::deserialize(engine(), &bytes) }.map_err(|e| Refusal::Unreadable(format!("Could not load the compiled plugin component: {e}")))
 }
 
 struct HashInto<'a>(&'a mut Sha256);
@@ -238,7 +238,7 @@ fn wasi(l: &mut Linker<Host>, component: &Component) -> wasmtime::Result<()> {
 /// [`LINKED`].
 pub(crate) fn linker(component: &Component) -> Result<Linker<Host>, Refusal> {
     let mut l = Linker::new(engine());
-    let err = |e: wasmtime::Error| Refusal::Unreadable(e.to_string());
+    let err = |e: wasmtime::Error| Refusal::Unreadable(format!("Could not link the plugin to its host interfaces: {e}"));
     nori::plugin::types::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::log::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::store::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;

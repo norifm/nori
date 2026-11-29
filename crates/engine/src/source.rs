@@ -19,6 +19,7 @@ use std::task::{Context, Poll, Waker};
 use std::thread::Thread;
 use nori_time::{Duration, Instant};
 
+use nori_player::queue::PlaybackError;
 use parking_lot::{Condvar, Mutex};
 use symphonia::core::io::MediaSource;
 
@@ -76,7 +77,7 @@ impl std::fmt::Display for OpenError {
             OpenError::PastEnd { len: None } => f.write_str("past the end"),
             OpenError::Status(status) => write!(f, "HTTP {status}"),
             OpenError::Failed(why) | OpenError::Refused(why) => f.write_str(why),
-            OpenError::TimedOut => f.write_str("no answer in time"),
+            OpenError::TimedOut => f.write_str("The audio stream timed out"),
         }
     }
 }
@@ -644,6 +645,7 @@ enum Failure {
     Network,
     /// The server answered with an error status or a refusal.
     Server,
+    Missing,
     /// The loader itself died (panicked): the song's failure.
     Loader,
 }
@@ -1408,10 +1410,16 @@ impl Loader {
         self.0.state.lock().error().map(str::to_owned)
     }
 
-    /// Whether the loader gave up for the network: not for the server's error status, and not because
-    /// the loader itself died.
-    pub fn failed_on_network(&self) -> bool {
-        matches!(self.0.state.lock().outcome, Outcome::Failed(_, Failure::Network))
+    /// What stopped the loader, with the diagnostic it recorded.
+    pub(crate) fn playback_failure(&self) -> Option<(PlaybackError, String)> {
+        let s = self.0.state.lock();
+        let Outcome::Failed(why, by) = &s.outcome else { return None };
+        let kind = match by {
+            Failure::Network => PlaybackError::Network,
+            Failure::Missing => PlaybackError::MissingFile,
+            Failure::Server | Failure::Loader => PlaybackError::Source,
+        };
+        Some((kind, why.clone()))
     }
 
     /// Whether a read would not block; if not, `engine` is woken when it would not.
@@ -1690,7 +1698,11 @@ impl Loaded {
                 // fetching an unobtainable song), or one that said no, only keeps the player waiting.
                 if run.failures > RETRIES || matches!(e, OpenError::TimedOut | OpenError::Refused(_)) {
                     let mut s = self.state.lock();
-                    let by = if matches!(e, OpenError::Status(_) | OpenError::Refused(_)) { Failure::Server } else { Failure::Network };
+                    let by = match e {
+                        OpenError::Status(404 | 410) => Failure::Missing,
+                        OpenError::Status(_) | OpenError::Refused(_) => Failure::Server,
+                        _ => Failure::Network,
+                    };
                     s.outcome = Outcome::Failed(e.to_string(), by);
                     self.wake(&mut s);
                     return None;
@@ -2699,7 +2711,7 @@ mod tests {
         let mut r = l.reader();
         assert!(r.read(&mut [0u8; 16]).is_err());
         assert_eq!(l.error(), Some(OpenError::TimedOut.to_string()));
-        assert!(l.failed_on_network(), "the network's failure, not the server's");
+        assert_eq!(l.playback_failure(), Some((PlaybackError::Network, OpenError::TimedOut.to_string())));
         assert_eq!(*s.0.lock(), 1, "asked once");
     }
 
@@ -2716,7 +2728,7 @@ mod tests {
         let l = Loader::start(s.clone(), "addr:1".into(), LOAD, Some(3_000), None);
         assert!(l.reader().read(&mut [0u8; 16]).is_err());
         assert_eq!(l.error().as_deref(), Some("a preview only"));
-        assert!(!l.failed_on_network());
+        assert_eq!(l.playback_failure(), Some((PlaybackError::Source, "a preview only".into())));
         assert_eq!(*s.0.lock(), 1, "asked once");
     }
 
@@ -2756,11 +2768,11 @@ mod tests {
         let far = 1 << 40;
         r.seek(SeekFrom::Start(far)).unwrap();
         assert!(r.read(&mut [0u8; 16]).is_err());
-        assert!(!l.failed_on_network(), "refused there");
+        assert_eq!(l.playback_failure().map(|f| f.0), Some(PlaybackError::Source));
         r.seek(SeekFrom::Start(0)).unwrap();
         assert!(r.read(&mut [0u8; 16]).is_err());
         assert_eq!(s.0.lock()[..3], [0, far, 0], "fetched again from the start");
-        assert!(l.failed_on_network(), "{:?}", l.error());
+        assert_eq!(l.playback_failure().map(|f| f.0), Some(PlaybackError::Network));
     }
 
     #[test]

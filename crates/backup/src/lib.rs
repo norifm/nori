@@ -22,15 +22,15 @@ use serde::{Deserialize, Serialize};
 pub enum BackupError {
     #[error("no password")]
     NoPassword,
-    #[error("not the password the backup was made with")]
+    #[error("the password could not unlock the backup or the backup header is damaged")]
     WrongPassword,
     #[error("not a nori backup")]
     NotABackup,
     #[error("made by a newer nori")]
     Newer,
-    #[error("changed or cut short since it was made")]
+    #[error("the backup contents are damaged or incomplete")]
     Damaged,
-    #[error("the settings' database couldn't be read or written")]
+    #[error("could not read or write the backup data in the settings database")]
     Database,
 }
 
@@ -102,10 +102,19 @@ fn restore_favorites(settings: &Settings, kept: &[KeptFavorite], backed: &[Saved
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Restored {
+    pub warning: Option<RestoreWarning>,
     /// The settings now, their effect bits, and whether the profile in use changed.
     pub settings: SettingChange,
     /// Each plugin backed up, in its order, and how it came back.
     pub plugins: Vec<PluginRestored>,
+}
+
+/// Settings were restored, but part of the backup could not be applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum RestoreWarning {
+    #[error("Settings were restored, but some favorites could not be saved")]
+    Favorites,
 }
 
 fn database(e: nori_model::CoreError) -> BackupError {
@@ -134,9 +143,9 @@ pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], passwo
     settings.keep_sound_profiles(&contents.sound_profiles).map_err(database)?;
     let backed = backed_prefs(&contents.settings).servers;
     let change = settings.restore(&contents.settings);
-    restore_favorites(settings, &contents.favorites, &backed, &change.prefs.servers)?;
+    let warning = restore_favorites(settings, &contents.favorites, &backed, &change.prefs.servers).err().map(|_| RestoreWarning::Favorites);
     let plugins = plugins.restore(contents.plugins).await;
-    Ok(Restored { settings: change, plugins })
+    Ok(Restored { settings: change, plugins, warning })
 }
 
 /// [`make`] for the platform.

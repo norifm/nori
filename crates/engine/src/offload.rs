@@ -25,7 +25,7 @@ use nori_player::transitions::in_album_order;
 
 pub use crate::demux::{Coded, CodedSong, Coding};
 use crate::demux::Demuxed;
-use crate::library::{Library, Sources};
+use crate::library::{Library, OpenResult, Sources};
 
 /// Whether an output decodes a compression, and whether it joins songs gaplessly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -349,10 +349,10 @@ enum Writer {
     #[default]
     Empty,
     /// The first song from `from_ms`, opening; placed or handed to the CPU once ready.
-    Starting { index: usize, from_ms: i64, opened: Result<Demuxed, String> },
+    Starting { index: usize, from_ms: i64, opened: OpenResult },
     Writing(Writing),
     /// The song after the last written, opened once that one was read to its end.
-    Next(usize, Result<Demuxed, String>),
+    Next(usize, OpenResult),
     /// Nothing more: this follows once what was written played.
     Closed(Tail),
 }

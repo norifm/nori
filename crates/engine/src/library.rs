@@ -10,6 +10,7 @@ use nori_player::decode::Platform;
 use nori_player::key::ItemKey;
 use nori_player::pcm::Encoding;
 use nori_player::pipeline::Songs;
+use nori_player::queue::PlaybackError;
 use nori_player::transitions::WindowSong;
 
 use crate::arriving::Listening;
@@ -18,6 +19,8 @@ use crate::pieces::Pieces;
 use symphonia::core::io::MediaSource;
 use crate::source::{ByteSource, Fetching, Keep, Loader, Waits};
 use crate::store::Store;
+
+pub(crate) type OpenResult = Result<Demuxed, (PlaybackError, String)>;
 
 /// Where one song's bytes are.
 #[derive(Clone)]
@@ -163,20 +166,27 @@ impl<L: Library> Sources<L> {
 
     /// Song `id` from `from_ms` as undecoded packets; not for a live stream. `ahead`: only probed while
     /// another song plays, so it gets what that one leaves of the cap.
-    pub fn open_packets(&mut self, id: &ItemKey, from_ms: i64, ahead: bool) -> Result<Demuxed, String> {
+    pub fn open_packets(&mut self, id: &ItemKey, from_ms: i64, ahead: bool) -> OpenResult {
         self.open_as(id, from_ms, Some(ahead))
     }
 
     /// Song `id` from `from_ms`, decoded, or as packets (`Some(ahead)`, see [`Sources::open_packets`]).
-    fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>) -> Result<Demuxed, String> {
-        let at = self.library.locate(id)?;
+    fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>) -> OpenResult {
+        let at = self.library.locate(id).map_err(|e| (PlaybackError::Source, e))?;
         let (encoding, platform, engine) = (self.encoding, self.platform, self.engine.clone());
-        let opened = |source: Box<dyn MediaSource>, hint: Option<String>| match packets {
-            Some(_) => Demuxed::open_packets(source, hint.as_deref(), from_ms, at.duration_ms),
-            None => Demuxed::open(source, hint.as_deref(), from_ms, at.duration_ms, encoding, platform),
+        let opened = |source: Box<dyn MediaSource>, hint: Option<String>| {
+            match packets {
+                Some(_) => Demuxed::open_packets(source, hint.as_deref(), from_ms, at.duration_ms),
+                None => Demuxed::open(source, hint.as_deref(), from_ms, at.duration_ms, encoding, platform),
+            }
+            .map_err(|e| (PlaybackError::Audio, e))
+        };
+        let open_error = |e: std::io::Error| {
+            let kind = if e.kind() == std::io::ErrorKind::NotFound { PlaybackError::MissingFile } else { PlaybackError::Source };
+            (kind, format!("Could not open the audio file: {e}"))
         };
         let file = |paths: &[PathBuf]| {
-            let file = Box::new(Pieces::open(paths).map_err(|e| format!("{paths:?}: {e}"))?);
+            let file = Box::new(Pieces::open(paths).map_err(open_error)?);
             opened(file, at.hint.clone().or_else(|| paths.first()?.extension().map(|e| e.to_string_lossy().into_owned())))
         };
         let load = |loader: Arc<Loader>, from_ms: i64, duration_ms: Option<i64>, estimated: bool| match packets {
@@ -198,7 +208,7 @@ impl<L: Library> Sources<L> {
         }
         match &at.source {
             Source::File(paths) => file(paths),
-            Source::Opened(open) => opened(open().map_err(|e| e.to_string())?, at.hint.clone()),
+            Source::Opened(open) => opened(open().map_err(open_error)?, at.hint.clone()),
             Source::Cached { store, key, .. } if self.loading(id).is_none() && store.cached(key).is_some() => {
                 let d = file(&[store.cached(key).expect("checked")])?;
                 if !d.cut_short() {
@@ -216,7 +226,7 @@ impl<L: Library> Sources<L> {
             Source::Cached { url, bytes, store, key } => Ok(load(self.loader(id, url, bytes, at.duration_ms, Some((store, key)), budget, || None), from_ms, at.duration_ms, at.estimated)),
             // A live stream starts where the station is now.
             Source::Live { url, bytes } if packets.is_none() => Ok(load(self.live(id, url, bytes), 0, None, false)),
-            Source::Live { .. } => Err("a live stream is decoded here".into()),
+            Source::Live { .. } => Err((PlaybackError::Audio, "Live streams require software decoding".into())),
         }
     }
 
@@ -261,7 +271,7 @@ impl<L: Library> Sources<L> {
 impl<L: Library> Songs for Sources<L> {
     type Reading = Demuxed;
 
-    fn open(&mut self, id: &ItemKey, from_ms: i64) -> Result<Demuxed, String> {
+    fn open(&mut self, id: &ItemKey, from_ms: i64) -> OpenResult {
         self.open_as(id, from_ms, None)
     }
 

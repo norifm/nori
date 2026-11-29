@@ -98,7 +98,14 @@ pub struct Release {
 
 /// An `index.json`'s text as an index.
 pub fn parse(text: &[u8]) -> Result<Index, String> {
-    serde_json::from_slice(text).map_err(|e| format!("not an index: {e}"))
+    serde_json::from_slice(text).map_err(|e| {
+        if text.trim_ascii_start().starts_with(b"<") {
+            "Expected a JSON plugin index but received a markup page".into()
+        } else {
+            let reason = if e.is_data() { "Invalid plugin index structure" } else { "Invalid plugin index JSON" };
+            format!("{reason} at line {}, column {}", e.line(), e.column())
+        }
+    })
 }
 
 /// What a browser has no way to give a plugin.
@@ -360,7 +367,8 @@ mod tests {
         let index = parse(text).unwrap();
         assert_eq!(index.plugins[0].imports, None);
         assert_eq!(index.plugins[1].imports.as_deref(), Some(&["http".to_string()][..]));
-        assert!(parse(b"[]").is_err());
+        assert!(parse(b"[]").unwrap_err().contains("Invalid plugin index structure"));
+        assert!(parse(b"<html>Sign in</html>").unwrap_err().contains("received a markup page"));
     }
 
     #[test]

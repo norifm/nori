@@ -1390,7 +1390,7 @@ impl Events {
             Event::Mixing(on) => (EVENT_MIXING, on as i32, String::new()),
             // Kotlin reads the position from the status.
             Event::Placed { index, .. } => (EVENT_PLACED, index as i32, String::new()),
-            Event::Error { id, message } => (EVENT_ERROR, -1, match id { None => message, Some(id) => format!("{id}: {message}") }),
+            Event::Error { id, message, .. } => (EVENT_ERROR, -1, match id { None => message, Some(id) => format!("{id}: {message}") }),
             // Kotlin follows the route itself (the track's routing listener).
             Event::Output { .. } => return,
             Event::Stopped { .. } => (EVENT_STOPPED, -1, String::new()),

@@ -26,7 +26,7 @@ fn failed(e: NetError) -> t::Error {
         NetError::Api { code: 40 | 41 | 50, .. } => t::ErrorKind::Unauthorized,
         NetError::Http { .. } | NetError::Api { .. } => t::ErrorKind::Refused,
         NetError::Parse { .. } => t::ErrorKind::Parse,
-        NetError::Db { .. } => t::ErrorKind::Other,
+        NetError::Db { .. } | NetError::LocalScan { .. } => t::ErrorKind::Other,
     };
     t::Error { kind, detail: e.to_string() }
 }

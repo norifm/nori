@@ -115,7 +115,10 @@ pub unsafe extern "C" fn nori_ios_jam_join(link: *const c_char, name: *const c_c
         Err(nori_host::JoinError::Own) => {}
         Err(nori_host::JoinError::Ended) => report(REPORT_JAM_JOINED, 2, 0, ""),
         Err(nori_host::JoinError::Failed(e)) => {
-            let (code, detail) = crate::account::fail(e);
+            let (code, detail) = match e {
+                nori_core::remote::JamError::Request { error } => crate::account::fail(error),
+                _ => (crate::account::LOGIN_OTHER, Some(e.to_string())),
+            };
             report(REPORT_JAM_JOINED, 0, code, &detail.unwrap_or_default());
         }
     });

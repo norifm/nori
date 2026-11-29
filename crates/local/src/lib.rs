@@ -179,7 +179,10 @@ impl Files for Disk {
         };
         let mut found = Vec::new();
         for root in roots {
-            walk(std::fs::read_dir(root).ok()?, &mut found);
+            if let Err(e) = std::fs::read_dir(root).and_then(|entries| walk(entries, &mut found)) {
+                nori_model::alog::info(&format!("Could not list the local music folder {root}: {e}"));
+                return None;
+            }
         }
         Some(found)
     }
@@ -187,27 +190,34 @@ impl Files for Disk {
 
 /// Adds the files of a [`FileKind`] among `entries` to `found`, its subfolders' too; hidden entries and
 /// folders reached through a link are left out, so a loop of links ends.
-fn walk(entries: std::fs::ReadDir, found: &mut Vec<FoundFile>) {
-    for entry in entries.flatten() {
+fn walk(entries: std::fs::ReadDir, found: &mut Vec<FoundFile>) -> std::io::Result<()> {
+    for entry in entries {
+        let entry = entry?;
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-        let Ok(kind) = entry.file_type() else { continue };
+        let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() {
-            if let Ok(below) = std::fs::read_dir(&path) {
-                walk(below, found);
-            }
+            walk(std::fs::read_dir(&path)?, found)?;
             continue;
         }
         let Some(text) = path.to_str() else { continue };
-        let Ok(meta) = std::fs::metadata(&path) else { continue };
-        if !meta.is_file() || kind_of(text).is_none() {
+        if kind_of(text).is_none() {
+            continue;
+        }
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if kind.is_symlink() && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if !meta.is_file() {
             continue;
         }
         let modified_ms = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
         found.push(FoundFile { path: text.to_string(), size: meta.len(), modified_ms });
     }
+    Ok(())
 }
 
 /// What the address of a local cover starts with.

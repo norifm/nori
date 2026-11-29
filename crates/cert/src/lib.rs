@@ -15,17 +15,20 @@ use ring::{digest, hmac, pbkdf2};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Error))]
 pub enum CertError {
-    /// Its file could not be read or kept.
-    #[error("the file could not be read or kept")]
-    File,
+    #[error("could not read the PKCS#12 input file")]
+    ReadFile,
+    #[error("could not save the client certificate")]
+    WriteFile,
+    #[error("could not read the saved client certificate")]
+    ReadIdentity,
     /// The password does not open it.
-    #[error("the password does not open it")]
+    #[error("the password could not open the client certificate")]
     Password,
     /// It is no PKCS#12 file, or one without a key and a certificate.
-    #[error("no PKCS#12 file with a key and a certificate")]
+    #[error("expected a PKCS#12 file containing a certificate and private key")]
     NotPkcs12,
-    /// It is encrypted in a way not read here.
-    #[error("encrypted in a way not read here")]
+    /// It is unsupported PKCS#12 format or encryption.
+    #[error("unsupported PKCS#12 format or encryption")]
     Unsupported,
 }
 
@@ -51,13 +54,13 @@ pub fn import_client_cert(data_dir: &str, profile: SavedServer, p12: Vec<u8>, pa
     let hash = digest::digest(&digest::SHA256, &p12);
     let name = format!("{}-{}.p12", profile.id, hash.as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect::<String>());
     let dir = certs(data_dir);
-    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(&name), &p12)).map_err(|_| CertError::File)?;
+    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(&name), &p12)).map_err(|_| CertError::WriteFile)?;
     Ok(SavedServer { client_cert: name, client_cert_password: password, ..profile })
 }
 
 /// [`import_client_cert`] of the PKCS#12 file at `from`.
 pub fn import_client_cert_file(data_dir: &Path, profile: SavedServer, from: &Path, password: String) -> Result<SavedServer, CertError> {
-    let p12 = std::fs::read(from).map_err(|_| CertError::File)?;
+    let p12 = std::fs::read(from).map_err(|_| CertError::ReadFile)?;
     import_client_cert(&data_dir.to_string_lossy(), profile, p12, password)
 }
 
@@ -67,7 +70,7 @@ pub fn client_identity(data_dir: &str, profile: SavedServer) -> Result<Option<Id
     if profile.client_cert.is_empty() {
         return Ok(None);
     }
-    let p12 = std::fs::read(certs(data_dir).join(&profile.client_cert)).map_err(|_| CertError::File)?;
+    let p12 = std::fs::read(certs(data_dir).join(&profile.client_cert)).map_err(|_| CertError::ReadIdentity)?;
     read(&p12, &profile.client_cert_password).map(Some)
 }
 
@@ -449,7 +452,7 @@ mod tests {
         assert_eq!(client_identity(data, saved.clone()).unwrap(), Some(read(aes, "secret").unwrap()), "the saved one as it was");
         assert_eq!(client_identity(data, draft.clone()).unwrap(), Some(read(legacy, "secret").unwrap()));
         forget_unused_client_certs(data, vec![saved.clone(), SavedServer::default()]);
-        assert_eq!(client_identity(data, draft), Err(CertError::File), "the unsaved import is gone");
+        assert_eq!(client_identity(data, draft), Err(CertError::ReadIdentity), "the unsaved import is gone");
         assert!(client_identity(data, saved).unwrap().is_some());
     }
 
@@ -459,8 +462,11 @@ mod tests {
         let data = dir.path().to_str().unwrap();
         let legacy = include_bytes!("../tests/data/client-legacy.p12").to_vec();
         assert_eq!(import_client_cert(data, SavedServer::default(), legacy, "wrong".into()), Err(CertError::Password));
-        assert_eq!(import_client_cert_file(dir.path(), SavedServer::default(), &dir.path().join("missing.p12"), String::new()), Err(CertError::File));
+        assert_eq!(import_client_cert_file(dir.path(), SavedServer::default(), &dir.path().join("missing.p12"), String::new()), Err(CertError::ReadFile));
         assert!(!dir.path().join("certs").exists(), "nothing kept");
+        std::fs::write(dir.join("certs"), b"file in place of a directory").unwrap();
+        let legacy = include_bytes!("../tests/data/client-legacy.p12").to_vec();
+        assert_eq!(import_client_cert(data, SavedServer::default(), legacy, "secret".into()), Err(CertError::WriteFile));
     }
 
     /// RFC 7292's derivation against OpenSSL's `PKCS12_key_gen` (a known answer from its test suite).

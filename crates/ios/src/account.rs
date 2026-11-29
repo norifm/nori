@@ -186,6 +186,7 @@ pub(crate) fn fail(e: NetError) -> (i32, Option<String>) {
         NetError::Api { reason, .. } => (LOGIN_OTHER, Some(reason)),
         NetError::Parse { .. } => (LOGIN_NOT_SUBSONIC, None),
         NetError::Db { reason } => (LOGIN_DATABASE, Some(reason)),
+        NetError::LocalScan { reason } => (LOGIN_OTHER, Some(reason)),
     }
 }
 
@@ -334,6 +335,7 @@ pub const CERT_FILE: i32 = 1;
 pub const CERT_PASSWORD: i32 = 2;
 pub const CERT_NOT_PKCS12: i32 = 3;
 pub const CERT_UNSUPPORTED: i32 = 4;
+pub const CERT_WRITE_FILE: i32 = 5;
 
 /// The .p12 file at `path`, opened with `password`, kept under `data_dir` as profile `id`'s client
 /// certificate: the name the form's `clientCert` takes, to free; NULL when it isn't taken, with a `CERT_*`
@@ -351,7 +353,8 @@ pub unsafe extern "C" fn nori_ios_import_cert(data_dir: *const c_char, id: *cons
                 use nori_core::cert::CertError;
                 unsafe {
                     *error = match e {
-                        CertError::File => CERT_FILE,
+                        CertError::ReadFile | CertError::ReadIdentity => CERT_FILE,
+                        CertError::WriteFile => CERT_WRITE_FILE,
                         CertError::Password => CERT_PASSWORD,
                         CertError::NotPkcs12 => CERT_NOT_PKCS12,
                         CertError::Unsupported => CERT_UNSUPPORTED,

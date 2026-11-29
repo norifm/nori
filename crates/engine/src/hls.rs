@@ -33,20 +33,20 @@ impl Playlist {
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             if let Some(tag) = line.strip_prefix('#') {
                 if tag.starts_with("EXT-X-STREAM-INF") {
-                    return Err("a playlist of playlists".into());
+                    return Err("HLS variant playlists are unsupported".into());
                 }
                 if let Some(map) = tag.strip_prefix("EXT-X-MAP:") {
                     let uri = map.strip_prefix("URI=\"").and_then(|u| u.split_once('"')).filter(|(_, rest)| rest.is_empty());
                     match uri {
                         Some((uri, _)) if segments.is_empty() => segments.push(address(uri, url)),
-                        _ => return Err("an MP4 header that changes or is a byte range".into()),
+                        _ => return Err("HLS requires a single complete MP4 initialization segment".into()),
                     }
                 }
                 if tag.starts_with("EXT-X-BYTERANGE") {
-                    return Err("byte ranges".into());
+                    return Err("HLS byte-range segments are unsupported".into());
                 }
                 if tag.starts_with("EXT-X-KEY") && !tag.contains("METHOD=NONE") {
-                    return Err("encrypted".into());
+                    return Err("Encrypted HLS streams are unsupported".into());
                 }
                 ends |= tag == "EXT-X-ENDLIST" || tag == "EXT-X-PLAYLIST-TYPE:VOD";
             } else {
@@ -54,10 +54,10 @@ impl Playlist {
             }
         }
         if !ends {
-            return Err("a live playlist".into());
+            return Err("Live HLS playlists are unsupported".into());
         }
         if segments.is_empty() {
-            return Err("no segments".into());
+            return Err("The HLS playlist contains no media segments".into());
         }
         let sizes = Mutex::new(vec![None; segments.len()]);
         Ok(Playlist { segments, sizes })
@@ -222,13 +222,13 @@ mod tests {
         let mp4 = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:10,\na.m4s\n#EXT-X-ENDLIST";
         assert_eq!(Playlist::parse(mp4, "https://h/p.m3u8").unwrap().segments, ["https://h/init.mp4", "https://h/a.m4s"], "the header comes first");
         let refused = [
-            ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n#EXT-X-ENDLIST", "a playlist of playlists"),
-            ("#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\"\n#EXTINF:10,\na.m4s\n#EXT-X-MAP:URI=\"j.mp4\"\n#EXTINF:10,\nb.m4s\n#EXT-X-ENDLIST", "an MP4 header that changes or is a byte range"),
-            ("#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"800@0\"\n#EXTINF:10,\na.m4s\n#EXT-X-ENDLIST", "an MP4 header that changes or is a byte range"),
-            ("#EXTM3U\n#EXTINF:10,\n#EXT-X-BYTERANGE:500@0\na.mp3\n#EXT-X-ENDLIST", "byte ranges"),
-            ("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:10,\na.mp3\n#EXT-X-ENDLIST", "encrypted"),
-            ("#EXTM3U\n#EXTINF:10,\na.mp3\n", "a live playlist"),
-            ("#EXTM3U\n#EXT-X-ENDLIST\n", "no segments"),
+            ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n#EXT-X-ENDLIST", "HLS variant playlists are unsupported"),
+            ("#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\"\n#EXTINF:10,\na.m4s\n#EXT-X-MAP:URI=\"j.mp4\"\n#EXTINF:10,\nb.m4s\n#EXT-X-ENDLIST", "HLS requires a single complete MP4 initialization segment"),
+            ("#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"800@0\"\n#EXTINF:10,\na.m4s\n#EXT-X-ENDLIST", "HLS requires a single complete MP4 initialization segment"),
+            ("#EXTM3U\n#EXTINF:10,\n#EXT-X-BYTERANGE:500@0\na.mp3\n#EXT-X-ENDLIST", "HLS byte-range segments are unsupported"),
+            ("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:10,\na.mp3\n#EXT-X-ENDLIST", "Encrypted HLS streams are unsupported"),
+            ("#EXTM3U\n#EXTINF:10,\na.mp3\n", "Live HLS playlists are unsupported"),
+            ("#EXTM3U\n#EXT-X-ENDLIST\n", "The HLS playlist contains no media segments"),
         ];
         for (text, why) in refused {
             assert_eq!(Playlist::parse(text, "https://h/p.m3u8").err().as_deref(), Some(why));

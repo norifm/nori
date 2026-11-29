@@ -177,7 +177,7 @@ impl Root {
         let (host, settings) = (self.plugins().host.clone(), self.app.settings.clone());
         crate::spawn("nori-backup", move || {
             let made = nori_core::backup::make(&settings, &host, &password).map_err(BackupFailure::Backup);
-            done(made.and_then(|file| std::fs::write(&path, file).map_err(|e| BackupFailure::File(e.to_string()))));
+            done(made.and_then(|file| std::fs::write(&path, file).map_err(|e| BackupFailure::WriteFile(e.to_string()))));
         });
     }
 
@@ -186,7 +186,7 @@ impl Root {
     pub fn restore_backup(&self, path: PathBuf, password: String, done: impl FnOnce(Result<nori_core::backup::Restored, BackupFailure>) + Send + 'static) {
         let (host, settings) = (self.plugins().host.clone(), self.app.settings.clone());
         crate::spawn("nori-restore", move || {
-            let file = std::fs::read(&path).map_err(|e| BackupFailure::File(e.to_string()));
+            let file = std::fs::read(&path).map_err(|e| BackupFailure::ReadFile(e.to_string()));
             done(file.and_then(|f| block_on(nori_core::backup::restore(&settings, &host, &f, &password)).map_err(BackupFailure::Backup)));
         });
     }
@@ -234,7 +234,8 @@ pub mod own {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackupFailure {
     Backup(nori_core::backup::BackupError),
-    File(String),
+    ReadFile(String),
+    WriteFile(String),
 }
 
 /// The plugin host, the kinds of profile it adds, and what hears from it.
@@ -622,7 +623,7 @@ mod tests {
         watched.hear(move |n| into.lock().unwrap().push(n));
         let entry = host.menu_entries(nori_plugins::ItemKind::Song, "en".into()).remove(0);
         let song = nori_core::Song { title: "Blue".into(), ..Default::default() };
-        block_on(host.run_menu(entry, nori_plugins::Items::Songs(vec![song])));
+        block_on(host.run_menu(entry, nori_plugins::Items::Songs(vec![song]))).unwrap();
         assert_eq!(*heard.lock().unwrap(), [Notice { plugin: nori_plugins::testing::FIXTURE.into(), problem: false, words: "Count letters".into() }]);
     }
 }

@@ -10,7 +10,7 @@ use nori_time::Instant;
 use futures_util::lock::Mutex as AsyncMutex;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use nori_model::{alog, Lyrics, Song};
-use nori_net::transport::{Exchange, Transport};
+use nori_net::transport::{Exchange, FailureKind, HttpStatus, Transport, TransportError};
 use nori_settings::lyrics_sources::{LyricsLookup, LyricsService};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -139,7 +139,10 @@ impl<'a> Ask<'a> {
             timeout_ms: (request_ms as u64).min(left) as u32,
             ..Default::default()
         };
-        let r = self.transport.send(request).await.map_err(|_| Fail::Unreachable)?;
+        let r = self.transport.send(request).await.map_err(|e| match e {
+            TransportError::Failed { kind: FailureKind::Timeout, .. } => Fail::Late,
+            _ => Fail::Unreachable,
+        })?;
         Ok((r.status, String::from_utf8_lossy(&r.body).into_owned()))
     }
 
@@ -162,7 +165,14 @@ impl<'a> Ask<'a> {
 }
 
 fn parse(body: &str) -> Asked<Value> {
-    serde_json::from_str(body.trim_start_matches('\u{feff}')).map_err(|e| Fail::Shape(e.to_string()))
+    let body = body.trim_start_matches('\u{feff}');
+    serde_json::from_str(body).map_err(|e| {
+        if body.trim_start().starts_with('<') {
+            shape("Expected lyrics JSON but received a markup page")
+        } else {
+            Fail::Shape(format!("Invalid lyrics JSON at line {}, column {}", e.line(), e.column()))
+        }
+    })
 }
 
 /// A lookup with its error sorted: a 404 is a miss, anything else a failure (logged).
@@ -176,8 +186,8 @@ fn settle(service: LyricsService, r: Asked<Lookup>) -> Lookup {
         }
         Err(e) => {
             let why = match e {
-                Fail::Status(status) => format!("HTTP {status}"),
-                Fail::Late => "too slow".into(),
+                Fail::Status(status) => HttpStatus(status).to_string(),
+                Fail::Late => "The lyrics request timed out".into(),
                 Fail::Shape(what) => what,
                 Fail::Unreachable => unreachable!("settled above"),
             };
@@ -614,7 +624,7 @@ async fn lyrics_plus(a: &Ask<'_>, song: &Song) -> Lookup {
     if misses >= 2 {
         Lookup::Missing
     } else if reached || misses > 0 {
-        alog::info("LYRICS_PLUS lyrics failed: no server answered");
+        alog::info("LYRICS_PLUS returned no usable lyrics result");
         Lookup::Failed
     } else {
         alog::info("LYRICS_PLUS lyrics failed: unreachable");

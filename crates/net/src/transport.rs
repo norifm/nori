@@ -35,6 +35,57 @@ pub enum FailureKind {
     Other,
 }
 
+impl fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Metered => "This profile requires an unmetered connection",
+            Self::UnknownHost => "Could not resolve the host name",
+            Self::Connect => "Could not connect to the server",
+            Self::NoRoute => "No route to the server",
+            Self::Timeout => "The request timed out",
+            Self::Interrupted => "The connection was interrupted",
+            Self::Tls => "TLS handshake or certificate verification failed",
+            Self::Cleartext => "Cleartext HTTP is blocked",
+            Self::ProxyUnreachable => "Could not reach the proxy",
+            Self::ProxyLogin => "Proxy authentication failed",
+            Self::ProxyNoRoute => "The proxy could not connect to the server",
+            Self::Io => "Network I/O failed",
+            Self::Other => "Could not send the request",
+        })
+    }
+}
+
+fn transport_message(f: &mut fmt::Formatter<'_>, kind: FailureKind, detail: Option<&str>) -> fmt::Result {
+    match detail.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(detail) => f.write_str(detail),
+        None => fmt::Display::fmt(&kind, f),
+    }
+}
+
+/// An HTTP status with diagnostic context.
+pub struct HttpStatus(pub u16);
+
+impl fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let status = self.0;
+        let reason = match status {
+            400 => "bad request",
+            401 => "authentication required",
+            403 => "access denied",
+            404 => "not found",
+            407 => "proxy authentication required",
+            408 => "request timed out",
+            429 => "rate limited",
+            500 => "internal server error",
+            502 => "bad gateway",
+            503 => "service unavailable",
+            504 => "gateway timed out",
+            _ => return write!(f, "HTTP {status}"),
+        };
+        write!(f, "HTTP {status} ({reason})")
+    }
+}
+
 /// One link of the platform's exception chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -139,8 +190,8 @@ impl Exchange {
 
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let TransportError::Failed { detail, .. } = self;
-        f.write_str(detail.as_deref().unwrap_or(""))
+        let TransportError::Failed { kind, detail } = self;
+        transport_message(f, *kind, detail.as_deref())
     }
 }
 
@@ -215,6 +266,7 @@ pub enum NetError {
     /// The answer was not a valid Subsonic response.
     Parse { reason: String },
     Db { reason: String },
+    LocalScan { reason: String },
 }
 
 /// What a failed request to the server means for a change sent with it.
@@ -240,7 +292,7 @@ impl NetError {
             NetError::Transport { kind: FailureKind::Other, .. } | NetError::Api { .. } => Outcome::Refused,
             NetError::Transport { .. } => Outcome::Offline,
             NetError::Http { status } if (400..500).contains(status) && !matches!(status, 401 | 403 | 407 | 408 | 429) => Outcome::Refused,
-            NetError::Http { .. } | NetError::Parse { .. } | NetError::Db { .. } => Outcome::Later,
+            NetError::Http { .. } | NetError::Parse { .. } | NetError::Db { .. } | NetError::LocalScan { .. } => Outcome::Later,
         }
     }
 
@@ -254,11 +306,12 @@ impl NetError {
 impl fmt::Display for NetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NetError::Transport { detail, .. } => f.write_str(detail.as_deref().unwrap_or("")),
-            NetError::Http { status } => write!(f, "HTTP {status}"),
+            NetError::Transport { kind, detail } => transport_message(f, *kind, detail.as_deref()),
+            NetError::Http { status } => write!(f, "{}", HttpStatus(*status)),
             NetError::Api { reason, .. } => f.write_str(reason),
-            NetError::Parse { reason } => write!(f, "bad response: {reason}"),
+            NetError::Parse { reason } => write!(f, "invalid server response: {reason}"),
             NetError::Db { reason } => write!(f, "database: {reason}"),
+            NetError::LocalScan { reason } => write!(f, "local music scan: {reason}"),
         }
     }
 }
@@ -278,7 +331,7 @@ impl From<nori_model::CoreError> for NetError {
 
 impl From<rusqlite::Error> for NetError {
     fn from(e: rusqlite::Error) -> Self {
-        NetError::Db { reason: e.to_string() }
+        NetError::Db { reason: nori_model::sqlite_reason(&e) }
     }
 }
 
@@ -310,7 +363,7 @@ fn subsonic_answer(r: TransportResponse) -> Result<Vec<u8>, NetError> {
 /// Whether a body looks like a Subsonic answer (JSON, or XML naming `subsonic-response`).
 fn subsonic_body(body: &[u8]) -> bool {
     let start = body.iter().position(|b| !b.is_ascii_whitespace()).map_or(&[][..], |i| &body[i..]);
-    start.starts_with(b"{") || (start.starts_with(b"<") && body.windows(17).take(512).any(|w| w == b"subsonic-response"))
+    matches!(start.first(), Some(b'{' | b'<')) && start.windows(b"subsonic-response".len()).take(512).any(|w| w == b"subsonic-response")
 }
 
 /// Settings the platform builds its HTTP client from.
@@ -448,6 +501,19 @@ fn parse_host(url: &str) -> Option<HostPort> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_display_keeps_status_and_fills_missing_detail() {
+        assert_eq!(NetError::Http { status: 401 }.to_string(), "HTTP 401 (authentication required)");
+        assert_eq!(NetError::Http { status: 599 }.to_string(), "HTTP 599");
+        for detail in [None, Some(String::new()), Some("  ".into())] {
+            let e = TransportError::Failed { kind: FailureKind::Timeout, detail };
+            assert_eq!(e.to_string(), "The request timed out");
+            assert_eq!(NetError::from(e).to_string(), "The request timed out");
+        }
+        let response = TransportResponse { status: 429, body: br#"{"error":"slow down"}"#.to_vec(), headers: vec![] };
+        assert!(matches!(subsonic_answer(response), Err(NetError::Http { status: 429 })));
+    }
 
     #[test]
     fn hosts() {

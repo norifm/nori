@@ -543,7 +543,7 @@ fn slots_ask_the_plugins_that_fill_them() {
     let entries = plugins.menu_entries(ItemKind::Song, "en".into());
     assert_eq!(entries, vec![MenuEntry { plugin: ID.into(), action: "count".into(), label: "Count letters".into(), glyph: nori_plugins::Glyph::Info }]);
     assert!(plugins.menu_entries(ItemKind::Album, "en".into()).is_empty(), "only the kinds it names");
-    nori_tasks::block_on(plugins.run_menu(entries[0].clone(), Items::Songs(vec![song("a"), song("bc")])));
+    nori_tasks::block_on(plugins.run_menu(entries[0].clone(), Items::Songs(vec![song("a"), song("bc")]))).unwrap();
     assert_eq!(*session.notices.lock().unwrap(), vec![("count".to_string(), vec!["a".to_string(), "bc".to_string()])], "it ran on the songs given");
 
     let art = nori_tasks::block_on(plugins.artwork(song("loop"))).unwrap();

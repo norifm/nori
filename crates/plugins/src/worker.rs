@@ -77,7 +77,7 @@ impl Worker {
                     });
                 }
             })
-            .map_err(|e| Refusal::Unreadable(e.to_string()))?;
+            .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
         let info: Arc<OnceLock<Option<Option<ProviderInfo>>>> = Arc::default();
         if provider {
             let kept = info.clone();

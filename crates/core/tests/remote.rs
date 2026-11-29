@@ -401,7 +401,7 @@ impl Relay {
 
     fn answer(&self, endpoint: &str, p: &HashMap<String, String>, body: Option<&str>) -> Vec<u8> {
         if self.absent.load(Ordering::Relaxed) && endpoint.starts_with("noriRemote.") {
-            return subsonic_error("not here");
+            return br#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"Unknown endpoint"}}}"#.to_vec();
         }
         let caller = match self.caller(endpoint, p) {
             Ok(c) => c,
@@ -1609,7 +1609,7 @@ fn a_server_without_the_relay_is_asked_again_only_by_a_picker() {
     phone.remote.clone().watch(false);
     phone.remote.clone().serve(false);
     phone.remote.clone().send("elsewhere".into(), Op::Pause);
-    assert!(relay.sim.run("a request", phone.remote.clone().jam_open()).is_err());
+    assert!(matches!(relay.sim.run("a request", phone.remote.clone().jam_open()), Err(nori_core::remote::JamError::UnsupportedRelay)));
     assert_eq!(asked(), 2, "nothing more asked of a server that has no relay");
     assert!(phone.remote.jam_view().is_none());
 }

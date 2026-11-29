@@ -444,7 +444,7 @@ impl Runner {
                 });
             }
             PluginCmd::Menu(entry, items) => {
-                return nori_host::spawn("nori-plugin-menu", move || block_on(host.run_menu(entry, items)));
+                return nori_host::spawn("nori-plugin-menu", move || { let _ = block_on(host.run_menu(entry, items)); });
             }
             PluginCmd::Ask(song) => {
                 return nori_host::spawn("nori-plugin-slots", move || {

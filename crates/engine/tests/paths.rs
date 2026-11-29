@@ -1519,7 +1519,7 @@ fn unplayable_songs() {
     assert!(rig.wait(30, |r| r.heard_song("c")), "c after b is skipped: {:?}", rig.events.lock());
     let events = rig.events.lock().clone();
     assert!(!events.iter().any(|e| matches!(e, Event::Bridge { .. })), "not the bridge's: {events:?}");
-    assert!(events.iter().any(|e| matches!(e, Event::Error { id, message } if id.as_ref().is_some_and(|k| k.id == "b") && message.contains("404"))), "b failed with the server's answer: {events:?}");
+    assert!(events.iter().any(|e| matches!(e, Event::Error { id, message, kind: nori_player::queue::PlaybackError::MissingFile } if id.as_ref().is_some_and(|k| k.id == "b") && message.contains("404"))), "b failed with the server's answer: {events:?}");
     rig.engine.stop();
 }
 

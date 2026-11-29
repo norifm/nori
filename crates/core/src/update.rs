@@ -396,10 +396,10 @@ impl Client {
         if !(200..300).contains(&r.status) {
             return Err(NetError::Http { status: r.status });
         }
-        let parse = |e: serde_json::Error| NetError::Parse { reason: format!("latest release: {e}") };
+        let parse = |e: serde_json::Error| NetError::Parse { reason: format!("Invalid release metadata at line {}, column {}", e.line(), e.column()) };
         let release: Release = if channel != Channel::Stable {
             let all: Vec<Release> = serde_json::from_slice(&r.body).map_err(parse)?;
-            newest(all, channel).ok_or_else(|| NetError::Parse { reason: "no release".into() })?
+            newest(all, channel).ok_or_else(|| NetError::Parse { reason: "The update service returned no release for this channel".into() })?
         } else {
             serde_json::from_slice(&r.body).map_err(parse)?
         };

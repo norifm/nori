@@ -214,7 +214,7 @@ impl Plugins {
     fn preview(&self, path: String, repo: Option<String>, key: Option<String>, lang: &str) -> Result<PluginPreview, Refusal> {
         let files = crate::package::files(std::path::Path::new(&path))?;
         let get = |n: &str| files.iter().find(|(name, _)| name == n).map(|(_, b)| b);
-        let m = Manifest::of_wasm(get("plugin.wasm").ok_or_else(|| Refusal::Unreadable("no plugin.wasm".into()))?)?;
+        let m = Manifest::of_wasm(get("plugin.wasm").ok_or_else(|| Refusal::Unreadable("The plugin package is missing plugin.wasm".into()))?)?;
         self.admits(&m.id, key.as_deref())?;
         let w = words_by(|l| get(&format!("strings/{l}.toml")).map(|b| String::from_utf8_lossy(b).into_owned()), lang);
         Ok(PluginPreview { card: card(&m, &w, &BTreeMap::new(), false, None, false, None), file: path, repo, key })

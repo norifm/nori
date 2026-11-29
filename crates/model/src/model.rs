@@ -815,6 +815,8 @@ pub struct IngestStats {
     pub artists: u32,
     pub albums: u32,
     pub songs: u32,
+    /// Files skipped while reading this scan's changes.
+    pub skipped_files: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1154,6 +1156,9 @@ pub use nori_player::queue::PlaybackError;
 pub enum PlaybackError {
     Output,
     Network,
+    Source,
+    Audio,
+    MissingFile,
     Other,
 }
 

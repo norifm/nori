@@ -315,7 +315,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
             p.ms = *ms;
             p.jumps = *jumps;
         }
-        Event::Error { id, message } => {
+        Event::Error { id, message, .. } => {
             p.kind = REPORT_ERROR;
             p.id = c(&id.as_ref().map(|k| k.text().into_owned()).unwrap_or_default());
             p.text = c(message);

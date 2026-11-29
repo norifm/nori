@@ -113,10 +113,12 @@ pub async fn login_check(transport: std::sync::Arc<dyn Transport>, config: Serve
 async fn login_attempt(transport: &dyn Transport, config: &ServerConfig, alt_url: &str) -> NetResult<()> {
     let server = config.server();
     let first = ping(transport, &server, 0).await;
-    if first.is_err() && !blank(alt_url) {
-        ping(transport, &server.rebased(alt_url), 0).await
-    } else {
-        first
+    match first {
+        Err(primary) if !blank(alt_url) => match ping(transport, &server.rebased(alt_url), 0).await {
+            Err(NetError::Transport { .. }) if !matches!(primary, NetError::Transport { .. }) => Err(primary),
+            alternate => alternate,
+        },
+        result => result,
     }
 }
 
@@ -184,7 +186,7 @@ impl Core {
     pub(crate) fn ingest_search(&self, body: Vec<u8>) -> Result<(IngestStats, Vec<i64>)> {
         let f = wire::found(&body)?;
         let rows = crate::db::index(&mut self.db.lock(), &f.artists, &f.albums, &f.songs)?;
-        Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32 }, rows))
+        Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32, skipped_files: 0 }, rows))
     }
 
     pub(crate) fn pending_add(&self, endpoint: &str, params: &[(String, String)]) -> Result<()> {
@@ -258,7 +260,7 @@ impl Client {
             if rows.iter().all(|row| kept.contains(row)) {
                 return Ok(total);
             }
-            total = IngestStats { artists: total.artists + seen.artists, albums: total.albums + seen.albums, songs: total.songs + seen.songs };
+            total = IngestStats { artists: total.artists + seen.artists, albums: total.albums + seen.albums, songs: total.songs + seen.songs, skipped_files: 0 };
             kept.extend(rows);
             offset += page;
         }
@@ -676,6 +678,16 @@ mod tests {
         assert!(asked[2].contains("/rest/createPlaylist?") && asked[2].contains("&name=nori") && asked[2].ends_with("&songId=s1&songId=s2"), "{}", asked[2]);
         assert!(asked[3].contains("/rest/scrobble?") && asked[3].ends_with("&id=s1&submission=false"), "{}", asked[3]);
         assert!(c.core.pending_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn offline_alternate_keeps_primary_error() {
+        let fake = Arc::new(Fake::default());
+        for status in [401, 503] {
+            fake.answers.lock().push_back(Ok((status, vec![])));
+            fake.fail(FailureKind::Connect);
+            assert!(matches!(block(login_check(fake.clone(), ServerConfig { url: "http://lan".into(), ..Default::default() }, "https://wan".into())), Err(NetError::Http { status: code }) if code == status));
+        }
     }
 
     #[test]

@@ -82,10 +82,24 @@ impl Work {
     }
 }
 
+/// Why a download failed during this session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum DownloadFailure {
+    Authentication,
+    Forbidden,
+    NotFound,
+    Network,
+    Timeout,
+    Storage,
+    Http { status: u16 },
+    Other,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Downloading,
-    Failed,
+    Failed(Option<DownloadFailure>),
     Done,
     /// Saved, with work still pending, by [`Work`].
     Processing([bool; 3]),
@@ -96,11 +110,18 @@ impl Phase {
     pub fn shown(self) -> DownloadPhase {
         match self {
             Phase::Downloading => DownloadPhase::Downloading,
-            Phase::Failed => DownloadPhase::Failed,
+            Phase::Failed(_) => DownloadPhase::Failed,
             Phase::Done => DownloadPhase::Done,
             Phase::Processing([true, ..]) => DownloadPhase::FindingLyrics,
             Phase::Processing([_, true, _]) => DownloadPhase::Analysing,
             Phase::Processing(_) => DownloadPhase::DetectingBeats,
+        }
+    }
+
+    fn failure(self) -> Option<DownloadFailure> {
+        match self {
+            Phase::Failed(reason) => reason,
+            _ => None,
         }
     }
 
@@ -578,12 +599,13 @@ pub struct Summary {
     pub label: String,
 }
 
-/// Parallel lists of ids, shown phases (None: removed) and when each began.
+/// Parallel lists of changed ids, their phases, failure causes, and phase start times.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct DownloadMarks {
     pub ids: Vec<ItemKey>,
     pub phases: Vec<Option<DownloadPhase>>,
+    pub failures: Vec<Option<DownloadFailure>>,
     pub at: Vec<i64>,
 }
 
@@ -725,6 +747,11 @@ impl Tracker {
         self.marks.get(id).map(|m| m.0.shown())
     }
 
+    /// The cause of this session's failed download, when the downloader reported one.
+    pub fn failure(&self, id: &ItemKey) -> Option<DownloadFailure> {
+        self.marks.get(id).and_then(|m| m.0.failure())
+    }
+
     /// Songs marked finished or processing this session.
     pub fn saved_ids(&self) -> Vec<ItemKey> {
         self.marks.iter().filter(|(_, m)| matches!(m.0, Phase::Done | Phase::Processing(_))).map(|(id, _)| id.clone()).collect()
@@ -770,6 +797,15 @@ impl Tracker {
     /// The platform reported `id` in `state` at its clock's `now`. Returns [`NEW_BATCH`], [`DRAINED`]
     /// and [`MARKS`] flags.
     pub fn followed(&mut self, id: &ItemKey, state: i32, now: i64) -> i32 {
+        self.follow(id, state, now, None)
+    }
+
+    /// Records a terminal download failure and its cause.
+    pub fn failed(&mut self, id: &ItemKey, reason: DownloadFailure, now: i64) {
+        self.follow(id, FAILED, now, Some(reason));
+    }
+
+    fn follow(&mut self, id: &ItemKey, state: i32, now: i64, reason: Option<DownloadFailure>) -> i32 {
         self.saw(now);
         let was_open = self.batch.open.contains(id);
         let mut flags = 0;
@@ -802,7 +838,7 @@ impl Tracker {
             DOWNLOADING => Some(Phase::Downloading),
             // Its lyrics are looked up; other needs come later through `plan`.
             COMPLETED => Some(Phase::processing([true, self.analysing.contains(id), false])),
-            FAILED => Some(Phase::Failed),
+            FAILED => Some(Phase::Failed(reason)),
             _ => None,
         };
         if matches!(state, COMPLETED | FAILED) {
@@ -819,7 +855,7 @@ impl Tracker {
             flags |= MARKS;
             match phase {
                 Some(Phase::Downloading) => alog::info(&format!("start {id}: {} downloading at once", self.marks.values().filter(|m| m.0 == Phase::Downloading).count())),
-                Some(Phase::Failed) => alog::info(&format!("failed {id}")),
+                Some(Phase::Failed(_)) => alog::info(&format!("download failed for {id}")),
                 _ => {}
             }
         }
@@ -1028,11 +1064,12 @@ impl Tracker {
 
     /// The marks changed since the last call, with their phase now.
     pub fn marks_changed(&mut self) -> DownloadMarks {
-        let mut m = DownloadMarks { ids: Vec::new(), phases: Vec::new(), at: Vec::new() };
+        let mut m = DownloadMarks { ids: Vec::new(), phases: Vec::new(), failures: Vec::new(), at: Vec::new() };
         for id in self.changed.drain() {
-            let (p, at) = self.marks.get(&id).map_or((None, 0), |(p, at)| (Some(p.shown()), *at));
+            let (p, at) = self.marks.get(&id).map_or((None, 0), |(p, at)| (Some(*p), *at));
+            m.failures.push(p.and_then(Phase::failure));
             m.ids.push(id);
-            m.phases.push(p);
+            m.phases.push(p.map(Phase::shown));
             m.at.push(at);
         }
         m
@@ -1048,7 +1085,7 @@ impl Tracker {
     pub fn failed_before(&mut self, id: &ItemKey, length: i64, bytes: i64) -> f32 {
         let estimate = self.info(id).map_or(0, |i| i.estimate);
         if !self.marks.contains_key(id) {
-            self.mark(id, Phase::Failed, 0);
+            self.mark(id, Phase::Failed(None), 0);
         }
         fraction(length, bytes, estimate)
     }
@@ -1286,7 +1323,7 @@ fn sections<T: Clone>(pending: &[T], done: &[T], marks: &HashMap<ItemKey, (Phase
     for song in pending.iter().rev() {
         match phase(song).map(|m| m.0) {
             Some(Phase::Downloading | Phase::Processing(_)) => active.push(song.clone()),
-            Some(Phase::Failed) => failed.push(song.clone()),
+            Some(Phase::Failed(_)) => failed.push(song.clone()),
             Some(Phase::Done) => {}
             None => queued.push(song.clone()),
         }
@@ -1627,7 +1664,7 @@ mod tests {
     fn section_order() {
         let pending = ["e", "d", "c", "b", "a"].map(String::from);
         let done = ["x", "y", "old"].map(String::from);
-        let m = marks(&[("a", Phase::Downloading, 0), ("c", Phase::Downloading, 0), ("b", Phase::Failed, 0), ("x", Phase::Done, 5), ("y", Phase::Done, 9)]);
+        let m = marks(&[("a", Phase::Downloading, 0), ("c", Phase::Downloading, 0), ("b", Phase::Failed(None), 0), ("x", Phase::Done, 5), ("y", Phase::Done, 9)]);
         let [active, queued, failed, finished] = sections(&pending, &done, &m, |s: &String| ItemKey::own(s.as_str()));
         assert_eq!(active, ["a", "c"]);
         assert_eq!(queued, ["d", "e"], "a failure does not hold up the songs behind it");
@@ -1820,10 +1857,14 @@ mod tests {
     fn mark_changes() {
         let mut t = Tracker::default();
         t.mark(&ItemKey::own("a"), Phase::Downloading, 1);
-        t.mark(&ItemKey::own("b"), Phase::Failed, 2);
+        let b = ItemKey::own("b");
+        t.followed(&b, DOWNLOADING, 1);
+        t.failed(&b, DownloadFailure::Forbidden, 2);
         let mine = |m: &DownloadMarks, id: &str| m.ids.iter().position(|i| i.id == id).map(|i| m.phases[i]);
         let m = t.marks_changed();
         assert_eq!((mine(&m, "a"), mine(&m, "b")), (Some(Some(DownloadPhase::Downloading)), Some(Some(DownloadPhase::Failed))));
+        let b_mark = m.ids.iter().position(|id| id == &b).unwrap();
+        assert_eq!(m.failures[b_mark], Some(DownloadFailure::Forbidden));
         t.unmark(&ItemKey::own("a"));
         let m = t.marks_changed();
         assert_eq!((mine(&m, "a"), mine(&m, "b")), (Some(None), None), "removed, and b did not move");

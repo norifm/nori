@@ -163,7 +163,8 @@ pub fn backup_failed(f: &nori_host::desktop::BackupFailure) -> String {
         F::Backup(E::Newer) => "Made by a newer nori: update to restore it".into(),
         F::Backup(E::Damaged) => "The backup is damaged".into(),
         F::Backup(E::Database) => "The settings couldn't be read or saved".into(),
-        F::File(e) => format!("Couldn't use the file: {e}"),
+        F::ReadFile(e) => format!("Could not read the backup file: {e}"),
+        F::WriteFile(e) => format!("Could not save the backup file: {e}"),
     }
 }
 
@@ -175,7 +176,7 @@ pub fn restored(r: &nori_core::backup::Restored) -> String {
         P::AsKept => None,
         P::Other { version } => Some(format!("{} came back at {version}", p.id)),
         P::FromFile => Some(format!("{} was installed from a file: install it again", p.id)),
-        P::Unavailable => Some(format!("{} wasn't found in its repo", p.id)),
+        P::Unavailable { .. } => Some(format!("{} wasn't found in its repo", p.id)),
     }));
     said.join(" · ")
 }
@@ -504,6 +505,7 @@ pub fn repo_problem(p: nori_plugins::RepoProblem) -> &'static str {
         nori_plugins::RepoProblem::Unreachable => "No connection",
         nori_plugins::RepoProblem::NotFound => "Not found",
         nori_plugins::RepoProblem::NotARepo => "Not a nori repo",
+        _ => "Could not read the repo",
     }
 }
 
@@ -811,6 +813,7 @@ pub fn net_error(e: &NetError) -> String {
         NetError::Api { reason, .. } => return reason.clone(),
         NetError::Parse { .. } => "That address answered, but not like a Subsonic server. Check the URL (and any reverse-proxy path).",
         NetError::Db { reason } => return format!("database: {reason}"),
+        NetError::LocalScan { reason } => return reason.clone(),
     };
     if said.is_empty() {
         let NetError::Transport { detail, .. } = e else { return String::new() };
@@ -1125,7 +1128,13 @@ pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
     match e {
         nori_host::JoinError::Own => JAM_OWN.into(),
         nori_host::JoinError::Ended => JAM_INVITE_ENDED.into(),
-        nori_host::JoinError::Failed(e) => format!("Couldn't join the jam ({})", net_error(e)),
+        nori_host::JoinError::Failed(e) => {
+            let reason = match e {
+                nori_core::remote::JamError::Request { error } => net_error(error),
+                _ => e.to_string(),
+            };
+            format!("Couldn't join the jam ({reason})")
+        }
     }
 }
 
@@ -1209,7 +1218,7 @@ pub fn pair_failed(e: nori_core::remote::PairError, name: Option<&str>) -> Strin
         PairError::NotACode => "That is not a pairing link. Copy the whole link from the other device.".into(),
         PairError::Own => "That is this computer’s own code.".into(),
         PairError::Unavailable => "This profile doesn’t pair: devices signed in to one server find each other.".into(),
-        PairError::Unreachable => format!("Can’t reach {who}. Is it on this network, with remote control on?"),
+        PairError::Incompatible | PairError::Unreachable => format!("Can’t reach {who}. Is it on this network, with remote control on?"),
         PairError::TimedOut => format!("{at_start} didn’t answer in time."),
         PairError::Refused => format!("{at_start} turned the code down. Paste the one it shows now."),
     }
@@ -1263,7 +1272,8 @@ pub const CERT_SET: &str = "Imported";
 pub fn cert_error(e: nori_core::cert::CertError) -> &'static str {
     use nori_core::cert::CertError;
     match e {
-        CertError::File => "The file can’t be read.",
+        CertError::WriteFile => "The client certificate could not be saved.",
+        CertError::ReadFile | CertError::ReadIdentity => "The file can’t be read.",
         CertError::Password => "The password doesn’t open this certificate.",
         CertError::NotPkcs12 => "This isn’t a .p12 certificate with its key.",
         CertError::Unsupported => "This certificate is encrypted in a way nori doesn’t read.",

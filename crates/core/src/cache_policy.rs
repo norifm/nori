@@ -269,7 +269,7 @@ pub(crate) fn empty(read: &Read) -> NetResult<Page> {
         Read::Search { .. } | Read::SongPage { .. } => Page::Found { v: SearchResult::default() },
         Read::MusicFolders => Page::Folders { v: Vec::<MusicFolder>::new() },
         Read::Ping | Read::NowPlaying { .. } => Page::Status { v: ServerInfo::default() },
-        Read::ShareLink { .. } => return Err(crate::CoreError::Parse { reason: "no share in response".into() }.into()),
+        Read::ShareLink { .. } => return Err(crate::CoreError::Parse { reason: "The server did not return a share URL".into() }.into()),
         Read::PullQueue => Page::Queue { v: PlayQueue::default(), by: String::new() },
         Read::HomeFeed => Page::Feed { v: Vec::new() },
     })

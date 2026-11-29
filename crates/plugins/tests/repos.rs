@@ -97,9 +97,15 @@ fn adding_says_why_no_repo_is_there() {
     web.serve(PAGES, 200, "<html>");
     web.serve("https://down.example/index.json", 503, "");
     web.serve("https://gone.example/index.json", 404, "");
+    web.serve("https://private.example/index.json", 401, "");
+    web.serve("https://forbidden.example/index.json", 403, "");
+    web.serve("https://busy.example/index.json", 429, "");
     for (typed, problem) in [
         ("someone/plugins", RepoProblem::NotARepo),
-        ("https://down.example/index.json", RepoProblem::Unreachable),
+        ("https://down.example/index.json", RepoProblem::Server),
+        ("https://private.example/index.json", RepoProblem::Authentication),
+        ("https://forbidden.example/index.json", RepoProblem::Forbidden),
+        ("https://busy.example/index.json", RepoProblem::RateLimited),
         ("https://gone.example/index.json", RepoProblem::NotFound),
         ("https://nowhere.example/index.json", RepoProblem::Unreachable),
         ("ftp://friend.example/index.json", RepoProblem::NotFound),

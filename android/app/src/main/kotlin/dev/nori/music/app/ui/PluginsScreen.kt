@@ -93,6 +93,7 @@ private fun RepoProblem.words(): String = when (this) {
     RepoProblem.UNREACHABLE -> say.pluginRepoUnreachable
     RepoProblem.NOT_FOUND -> say.pluginRepoNotFound
     RepoProblem.NOT_A_REPO -> say.pluginRepoNotARepo
+    else -> say.pluginRepoUnreachable
 }
 
 /** What a card is, in words: its extension points and whether it changes nori's values. */

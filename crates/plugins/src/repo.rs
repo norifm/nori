@@ -93,8 +93,28 @@ pub enum RepoProblem {
     Unreachable,
     /// The server has no index there, or no such address could be one.
     NotFound,
+    Authentication,
+    Forbidden,
+    RateLimited,
+    Server,
+    Http,
     /// What is there isn't a repo's index.
     NotARepo,
+}
+
+impl std::fmt::Display for RepoProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unreachable => "Could not reach the plugin repository",
+            Self::NotFound => "The plugin repository index was not found",
+            Self::Authentication => "The plugin repository requires authentication",
+            Self::Forbidden => "Access to the plugin repository was denied",
+            Self::RateLimited => "The plugin repository is rate limiting requests",
+            Self::Server => "The plugin repository server returned an error",
+            Self::Http => "The plugin repository refused the HTTP request",
+            Self::NotARepo => "The response is not a valid plugin repository index",
+        })
+    }
 }
 
 /// A repo added, or why not.
@@ -215,9 +235,9 @@ impl Plugins {
     pub(crate) async fn fetch(&self, version: &Version) -> Result<std::path::PathBuf, Refusal> {
         let unreadable = |e: String| Refusal::Unreadable(e);
         let t = self.transport_now().map_err(unreadable)?;
-        let r = t.get(version.url.clone(), 0).await.map_err(|e| unreadable(e.to_string()))?;
+        let r = t.get(version.url.clone(), 0).await.map_err(|e| unreadable(format!("Could not download the plugin package: {e}")))?;
         if !(200..=299).contains(&r.status) {
-            return Err(unreadable(format!("HTTP {}", r.status)));
+            return Err(unreadable(format!("Could not download the plugin package: {}", nori_net::transport::HttpStatus(r.status))));
         }
         let listed = Listed { sha256: version.sha256.clone(), key: version.key.clone(), signature: version.signature.clone() };
         let hash = checked(&r.body, &listed).map_err(|e| match e {
@@ -225,7 +245,7 @@ impl Plugins {
             PackageRefusal::Signature => Refusal::Signature,
         })?;
         let file = self.dir.join(format!(".{hash}.noriplugin"));
-        std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&file, &r.body)).map_err(|e| unreadable(e.to_string()))?;
+        std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&file, &r.body)).map_err(|e| unreadable(format!("Could not save the plugin package: {e}")))?;
         Ok(file)
     }
 
@@ -239,8 +259,17 @@ impl Plugins {
         let r = t.get(url.to_string(), 0).await.map_err(|e| failed(RepoProblem::Unreachable, &e))?;
         match r.status {
             200..=299 => nori_plugin_index::parse(&r.body).map_err(|e| failed(RepoProblem::NotARepo, &e)),
-            s @ 500.. => Err(failed(RepoProblem::Unreachable, &format!("HTTP {s}"))),
-            s => Err(failed(RepoProblem::NotFound, &format!("HTTP {s}"))),
+            status => {
+                let problem = match status {
+                    401 | 407 => RepoProblem::Authentication,
+                    403 => RepoProblem::Forbidden,
+                    404 | 410 => RepoProblem::NotFound,
+                    429 => RepoProblem::RateLimited,
+                    500..=599 => RepoProblem::Server,
+                    _ => RepoProblem::Http,
+                };
+                Err(failed(problem, &nori_net::transport::HttpStatus(status)))
+            }
         }
     }
 

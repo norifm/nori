@@ -352,8 +352,8 @@ impl Client {
         let key = form.key.trim();
         let fields = vec![("method".to_string(), "auth.getToken".to_string()), ("api_key".to_string(), key.to_string())];
         let got = self.lastfm(LASTFM, fields, form.secret.trim()).await?;
-        let Some(token) = got["token"].as_str() else {
-            return Err(NetError::Parse { reason: "no token in Last.fm's answer".into() });
+        let Some(token) = got["token"].as_str().filter(|t| !t.trim().is_empty()) else {
+            return Err(NetError::Parse { reason: "Last.fm did not return an authorization token".into() });
         };
         let page = format!("https://www.last.fm/api/auth/?{}", nori_net::api::form(&[("api_key".to_string(), key.to_string()), ("token".to_string(), token.to_string())]));
         Ok(ScrobblerApproval { token: token.into(), page })

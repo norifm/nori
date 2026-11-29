@@ -62,7 +62,7 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
         Parser::Status => Page::Status { v: r.into() },
         Parser::Share => {
             let url = r.shares.and_then(|s| s.share.into_iter().next()).map(|s| s.url).filter(|u| !u.is_empty());
-            Page::ShareUrl { v: url.ok_or(CoreError::Parse { reason: "no share in response".into() })? }
+            Page::ShareUrl { v: url.ok_or(CoreError::Parse { reason: "The server did not return a share URL".into() })? }
         }
         Parser::Queue => {
             let q = r.play_queue.unwrap_or_default();
@@ -89,6 +89,34 @@ impl Response {
 struct ApiError {
     code: i32,
     message: String,
+}
+
+impl ApiError {
+    fn reason(&self) -> String {
+        let context = match self.code {
+            0 => "The Subsonic server reported an unspecified error",
+            10 => "A required request parameter is missing",
+            20 => "The client uses an older Subsonic API version than the server supports",
+            30 => "The server uses an older Subsonic API version than the client requires",
+            40 => "Incorrect username or password",
+            41 => "The server does not support token authentication",
+            42 => "The server does not support this authentication method",
+            43 => "The server rejected the API key",
+            44 => "The server cannot authenticate this API key because it matches multiple users",
+            50 => "This account is not authorized for the request",
+            60 => "The server's Subsonic trial has expired",
+            70 => "The requested item was not found",
+            _ => "The Subsonic server rejected the request",
+        };
+        let message = self.message.trim();
+        if message.is_empty() || matches!(message.to_ascii_lowercase().as_str(), "error" | "failed" | "no" | "request failed") {
+            context.into()
+        } else if message.eq_ignore_ascii_case(context) || !matches!(self.code, 0 | 10 | 20 | 30 | 40..=44 | 50 | 60 | 70) {
+            message.into()
+        } else {
+            format!("{context} ({message})")
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -261,14 +289,29 @@ pub(crate) struct Response {
 #[derive(Deserialize)]
 struct Envelope {
     #[serde(rename = "subsonic-response")]
-    response: Response,
+    response: Option<Response>,
 }
 
 pub(crate) fn parse(body: &[u8]) -> Result<Response> {
-    let r = serde_json::from_slice::<Envelope>(body).map_err(|e| CoreError::Parse { reason: e.to_string() })?.response;
+    let start = body.trim_ascii_start();
+    let html = start.first() == Some(&b'<') && !start.windows(b"subsonic-response".len()).take(512).any(|w| w == b"subsonic-response");
+    let r = serde_json::from_slice::<Envelope>(body)
+        .map_err(|e| CoreError::Parse {
+            reason: if html {
+                "expected Subsonic JSON but received a markup page (check the server URL and proxy sign-in)".into()
+            } else if e.is_data() {
+                format!("invalid Subsonic response structure at line {}, column {}", e.line(), e.column())
+            } else {
+                format!("expected valid Subsonic JSON at line {}, column {}", e.line(), e.column())
+            },
+        })?
+        .response.ok_or_else(|| CoreError::Parse { reason: "missing the subsonic-response field".into() })?;
+    if !matches!(r.status.as_str(), "ok" | "failed") {
+        return Err(CoreError::Parse { reason: "missing or invalid Subsonic response status".into() });
+    }
     if r.status != "ok" {
         let e = r.error.unwrap_or_default();
-        return Err(CoreError::Api { code: e.code, reason: if e.message.is_empty() { "request failed".into() } else { e.message } });
+        return Err(CoreError::Api { code: e.code, reason: e.reason() });
     }
     Ok(r)
 }
@@ -393,5 +436,23 @@ mod tests {
         assert_eq!(r.album.as_ref().unwrap().song.len(), 1);
         assert_eq!(r.artist.as_ref().unwrap().album[0].name, "Forget and Remember");
         assert_eq!(r.starred2.as_ref().unwrap().album[0].name, "Forget and Remember");
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_response_errors() {
+        for (body, expected) in [
+            ("<html>Sign in</html>", "proxy sign-in"),
+            ("{", "valid Subsonic JSON"),
+            ("{}", "missing the subsonic-response field"),
+            (r#"{"subsonic-response":{}}"#, "response status"),
+            (r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"no"}}}"#, "Incorrect username or password"),
+        ] {
+            assert!(parse(body.as_bytes()).err().unwrap().to_string().contains(expected));
+        }
     }
 }

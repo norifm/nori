@@ -853,7 +853,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             val code = when (kind) {
                 dev.nori.music.ffi.model.PlaybackError.NETWORK -> PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                 dev.nori.music.ffi.model.PlaybackError.OUTPUT -> PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
-                dev.nori.music.ffi.model.PlaybackError.OTHER -> PlaybackException.ERROR_CODE_DECODING_FAILED
+                else -> PlaybackException.ERROR_CODE_DECODING_FAILED
             }
             error = PlaybackException(lastError ?: "a song would not play", null, code)
             if (kind == dev.nori.music.ffi.model.PlaybackError.NETWORK) watchNetwork()

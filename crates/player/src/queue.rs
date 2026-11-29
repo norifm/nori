@@ -123,6 +123,12 @@ pub enum PlaybackError {
     Output,
     /// The server could not be reached.
     Network,
+    /// A source refused the request or could not be read.
+    Source,
+    /// The audio format is unsupported or the data could not be decoded.
+    Audio,
+    /// The local file or remote resource is missing.
+    MissingFile,
     Other,
 }
 

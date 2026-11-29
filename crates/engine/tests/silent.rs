@@ -173,7 +173,7 @@ impl Rig {
     }
 
     fn errors(&self) -> Vec<(String, String)> {
-        self.events.lock().iter().filter_map(|e| if let Event::Error { id, message } = e { Some((id.as_ref().map(|k| k.id.clone()).unwrap_or_default(), message.clone())) } else { None }).collect()
+        self.events.lock().iter().filter_map(|e| if let Event::Error { id, message, .. } = e { Some((id.as_ref().map(|k| k.id.clone()).unwrap_or_default(), message.clone())) } else { None }).collect()
     }
 
     fn state(&self) -> String {

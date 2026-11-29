@@ -13,6 +13,7 @@ const REPO: &str = "https://friend.example/nori/index.json";
 /// Serves each URL it has, any other with 200 "ok".
 #[derive(Default)]
 struct Web {
+    index_status: Mutex<Option<u16>>,
     serves: Mutex<Vec<(String, Vec<u8>)>>,
     /// What plugins sent.
     sent: Mutex<Vec<String>>,
@@ -21,6 +22,11 @@ struct Web {
 #[async_trait::async_trait]
 impl Transport for Web {
     async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+        if url == REPO {
+            if let Some(status) = *self.index_status.lock().unwrap() {
+                return Ok(TransportResponse { status, body: Vec::new(), headers: Vec::new() });
+            }
+        }
         let found = self.serves.lock().unwrap().iter().find(|(u, _)| *u == url).map(|(_, b)| b.clone());
         Ok(TransportResponse { status: if found.is_some() || !url.ends_with(".json") { 200 } else { 404 }, body: found.unwrap_or_else(|| b"ok".to_vec()), headers: Vec::new() })
     }
@@ -190,9 +196,46 @@ fn a_restore_puts_back_what_it_finds() {
     let b = Device::new("backup-found");
     b.serve(&[(FIXTURE, "", &["0.1.0"]), (SECOND, "second", &["0.1.0"])]);
     let got: Vec<(String, PluginReturn)> = b.restore(&file, "pw").unwrap().plugins.into_iter().map(|p| (p.id, p.outcome)).collect();
-    let want = [(SECOND, PluginReturn::Other { version: "0.1.0".into() }), (FIXTURE, PluginReturn::AsKept), ("fm.nori.sideloaded", PluginReturn::FromFile), ("fm.nori.dropped", PluginReturn::Unavailable)];
+    let want = [(SECOND, PluginReturn::Other { version: "0.1.0".into() }), (FIXTURE, PluginReturn::AsKept), ("fm.nori.sideloaded", PluginReturn::FromFile), ("fm.nori.dropped", PluginReturn::Unavailable { reason: "The repository lists no compatible version of this plugin".into() })];
     assert_eq!(got, want.map(|(id, o)| (id.to_string(), o)));
     assert_eq!(b.plugins.installed().iter().map(|i| i.manifest.id.as_str()).collect::<Vec<_>>(), [SECOND, FIXTURE]);
+}
+
+#[test]
+fn a_restore_keeps_the_repo_failure() {
+    let device = Device::new("backup-repo-failure");
+    device.serve(&[]);
+    assert!(matches!(nori_tasks::block_on(device.plugins.add_repo(REPO.into())), nori_plugins::RepoAdd::Added { .. }));
+    let kept = KeptPlugins {
+        plugins: vec![KeptPlugin { id: FIXTURE.into(), version: "0.1.0".into(), repo: Some(REPO.into()), enabled: true, held: false, key: None, store: Default::default() }],
+        repos: device.plugins.kept().repos,
+    };
+    let contents = Contents { settings: device.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new() };
+    let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
+    use nori_plugins::RepoProblem;
+    for (status, problem) in [
+        (401, RepoProblem::Authentication),
+        (403, RepoProblem::Forbidden),
+        (404, RepoProblem::NotFound),
+        (429, RepoProblem::RateLimited),
+        (503, RepoProblem::Server),
+    ] {
+        *device.web.index_status.lock().unwrap() = Some(status);
+        let restored = device.restore(&file, "pw").unwrap();
+        assert_eq!(restored.plugins[0].outcome, PluginReturn::Unavailable { reason: problem.to_string() });
+    }
+}
+
+#[test]
+fn a_restore_reports_unsaved_favorites() {
+    let a = Device::new("backup-favorites-source");
+    a.keep_favorite("music", "song", 1);
+    let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
+    let b = Device::new("backup-favorites-destination");
+    b.settings.app_db().unwrap().lock().execute_batch(
+        "CREATE TRIGGER reject_favorite BEFORE INSERT ON favorites_here BEGIN SELECT RAISE(ABORT, 'disk error'); END"
+    ).unwrap();
+    assert_eq!(b.restore(&file, "pw").unwrap().warning, Some(RestoreWarning::Favorites));
 }
 
 #[test]
@@ -206,7 +249,7 @@ fn a_profile_here_stays_in_use() {
     let r = b.restore(&file, "pw").unwrap();
     assert_eq!((r.settings.prefs.servers, r.settings.prefs.active_server_id.as_str(), r.settings.server), (vec![mine], "h1", false));
     assert_eq!(r.settings.prefs.crossfade_sec, 4);
-    assert!(r.plugins.iter().all(|p| p.outcome == PluginReturn::Unavailable), "its repo lists nothing now");
+    assert!(r.plugins.iter().all(|p| matches!(p.outcome, PluginReturn::Unavailable { .. })), "its repo lists nothing now");
 }
 
 #[test]

@@ -569,6 +569,7 @@ char *nori_ios_import_cert(const char *data_dir, const char *id, const char *pat
 #define NORI_CERT_PASSWORD 2
 #define NORI_CERT_NOT_PKCS12 3
 #define NORI_CERT_UNSUPPORTED 4
+#define NORI_CERT_WRITE_FILE 5
 /// The proxy the sheet's address, user and password give, as the page shows it: host:port, or "" for
 /// none (an empty address). NULL when they are not a proxy, with a NORI_PROXY_ code in `error`. Free
 /// with `nori_ios_free`.

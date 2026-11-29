@@ -327,7 +327,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     NoriSheet(certSheet, { certSheet = false }) {
         CertSheet(
             set = p.clientCert.isNotEmpty(), close = { certSheet = false },
-            import = { uri, password -> runCatching { vm.importClientCert(p, uri, password) }.fold({ p = it; null }, { it as? dev.nori.music.ffi.cert.CertException ?: dev.nori.music.ffi.cert.CertException.File() }) },
+            import = { uri, password -> runCatching { vm.importClientCert(p, uri, password) }.fold({ p = it; null }, { it as? dev.nori.music.ffi.cert.CertException ?: dev.nori.music.ffi.cert.CertException.ReadFile() }) },
         ) {
             p = p.copy(clientCert = "", clientCertPassword = "")
         }

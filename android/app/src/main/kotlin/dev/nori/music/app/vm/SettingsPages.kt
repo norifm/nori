@@ -537,7 +537,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         "autoMix" -> when (val model = s.beatModel) {
             BeatModel.Unavailable, BeatModel.Unused -> ""
             is BeatModel.Failed -> str(R.string.settings_beat_model_failed, str(when (model.why) {
-                dev.nori.music.ffi.automix.BeatFailure.NETWORK -> R.string.settings_beat_model_network
+                dev.nori.music.ffi.automix.BeatFailure.NETWORK, dev.nori.music.ffi.automix.BeatFailure.HTTP, dev.nori.music.ffi.automix.BeatFailure.INVALID_RESPONSE -> R.string.settings_beat_model_network
                 dev.nori.music.ffi.automix.BeatFailure.WRONG_FILE -> R.string.settings_beat_model_wrong_file
                 dev.nori.music.ffi.automix.BeatFailure.STORAGE -> R.string.settings_beat_model_storage
             }))

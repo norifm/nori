@@ -208,6 +208,11 @@ impl Core {
         self.downloads.with(Tracker::marks_changed)
     }
 
+    /// Known failure causes for the requested songs, in the same order.
+    pub fn download_failures(&self, ids: Vec<ItemKey>) -> Vec<Option<DownloadFailure>> {
+        self.downloads.with(|t| ids.iter().map(|id| t.failure(id)).collect())
+    }
+
     /// Gives up stuck processing steps; `now` is the platform clock. Returns ms until the next deadline,
     /// -1 when nothing is processing.
     pub fn download_processing_expire(&self, now: i64) -> i64 {

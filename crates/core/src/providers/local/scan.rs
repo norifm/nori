@@ -13,6 +13,8 @@ use nori_local::{DevicePlaylist, FileKind, Files, FoundFile};
 use rusqlite::{params, Connection};
 
 use super::SyncProgress;
+use crate::client::NetResult;
+use crate::transport::NetError;
 use crate::{db, Core, IngestStats, Result};
 
 /// Files read between writes of what was read: a first sync of a large library fills in parts.
@@ -45,8 +47,8 @@ enum Kept {
 
 /// Syncs `core`'s library with what `files` lists under `folders`, telling `progress` how far it is;
 /// what the index holds after. While the files can't be read, the library stays as it is.
-pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut progress: impl FnMut(Option<SyncProgress>)) -> Result<IngestStats> {
-    let Some(listed) = files.list(folders) else { return core.index_size() };
+pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut progress: impl FnMut(Option<SyncProgress>)) -> NetResult<IngestStats> {
+    let listed = files.list(folders).ok_or_else(|| NetError::LocalScan { reason: "Could not list the music folders".into() })?;
     let of_kind = |kind| listed.iter().filter(move |f| nori_local::kind_of(&f.path) == Some(kind));
     let music: Vec<FoundFile> = of_kind(FileKind::Music).cloned().collect();
     let mut others: Vec<&FoundFile> = of_kind(FileKind::Picture).chain(of_kind(FileKind::Playlist)).collect();
@@ -64,17 +66,21 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     };
     let mut plan = scan::plan(known, &music);
     if plan.is_empty() && others_then.as_deref() == Some(others_now.as_str()) {
-        return core.index_size();
+        return core.index_size().map_err(Into::into);
     }
     let of = plan.to_read() as u32;
     let mut read = 0;
+    let mut skipped_files = 0;
     progress(Some(SyncProgress { read, of }));
     let mut batch = Vec::new();
     let changed = std::mem::take(&mut plan.changed);
     for (row, found) in changed {
         batch.push(match read_file(files, &found.path) {
             Some(r) => Kept::Moved { row, found, read: r },
-            None => Kept::Left { found },
+            None => {
+                skipped_files += 1;
+                Kept::Left { found }
+            }
         });
         read += 1;
         flush(core, &mut batch, read, of, &mut progress)?;
@@ -86,7 +92,10 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
                 Some(row) => Kept::Moved { row, found, read: r },
                 None => Kept::New { found, read: r },
             },
-            None => Kept::Left { found },
+            None => {
+                skipped_files += 1;
+                Kept::Left { found }
+            }
         });
         read += 1;
         flush(core, &mut batch, read, of, &mut progress)?;
@@ -97,7 +106,11 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     let pictures: Vec<String> = of_kind(FileKind::Picture).map(|f| f.path.clone()).collect();
     let mut playlists: Vec<DevicePlaylist> = of_kind(FileKind::Playlist)
         .filter_map(|f| {
-            let m = nori_local::playlist::parse(&f.path, &text(files, &f.path)?);
+            let Some(text) = text(files, &f.path) else {
+                skipped_files += 1;
+                return None;
+            };
+            let m = nori_local::playlist::parse(&f.path, &text);
             Some(DevicePlaylist { path: f.path.clone(), name: m.name, songs: m.paths })
         })
         .collect();
@@ -105,7 +118,10 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     index(core, files, &pictures, &playlists)?;
     db::kv_put(&core.db.lock(), OTHERS, &others_now)?;
     core.cache_stale("page:")?;
-    core.index_size()
+    if skipped_files > 0 {
+        crate::alog::info(&format!("Local music scan skipped {skipped_files} unreadable or unsupported files"));
+    }
+    Ok(IngestStats { skipped_files, ..core.index_size()? })
 }
 
 /// Writes `batch` once it holds a batch's files, and says how far the sync is.

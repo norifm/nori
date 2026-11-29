@@ -276,6 +276,7 @@ enum Answer {
     /// Sends the song from its start, whatever was asked, and breaks there.
     FromStartBreaksAt(u64),
     Refused,
+    Status(u16),
 }
 
 /// Songs made up from their URLs, each request answered as planned (the whole song once the plan is
@@ -303,6 +304,7 @@ impl ByteSource for Flaky {
         c.set_position(from);
         match self.plan.lock().pop_front() {
             Some(Answer::Refused) => Err("the network is gone".into()),
+            Some(Answer::Status(status)) => Err(nori_engine::OpenError::Status(status)),
             Some(Answer::BreaksAt(at)) => Ok(Body { start: from, len: Some(LEN as u64), reader: Box::new(Breaks(c, at)) }),
             Some(Answer::FromStartBreaksAt(at)) => Ok(Body { start: 0, len: Some(LEN as u64), reader: Box::new(Breaks(Cursor::new(bytes_of(url)), at)) }),
             None => Ok(Body { start: from, len: Some(LEN as u64), reader: Box::new(c) }),
@@ -346,6 +348,12 @@ fn downloads_take_up_rightly(core: &Arc<Core>, client: &Arc<Client>, store: &Arc
     d.start(1);
     d.wait();
     assert_eq!(download_phase("q-1".into()), Some(DownloadPhase::Failed), "{:?}", net.requests.lock());
+    let failure = |id: &str| {
+        let marks = core.download_marks_changed();
+        marks.ids.iter().position(|key| key.id == id).and_then(|i| marks.failures[i])
+    };
+    use nori_core::transfers::DownloadFailure;
+    assert_eq!(failure("q-1"), Some(DownloadFailure::Network));
     // Taken up at 128 kbps Opus: from its start, not after the MP3's half.
     download_quality(core, 128, "opus");
     let opus = url("q-1");
@@ -396,6 +404,19 @@ fn downloads_take_up_rightly(core: &Arc<Core>, client: &Arc<Client>, store: &Arc
     assert_eq!(download_phase("s-1".into()), Some(DownloadPhase::Failed));
     let asked = net.requests.lock().iter().filter(|(u, _)| u.contains("id=s-1&")).count();
     assert_eq!(asked, 4, "one that brought bytes, three that did not");
+
+    // The refusals remain attached to their own songs after the batch advances.
+    core.download_settle(vec![ItemKey::own("n-1"), ItemKey::own("s-1")], vec![false, false]).unwrap();
+    for (status, expected) in [(401, DownloadFailure::Authentication), (403, DownloadFailure::Forbidden), (404, DownloadFailure::NotFound), (504, DownloadFailure::Timeout)] {
+        let id = format!("http-{status}");
+        queue(&id);
+        net.answer(&[Answer::Status(status)]);
+        d.start(1);
+        d.wait();
+        assert_eq!(failure(&id), Some(expected));
+        assert_eq!(core.download_failures(vec![ItemKey::own(&id)]), [Some(expected)]);
+        core.download_settle(vec![ItemKey::own(id)], vec![false]).unwrap();
+    }
 }
 
 /// Unmeasured downloads are read back from disk once saved, one at a time, and their lyrics looked up,

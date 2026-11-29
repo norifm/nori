@@ -317,7 +317,7 @@ impl Core {
             return Ok(IngestStats::default());
         }
         let c = self.db.lock();
-        Ok(IngestStats { artists: db::count(&c, db::ItemKind::Artist)?, albums: db::count(&c, db::ItemKind::Album)?, songs: db::count(&c, db::ItemKind::Song)? })
+        Ok(IngestStats { artists: db::count(&c, db::ItemKind::Artist)?, albums: db::count(&c, db::ItemKind::Album)?, songs: db::count(&c, db::ItemKind::Song)?, skipped_files: 0 })
     }
 
     pub fn save_queue(&self, queue: PlayQueue) -> Result<()> {

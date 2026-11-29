@@ -979,7 +979,7 @@ impl RingTrack {
 
     /// Why the device failed, once: it would not open, or stopped and would not reopen.
     pub(crate) fn take_failure(&mut self) -> Option<String> {
-        self.failed.take().map(|e| format!("the output would not open: {e}")).or_else(|| self.output.failed().map(|e| format!("the output stopped: {e}")))
+        self.failed.take().map(|e| format!("Could not open the audio output: {e}")).or_else(|| self.output.failed().map(|e| format!("Audio output stopped: {e}")))
     }
 
     pub(crate) fn underruns(&self) -> u64 {

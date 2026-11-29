@@ -126,6 +126,8 @@ pub enum PairError {
     TimedOut,
     /// It turned the code down: it shows another one now.
     Refused,
+    /// A device answered with a reply this client cannot use.
+    Incompatible,
 }
 
 /// The door listens on a socket, which a browser cannot.

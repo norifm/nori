@@ -1326,12 +1326,12 @@ kept -----FssFF-s-FFFFFs
 == a page the server no longer has is dropped
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2/180] #5b84a2c8b8ad2a43
-ended: error Api { code: 70, reason: "no" }
+ended: error Api { code: 70, reason: "The requested item was not found" }
 stored AlbumById { id: "al1" }: none digest=false fresh=false
 asked getAlbum&id=al1
 read_each GenreList
 page genres [Rock:9,Jazz:1] #51661f63a458e397
-ended: error Api { code: 50, reason: "no" }
+ended: error Api { code: 50, reason: "This account is not authorized for the request" }
 stored GenreList: genres [Rock:9,Jazz:1] #51661f63a458e397 digest=true fresh=false
 asked getGenres
 read_each RadioList

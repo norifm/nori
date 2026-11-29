@@ -22,13 +22,13 @@ use nori_player::pcm::Encoding;
 use nori_player::pipeline::{App, ChainSettings, Halt, Player, Queue, Reading, Known, Songs, Sound};
 use nori_player::playlist::Playlist;
 use nori_player::policy::{audio_policy, offload_blocked, AudioPrefs, OutputState};
-use nori_player::queue::previous_restarts;
+use nori_player::queue::{previous_restarts, PlaybackError};
 use nori_player::transport::{load_control, switch_dip, Switch, IDLE_RELEASE_MS};
 use parking_lot::Mutex;
 
 use crate::clock::{Clock, Monotonic};
 use crate::demux::Demuxed;
-use crate::library::{Library, Sources};
+use crate::library::{Library, OpenResult, Sources};
 use crate::offload::{Offload, OffloadOutput, OnCpu, Step, Tail};
 use crate::output::{AudioOutput, Device, RingTrack, WAKE_LOW_US};
 use crate::panic_words;
@@ -141,7 +141,7 @@ pub enum Event {
     /// `jumps`: as [`Event::Song`]'s, so a client knows which of its jumps landed.
     Position { index: usize, ms: i64, jumps: u64 },
     /// A song would not play, or the output would not open (`id` None).
-    Error { id: Option<ItemKey>, message: String },
+    Error { id: Option<ItemKey>, kind: PlaybackError, message: String },
     /// The music goes to another output device, by the core's device name.
     Output { name: String },
     /// Playback ran dry waiting for a song's bytes (`true`), or resumed.
@@ -884,14 +884,14 @@ struct Handover {
     probe: Option<Probe>,
     at_end: Option<usize>,
     /// The current song opened as packets, to hand it over where the ear is.
-    entering: Option<(usize, Result<Demuxed, String>)>,
+    entering: Option<(usize, OpenResult)>,
     takeover: Option<Takeover>,
 }
 
 /// Queue index `next` and whether the output decodes it.
 enum Probe {
     /// Opened as packets, for the output to judge once ready.
-    Opening(usize, Result<Demuxed, String>),
+    Opening(usize, OpenResult),
     Judged { next: usize, decodes: bool },
 }
 
@@ -1502,7 +1502,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     }
 
     /// Why the output would not decode song `i` as `opened`, noted as why it plays on the CPU.
-    fn judge(&mut self, i: usize, opened: Result<Demuxed, String>) -> Option<OnCpu> {
+    fn judge(&mut self, i: usize, opened: OpenResult) -> Option<OnCpu> {
         let level = self.gain_of(i);
         let Worker { p, off, .. } = self;
         let off = off.as_mut().expect("an offload output");
@@ -1605,13 +1605,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.jumping = None;
             self.let_go_of_everything();
             self.p.tracks.let_go();
-            (self.events)(Event::Error { id, message: format!("the player failed: {why}") });
+            (self.events)(Event::Error { id, kind: PlaybackError::Other, message: format!("the player failed: {why}") });
             (self.events)(Event::Stopped { plays: self.plays });
             self.set_state(State::Paused);
             return false;
         }
         self.p.app.log(&format!("the engine's thread panicked{song} ({why}): the music is made again from scratch"));
-        (self.events)(Event::Error { id, message: format!("the player panicked ({why}): the song is opened again from scratch") });
+        (self.events)(Event::Error { id, kind: PlaybackError::Other, message: format!("the player panicked ({why}): the song is opened again from scratch") });
         self.start_again(&format!("a panic: {why}"));
         true
     }
@@ -1703,7 +1703,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             let words = self.words((self.p.sink.track.filled_us() + self.p.sink.track.latency_us()) / 1000);
             self.p.app.log(&format!("playing, and the music stood still for {long} ms with nothing on its way: {words}"));
             let id = self.current().map(|i| self.p.id_at(i));
-            (self.events)(Event::Error { id, message: format!("no music for {} s while playing: the song is opened again from scratch", long / 1000) });
+            (self.events)(Event::Error { id, kind: PlaybackError::Other, message: format!("no music for {} s while playing: the song is opened again from scratch", long / 1000) });
             self.start_again(&format!("the music stood still for {long} ms"));
         }
     }
@@ -2804,14 +2804,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         if let Some(message) = self.p.sink.track.take_failure() {
             self.p.app.log(&format!("the output failed: {message}"));
-            (self.events)(Event::Error { id: None, message });
+            (self.events)(Event::Error { id: None, kind: PlaybackError::Output, message });
             self.p.pause();
             self.set_state(State::Idle);
             // Let go as after a long pause: the next play opens a new device.
             self.let_go();
         }
-        for (id, message) in std::mem::take(&mut self.p.failures) {
-            (self.events)(Event::Error { id: Some(id), message });
+        for (id, kind, message) in std::mem::take(&mut self.p.failures) {
+            (self.events)(Event::Error { id: Some(id), kind, message });
         }
         self.p.changes.clear();
         if self.p.source_ended() {
