@@ -75,11 +75,8 @@ The docs for a change go in one of three places:
 | User docs | `src/content/docs/docs/` in `norifm/norifm.com` (private) | When a change alters what users see |
 | Internal notes | `TODO.md` and `docs/research/` | Never published |
 
-The writing rules for every page are in `.claude/skills/writing-docs/SKILL.md`. Its lint checks a page:
-
-```sh
-python3 .claude/skills/writing-docs/scripts/docs-lint.py docs/developers/<page>.md
-```
+The writing rules and lint (`docs-lint.py`) live in `norifm/norifm.com` under
+`.claude/skills/writing-docs/`.
 
 ## Security
 

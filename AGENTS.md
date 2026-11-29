@@ -119,7 +119,7 @@ and the benches, `plugins.md` and `plugin-*.md` plugins, `ipod-internals.md` the
 docs live in the website's repository, `norifm/norifm.com` (private), under `src/content/docs/docs/`,
 published at norifm.com/docs: when a change alters what users see, update the page there if it's
 wanted, as a commit in that repository. Write and review every doc with the `writing-docs` skill
-(`.claude/skills/writing-docs/`).
+in `norifm/norifm.com` (`.claude/skills/writing-docs/`).
 
 Besides the developer docs, this repository keeps what development needs, never published: decisions
 the owner asked to save, research and plans. `TODO.md` lists ideas for later, built only when the owner
