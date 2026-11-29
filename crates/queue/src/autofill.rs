@@ -142,9 +142,16 @@ impl Session {
     }
 }
 
-/// A random seed from the clock.
+/// A random seed from the wall clock mixed with a monotonic counter via splitmix64, so rapid or
+/// coarse-clock calls never reuse or correlate seeds.
 pub fn seed_now() -> u64 {
-    (nori_time::since_epoch().as_nanos() as u64).max(1)
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SALT: AtomicU64 = AtomicU64::new(0);
+    let n = SALT.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut z = (nori_time::since_epoch().as_nanos() as u64).wrapping_add(n).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)).max(1)
 }
 
 /// `v` shuffled with a clock seed.

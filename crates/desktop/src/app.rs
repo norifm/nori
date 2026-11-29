@@ -4081,10 +4081,7 @@ impl App {
 
     /// Plays what `fetch` reads, of which `songs` are listed; Play on the queue it started pauses and resumes it.
     fn play_fetched(&self, fetch: Fetch, songs: &[Song], shuffle: bool) {
-        if shuffle && self.session.as_ref().is_some_and(|s| s.shuffle_page(&fetch.origin())) {
-            return;
-        }
-        // The queue this page started: Play pauses and resumes it.
+        // The queue this page started: Play pauses and resumes it; Shuffle always starts a fresh shuffled queue.
         let ui = self.ui();
         if !shuffle && self.session.as_ref().is_some_and(|s| s.page_buttons(&fetch.origin(), ui.get_playing(), ui.get_buffering()).play_press == nori_core::pages::HeroPress::Toggle) {
             self.on_session(|s| s.toggle());

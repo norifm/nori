@@ -520,7 +520,7 @@ void nori_ios_search_pick(int32_t kind);
 void nori_ios_sync(void);
 /// A headed page's Play and Shuffle (album 8, artist 9, playlist 10, mix 15, smart 17) against the queue
 /// now, packed as the core's HeroButtons::pack: bit 0 Shuffle lit, 2 pausing, bits 4-5 Shuffle's press
-/// and 6-7 Play's (0 start, 1 toggle, 2 shuffle off). `playing` and `buffering` as the app shows them.
+/// and 6-7 Play's (0 start, 1 toggle). `playing` and `buffering` as the app shows them.
 int32_t nori_ios_hero(int32_t kind, const char *id, int32_t playing, int32_t buffering);
 /// The credits page's lists as JSON to free: {core, data}, each [{name, what, copyright, licence, file}].
 char *nori_ios_credits(void);

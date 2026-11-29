@@ -294,21 +294,17 @@ impl Default for PageQueue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum HeroPress {
-    /// Start this page's songs (played or shuffled).
+    /// Start this page's songs (played or freshly shuffled).
     Start,
     /// Pause or resume the queue this page started.
     Toggle,
-    /// Turn shuffle off for the queue this page started: the song playing goes on, the rest in order.
-    ShuffleOff,
-    /// Shuffle the queue this page started around the song playing.
-    ShuffleOn,
 }
 
 /// A page's Shuffle and Play as they stand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct HeroButtons {
-    /// Shuffle lit: this page's queue is shuffling.
+    /// Shuffle lit: always false, as a page's Shuffle always starts a fresh shuffled queue.
     pub shuffle_lit: bool,
     pub shuffle_enabled: bool,
     pub shuffle_press: HeroPress,
@@ -318,19 +314,15 @@ pub struct HeroButtons {
     pub play_press: HeroPress,
 }
 
-/// The big buttons for the page's own queue (`here`): Play toggles it, Shuffle lights while it shuffles
-/// and turns its shuffle off or on. Away from it, both start the page's songs when `can_play` / `can_shuffle`.
-pub fn hero_buttons(here: bool, shuffle: bool, playing: bool, buffering: bool, can_play: bool, can_shuffle: bool) -> HeroButtons {
-    let lit = shuffle && here;
+/// The big buttons for the page's own queue (`here`): Play toggles it, while Shuffle always starts a
+/// fresh shuffled queue when `can_shuffle` (the player's own Shuffle button keeps the toggle). Away from
+/// it, both start the page's songs when `can_play` / `can_shuffle`.
+pub fn hero_buttons(here: bool, _shuffle: bool, playing: bool, buffering: bool, can_play: bool, can_shuffle: bool) -> HeroButtons {
     let pausing = here && (playing || buffering);
     HeroButtons {
-        shuffle_lit: lit,
-        shuffle_enabled: here || can_shuffle,
-        shuffle_press: match (here, shuffle) {
-            (false, _) => HeroPress::Start,
-            (true, true) => HeroPress::ShuffleOff,
-            (true, false) => HeroPress::ShuffleOn,
-        },
+        shuffle_lit: false,
+        shuffle_enabled: can_shuffle,
+        shuffle_press: HeroPress::Start,
         pausing,
         play_enabled: here || can_play,
         play_press: if here { HeroPress::Toggle } else { HeroPress::Start },
@@ -339,7 +331,7 @@ pub fn hero_buttons(here: bool, shuffle: bool, playing: bool, buffering: bool, c
 
 impl HeroButtons {
     /// The buttons packed for JNI (`CoverLook.heroButtons`): bit 0 Shuffle lit, 1 Shuffle enabled, 2
-    /// pausing, 3 Play enabled, bits 4-5 Shuffle's press and 6-7 Play's (0 start, 1 toggle, 2 shuffle off).
+    /// pausing, 3 Play enabled, bits 4-5 Shuffle's press and 6-7 Play's (0 start, 1 toggle).
     pub fn pack(&self) -> i32 {
         self.shuffle_lit as i32
             | (self.shuffle_enabled as i32) << 1
@@ -700,15 +692,15 @@ mod tests {
         assert!(away.play_enabled && away.shuffle_enabled);
         assert_eq!(away.pack() & 0b100, 0, "Play, not Pause");
         let here = hero_buttons(true, true, false, true, true, true);
-        assert_eq!((here.shuffle_lit, here.pausing, here.play_press, here.shuffle_press), (true, true, HeroPress::Toggle, HeroPress::ShuffleOff));
+        assert_eq!((here.shuffle_lit, here.pausing, here.play_press, here.shuffle_press), (false, true, HeroPress::Toggle, HeroPress::Start));
         let unshuffled = hero_buttons(true, false, true, false, false, false);
         assert!(unshuffled.pausing, "playing pauses too");
-        assert_eq!((unshuffled.shuffle_lit, unshuffled.shuffle_enabled, unshuffled.shuffle_press), (false, true, HeroPress::ShuffleOn), "shuffles its own queue again, not a new one");
+        assert_eq!((unshuffled.shuffle_lit, unshuffled.shuffle_enabled, unshuffled.shuffle_press), (false, false, HeroPress::Start), "shuffle always starts a fresh shuffled queue");
         let waiting = hero_buttons(false, false, false, false, false, false);
         assert!(!waiting.play_enabled && !waiting.shuffle_enabled);
         assert!(hero_buttons(true, false, false, false, false, false).play_enabled, "its own queue can always be resumed");
-        // Lit, enabled, pausing, Play enabled, Shuffle turns shuffle off (2), Play toggles (1).
-        assert_eq!(here.pack(), 0b1 | 0b10 | 0b100 | 0b1000 | 2 << 4 | 1 << 6);
+        // Shuffle unlit, enabled, pausing, Play enabled, Shuffle starts fresh (0), Play toggles (1).
+        assert_eq!(here.pack(), 0b10 | 0b100 | 0b1000 | 1 << 6);
         assert_eq!(waiting.pack(), 0);
     }
 

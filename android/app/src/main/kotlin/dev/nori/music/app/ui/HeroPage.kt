@@ -236,7 +236,6 @@ fun HeroPage(
                     when (p) {
                         dev.nori.music.ffi.library.HeroPress.START -> start?.invoke()
                         dev.nori.music.ffi.library.HeroPress.TOGGLE -> player.toggle()
-                        dev.nori.music.ffi.library.HeroPress.SHUFFLE_OFF, dev.nori.music.ffi.library.HeroPress.SHUFFLE_ON -> player.toggleShuffle()
                     }
                 }
                 GlyphButton(
@@ -424,8 +423,6 @@ private val WIDE_TOP = 12.dp
 /** Two bits of `HeroButtons::pack`: what a button presses. */
 private fun heroPress(bits: Int) = when (bits and 3) {
     1 -> dev.nori.music.ffi.library.HeroPress.TOGGLE
-    2 -> dev.nori.music.ffi.library.HeroPress.SHUFFLE_OFF
-    3 -> dev.nori.music.ffi.library.HeroPress.SHUFFLE_ON
     else -> dev.nori.music.ffi.library.HeroPress.START
 }
 

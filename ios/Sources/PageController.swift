@@ -470,14 +470,11 @@ class PageController: TablePage {
         return arg.withCString { nori_ios_hero(kind, $0, now.playing ? 1 : 0, now.buffering ? 1 : 0) }
     }
 
-    /// Play or Shuffle pressed: start the page's songs, or (its queue playing) pause and resume it or turn
-    /// its shuffle off or on, as the core says.
+    /// Play or Shuffle pressed: Play pauses/resumes its own queue; Shuffle always starts a fresh shuffled queue.
     private func heroPressed(shuffle: Bool) {
         let press = (heroBits() >> (shuffle ? 4 : 6)) & 3
         switch press {
         case 1: nori_ios_toggle()
-        case 2: nori_ios_shuffle(0)
-        case 3: nori_ios_shuffle(1)
         default: play(shuffle: shuffle)
         }
     }

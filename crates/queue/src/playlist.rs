@@ -43,7 +43,7 @@ impl Queue {
 }
 
 pub(crate) fn seed() -> u64 {
-    (nori_time::since_epoch().as_nanos() as u64).max(1)
+    crate::autofill::seed_now()
 }
 
 /// Where a change landed, for the player to make the same change.

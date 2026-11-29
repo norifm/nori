@@ -1044,19 +1044,6 @@ impl Handle {
         }
     }
 
-    /// A page's Shuffle (`pages::hero_buttons`): while the queue is the one `page` started, turns its
-    /// shuffle off or on, the song playing going on. False when it is not: the page's songs start shuffled.
-    pub fn shuffle_page(&self, page: &PageOrigin) -> bool {
-        let q = &self.core.session;
-        let here = q.origin().as_ref() == Some(page);
-        match nori_core::pages::hero_buttons(here, q.shuffle_shown(), false, false, true, true).shuffle_press {
-            nori_core::pages::HeroPress::ShuffleOff => self.shuffle(false),
-            nori_core::pages::HeroPress::ShuffleOn => self.shuffle(true),
-            nori_core::pages::HeroPress::Start | nori_core::pages::HeroPress::Toggle => return false,
-        }
-        true
-    }
-
     /// A page's Shuffle and Play as they stand (`pages::hero_buttons`): for the queue `page` started while it
     /// is the one in play, `playing` or `buffering`.
     pub fn page_buttons(&self, page: &PageOrigin, playing: bool, buffering: bool) -> nori_core::pages::HeroButtons {
@@ -1878,7 +1865,15 @@ impl Handle {
         }
         let q = &self.core.session;
         q.register(songs.clone());
-        let change = q.set(songs.iter().map(Keyed::key).collect(), (!shuffle).then_some(start as u32), shuffle, from);
+        let ids: Vec<_> = songs.iter().map(Keyed::key).collect();
+        let change = if shuffle {
+            match nori_core::actions::shuffle_plan(songs) {
+                nori_core::actions::ShufflePlan::Order { order } => q.set_shuffled(ids, order, None, from),
+                _ => q.set(ids, None, true, from),
+            }
+        } else {
+            q.set(ids, Some(start as u32), false, from)
+        };
         self.edited();
         if !keep {
             self.engine.play_at(change.at.unwrap_or(0) as usize, 0);
@@ -2087,7 +2082,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_shuffle_turns_its_own_queue_off_and_on() {
+    fn a_page_shuffle_starts_a_fresh_shuffled_queue() {
         let dir = nori_testdir::TempDir::new("host-page-shuffle");
         let settings = nori_core::settings_store::Settings::new();
         let mut prefs = settings.open(&db_path(dir.path())).unwrap();
@@ -2096,17 +2091,25 @@ mod tests {
         let queue = Arc::new(nori_core::queue::Session::new(settings));
         let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
         let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
-        let (album, other) = (PageOrigin::new(nori_core::OriginKind::Album, "al"), PageOrigin::new(nori_core::OriginKind::Album, "other"));
-        let songs: Vec<Song> = ["a", "b", "c", "d"].map(|id| Song { id: id.into(), ..Default::default() }).into();
-        s.play(songs, 0, true, Some(album.clone()));
+        let album = PageOrigin::new(nori_core::OriginKind::Album, "al");
+        let songs: Vec<Song> = (0..20).map(|i| Song { id: format!("s{i}"), artist: format!("ar{}", i % 5), ..Default::default() }).collect();
+        s.play(songs.clone(), 0, true, Some(album.clone()));
+        let first_order: Vec<usize> = s.core.session.playlist(|p| p.play_order().collect());
+        let b = s.page_buttons(&album, true, false);
+        assert_eq!((b.shuffle_lit, b.shuffle_press, b.play_press), (false, nori_core::pages::HeroPress::Start, nori_core::pages::HeroPress::Toggle));
+        // Shuffling the same page again generates a fresh randomized queue rather than toggling shuffle off.
+        s.play(songs, 0, true, Some(album));
+        assert!(s.core.session.shuffle_shown());
+        let second_order: Vec<usize> = s.core.session.playlist(|p| p.play_order().collect());
+        assert_ne!(second_order, first_order, "re-shuffling produces a new order");
+        // The player's own Shuffle still toggles the existing queue without changing the playing song.
         let playing = || s.core.session.playlist(|p| p.current_id().map(|k| k.id.clone()));
         let started = playing();
-        assert!(!s.shuffle_page(&other), "another page's Shuffle starts its own songs");
-        assert!(s.shuffle_page(&album));
+        s.shuffle(false);
         assert!(!s.core.session.shuffle_shown());
-        assert_eq!(playing(), started, "the song playing goes on");
-        assert_eq!(s.core.session.playlist(|p| p.play_order().collect::<Vec<_>>()), [0, 1, 2, 3]);
-        assert!(s.shuffle_page(&album));
+        assert_eq!(playing(), started);
+        assert_eq!(s.core.session.playlist(|p| p.play_order().collect::<Vec<_>>()), (0..20).collect::<Vec<_>>());
+        s.shuffle(true);
         assert!(s.core.session.shuffle_shown());
         assert_eq!(playing(), started);
         s.close();
