@@ -5,6 +5,7 @@ import android.app.Application
 import androidx.lifecycle.viewModelScope
 import dev.nori.music.data.StarKind
 import dev.nori.music.downloads.DownloadState
+import dev.nori.music.downloads.DownloadSubmission
 import dev.nori.music.downloads.DownloadMark
 import dev.nori.music.ffi.model.Artist
 import dev.nori.music.ffi.transfers.DownloadQueueCounts
@@ -35,6 +36,7 @@ import dev.nori.music.ffi.settings.SwipeAction
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import dev.nori.music.ffi.queue.ShufflePlan
@@ -81,7 +83,16 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Runs a plugin's menu action on [items]. */
     fun runPluginMenu(entry: dev.nori.music.ffi.plugins.MenuEntry, items: dev.nori.music.ffi.plugins.Items) {
-        viewModelScope.launch { runCatching { nori.plugins.runMenu(entry, items) }.onFailure { dev.nori.music.NoriLog.w("plugin menu ${entry.plugin}: ${it.message}") } }
+        viewModelScope.launch {
+            try {
+                nori.plugins.runMenu(entry, items)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                dev.nori.music.NoriLog.w("plugin menu ${entry.plugin}", e)
+                tell(say.menuFailure(e))
+            }
+        }
     }
 
     /** The lines plugins add to [song]'s info; none when they could not be asked. */
@@ -254,13 +265,18 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun downloadOnMobileData(yes: Boolean) {
         val songs = _mobileDownload.value ?: return
         _mobileDownload.value = null
-        if (yes) downloadNow(songs, mobilePlaylist)
+        val playlist = mobilePlaylist
+        if (yes) viewModelScope.launch { downloadNow(songs, playlist) }
     }
 
-    private fun downloadNow(songs: List<Song>, playlist: String?) {
-        if (playlist != null) nori.downloads.downloadPlaylist(playlist, songs) else nori.downloads.download(songs)
-        warmCovers(songs)
-        _messages.trySend(say.downloadingSongs(songs.size))
+    private suspend fun downloadNow(songs: List<Song>, playlist: String?) {
+        val result = nori.downloads.download(songs, playlist)
+        if (result.accepted > 0 && playlist == null) warmCovers(songs)
+        tellDownloadSubmission(result)
+    }
+
+    fun tellDownloadSubmission(result: DownloadSubmission) {
+        say.downloadSubmission(result)?.let(::tell)
     }
 
     /** The downloads lacking an analysis, read back one at a time under the download service. */
@@ -334,7 +350,9 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     val downloadedLibrary: StateFlow<dev.nori.music.ffi.library.DownloadedLibrary?> =
         readOnDownloadChange(nori.downloads.state) { nori.core.downloadedLibrary() }
 
-    fun retryDownloads(songs: List<Song>) = nori.downloads.retry(songs)
+    fun retryDownloads(songs: List<Song>) = viewModelScope.launch {
+        tellDownloadSubmission(nori.downloads.download(songs))
+    }
     fun cancelDownloads(songs: List<Song>) = nori.downloads.cancel(songs.map { it.key })
     fun cancelAllDownloads() = nori.downloads.cancelAll()
 

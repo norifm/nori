@@ -80,7 +80,16 @@
     <string name="error_proxy_unreachable">The proxy is not answering. Check its address, and that it is running.</string>
     <string name="error_proxy_login">The proxy did not accept the login. Check its user and password.</string>
     <string name="error_proxy_no_route">The proxy could not reach the server. Check the server\'s address.</string>
-    <string name="error_http">HTTP %1$d</string>
+    <string name="error_http">The server returned HTTP %1$d.</string>
+    <string name="error_http_unauthorized">The server or reverse proxy requires sign-in (HTTP %1$d). Check your credentials and proxy settings.</string>
+    <string name="error_http_forbidden">The server or reverse proxy denied access (HTTP %1$d). Check account permissions and proxy settings.</string>
+    <string name="error_http_not_found">That server path was not found (HTTP %1$d). Check the URL and any reverse-proxy path.</string>
+    <string name="error_http_rate_limited">The server received too many requests (HTTP %1$d). Try again later.</string>
+    <string name="error_http_unavailable">The server is temporarily unavailable (HTTP %1$d).</string>
+    <string name="error_no_route">The network could not reach the server.</string>
+    <string name="error_storage">Could not access the local database.</string>
+    <string name="error_local_scan">Could not scan the local music folder.</string>
+    <string name="error_request_failed">The request could not be completed.</string>
     <string name="error_wrong_login">Wrong user name or password.</string>
     <string name="error_token_auth">This server does not support token authentication.</string>
     <string name="error_not_allowed">This user is not allowed to do that.</string>

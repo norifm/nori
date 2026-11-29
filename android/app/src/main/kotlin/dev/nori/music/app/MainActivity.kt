@@ -13,7 +13,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import dev.nori.music.Nori
 import dev.nori.music.downloads.ACTION_OPEN_DOWNLOADS
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import dev.nori.music.app.ui.say
 import dev.nori.music.app.ui.App
 import dev.nori.music.settings.loggedIn
 
@@ -104,19 +106,19 @@ class MainActivity : ComponentActivity() {
             remote.offerPairing(link)
             return
         }
-        if (!dev.nori.music.ffi.remote.isInvite(link)) return
+        val uri = intent.data
+        val nativeInvite = uri?.scheme == "nori" && uri.host == "jam"
+        if (!nativeInvite && !dev.nori.music.ffi.remote.isInvite(link)) return
         lifecycleScope.launch {
-            val said = runCatching { Nori.get(this@MainActivity).joinJam(link) }.fold(
-                {
-                    when (it) {
-                        is dev.nori.music.ffi.JamJoin.Joined -> null
-                        dev.nori.music.ffi.JamJoin.Own -> R.string.jam_own
-                        dev.nori.music.ffi.JamJoin.Ended -> R.string.jam_invite_ended
-                    }
-                },
-                { dev.nori.music.NoriLog.w("jam: not joined: ${it.javaClass.simpleName}"); R.string.jam_join_failed },
-            )
-            said?.let { actions.tell(getString(it)) }
+            val message = try {
+                say.jamJoin(Nori.get(this@MainActivity).joinJam(link))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                dev.nori.music.NoriLog.w("could not join the jam", e)
+                say.jamFailure(e, joining = true)
+            }
+            message?.let(actions::tell)
         }
     }
 

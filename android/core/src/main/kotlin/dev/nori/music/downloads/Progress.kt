@@ -1,5 +1,6 @@
 package dev.nori.music.downloads
 
+import dev.nori.music.ffi.transfers.DownloadFailure
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -16,4 +17,4 @@ val DownloadPhase.processing get() = this == DownloadPhase.FINDING_LYRICS || thi
  * crates/transfers/src/transfers.rs), so a row drawing it never redraws per chunk. [at] is when the phase
  * last changed, elapsedRealtime.
  */
-class DownloadMark(val phase: DownloadPhase, val progress: StateFlow<Float>, val at: Long)
+class DownloadMark(val phase: DownloadPhase, val progress: StateFlow<Float>, val at: Long, val failure: DownloadFailure?)

@@ -11,12 +11,9 @@ import dev.nori.music.ffi.library.StatsPeriod
 import dev.nori.music.ffi.library.StatsSource
 import dev.nori.music.ffi.library.SmartEdit
 import dev.nori.music.ffi.model.SmartPlaylist
-import dev.nori.music.ffi.model.SmartProblem
-import dev.nori.music.app.R
 import dev.nori.music.ffi.library.smartEditPrepare
-import dev.nori.music.app.ui.Note
 import dev.nori.music.app.ui.say
-import dev.nori.music.net.said
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,31 +38,26 @@ class SmartViewModel(app: Application) : NoriViewModel(app) {
 
     fun open(json: String) = viewModelScope.launch {
         _songs.value = Load.Loading
-        _songs.value = runCatching { Load.Ready(nori.library.smartPage(json)) }.getOrElse { Load.Failed(it.said ?: say.note(Note.COULD_NOT_EVALUATE)) }
+        _songs.value = try {
+            Load.Ready(nori.library.smartPage(json))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("smart playlist could not be evaluated", e)
+            Load.Failed(say.smartFailure(e))
+        }
     }
 
     /** Null when saved; otherwise what is wrong with the definition. */
     fun save(draft: SmartEdit, onSaved: (String) -> Unit): String? {
         val ready = smartEditPrepare(draft)
-        ready.error?.let { return problem(it) }
+        ready.error?.let { return say.smartProblem(it) }
         viewModelScope.launch { val id = nori.library.smartSave(ready.id, ready.name.ifEmpty { say.smartPlaylist }, ready.json); refresh(); onSaved(id) }
         return null
     }
 
     fun delete(id: String) = viewModelScope.launch { nori.library.smartDelete(id); refresh() }
 
-    /** What is wrong with the rules, in words. */
-    private fun problem(p: SmartProblem): String = getApplication<Application>().getString(
-        when (p) {
-            SmartProblem.NO_VALUE -> R.string.smart_problem_no_value
-            SmartProblem.NOT_NUMBER -> R.string.smart_problem_not_number
-            SmartProblem.NOT_DATE -> R.string.smart_problem_not_date
-            SmartProblem.DAYS_OUT_OF_RANGE -> R.string.smart_problem_days
-            SmartProblem.BACKWARDS -> R.string.smart_problem_backwards
-            SmartProblem.NEGATIVE -> R.string.smart_problem_negative
-            else -> R.string.smart_problem_other
-        },
-    )
 }
 
 class HistoryViewModel(app: Application) : NoriViewModel(app) {

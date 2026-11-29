@@ -21,45 +21,64 @@ object Failures {
 
     private fun str(id: Int, vararg args: Any): String? = res?.getString(id, *args)
 
-    /** What a failure says: its kind's words, or else its own message. */
+    /** An HTTP error response without a Subsonic error body. */
+    fun http(status: Int): String? = str(
+        when (status) {
+            401 -> R.string.error_http_unauthorized
+            403 -> R.string.error_http_forbidden
+            404 -> R.string.error_http_not_found
+            407 -> R.string.error_proxy_login
+            429 -> R.string.error_http_rate_limited
+            502, 503, 504 -> R.string.error_http_unavailable
+            else -> R.string.error_http
+        },
+        status,
+    )
+
+    /** What a failure says, including details for callers that need them. */
     fun said(e: Throwable): String? = when (e) {
-        is NetException -> said(e.lift())
-        is SoundException.NoFilters -> str(R.string.error_no_filters)
-        is CoreException.Api -> e.reason
         is CoreException.Parse -> str(R.string.error_bad_response, e.reason)
         is CoreException.Db -> str(R.string.error_database, e.reason)
-        is CoreException.Smart -> str(R.string.error_smart_playlist)
-        is SoundException.Db -> e.message
-        is MeteredNetworkException -> str(R.string.error_metered)
-        is HttpStatusException -> str(R.string.error_http, e.status)
-        else -> e.message
+        is NetException.Parse -> str(R.string.error_bad_response, e.reason)
+        is NetException.Db -> str(R.string.error_database, e.reason)
+        else -> known(e)
     } ?: e.message
 
-    /** What went wrong, in words a person can act on: the kinds with words of their own say them, the rest what [said] says. */
-    fun describe(e: Throwable): String {
-        if (e is NetException) return describe(e.lift())
-        val id = when (e) {
-            is CoreException.Api -> when (e.code) {
-                40 -> R.string.error_wrong_login
-                41 -> R.string.error_token_auth
-                50 -> R.string.error_not_allowed
-                else -> 0
-            }
-            is CoreException.Parse -> R.string.error_not_subsonic
-            is CoreException, is SoundException -> 0
-            else -> when (failureKind(e)) {
-                FailureKind.METERED -> R.string.error_metered
-                FailureKind.UNKNOWN_HOST -> R.string.error_unknown_host
-                FailureKind.CONNECT -> R.string.error_connect
-                FailureKind.TIMEOUT -> R.string.error_timeout
-                FailureKind.TLS -> R.string.error_tls
-                FailureKind.CLEARTEXT -> R.string.error_cleartext
-                FailureKind.PROXY_UNREACHABLE -> R.string.error_proxy_unreachable
-                FailureKind.PROXY_LOGIN -> R.string.error_proxy_login
-                FailureKind.PROXY_NO_ROUTE -> R.string.error_proxy_no_route
-                else -> 0
-            }
-        }
-        return (if (id != 0) str(id) else null) ?: said(e) ?: e.javaClass.simpleName
+    /** A user-facing cause for recognized failures. */
+    fun known(e: Throwable): String? = when (e) {
+        is NetException.Http -> http(e.status.toInt())
+        is NetException.Transport -> network(e.kind)
+        is NetException.Api -> api(e.code, e.reason)
+        is NetException.Parse, is CoreException.Parse -> str(R.string.error_not_subsonic)
+        is NetException.Db, is CoreException.Db, is SoundException.Db -> str(R.string.error_storage)
+        is NetException.LocalScan -> str(R.string.error_local_scan)
+        is CoreException.Api -> api(e.code, e.reason)
+        is CoreException.Smart -> str(R.string.error_smart_playlist)
+        is SoundException.NoFilters -> str(R.string.error_no_filters)
+        is HttpStatusException -> http(e.status)
+        else -> network(failureKind(e))
     }
+
+    private fun api(code: Int, reason: String): String? = when (code) {
+        40 -> str(R.string.error_wrong_login)
+        41 -> str(R.string.error_token_auth)
+        50 -> str(R.string.error_not_allowed)
+        else -> reason.ifBlank { null }
+    }
+
+    private fun network(kind: FailureKind): String? = when (kind) {
+        FailureKind.METERED -> str(R.string.error_metered)
+        FailureKind.UNKNOWN_HOST -> str(R.string.error_unknown_host)
+        FailureKind.CONNECT -> str(R.string.error_connect)
+        FailureKind.NO_ROUTE -> str(R.string.error_no_route)
+        FailureKind.TIMEOUT -> str(R.string.error_timeout)
+        FailureKind.TLS -> str(R.string.error_tls)
+        FailureKind.CLEARTEXT -> str(R.string.error_cleartext)
+        FailureKind.PROXY_UNREACHABLE -> str(R.string.error_proxy_unreachable)
+        FailureKind.PROXY_LOGIN -> str(R.string.error_proxy_login)
+        FailureKind.PROXY_NO_ROUTE -> str(R.string.error_proxy_no_route)
+        else -> null
+    }
+
+    fun describe(e: Throwable): String = known(e) ?: str(R.string.error_request_failed).orEmpty()
 }

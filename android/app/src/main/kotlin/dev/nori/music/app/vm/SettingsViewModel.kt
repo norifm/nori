@@ -9,6 +9,9 @@ import dev.nori.music.playback.DeviceSound
 import dev.nori.music.playback.Outputs
 import dev.nori.music.ffi.settings.StoredPrefs
 import dev.nori.music.ffi.settings.SavedServer
+import dev.nori.music.app.ui.say
+import dev.nori.music.downloads.DownloadSubmission
+import dev.nori.music.ffi.cert.CertException
 import dev.nori.music.net.describeConnectionError
 import dev.nori.music.ffi.model.MusicFolder
 import dev.nori.music.ffi.settings.SoundBand
@@ -343,7 +346,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         val r = nori.plugins.restore(file, password)
         took(r.settings)
         if (r.settings.server) r.settings.prefs.server?.let(nori::activate)
-        BackupUi.Restored(r.plugins)
+        BackupUi.Restored(r)
     }
 
     private fun backupStep(restore: Boolean, step: suspend () -> BackupUi) = viewModelScope.launch {
@@ -352,17 +355,21 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             step()
         } catch (e: dev.nori.music.ffi.backup.BackupException) {
             BackupUi.Failed(restore, e)
-        } catch (e: java.io.IOException) {
-            dev.nori.music.NoriLog.w("backup: ${e.message}")
+        } catch (e: Exception) {
+            if (e !is java.io.IOException && e !is SecurityException) throw e
+            dev.nori.music.NoriLog.w("backup file", e)
             BackupUi.Failed(restore, null)
         }
     }
 
     /** A button on a settings row. */
-    fun act(action: String) {
+    fun act(action: String, onDownload: ((DownloadSubmission) -> Unit)?) {
         when (action) {
             "sync-library" -> syncLibrary()
-            "download-library" -> downloadLibrary()
+            "download-library" -> viewModelScope.launch {
+                val result = nori.downloads.downloadLibrary()
+                onDownload?.invoke(result)
+            }
             "clear-stream" -> clearStreamCache()
             "clear-covers" -> clearCovers()
             "clear-lyrics" -> clearLyrics()
@@ -730,7 +737,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                 if (_welcome.value.page == dev.nori.music.ffi.WelcomePage.SigningIn) welcomeOn(dev.nori.music.ffi.WelcomeEvent.Added(profile.kind))
                 _added.tryEmit(Unit)
             } catch (e: Exception) {
-                addOn(dev.nori.music.ffi.AddEvent.Refused(describeConnectionError(e)))
+                val message = if (e is CertException) say.certError(e) else describeConnectionError(e)
+                addOn(dev.nori.music.ffi.AddEvent.Refused(message))
             }
         }
     }
@@ -836,7 +844,13 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
      */
     fun importClientCert(profile: SavedServer, uri: android.net.Uri, password: String): SavedServer {
         val app = getApplication<Application>()
-        val p12 = app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw dev.nori.music.ffi.cert.CertException.ReadFile()
+        val p12 = try {
+            app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw CertException.ReadFile()
+        } catch (e: Exception) {
+            if (e !is java.io.IOException && e !is SecurityException) throw e
+            dev.nori.music.NoriLog.w("client certificate input", e)
+            throw CertException.ReadFile()
+        }
         return dev.nori.music.ffi.cert.importClientCert(app.filesDir.path, profile, p12, password)
     }
 
@@ -1097,9 +1111,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     // ---- downloads ----
-
-    /** Queues every song of the offline index for download; run [syncLibrary] first so the index is complete. */
-    fun downloadLibrary() = nori.downloads.downloadLibrary()
 
     /** Fills the offline search index with the whole library. Optional: the app works without it. */
     fun syncLibrary() {

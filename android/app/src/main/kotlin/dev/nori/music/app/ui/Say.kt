@@ -2,6 +2,20 @@ package dev.nori.music.app.ui
 
 import android.content.res.Resources
 import dev.nori.music.app.R
+import dev.nori.music.app.vm.BackupUi
+import dev.nori.music.downloads.DownloadSourceUnavailable
+import dev.nori.music.downloads.DownloadSubmission
+import dev.nori.music.ffi.JamException
+import dev.nori.music.ffi.JamJoin
+import dev.nori.music.ffi.automix.BeatFailure
+import dev.nori.music.ffi.backup.BackupException
+import dev.nori.music.ffi.backup.RestoreWarning
+import dev.nori.music.ffi.model.CoreException
+import dev.nori.music.ffi.model.SmartProblem
+import dev.nori.music.ffi.plugins.MenuException
+import dev.nori.music.ffi.plugins.PluginReturn
+import dev.nori.music.ffi.transfers.DownloadFailure
+import dev.nori.music.net.Failures
 import dev.nori.music.ffi.library.AlbumDetail
 import dev.nori.music.ffi.library.DiscGroup
 import dev.nori.music.ffi.library.ServerHistory
@@ -682,12 +696,65 @@ class Say(private val r: Resources) {
     fun certError(e: dev.nori.music.ffi.cert.CertException): String = r.getString(
         when (e) {
             is dev.nori.music.ffi.cert.CertException.WriteFile -> R.string.cert_write_file
-            is dev.nori.music.ffi.cert.CertException.ReadFile, is dev.nori.music.ffi.cert.CertException.ReadIdentity -> R.string.cert_file
+            is dev.nori.music.ffi.cert.CertException.ReadFile -> R.string.cert_file
+            is dev.nori.music.ffi.cert.CertException.ReadIdentity -> R.string.cert_read_identity
             is dev.nori.music.ffi.cert.CertException.Password -> R.string.cert_password
             is dev.nori.music.ffi.cert.CertException.NotPkcs12 -> R.string.cert_not_pkcs12
             is dev.nori.music.ffi.cert.CertException.Unsupported -> R.string.cert_unsupported
         },
     )
+    fun backup(b: BackupUi, restore: Boolean): String? = when (b) {
+        BackupUi.Idle -> null
+        is BackupUi.Working -> if (b.restore == restore) r.getString(R.string.settings_backup_working) else null
+        BackupUi.Saved -> if (!restore) r.getString(R.string.settings_backup_saved) else null
+        is BackupUi.Restored -> if (restore) {
+            val summary = when (b.result.warning) {
+                RestoreWarning.FAVORITES -> R.string.settings_backup_favorites_warning
+                null -> R.string.settings_backup_restored
+            }
+            val plugins = b.result.plugins.mapNotNull { p ->
+                when (val outcome = p.outcome) {
+                    PluginReturn.AsKept -> null
+                    is PluginReturn.Other -> r.getString(R.string.settings_backup_plugin_other, p.id, outcome.version)
+                    PluginReturn.FromFile -> r.getString(R.string.settings_backup_plugin_file, p.id)
+                    is PluginReturn.Unavailable -> r.getString(R.string.settings_backup_plugin_unavailable, p.id, outcome.reason)
+                }
+            }
+            (listOf(r.getString(summary)) + plugins).joinToString(" ")
+        } else null
+        is BackupUi.Failed -> if (b.restore == restore) r.getString(
+            when (b.error) {
+                is BackupException.NoPassword -> R.string.settings_backup_no_password
+                is BackupException.WrongPassword -> R.string.settings_backup_wrong_password
+                is BackupException.NotABackup -> R.string.settings_backup_not_backup
+                is BackupException.Newer -> R.string.settings_backup_newer
+                is BackupException.Damaged -> R.string.settings_backup_damaged
+                is BackupException.Database -> if (restore) R.string.settings_backup_database_write else R.string.settings_backup_database_read
+                null -> if (restore) R.string.settings_backup_file_read else R.string.settings_backup_file_write
+            },
+        ) else null
+    }
+
+    fun beatFailure(failure: BeatFailure): String = r.getString(
+        R.string.settings_beat_model_failed,
+        r.getString(
+            when (failure) {
+                BeatFailure.NETWORK -> R.string.settings_beat_model_network
+                BeatFailure.HTTP -> R.string.settings_beat_model_http
+                BeatFailure.INVALID_RESPONSE -> R.string.settings_beat_model_invalid_response
+                BeatFailure.WRONG_FILE -> R.string.settings_beat_model_wrong_file
+                BeatFailure.STORAGE -> R.string.settings_beat_model_storage
+            },
+        ),
+    )
+
+    fun menuFailure(e: Throwable): String = r.getString(
+        when (e) {
+            is MenuException.Unavailable -> R.string.plugin_menu_unavailable
+            else -> R.string.plugin_menu_failed
+        },
+    )
+
     val scrobbling: String = r.getString(R.string.scrobbling)
     val sources: String = r.getString(R.string.sources)
     val mergeWith: String = r.getString(R.string.merge_with)
@@ -903,6 +970,8 @@ class Say(private val r: Resources) {
         r.getString(if (!synced) R.string.lyrics_not_timed else if (wordTimed) R.string.lyrics_timed_words else R.string.lyrics_timed_lines),
     )
 
+    fun lyricsMissing(failed: Boolean): String = r.getString(if (failed) R.string.note_lyrics_failed else R.string.note_no_lyrics)
+
     fun lyricsShift(ms: Long): String = r.getString(R.string.lyrics_shift, ms / 1000.0)
 
     /** Who moved the lyrics' timing, and by how much (`LyricsTiming`). */
@@ -999,6 +1068,38 @@ class Say(private val r: Resources) {
     )
 
     /** A smart playlist's name: the one the user gave it, a ready-made one's, or "Smart playlist" for one left blank. */
+    fun smartProblem(problem: SmartProblem): String = r.getString(
+        when (problem) {
+            SmartProblem.NOT_JSON -> R.string.smart_problem_not_json
+            SmartProblem.NOT_OBJECT -> R.string.smart_problem_not_object
+            SmartProblem.UNKNOWN_KEY -> R.string.smart_problem_unknown_key
+            SmartProblem.NOT_RULE_OR_GROUP -> R.string.smart_problem_not_rule_or_group
+            SmartProblem.SINGLE_RULE -> R.string.smart_problem_single_rule
+            SmartProblem.TOO_DEEP -> R.string.smart_problem_too_deep
+            SmartProblem.NOT_FLAG -> R.string.smart_problem_not_flag
+            SmartProblem.NOT_LIST -> R.string.smart_problem_not_list
+            SmartProblem.NO_FIELD -> R.string.smart_problem_no_field
+            SmartProblem.UNKNOWN_FIELD -> R.string.smart_problem_unknown_field
+            SmartProblem.NO_OPERATOR -> R.string.smart_problem_no_operator
+            SmartProblem.WRONG_OPERATOR -> R.string.smart_problem_wrong_operator
+            SmartProblem.NO_VALUE -> R.string.smart_problem_no_value
+            SmartProblem.TAKES_NO_VALUE -> R.string.smart_problem_takes_no_value
+            SmartProblem.NOT_NUMBER -> R.string.smart_problem_not_number
+            SmartProblem.NOT_DATE -> R.string.smart_problem_not_date
+            SmartProblem.NOT_TEXT -> R.string.smart_problem_not_text
+            SmartProblem.DAYS_OUT_OF_RANGE -> R.string.smart_problem_days
+            SmartProblem.BACKWARDS -> R.string.smart_problem_backwards
+            SmartProblem.CANNOT_SORT -> R.string.smart_problem_cannot_sort
+            SmartProblem.NEGATIVE -> R.string.smart_problem_negative
+        },
+    )
+
+    fun smartFailure(e: Throwable): String =
+        if (e is CoreException.Smart) smartProblem(e.problem)
+        else Failures.known(e) ?: r.getString(R.string.note_could_not_evaluate)
+
+    fun pageFailure(e: Throwable): String = Failures.known(e) ?: r.getString(R.string.note_load_try_again)
+
     fun smartName(p: dev.nori.music.ffi.model.SmartPlaylist): String = p.builtin?.let(::smartBuiltin) ?: p.name.ifEmpty { smartPlaylist }
 
     /** An artist's shelf heading: "Albums", "EPs", or a type the app does not know by its tag ("Mixtapes"). */
@@ -1214,6 +1315,7 @@ class Say(private val r: Resources) {
             is dev.nori.music.ffi.remote.PairException.Own -> r.getString(R.string.pair_failed_own)
             is dev.nori.music.ffi.remote.PairException.Unreachable -> r.getString(R.string.pair_failed_unreachable, who)
             is dev.nori.music.ffi.remote.PairException.TimedOut -> r.getString(R.string.pair_failed_timed_out, first)
+            is dev.nori.music.ffi.remote.PairException.Incompatible -> r.getString(R.string.pair_failed_incompatible, first)
             is dev.nori.music.ffi.remote.PairException.Refused -> r.getString(R.string.pair_failed_refused, first)
             else -> r.getString(R.string.pair_failed_unavailable)
         }
@@ -1243,6 +1345,22 @@ class Say(private val r: Resources) {
     fun playlistCreated(name: String): String = r.getString(R.string.said_playlist_created, name)
     val playingNext: String get() = r.getString(R.string.said_playing_next)
     val addedToQueue: String get() = r.getString(R.string.said_added_to_queue)
+    fun jamJoin(result: JamJoin): String? = when (result) {
+        is JamJoin.Joined -> null
+        JamJoin.Own -> r.getString(R.string.jam_own)
+        JamJoin.Ended -> r.getString(R.string.jam_invite_ended)
+    }
+
+    fun jamFailure(e: Throwable, joining: Boolean): String = when (e) {
+        is JamException.UnsupportedRelay -> r.getString(R.string.jam_relay_missing)
+        is JamException.InvalidInvite -> r.getString(R.string.jam_invalid_invite)
+        is JamException.BrowserLan -> r.getString(R.string.jam_native_required)
+        is JamException.InvalidReply -> r.getString(R.string.jam_invalid_reply)
+        is JamException.Local -> e.reason
+        is JamException.Request -> Failures.describe(e.error)
+        else -> r.getString(if (joining) R.string.jam_join_failed else R.string.jam_failed)
+    }
+
     fun jamAsked(title: String): String = r.getString(R.string.jam_asked, title)
     val homeClosedToGuests: String get() = r.getString(R.string.home_closed_to_guests)
     val searchIsTheWayIn: String get() = r.getString(R.string.search_is_the_way_in)
@@ -1252,6 +1370,27 @@ class Say(private val r: Resources) {
     val serverDownloading: String get() = r.getString(R.string.said_server_downloading)
     val saidFailed: String get() = r.getString(R.string.said_failed)
     fun downloadingSongs(n: Int): String = r.getQuantityString(R.plurals.said_downloading, n, n)
+    fun downloadSubmission(result: DownloadSubmission): String? {
+        val queued = result.accepted.takeIf { it > 0 }?.let(::downloadingSongs)
+        val cause = result.failure ?: return queued
+        val reason = when (cause) {
+            is DownloadSourceUnavailable -> r.getString(R.string.download_source_unavailable)
+            else -> Failures.known(cause) ?: r.getString(R.string.download_queue_failed)
+        }
+        return if (queued != null) r.getString(R.string.download_queue_partial, queued, reason) else reason
+    }
+
+    fun downloadFailure(failure: DownloadFailure?): String = when (failure) {
+        DownloadFailure.Authentication -> r.getString(R.string.download_failure_authentication)
+        DownloadFailure.Forbidden -> r.getString(R.string.download_failure_forbidden)
+        DownloadFailure.NotFound -> r.getString(R.string.download_failure_not_found)
+        DownloadFailure.Network -> r.getString(R.string.download_failure_network)
+        DownloadFailure.Timeout -> r.getString(R.string.download_failure_timeout)
+        DownloadFailure.Storage -> r.getString(R.string.download_failure_storage)
+        is DownloadFailure.Http -> Failures.http(failure.status.toInt()) ?: note(Note.DOWNLOAD_FAILED)
+        DownloadFailure.Other, null -> note(Note.DOWNLOAD_FAILED)
+    }
+
     fun downloadsRemoved(n: Int): String = r.getQuantityString(R.plurals.said_downloads_removed, n, n)
     fun analysingDownloads(n: Int): String = r.getQuantityString(R.plurals.said_analysing_downloads, n, n)
     fun analysisOfferTitle(n: Int): String = r.getQuantityString(R.plurals.analysis_offer_title, n, n)
@@ -1449,8 +1588,6 @@ enum class Note(val id: Int) {
     SMART_HELP(R.string.note_smart_help),
     NO_HISTORY(R.string.note_no_history),
     NOTHING_FOUND(R.string.note_nothing_found),
-    NO_LYRICS(R.string.note_no_lyrics),
     /** Over the reason, where a page could not be read. */
     COULD_NOT_LOAD(R.string.note_could_not_load),
-    COULD_NOT_EVALUATE(R.string.note_could_not_evaluate),
 }

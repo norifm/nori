@@ -17,6 +17,7 @@ import dev.nori.music.app.widget.Widgets.tint
 import dev.nori.music.ffi.lyrics.LyricsEnd
 import dev.nori.music.ffi.lyrics.LyricsHeard
 import dev.nori.music.ffi.model.ItemKey
+import dev.nori.music.app.ui.say
 import dev.nori.music.ffi.lyrics.LyricsNow
 import dev.nori.music.ffi.lyrics.LyricsPick
 import dev.nori.music.ffi.lyrics.widgetLines
@@ -163,7 +164,7 @@ internal object LyricsLine {
         val looked = now !is LyricsNow.Looking
         if (p.song == null) return Words(context.getString(R.string.nothing_playing), "", true, null)
         val shown = l?.let { widgetLines(it, p.positionNow(), p.speed) }
-        if (l == null || shown == null) return Words(if (looked) context.getString(R.string.note_no_lyrics) else NOTE, "", looked, null)
+        if (l == null || shown == null) return Words(if (looked) say.lyricsMissing(now is LyricsNow.Failed) else NOTE, "", looked, null)
         val said = { i: UInt? -> i?.let { l.lines[it.toInt()].text }.orEmpty() }
         return Words(said(shown.line).ifEmpty { NOTE }, said(shown.next), false, shown.waitMs?.toLong())
     }

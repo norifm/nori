@@ -465,6 +465,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             backupFile = null
         }
     }
+    val onDownload = actions?.let { it::tellDownloadSubmission }
     val act: (String) -> Unit = { action ->
         when (action) {
             "equalizer" -> nav.equalizer()
@@ -483,7 +484,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             else -> when {
                 action.startsWith("page:") -> nav.settingsGroup(action.removePrefix("page:"))
                 // Whether it asks first, and what it says (`settingsActionAsks`).
-                else -> vm.actionAsks(action, context.resources)?.let { asking = action to it } ?: vm.act(action)
+                else -> vm.actionAsks(action, context.resources)?.let { asking = action to it } ?: vm.act(action, onDownload)
             }
         }
     }
@@ -491,7 +492,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         AlertCard(
             title = { Text(ask.title) },
             text = { Text(ask.text) },
-            confirmButton = { TextAction(ask.confirm, { vm.act(action); asking = null }) },
+            confirmButton = { TextAction(ask.confirm, { vm.act(action, onDownload); asking = null }) },
             dismissButton = { TextAction(say.cancel, { asking = null }) },
         )
     }

@@ -133,7 +133,11 @@ fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean,
         val found = remember(loaded, current) { loaded.wordsOf(current) }
         // The perf build's watch hears which song's lyrics went up; no other build has a recorder.
         dev.nori.music.app.PerfHooks.recorder?.let { r -> LaunchedEffect(found) { if (found != null) current?.id?.let(r::lyricsShown) } }
-        val phase: Any = found?.let { Words(current, it) } ?: if (looking) LyricsPhase.LOADING else LyricsPhase.NONE
+        val phase: Any = found?.let { Words(current, it) } ?: when {
+            looking -> LyricsPhase.LOADING
+            loaded is dev.nori.music.ffi.lyrics.LyricsNow.Failed -> LyricsPhase.FAILED
+            else -> LyricsPhase.NONE
+        }
         // Where the words on screen are, so finer words for the same song take their place line for line.
         val anchor = remember { LyricsAnchor() }
         FrameCrossfade(
@@ -173,14 +177,14 @@ fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean,
                 }
                 else -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                     val look = LocalLook.current
-                    LookText(noteText(Note.NO_LYRICS), { look.color(CoverLook.ON_VARIANT) }, style = androidx.compose.material3.LocalTextStyle.current)
+                    LookText(say.lyricsMissing(p == LyricsPhase.FAILED), { look.color(CoverLook.ON_VARIANT) }, style = androidx.compose.material3.LocalTextStyle.current)
                 }
             }
         }
     }
 }
 
-private enum class LyricsPhase { LOADING, NONE }
+private enum class LyricsPhase { LOADING, NONE, FAILED }
 
 /** Lyrics to show and the song they are for: another song's words are another page. */
 private data class Words(val song: dev.nori.music.ffi.model.ItemKey?, val found: dev.nori.music.data.FoundLyrics)

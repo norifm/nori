@@ -451,8 +451,7 @@ private fun Person(m: JamMember, line: String, actions: @Composable androidx.com
 @Composable
 internal fun JamFailures(actions: dev.nori.music.app.vm.ActionsViewModel) {
     val vm: RemoteViewModel = viewModel()
-    val failed = words(R.string.jam_failed)
     LaunchedEffect(vm) {
-        vm.jamFailed.collect { actions.tell(failed) }
+        vm.jamFailed.collect { actions.tell(it) }
     }
 }

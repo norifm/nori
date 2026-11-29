@@ -54,7 +54,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.app.vm.SetupUi
-import dev.nori.music.app.vm.backupWords
 import dev.nori.music.ffi.WelcomeDo
 import dev.nori.music.ffi.WelcomeEvent
 import dev.nori.music.ffi.WelcomeFlow
@@ -224,7 +223,7 @@ private fun WelcomeRestore(vm: SettingsViewModel) {
     NoriDialog(file, { file = null }) { uri ->
         BackupPasswordDialog(true, { file = null }) { password -> vm.restoreBackup(uri, password); file = null }
     }
-    val said = backupWords(LocalContext.current.resources, backup, true)
+    val said = say.backup(backup, restore = true)
     Column(Modifier.padding(start = Space.gutter - 12.dp, top = 10.dp, bottom = 24.dp)) {
         TextAction(say.restoreBackup, { open.launch(arrayOf("*/*")) }, Modifier.testTag("welcome-restore"), enabled = backup !is dev.nori.music.app.vm.BackupUi.Working)
         if (said != null) Text(

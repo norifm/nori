@@ -5,7 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.nori.music.Nori
 import dev.nori.music.ffi.library.Pages
-import dev.nori.music.net.said
+import dev.nori.music.NoriLog
+import dev.nori.music.app.ui.say
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -73,7 +74,10 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
     /** Collected only while a screen is looking, and for five seconds after, so a rotation does not refetch. */
     protected fun <T> Flow<T>.asLoad(): StateFlow<Load<T>> =
         map<T, Load<T>> { Load.Ready(it) }
-            .catch { emit(Load.Failed(it.said ?: it.javaClass.simpleName)) }
+            .catch {
+                NoriLog.w("page load failed", it)
+                emit(Load.Failed(say.pageFailure(it)))
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Load.Loading)
 
     fun cover(id: String?, size: Int): String? = nori.library.coverUrl(id, size)

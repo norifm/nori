@@ -375,7 +375,8 @@ private fun DownloadRow(
     onClick: (() -> Unit)? = null, trailing: @Composable RowScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val couldNot = noteText(Note.DOWNLOAD_FAILED)
+    val failure = if (phase == DownloadPhase.FAILED) LocalDownloadMarks.current?.marks?.value?.get(song.key)?.failure else null
+    val couldNot = say.downloadFailure(failure)
     Column(modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)

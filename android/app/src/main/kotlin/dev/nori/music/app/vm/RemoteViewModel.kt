@@ -2,12 +2,14 @@ package dev.nori.music.app.vm
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
+import dev.nori.music.app.ui.say
 import dev.nori.music.ffi.JamView
 import dev.nori.music.ffi.RelaySupport
 import dev.nori.music.ffi.RemoteDevice
 import dev.nori.music.ffi.remote.Op
 import dev.nori.music.ffi.remote.QrCode
 import dev.nori.music.settings.server
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,9 +105,9 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     val asked: StateFlow<Set<String>> = remotes.jam.map { j -> j?.takeIf { !it.hosting }?.let { v -> v.pending.filter { it.from == v.you }.map { it.song.id }.toSet() }.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
-    private val _jamFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val _jamFailed = MutableSharedFlow<String>(extraBufferCapacity = 1)
     /** A jam asked for here did not start. */
-    val jamFailed: SharedFlow<Unit> = _jamFailed
+    val jamFailed: SharedFlow<String> = _jamFailed
 
     private var watchers = 0
 
@@ -152,7 +154,14 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     /** Starts hosting a jam around what plays; a failure comes out of [jamFailed]. */
     fun jamStart() = viewModelScope.launch {
-        if (runCatching { remotes.jamOpen() }.isFailure) _jamFailed.tryEmit(Unit)
+        try {
+            remotes.jamOpen()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("could not start the jam", e)
+            _jamFailed.emit(say.jamFailure(e, joining = false))
+        }
     }
 
     fun jamEnd() = remotes.ask({ it.jamClose() })

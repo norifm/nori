@@ -17,6 +17,9 @@ import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DataSourceException
+import androidx.media3.datasource.cache.Cache.CacheException
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.offline.DefaultDownloadIndex
 import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
@@ -32,12 +35,17 @@ import dev.nori.music.Nori
 import dev.nori.music.core.R
 import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.Core
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import dev.nori.music.ffi.transfers.DownloadFailure
 import dev.nori.music.ffi.transfers.DownloadKnown
 import dev.nori.music.ffi.transfers.DownloadQueued
+import dev.nori.music.ffi.transfers.KeptChange
 import dev.nori.music.ffi.transfers.NoticeKind
 import dev.nori.music.ffi.transfers.SummaryText
 import dev.nori.music.ffi.transfers.SummaryTitle
@@ -52,6 +60,7 @@ import dev.nori.music.text.Fmt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
+import java.net.SocketTimeoutException
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -93,6 +102,11 @@ class DownloadState internal constructor(
         override fun hashCode() = System.identityHashCode(this)
     }
 }
+
+/** The number sent to the download manager and any failure that stopped or limited submission. */
+data class DownloadSubmission(val accepted: Int, val failure: Exception? = null)
+
+class DownloadSourceUnavailable : Exception()
 
 /**
  * media3 moves and stores the bytes; the index in Rust remembers what each file is.
@@ -162,7 +176,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
 
                 override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) {
                     val id = d.request.key
-                    follow(d, id)
+                    follow(d, id, e?.let(::downloadFailure))
                     if (d.state == Download.STATE_COMPLETED) settle(id, true)
                 }
 
@@ -388,15 +402,37 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
      * says: a new batch takes the last one's result away, the phases changed, or the batch is over and
      * says how it went. Runs on the main thread, where media3 reports.
      */
-    private fun follow(d: Download, id: ItemKey) {
+    private fun follow(d: Download, id: ItemKey, failure: DownloadFailure? = null) {
         val flags = DownloadsJni.followed(DownloadsJni.h, id.source, id.id, d.state, SystemClock.elapsedRealtime())
         if (flags and DownloadsJni.NEW_BATCH != 0) cancelResult()
         when (d.state) {
             Download.STATE_DOWNLOADING -> progressOf(id)
             Download.STATE_COMPLETED -> progress.getOrPut(id) { MutableStateFlow(1f) }.value = 1f
         }
-        if (flags and DownloadsJni.MARKS != 0) refreshMarks()
+        if (flags and DownloadsJni.MARKS != 0) refreshMarks(id, failure)
         if (flags and DownloadsJni.DRAINED != 0) summarise()
+    }
+
+    private fun downloadFailure(e: Exception): DownloadFailure {
+        val status = MediaSources.httpStatus(e)
+        if (status != 0) return when (status) {
+            401 -> DownloadFailure.Authentication
+            403 -> DownloadFailure.Forbidden
+            404, 410 -> DownloadFailure.NotFound
+            408, 504 -> DownloadFailure.Timeout
+            else -> DownloadFailure.Http(status.toUShort())
+        }
+        for (cause in generateSequence<Throwable>(e) { it.cause }) {
+            when (cause) {
+                is SocketTimeoutException -> return DownloadFailure.Timeout
+                is CacheException -> return DownloadFailure.Storage
+                is DataSourceException -> when (cause.reason) {
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> return DownloadFailure.Timeout
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> return DownloadFailure.Network
+                }
+            }
+        }
+        return DownloadFailure.Other
     }
 
     /**
@@ -404,14 +440,17 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
      * moved since the last time come over; a song that lost its mark and is not waiting any more also
      * loses its progress. Runs on the main thread, the only one that applies them.
      */
-    private fun refreshMarks() {
+    private fun refreshMarks(failed: ItemKey? = null, failure: DownloadFailure? = null) {
         val m = core.downloadMarksChanged()
         if (m.ids.isEmpty()) return
         val next = HashMap(_marks.value)
         for (i in m.ids.indices) {
             val id = m.ids[i]
             val phase = m.phases[i]
-            if (phase != null) next[id] = DownloadMark(phase, progressOf(id), m.at[i])
+            if (phase != null) {
+                val cause = m.failures[i] ?: failure?.takeIf { id == failed && phase == DownloadPhase.FAILED }
+                next[id] = DownloadMark(phase, progressOf(id), m.at[i], cause)
+            }
             else if (next.remove(id) != null && DownloadsJni.held(DownloadsJni.h, id.source, id.id) != DownloadsJni.PENDING) progress.remove(id)
         }
         _marks.value = next
@@ -428,63 +467,71 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
      * Queues what is not downloaded yet. Which songs are new and which are asked for again is the core's
      * (`download_queue`); one asked again that media3 is still working on is left to it.
      */
-    fun download(songs: List<Song>) = io.execute { queued(runCatching { core.downloadQueue(songs) }) }
-
-    /** Downloads playlist [id], all of whose [songs] are given, and keeps it downloaded as it changes (the core's `download_playlist`). */
-    fun downloadPlaylist(id: String, songs: List<Song>) = io.execute {
-        runCatching { core.downloadPlaylist(id, songs) }.onSuccess(::kept).onFailure { Log.w(TAG, "could not download playlist $id", it) }
+    suspend fun download(songs: List<Song>, playlist: String? = null): DownloadSubmission = submit {
+        if (playlist == null) queued(core.downloadQueue(songs)) else applyKept(core.downloadPlaylist(playlist, songs))
     }
 
-    /** Does what keeping playlists downloaded changed: the songs queued download, covers too, and those that left go. */
-    fun kept(change: dev.nori.music.ffi.transfers.KeptChange) {
-        queued(Result.success(change.queued))
+    /** Applies automatic changes to kept playlists. */
+    fun kept(change: KeptChange) {
+        watcher.launch { submit { applyKept(change) } }
+    }
+
+    private suspend fun applyKept(change: KeptChange): DownloadSubmission {
+        val result = queued(change.queued)
         if (change.gone.isNotEmpty()) main.post { remove(change.gone) }
         val ids = (change.queued.fresh + change.queued.again).toSet()
-        if (ids.isNotEmpty()) io.execute {
-            val covers = core.downloads(false).filter { it.key in ids }.mapNotNull { it.coverArt }
-            val loader = dev.nori.music.data.CoverLoader.get(context)
-            for (url in core.downloadCoverUrls(covers)) loader.warm(url)
+        if (result.accepted > 0) io.execute {
+            runCatching {
+                val covers = core.downloads(false).filter { it.key in ids }.mapNotNull { it.coverArt }
+                val loader = dev.nori.music.data.CoverLoader.get(context)
+                for (url in core.downloadCoverUrls(covers)) loader.warm(url)
+            }.onFailure { Log.w(TAG, "could not warm download covers", it) }
         }
+        return result
     }
 
     /** Every song of the offline index, in one call to the core; sync the library first so the index is complete. */
-    fun downloadLibrary() = io.execute {
-        queued(runCatching { core.downloadQueueLibrary() })
-    }
+    suspend fun downloadLibrary(): DownloadSubmission = submit { queued(core.downloadQueueLibrary()) }
 
-    private fun queued(result: Result<DownloadQueued>) {
-        val q = result.getOrElse { Log.w(TAG, "could not queue downloads", it); return }
+    // A submission finishes even if its caller leaves the screen after the queue has been written.
+    private suspend fun submit(queue: suspend () -> DownloadSubmission): DownloadSubmission =
+        withContext(NonCancellable + Dispatchers.IO) {
+            val result = try {
+                queue()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DownloadSubmission(0, e)
+            }
+            result.failure?.let { Log.w(TAG, "could not submit downloads", it) }
+            result
+        }
+
+    private suspend fun queued(q: DownloadQueued): DownloadSubmission {
         if (q.fresh.isNotEmpty()) publish()
-        val requests = requests(q.fresh)
-        val retries = requests(q.again)
-        main.post {
-            // Listed once: media3 hands out a fresh copy of its list each time it is asked.
-            val working = if (retries.isEmpty()) emptySet() else manager.currentDownloads.mapTo(HashSet()) { it.request.id }
-            val again = retries.filter { (_, r) -> r.id !in working }
-            unmark(again.map { it.first })
-            add((requests + again).map { it.second })
+        val fresh = requests(q.fresh.distinct())
+        val retries = requests(q.again.distinct())
+        val missing = fresh.size < q.fresh.toSet().size || retries.size < q.again.toSet().size
+        return withContext(Dispatchers.Main.immediate) {
+            var accepted = 0
+            try {
+                // media3 hands out a fresh copy of its active queue each time it is asked.
+                val working = if (retries.isEmpty()) emptySet() else manager.currentDownloads.mapTo(HashSet()) { it.request.id }
+                val submissions = fresh + retries.filter { (_, request) -> request.id !in working }
+                if (submissions.isNotEmpty()) {
+                    val service = Intent(context, DownloadWorker::class.java)
+                    checkNotNull(context.startService(service)) { "download service not found" }
+                    for ((id, request) in submissions) {
+                        manager.addDownload(request)
+                        accepted++
+                        unmark(listOf(id))
+                    }
+                }
+                DownloadSubmission(accepted, if (missing) DownloadSourceUnavailable() else null)
+            } catch (e: Exception) {
+                DownloadSubmission(accepted, e)
+            }
         }
-    }
-
-    /** Sends failed downloads round again; they rejoin the queue at its end. */
-    fun retry(songs: List<Song>) {
-        if (songs.isEmpty()) return
-        unmark(songs.map { it.key })
-        io.execute {
-            val q = runCatching { core.downloadQueue(songs) }.getOrElse { Log.w(TAG, "could not retry downloads", it); return@execute }
-            publish()
-            val requests = requests(q.fresh + q.again).map { it.second }
-            main.post { add(requests) }
-        }
-    }
-
-    /** Straight to the manager, as [cancelAll] does, rather than a service intent per song; the service is started once to run them. */
-    private fun add(requests: List<DownloadRequest>) {
-        if (requests.isEmpty()) return
-        runCatching {
-            DownloadService.start(context, DownloadWorker::class.java)
-            for (r in requests) manager.addDownload(r)
-        }.onFailure { Log.w(TAG, "could not queue ${requests.size} downloads", it) }
     }
 
     /**
