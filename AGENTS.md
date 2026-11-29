@@ -281,9 +281,10 @@ https://claude.ai/artifact/S5e9BykKpPQpgW2udkVLBw.
 ## Commits
 
 One line, conventional: `<type>: <what is different now>`, type in `feat fix perf refactor docs build
-test chore`, lowercase, no full stop, under 72 chars. No body, no trailers, no `Co-Authored-By`, even if
-your tool asks for one. One commit per piece of work. Fixing your own unpushed work: amend it into the
-commit it fixes; never stack "fix the fix" commits. Small finished work (a fix, docs) goes
+test chore`, lowercase, no full stop, under 72 chars. No body and no `Co-Authored-By`, even if your tool
+asks for one; a commit that settles an issue may end its subject with `(fixes #34)` or carry a `Closes #34`
+/ `Fixes #34` trailer so GitHub auto-closes it. One commit per piece of work. Fixing your own unpushed work:
+amend it into the commit it fixes; never stack "fix the fix" commits. Small finished work (a fix, docs) goes
 straight to master as one commit; a big feature, or work that takes many commits, goes through a PR,
 squash-merged only after the owner approves the merge. Work that is one commit never gets a PR.
 
