@@ -116,6 +116,10 @@ A plugin's store is a file per key in `store/`, 1 MB in all (`store::STORE_CAP`)
 are the host's: its rows' values (`nori/row/`) and its overrides (`nori/override/`). A plugin cannot
 write them.
 
+`store.rs` locks each plugin's store while it checks the cap and renames a staged value into place.
+Backup snapshots and restores use the same lock. The lock lives beside the plugin folder so updates
+can move the store while reads and writes wait.
+
 The cache is a file per key in `cache/`, up to the manifest's quota. A put over the quota drops the
 keys used longest ago. Assets are fetched through the open profile's transport in 4 MB range requests,
 hashed as they come, and kept by sha256 in `assets/`. On a metered network an asset waits until the

@@ -8,7 +8,7 @@ use nori_core::providers::StreamParts;
 use nori_core::remote::{self, JamJoin, Remote, RemoteMe, RemotePlayer, RemoteShown};
 use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::settings_store::Settings;
-use nori_core::transport::{block_on, NetError};
+use nori_core::transport::{block_on, Exchange, NetError, Network, Transport, TransportError, TransportResponse};
 use nori_core::{Core, Song};
 use nori_remote::wire::{DeviceKind, Op};
 
@@ -40,13 +40,13 @@ fn kinds(dir: &std::path::Path, settings: Arc<Settings>) -> Arc<nori_core::provi
 /// A device's client of `profile`, with the test plugin.
 fn client(path: String, profile: SavedServer, settings: Arc<Settings>) -> Arc<Client> {
     let dir = std::path::Path::new(&path).parent().unwrap().join(format!("device-{}", profile.id));
-    client_with(kinds(&dir, settings.clone()), path, profile, settings)
+    client_with(kinds(&dir, settings.clone()), path, profile, settings, nori_http::Http::new())
 }
-fn client_with(kinds: Arc<nori_core::providers::Kinds>, path: String, profile: SavedServer, settings: Arc<Settings>) -> Arc<Client> {
+fn client_with(kinds: Arc<nori_core::providers::Kinds>, path: String, profile: SavedServer, settings: Arc<Settings>, net: Arc<dyn Transport>) -> Arc<Client> {
     let core = Core::new(path, profile.id.clone(), Arc::new(nori_core::queue::Session::new(settings.clone()))).unwrap();
     core.use_kinds(kinds);
     core.configure_profile(profile.clone()).unwrap();
-    let client = Client::new(core, nori_http::Http::new(), Default::default());
+    let client = Client::new(core, net, Default::default());
     client.set_profile(nori_core::net_profile(&profile));
     client
 }
@@ -88,7 +88,7 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     let guest_profile = remote::jam_profile(pass, None, "guest".into(), "Jam".into());
     assert_eq!(guest_profile.kind, music_plugin(), "the songs are the host's provider's");
     assert!(guest_profile.user.is_empty() && guest_profile.password.is_empty());
-    let guest_client = client_with(nori_core::providers::Kinds::builtin(), guest_path, guest_profile, guest_settings.clone());
+    let guest_client = client_with(nori_core::providers::Kinds::builtin(), guest_path, guest_profile, guest_settings.clone(), nori_http::Http::new());
     assert_eq!(guest_client.core().kind(), music_plugin());
     let (ops, _) = mpsc::channel();
     let (changes, guest_changed) = mpsc::channel();
@@ -329,12 +329,41 @@ impl remote::Discovery for Port {
     }
 }
 
+/// Runs a check before the scanner sees its pairing response.
+struct PairReply {
+    http: Arc<nori_http::Http>,
+    before: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[async_trait::async_trait]
+impl Transport for PairReply {
+    async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
+        self.http.get(url, timeout_ms).await
+    }
+
+    async fn send(&self, e: Exchange) -> Result<TransportResponse, TransportError> {
+        let pairing = e.url.contains("/rest/noriRemote.pair?");
+        let response = self.http.send(e).await;
+        if pairing && response.as_ref().is_ok_and(|r| r.status == 200) {
+            let before = self.before.lock().unwrap().take();
+            if let Some(before) = before {
+                before();
+            }
+        }
+        response
+    }
+
+    fn address_changed(&self) { self.http.address_changed(); }
+    fn network(&self) -> Network { self.http.network() }
+}
+
 #[test]
 fn scanning_a_code_pairs_both_devices() {
     // Either device may show its code to the other.
     for scanner in [1, 0] {
         let dirs = [nori_testdir::TempDir::new("lan-scan-a"), nori_testdir::TempDir::new("lan-scan-b")];
         let lan = Arc::new(Lan::default());
+        let reply = Arc::new(PairReply { http: nori_http::Http::new(), before: Mutex::default() });
         let mut devices: Vec<_> = [("Desk", DeviceKind::Desktop), ("Phone", DeviceKind::Phone)]
             .into_iter()
             .enumerate()
@@ -342,7 +371,9 @@ fn scanning_a_code_pairs_both_devices() {
                 let settings = Settings::new();
                 let path = nori_host::db_path(dirs[i].path());
                 settings.open(&path).unwrap();
-                let client = client(path, SavedServer { id: name.into(), kind: music_plugin(), ..Default::default() }, settings);
+                let net: Arc<dyn Transport> = if i == scanner { reply.clone() } else { nori_http::Http::new() };
+                let profile = SavedServer { id: name.into(), kind: music_plugin(), ..Default::default() };
+                let client = client_with(kinds(&dirs[i], settings.clone()), path, profile, settings, net);
                 lan.0.lock().unwrap().push(Seat::default());
                 let (ops, _) = mpsc::channel();
                 let (changes, changed) = mpsc::channel();
@@ -356,12 +387,14 @@ fn scanning_a_code_pairs_both_devices() {
             device.clone().watch(true);
         }
         assert!(devices.iter().all(|(d, _)| d.devices().is_empty()), "not paired: neither lists the other");
-        let (shower, scanning) = (devices.remove(1 - scanner), devices.remove(0));
-        pair(&scanning.0, here(shower.0.pairing_link().unwrap())).unwrap();
-        for ((me, changed), other) in [(&scanning, &shower.0), (&shower, &scanning.0)] {
-            wait(changed, || me.devices().iter().any(|d| d.id == other.id()));
-        }
-        scanning.0.stop();
-        shower.0.stop();
+        let ((shower, shower_changed), (scanning, scanning_changed)) = (devices.remove(1 - scanner), devices.remove(0));
+        let (showing, scanning_id) = (shower.clone(), scanning.id());
+        *reply.before.lock().unwrap() = Some(Box::new(move || {
+            wait(&shower_changed, || showing.devices().iter().any(|d| d.id == scanning_id));
+        }));
+        pair(&scanning, here(shower.pairing_link().unwrap())).unwrap();
+        wait(&scanning_changed, || scanning.devices().iter().any(|d| d.id == shower.id()));
+        scanning.stop();
+        shower.stop();
     }
 }

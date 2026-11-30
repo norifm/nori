@@ -114,7 +114,7 @@ impl Plugins {
             _ => {}
         }
         let Some(transport) = self.transport.lock().expect("not poisoned").clone() else { return self.asset_is(id, name, AssetState::Failed) };
-        let mobile = store::Store::new(self.folder(id).join("store")).get(MOBILE).is_some();
+        let mobile = store::Store::new(&self.folder(id)).get(MOBILE).is_some();
         if transport.network() == Network::Metered && !mobile {
             return self.asset_is(id, name, AssetState::WaitingForWifi);
         }
@@ -175,7 +175,7 @@ impl Plugins {
 
     /// The user lets plugin `id` fetch its assets on mobile data; those waiting are fetched now.
     pub fn allow_mobile_assets(&self, id: String) {
-        store::Store::new(self.folder(&id).join("store")).set(MOBILE, &[1]);
+        store::Store::new(&self.folder(&id)).set(MOBILE, &[1]);
         self.fetch_waiting();
     }
 }

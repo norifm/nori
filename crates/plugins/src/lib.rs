@@ -479,8 +479,8 @@ impl Plugins {
 
     /// Plugin `id`'s stored row values.
     pub fn rows(&self, id: &str) -> BTreeMap<String, Value> {
-        let s = store::Store::new(self.folder(id).join("store"));
-        s.keys(ROWS).into_iter().filter_map(|k| Some((k[ROWS.len()..].to_string(), Value::decode(&s.get(&k)?)?))).collect()
+        let s = store::Store::new(&self.folder(id));
+        s.values(ROWS).into_iter().filter_map(|(k, bytes)| Some((k[ROWS.len()..].to_string(), Value::decode(&bytes)?))).collect()
     }
 
     /// The running plugins exporting `point`, in their order; no instance is made for it.
@@ -516,15 +516,15 @@ impl Plugins {
         if i.manifest.overrides.is_empty() {
             return Vec::new();
         }
-        let s = store::Store::new(self.folder(&i.manifest.id).join("store"));
-        s.keys(host::OVERRIDES)
+        let s = store::Store::new(&self.folder(&i.manifest.id));
+        s.values(host::OVERRIDES)
             .into_iter()
-            .filter_map(|k| {
+            .filter_map(|(k, bytes)| {
                 let key = &k[host::OVERRIDES.len()..];
                 if !i.manifest.overrides.iter().any(|o| o == key) {
                     return None;
                 }
-                Some((key.to_string(), Value::decode(&s.get(&k)?)?.text()))
+                Some((key.to_string(), Value::decode(&bytes)?.text()))
             })
             .collect()
     }
@@ -627,7 +627,7 @@ impl Plugins {
     /// Sets one of plugin `id`'s rows: a sound stage takes it as an input, a lifecycle hears of it.
     pub fn set(&self, id: String, row: String, value: Value) {
         let id = id.as_str();
-        store::Store::new(self.folder(id).join("store")).set(&format!("{ROWS}{row}"), &value.encode());
+        store::Store::new(&self.folder(id)).set(&format!("{ROWS}{row}"), &value.encode());
         // A controlled device's page draws its rows: it has to hear what the row is now.
         let devices = self.controls.of_plugin(id);
         if !devices.is_empty() {
@@ -668,7 +668,10 @@ impl Plugins {
         drop(list);
         self.workers.lock().expect("not poisoned").remove(id);
         self.lan.forget(id);
-        let _ = std::fs::remove_dir_all(self.folder(id));
+        let folder = self.folder(id);
+        if let Ok(_lock) = store::Store::new(&folder).lock() {
+            let _ = std::fs::remove_dir_all(folder);
+        }
         self.forget_made();
         self.timers.stop_all(id);
         self.side.laid(id);

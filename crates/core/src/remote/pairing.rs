@@ -223,6 +223,8 @@ mod native {
                 return Err(PairError::Own);
             }
             let nonce = self.nonce().ok_or(PairError::Unavailable)?;
+            let key = lan::pair_key(&code.invite, &nonce);
+            let _pairing = self.inner.lock().door.as_ref().map(|door| door.pairing(code.id.clone(), key.clone()));
             let me = serde_json::to_string(&Member { id: self.id.clone(), name: self.me.name.clone(), kind: self.me.kind, state: None }).unwrap_or_default();
             let target = lan::signed(&code.invite, "POST", &format!("/rest/noriRemote.pair?nonce={nonce}"), me.as_bytes(), db::now_ms());
             let mut failed = None;
@@ -243,8 +245,11 @@ mod native {
                 }
             }
             let other = other.ok_or(failed.unwrap_or(PairError::Unreachable))?;
+            if other.id != code.id {
+                return Err(PairError::Incompatible);
+            }
             let now = db::now_ms();
-            let device = Kept { id: other.id, name: other.name, kind: other.kind, key: lan::pair_key(&code.invite, &nonce), seen_ms: now };
+            let device = Kept { id: other.id, name: other.name, kind: other.kind, key, seen_ms: now };
             self.keep_pair(device.clone());
             Ok(device.shown(PairedReach::Away, false, now))
         }

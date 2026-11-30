@@ -25,7 +25,7 @@ pub struct Command {
 
 impl Plugins {
     fn wanted(&self, id: &str) -> BTreeSet<WakeEvent> {
-        let kept = store::Store::new(self.folder(id).join("store")).get(WANTED).unwrap_or_default();
+        let kept = store::Store::new(&self.folder(id)).get(WANTED).unwrap_or_default();
         let names = String::from_utf8_lossy(&kept).into_owned();
         WakeEvent::ALL.into_iter().filter(|e| names.lines().any(|n| n == e.name())).collect()
     }

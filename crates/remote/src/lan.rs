@@ -134,7 +134,7 @@ pub enum PairError {
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 mod door;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-pub use door::{Access, Ask, Asker, Door, Handler, PairChange, Pairs, Told, Unanswered};
+pub use door::{Access, Ask, Asker, Door, Handler, PairChange, Pairing, Pairs, Told, Unanswered};
 
 /// The mDNS service type a door is announced as.
 pub const SERVICE: &str = "_nori._tcp";

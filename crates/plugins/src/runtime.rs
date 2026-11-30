@@ -154,7 +154,7 @@ pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: c
         mark,
         limits: StoreLimitsBuilder::new().memory_size(MEMORY_CAP).instances(16).build(),
         id: manifest.id.clone(),
-        store: store::Store::new(dir.join("store")),
+        store: store::Store::new(dir),
         cache: crate::cache::Cache::new(dir, manifest.cache_bytes),
         manifest,
         side,

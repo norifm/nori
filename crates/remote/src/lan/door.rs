@@ -112,6 +112,7 @@ impl Inside {
 
 struct Shared {
     access: Mutex<Access>,
+    pairing: Mutex<Vec<Arc<(String, String)>>>,
     pairs: Pairs,
     closed: AtomicBool,
     /// Connections being served, at most [`MAX_CONNECTIONS`].
@@ -121,6 +122,30 @@ struct Shared {
     jam: Mutex<Option<LanJam>>,
     /// Keeps this device's clock ([`crate::clock::now_us`] but where a test simulates it).
     tasks: Arc<dyn Tasks>,
+}
+
+impl Shared {
+    fn admits(&self, dev: &str, method: &str, target: &str, body: &[u8], poll: bool) -> bool {
+        let access = self.access.lock();
+        access.admits(dev, method, target, body)
+            || poll && matches!(*access, Access::Paired { .. }) && self.pairing.lock().iter().any(|pair| {
+                let (id, key) = pair.as_ref();
+                id == dev && verified(key, method, target, body, now_ms())
+            })
+    }
+}
+
+/// The device whose code was scanned can poll while its pairing response is on the way.
+pub struct Pairing {
+    shared: Arc<Shared>,
+    pair: Arc<(String, String)>,
+}
+
+impl Drop for Pairing {
+    fn drop(&mut self) {
+        self.shared.pairing.lock().retain(|p| !Arc::ptr_eq(p, &self.pair));
+        self.shared.inside.lock().ring();
+    }
 }
 
 struct LanJam {
@@ -144,7 +169,7 @@ impl Door {
     pub fn open(me: Member, access: Access, handler: Handler, pairs: Pairs, tasks: Arc<dyn Tasks>) -> std::io::Result<Door> {
         let listener = TcpListener::bind(("0.0.0.0", 0))?;
         let port = listener.local_addr()?.port();
-        let shared = Arc::new(Shared { access: Mutex::new(access), pairs, closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0 }), handler, jam: Mutex::new(None), tasks });
+        let shared = Arc::new(Shared { access: Mutex::new(access), pairing: Mutex::default(), pairs, closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0 }), handler, jam: Mutex::new(None), tasks });
         let s = shared.clone();
         std::thread::Builder::new().name("nori-door".into()).spawn(move || accept_each(&s, listener.incoming()))?;
         Ok(Door { port, shared })
@@ -154,6 +179,12 @@ impl Door {
     pub fn set_access(&self, access: Access) {
         *self.shared.access.lock() = access;
         self.change(|_| {});
+    }
+
+    pub fn pairing(&self, id: String, key: String) -> Pairing {
+        let pair = Arc::new((id, key));
+        self.shared.pairing.lock().push(pair.clone());
+        Pairing { shared: self.shared.clone(), pair }
     }
 
     /// Opens a room whose invite and member credentials cannot control paired devices; its members'
@@ -328,7 +359,8 @@ fn answer(s: &Shared, conn: &TcpStream, method: &str, target: &str, body: &[u8],
         return Some(pair(s, target, body));
     }
     let dev = query(target, "dev");
-    let owner = dev.is_some_and(|dev| s.access.lock().admits(dev, method, target, body));
+    let poll = path == "/rest/noriRemote.poll" && method == "GET";
+    let owner = dev.is_some_and(|dev| s.admits(dev, method, target, body, poll));
     let guest = if owner { None } else {
         let jam = s.jam.lock();
         let member = jam.as_ref().and_then(|j| j.members.iter().find(|(key, _)| verified(key, method, target, body, now_ms()))).map(|(_, m)| m.id.clone());
@@ -344,7 +376,7 @@ fn answer(s: &Shared, conn: &TcpStream, method: &str, target: &str, body: &[u8],
                 hold_poll(s, &mut i, conn, since)?;
             }
             // A device forgotten or a revoked membership can wake a held poll.
-            if guest.is_none() && !s.access.lock().admits(&dev, method, target, body) {
+            if guest.is_none() && !s.admits(&dev, method, target, body, poll) {
                 return Some(("401 Unauthorized", "{}".into()));
             }
             let events = i
@@ -733,6 +765,19 @@ mod tests {
         assert_eq!(asked.lock()[..2], [Ask::Read(HostRead::Song { id: "s".into() }), Ask::Source { id: "a b".into(), kbps: 160, anew: false }]);
         door.close_jam();
         assert_eq!(request(port, &member, "POST", "/rest/noriRemote.read", &read).0, 401, "the jam is over");
+    }
+
+    #[test]
+    fn a_pending_pair_can_only_poll() {
+        let access = Access::Paired { invite: "invite".into(), keys: Vec::new() };
+        let door = Door::open(Member::default(), access, Box::new(|_, _| panic!("a command got through")), Box::new(|_| {}), Arc::new(nori_tasks::Native::new("door-test").unwrap())).unwrap();
+        let key = "pair-key";
+        let poll = |dev| request(door.port(), key, "GET", &format!("/rest/noriRemote.poll?dev={dev}"), "").0;
+        let pairing = door.pairing("phone".into(), key.into());
+        assert_eq!((poll("phone"), poll("tablet")), (200, 401));
+        assert_eq!(request(door.port(), key, "POST", "/rest/noriRemote.send?dev=phone", "{}").0, 401);
+        drop(pairing);
+        assert_eq!(poll("phone"), 401);
     }
 
     #[test]

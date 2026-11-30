@@ -23,8 +23,11 @@ struct Held {
 #[async_trait::async_trait]
 impl Transport for Held {
     async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
-        self.asked.lock().unwrap().send(url).unwrap();
-        let _ = self.go.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        // The fixture's lifecycle fetches this before serving playlist pages.
+        if url != "https://allowed.example/a" {
+            self.asked.lock().unwrap().send(url).unwrap();
+            let _ = self.go.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }
         Ok(TransportResponse { status: 200, body: Vec::new(), headers: Vec::new() })
     }
 
@@ -56,17 +59,17 @@ fn open(dir: &nori_testdir::TempDir) -> (Arc<Client>, Receiver<String>, Sender<(
     let settings = Settings::new();
     let path = nori_host::db_path(dir.path());
     settings.open(&path).unwrap();
+    let ((asked, requests), (go, held)) = (channel(), channel());
+    let net = Arc::new(Held { asked: Mutex::new(asked), go: Mutex::new(held) });
     let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), Arc::new(Quiet));
+    plugins.set_transport(Some(net.clone()));
     plugins.install(&fixture("")).unwrap();
     plugins.turn(FIXTURE.into(), true);
     let kinds = nori_core::providers::Kinds::with_plugins(plugins);
     let profile = SavedServer { id: "p".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default() };
     let core = Core::new(path, profile.id.clone(), Arc::new(nori_core::queue::Session::new(settings))).unwrap();
-    core.use_kinds(kinds.clone());
+    core.use_kinds(kinds);
     core.configure_profile(profile).unwrap();
-    let ((asked, requests), (go, held)) = (channel(), channel());
-    let net = Arc::new(Held { asked: Mutex::new(asked), go: Mutex::new(held) });
-    kinds.set_transport(net.clone());
     (Client::new(core, net, Default::default()), requests, go)
 }
 

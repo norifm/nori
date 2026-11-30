@@ -89,6 +89,7 @@ pub(crate) fn install(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -
         return Err(Refusal::Needs(missing));
     }
     let folder = root.join(&manifest.id);
+    let _lock = crate::store::Store::new(&folder).lock().map_err(unwritable)?;
     for kept in ["store", "cache", "assets"] {
         if folder.join(kept).exists() {
             let _ = fs::rename(folder.join(kept), staging.join(kept));

@@ -79,8 +79,7 @@ impl Plugins {
             .into_iter()
             .map(|i| {
                 let id = i.manifest.id.clone();
-                let s = store::Store::new(self.folder(&id).join("store"));
-                let store = s.keys("").into_iter().filter_map(|k| Some((k.clone(), s.get(&k)?))).collect();
+                let store = store::Store::new(&self.folder(&id)).values("");
                 KeptPlugin { id, version: i.manifest.version.clone(), repo: i.repo, enabled: i.enabled, held: i.held, key: i.key, store }
             })
             .collect();
@@ -134,12 +133,7 @@ impl Plugins {
             if now.is_some() {
                 self.workers.lock().expect("not poisoned").remove(&k.id);
                 self.lan.forget(&k.id);
-                let dir = self.folder(&k.id).join("store");
-                let _ = std::fs::remove_dir_all(&dir);
-                let s = store::Store::new(dir);
-                for (key, value) in &k.store {
-                    s.set(key, value);
-                }
+                store::Store::new(&self.folder(&k.id)).replace(&k.store);
             }
             out.push(PluginRestored { id: k.id.clone(), version: k.version.clone(), outcome });
         }
