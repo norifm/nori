@@ -8,6 +8,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.activity.result.contract.ActivityResultContracts
 import dev.nori.music.Nori
@@ -74,7 +76,19 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) joinJam(intent)
         val islands = dev.nori.music.app.ui.Islands(this)
         setContent(recomposer) {
-            androidx.compose.runtime.CompositionLocalProvider(dev.nori.music.app.ui.LocalIslands provides islands, dev.nori.music.app.ui.LocalFirstFrame provides first) {
+            val prefs by Nori.get(this).settings.prefs.collectAsState()
+            val localized = androidx.compose.runtime.remember(prefs.language, resources.configuration) {
+                dev.nori.music.app.ui.Say.localizedContext(this, prefs.language).also {
+                    dev.nori.music.app.ui.Say.use(it.resources)
+                    dev.nori.music.net.Failures.use(it.resources)
+                }
+            }
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalContext provides localized,
+                androidx.compose.ui.platform.LocalConfiguration provides localized.resources.configuration,
+                dev.nori.music.app.ui.LocalIslands provides islands,
+                dev.nori.music.app.ui.LocalFirstFrame provides first,
+            ) {
                 App(launchRoute)
                 androidx.compose.runtime.SideEffect { first.composed() }
             }

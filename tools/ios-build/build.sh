@@ -89,6 +89,11 @@ swiftc \
 
 # The launch screen is a plain image (UILaunchImages): nothing of Interface Builder's tooling is needed.
 cp ios/Launch-568h@2x.png ios/AppIcon*.png "$app/"
+if [ -d ios/Resources ]; then
+  for lproj in ios/Resources/*.lproj; do
+    [ -d "$lproj" ] && cp -R "$lproj" "$app/"
+  done
+fi
 # The licence texts the credits page shows, kept once, with Android's.
 cp -R android/app/src/main/assets/licences "$app/licences"
 # Inter and Literata, Android's own files (UIAppFonts in Info.plist).

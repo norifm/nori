@@ -1,70 +1,124 @@
 import Foundation
 
-/// The app's words. The library answers with codes and keys; this is where they become English,
+/// Translates a canonical English string using the active `.lproj` bundle, falling back to `en`.
+func L(_ en: String) -> String {
+    guard let b = Say.bundle else { return en }
+    return b.localizedString(forKey: en, value: en, table: nil)
+}
+
+/// Translates a CLDR pluralized string from `Localizable.stringsdict`, falling back to English.
+func LP(_ key: String, _ n: Int, _ one: String, _ other: String) -> String {
+    if let b = Say.bundle {
+        let fmt = b.localizedString(forKey: key, value: "__MISSING__", table: nil)
+        if fmt != "__MISSING__" {
+            return String(format: fmt, locale: Locale(identifier: Say.lang), n)
+        }
+    }
+    return String(format: (n == 1 ? one : other).replacingOccurrences(of: "%d", with: "%lld"), n)
+}
+
+func LF(_ en: String, _ args: CVarArg...) -> String {
+    // English counts keep the ungrouped digits used by the original labels.
+    let locale = Say.lang == "en" ? nil : Locale(identifier: Say.lang)
+    return String(format: L(en), locale: locale, arguments: args)
+}
+
+/// The app's words. The library answers with codes and keys; this is where they become localized text,
 /// following the Android app's `strings.xml`.
 enum Say {
-    static let pairDevice = "Pair a device"
-    static let pairHow = "Copy this iPod's code to your other device, or paste its pairing link here. Paired devices play and control each other on this network."
-    static let pairCopy = "Copy my code"
-    static let pairAccept = "Pair"
-    static let pairing = "Pairing…"
-    static let linkCopied = "Link copied"
-    static let copyLink = "Copy link"
-    static let openInBrowser = "Open in browser"
-    static let signInBrowserFailed = "Couldn’t open the browser. Copy the link to open it yourself."
-    static let forgetHow = "It stops controlling this iPod, and this iPod it. Pair again to undo."
-    static func forgetDevice(_ name: String) -> String { "Forget \(name)?" }
-    static func pairedWith(_ name: String) -> String { "Paired with \(name)" }
-    static func paired(_ seen: String) -> String { "Paired · \(seen)" }
+    static var lang: String = "en"
+    static var bundle: Bundle? = nil
+    static let languageCodes = ["SYSTEM", "ENGLISH", "SPANISH", "POLISH"]
+    static var language: String { L("Language") }
+    static var ok: String { L("OK") }
+    static func languageChoice(_ code: String) -> String {
+        switch code {
+        case "SYSTEM": return L("System")
+        case "ENGLISH": return "English"
+        case "SPANISH": return "Español"
+        case "POLISH": return "Polski"
+        default: return code
+        }
+    }
+
+    @discardableResult
+    static func refreshLanguage() -> Bool {
+        let sys = Locale.preferredLanguages.first ?? Locale.current.identifier
+        let tag = sys.withCString { taken(nori_ios_language($0)) } ?? "en"
+        let changed = tag != lang
+        lang = tag
+        if tag == "en" {
+            bundle = nil
+        } else if let path = Bundle.main.path(forResource: tag, ofType: "lproj") {
+            bundle = Bundle(path: path)
+        } else {
+            bundle = nil
+        }
+        return changed
+    }
+
+    static var pairDevice: String { L("Pair a device") }
+    static var pairHow: String { L("Copy this iPod's code to your other device, or paste its pairing link here. Paired devices play and control each other on this network.") }
+    static var pairCopy: String { L("Copy my code") }
+    static var pairAccept: String { L("Pair") }
+    static var pairing: String { L("Pairing…") }
+    static var linkCopied: String { L("Link copied") }
+    static var copyLink: String { L("Copy link") }
+    static var openInBrowser: String { L("Open in browser") }
+    static var signInBrowserFailed: String { L("Couldn’t open the browser. Copy the link to open it yourself.") }
+    static var forgetHow: String { L("It stops controlling this iPod, and this iPod it. Pair again to undo.") }
+    static func forgetDevice(_ name: String) -> String { LF("Forget %@?", name) }
+    static func pairedWith(_ name: String) -> String { LF("Paired with %@", name) }
+    static func paired(_ seen: String) -> String { LF("Paired · %@", seen) }
     /// Whether a paired device answers now (`reach` 0; 1 found, not answering; 2 not found), or when it was
     /// last nearby.
     static func seen(reach: Int, days: Int) -> String {
         switch (reach, days) {
-        case (0, _): return "nearby"
-        case (1, _): return "can’t reach it"
-        case (_, 0): return "not nearby · seen today"
-        case (_, 1): return "not nearby · seen yesterday"
-        default: return "not nearby · seen \(days) days ago"
+        case (0, _): return L("nearby")
+        case (1, _): return L("can’t reach it")
+        case (_, 0): return L("not nearby · seen today")
+        case (_, 1): return L("not nearby · seen yesterday")
+        default: return LF("not nearby · seen %lld days ago", days)
         }
     }
     /// Why pairing with the device `name` (empty when its code doesn't say) failed, by its NORI_PAIR_FAILED_* code.
     static func pairFailed(_ code: Int32, name: String) -> String {
-        let who = name.isEmpty ? "the other device" : name
-        let atStart = name.isEmpty ? "The other device" : name
+        let who = name.isEmpty ? L("the other device") : name
+        let atStart = name.isEmpty ? L("The other device") : name
         switch code {
-        case NORI_PAIR_FAILED_NOT_A_CODE: return "That is not a pairing link. Copy the whole link from the other device."
-        case NORI_PAIR_FAILED_OWN: return "That is this iPod's own code."
-        case NORI_PAIR_FAILED_UNAVAILABLE: return "This profile doesn't pair: devices signed in to one server find each other."
-        case NORI_PAIR_FAILED_UNREACHABLE: return "Can't reach \(who). Is it on this network, with remote control on?"
-        case NORI_PAIR_FAILED_INCOMPATIBLE: return "\(atStart) uses an incompatible version of nori. Update both devices."
-        case NORI_PAIR_FAILED_TIMED_OUT: return "\(atStart) didn't answer in time."
-        default: return "\(atStart) turned the code down. Paste the one it shows now."
+        case NORI_PAIR_FAILED_NOT_A_CODE: return L("That is not a pairing link. Copy the whole link from the other device.")
+        case NORI_PAIR_FAILED_OWN: return L("That is this iPod's own code.")
+        case NORI_PAIR_FAILED_UNAVAILABLE: return L("This profile doesn't pair: devices signed in to one server find each other.")
+        case NORI_PAIR_FAILED_UNREACHABLE: return LF("Can't reach %@. Is it on this network, with remote control on?", who)
+        case NORI_PAIR_FAILED_INCOMPATIBLE: return LF("%@ uses an incompatible version of nori. Update both devices.", atStart)
+        case NORI_PAIR_FAILED_TIMED_OUT: return LF("%@ didn't answer in time.", atStart)
+        default: return LF("%@ turned the code down. Paste the one it shows now.", atStart)
         }
     }
-    static let mixing = "Mixing"
-    static let jamNotPlayingHere = "Not playing here"
+    static var mixing: String { L("Mixing") }
+    static var jamNotPlayingHere: String { L("Not playing here") }
     static func shelf(_ key: String) -> String {
         switch key {
-        case "mixes": return "For you"
-        case "top": return "Top result"
-        case "newest": return "Recently added"
-        case "recent": return "Recently played"
-        case "frequent": return "Most played albums"
-        case "pinned": return "Favorite playlists"
-        case "topSongs": return "Most played songs"
-        case "starred": return "Favorite albums"
-        case "random": return "Random"
-        case "artists": return "Artists"
-        case "albums": return "Albums"
-        case "songs": return "Songs"
-        case "playlists": return "Playlists"
-        case "genres": return "Genres"
-        case "active": return "Downloading"
-        case "queued": return "Waiting"
-        case "failed": return "Failed"
-        case "stored": return "Downloaded"
-        case "queue": return "Up next"
-        case "similar": return "Similar artists"
+        case "mixes": return L("For you")
+        case "top": return L("Top result")
+        case "newest": return L("Recently added")
+        case "recent": return L("Recently played")
+        case "frequent": return L("Most played albums")
+        case "pinned": return L("Favorite playlists")
+        case "topSongs": return L("Most played songs")
+        case "starred": return L("Favorite albums")
+        case "random": return L("Random")
+        case "artists": return L("Artists")
+        case "albums": return L("Albums")
+        case "songs": return L("Songs")
+        case "playlists": return L("Playlists")
+        case "genres": return L("Genres")
+        case "active": return L("Downloading")
+        case "queued": return L("Waiting")
+        case "failed": return L("Failed")
+        case "stored": return L("Downloaded")
+        case "queue": return L("Up next")
+        case "similar": return L("Similar artists")
         default: return ""
         }
     }
@@ -72,37 +126,37 @@ enum Say {
     /// A "For you" mix by its `MixName` code.
     /// A built-in smart playlist by its `SmartBuiltin` code.
     static func smart(_ code: Int) -> String {
-        ["Most played", "Recently played", "Recently added", "Never played", "Top rated",
-         "Forgotten favorites", "Long tracks"][safe: code] ?? "Smart playlist"
+        [L("Most played"), L("Recently played"), L("Recently added"), L("Never played"), L("Top rated"),
+         L("Forgotten favorites"), L("Long tracks")][safe: code] ?? L("Smart playlist")
     }
 
     static func mix(_ code: Int) -> String {
-        ["Favorites", "Quick picks", "Discover", "Rewind", "Listen again", "Top songs"][safe: code] ?? ""
+        [L("Favorites"), L("Quick picks"), L("Discover"), L("Rewind"), L("Listen again"), L("Top songs")][safe: code] ?? ""
     }
 
     /// A long list's order, by the name the core keeps it under: album orders by `AlbumSort::name`,
     /// song orders by `browse::song_sorts` name.
     static func sort(_ name: String) -> String {
         switch name {
-        case "alphabeticalByName": return "Title"
-        case "alphabeticalByArtist", "artistRows", "ARTIST": return "Artist"
-        case "newest", "ADDED": return "Added"
-        case "recent": return "Played"
-        case "frequent", "PLAYS": return "Most played"
-        case "byYear", "YEAR": return "Year"
-        case "random": return "Random"
-        case "TITLE": return "Title"
-        case "ALBUM": return "Album"
-        case "LONGEST": return "Longest"
+        case "alphabeticalByName": return L("Title")
+        case "alphabeticalByArtist", "artistRows", "ARTIST": return L("Artist")
+        case "newest", "ADDED": return L("Added")
+        case "recent": return L("Played")
+        case "frequent", "PLAYS": return L("Most played")
+        case "byYear", "YEAR": return L("Year")
+        case "random": return L("Random")
+        case "TITLE": return L("Title")
+        case "ALBUM": return L("Album")
+        case "LONGEST": return L("Longest")
         default: return name
         }
     }
 
     /// A running download's line: "45% · 1.2 MB/s · 0:30 left", each part only when known.
     static func downloading(percent: Int, speed: Int, left: Int) -> String {
-        var bits: [String] = [percent >= 0 ? "\(percent)%" : "Downloading"]
-        if speed > 0 { bits.append(Fmt.bytes(speed) + "/s") }
-        if left >= 0 { bits.append(Fmt.clock(ms: left * 1000) + " left") }
+        var bits: [String] = [percent >= 0 ? LF("%lld%%", percent) : L("Downloading")]
+        if speed > 0 { bits.append(Fmt.bytes(speed) + L("/s")) }
+        if left >= 0 { bits.append(LF("%@ left", Fmt.clock(ms: left * 1000))) }
         return bits.joined(separator: " · ")
     }
 
@@ -110,92 +164,92 @@ enum Say {
     static func work(_ w: [String: Any]) -> (title: String, line: String) {
         let n = { (key: String) in w[key] as? Int ?? 0 }
         let text = { (key: String) in w[key] as? String ?? "" }
-        let left = n("eta") < 0 ? "" : n("eta") < 60 ? "\(n("eta")) s left" : Fmt.clock(ms: n("eta") * 1000) + " left"
+        let left = n("eta") < 0 ? "" : n("eta") < 60 ? LF("%lld s left", n("eta")) : LF("%@ left", Fmt.clock(ms: n("eta") * 1000))
         let join = { (bits: [String]) in bits.filter { !$0.isEmpty }.joined(separator: " · ") }
         guard text("stage") == "download" else {
-            let title = n("lyrics") > 0 ? "Finding lyrics for \(songs(n("lyrics")))…"
-                : n("analysing") > 0 ? "Analyzing \(songs(n("analysing")))…" : "Detecting beats for \(songs(n("beats")))…"
-            let analysing = n("lyrics") > 0 && n("analysing") > 0 ? "\(n("analysing")) to analyze" : ""
-            let beats = (n("lyrics") > 0 || n("analysing") > 0) && n("beats") > 0 ? "\(n("beats")) for beat detection" : ""
+            let title = n("lyrics") > 0 ? LF("Finding lyrics for %@…", songs(n("lyrics")))
+                : n("analysing") > 0 ? LF("Analyzing %@…", songs(n("analysing"))) : LF("Detecting beats for %@…", songs(n("beats")))
+            let analysing = n("lyrics") > 0 && n("analysing") > 0 ? LF("%lld to analyze", n("analysing")) : ""
+            let beats = (n("lyrics") > 0 || n("analysing") > 0) && n("beats") > 0 ? LF("%lld for beat detection", n("beats")) : ""
             return (title, join([analysing, beats, left]))
         }
-        let of = "\(n("position")) of \(n("total"))"
+        let of = LF("%lld of %lld", n("position"), n("total"))
         switch n("notice") {
-        case 0: return ("Waiting for a network", of)
-        case 1: return ("Downloading “\(text("song"))”", join([text("artist"), left]))
-        case 2: return ("Downloading 1 song", join([text("song"), text("artist"), left]))
+        case 0: return (L("Waiting for a network"), of)
+        case 1: return (LF("Downloading “%@”", text("song")), join([text("artist"), left]))
+        case 2: return (L("Downloading 1 song"), join([text("song"), text("artist"), left]))
         default:
-            guard !text("album").isEmpty else { return ("Downloading \(of)", join([text("song"), left])) }
-            return ("Downloading “\(text("album"))”", join([of, text("song"), left]))
+            guard !text("album").isEmpty else { return (LF("Downloading %@", of), join([text("song"), left])) }
+            return (LF("Downloading “%@”", text("album")), join([of, text("song"), left]))
         }
     }
 
     /// A built-in equalizer curve by its `PresetKind` code.
     static func preset(_ code: Int) -> String {
-        ["Flat", "Bass boost", "Bass cut", "Treble boost", "Treble cut", "Vocal boost", "Loudness",
-         "Small speakers"][safe: code] ?? ""
+        [L("Flat"), L("Bass boost"), L("Bass cut"), L("Treble boost"), L("Treble cut"), L("Vocal boost"), L("Loudness"),
+         L("Small speakers")][safe: code] ?? ""
     }
 
-    static func songs(_ n: Int) -> String { n == 1 ? "1 song" : "\(n) songs" }
-    static func releases(_ n: Int) -> String { n == 1 ? "1 release" : "\(n) releases" }
+    static func songs(_ n: Int) -> String { LP("songs", n, "%d song", "%d songs") }
+    static func releases(_ n: Int) -> String { LP("releases", n, "%d release", "%d releases") }
     /// A list head's "12 songs · 48:10".
     static func listCaption(_ n: Int, _ seconds: Int) -> String { songs(n) + " · " + Fmt.clock(ms: seconds * 1000) }
     /// An artist's shelf by its `ReleaseKind` code, a tagged one by the server's tag.
     static func release(_ kind: Int, _ tag: String) -> String {
         switch kind {
         case 0: return albumsTitle
-        case 1: return "EPs"
-        case 2: return "Singles"
-        case 3: return "Live"
-        case 4: return "Compilations"
-        case 5: return "Soundtracks"
-        case 6: return "Remixes"
-        case 7: return "Others"
+        case 1: return L("EPs")
+        case 2: return L("Singles")
+        case 3: return L("Live")
+        case 4: return L("Compilations")
+        case 5: return L("Soundtracks")
+        case 6: return L("Remixes")
+        case 7: return L("Others")
         default: return tag.hasSuffix("s") ? tag : tag + "s"
         }
     }
-    static func albums(_ n: Int) -> String { n == 1 ? "1 album" : "\(n) albums" }
+    static func albums(_ n: Int) -> String { LP("albums", n, "%d album", "%d albums") }
 
     static func note(_ code: Int32, _ count: Int, _ detail: String = "") -> String? {
         switch code {
-        case NORI_NOTE_QUEUED_NEXT: return "Playing next: \(songs(count))"
-        case NORI_NOTE_QUEUED_LAST: return "Added to the queue: \(songs(count))"
-        case NORI_NOTE_NOTHING_TO_PLAY: return "Nothing to play"
+        case NORI_NOTE_QUEUED_NEXT: return LF("Playing next: %@", songs(count))
+        case NORI_NOTE_QUEUED_LAST: return LF("Added to the queue: %@", songs(count))
+        case NORI_NOTE_NOTHING_TO_PLAY: return L("Nothing to play")
         case NORI_NOTE_SONGS_FAILED: return failure(Int32(clamping: count), detail, during: couldNotLoadSongs)
-        case NORI_NOTE_NOTHING_TO_PUT_BACK: return "Nothing to put back"
-        case NORI_NOTE_DOWNLOADING: return "Downloading \(songs(count))"
+        case NORI_NOTE_NOTHING_TO_PUT_BACK: return L("Nothing to put back")
+        case NORI_NOTE_DOWNLOADING: return LF("Downloading %@", songs(count))
         case NORI_NOTE_DOWNLOAD_FAILED: return failure(Int32(clamping: count), detail, during: couldNotDownload)
-        case NORI_NOTE_STAR_FAILED: return failure(Int32(clamping: count), detail, during: "Could not change the favorite")
-        case NORI_NOTE_INDEXING: return "Filling the offline index…"
-        case NORI_NOTE_INDEXED: return "Offline index: \(songs(count))"
-        case NORI_NOTE_INDEX_STOPPED: return failure(Int32(clamping: count), detail, during: "The offline index stopped")
+        case NORI_NOTE_STAR_FAILED: return failure(Int32(clamping: count), detail, during: L("Could not change the favorite"))
+        case NORI_NOTE_INDEXING: return L("Filling the offline index…")
+        case NORI_NOTE_INDEXED: return LF("Offline index: %@", songs(count))
+        case NORI_NOTE_INDEX_STOPPED: return failure(Int32(clamping: count), detail, during: L("The offline index stopped"))
         case NORI_NOTE_CURVE_FAILED: return failure(Int32(clamping: count), detail, during: couldNotFetchCurve)
         default: return nil
         }
     }
 
-    static let waitingForServer = "Waiting for the server…"
+    static var waitingForServer: String { L("Waiting for the server…") }
 
     static func playbackError(_ kind: Int32) -> String {
         switch kind {
-        case NORI_PLAYBACK_OUTPUT: return "The audio output could not play."
-        case NORI_PLAYBACK_NETWORK: return "Could not reach the server to play this song."
-        case NORI_PLAYBACK_SOURCE: return "Could not read this song from its source."
-        case NORI_PLAYBACK_AUDIO: return "This song’s audio is unsupported or damaged."
-        case NORI_PLAYBACK_MISSING: return "This song could not be found."
-        default: return "This song could not be played."
+        case NORI_PLAYBACK_OUTPUT: return L("The audio output could not play.")
+        case NORI_PLAYBACK_NETWORK: return L("Could not reach the server to play this song.")
+        case NORI_PLAYBACK_SOURCE: return L("Could not read this song from its source.")
+        case NORI_PLAYBACK_AUDIO: return L("This song’s audio is unsupported or damaged.")
+        case NORI_PLAYBACK_MISSING: return L("This song could not be found.")
+        default: return L("This song could not be played.")
         }
     }
 
-    static let couldNotLoadSongs = "Could not load the songs"
-    static let couldNotDownload = "Could not download"
-    static let couldNotAddToPlaylist = "Could not add to the playlist"
-    static let couldNotCreatePlaylist = "Could not create the playlist"
-    static let couldNotEditPlaylist = "Could not edit the playlist"
-    static let couldNotDeletePlaylist = "Could not delete the playlist"
-    static let couldNotFetchCurve = "Could not fetch the sound curve"
-    static let couldNotApplyCurve = "Could not apply the sound curve"
-    static let couldNotUpdateAutoEQ = "Could not download the AutoEQ list"
+    static var couldNotLoadSongs: String { L("Could not load the songs") }
+    static var couldNotDownload: String { L("Could not download") }
+    static var couldNotAddToPlaylist: String { L("Could not add to the playlist") }
+    static var couldNotCreatePlaylist: String { L("Could not create the playlist") }
+    static var couldNotEditPlaylist: String { L("Could not edit the playlist") }
+    static var couldNotDeletePlaylist: String { L("Could not delete the playlist") }
+    static var couldNotFetchCurve: String { L("Could not fetch the sound curve") }
+    static var couldNotApplyCurve: String { L("Could not apply the sound curve") }
+    static var couldNotUpdateAutoEQ: String { L("Could not download the AutoEQ list") }
 
     static func failure(_ error: BridgeFailure, during action: String) -> String {
         guard let code = error.code else { return action }
@@ -203,18 +257,18 @@ enum Say {
     }
 
     private static func failure(_ code: Int32, _ detail: String?, during action: String) -> String {
-        let cause = code == NORI_LOGIN_NOT_SUBSONIC ? "The server returned an invalid response." : failure(code, detail)
-        return "\(action). \(cause)"
+        let cause = code == NORI_LOGIN_NOT_SUBSONIC ? L("The server returned an invalid response.") : failure(code, detail)
+        return LF("%@. %@", action, cause)
     }
 
     static func downloadFailure(_ kind: Int32, _ detail: String?) -> String {
         switch kind {
-        case NORI_DOWNLOAD_AUTHENTICATION: return "Sign in again to download."
-        case NORI_DOWNLOAD_FORBIDDEN: return "This account cannot download this song."
-        case NORI_DOWNLOAD_NOT_FOUND: return "This song could not be found."
-        case NORI_DOWNLOAD_NETWORK: return "Could not reach the server to download."
-        case NORI_DOWNLOAD_TIMEOUT: return "The download timed out."
-        case NORI_DOWNLOAD_STORAGE: return "Could not save the download."
+        case NORI_DOWNLOAD_AUTHENTICATION: return L("Sign in again to download.")
+        case NORI_DOWNLOAD_FORBIDDEN: return L("This account cannot download this song.")
+        case NORI_DOWNLOAD_NOT_FOUND: return L("This song could not be found.")
+        case NORI_DOWNLOAD_NETWORK: return L("Could not reach the server to download.")
+        case NORI_DOWNLOAD_TIMEOUT: return L("The download timed out.")
+        case NORI_DOWNLOAD_STORAGE: return L("Could not save the download.")
         case NORI_DOWNLOAD_HTTP: return failure(NORI_LOGIN_HTTP, detail, during: couldNotDownload)
         default: return couldNotDownload
         }
@@ -223,95 +277,97 @@ enum Say {
     /// A failure code from login or a page read.
     static func failure(_ code: Int32, _ detail: String?) -> String {
         switch code {
-        case NORI_LOGIN_INCOMPLETE: return "The server's address and a user name, please."
-        case NORI_LOGIN_NOT_FOUND: return "Server not found. Check the address."
-        case NORI_LOGIN_UNREACHABLE: return "Nothing is answering at that address. Is the port right, and is the server running?"
-        case NORI_LOGIN_TIMEOUT: return "The server did not answer in time."
-        case NORI_LOGIN_CERTIFICATE: return "The server's certificate was not accepted."
+        case NORI_LOGIN_INCOMPLETE: return L("The server's address and a user name, please.")
+        case NORI_LOGIN_NOT_FOUND: return L("Server not found. Check the address.")
+        case NORI_LOGIN_UNREACHABLE: return L("Nothing is answering at that address. Is the port right, and is the server running?")
+        case NORI_LOGIN_TIMEOUT: return L("The server did not answer in time.")
+        case NORI_LOGIN_CERTIFICATE: return L("The server's certificate was not accepted.")
         case NORI_LOGIN_IO:
             if let detail, !detail.isEmpty { return detail }
-            return "The network request failed."
+            return L("The network request failed.")
         case NORI_LOGIN_HTTP:
-            guard let detail, !detail.isEmpty else { return "The server returned an HTTP error." }
-            return "The server returned \(detail)."
-        case NORI_ERROR_NO_FILTERS: return "The sound curve has no usable filters."
-        case NORI_LOGIN_PASSWORD: return "Wrong user name or password."
-        case NORI_LOGIN_FORBIDDEN: return "This user is not allowed to do that."
-        case NORI_LOGIN_NOT_SUBSONIC: return "That address answered, but not like a Subsonic server. Check the URL."
+            guard let detail, !detail.isEmpty else { return L("The server returned an HTTP error.") }
+            return LF("The server returned %@.", detail)
+        case NORI_ERROR_NO_FILTERS: return L("The sound curve has no usable filters.")
+        case NORI_LOGIN_PASSWORD: return L("Wrong user name or password.")
+        case NORI_LOGIN_FORBIDDEN: return L("This user is not allowed to do that.")
+        case NORI_LOGIN_NOT_SUBSONIC: return L("That address answered, but not like a Subsonic server. Check the URL.")
         case NORI_LOGIN_DATABASE:
-            guard let detail, !detail.isEmpty else { return "Could not access the database." }
-            return "Database error. \(detail)"
-        case NORI_LOGIN_CLEARTEXT: return "Cleartext HTTP was refused; use https://"
-        case NORI_LOGIN_METERED: return "This server is set to Wi-Fi only."
-        case NORI_LOGIN_PROXY: return "The proxy is host:port, SOCKS5 only. Its login goes in its user and password fields."
-        case NORI_LOGIN_PROXY_UNREACHABLE: return "The proxy is not answering. Check its address, and that it is running."
-        case NORI_LOGIN_PROXY_LOGIN: return "The proxy did not accept the login. Check its user and password."
-        case NORI_LOGIN_PROXY_NO_ROUTE: return "The proxy could not reach the server. Check the server's address."
+            guard let detail, !detail.isEmpty else { return L("Could not access the database.") }
+            return LF("Database error. %@", detail)
+        case NORI_LOGIN_CLEARTEXT: return L("Cleartext HTTP was refused; use https://")
+        case NORI_LOGIN_METERED: return L("This server is set to Wi-Fi only.")
+        case NORI_LOGIN_PROXY: return L("The proxy is host:port, SOCKS5 only. Its login goes in its user and password fields.")
+        case NORI_LOGIN_PROXY_UNREACHABLE: return L("The proxy is not answering. Check its address, and that it is running.")
+        case NORI_LOGIN_PROXY_LOGIN: return L("The proxy did not accept the login. Check its user and password.")
+        case NORI_LOGIN_PROXY_NO_ROUTE: return L("The proxy could not reach the server. Check the server's address.")
         default:
             if let detail, !detail.isEmpty { return detail }
-            return "The request could not be completed."
+            return L("The request could not be completed.")
         }
     }
 
     /// Setting names this client shows, in its order, with their labels.
-    static let settings: [(section: String, rows: [(name: String, label: String)])] = [
-        ("Playback", [
-            ("crossfadeSec", "Crossfade (seconds)"),
-            ("autoMix", "AutoMix"),
-            ("crossfadeKeepAlbums", "Keep albums gapless"),
-        ]),
-        ("Queue", [
-            ("skipExplicit", "Skip explicit songs"),
-            ("autoFill", "When the queue ends"),
-            ("autoFillBasis", "Chosen by"),
-            ("autoFillRemote", "Include remote songs"),
-        ]),
-        ("When something goes wrong", [
-            ("bridgeOffline", "Play downloads when offline"),
-        ]),
-        ("Sound", [
-            ("replayGain", "Volume leveling"),
-            ("loudnessLevel", "Level"),
-            ("headphoneSound", "Headphone sound"),
-            ("mono", "Mono"),
-            ("limiter", "Limiter"),
-            ("compressor", "Compressor"),
-            ("profilePerOutput", "Sound profile per output"),
-        ]),
-        ("Lyrics", [
-            ("lyricsTranslation", "Show translations"),
-            ("lyricsPreferWords", "Prefer word-timed lyrics"),
-        ]),
-        ("Song rows", [
-            ("swipeRight", "Swipe right"),
-            ("swipeLeft", "Swipe left"),
-        ]),
-        ("Remote control", [
-            ("remoteControl", "Remote control and jams"),
-        ]),
-        ("Server", [
-            ("thirdPartyLookups", "Look up artist info and lyrics online"),
-        ]),
-    ]
+    static var settings: [(section: String, rows: [(name: String, label: String)])] {
+        [
+            (L("Playback"), [
+                ("crossfadeSec", L("Crossfade (seconds)")),
+                ("autoMix", L("AutoMix")),
+                ("crossfadeKeepAlbums", L("Keep albums gapless")),
+            ]),
+            (L("Queue"), [
+                ("skipExplicit", L("Skip explicit songs")),
+                ("autoFill", L("When the queue ends")),
+                ("autoFillBasis", L("Chosen by")),
+                ("autoFillRemote", L("Include remote songs")),
+            ]),
+            (L("When something goes wrong"), [
+                ("bridgeOffline", L("Play downloads when offline")),
+            ]),
+            (L("Sound"), [
+                ("replayGain", L("Volume leveling")),
+                ("loudnessLevel", L("Level")),
+                ("headphoneSound", L("Headphone sound")),
+                ("mono", L("Mono")),
+                ("limiter", L("Limiter")),
+                ("compressor", L("Compressor")),
+                ("profilePerOutput", L("Sound profile per output")),
+            ]),
+            (L("Lyrics"), [
+                ("lyricsTranslation", L("Show translations")),
+                ("lyricsPreferWords", L("Prefer word-timed lyrics")),
+            ]),
+            (L("Song rows"), [
+                ("swipeRight", L("Swipe right")),
+                ("swipeLeft", L("Swipe left")),
+            ]),
+            (L("Remote control"), [
+                ("remoteControl", L("Remote control and jams")),
+            ]),
+            (L("Server"), [
+                ("thirdPartyLookups", L("Look up artist info and lyrics online")),
+            ]),
+        ]
+    }
 
     // Screens. Android's strings.xml where it has the phrase; the rest are this client's own (servers,
     // the offline index, the downloads line).
-    static let home = "Home"
-    static let library = "Library"
-    static let search = "Search"
-    static let settingsTitle = "Settings"
-    static let playlists = "Playlists"
-    static let artists = "Artists"
-    static let albumsTitle = "Albums"
-    static let songsTitle = "Songs"
-    static let genres = "Genres"
-    static let favorites = "Favorites"
-    static let smartPlaylists = "Smart playlists"
-    static let downloaded = "Downloaded"
-    static let downloads = "Downloads"
-    static let saveAsPlaylist = "Save as playlist"
-    static let newMix = "New mix"
-    static let downloadEverything = "Download everything"
+    static var home: String { L("Home") }
+    static var library: String { L("Library") }
+    static var search: String { L("Search") }
+    static var settingsTitle: String { L("Settings") }
+    static var playlists: String { L("Playlists") }
+    static var artists: String { L("Artists") }
+    static var albumsTitle: String { L("Albums") }
+    static var songsTitle: String { L("Songs") }
+    static var genres: String { L("Genres") }
+    static var favorites: String { L("Favorites") }
+    static var smartPlaylists: String { L("Smart playlists") }
+    static var downloaded: String { L("Downloaded") }
+    static var downloads: String { L("Downloads") }
+    static var saveAsPlaylist: String { L("Save as playlist") }
+    static var newMix: String { L("New mix") }
+    static var downloadEverything: String { L("Download everything") }
     /// A page's download glyph by its act: all, the missing ones, or removal.
     static func downloadEntry(_ act: Int, _ n: Int) -> String {
         switch act {
@@ -320,23 +376,23 @@ enum Say {
         default: return download
         }
     }
-    static let continueLabel = "Continue"
-    static let resume = "Resume"
+    static var continueLabel: String { L("Continue") }
+    static var resume: String { L("Resume") }
     /// The offered queue's line: "Artist · 3 of 12".
-    static func offerPlace(_ artist: String, _ at: Int, _ of: Int) -> String { "\(artist) · \(at) of \(of)" }
-    static let downloadsRun = "Downloads run while nori is open or playing."
-    static let searchHint = "Songs, albums, artists"
+    static func offerPlace(_ artist: String, _ at: Int, _ of: Int) -> String { LF("%@ · %lld of %lld", artist, at, of) }
+    static var downloadsRun: String { L("Downloads run while nori is open or playing.") }
+    static var searchHint: String { L("Songs, albums, artists") }
     /// The search's first chip: every kind.
-    static let searchAll = "All"
-    static let nothingPlaying = "Nothing playing"
-    static let lookingForLyrics = "Looking for lyrics…"
-    static let noLyrics = "No lyrics for this song"
-    static let lyricsFailed = "Could not look up lyrics"
-    static let noServer = "No profile yet"
-    static let noServerDetail = "Add one in Settings → Profiles."
-    static let couldNotLoad = "Could not load this page"
-    static let offline = "You're offline"
-    static let offlineDetail = "Connect to the internet to see this page. Downloaded songs still play."
+    static var searchAll: String { L("All") }
+    static var nothingPlaying: String { L("Nothing playing") }
+    static var lookingForLyrics: String { L("Looking for lyrics…") }
+    static var noLyrics: String { L("No lyrics for this song") }
+    static var lyricsFailed: String { L("Could not look up lyrics") }
+    static var noServer: String { L("No profile yet") }
+    static var noServerDetail: String { L("Add one in Settings → Profiles.") }
+    static var couldNotLoad: String { L("Could not load this page") }
+    static var offline: String { L("You're offline") }
+    static var offlineDetail: String { L("Connect to the internet to see this page. Downloaded songs still play.") }
 
     /// What an empty page says for a failed read: the network being gone is not a page that is broken.
     static func pageFailure(_ code: Int32, _ detail: String?) -> (title: String, detail: String) {
@@ -345,79 +401,79 @@ enum Say {
         default: return (couldNotLoad, failure(code, detail))
         }
     }
-    static let nothingHere = "Nothing here yet"
-    static let playNext = "Play next"
-    static let addToQueue = "Add to queue"
-    static let favorite = "Favorite"
-    static let unfavorite = "Unfavorite"
-    static let download = "Download"
-    static func downloadOther(_ n: Int) -> String { "Download the other \(n)" }
-    static let removeDownloads = "Remove downloads"
-    static func removeDownloaded(_ n: Int) -> String { n == 1 ? "Remove the 1 downloaded" : "Remove the \(n) downloaded" }
-    static func removeDownloadsTitle(_ n: Int) -> String { n == 1 ? "Remove the download?" : "Remove \(n) downloads?" }
-    static func removeDownloadsNote(_ n: Int) -> String { n == 1 ? "It no longer plays offline." : "They no longer play offline." }
-    static func downloadsRemoved(_ n: Int) -> String { n == 1 ? "Removed 1 download" : "Removed \(n) downloads" }
-    static let addToFavorites = "Add to favorites"
-    static let removeFromFavorites = "Remove from favorites"
-    static let play = "Play"
-    static let shuffle = "Shuffle"
-    static let servers = "Profiles"
-    static let thisProfile = "This profile"
-    static let none = "None"
-    static let addServer = "Add profile"
-    static let profileIcon = "Icon"
+    static var nothingHere: String { L("Nothing here yet") }
+    static var playNext: String { L("Play next") }
+    static var addToQueue: String { L("Add to queue") }
+    static var favorite: String { L("Favorite") }
+    static var unfavorite: String { L("Unfavorite") }
+    static var download: String { L("Download") }
+    static func downloadOther(_ n: Int) -> String { LF("Download the other %lld", n) }
+    static var removeDownloads: String { L("Remove downloads") }
+    static func removeDownloaded(_ n: Int) -> String { LF("Remove the %lld downloaded", n) }
+    static func removeDownloadsTitle(_ n: Int) -> String { LP("remove_downloads_title", n, "Remove the download?", "Remove %d downloads?") }
+    static func removeDownloadsNote(_ n: Int) -> String { LP("remove_downloads_text", n, "It no longer plays offline.", "They no longer play offline.") }
+    static func downloadsRemoved(_ n: Int) -> String { LP("said_downloads_removed", n, "Removed %d download", "Removed %d downloads") }
+    static var addToFavorites: String { L("Add to favorites") }
+    static var removeFromFavorites: String { L("Remove from favorites") }
+    static var play: String { L("Play") }
+    static var shuffle: String { L("Shuffle") }
+    static var servers: String { L("Profiles") }
+    static var thisProfile: String { L("This profile") }
+    static var none: String { L("None") }
+    static var addServer: String { L("Add profile") }
+    static var profileIcon: String { L("Icon") }
     /// What `icon` is called on the picker: the letter, the provider's (`provider`), or the face.
     static func profileIconName(_ icon: ProfileIcon, provider: String) -> String {
         switch icon {
-        case .letter: return "Letter"
+        case .letter: return L("Letter")
         case .provider: return provider
-        case .sing: return "Singing"
-        case .surprise: return "Surprised"
-        case .talking: return "Talking"
-        case .lookUp: return "Looking up"
-        case .satisfied: return "Smiling"
-        case .think: return "Thinking"
+        case .sing: return L("Singing")
+        case .surprise: return L("Surprised")
+        case .talking: return L("Talking")
+        case .lookUp: return L("Looking up")
+        case .satisfied: return L("Smiling")
+        case .think: return L("Thinking")
         }
     }
-    static let profileWaitsNoPlugins = "Plays from a plugin, which can’t run here"
-    static func forgetServer(_ name: String) -> String { "Forget \(name)?" }
-    static let forgetServerNote = "Its downloads stay on this iPod until you add it again."
-    static let forget = "Forget"
-    static let rename = "Rename"
-    static let renameServer = "Rename server"
-    static let scrobbling = "Scrobbling"
-    static let scrobblingNote = "Plays go to each one that’s on, whatever this profile plays from."
+    static var profileWaitsNoPlugins: String { L("Plays from a plugin, which can’t run here") }
+    static func forgetServer(_ name: String) -> String { LF("Forget %@?", name) }
+    static var forgetServerNote: String { L("Its downloads stay on this iPod until you add it again.") }
+    static var forget: String { L("Forget") }
+    static var rename: String { L("Rename") }
+    static var renameServer: String { L("Rename server") }
+    static var scrobbling: String { L("Scrobbling") }
+    static var scrobblingNote: String { L("Plays go to each one that’s on, whatever this profile plays from.") }
     static func scrobbler(_ kind: String) -> String {
         ["listenbrainz": "ListenBrainz", "librefm": "Libre.fm", "lastfm": "Last.fm"][kind] ?? kind
     }
-    static func addScrobbler(_ kind: String) -> String { "Add \(scrobbler(kind))" }
+    static func addScrobbler(_ kind: String) -> String { LF("Add %@", scrobbler(kind)) }
     static func scrobblerHint(_ kind: String) -> String {
         [
-            "listenbrainz": "Address: empty for ListenBrainz; Maloja, Koito: their ListenBrainz API address.",
-            "librefm": "The password signs in once; only the session is kept. Address: empty for Libre.fm; another GNU FM server: its API address.",
-            "lastfm": "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm.",
+            "listenbrainz": L("Address: empty for ListenBrainz; Maloja, Koito: their ListenBrainz API address."),
+            "librefm": L("The password signs in once; only the session is kept. Address: empty for Libre.fm; another GNU FM server: its API address."),
+            "lastfm": L("The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm."),
         ][kind] ?? ""
     }
-    static let addScrobblerTitle = "Add a scrobbler"
+    static var addScrobblerTitle: String { L("Add a scrobbler") }
     /// The profile's own server, first among where its plays go.
     static let scrobblerServer = "OpenSubsonic"
-    static let scrobblerBuiltIn = "Built in"
+    static var scrobblerBuiltIn: String { L("Built in") }
     /// What an account costs, where it does.
-    static func scrobblerCost(_ kind: String) -> String? { kind == "lastfm" ? "Needs Last.fm Pro" : nil }
-    static func scrobblerHelp(_ kind: String) -> String { kind == "lastfm" ? "Get an API key" : "Get your token" }
-    static func scrobblerContinue(_ kind: String) -> String { "Continue on \(scrobbler(kind))" }
-    static func scrobblerAllow(_ kind: String) -> String { "Allow nori on \(scrobbler(kind)) in Safari, then come back and tap Done." }
+    static func scrobblerCost(_ kind: String) -> String? { kind == "lastfm" ? L("Needs Last.fm Pro") : nil }
+    static func scrobblerHelp(_ kind: String) -> String { kind == "lastfm" ? L("Get an API key") : L("Get your token") }
+    static func scrobblerContinue(_ kind: String) -> String { LF("Continue on %@", scrobbler(kind)) }
+    static func scrobblerAllow(_ kind: String) -> String { LF("Allow nori on %@ in Safari, then come back and tap Done.", scrobbler(kind)) }
     /// What a field adding a scrobbling account asks.
     static func scrobblerField(_ id: String) -> String {
-        ["token": "User token", "apiKey": "API key", "secret": "Shared secret", "user": user, "password": password, "address": "Address (optional)"][id] ?? id
+        ["token": L("User token"), "apiKey": L("API key"), "secret": L("Shared secret"), "user": user, "password": password, "address": L("Address (optional)")][id] ?? id
     }
-    static let add = "Add"
-    static let done = "Done"
-    static let save = "Save"
-    static let user = "User"
-    static let password = "Password"
-    static let connect = "Connect"
-    static let connecting = "Connecting…"
+    static var add: String { L("Add") }
+    static var done: String { L("Done") }
+    static var save: String { L("Save") }
+    static var user: String { L("User") }
+    static var password: String { L("Password") }
+    static var connect: String { L("Connect") }
+    static var connecting: String { L("Connecting…") }
     /// A kind of profile's words (the core's providers, by the name the settings store them under):
     /// what it is called, what it plays from (the welcome's line), what adding one does, and the login page's
     /// button. The only words a provider needs here.
@@ -431,289 +487,289 @@ enum Say {
     static func provider(_ kind: String) -> ProviderWords {
         switch kind {
         case "subsonic":
-            return ProviderWords(name: "OpenSubsonic", about: "Navidrome and other servers", note: "Navidrome, octo-fiesta or any Subsonic server", add: connect)
+            return ProviderWords(name: "OpenSubsonic", about: L("Navidrome and other servers"), note: L("Navidrome, octo-fiesta or any Subsonic server"), add: connect)
         case "local":
-            return ProviderWords(name: "Local files", about: "Songs copied to nori", note: "Copy songs to nori in Finder or iTunes: they show up here.", add: "Add")
+            return ProviderWords(name: L("Local files"), about: L("Songs copied to nori"), note: L("Copy songs to nori in Finder or iTunes: they show up here."), add: L("Add"))
         default:
             // A plugin's kind, which the iPod never offers.
-            return ProviderWords(name: "Plugin", about: "", note: "", add: connect)
+            return ProviderWords(name: L("Plugin"), about: "", note: "", add: connect)
         }
     }
     // The first run: the welcome, then the questions once its first profile is in (nori-settings setup.rs).
-    static let welcomeTitle = "Welcome to nori"
-    static let welcomeWhere = "Where's your music?"
-    static let setupBack = "Back"
-    static let setupSkip = "Skip"
-    static let setupStart = "Start listening"
+    static var welcomeTitle: String { L("Welcome to nori") }
+    static var welcomeWhere: String { L("Where's your music?") }
+    static var setupBack: String { L("Back") }
+    static var setupSkip: String { L("Skip") }
+    static var setupStart: String { L("Start listening") }
     /// A first-run question's title, by its name in the core. The iPod is never asked about mobile data.
-    static func setupStep(_ step: String) -> String { step == "Listening" ? "Between songs" : "Make it yours" }
+    static func setupStep(_ step: String) -> String { step == "Listening" ? L("Between songs") : L("Make it yours") }
     /// A first-run answer's name and the line under it, by its name in the core.
     static func setupAnswer(_ answer: String) -> (name: String, line: String) {
         switch answer {
-        case "NoMixing": return ("No mixing", "Songs play whole, one after another")
-        case "AutoMix": return ("AutoMix", "Blends each song into the next, on the beat")
-        default: return ("DJ", "Loops, tempo bends and drops, like a DJ")
+        case "NoMixing": return (L("No mixing"), L("Songs play whole, one after another"))
+        case "AutoMix": return (L("AutoMix"), L("Blends each song into the next, on the beat"))
+        default: return (L("DJ"), L("Loops, tempo bends and drops, like a DJ"))
         }
     }
-    static let serverUrl = "Server URL"
-    static let advanced = "Advanced"
-    static let hideAdvanced = "Hide advanced"
-    static let name = "Name"
-    static let optional = "Optional"
-    static let secondAddress = "Second address"
-    static let secondAddressHint = "Used when the first one does not answer, for example away from home."
-    static let secondAddressPlaceholder = "Public URL"
-    static let apiKey = "API key"
-    static let apiKeyHint = "Instead of a password (OpenSubsonic)."
-    static let proxy = "Proxy"
-    static let proxyNone = "None"
-    static let proxyAddress = "SOCKS5 address (host:port)"
-    static let proxyUser = "User (optional)"
-    static let proxyRemove = "Remove proxy"
-    static let extraHeaders = "Extra HTTP headers"
-    static let extraHeadersHint = "One per line, Name: value. For reverse proxies, basic auth, Cloudflare Access."
-    static let headerPlaceholder = "Name: value"
+    static var serverUrl: String { L("Server URL") }
+    static var advanced: String { L("Advanced") }
+    static var hideAdvanced: String { L("Hide advanced") }
+    static var name: String { L("Name") }
+    static var optional: String { L("Optional") }
+    static var secondAddress: String { L("Second address") }
+    static var secondAddressHint: String { L("Used when the first one does not answer, for example away from home.") }
+    static var secondAddressPlaceholder: String { L("Public URL") }
+    static var apiKey: String { L("API key") }
+    static var apiKeyHint: String { L("Instead of a password (OpenSubsonic).") }
+    static var proxy: String { L("Proxy") }
+    static var proxyNone: String { L("None") }
+    static var proxyAddress: String { L("SOCKS5 address (host:port)") }
+    static var proxyUser: String { L("User (optional)") }
+    static var proxyRemove: String { L("Remove proxy") }
+    static var extraHeaders: String { L("Extra HTTP headers") }
+    static var extraHeadersHint: String { L("One per line, Name: value. For reverse proxies, basic auth, Cloudflare Access.") }
+    static var headerPlaceholder: String { L("Name: value") }
     /// How many extra headers are set.
-    static func headers(_ n: Int) -> String { n == 0 ? proxyNone : n == 1 ? "1 header" : "\(n) headers" }
-    static let legacyAuth = "Legacy authentication"
-    static let legacyAuthHint = "For old servers without token auth. Detected automatically when the server says so."
-    static let selfSigned = "Accept self-signed certificate"
-    static let selfSignedHint = "Only for your own server."
-    static let clientCert = "Client certificate"
-    static let clientCertImported = "Imported"
-    static let clientCertPassword = "Its password"
-    static let clientCertReplace = "Replace certificate"
-    static let clientCertRemove = "Remove certificate"
+    static func headers(_ n: Int) -> String { n == 0 ? proxyNone : LP("extra_header_count", n, "%d header", "%d headers") }
+    static var legacyAuth: String { L("Legacy authentication") }
+    static var legacyAuthHint: String { L("For old servers without token auth. Detected automatically when the server says so.") }
+    static var selfSigned: String { L("Accept self-signed certificate") }
+    static var selfSignedHint: String { L("Only for your own server.") }
+    static var clientCert: String { L("Client certificate") }
+    static var clientCertImported: String { L("Imported") }
+    static var clientCertPassword: String { L("Its password") }
+    static var clientCertReplace: String { L("Replace certificate") }
+    static var clientCertRemove: String { L("Remove certificate") }
     /// Why a client certificate was not taken (a NORI_CERT_ code).
     static func certError(_ code: Int32) -> String {
         switch code {
-        case NORI_CERT_FILE: return "The file can’t be read."
-        case NORI_CERT_WRITE_FILE: return "The client certificate could not be saved."
-        case NORI_CERT_PASSWORD: return "The password doesn’t open this certificate."
-        case NORI_CERT_UNSUPPORTED: return "This certificate is encrypted in a way nori doesn’t read."
-        default: return "This isn’t a .p12 certificate with its key."
+        case NORI_CERT_FILE: return L("The file can’t be read.")
+        case NORI_CERT_WRITE_FILE: return L("The client certificate could not be saved.")
+        case NORI_CERT_PASSWORD: return L("The password doesn’t open this certificate.")
+        case NORI_CERT_UNSUPPORTED: return L("This certificate is encrypted in a way nori doesn’t read.")
+        default: return L("This isn’t a .p12 certificate with its key.")
         }
     }
     /// Why the proxy's sheet's fields are not a proxy (a NORI_PROXY_ code).
     static func proxyError(_ code: Int32) -> String {
         switch code {
-        case NORI_PROXY_NOT_SOCKS5: return "Only SOCKS5 proxies work here."
-        case NORI_PROXY_PORT: return "The proxy’s port is a number from 1 to 65535."
-        case NORI_PROXY_LOGIN: return "The proxy’s login goes in its user and password fields, and a password needs a user."
-        default: return "The proxy needs a host: a name or an IP address."
+        case NORI_PROXY_NOT_SOCKS5: return L("Only SOCKS5 proxies work here.")
+        case NORI_PROXY_PORT: return L("The proxy’s port is a number from 1 to 65535.")
+        case NORI_PROXY_LOGIN: return L("The proxy’s login goes in its user and password fields, and a password needs a user.")
+        default: return L("The proxy needs a host: a name or an IP address.")
         }
     }
-    static let equalizer = "Equalizer"
-    static let presets = "Presets"
-    static let graphic = "Graphic"
-    static let parametric = "Parametric"
-    static let band = "Band"
-    static let removeBand = "Remove the band"
-    static let narrower = "Narrower"
-    static let wider = "Wider"
-    static let eqHintGraphic = "Drag a point up or down."
-    static let eqHintParametric = "Drag a band to move it, or touch the curve to add one."
+    static var equalizer: String { L("Equalizer") }
+    static var presets: String { L("Presets") }
+    static var graphic: String { L("Graphic") }
+    static var parametric: String { L("Parametric") }
+    static var band: String { L("Band") }
+    static var removeBand: String { L("Remove the band") }
+    static var narrower: String { L("Narrower") }
+    static var wider: String { L("Wider") }
+    static var eqHintGraphic: String { L("Drag a point up or down.") }
+    static var eqHintParametric: String { L("Drag a band to move it, or touch the curve to add one.") }
     /// A parametric band's kind by its `EqKind` ordinal.
     static func bandKind(_ k: Int) -> String {
-        ["Peak", "Low shelf", "High shelf", "Low pass", "High pass", "Band pass", "Notch", "All pass",
-         "Low shelf (slope)", "High shelf (slope)"][safe: k] ?? ""
+        [L("Peak"), L("Low shelf"), L("High shelf"), L("Low pass"), L("High pass"), L("Band pass"), L("Notch"), L("All pass"),
+         L("Low shelf (slope)"), L("High shelf (slope)")][safe: k] ?? ""
     }
     /// Which side a band is heard on, by its `BandChannel` ordinal.
-    static func bandSide(_ c: Int) -> String { ["Both sides", "Left only", "Right only"][safe: c] ?? "" }
+    static func bandSide(_ c: Int) -> String { [L("Both sides"), L("Left only"), L("Right only")][safe: c] ?? "" }
     /// The chosen band in a line: "125  +11.0 dB", a parametric one with its kind, width and side.
     static func eqBand(_ label: String, _ value: String, kind: Int?, width: String, side: Int, usesGain: Bool) -> String {
-        guard let kind = kind else { return "\(label)  \(value) dB" }
-        let gain = usesGain ? "  \(value) dB" : ""
-        let w = kind >= 8 ? "slope" : "Q"
-        return "\(label)\(gain)  ·  \(bandKind(kind))  ·  \(w) \(width)  ·  \(bandSide(side).lowercased())"
+        guard let kind = kind else { return LF("%@  %@ dB", label, value) }
+        let gain = usesGain ? LF("  %@ dB", value) : ""
+        let w = kind >= 8 ? L("slope") : "Q"
+        return LF("%@%@  ·  %@  ·  %@ %@  ·  %@", label, gain, bandKind(kind), w, width, bandSide(side).lowercased())
     }
-    static let on = "On"
-    static let off = "Off"
-    static let refreshIndex = "Refresh the offline index"
-    static let about = "About"
-    static let version = "Version"
-    static let streamed = "Streamed music"
-    static let appearance = "Appearance"
-    static let season = "Season"
-    static let homeRows = "Home rows"
-    static let holdToMove = "Hold a row to move it"
+    static var on: String { L("On") }
+    static var off: String { L("Off") }
+    static var refreshIndex: String { L("Refresh the offline index") }
+    static var about: String { L("About") }
+    static var version: String { L("Version") }
+    static var streamed: String { L("Streamed music") }
+    static var appearance: String { L("Appearance") }
+    static var season: String { L("Season") }
+    static var homeRows: String { L("Home rows") }
+    static var holdToMove: String { L("Hold a row to move it") }
     /// A Home row by the name the core gives it.
     static func homeRow(_ name: String) -> String {
         switch name {
-        case "Pinned": return "Favorite playlists"
-        case "Playlists": return "Playlists"
-        case "Recent": return "Recently played"
-        case "Newest": return "Recently added"
-        case "Frequent": return "Most played albums"
-        case "TopSongs": return "Most played songs"
-        case "Random": return "Random"
-        default: return "Favorite albums"
+        case "Pinned": return L("Favorite playlists")
+        case "Playlists": return L("Playlists")
+        case "Recent": return L("Recently played")
+        case "Newest": return L("Recently added")
+        case "Frequent": return L("Most played albums")
+        case "TopSongs": return L("Most played songs")
+        case "Random": return L("Random")
+        default: return L("Favorite albums")
         }
     }
-    static let followSeasons = "Follow the calendar"
+    static var followSeasons: String { L("Follow the calendar") }
     /// A mode of the `theme` setting.
     static func mode(_ value: String) -> String {
         switch value {
-        case "LIGHT": return "Day"
-        case "DARK": return "Night"
-        case "MIDNIGHT": return "Midnight"
-        default: return "System"
+        case "LIGHT": return L("Day")
+        case "DARK": return L("Night")
+        case "MIDNIGHT": return L("Midnight")
+        default: return L("System")
         }
     }
 
     // The settings' groups, from Android's strings.xml (settings_group_*).
-    static let groupPlaying = "Playback"
-    static let groupPlayingSummary = "Crossfade, AutoMix, queue"
-    static let groupSoundSummary = "Equalizer, volume, output"
-    static let lookSummary = "Theme, colors, size"
-    static let groupLyricsSummary = "Display and sources"
-    static let groupLibrarySummary = "Lists, search, history"
-    static let groupAboutSummary = "Version, updates, licenses"
+    static var groupPlaying: String { L("Playback") }
+    static var groupPlayingSummary: String { L("Crossfade, AutoMix, queue") }
+    static var groupSoundSummary: String { L("Equalizer, volume, output") }
+    static var lookSummary: String { L("Theme, colors, size") }
+    static var groupLyricsSummary: String { L("Display and sources") }
+    static var groupLibrarySummary: String { L("Lists, search, history") }
+    static var groupAboutSummary: String { L("Version, updates, licenses") }
     /// A season by the core's number (0 spring to 3 winter).
-    static let seasons = [("Spring", "春"), ("Summer", "夏"), ("Autumn", "秋"), ("Winter", "冬")]
-    private static let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    static var seasons: [(String, String)] { [(L("Spring"), "春"), (L("Summer"), "夏"), (L("Autumn"), "秋"), (L("Winter"), "冬")] }
+    private static var months: [String] { [L("January"), L("February"), L("March"), L("April"), L("May"), L("June"), L("July"), L("August"), L("September"), L("October"), L("November"), L("December")] }
     /// "Winter comes in on 7 November".
     static func seasonNow(_ now: NoriSeasonNow) -> String {
-        "\(seasons[Int(now.next)].0) comes in on \(now.next_day) \(months[Int(now.next_month) - 1])"
+        LF("%@ comes in on %u %@", seasons[Int(now.next)].0, now.next_day, months[Int(now.next_month) - 1])
     }
 
     // What controls drawn as glyphs say to VoiceOver, from Android's strings.xml.
-    static let pause = "Pause"
-    static let next = "Next"
-    static let previous = "Previous"
-    static let close = "Close"
-    static let more = "More"
-    static let less = "Less"
+    static var pause: String { L("Pause") }
+    static var next: String { L("Next") }
+    static var previous: String { L("Previous") }
+    static var close: String { L("Close") }
+    static var more: String { L("More") }
+    static var less: String { L("Less") }
     /// A page an artist's about part links to, by its own name (the core's `lastFm`, `musicBrainz`).
     static func link(_ page: String) -> String { page == "lastFm" ? "last.fm" : "MusicBrainz" }
-    static let lyrics = "Lyrics"
-    static let repeatMode = "Repeat"
-    static let sort = "Sort"
-    static let output = "Output"
+    static var lyrics: String { L("Lyrics") }
+    static var repeatMode: String { L("Repeat") }
+    static var sort: String { L("Sort") }
+    static var output: String { L("Output") }
 
     // History and the listening stats, from Android's strings.
-    static let listeningStats = "Listening stats"
-    static let clearHistory = "Clear history"
-    static let listening = "Listening"
-    static let whenYouListen = "When you listen"
-    static let topSongs = "Top songs"
-    static let topArtists = "Top artists"
-    static let topAlbums = "Top albums"
-    static let topGenres = "Top genres"
+    static var listeningStats: String { L("Listening stats") }
+    static var clearHistory: String { L("Clear history") }
+    static var listening: String { L("Listening") }
+    static var whenYouListen: String { L("When you listen") }
+    static var topSongs: String { L("Top songs") }
+    static var topArtists: String { L("Top artists") }
+    static var topAlbums: String { L("Top albums") }
+    static var topGenres: String { L("Top genres") }
     /// A listening stats choice, by the core's name (`StatsPeriod`, `StatsSource`).
     static func statsChoice(_ name: String) -> String {
-        ["Week": "Week", "Month": "Month", "Year": "Year", "AllTime": "All time", "Device": "This device", "ServerAccount": "All devices"][name] ?? name
+        ["Week": L("Week"), "Month": L("Month"), "Year": L("Year"), "AllTime": L("All time"), "Device": L("This device"), "ServerAccount": L("All devices")][name] ?? name
     }
     /// Under the play count: the time listened; the server knows none.
-    static func statsHeadline(server: Bool, ms: Int) -> String { server ? "plays on your server account" : "plays · \(Fmt.clock(ms: ms)) listened" }
+    static func statsHeadline(server: Bool, ms: Int) -> String { server ? L("plays on your server account") : LF("plays · %@ listened", Fmt.clock(ms: ms)) }
     /// What the server account's figures are, or why they are missing or old (the core's `ServerHistory`).
     static func statsServerNote(_ h: String?) -> String {
         switch h {
-        case "Unreached": return "Your server didn’t answer. Showing the plays fetched before."
-        case "Unavailable": return "Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login."
-        default: return "Navidrome counts plays from when it was updated to 0.59, without skips or time listened."
+        case "Unreached": return L("Your server didn’t answer. Showing the plays fetched before.")
+        case "Unavailable": return L("Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login.")
+        default: return L("Navidrome counts plays from when it was updated to 0.59, without skips or time listened.")
         }
     }
     /// "Most around 21:00, mostly on Fridays".
     static func statsHabit(hour: Int, weekday: Int?) -> String {
-        let days = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]
-        guard let d = weekday, days.indices.contains(d) else { return "Most around \(hour):00" }
-        return "Most around \(hour):00, mostly on \(days[d])"
+        let days = [L("Mondays"), L("Tuesdays"), L("Wednesdays"), L("Thursdays"), L("Fridays"), L("Saturdays"), L("Sundays")]
+        guard let d = weekday, days.indices.contains(d) else { return LF("Most around %lld:00", hour) }
+        return LF("Most around %lld:00, mostly on %@", hour, days[d])
     }
     /// What a number of the listening stats counts, by the core's `StatKind`.
     static func statKind(_ kind: String) -> String {
-        ["Songs": "songs", "Artists": "artists", "Albums": "albums", "Skips": "skips", "ActiveDays": "active days", "DayStreak": "day streak"][kind] ?? kind
+        ["Songs": L("songs"), "Artists": L("artists"), "Albums": L("albums"), "Skips": L("skips"), "ActiveDays": L("active days"), "DayStreak": L("day streak")][kind] ?? kind
     }
 
     // The queue, from Android's strings.xml.
-    static let queue = "Queue"
-    static let history = "History"
-    static let upNext = "Playing next"
-    static func queueFrom(_ album: String) -> String { "From \(album)" }
-    static let clear = "Clear"
-    static let remove = "Remove"
-    static let undo = "Undo"
-    static func queueRemoved(_ title: String) -> String { "Removed “\(title)”" }
-    static func queueCleared(_ count: Int) -> String { count == 1 ? "Cleared 1 song" : "Cleared \(count) songs" }
+    static var queue: String { L("Queue") }
+    static var history: String { L("History") }
+    static var upNext: String { L("Playing next") }
+    static func queueFrom(_ album: String) -> String { LF("From %@", album) }
+    static var clear: String { L("Clear") }
+    static var remove: String { L("Remove") }
+    static var undo: String { L("Undo") }
+    static func queueRemoved(_ title: String) -> String { LF("Removed “%@”", title) }
+    static func queueCleared(_ count: Int) -> String { LP("queue_cleared", count, "Cleared %d song", "Cleared %d songs") }
 
     // About, from Android's strings.xml.
-    static let licences = "Licenses"
-    static let supportTitle = "Support nori"
-    static let supportLine = "nori is and always will be free."
-    static let supportAmount = "Amount"
-    static let supportOther = "Other"
-    static let supportEveryMonth = "Every month"
-    static let supportCurrency = "Currency"
-    static let supportChoose = "Choose an amount"
-    static func supportGive(_ amount: String, monthly: Bool) -> String { monthly ? "Give \(amount) a month" : "Give \(amount)" }
-    static func supportLeast(_ amount: String) -> String { "At least \(amount)" }
-    static func supportMost(_ amount: String) -> String { "At most \(amount)" }
-    static let supportMonthly = "Monthly support"
-    static let supportMonthlyOn = "On"
-    static func supportEnds(_ day: String) -> String { "Ends \(day)" }
-    static let supportCard = "Card and receipts"
-    static let supportStop = "Stop"
-    static let supportKeep = "Keep going"
-    static func supportThanksMonths(_ n: Int) -> String { n == 1 ? "Thank you for a month of support." : "Thank you for \(n) months of support." }
-    static let supportThanks = "Thank you"
-    static let supportInSafari = "Finish in Safari, or scan to pay on your phone"
-    static let supportOtherCurrency = "Your monthly support is in another currency"
-    static let supportFailed = "The support service didn't answer"
-    static let freeSoftware = "nori is free software"
-    static let rustCore = "Rust core"
-    static let fontsAndData = "Fonts and data"
-    static let noLicenceText = "No license text to reproduce."
-    static let licenceUnreadable = "The license text could not be read."
+    static var licences: String { L("Licenses") }
+    static var supportTitle: String { L("Support nori") }
+    static var supportLine: String { L("nori is and always will be free.") }
+    static var supportAmount: String { L("Amount") }
+    static var supportOther: String { L("Other") }
+    static var supportEveryMonth: String { L("Every month") }
+    static var supportCurrency: String { L("Currency") }
+    static var supportChoose: String { L("Choose an amount") }
+    static func supportGive(_ amount: String, monthly: Bool) -> String { monthly ? LF("Give %@ a month", amount) : LF("Give %@", amount) }
+    static func supportLeast(_ amount: String) -> String { LF("At least %@", amount) }
+    static func supportMost(_ amount: String) -> String { LF("At most %@", amount) }
+    static var supportMonthly: String { L("Monthly support") }
+    static var supportMonthlyOn: String { L("On") }
+    static func supportEnds(_ day: String) -> String { LF("Ends %@", day) }
+    static var supportCard: String { L("Card and receipts") }
+    static var supportStop: String { L("Stop") }
+    static var supportKeep: String { L("Keep going") }
+    static func supportThanksMonths(_ n: Int) -> String { LP("support_thanks_months", n, "Thank you for a month of support.", "Thank you for %d months of support.") }
+    static var supportThanks: String { L("Thank you") }
+    static var supportInSafari: String { L("Finish in Safari, or scan to pay on your phone") }
+    static var supportOtherCurrency: String { L("Your monthly support is in another currency") }
+    static var supportFailed: String { L("The support service didn't answer") }
+    static var freeSoftware: String { L("nori is free software") }
+    static var rustCore: String { L("Rust core") }
+    static var fontsAndData: String { L("Fonts and data") }
+    static var noLicenceText: String { L("No license text to reproduce.") }
+    static var licenceUnreadable: String { L("The license text could not be read.") }
 
     // The song menu, from Android's strings.xml (menu_*, said_*, sleep_choice_*).
-    static let addToPlaylist = "Add to playlist"
-    static let newPlaylist = "New playlist"
-    static let create = "Create"
-    static let cancel = "Cancel"
-    static let sortBy = "Sort by"
-    static let sleepTimer = "Sleep timer"
-    static let detailsTitle = "Details"
-    static let excludedFromMixes = "Excluded from mixes"
-    static let backInMixes = "Back in mixes"
-    static let serverDownloading = "The server is downloading it into your library"
-    static let removeFromPlaylist = "Remove from playlist"
-    static let moveUp = "Move up"
-    static let moveDown = "Move down"
-    static func addedToPlaylist(_ name: String) -> String { "Added to \(name)" }
+    static var addToPlaylist: String { L("Add to playlist") }
+    static var newPlaylist: String { L("New playlist") }
+    static var create: String { L("Create") }
+    static var cancel: String { L("Cancel") }
+    static var sortBy: String { L("Sort by") }
+    static var sleepTimer: String { L("Sleep timer") }
+    static var detailsTitle: String { L("Details") }
+    static var excludedFromMixes: String { L("Excluded from mixes") }
+    static var backInMixes: String { L("Back in mixes") }
+    static var serverDownloading: String { L("The server is downloading it into your library") }
+    static var removeFromPlaylist: String { L("Remove from playlist") }
+    static var moveUp: String { L("Move up") }
+    static var moveDown: String { L("Move down") }
+    static func addedToPlaylist(_ name: String) -> String { LF("Added to %@", name) }
     /// A playlist of one source, `on`, which takes only that source's songs.
-    static func takesOnlyItsSongs(_ name: String, on: String) -> String { "\(name) is on \(on), so it takes only songs from there" }
-    static func playlistCreated(_ name: String) -> String { "Created \(name)" }
-    static func deleteNamed(_ name: String) -> String { "Delete \(name)" }
+    static func takesOnlyItsSongs(_ name: String, on: String) -> String { LF("%@ is on %@, so it takes only songs from there", name, on) }
+    static func playlistCreated(_ name: String) -> String { LF("Created %@", name) }
+    static func deleteNamed(_ name: String) -> String { LF("Delete %@", name) }
 
     /// A song menu line by its code (`nori_ios_song_menu`'s `a`), with the fields it carries.
     static func songAction(_ code: Int, _ item: [String: Any]) -> String {
         switch code {
-        case 0: return item["on"] as? Bool ?? true ? "Add to favorites" : "Remove from favorites"
-        case 1: return "Play next"
-        case 2: return "Add to queue"
+        case 0: return item["on"] as? Bool ?? true ? L("Add to favorites") : L("Remove from favorites")
+        case 1: return L("Play next")
+        case 2: return L("Add to queue")
         case 3: return addToPlaylist
-        case 4: return "Remove download"
-        case 5: return "Stop download"
-        case 6: return "Download"
-        case 7: return "Go to album"
+        case 4: return L("Remove download")
+        case 5: return L("Stop download")
+        case 6: return L("Download")
+        case 7: return L("Go to album")
         case 8:
-            guard item["named"] as? Bool == true, let name = item["name"] as? String else { return "Go to artist" }
-            return "Go to \(name)"
-        case 9: return "Add to library"
-        case 10: return "Sleep timer"
-        case 11: return "Radio"
-        case 13: return item["on"] as? Bool ?? true ? "Exclude from mixes" : "Include in mixes"
-        case 14: return "Share link"
+            guard item["named"] as? Bool == true, let name = item["name"] as? String else { return L("Go to artist") }
+            return LF("Go to %@", name)
+        case 9: return L("Add to library")
+        case 10: return L("Sleep timer")
+        case 11: return L("Radio")
+        case 13: return item["on"] as? Bool ?? true ? L("Exclude from mixes") : L("Include in mixes")
+        case 14: return L("Share link")
         default: return detailsTitle
         }
     }
 
     /// "30 minutes", "End of track", "After 3 songs", or "Off" (all zeros).
     static func sleepChoice(minutes: Int, end: Bool, songs: Int) -> String {
-        if end { return "End of track" }
-        if songs > 0 { return "After \(songs) songs" }
-        if minutes > 0 { return "\(minutes) minutes" }
-        return "Off"
+        if end { return L("End of track") }
+        if songs > 0 { return LF("After %lld songs", songs) }
+        if minutes > 0 { return LF("%lld minutes", minutes) }
+        return L("Off")
     }
 
     /// The details sheet's rows as "Label: value", each only when known (Android's `Say.trackInfo`).
@@ -724,98 +780,98 @@ enum Say {
             (d[k] as? Double).map { String(format: sign ? "%+.\(places)f" : "%.\(places)f", $0) }
         }
         let artists = (d["artists"] as? [String] ?? []).joined(separator: ", ")
-        let track = [number("disc").map { "disc \($0)" }, number("track").map { "track \($0)" }].compactMap { $0 }.joined(separator: ", ")
+        let track = [number("disc").map { LF("disc %lld", $0) }, number("track").map { LF("track %lld", $0) }].compactMap { $0 }.joined(separator: ", ")
         let format = [text("suffix")?.uppercased(), text("type")].compactMap { $0 }.joined(separator: " · ")
         let quality = Fmt.quality(suffix: "", kbps: number("kbps") ?? 0, hz: number("hz") ?? 0, bits: number("bits") ?? 0)
-        let gain = [fixed("trackGain", 2, true).map { "track \($0) dB" }, fixed("albumGain", 2, true).map { "album \($0) dB" },
-                    fixed("peak", 3, false).map { "peak \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        let gain = [fixed("trackGain", 2, true).map { LF("track %@ dB", $0) }, fixed("albumGain", 2, true).map { LF("album %@ dB", $0) },
+                    fixed("peak", 3, false).map { LF("peak %@", $0) }].compactMap { $0 }.joined(separator: " · ")
         let rows: [(String, String?)] = [
-            ("Title", text("title")),
-            ("Artist", artists.isEmpty ? text("artist") : artists),
-            ("Album", text("album")),
-            ("Track", track),
-            ("Year", number("year").map(String.init)),
-            ("Genre", text("genre")),
-            ("Duration", number("seconds").map { Fmt.clock(ms: $0 * 1000) }),
-            ("Format", format),
-            ("Quality", quality),
-            ("Size", number("bytes").map(Fmt.bytes)),
-            ("ReplayGain", gain),
-            ("BPM", number("bpm").map(String.init)),
-            ("Plays (server)", number("plays").map(String.init)),
-            ("Last played", text("played").map { String($0.prefix(16)).replacingOccurrences(of: "T", with: " ") }),
-            ("Added", text("added").map { String($0.prefix(10)) }),
-            ("Path", text("path")),
-            ("MusicBrainz", text("mbid")),
-            ("Comment", text("comment")),
-            ("Id", text("id")),
+            (L("Title"), text("title")),
+            (L("Artist"), artists.isEmpty ? text("artist") : artists),
+            (L("Album"), text("album")),
+            (L("Track"), track),
+            (L("Year"), number("year").map(String.init)),
+            (L("Genre"), text("genre")),
+            (L("Duration"), number("seconds").map { Fmt.clock(ms: $0 * 1000) }),
+            (L("Format"), format),
+            (L("Quality"), quality),
+            (L("Size"), number("bytes").map(Fmt.bytes)),
+            (L("ReplayGain"), gain),
+            (L("BPM"), number("bpm").map(String.init)),
+            (L("Plays (server)"), number("plays").map(String.init)),
+            (L("Last played"), text("played").map { String($0.prefix(16)).replacingOccurrences(of: "T", with: " ") }),
+            (L("Added"), text("added").map { String($0.prefix(10)) }),
+            (L("Path"), text("path")),
+            (L("MusicBrainz"), text("mbid")),
+            (L("Comment"), text("comment")),
+            (L("Id"), text("id")),
         ]
-        return rows.compactMap { label, v in v.flatMap { $0.isEmpty ? nil : "\(label): \($0)" } }.joined(separator: "\n")
+        return rows.compactMap { label, v in v.flatMap { $0.isEmpty ? nil : LF("%@: %@", label, $0) } }.joined(separator: "\n")
     }
 
     // Remote control, from Android's strings_ui.xml (devices_*).
-    static let playOn = "Play on"
-    static let thisIPod = "This iPod"
-    static let volume = "Volume"
-    static let deviceIdle = "Idle"
-    static func playingOn(_ device: String) -> String { "Playing on \(device)" }
+    static var playOn: String { L("Play on") }
+    static var thisIPod: String { L("This iPod") }
+    static var volume: String { L("Volume") }
+    static var deviceIdle: String { L("Idle") }
+    static func playingOn(_ device: String) -> String { LF("Playing on %@", device) }
 
     // Jams, from the desktop's words.rs (jam_*).
-    static let jamGuest = "Jam"
-    static let joinJam = "Join a Jam"
-    static let joinJamHow = "Paste the invite link the host sent you."
-    static let inviteLink = "Invite link"
-    static let join = "Join"
-    static let joining = "Joining…"
-    static let notAnInvite = "That is not a jam invite. Paste the whole link the host sent you."
-    static let ownJam = "That's your own jam"
-    static let jamInviteEnded = "This jam has ended"
+    static var jamGuest: String { L("Jam") }
+    static var joinJam: String { L("Join a Jam") }
+    static var joinJamHow: String { L("Paste the invite link the host sent you.") }
+    static var inviteLink: String { L("Invite link") }
+    static var join: String { L("Join") }
+    static var joining: String { L("Joining…") }
+    static var notAnInvite: String { L("That is not a jam invite. Paste the whole link the host sent you.") }
+    static var ownJam: String { L("That's your own jam") }
+    static var jamInviteEnded: String { L("This jam has ended") }
     static func jamJoinFailed(_ kind: Int32, code: Int32, detail: String) -> String {
         switch kind {
         case NORI_JAM_OWN: return ownJam
         case NORI_JAM_INVALID_INVITE: return notAnInvite
-        case NORI_JAM_UNSUPPORTED_RELAY: return "This server does not support the nori jam relay."
-        case NORI_JAM_BROWSER_LAN: return "Local network jams require the nori app."
-        case NORI_JAM_INVALID_REPLY: return "The jam host returned an invalid reply."
-        case NORI_JAM_LOCAL: return "Could not set up the local jam connection."
-        default: return failure(code, detail, during: "Could not join the jam")
+        case NORI_JAM_UNSUPPORTED_RELAY: return L("This server does not support the nori jam relay.")
+        case NORI_JAM_BROWSER_LAN: return L("Local network jams require the nori app.")
+        case NORI_JAM_INVALID_REPLY: return L("The jam host returned an invalid reply.")
+        case NORI_JAM_LOCAL: return L("Could not set up the local jam connection.")
+        default: return failure(code, detail, during: L("Could not join the jam"))
         }
     }
-    static let leaveJam = "Leave"
-    static let jamLeft = "You left the jam"
-    static let curveOffered = "Tune the sound for these headphones?"
-    static let curveApplied = "Sound tuned for these headphones"
-    static let curveApply = "Apply"
-    static let curveNotNow = "Not Now"
-    static let curveUndo = "Undo"
-    static let curveKeep = "Keep"
-    static func analysisOfferTitle(_ n: Int) -> String { n == 1 ? "Analyze 1 downloaded song?" : "Analyze \(n) downloaded songs?" }
+    static var leaveJam: String { L("Leave") }
+    static var jamLeft: String { L("You left the jam") }
+    static var curveOffered: String { L("Tune the sound for these headphones?") }
+    static var curveApplied: String { L("Sound tuned for these headphones") }
+    static var curveApply: String { L("Apply") }
+    static var curveNotNow: String { L("Not Now") }
+    static var curveUndo: String { L("Undo") }
+    static var curveKeep: String { L("Keep") }
+    static func analysisOfferTitle(_ n: Int) -> String { LP("analysis_offer_title", n, "Analyze %d downloaded song?", "Analyze %d downloaded songs?") }
     /// Why, then the time (the core rounds it) and the battery it takes.
     static func analysisOfferText(minutes: Int, changed: Bool) -> String {
-        let why = changed ? "AutoMix's analysis changed in this update." : "AutoMix mixes songs best once they're analyzed."
-        let time = minutes == 0 ? "under a minute" : minutes < 60 ? "about \(minutes) min" : minutes % 60 == 0 ? "about \(minutes / 60) h" : "about \(minutes / 60) h \(minutes % 60) min"
-        return "\(why) It takes \(time) and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays."
+        let why = changed ? L("AutoMix's analysis changed in this update.") : L("AutoMix mixes songs best once they're analyzed.")
+        let time = minutes == 0 ? L("under a minute") : minutes < 60 ? LF("about %lld min", minutes) : minutes % 60 == 0 ? LF("about %lld h", minutes / 60) : LF("about %lld h %lld min", minutes / 60, minutes % 60)
+        return LF("%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays.", why, time)
     }
-    static let analysisOfferYes = "Analyze"
-    static let analysisOfferNo = "Not Now"
-    static func jamEnded(_ host: String) -> String { host.isEmpty ? "The jam ended" : "\(host) ended the jam" }
-    static let listenHere = "Listen Here"
-    static let playingHere = "Playing Here"
-    static let youAskedFor = "You Asked For"
-    static let asked = "Asked"
-    static func jamOf(_ host: String) -> String { "\(host)’s Jam" }
-    static func listening(_ n: Int) -> String { n == 0 ? "no one yet" : "\(n) listening" }
+    static var analysisOfferYes: String { L("Analyze") }
+    static var analysisOfferNo: String { L("Not Now") }
+    static func jamEnded(_ host: String) -> String { host.isEmpty ? L("The jam ended") : LF("%@ ended the jam", host) }
+    static var listenHere: String { L("Listen Here") }
+    static var playingHere: String { L("Playing Here") }
+    static var youAskedFor: String { L("You Asked For") }
+    static var asked: String { L("Asked") }
+    static func jamOf(_ host: String) -> String { LF("%@’s Jam", host) }
+    static func listening(_ n: Int) -> String { n == 0 ? L("no one yet") : LF("%lld listening", n) }
     /// The jam on the player: "Jam · Desk · 2 listening".
-    static func jamStrip(_ host: String, _ n: Int) -> String { "Jam · \(host) · \(listening(n))" }
+    static func jamStrip(_ host: String, _ n: Int) -> String { LF("Jam · %@ · %@", host, listening(n)) }
     /// A jam guest paused its own listening; play joins the jam again.
-    static let jamPausedHere = "Paused here · Jam still playing"
-    static func waitingFor(_ host: String) -> String { "Waiting for \(host)" }
+    static var jamPausedHere: String { L("Paused here · Jam still playing") }
+    static func waitingFor(_ host: String) -> String { LF("Waiting for %@", host) }
     /// Why a guest who asked to listen along does not, by `nori_ios_jam` listening code.
     static func jamAlong(_ code: Int) -> String? {
         switch code {
-        case 2: return "The host doesn't let guests listen along right now. You can still ask for songs."
-        case 3: return "This server doesn't let guests listen along. You can still ask for songs."
-        case 4: return "The host's songs don't play on this device: it's on another network. You can still ask for songs."
+        case 2: return L("The host doesn't let guests listen along right now. You can still ask for songs.")
+        case 3: return L("This server doesn't let guests listen along. You can still ask for songs.")
+        case 4: return L("The host's songs don't play on this device: it's on another network. You can still ask for songs.")
         default: return nil
         }
     }
@@ -823,40 +879,40 @@ enum Say {
     /// A device's answer to the last thing asked of it, by `nori_ios_remote_devices` refusal code.
     static func refused(_ code: Int) -> String? {
         switch code {
-        case 1: return "The queue changed there. Try again."
-        case 2: return "That device said no."
-        case 3: return "That is no longer there."
-        case 4: return "Too many songs waiting."
-        case 5: return "That device plays from another source."
-        case 6: return "Its songs are files on one device and play only there."
+        case 1: return L("The queue changed there. Try again.")
+        case 2: return L("That device said no.")
+        case 3: return L("That is no longer there.")
+        case 4: return L("Too many songs waiting.")
+        case 5: return L("That device plays from another source.")
+        case 6: return L("Its songs are files on one device and play only there.")
         default: return nil
         }
     }
 
     // The Sound page, from Android's strings.xml (devices, output_*, device_*, autoeq_*).
-    static let sound = "Sound"
-    static let devices = "Devices"
-    static let playingNow = "Playing now"
-    static let automatic = "Automatic"
-    static let flat = "Flat"
-    static let noProcessing = "No processing"
-    static let leaveAsIs = "Leave as is"
-    static let savedProfile = "Saved profile"
-    static let forgetDevice = "Forget this device"
-    static let headphonePresets = "Headphone presets"
-    static let autoeqCurves = "AutoEQ curves"
-    static let autoeqAbout = "AutoEQ measures headphones and publishes a correction curve for each: 850 kB from github.com, then searched on this iPod."
-    static let downloadTheList = "Download the list"
-    static let refreshList = "Refresh list"
-    static let autoeqNoCurve = "AutoEQ has no curve for that one, so it's left out of the list from now on."
-    static let nothingMatches = "Nothing matches"
-    static let failed = "Failed"
+    static var sound: String { L("Sound") }
+    static var devices: String { L("Devices") }
+    static var playingNow: String { L("Playing now") }
+    static var automatic: String { L("Automatic") }
+    static var flat: String { L("Flat") }
+    static var noProcessing: String { L("No processing") }
+    static var leaveAsIs: String { L("Leave as is") }
+    static var savedProfile: String { L("Saved profile") }
+    static var forgetDevice: String { L("Forget this device") }
+    static var headphonePresets: String { L("Headphone presets") }
+    static var autoeqCurves: String { L("AutoEQ curves") }
+    static var autoeqAbout: String { L("AutoEQ measures headphones and publishes a correction curve for each: 850 kB from github.com, then searched on this iPod.") }
+    static var downloadTheList: String { L("Download the list") }
+    static var refreshList: String { L("Refresh list") }
+    static var autoeqNoCurve: String { L("AutoEQ has no curve for that one, so it's left out of the list from now on.") }
+    static var nothingMatches: String { L("Nothing matches") }
+    static var failed: String { L("Failed") }
 
-    static func autoeqSearch(_ n: Int) -> String { "Search \(n) headphones" }
-    static func autoeqApplied(_ name: String) -> String { "Applied \(name). The equalizer screen now holds that curve." }
+    static func autoeqSearch(_ n: Int) -> String { LF("Search %lld headphones", n) }
+    static func autoeqApplied(_ name: String) -> String { LF("Applied %@. The equalizer screen now holds that curve.", name) }
     /// Who measured it, the form and the target, whichever are known.
     static func autoeqCaption(_ c: Curve) -> String { [c.source, c.form, c.target].filter { !$0.isEmpty }.joined(separator: " · ") }
-    static func autoeqShort(_ c: Curve) -> String { "\(c.source) · \(c.form)" }
+    static func autoeqShort(_ c: Curve) -> String { LF("%@ · %@", c.source, c.form) }
 
     /// Where a device is plugged in, when worth saying, by `nori_ios_devices` port code.
     static func outputKind(port: Int) -> String? {
@@ -868,23 +924,23 @@ enum Say {
     }
 
     /// What the output button says to VoiceOver: "Output: Wired headphones".
-    static func outputDescription(port: Int, name: String?) -> String { "Output: " + outputLabel(port: port, name: name) }
+    static func outputDescription(port: Int, name: String?) -> String { LF("Output: %@", outputLabel(port: port, name: name)) }
 
     /// A device's name: its own, or the app's for one without. The iPod has no phone speaker.
     static func outputName(port: Int, name: String?) -> String {
         switch port {
-        case 0: return "Speaker"
-        case 1: return "Wired headphones"
+        case 0: return L("Speaker")
+        case 1: return L("Wired headphones")
         case 2: return name ?? "DAC"
-        case 3: return name ?? "device"
-        default: return name ?? "Other output"
+        case 3: return name ?? L("device")
+        default: return name ?? L("Other output")
         }
     }
 
     /// "Bluetooth: Buds", "Wired headphones".
     static func outputLabel(port: Int, name: String?) -> String {
         let named = outputName(port: port, name: name)
-        return outputKind(port: port).map { "\($0): \(named)" } ?? named
+        return outputKind(port: port).map { LF("%@: %@", $0, named) } ?? named
     }
 
     /// The sound a device gets, by `nori_ios_devices` choice code.
@@ -901,15 +957,15 @@ enum Say {
     /// The line under a fixed choice in a device's page.
     static func choiceDetail(code: Int, autoApply: Bool) -> String {
         switch code {
-        case 0: return autoApply ? "Uses a matching AutoEQ curve when one is known" : "Offers a matching AutoEQ curve when one is known"
-        case 1: return "Nothing switches and nothing is offered"
-        case 2: return "The equalizer off on this device"
-        default: return "No equalizer or effects on this device"
+        case 0: return autoApply ? L("Uses a matching AutoEQ curve when one is known") : L("Offers a matching AutoEQ curve when one is known")
+        case 1: return L("Nothing switches and nothing is offered")
+        case 2: return L("The equalizer off on this device")
+        default: return L("No equalizer or effects on this device")
         }
     }
 
     static func deviceIntro(kind: String?) -> String {
-        "What music played through \(kind.map { "this \($0) device" } ?? "this") sounds like. It switches by itself whenever the device connects."
+        LF("What music played through %@ sounds like. It switches by itself whenever the device connects.", kind.map { LF("this %@ device", $0) } ?? L("this"))
     }
 
     /// Rows shown only while the setting they refine is on, as on Android: how autofill chooses, only
@@ -921,16 +977,16 @@ enum Say {
     /// A setting's value in words; the few whose names say too little have their own.
     static func choice(_ name: String, _ value: String) -> String {
         switch (name, value) {
-        case ("autoFill", "OFF"): return "Stop"
-        case ("autoFill", "SONGS"): return "Add songs"
-        case ("autoFill", "ALBUMS"): return "Add albums"
-        case ("replayGain", "TRACK"): return "Song"
-        case ("autoFillBasis", "SIMILAR"): return "Similar music"
-        case ("autoFillBasis", "ARTIST"): return "The same artist"
-        case ("autoFillBasis", "GENRE"): return "The same genre"
-        case ("autoFillBasis", "ERA"): return "The same era"
-        case ("autoMix", "DJ"), ("autoMix", "Dj"): return "DJ"
-        case ("swipeRight", "NONE"), ("swipeLeft", "NONE"): return "Nothing"
+        case ("autoFill", "OFF"): return L("Stop")
+        case ("autoFill", "SONGS"): return L("Add songs")
+        case ("autoFill", "ALBUMS"): return L("Add albums")
+        case ("replayGain", "TRACK"): return L("Song")
+        case ("autoFillBasis", "SIMILAR"): return L("Similar music")
+        case ("autoFillBasis", "ARTIST"): return L("The same artist")
+        case ("autoFillBasis", "GENRE"): return L("The same genre")
+        case ("autoFillBasis", "ERA"): return L("The same era")
+        case ("autoMix", "DJ"), ("autoMix", "Dj"): return L("DJ")
+        case ("swipeRight", "NONE"), ("swipeLeft", "NONE"): return L("Nothing")
         case ("swipeRight", "QUEUE"), ("swipeLeft", "QUEUE"): return addToQueue
         case ("swipeRight", "PLAY_NEXT"), ("swipeLeft", "PLAY_NEXT"): return playNext
         case ("swipeRight", "FAVOURITE"), ("swipeLeft", "FAVOURITE"): return favorite
@@ -941,8 +997,8 @@ enum Say {
 
     static func choice(_ value: String) -> String {
         switch value {
-        case "true": return "On"
-        case "false": return "Off"
+        case "true": return L("On")
+        case "false": return L("Off")
         default:
             // Enum names come camel-cased or in capitals: "EqualPower" → "Equal power", "OFF" → "Off".
             // A word starts only where a lower-case letter meets a capital.
@@ -953,7 +1009,7 @@ enum Say {
                 out += out.isEmpty ? String(ch).uppercased() : String(ch).lowercased()
                 previous = ch
             }
-            return out
+            return L(out)
         }
     }
 }
@@ -968,15 +1024,15 @@ enum Fmt {
     static func clock(ms: Int) -> String {
         let s = max(0, ms / 1000)
         let (h, m, sec) = (s / 3600, (s / 60) % 60, s % 60)
-        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
+        return h > 0 ? String(format: L("%d:%02d:%02d"), h, m, sec) : String(format: L("%d:%02d"), m, sec)
     }
 
     /// "42 min", "1 hr 5 min".
     static func length(seconds: Int) -> String {
         let m = (seconds + 30) / 60
-        if m < 60 { return "\(m) min" }
+        if m < 60 { return LF("%lld min", m) }
         let (h, rest) = (m / 60, m % 60)
-        return rest == 0 ? "\(h) hr" : "\(h) hr \(rest) min"
+        return rest == 0 ? LF("%lld hr", h) : LF("%lld hr %lld min", h, rest)
     }
 
     static func bytes(_ n: Int) -> String {
@@ -987,12 +1043,12 @@ enum Fmt {
     static func quality(suffix: String, kbps: Int, hz: Int, bits: Int) -> String {
         var parts: [String] = []
         if !suffix.isEmpty { parts.append(suffix.uppercased()) }
-        if bits > 0 { parts.append("\(bits)-bit") }
+        if bits > 0 { parts.append(LF("%lld-bit", bits)) }
         if hz > 0 {
             let k = Double(hz) / 1000
-            parts.append(k == k.rounded() ? "\(Int(k)) kHz" : String(format: "%.1f kHz", k))
+            parts.append(k == k.rounded() ? LF("%lld kHz", Int(k)) : LF("%.1f kHz", k))
         }
-        if bits == 0 && kbps > 0 { parts.append("\(kbps) kbps") }
+        if bits == 0 && kbps > 0 { parts.append(LF("%lld kbps", kbps)) }
         return parts.joined(separator: " · ")
     }
 }

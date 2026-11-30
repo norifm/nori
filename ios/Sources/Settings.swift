@@ -209,12 +209,22 @@ final class AppearancePage: CardsPage {
     }
 
     private func lay() {
+        let langChips = ChipStrip(spacing: 2, fit: true)
+        let currentLang = SettingsPage.value("language") ?? "SYSTEM"
+        langChips.set(Say.languageCodes.map(Say.languageChoice), chosen: Say.languageCodes.firstIndex(of: currentLang) ?? 0)
+        langChips.picked = { [weak self] i in
+            let v = Say.languageCodes[i]
+            _ = "language".withCString { n in v.withCString { val in nori_ios_set(n, val) } }
+            Say.refreshLanguage()
+            (UIApplication.shared.delegate as? AppDelegate)?.restyle(showing: AppearancePage())
+            _ = self
+        }
         let rows = GroupCard([GroupRow(Say.homeRows, chevron: true) { [weak self] in
             self?.navigationController?.pushViewController(HomeRowsPage(), animated: true)
         }])
         let between = UIView()
         between.heightAnchor.constraint(equalToConstant: 10).isActive = true
-        set(AppearancePage.controls { [weak self] in self?.change(mode: $0, season: $1) } + [between, rows])
+        set(AppearancePage.controls { [weak self] in self?.change(mode: $0, season: $1) } + [GroupLabel(Say.language), AppearancePage.modeRow(langChips), between, rows])
     }
 
     /// The `theme` setting's chips, then the season's tiles (the one worn ringed) and following the calendar

@@ -53,12 +53,12 @@ pub fn tabs(head: Rect) -> Vec<(View, Rect)> {
 
 /// A tab's name: the library's sections share one.
 pub fn tab_name(v: View) -> &'static str {
-    match v {
+    crate::i18n_gen::tr(match v {
         View::Home | View::Login => "Home",
         View::Settings | View::Equalizer | View::Support => "Settings",
         View::Search => "Search",
         _ => "Library",
-    }
+    })
 }
 
 /// The two lines of the song playing, their pieces by how wide they are.

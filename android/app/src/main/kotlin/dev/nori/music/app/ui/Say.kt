@@ -281,6 +281,7 @@ class Say(private val r: Resources) {
     val removeRule: String = r.getString(R.string.remove_rule)
     val addRule: String = r.getString(R.string.add_rule)
     val sortBy: String = r.getString(R.string.sort_by)
+    fun sortByOrder(order: String): String = r.getString(R.string.sort_by_order, order)
     val rules: String = r.getString(R.string.smart_rules)
     val order: String = r.getString(R.string.smart_order)
     val descending: String = r.getString(R.string.descending)
@@ -1555,17 +1556,31 @@ class Say(private val r: Resources) {
         /** Counts up to this are made once and kept. */
         private const val COUNTS = 512
 
+        private val revision = androidx.compose.runtime.mutableIntStateOf(0)
         @Volatile private var res: Resources? = null
         @Volatile private var made: Say? = null
+
+        /** Context wrapped with the resolved UI locale so both `Say` and `stringResource` update live. */
+        fun localizedContext(base: android.content.Context, language: dev.nori.music.ffi.settings.Language): android.content.Context {
+            val tag = dev.nori.music.ffi.settings.resolveLanguage(language, java.util.Locale.getDefault().toLanguageTag())
+            val locale = java.util.Locale.forLanguageTag(tag)
+            val cfg = android.content.res.Configuration(base.resources.configuration)
+            cfg.setLocale(locale)
+            return base.createConfigurationContext(cfg)
+        }
 
         /** The app's resources, once at start and again when the locale changes: the words are read anew. */
         fun use(r: Resources) {
             res = r
             made = null
+            revision.intValue++
         }
 
         /** The words in the app's locale now. */
-        val current: Say get() = made ?: Say(checkNotNull(res) { "Say.use was not called" }).also { made = it }
+        val current: Say get() {
+            revision.intValue
+            return made ?: Say(checkNotNull(res) { "Say.use was not called" }).also { made = it }
+        }
     }
 }
 

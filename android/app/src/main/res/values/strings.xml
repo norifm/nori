@@ -160,6 +160,11 @@
     <string name="settings_theme_light">Day</string>
     <string name="settings_theme_dark">Night</string>
     <string name="settings_theme_midnight">Midnight</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_language_system">System</string>
+    <string name="settings_language_en" translatable="false">English</string>
+    <string name="settings_language_es" translatable="false">Español</string>
+    <string name="settings_language_pl" translatable="false">Polski</string>
     <string name="settings_season">Season</string>
     <string name="settings_season_follow">Follow the calendar</string>
     <string name="settings_season_spring">Spring</string>

@@ -1,11 +1,28 @@
 //! User-facing wording for numbers and errors (mirrors the terminal's text.rs).
 
+use crate::i18n_gen::{tr, tr_plural};
 use nori_core::numbers;
 use nori_core::pages::{ReleaseGroup, ReleaseKind};
 use nori_core::profiles::CurveNotice;
 use nori_core::settings::ServerKind;
 use nori_core::transport::{FailureKind, NetError};
 use nori_core::Song;
+
+/// Fills named placeholders in a translated template.
+pub(crate) fn message(template: &str, values: &[(&str, String)]) -> String {
+    let mut result = String::with_capacity(template.len());
+    for part in template.split_inclusive('}') {
+        if let Some((prefix, name)) = part.rsplit_once('{') {
+            if let Some((_, value)) = values.iter().find(|(key, _)| name.strip_suffix('}') == Some(*key)) {
+                result.push_str(prefix);
+                result.push_str(value);
+                continue;
+            }
+        }
+        result.push_str(part);
+    }
+    result
+}
 
 /// What the desktop says of a kind of profile (nori-core's providers): the only words a provider needs
 /// here.
@@ -24,18 +41,18 @@ pub struct ProviderWords {
 /// The words of `kind`; `plugin_name` is a plugin kind's name in its own words.
 pub fn provider(kind: &ServerKind, plugin_name: Option<String>) -> ProviderWords {
     match kind {
-        ServerKind::Subsonic => ProviderWords { name: "OpenSubsonic".into(), note: "", add: "Sign In".into(), no_user: "API key" },
+        ServerKind::Subsonic => ProviderWords { name: "OpenSubsonic".into(), note: "", add: tr("Sign In").into(), no_user: tr("API key") },
         ServerKind::Plugin { id } => {
             let name = plugin_name.unwrap_or_else(|| id.clone());
-            ProviderWords { add: format!("Add {name}"), name, note: "From a plugin.", no_user: "No account" }
+            ProviderWords { add: tr("Add {name}").replace("{name}", &name.to_string()), name, note: tr("From a plugin."), no_user: tr("No account") }
         }
-        ServerKind::Local => ProviderWords { name: "Local files".into(), note: "", add: "Add Local files".into(), no_user: "On this computer" },
+        ServerKind::Local => ProviderWords { name: tr("Local files").into(), note: "", add: tr("Add Local files").into(), no_user: tr("On this computer") },
     }
 }
 
 /// The words of `kind`, a plugin's named in its own words.
 pub fn provider_of(kinds: &nori_core::providers::Kinds, kind: &ServerKind) -> ProviderWords {
-    provider(kind, kinds.plugin_name(kind.clone(), "en".into()))
+    provider(kind, kinds.plugin_name(kind.clone(), crate::i18n_gen::language().into()))
 }
 
 /// A scrobbling account's service.
@@ -50,7 +67,7 @@ pub fn scrobbler(kind: nori_core::settings::ScrobblerKind) -> &'static str {
 /// What a `kind` account costs, where it does.
 pub fn scrobbler_cost(kind: nori_core::settings::ScrobblerKind) -> &'static str {
     match kind {
-        nori_core::settings::ScrobblerKind::LastFm => "Needs Last.fm Pro",
+        nori_core::settings::ScrobblerKind::LastFm => tr("Needs Last.fm Pro"),
         nori_core::settings::ScrobblerKind::ListenBrainz | nori_core::settings::ScrobblerKind::LibreFm => "",
     }
 }
@@ -58,8 +75,8 @@ pub fn scrobbler_cost(kind: nori_core::settings::ScrobblerKind) -> &'static str 
 /// The link to where a `kind` account's form finds what it asks (`scrobbler_help_page`).
 pub fn scrobbler_help(kind: nori_core::settings::ScrobblerKind) -> &'static str {
     match nori_core::scrobblers::scrobbler_help_page(kind).map(|_| kind) {
-        Some(nori_core::settings::ScrobblerKind::LastFm) => "Get an API key",
-        Some(_) => "Get your token",
+        Some(nori_core::settings::ScrobblerKind::LastFm) => tr("Get an API key"),
+        Some(_) => tr("Get your token"),
         None => "",
     }
 }
@@ -67,8 +84,8 @@ pub fn scrobbler_help(kind: nori_core::settings::ScrobblerKind) -> &'static str 
 /// What a `kind` account's address is for.
 pub fn scrobbler_address_hint(kind: nori_core::settings::ScrobblerKind) -> &'static str {
     match kind {
-        nori_core::settings::ScrobblerKind::ListenBrainz => "Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address.",
-        nori_core::settings::ScrobblerKind::LibreFm => "Empty for Libre.fm. Another GNU FM server: its API address.",
+        nori_core::settings::ScrobblerKind::ListenBrainz => tr("Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address."),
+        nori_core::settings::ScrobblerKind::LibreFm => tr("Empty for Libre.fm. Another GNU FM server: its API address."),
         nori_core::settings::ScrobblerKind::LastFm => "",
     }
 }
@@ -81,89 +98,67 @@ pub fn scrobbler_detail(a: &nori_core::settings::SavedScrobbler) -> String {
 /// Why a scrobbling account didn't sign in.
 pub fn scrobbler_failure(e: &NetError) -> &'static str {
     match e {
-        NetError::Transport { kind: FailureKind::Timeout, .. } => "The scrobbling service did not answer in time. Try again.",
-        NetError::Transport { .. } => "Could not reach the scrobbling service. Check your connection.",
-        NetError::Api { code: 4, .. } | NetError::Http { status: 401 | 403 } => "The service refused the sign-in. Check your token or account credentials.",
-        NetError::Api { code: 10 | 13, .. } => "Check your Last.fm API key and shared secret.",
-        NetError::Api { code: 14, .. } => "Allow nori on Last.fm before finishing sign-in.",
-        NetError::Api { code: 15, .. } => "Your Last.fm approval expired. Start sign-in again.",
-        NetError::Api { code: 29, .. } | NetError::Http { status: 429 } => "Too many sign-in attempts. Try again later.",
-        NetError::Parse { .. } => "The service sent an unexpected sign-in response. Check the service address.",
-        _ => "Could not sign in to the scrobbling service. Try again later.",
+        NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The scrobbling service did not answer in time. Try again."),
+        NetError::Transport { .. } => tr("Could not reach the scrobbling service. Check your connection."),
+        NetError::Api { code: 4, .. } | NetError::Http { status: 401 | 403 } => tr("The service refused the sign-in. Check your token or account credentials."),
+        NetError::Api { code: 10 | 13, .. } => tr("Check your Last.fm API key and shared secret."),
+        NetError::Api { code: 14, .. } => tr("Allow nori on Last.fm before finishing sign-in."),
+        NetError::Api { code: 15, .. } => tr("Your Last.fm approval expired. Start sign-in again."),
+        NetError::Api { code: 29, .. } | NetError::Http { status: 429 } => tr("Too many sign-in attempts. Try again later."),
+        NetError::Parse { .. } => tr("The service sent an unexpected sign-in response. Check the service address."),
+        _ => tr("Could not sign in to the scrobbling service. Try again later."),
     }
 }
 
 pub fn scrobbler_approval_failed(e: &NetError) -> &'static str {
     match e {
-        NetError::Parse { .. } => "Last.fm did not send an approval token. Start sign-in again.",
+        NetError::Parse { .. } => tr("Last.fm did not send an approval token. Start sign-in again."),
         _ => scrobbler_failure(e),
     }
 }
 
 pub const SHOW_ALL: &str = "Show all";
 
-pub const PLUGINS: &str = "Plugins";
-pub const FROM_A_FILE: &str = "From a file";
-pub const INSTALL_FROM_FILE: &str = "Install from file";
 pub const PLUGIN_PATH: &str = "A .noriplugin file or a plugin folder";
+#[cfg(test)]
 pub const NO_PLUGINS: &str = "No plugins installed.";
+#[cfg(test)]
 pub const UPDATES: &str = "Updates";
+#[cfg(test)]
 pub const INSTALLED_LIST: &str = "Installed";
 pub const ALL: &str = "All";
-pub const SEARCH_PLUGINS: &str = "Search plugins";
+#[cfg(test)]
 pub const NONE_FOUND: &str = "No plugins found";
-pub const ABOUT: &str = "About";
 /// The pages an artist's about part links to, by their own names.
 pub const LAST_FM: &str = "last.fm";
 pub const MUSICBRAINZ: &str = "MusicBrainz";
-pub const PLUGIN_MAY: &str = "What it may do";
-pub const PLUGIN_ON: &str = "On";
+#[cfg(test)]
 pub const RESTART: &str = "Restart";
 pub const MOVE_UP: &str = "Move up";
 
 /// A category of plugins, as its page is called.
 pub fn category(c: nori_plugins::Category) -> &'static str {
     match c {
-        nori_plugins::Category::Service => "Services",
-        nori_plugins::Category::Device => "Devices",
-        nori_plugins::Category::Playback => "Playback",
-        nori_plugins::Category::Other => "More",
+        nori_plugins::Category::Service => tr("Services"),
+        nori_plugins::Category::Device => tr("Devices"),
+        nori_plugins::Category::Playback => tr("Playback"),
+        nori_plugins::Category::Other => tr("More"),
     }
 }
 pub const MOVE_DOWN: &str = "Move down";
 pub const REMOVE: &str = "Remove";
 // A profile's Edit page, under its form: its account, and where its plays go.
-pub const ACCOUNT: &str = "Account";
-pub const SIGNED_IN: &str = "Signed in";
-pub const NOT_SIGNED_IN: &str = "Not signed in";
-pub const SIGN_IN: &str = "Sign in";
-pub const MANAGE: &str = "Manage";
-pub const SCROBBLING: &str = "Scrobbling";
-/// A profile's merged sources: what it plays from, browsed as one library.
-pub const SOURCES: &str = "Sources";
 pub const MERGE_WITH: &str = "Merge with…";
-pub const BUILT_IN: &str = "Built in";
-pub const ADD_SCROBBLER: &str = "Add scrobbler";
 pub const ADD_SOURCE: &str = "Add source";
+#[cfg(test)]
 pub const SCROBBLING_HINT: &str = "Plays go to each one that’s on, whatever this profile plays from";
-pub const KEEP_VERSION: &str = "Keep this version";
-pub const UNSIGNED: &str = "Unsigned";
-pub const VERSIONS: &str = "Versions";
-pub const SOURCE: &str = "Source";
-pub const SECRET_SET: &str = "Set";
-pub const NOT_SET: &str = "Not set";
-pub const CHANGE: &str = "Change";
 pub const SAVE: &str = "Save";
-pub const BACK_UP: &str = "Back up";
-pub const BACK_UP_DETAIL: &str = "Settings, sound profiles and plugins, server passwords included, locked with a password.";
-pub const RESTORE: &str = "Restore a backup";
-pub const RESTORE_DETAIL: &str = "Its settings replace these. Your profiles stay.";
 pub const BACKUP_SAVED: &str = "Backup saved";
 pub const BACKUP_PASSWORD: &str = "The backup's password";
 
 /// Asks for the file a backup is saved to, or restored from.
 pub fn backup_path(restore: bool) -> &'static str {
-    if restore { "Backup file to restore" } else { "File to save the backup to" }
+    if restore { tr("Backup file to restore") } else { tr("File to save the backup to") }
 }
 
 /// Why a backup couldn't be made or restored.
@@ -171,14 +166,14 @@ pub fn backup_failed(f: &nori_host::desktop::BackupFailure) -> String {
     use nori_core::backup::BackupError as E;
     use nori_host::desktop::BackupFailure as F;
     match f {
-        F::Backup(E::NoPassword) => "Set a password for the backup".into(),
-        F::Backup(E::WrongPassword) => "Could not unlock the backup. Check the password and file.".into(),
-        F::Backup(E::NotABackup) => "That isn't a nori backup".into(),
-        F::Backup(E::Newer) => "Made by a newer nori: update to restore it".into(),
-        F::Backup(E::Damaged) => "The backup is damaged".into(),
-        F::Backup(E::Database) => "The settings couldn't be read or saved".into(),
-        F::ReadFile(_) => "Could not read the backup file. Check that it exists and you can open it.".into(),
-        F::WriteFile(_) => "Could not save the backup file. Check free space or choose another folder.".into(),
+        F::Backup(E::NoPassword) => tr("Set a password for the backup").into(),
+        F::Backup(E::WrongPassword) => tr("Could not unlock the backup. Check the password and file.").into(),
+        F::Backup(E::NotABackup) => tr("That isn't a nori backup").into(),
+        F::Backup(E::Newer) => tr("Made by a newer nori: update to restore it").into(),
+        F::Backup(E::Damaged) => tr("The backup is damaged").into(),
+        F::Backup(E::Database) => tr("The settings couldn't be read or saved").into(),
+        F::ReadFile(_) => tr("Could not read the backup file. Check that it exists and you can open it.").into(),
+        F::WriteFile(_) => tr("Could not save the backup file. Check free space or choose another folder.").into(),
     }
 }
 
@@ -186,44 +181,45 @@ pub fn backup_failed(f: &nori_host::desktop::BackupFailure) -> String {
 pub fn restored(r: &nori_core::backup::Restored) -> String {
     use nori_plugins::PluginReturn as P;
     let status = match r.warning {
-        Some(nori_core::backup::RestoreWarning::Favorites) => "Settings restored. Some favorites could not be saved.",
-        None => "Restored",
+        Some(nori_core::backup::RestoreWarning::Favorites) => tr("Settings restored. Some favorites could not be saved."),
+        None => tr("Restored"),
     };
     let mut said = vec![status.to_string()];
     said.extend(r.plugins.iter().filter_map(|p| match &p.outcome {
         P::AsKept => None,
-        P::Other { version } => Some(format!("{} came back at {version}", p.id)),
-        P::FromFile => Some(format!("{} was installed from a file: install it again", p.id)),
-        P::Unavailable { reason } => Some(format!("{} could not be restored. {reason}", p.id)),
+        P::Other { version } => Some(message(tr("{value} came back at {version}"), &[("value", p.id.to_string()), ("version", version.to_string())])),
+        P::FromFile => Some(tr("{value} was installed from a file: install it again").replace("{value}", &p.id.to_string())),
+        P::Unavailable { reason } => Some(message(tr("{value} could not be restored. {reason}"), &[("value", p.id.to_string()), ("reason", reason.to_string())])),
     }));
     said.join(" · ")
 }
 pub const INSTALL: &str = "Install";
+#[cfg(test)]
 pub const UPDATE: &str = "Update";
-pub const INSTALLED: &str = "Installed";
+#[cfg(test)]
 pub const INSTALLING: &str = "Installing…";
 pub const PLUGIN_INSTALLED: &str = "Plugin installed";
+#[cfg(test)]
 pub const GET_PLUGINS: &str = "Get plugins";
-pub const PROVIDER_CHOOSE: &str = "Choose a provider";
 
 /// The first run's words: the welcome, its sign-ins, and the questions once a profile is in.
 pub fn first_run() -> crate::FirstRunWords {
     crate::FirstRunWords {
-        title: "Welcome to nori".into(),
-        where_music: "WHERE'S YOUR MUSIC?".into(),
-        restore: RESTORE.into(),
-        sign_in: "Sign in".into(),
-        connect: "Connect".into(),
-        installing: INSTALLING.into(),
-        skip: "Skip".into(),
-        next: "Continue".into(),
-        start: "Start listening".into(),
+        title: tr("Welcome to nori").into(),
+        where_music: tr("WHERE'S YOUR MUSIC?").into(),
+        restore: tr("Restore a backup").into(),
+        sign_in: tr("Sign in").into(),
+        connect: tr("Connect").into(),
+        installing: tr("Installing…").into(),
+        skip: tr("Skip").into(),
+        next: tr("Continue").into(),
+        start: tr("Start listening").into(),
     }
 }
 
 /// The plugins picked on the welcome that would not install, by name.
 pub fn welcome_refused(names: &[String]) -> String {
-    format!("Couldn't install {}", names.join(", "))
+    tr("Couldn't install {value}").replace("{value}", &names.join(", "))
 }
 pub const BACKUP_WORKING: &str = "Working…";
 
@@ -231,9 +227,9 @@ pub const BACKUP_WORKING: &str = "Working…";
 pub fn setup_step(step: nori_core::setup::SetupStep) -> &'static str {
     use nori_core::setup::SetupStep as S;
     match step {
-        S::Listening => "Between songs",
-        S::Data => "On mobile data",
-        S::Look => "Make it yours",
+        S::Listening => tr("Between songs"),
+        S::Data => tr("On mobile data"),
+        S::Look => tr("Make it yours"),
     }
 }
 
@@ -241,35 +237,31 @@ pub fn setup_step(step: nori_core::setup::SetupStep) -> &'static str {
 pub fn setup_answer(answer: nori_core::setup::SetupAnswer) -> (&'static str, &'static str) {
     use nori_core::setup::SetupAnswer as A;
     match answer {
-        A::NoMixing => ("No mixing", "Songs play whole, one after another"),
-        A::AutoMix => ("AutoMix", "Blends each song into the next, on the beat"),
-        A::AutoMixDj => ("DJ", "Loops, tempo bends and drops, like a DJ"),
-        A::Original => ("Original quality", "Files as they are on your server"),
-        A::High => ("High quality", "192 kbps, about 1.4 MB a minute"),
-        A::SaveData => ("Save data", "128 kbps, about 1 MB a minute"),
+        A::NoMixing => (tr("No mixing"), tr("Songs play whole, one after another")),
+        A::AutoMix => ("AutoMix", tr("Blends each song into the next, on the beat")),
+        A::AutoMixDj => ("DJ", tr("Loops, tempo bends and drops, like a DJ")),
+        A::Original => (tr("Original quality"), tr("Files as they are on your server")),
+        A::High => (tr("High quality"), tr("192 kbps, about 1.4 MB a minute")),
+        A::SaveData => (tr("Save data"), tr("128 kbps, about 1 MB a minute")),
     }
 }
 /// Why a profile of plugin `name`'s kind doesn't open here.
 pub fn profile_waits(name: &str, wait: nori_core::providers::ProfileWait) -> String {
     use nori_core::providers::ProfileWait as W;
     match wait {
-        W::Install => format!("This profile plays from {name}, a plugin that isn’t installed."),
-        W::Update => format!("This profile plays from {name}, a plugin being updated for this version of nori."),
-        W::TurnOn => format!("This profile plays from {name}, a plugin that’s off."),
-        W::PluginsOn => format!("This profile plays from {name}, a plugin, and plugins are off."),
-        W::NoPlugins => format!("This profile plays from {name}, a plugin, which can’t run here."),
+        W::Install => tr("This profile plays from {name}, a plugin that isn’t installed.").replace("{name}", name),
+        W::Update => tr("This profile plays from {name}, a plugin being updated for this version of nori.").replace("{name}", name),
+        W::TurnOn => tr("This profile plays from {name}, a plugin that’s off.").replace("{name}", name),
+        W::PluginsOn => tr("This profile plays from {name}, a plugin, and plugins are off.").replace("{name}", name),
+        W::NoPlugins => tr("This profile plays from {name}, a plugin, which can’t run here.").replace("{name}", name),
     }
 }
-pub const PROVIDER_SUBSONIC_ABOUT: &str = "Navidrome and other servers";
-pub const PROVIDER_LOCAL_ABOUT: &str = "Music in folders on this computer";
 pub const CONTINUE_AS_GUEST: &str = "Continue as guest";
 /// The button that adds a provider and opens its sign-in.
 pub fn provider_sign_in(name: &str) -> String {
-    format!("Sign in to {name}")
+    tr("Sign in to {name}").replace("{name}", name)
 }
-pub const LOOK_AGAIN: &str = "Look again";
 pub const LOOKING: &str = "Looking…";
-pub const REPOS: &str = "Repos";
 pub const ADD_REPO: &str = "Add repo";
 pub const ADD: &str = "Add";
 pub const REPO_HINT: &str = "user/repo or https://…/index.json";
@@ -278,6 +270,7 @@ pub const RENAME: &str = "Rename";
 pub const TRUST_REPO: &str = "This repo isn’t nori’s. Its plugins can do what their pages say; add it only if you trust it.";
 
 pub const REMOVE_PLUGIN_NOTE: &str = "Its settings go with it.";
+#[cfg(test)]
 pub const INSTALLED_ON: &str = "It turns on once installed.";
 
 /// The name the ask sheet sends back when a removal of downloads is confirmed.
@@ -285,59 +278,55 @@ pub const REMOVE_DOWNLOADS: &str = "remove-downloads";
 
 /// Asks before removing `n` downloads, and what that does.
 pub fn remove_downloads(n: usize) -> (String, &'static str) {
-    if n == 1 { ("Remove the download?".into(), "It no longer plays offline.") } else { (format!("Remove {n} downloads?"), "They no longer play offline.") }
+    let title = tr_plural("remove_downloads_title", n as u64, "Remove the download?", "Remove %d downloads?");
+    let note = if n == 1 { tr("It no longer plays offline.") } else { tr("They no longer play offline.") };
+    (title, note)
 }
 
 /// Asks before profile `name` is removed: the question, and what goes with it.
 pub fn remove_profile(name: &str) -> (String, &'static str) {
-    (format!("Remove {name}?"), "What nori keeps for it on this computer goes with it.")
+    (tr("Remove {name}?").replace("{name}", name), tr("What nori keeps for it on this computer goes with it."))
 }
 
 /// Asks before removing `name`.
 pub fn remove_plugin(name: &str) -> String {
-    format!("Remove {name}?")
+    tr("Remove {name}?").replace("{name}", name)
 }
 
 /// Asks before installing `name` at `version`.
 pub fn install_version(name: &str, version: &str) -> String {
-    format!("Install {name} {version}?")
+    message(tr("Install {name} {version}?"), &[("name", name.to_string()), ("version", version.to_string())])
 }
 
 /// The install sheet's lines for `p`: what it says of itself, what it is and may reach, where it comes
 /// from, and that it turns on (a new one, or one the first screen chose).
 pub fn preview_note(p: &nori_plugins::PluginPreview, turns_on: bool, repos: &[nori_plugins::Repo]) -> Vec<String> {
     let c = &p.card;
-    let from = p.repo.as_ref().map(|url| format!("From {}", nori_plugins::repo_called(url.clone(), repos.to_vec()).unwrap_or_else(|| OFFICIAL_REPO.into())));
-    let unsigned = p.key.is_none().then(|| UNSIGNED.to_string());
-    let bluetooth = c.bluetooth.then(|| REACHES_BLUETOOTH.to_string());
-    c.about.iter().cloned().chain([plugin_is(&c.points, !c.overrides.is_empty()), plugin_reach(c)]).chain(bluetooth).chain(from).chain(unsigned).chain(turns_on.then(|| INSTALLED_ON.to_string())).filter(|l| !l.is_empty()).collect()
+    let from = p.repo.as_ref().map(|url| tr("From {name}").replace("{name}", &(nori_plugins::repo_called(url.clone(), repos.to_vec()).unwrap_or_else(|| tr("nori’s own").into())).to_string()));
+    let unsigned = p.key.is_none().then(|| tr("Unsigned").to_string());
+    let bluetooth = c.bluetooth.then(|| tr("Reaches Bluetooth devices.").to_string());
+    c.about.iter().cloned().chain([plugin_is(&c.points, !c.overrides.is_empty()), plugin_reach(c)]).chain(bluetooth).chain(from).chain(unsigned).chain(turns_on.then(|| tr("It turns on once installed.").to_string())).filter(|l| !l.is_empty()).collect()
 }
-
-pub const REACHES_BLUETOOTH: &str = "Reaches Bluetooth devices.";
-pub const FILES: &str = "Files";
-pub const ASSETS_ON_MOBILE: &str = "Download on mobile data";
 
 /// Where a plugin's asset stands: "12 MB, not downloaded", "Downloading, 40%".
 pub fn asset_state(a: &nori_plugins::AssetLine) -> String {
     use nori_plugins::AssetState;
     match a.state {
-        AssetState::Missing => format!("{} MB, not downloaded", a.size.div_ceil(1 << 20)),
-        AssetState::WaitingForWifi => "Waiting for Wi-Fi".into(),
-        AssetState::Fetching { done, total } => format!("Downloading, {}%", (done * 100).checked_div(total).unwrap_or(0)),
-        AssetState::Ready => "Downloaded".into(),
-        AssetState::Failed => "Couldn’t download".into(),
+        AssetState::Missing => tr("{value} MB, not downloaded").replace("{value}", &(a.size.div_ceil(1 << 20)).to_string()),
+        AssetState::WaitingForWifi => tr("Waiting for Wi-Fi").into(),
+        AssetState::Fetching { done, total } => tr("Downloading, {value}%").replace("{value}", &((done * 100).checked_div(total).unwrap_or(0)).to_string()),
+        AssetState::Ready => tr("Downloaded").into(),
+        AssetState::Failed => tr("Couldn’t download").into(),
     }
 }
-pub const BATTERY: &str = "Battery";
-pub const DEVICE_SETTINGS: &str = "Device settings";
 
 pub fn noise(n: nori_plugins::Noise) -> &'static str {
     use nori_plugins::Noise;
     match n {
-        Noise::Off => "Normal",
+        Noise::Off => tr("Normal"),
         Noise::Canceling => "ANC",
-        Noise::Transparency => "Transparent",
-        Noise::Adaptive => "Adaptive",
+        Noise::Transparency => tr("Transparent"),
+        Noise::Adaptive => tr("Adaptive"),
     }
 }
 
@@ -351,7 +340,7 @@ pub fn battery(b: &nori_plugins::Battery) -> String {
     if let Some(s) = b.single {
         return format!("{s}%");
     }
-    [("Left", b.left), ("Right", b.right), ("Case", b.case)].iter().filter_map(|(w, v)| v.map(|v| format!("{w} {v}%"))).collect::<Vec<_>>().join(" · ")
+    [(tr("Left"), b.left), (tr("Right"), b.right), (tr("Case"), b.case)].iter().filter_map(|(w, v)| v.map(|v| format!("{w} {v}%"))).collect::<Vec<_>>().join(" · ")
 }
 
 /// What a plugin is, from the extension points it fills and whether it overrides nori's values.
@@ -359,23 +348,23 @@ pub fn plugin_is(points: &[String], overrides: bool) -> String {
     let mut is: Vec<&str> = Vec::new();
     for p in points {
         let word = match p.as_str() {
-            "provider" => "a music source",
-            "sound-stage" => "a sound effect",
-            "automix" => "a mixer",
-            "lyrics" => "a lyrics source",
-            "scrobbler" => "a scrobbler",
-            "device-control" => "a device control",
-            "notification" => "a notification control",
-            "hooks" | "deciders" | "slots" | "preparation" => "a playback helper",
+            "provider" => tr("a music source"),
+            "sound-stage" => tr("a sound effect"),
+            "automix" => tr("a mixer"),
+            "lyrics" => tr("a lyrics source"),
+            "scrobbler" => tr("a scrobbler"),
+            "device-control" => tr("a device control"),
+            "notification" => tr("a notification control"),
+            "hooks" | "deciders" | "slots" | "preparation" => tr("a playback helper"),
             _ => continue,
         };
         if !is.contains(&word) {
             is.push(word);
         }
     }
-    let mut said = if is.is_empty() { String::new() } else { format!("It’s {}.", is.join(", ")) };
+    let mut said = if is.is_empty() { String::new() } else { tr("It’s {value}.").replace("{value}", &is.join(", ")) };
     if overrides {
-        said.push_str(if said.is_empty() { "It changes playback values." } else { " It changes playback values." });
+        said.push_str(if said.is_empty() { tr("It changes playback values.") } else { tr(" It changes playback values.") });
     }
     said
 }
@@ -383,7 +372,7 @@ pub fn plugin_is(points: &[String], overrides: bool) -> String {
 /// What a plugin may reach and do: the hosts it sends to, nori's values it changes, the session, what
 /// wakes it or nori for it, and the room it takes.
 pub fn update_to(version: &str) -> String {
-    format!("Update to {version}")
+    tr("Update to {version}").replace("{version}", version)
 }
 
 pub fn update_line(from: &str, to: &str) -> String {
@@ -403,39 +392,39 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
     use nori_plugins::{Hook, Permission, WakeEvent};
     let mut said = Vec::new();
     match (c.net.is_empty(), c.lan) {
-        (false, false) => said.push(format!("Connects to {}.", c.net.join(", "))),
-        (false, true) => said.push(format!("Connects to {} and devices on your network.", c.net.join(", "))),
-        (true, true) => said.push("Connects to devices on your network.".into()),
+        (false, false) => said.push(tr("Connects to {value}.").replace("{value}", &(c.net.join(", ")).to_string())),
+        (false, true) => said.push(tr("Connects to {value} and devices on your network.").replace("{value}", &(c.net.join(", ")).to_string())),
+        (true, true) => said.push(tr("Connects to devices on your network.").into()),
         (true, false) => {}
     }
     if !c.overrides.is_empty() {
-        said.push(format!("Changes {}.", c.overrides.join(", ")));
+        said.push(tr("Changes {value}.").replace("{value}", &(c.overrides.join(", ")).to_string()));
     }
     for p in &c.permissions {
         said.push(match p {
-            Permission::PlaybackRead => "Sees what plays and the queue.",
-            Permission::PlaybackControl => "Controls playback and the queue.",
-            Permission::LibraryRead => "Searches your library.",
-            Permission::LibraryWrite => "Changes favorites and playlists.",
-            Permission::Subsonic => "Uses your server's API as you.",
-            Permission::Schedule => "Wakes now and then, never while music plays with the screen off.",
+            Permission::PlaybackRead => tr("Sees what plays and the queue."),
+            Permission::PlaybackControl => tr("Controls playback and the queue."),
+            Permission::LibraryRead => tr("Searches your library."),
+            Permission::LibraryWrite => tr("Changes favorites and playlists."),
+            Permission::Subsonic => tr("Uses your server's API as you."),
+            Permission::Schedule => tr("Wakes now and then, never while music plays with the screen off."),
         }
         .into());
     }
     if c.hooks.contains(&Hook::LyricLine) {
-        said.push("Wakes at each lyric line while music plays.".into());
+        said.push(tr("Wakes at each lyric line while music plays.").into());
     }
     if c.wakes.contains(&WakeEvent::BluetoothConnected) || c.wakes.contains(&WakeEvent::Boot) {
-        said.push("Starts nori while it is closed (on a phone).".into());
+        said.push(tr("Starts nori while it is closed (on a phone).").into());
     }
     if !c.commands.is_empty() {
-        said.push(format!("Lets other apps run: {}.", c.commands.join(", ")));
+        said.push(tr("Lets other apps run: {value}.").replace("{value}", &(c.commands.join(", ")).to_string()));
     }
     if c.cache_bytes > 0 {
-        said.push(format!("Keeps up to {} MB of cache.", c.cache_bytes.div_ceil(1 << 20)));
+        said.push(tr("Keeps up to {value} MB of cache.").replace("{value}", &(c.cache_bytes.div_ceil(1 << 20)).to_string()));
     }
     if c.asset_bytes > 0 {
-        said.push(format!("Downloads {} MB of files.", c.asset_bytes.div_ceil(1 << 20)));
+        said.push(tr("Downloads {value} MB of files.").replace("{value}", &(c.asset_bytes.div_ceil(1 << 20)).to_string()));
     }
     said
 }
@@ -444,21 +433,21 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
 pub fn plugin_refused(r: &nori_plugins::Refusal) -> String {
     use nori_plugins::Refusal;
     match r {
-        Refusal::Unreadable(_) => "Could not read the plugin package. Get a fresh copy and try again.".into(),
-        Refusal::Api(v) => format!("This plugin requires API version {v}. Check for a compatible version of nori or the plugin."),
-        Refusal::Needs(what) => format!("This plugin requires features unavailable in this version of nori ({}).", what.join(", ")),
-        Refusal::Id => "The plugin ID is invalid.".into(),
-        Refusal::UnknownKey(key) => format!("The plugin uses an unknown setting ({key})."),
-        Refusal::Signature => "Could not verify the plugin's signature.".into(),
-        Refusal::OtherKey => "The signing key differs from the installed plugin's key. Get a package signed by the original author.".into(),
+        Refusal::Unreadable(_) => tr("Could not read the plugin package. Get a fresh copy and try again.").into(),
+        Refusal::Api(v) => tr("This plugin requires API version {v}. Check for a compatible version of nori or the plugin.").replace("{v}", &v.to_string()),
+        Refusal::Needs(what) => tr("This plugin requires features unavailable in this version of nori ({value}).").replace("{value}", &what.join(", ")),
+        Refusal::Id => tr("The plugin ID is invalid.").into(),
+        Refusal::UnknownKey(key) => tr("The plugin uses an unknown setting ({key}).").replace("{key}", &key.to_string()),
+        Refusal::Signature => tr("Could not verify the plugin's signature.").into(),
+        Refusal::OtherKey => tr("The signing key differs from the installed plugin's key. Get a package signed by the original author.").into(),
     }
 }
 
 /// Why safe mode keeps a plugin from running.
 pub fn plugin_stopped(stopped: nori_plugins::Stopped) -> &'static str {
     match stopped {
-        nori_plugins::Stopped::Crashed => "Off: nori stopped while it ran",
-        nori_plugins::Stopped::ThisStart => "Off until nori starts again",
+        nori_plugins::Stopped::Crashed => tr("Off: nori stopped while it ran"),
+        nori_plugins::Stopped::ThisStart => tr("Off until nori starts again"),
     }
 }
 
@@ -466,15 +455,15 @@ pub fn plugin_stopped(stopped: nori_plugins::Stopped) -> &'static str {
 /// didn't finish.
 pub fn plugins_safe(safe: &nori_plugins::SafeStart, names: &[String]) -> String {
     match safe {
-        nori_plugins::SafeStart::Crashed { .. } => format!("nori stopped while {} was running. It’s off now.", names.join(", ")),
-        nori_plugins::SafeStart::AllOff => "nori didn’t finish starting last time. Plugins are off until it starts again.".into(),
+        nori_plugins::SafeStart::Crashed { .. } => tr("nori stopped while {value} was running. It’s off now.").replace("{value}", &names.join(", ")),
+        nori_plugins::SafeStart::AllOff => tr("nori didn’t finish starting last time. Plugins are off until it starts again.").into(),
     }
 }
 
 /// Plugins updated on their own: each one's name and new version.
 pub fn plugins_updated(updated: &[(String, String)]) -> String {
-    let each: Vec<String> = updated.iter().map(|(name, to)| format!("{name} to {to}")).collect();
-    format!("Updated {}", each.join(", "))
+    let each: Vec<String> = updated.iter().map(|(name, to)| message(tr("{name} to {to}"), &[("name", name.to_string()), ("to", to.to_string())])).collect();
+    tr("Updated {value}").replace("{value}", &each.join(", "))
 }
 
 /// A plugin's level at its step: whole numbers for whole steps.
@@ -496,7 +485,7 @@ pub fn plugin_level(v: f64, decimals: u8, unit: Option<&str>) -> String {
 pub fn plugin_value(v: &nori_plugins::Value, options: &[String]) -> String {
     use nori_plugins::Value;
     match v {
-        Value::Switch(on) => (if *on { "On" } else { "Off" }).into(),
+        Value::Switch(on) => (if *on { tr("On") } else { tr("Off") }).into(),
         Value::Choice(i) => options.get(*i as usize).cloned().unwrap_or_default(),
         Value::Flags(f) => format!("{f:#x}"),
         Value::Level(l) => level(*l as f32, 0.01),
@@ -504,11 +493,9 @@ pub fn plugin_value(v: &nori_plugins::Value, options: &[String]) -> String {
     }
 }
 
-pub const OFFICIAL_REPO: &str = "nori’s own";
-
 /// A repo as the core calls it; nori's own by name.
 pub fn repo_name(r: &nori_plugins::Repo) -> String {
-    r.name.clone().unwrap_or_else(|| OFFICIAL_REPO.into())
+    r.name.clone().unwrap_or_else(|| tr("nori’s own").into())
 }
 
 pub fn host(url: &str) -> &str {
@@ -520,14 +507,14 @@ pub fn host(url: &str) -> &str {
 pub fn repo_problem(p: nori_plugins::RepoProblem) -> &'static str {
     use nori_plugins::RepoProblem as P;
     match p {
-        P::Unreachable => "Could not reach the repository. Check your connection.",
-        P::NotFound => "Repository index missing. Check the address.",
-        P::Authentication => "The repository requires sign-in.",
-        P::Forbidden => "The repository denied access.",
-        P::RateLimited => "The repository is busy. Try again later.",
-        P::Server => "The repository server returned an error. Try again later.",
-        P::Http => "The repository refused the request.",
-        P::NotARepo => "Invalid nori repository index. Check the address.",
+        P::Unreachable => tr("Could not reach the repository. Check your connection."),
+        P::NotFound => tr("Repository index missing. Check the address."),
+        P::Authentication => tr("The repository requires sign-in."),
+        P::Forbidden => tr("The repository denied access."),
+        P::RateLimited => tr("The repository is busy. Try again later."),
+        P::Server => tr("The repository server returned an error. Try again later."),
+        P::Http => tr("The repository refused the request."),
+        P::NotARepo => tr("Invalid nori repository index. Check the address."),
     }
 }
 
@@ -540,10 +527,10 @@ pub fn repo_failed(f: &nori_plugins::RepoFailure) -> String {
 pub fn preview_group(kind: nori_core::search::SearchKind) -> &'static str {
     use nori_core::search::SearchKind;
     match kind {
-        SearchKind::Songs => "SONGS",
-        SearchKind::Albums => "ALBUMS",
-        SearchKind::Artists => "ARTISTS",
-        SearchKind::Playlists => "PLAYLISTS",
+        SearchKind::Songs => tr("SONGS"),
+        SearchKind::Albums => tr("ALBUMS"),
+        SearchKind::Artists => tr("ARTISTS"),
+        SearchKind::Playlists => tr("PLAYLISTS"),
     }
 }
 
@@ -554,10 +541,10 @@ pub const TOP_RESULT_GROUP: &str = "TOP RESULT";
 pub fn search_kind(kind: nori_core::search::SearchKind) -> &'static str {
     use nori_core::search::SearchKind;
     match kind {
-        SearchKind::Songs => "Songs",
-        SearchKind::Albums => "Albums",
-        SearchKind::Artists => "Artists",
-        SearchKind::Playlists => "Playlists",
+        SearchKind::Songs => tr("Songs"),
+        SearchKind::Albums => tr("Albums"),
+        SearchKind::Artists => tr("Artists"),
+        SearchKind::Playlists => tr("Playlists"),
     }
 }
 
@@ -565,10 +552,10 @@ pub fn search_kind(kind: nori_core::search::SearchKind) -> &'static str {
 pub fn top_kind(kind: nori_core::search::SearchKind) -> &'static str {
     use nori_core::search::SearchKind;
     match kind {
-        SearchKind::Songs => "SONG",
-        SearchKind::Albums => "ALBUM",
-        SearchKind::Artists => "ARTIST",
-        SearchKind::Playlists => "PLAYLIST",
+        SearchKind::Songs => tr("SONG"),
+        SearchKind::Albums => tr("ALBUM"),
+        SearchKind::Artists => tr("ARTIST"),
+        SearchKind::Playlists => tr("PLAYLIST"),
     }
 }
 
@@ -576,17 +563,17 @@ pub fn top_kind(kind: nori_core::search::SearchKind) -> &'static str {
 pub fn search_scope(scope: nori_core::search::SearchScope) -> &'static str {
     use nori_core::search::SearchScope;
     match scope {
-        SearchScope::Everything => "Everything",
-        SearchScope::Library => "In library",
-        SearchScope::Providers => "Not in library yet",
+        SearchScope::Everything => tr("Everything"),
+        SearchScope::Library => tr("In library"),
+        SearchScope::Providers => tr("Not in library yet"),
     }
 }
 
 /// The server search failed and the offline answer stays, as Android says it.
 pub fn search_fallback(reason: Option<&str>) -> String {
     match reason {
-        Some(r) => format!("Server search failed: {r} — showing offline results"),
-        None => "Server search failed — showing offline results".into(),
+        Some(r) => tr("Server search failed: {r} — showing offline results").replace("{r}", r),
+        None => tr("Server search failed — showing offline results").into(),
     }
 }
 
@@ -598,28 +585,37 @@ pub const MIXING: &str = "MIXING";
 /// What to say about a device's AutoEQ curve, and the button's word.
 pub fn curve_notice(n: &CurveNotice) -> (String, &'static str) {
     match n {
-        CurveNotice::Offer { entry, .. } => (format!("{} connected. Use its AutoEQ curve?", entry.name), "Apply"),
-        CurveNotice::Applied { curve, .. } => (format!("Using AutoEQ for {curve}"), "Undo"),
+        CurveNotice::Offer { entry, .. } => (tr("{value} connected. Use its AutoEQ curve?").replace("{value}", &entry.name.to_string()), tr("Apply")),
+        CurveNotice::Applied { curve, .. } => (tr("Using AutoEQ for {curve}").replace("{curve}", &curve.to_string()), tr("Undo")),
     }
 }
 
 pub fn count(n: impl Into<u64>, one: &str, many: &str) -> String {
     let n = n.into();
-    format!("{n} {}", if n == 1 { one } else { many })
+    match (one, many) {
+        ("song", "songs") => tr_plural("songs", n, "1 song", "%d songs"),
+        ("album", "albums") => tr_plural("albums", n, "1 album", "%d albums"),
+        ("release", "releases") => tr_plural("releases", n, "1 release", "%d releases"),
+        ("artist", "artists") => tr_plural("settings_artists", n, "1 artist", "%d artists").replace("%1$d", &n.to_string()),
+        ("plugin", "plugins") => tr_plural("plugins_repo_count", n, "1 plugin", "%d plugins").replace("%1$d", &n.to_string()),
+        ("download", "downloads") => tr_plural("settings_stored_downloads", n, "1 download", "%d downloads").replace("%1$d", &n.to_string()),
+        ("playlist", "playlists") => tr_plural("playlists", n, "1 playlist", "%d playlists"),
+        _ => format!("{n} {}", if n == 1 { one } else { many }),
+    }
 }
 
 /// The lyrics service lyrics came from, by name.
 pub fn lyrics_origin(origin: &nori_core::lyrics_sources::LyricsOrigin, plugin_name: &dyn Fn(&str) -> String) -> String {
     use nori_core::lyrics_sources::LyricsOrigin;
     let said = match origin {
-        LyricsOrigin::Server => "your server",
-        LyricsOrigin::Binilyrics => "BiniLyrics",
-        LyricsOrigin::BetterLyrics => "BetterLyrics",
+        LyricsOrigin::Server => tr("your server"),
+        LyricsOrigin::Binilyrics => tr("BiniLyrics"),
+        LyricsOrigin::BetterLyrics => tr("BetterLyrics"),
         LyricsOrigin::Paxsenix | LyricsOrigin::PaxsenixMusixmatch | LyricsOrigin::PaxsenixSpotify => "PaxSenix",
-        LyricsOrigin::LyricsPlus => "LyricsPlus",
+        LyricsOrigin::LyricsPlus => tr("LyricsPlus"),
         LyricsOrigin::Unison => "Unison",
-        LyricsOrigin::Netease => "NetEase",
-        LyricsOrigin::Kugou => "KuGou",
+        LyricsOrigin::Netease => tr("NetEase"),
+        LyricsOrigin::Kugou => tr("KuGou"),
         LyricsOrigin::Lrclib => "LRCLIB",
         LyricsOrigin::YoutubeMusic => "YouTube Music",
         LyricsOrigin::Plugin { id } => return plugin_name(id),
@@ -631,14 +627,14 @@ pub fn lyrics_origin(origin: &nori_core::lyrics_sources::LyricsOrigin, plugin_na
 pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
     use nori_core::settings::HomeRow;
     match row {
-        HomeRow::Recent => "Recently played",
-        HomeRow::Newest => "Recently added",
-        HomeRow::Frequent => "Most played",
-        HomeRow::Starred => "Favorites",
-        HomeRow::Random => "Random",
-        HomeRow::Playlists => "Playlists",
-        HomeRow::Pinned => "Pinned",
-        HomeRow::TopSongs => "Top songs",
+        HomeRow::Recent => tr("Recently played"),
+        HomeRow::Newest => tr("Recently added"),
+        HomeRow::Frequent => tr("Most played"),
+        HomeRow::Starred => tr("Favorites"),
+        HomeRow::Random => tr("Random"),
+        HomeRow::Playlists => tr("Playlists"),
+        HomeRow::Pinned => tr("Pinned"),
+        HomeRow::TopSongs => tr("Top songs"),
     }
 }
 
@@ -646,27 +642,27 @@ pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
 /// One of the songs list's orders, by the name the core keeps it under (`browse::song_sorts`).
 pub fn song_sort(name: &str) -> &'static str {
     match name {
-        "ARTIST" => "Artist",
-        "ALBUM" => "Album",
-        "YEAR" => "Year",
-        "ADDED" => "Added",
-        "PLAYS" => "Most played",
-        "LONGEST" => "Longest",
-        _ => "Title",
+        "ARTIST" => tr("Artist"),
+        "ALBUM" => tr("Album"),
+        "YEAR" => tr("Year"),
+        "ADDED" => tr("Added"),
+        "PLAYS" => tr("Most played"),
+        "LONGEST" => tr("Longest"),
+        _ => tr("Title"),
     }
 }
 
 /// The download queue on the Downloads page: "4 to go · 1 failed", or that nothing is downloading.
 pub fn download_queue(waiting: usize, failed: usize) -> String {
-    let parts: Vec<String> = [(waiting > 0).then(|| format!("{waiting} to go")), (failed > 0).then(|| format!("{failed} failed"))].into_iter().flatten().collect();
-    if parts.is_empty() { "Nothing downloading".into() } else { parts.join(" · ") }
+    let parts: Vec<String> = [(waiting > 0).then(|| tr("{waiting} to go").replace("{waiting}", &waiting.to_string())), (failed > 0).then(|| tr("{failed} failed").replace("{failed}", &failed.to_string()))].into_iter().flatten().collect();
+    if parts.is_empty() { tr("Nothing downloading").into() } else { parts.join(" · ") }
 }
 
 /// Whose plays the listening stats count, as their chip names it.
 pub fn stats_source(s: nori_core::browse::StatsSource) -> &'static str {
     match s {
-        nori_core::browse::StatsSource::Device => "This device",
-        nori_core::browse::StatsSource::ServerAccount => "All devices",
+        nori_core::browse::StatsSource::Device => tr("This device"),
+        nori_core::browse::StatsSource::ServerAccount => tr("All devices"),
     }
 }
 
@@ -674,18 +670,18 @@ pub fn stats_source(s: nori_core::browse::StatsSource) -> &'static str {
 pub fn stats_period(p: nori_core::browse::StatsPeriod) -> &'static str {
     use nori_core::browse::StatsPeriod;
     match p {
-        StatsPeriod::Week => "Week",
-        StatsPeriod::Month => "Month",
-        StatsPeriod::Year => "Year",
-        StatsPeriod::AllTime => "All time",
+        StatsPeriod::Week => tr("Week"),
+        StatsPeriod::Month => tr("Month"),
+        StatsPeriod::Year => tr("Year"),
+        StatsPeriod::AllTime => tr("All time"),
     }
 }
 
 /// Under the play count: the time listened; the server knows none.
 pub fn stats_headline(p: &nori_core::browse::StatsPage) -> String {
     match p.source {
-        nori_core::browse::StatsSource::Device => format!("plays · {} listened", nori_core::numbers::clock(p.stats.listened_ms / 1000, false)),
-        nori_core::browse::StatsSource::ServerAccount => "plays on your server account".into(),
+        nori_core::browse::StatsSource::Device => tr("plays · {value} listened").replace("{value}", &(nori_core::numbers::clock(p.stats.listened_ms / 1000, false)).to_string()),
+        nori_core::browse::StatsSource::ServerAccount => tr("plays on your server account").into(),
     }
 }
 
@@ -693,20 +689,19 @@ pub fn stats_headline(p: &nori_core::browse::StatsPage) -> String {
 pub fn stats_server_note(h: Option<nori_core::browse::ServerHistory>) -> &'static str {
     use nori_core::browse::ServerHistory;
     match h {
-        Some(ServerHistory::Unreached) => "Your server didn’t answer. Showing the plays fetched before.",
-        Some(ServerHistory::Unavailable) => "Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login.",
-        Some(ServerHistory::Current) | None => "Navidrome counts plays from when it was updated to 0.59, without skips or time listened.",
+        Some(ServerHistory::Unreached) => tr("Your server didn’t answer. Showing the plays fetched before."),
+        Some(ServerHistory::Unavailable) => tr("Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login."),
+        Some(ServerHistory::Current) | None => tr("Navidrome counts plays from when it was updated to 0.59, without skips or time listened."),
     }
 }
-
-const WEEKDAYS: [&str; 7] = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
 
 /// "Most around 21:00, mostly on Fridays"; none when nothing was played.
 pub fn stats_habit(p: &nori_core::browse::StatsPage) -> Option<String> {
     let hour = p.busiest_hour?;
-    Some(match p.busiest_weekday.and_then(|d| WEEKDAYS.get(d as usize)) {
-        Some(day) => format!("Most around {hour}:00, mostly on {day}"),
-        None => format!("Most around {hour}:00"),
+    let weekdays = [tr("Mondays"), tr("Tuesdays"), tr("Wednesdays"), tr("Thursdays"), tr("Fridays"), tr("Saturdays"), tr("Sundays")];
+    Some(match p.busiest_weekday.and_then(|d| weekdays.get(d as usize)) {
+        Some(day) => message(tr("Most around {hour}:00, mostly on {day}"), &[("hour", hour.to_string()), ("day", day.to_string())]),
+        None => tr("Most around {hour}:00").replace("{hour}", &hour.to_string()),
     })
 }
 
@@ -714,12 +709,12 @@ pub fn stats_habit(p: &nori_core::browse::StatsPage) -> Option<String> {
 pub fn stat_kind(k: nori_core::browse::StatKind) -> &'static str {
     use nori_core::browse::StatKind;
     match k {
-        StatKind::Songs => "songs",
-        StatKind::Artists => "artists",
-        StatKind::Albums => "albums",
-        StatKind::Skips => "skips",
-        StatKind::ActiveDays => "active days",
-        StatKind::DayStreak => "day streak",
+        StatKind::Songs => tr("songs"),
+        StatKind::Artists => tr("artists"),
+        StatKind::Albums => tr("albums"),
+        StatKind::Skips => tr("skips"),
+        StatKind::ActiveDays => tr("active days"),
+        StatKind::DayStreak => tr("day streak"),
     }
 }
 
@@ -731,16 +726,16 @@ pub const TOP_GENRES: &str = "Top genres";
 pub fn album_sort(sort: nori_core::browse::AlbumSort) -> &'static str {
     use nori_core::browse::AlbumSort;
     match sort {
-        AlbumSort::ByName => "Title",
-        AlbumSort::ByArtist => "Artist",
-        AlbumSort::ArtistRows => "Artist",
-        AlbumSort::Newest => "Added",
-        AlbumSort::Recent => "Played",
-        AlbumSort::Frequent => "Most played",
-        AlbumSort::Starred => "Favorites",
-        AlbumSort::ByYear => "Year",
-        AlbumSort::Random => "Random",
-        AlbumSort::ByGenre => "Genres",
+        AlbumSort::ByName => tr("Title"),
+        AlbumSort::ByArtist => tr("Artist"),
+        AlbumSort::ArtistRows => tr("Artist"),
+        AlbumSort::Newest => tr("Added"),
+        AlbumSort::Recent => tr("Played"),
+        AlbumSort::Frequent => tr("Most played"),
+        AlbumSort::Starred => tr("Favorites"),
+        AlbumSort::ByYear => tr("Year"),
+        AlbumSort::Random => tr("Random"),
+        AlbumSort::ByGenre => tr("Genres"),
     }
 }
 
@@ -772,14 +767,14 @@ pub fn artist_caption(releases: usize, songs_in_releases: usize, songs_listed: u
 /// An artist's shelf heading: "Albums", "EPs", or a type nori does not know by its tag ("Mixtapes").
 pub fn release_shelf(g: &ReleaseGroup) -> String {
     match g.kind {
-        ReleaseKind::Album => "Albums".into(),
-        ReleaseKind::Ep => "EPs".into(),
-        ReleaseKind::Single => "Singles".into(),
-        ReleaseKind::Live => "Live".into(),
-        ReleaseKind::Compilation => "Compilations".into(),
-        ReleaseKind::Soundtrack => "Soundtracks".into(),
-        ReleaseKind::Remix => "Remixes".into(),
-        ReleaseKind::Other => "Others".into(),
+        ReleaseKind::Album => tr("Albums").into(),
+        ReleaseKind::Ep => tr("EPs").into(),
+        ReleaseKind::Single => tr("Singles").into(),
+        ReleaseKind::Live => tr("Live").into(),
+        ReleaseKind::Compilation => tr("Compilations").into(),
+        ReleaseKind::Soundtrack => tr("Soundtracks").into(),
+        ReleaseKind::Remix => tr("Remixes").into(),
+        ReleaseKind::Other => tr("Others").into(),
         ReleaseKind::Tagged if g.tag.ends_with('s') => g.tag.clone(),
         ReleaseKind::Tagged => format!("{}s", g.tag),
     }
@@ -817,55 +812,55 @@ pub fn quality(s: &Song) -> Option<String> {
 pub fn playback_error(kind: nori_core::model::PlaybackError) -> &'static str {
     use nori_core::model::PlaybackError as E;
     match kind {
-        E::Output => "Could not play through the audio output. Check the device or choose another output.",
-        E::Network => "Could not reach the music server. Check your connection.",
-        E::Source => "Could not read the song from its source. Check that you still have access.",
-        E::Audio => "The audio is unsupported or damaged.",
-        E::MissingFile => "The song file is missing.",
-        E::Other => "Playback failed. Try playing the song again.",
+        E::Output => tr("Could not play through the audio output. Check the device or choose another output."),
+        E::Network => tr("Could not reach the music server. Check your connection."),
+        E::Source => tr("Could not read the song from its source. Check that you still have access."),
+        E::Audio => tr("The audio is unsupported or damaged."),
+        E::MissingFile => tr("The song file is missing."),
+        E::Other => tr("Playback failed. Try playing the song again."),
     }
 }
 
 pub fn playlist_load_failed(e: &NetError) -> String {
     let why = match e {
-        NetError::Db { .. } => "Could not read the saved playlists.",
-        NetError::Http { status: 401 } | NetError::Api { code: 40, .. } => "Sign in again.",
-        NetError::Http { status: 403 } | NetError::Api { code: 50, .. } => "The server denied access.",
-        NetError::Http { status } => return format!("Could not load playlists (HTTP {status})."),
-        NetError::Parse { .. } => "The server sent an unexpected reply.",
-        NetError::Transport { kind: FailureKind::Timeout, .. } => "The server timed out. Try again.",
-        NetError::Transport { .. } => "Check your connection and server address.",
-        _ => "Try again or check your server.",
+        NetError::Db { .. } => tr("Could not read the saved playlists."),
+        NetError::Http { status: 401 } | NetError::Api { code: 40, .. } => tr("Sign in again."),
+        NetError::Http { status: 403 } | NetError::Api { code: 50, .. } => tr("The server denied access."),
+        NetError::Http { status } => return tr("Could not load playlists (HTTP {status}).").replace("{status}", &status.to_string()),
+        NetError::Parse { .. } => tr("The server sent an unexpected reply."),
+        NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The server timed out. Try again."),
+        NetError::Transport { .. } => tr("Check your connection and server address."),
+        _ => tr("Try again or check your server."),
     };
-    format!("Could not load playlists. {why}")
+    tr("Could not load playlists. {why}").replace("{why}", why)
 }
 
 pub fn sound_error(e: &nori_core::settings::SoundError) -> &'static str {
     use nori_core::settings::SoundError as E;
     match e {
-        E::NoFilters => "The preset has no filters.",
-        E::Db(_) => "Could not save the sound settings.",
+        E::NoFilters => tr("The preset has no filters."),
+        E::Db(_) => tr("Could not save the sound settings."),
     }
 }
 
 pub fn plugin_menu_failed(e: nori_plugins::MenuError) -> &'static str {
     match e {
-        nori_plugins::MenuError::Unavailable => "The plugin is unavailable. Check that it is still installed and on.",
-        nori_plugins::MenuError::ActionFailed => "The plugin could not complete the action.",
+        nori_plugins::MenuError::Unavailable => tr("The plugin is unavailable. Check that it is still installed and on."),
+        nori_plugins::MenuError::ActionFailed => tr("The plugin could not complete the action."),
     }
 }
 
 pub fn download_failure(why: Option<nori_core::transfers::DownloadFailure>) -> String {
     use nori_core::transfers::DownloadFailure as E;
     match why {
-        Some(E::Authentication) => "Sign in again",
-        Some(E::Forbidden) => "Access denied",
-        Some(E::NotFound) => "Song file missing",
-        Some(E::Network) => "Could not reach the server",
-        Some(E::Timeout) => "The server timed out",
-        Some(E::Storage) => "Could not save the file",
-        Some(E::Http { status }) => return format!("Server error (HTTP {status})"),
-        Some(E::Other) | None => "Download failed",
+        Some(E::Authentication) => tr("Sign in again"),
+        Some(E::Forbidden) => tr("Access denied"),
+        Some(E::NotFound) => tr("Song file missing"),
+        Some(E::Network) => tr("Could not reach the server"),
+        Some(E::Timeout) => tr("The server timed out"),
+        Some(E::Storage) => tr("Could not save the file"),
+        Some(E::Http { status }) => return tr("Server error (HTTP {status})").replace("{status}", &status.to_string()),
+        Some(E::Other) | None => tr("Download failed"),
     }.into()
 }
 
@@ -873,49 +868,49 @@ pub const LYRICS_FAILED: &str = "Could not load lyrics.";
 
 pub fn update_failed(e: &NetError) -> String {
     let why = match e {
-        NetError::Transport { kind: FailureKind::Timeout, .. } => "The update service timed out. Try again.",
-        NetError::Transport { .. } => "Could not reach the update service. Check your connection.",
-        NetError::Http { status: 403 | 429 } => "The update service limited access. Try again later.",
-        NetError::Http { status } => return format!("Could not check for updates (HTTP {status}). Try again later."),
-        NetError::Parse { .. } => "The update service sent an unexpected reply. Try again later.",
-        _ => "Try again later.",
+        NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The update service timed out. Try again."),
+        NetError::Transport { .. } => tr("Could not reach the update service. Check your connection."),
+        NetError::Http { status: 403 | 429 } => tr("The update service limited access. Try again later."),
+        NetError::Http { status } => return tr("Could not check for updates (HTTP {status}). Try again later.").replace("{status}", &status.to_string()),
+        NetError::Parse { .. } => tr("The update service sent an unexpected reply. Try again later."),
+        _ => tr("Try again later."),
     };
-    format!("Could not check for updates. {why}")
+    tr("Could not check for updates. {why}").replace("{why}", why)
 }
 
 pub fn beat_failure(why: nori_core::beat_model::BeatFailure) -> String {
     use nori_core::beat_model::BeatFailure as E;
     let why = match why {
-        E::Network => "The download server could not be reached.",
-        E::Http => "The download server refused the request.",
-        E::InvalidResponse => "The download server sent an unexpected reply.",
-        E::WrongFile => "The downloaded file did not pass verification.",
-        E::Storage => "The file could not be saved.",
+        E::Network => tr("The download server could not be reached."),
+        E::Http => tr("The download server refused the request."),
+        E::InvalidResponse => tr("The download server sent an unexpected reply."),
+        E::WrongFile => tr("The downloaded file did not pass verification."),
+        E::Storage => tr("The file could not be saved."),
     };
-    format!("Could not download the AutoMix beat model. {why} nori will try again at the next song.")
+    tr("Could not download the AutoMix beat model. {why} nori will try again at the next song.").replace("{why}", why)
 }
 
 pub fn net_error(e: &NetError) -> String {
     let said = match e {
         NetError::Transport { kind, .. } => match kind {
-            FailureKind::Metered => "This server is set to Wi-Fi only",
-            FailureKind::UnknownHost => "Server not found. Check the address.",
-            FailureKind::Connect => "Nothing is answering at that address. Is the port right, and is the server running?",
-            FailureKind::Timeout => "The server did not answer in time.",
-            FailureKind::Tls => "The server's certificate was not accepted.",
-            FailureKind::Cleartext => "Cleartext HTTP was refused; use https://",
-            FailureKind::ProxyUnreachable => "The proxy is not answering. Check its address, and that it is running.",
-            FailureKind::ProxyLogin => "The proxy did not accept the login. Check its user and password.",
-            FailureKind::ProxyNoRoute => "The proxy could not reach the server. Check the server's address.",
+            FailureKind::Metered => tr("This server is set to Wi-Fi only"),
+            FailureKind::UnknownHost => tr("Server not found. Check the address."),
+            FailureKind::Connect => tr("Nothing is answering at that address. Is the port right, and is the server running?"),
+            FailureKind::Timeout => tr("The server did not answer in time."),
+            FailureKind::Tls => tr("The server's certificate was not accepted."),
+            FailureKind::Cleartext => tr("Cleartext HTTP was refused; use https://"),
+            FailureKind::ProxyUnreachable => tr("The proxy is not answering. Check its address, and that it is running."),
+            FailureKind::ProxyLogin => tr("The proxy did not accept the login. Check its user and password."),
+            FailureKind::ProxyNoRoute => tr("The proxy could not reach the server. Check the server's address."),
             _ => "",
         },
-        NetError::Http { status } => return format!("HTTP {status}"),
-        NetError::Api { code: 40, .. } => "Wrong user name or password.",
-        NetError::Api { code: 41, .. } => "This server does not support token authentication.",
-        NetError::Api { code: 50, .. } => "This user is not allowed to do that.",
+        NetError::Http { status } => return tr("HTTP {status}").replace("{status}", &status.to_string()),
+        NetError::Api { code: 40, .. } => tr("Wrong user name or password."),
+        NetError::Api { code: 41, .. } => tr("This server does not support token authentication."),
+        NetError::Api { code: 50, .. } => tr("This user is not allowed to do that."),
         NetError::Api { reason, .. } => return reason.clone(),
-        NetError::Parse { .. } => "That address answered, but not like a Subsonic server. Check the URL (and any reverse-proxy path).",
-        NetError::Db { reason } => return format!("database: {reason}"),
+        NetError::Parse { .. } => tr("That address answered, but not like a Subsonic server. Check the URL (and any reverse-proxy path)."),
+        NetError::Db { reason } => return tr("database: {reason}").replace("{reason}", &reason.to_string()),
         NetError::LocalScan { reason } => return reason.clone(),
     };
     if said.is_empty() {
@@ -929,54 +924,54 @@ pub fn net_error(e: &NetError) -> String {
 pub fn song_action(a: &nori_core::menus::SongAction) -> String {
     use nori_core::menus::SongAction as A;
     match a {
-        A::Favourite { on: true } => "Add to favorites".into(),
-        A::Favourite { on: false } => "Remove from favorites".into(),
-        A::PlayNext => "Play next".into(),
-        A::AddToQueue => "Add to queue".into(),
-        A::AddToPlaylist => "Add to playlist".into(),
-        A::RemoveDownload => "Remove download".into(),
-        A::StopDownload => "Stop download".into(),
-        A::Download => "Download".into(),
-        A::GoToAlbum { .. } => "Go to album".into(),
-        A::GoToArtist { name, named: true, .. } => format!("Go to {name}"),
-        A::GoToArtist { named: false, .. } => "Go to artist".into(),
-        A::AddToLibrary => "Add to library".into(),
-        A::Lyrics => "Lyrics timing".into(),
-        A::SleepTimer => "Sleep timer".into(),
-        A::Radio => "Radio".into(),
-        A::ExcludeFromMixes { on: true } => "Exclude from mixes".into(),
-        A::ExcludeFromMixes { on: false } => "Include in mixes".into(),
-        A::Share => "Share link".into(),
-        A::Details => "Details".into(),
+        A::Favourite { on: true } => tr("Add to favorites").into(),
+        A::Favourite { on: false } => tr("Remove from favorites").into(),
+        A::PlayNext => tr("Play next").into(),
+        A::AddToQueue => tr("Add to queue").into(),
+        A::AddToPlaylist => tr("Add to playlist").into(),
+        A::RemoveDownload => tr("Remove download").into(),
+        A::StopDownload => tr("Stop download").into(),
+        A::Download => tr("Download").into(),
+        A::GoToAlbum { .. } => tr("Go to album").into(),
+        A::GoToArtist { name, named: true, .. } => tr("Go to {name}").replace("{name}", &name.to_string()),
+        A::GoToArtist { named: false, .. } => tr("Go to artist").into(),
+        A::AddToLibrary => tr("Add to library").into(),
+        A::Lyrics => tr("Lyrics timing").into(),
+        A::SleepTimer => tr("Sleep timer").into(),
+        A::Radio => tr("Radio").into(),
+        A::ExcludeFromMixes { on: true } => tr("Exclude from mixes").into(),
+        A::ExcludeFromMixes { on: false } => tr("Include in mixes").into(),
+        A::Share => tr("Share link").into(),
+        A::Details => tr("Details").into(),
     }
 }
 
 /// One of the sleep timer's choices: "30 minutes", "End of track", "After 3 songs", or "Off" (all zeros).
 pub fn sleep_choice(c: &nori_core::menus::SleepChoice) -> String {
     match c {
-        c if c.end_of_track => "End of track".into(),
-        c if c.songs > 0 => format!("After {} songs", c.songs),
-        c if c.minutes > 0 => format!("{} minutes", c.minutes),
-        _ => "Off".into(),
+        c if c.end_of_track => tr("End of track").into(),
+        c if c.songs > 0 => tr_plural("sleep_songs", c.songs as u64, "After 1 songs", "After %d songs"),
+        c if c.minutes > 0 => tr_plural("sleep_minutes", c.minutes as u64, "1 minutes", "%d minutes"),
+        _ => tr("Off").into(),
     }
 }
 
 /// Where lyrics came from and how finely they are timed: "From LRCLIB · timed line by line".
 pub fn lyrics_from(origin: &nori_core::lyrics_sources::LyricsOrigin, synced: bool, word_timed: bool, plugin_name: &dyn Fn(&str) -> String) -> String {
-    let timed = if !synced { "not timed" } else if word_timed { "timed word by word" } else { "timed line by line" };
-    format!("From {} · {timed}", lyrics_origin(origin, plugin_name))
+    let timed = if !synced { tr("not timed") } else if word_timed { tr("timed word by word") } else { tr("timed line by line") };
+    message(tr("From {name} · {timed}"), &[("name", (lyrics_origin(origin, plugin_name)).to_string()), ("timed", timed.to_string())])
 }
 
 /// Who moved the lyrics' timing, and by how much.
 pub fn lyrics_timing(t: nori_core::LyricsTiming) -> String {
     use nori_core::LyricsTiming as T;
     match t {
-        T::NotChecked => "Not checked against the singing yet".into(),
-        T::DoesNotFit => "Checked against the singing: does not fit".into(),
-        T::Unsure => "Checked against the singing: can't tell".into(),
-        T::Automatic { ms: 0 } => "Checked against the singing: on time".into(),
-        T::Automatic { ms } => format!("Adjusted automatically by {ms:+} ms"),
-        T::Yours { ms, .. } => format!("Adjusted by you: {ms:+} ms"),
+        T::NotChecked => tr("Not checked against the singing yet").into(),
+        T::DoesNotFit => tr("Checked against the singing: does not fit").into(),
+        T::Unsure => tr("Checked against the singing: can't tell").into(),
+        T::Automatic { ms: 0 } => tr("Checked against the singing: on time").into(),
+        T::Automatic { ms } => tr("Adjusted automatically by {ms} ms").replace("{ms}", &format!("{ms:+}")),
+        T::Yours { ms, .. } => tr("Adjusted by you: {ms} ms").replace("{ms}", &format!("{ms:+}")),
     }
 }
 
@@ -990,33 +985,32 @@ pub const BACK_IN_MIXES: &str = "Back in mixes";
 pub const SHARE_FAILED: &str = "The server made no link";
 
 pub fn added_to_playlist(name: &str) -> String {
-    format!("Added to {name}")
+    tr("Added to {name}").replace("{name}", name)
 }
 
 /// What a playlist the picker offers has of the `asked` songs: its `count` of songs when none, else how many.
 pub fn playlist_holds(holds: u32, asked: u32, count: u32) -> String {
     match holds {
         0 => songs(count as usize),
-        _ if holds == asked && asked == 1 => "Has it".into(),
-        _ if holds == asked => format!("Has all {asked}"),
-        _ => format!("Has {holds} of {asked}"),
+        _ if holds == asked => tr_plural("playlist_has_all", asked as u64, "Has it", "Has all %d"),
+        _ => message(tr("Has {holds} of {asked}"), &[("holds", holds.to_string()), ("asked", asked.to_string())]),
     }
 }
 
 pub fn playlist_created(name: &str) -> String {
-    format!("Made {name}")
+    tr("Made {name}").replace("{name}", name)
 }
 
 pub fn removed_from_playlist(name: &str) -> String {
-    format!("Removed from {name}")
+    tr("Removed from {name}").replace("{name}", name)
 }
 
 pub fn playlist_renamed(name: &str) -> String {
-    format!("Renamed to {name}")
+    tr("Renamed to {name}").replace("{name}", name)
 }
 
 pub fn playlist_deleted(name: &str) -> String {
-    format!("Deleted {name}")
+    tr("Deleted {name}").replace("{name}", name)
 }
 
 pub const REMOVE_FROM_PLAYLIST: &str = "Remove from playlist";
@@ -1024,11 +1018,11 @@ pub const MOVED: &str = "Moved";
 
 /// A playlist of source `source`, which takes only that source's songs.
 pub fn takes_only_its_songs(source: &str) -> String {
-    format!("On {source}, so it takes only songs from {source}")
+    tr("On {source}, so it takes only songs from {source}").replace("{source}", source)
 }
 
 pub fn playlist_failed(e: &str) -> String {
-    format!("The playlist could not be changed: {e}")
+    tr("The playlist could not be changed: {e}").replace("{e}", e)
 }
 
 /// Everything the server said about one file, in the order the details sheet shows it, blanks left out
@@ -1040,38 +1034,38 @@ pub fn details(s: &nori_core::Song) -> Vec<(&'static str, String)> {
     let artists = join(s.artists.iter().map(|a| a.name.clone()).collect(), ", ");
     let gain = s.replay_gain.as_ref().map_or_else(String::new, |g| {
         join(vec![
-            g.track_gain.map_or_else(String::new, |v| format!("track {} dB", fixed(v as f64, 2, true, "."))),
-            g.album_gain.map_or_else(String::new, |v| format!("album {} dB", fixed(v as f64, 2, true, "."))),
-            g.track_peak.map_or_else(String::new, |v| format!("peak {}", fixed(v as f64, 3, false, "."))),
+            g.track_gain.map_or_else(String::new, |v| tr("track {value} dB").replace("{value}", &(fixed(v as f64, 2, true, ".")).to_string())),
+            g.album_gain.map_or_else(String::new, |v| tr("album {value} dB").replace("{value}", &(fixed(v as f64, 2, true, ".")).to_string())),
+            g.track_peak.map_or_else(String::new, |v| tr("peak {value}").replace("{value}", &(fixed(v as f64, 3, false, ".")).to_string())),
         ], " · ")
     });
     let khz = fixed(s.sampling_rate as f64 / 1000.0, 1, false, ".");
     let khz = khz.strip_suffix(".0").unwrap_or(&khz).to_string();
     let rows = [
-        ("Title", s.title.clone()),
-        ("Artist", if artists.is_empty() { s.artist.clone() } else { artists }),
-        ("Album", s.album.clone()),
-        ("Track", join(vec![some(s.disc_number > 0, format!("disc {}", s.disc_number)), some(s.track > 0, format!("track {}", s.track))], ", ")),
-        ("Year", some(s.year > 0, s.year.to_string())),
-        ("Genre", s.genre.clone().unwrap_or_default()),
-        ("Duration", nori_core::numbers::clock(s.duration as i64, false)),
-        ("Format", join(vec![s.suffix.to_uppercase(), s.content_type.clone()], " · ")),
-        ("Quality", join(vec![
+        (tr("Title"), s.title.clone()),
+        (tr("Artist"), if artists.is_empty() { s.artist.clone() } else { artists }),
+        (tr("Album"), s.album.clone()),
+        (tr("Track"), join(vec![some(s.disc_number > 0, tr("disc {value}").replace("{value}", &s.disc_number.to_string())), some(s.track > 0, tr("track {value}").replace("{value}", &s.track.to_string()))], ", ")),
+        (tr("Year"), some(s.year > 0, s.year.to_string())),
+        (tr("Genre"), s.genre.clone().unwrap_or_default()),
+        (tr("Duration"), nori_core::numbers::clock(s.duration as i64, false)),
+        (tr("Format"), join(vec![s.suffix.to_uppercase(), s.content_type.clone()], " · ")),
+        (tr("Quality"), join(vec![
             some(s.bit_rate > 0, format!("{} kbps", s.bit_rate)),
             some(s.sampling_rate > 0, format!("{khz} kHz")),
             some(s.bit_depth > 0, format!("{} bit", s.bit_depth)),
             some(s.channel_count > 0, format!("{} ch", s.channel_count)),
         ], " · ")),
-        ("Size", some(s.size > 0, megabytes(s.size as i64, "."))),
-        ("ReplayGain", gain),
+        (tr("Size"), some(s.size > 0, megabytes(s.size as i64, "."))),
+        (tr("ReplayGain"), gain),
         ("BPM", some(s.bpm > 0, s.bpm.to_string())),
-        ("Plays (server)", some(s.play_count > 0, s.play_count.to_string())),
-        ("Last played", s.played.as_deref().map(|p| p.chars().take(16).collect::<String>().replace('T', " ")).unwrap_or_default()),
-        ("Added", s.created.as_deref().map(|c| c.chars().take(10).collect()).unwrap_or_default()),
-        ("Path", s.path.clone().unwrap_or_default()),
+        (tr("Plays (server)"), some(s.play_count > 0, s.play_count.to_string())),
+        (tr("Last played"), s.played.as_deref().map(|p| p.chars().take(16).collect::<String>().replace('T', " ")).unwrap_or_default()),
+        (tr("Added"), s.created.as_deref().map(|c| c.chars().take(10).collect()).unwrap_or_default()),
+        (tr("Path"), s.path.clone().unwrap_or_default()),
         ("MusicBrainz", s.music_brainz_id.clone().unwrap_or_default()),
-        ("Comment", s.comment.clone().unwrap_or_default()),
-        ("Id", s.id.clone()),
+        (tr("Comment"), s.comment.clone().unwrap_or_default()),
+        (tr("Id"), s.id.clone()),
     ];
     rows.into_iter().filter(|(_, v)| !v.trim().is_empty()).collect()
 }
@@ -1080,28 +1074,26 @@ pub fn details(s: &nori_core::Song) -> Vec<(&'static str, String)> {
 pub fn mix_name(n: nori_core::mixes::board::MixName) -> &'static str {
     use nori_core::mixes::board::MixName as M;
     match n {
-        M::Favourites => "Favorites",
-        M::QuickPicks => "Quick picks",
-        M::Discover => "Discover",
-        M::Rewind => "Rewind",
-        M::ListenAgain => "Listen again",
-        M::Top => "Top songs",
+        M::Favourites => tr("Favorites"),
+        M::QuickPicks => tr("Quick picks"),
+        M::Discover => tr("Discover"),
+        M::Rewind => tr("Rewind"),
+        M::ListenAgain => tr("Listen again"),
+        M::Top => tr("Top songs"),
     }
 }
-
-
 
 /// The devices panel's first row, which brings the music back.
 pub const THIS_COMPUTER: &str = "This computer";
 
 /// The kinds' words, for telling devices of one name apart.
 pub fn kind_words() -> nori_core::remote::KindWords {
-    nori_core::remote::KindWords { phone: "phone".into(), desktop: "computer".into(), terminal: "terminal".into(), guest: "guest".into() }
+    nori_core::remote::KindWords { phone: tr("phone").into(), desktop: tr("computer").into(), terminal: tr("terminal").into(), guest: tr("guest").into() }
 }
 
 /// The player's strip while another device plays.
 pub fn playing_on(device: &str) -> String {
-    format!("Playing on {device}")
+    tr("Playing on {device}").replace("{device}", device)
 }
 
 /// A nori device's glyph (app.slint's `Glyphs.device`): a computer, a phone, a terminal, a guest.
@@ -1119,11 +1111,11 @@ pub fn device_glyph(kind: nori_core::remote::wire::DeviceKind) -> i32 {
 pub fn output_name(port: nori_core::profiles::OutputPort, name: Option<String>) -> String {
     use nori_core::profiles::OutputPort;
     match port {
-        OutputPort::Speaker => "Speakers".into(),
-        OutputPort::Wired => "Wired headphones".into(),
+        OutputPort::Speaker => tr("Speakers").into(),
+        OutputPort::Wired => tr("Wired headphones").into(),
         OutputPort::Usb => name.unwrap_or_else(|| "DAC".into()),
-        OutputPort::Bluetooth => name.unwrap_or_else(|| "device".into()),
-        OutputPort::Other => name.unwrap_or_else(|| "Other output".into()),
+        OutputPort::Bluetooth => name.unwrap_or_else(|| tr("device").into()),
+        OutputPort::Other => name.unwrap_or_else(|| tr("Other output").into()),
     }
 }
 
@@ -1135,8 +1127,8 @@ pub const CAST_ROW: &str = "nori-plugin-cast";
 /// A plugin's cast as the devices panel lists it: playing there, its volume when it says.
 pub fn cast_row(c: &nori_plugins::Cast) -> crate::DeviceRow {
     let what = match c.kind {
-        nori_plugins::CastKind::Sink => "Casting",
-        nori_plugins::CastKind::Target => "Playing there",
+        nori_plugins::CastKind::Sink => tr("Casting"),
+        nori_plugins::CastKind::Target => tr("Playing there"),
     };
     let line = match c.volume {
         Some(v) => format!("{what} · {v} %"),
@@ -1160,22 +1152,22 @@ pub fn reached_id(r: &nori_core::remote::ReachedOutput) -> String {
 }
 
 pub fn reached_row(r: &nori_core::remote::ReachedOutput) -> crate::DeviceRow {
-    crate::DeviceRow { id: reached_id(r).into(), name: r.output.name.clone().into(), line: format!("Through {}", r.via).into(), ..Default::default() }
+    crate::DeviceRow { id: reached_id(r).into(), name: r.output.name.clone().into(), line: tr("Through {device}").replace("{device}", &r.via.to_string()).into(), ..Default::default() }
 }
 
 pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> crate::DeviceRow {
     use nori_core::remote::wire::Refusal;
     let Some(d) = d else {
-        return crate::DeviceRow { name: THIS_COMPUTER.into(), active, ..Default::default() };
+        return crate::DeviceRow { name: tr("This computer").into(), active, ..Default::default() };
     };
-    let line = d.now.as_ref().map_or_else(|| "Idle".to_string(), |e| format!("{} · {}", e.title, e.artist));
+    let line = d.now.as_ref().map_or_else(|| tr("Idle").to_string(), |e| format!("{} · {}", e.title, e.artist));
     let note = match d.refused {
-        Some(Refusal::Stale) => "The queue changed there. Try again.",
-        Some(Refusal::NotAllowed) => "That device said no.",
-        Some(Refusal::Unknown) => "That is no longer there.",
-        Some(Refusal::TooMany) => "Too many songs waiting.",
-        Some(Refusal::OtherSource) => "That device plays from another source.",
-        Some(Refusal::DeviceFiles) => "Its songs are files on one device and play only there.",
+        Some(Refusal::Stale) => tr("The queue changed there. Try again."),
+        Some(Refusal::NotAllowed) => tr("That device said no."),
+        Some(Refusal::Unknown) => tr("That is no longer there."),
+        Some(Refusal::TooMany) => tr("Too many songs waiting."),
+        Some(Refusal::OtherSource) => tr("That device plays from another source."),
+        Some(Refusal::DeviceFiles) => tr("Its songs are files on one device and play only there."),
         None => "",
     };
     crate::DeviceRow {
@@ -1191,24 +1183,24 @@ pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> 
 /// Who listens in the jam: "2 listening".
 pub fn jam_listening(n: usize) -> String {
     match n {
-        0 => "No one yet".into(),
-        n => format!("{n} listening"),
+        0 => tr("No one yet").into(),
+        n => tr("{n} listening").replace("{n}", &n.to_string()),
     }
 }
 
 /// The jam as the player's strip says it: "Jam · 2 listening".
 pub fn jam_strip(n: usize) -> String {
-    format!("Jam · {}", jam_listening(n).to_lowercase())
+    tr("Jam · {value}").replace("{value}", &jam_listening(n).to_lowercase())
 }
 
 /// A guest's strip: "Jam · Desk · 2 listening".
 pub fn jam_guest_strip(host: &str, n: usize) -> String {
-    format!("Jam · {host} · {}", jam_listening(n).to_lowercase())
+    message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", (jam_listening(n).to_lowercase()).to_string())])
 }
 
 /// Under a song a guest asked for.
 pub fn jam_waiting(host: &str) -> String {
-    format!("Waiting for {host}")
+    tr("Waiting for {host}").replace("{host}", host)
 }
 
 /// Beside a song a guest asked for, in the lists.
@@ -1220,23 +1212,20 @@ pub const JAM_LEFT: &str = "You left the jam";
 pub const JAM_PAUSED_HERE: &str = "Paused here · Jam still playing";
 
 pub fn jam_ended(host: Option<&str>) -> String {
-    host.map_or("The jam ended".into(), |h| format!("{h} ended the jam"))
+    host.map_or(tr("The jam ended").into(), |h| tr("{h} ended the jam").replace("{h}", h))
 }
-
-pub const JAM_OWN: &str = "That's your own jam";
-pub const JAM_INVITE_ENDED: &str = "This jam has ended. Ask the host for a new invite.";
 
 /// Why a jam was not joined.
 pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
     match e {
-        nori_host::JoinError::Own => JAM_OWN.into(),
-        nori_host::JoinError::Ended => JAM_INVITE_ENDED.into(),
+        nori_host::JoinError::Own => tr("That's your own jam").into(),
+        nori_host::JoinError::Ended => tr("This jam has ended. Ask the host for a new invite.").into(),
         nori_host::JoinError::Failed(e) => jam_failed(e, false),
     }
 }
 
 pub fn jam_asked(from: &str) -> String {
-    format!("Asked by {from}")
+    tr("Asked by {from}").replace("{from}", from)
 }
 
 /// Under a provider's song asked for: accepting it makes the server download it.
@@ -1245,9 +1234,9 @@ pub const JAM_DOWNLOADS: &str = "Downloaded to your server if accepted";
 pub fn jam_role(role: nori_core::remote::wire::Role) -> &'static str {
     use nori_core::remote::wire::Role;
     match role {
-        Role::Host => "Host",
-        Role::Admin => "Admin",
-        Role::Guest => "Guest",
+        Role::Host => tr("Host"),
+        Role::Admin => tr("Admin"),
+        Role::Guest => tr("Guest"),
     }
 }
 
@@ -1256,74 +1245,72 @@ pub fn jam_along(l: nori_core::remote::Listening) -> &'static str {
     use nori_core::remote::Listening;
     match l {
         Listening::Watching | Listening::Playing => "",
-        Listening::HostOff => "The host doesn't let guests listen along right now. You can still ask for songs.",
-        Listening::ServerOff => "This server doesn't let guests listen along. You can still ask for songs.",
-        Listening::Refused => "The host's songs don't play on this device: it's on another network. You can still ask for songs.",
+        Listening::HostOff => tr("The host doesn't let guests listen along right now. You can still ask for songs."),
+        Listening::ServerOff => tr("This server doesn't let guests listen along. You can still ask for songs."),
+        Listening::Refused => tr("The host's songs don't play on this device: it's on another network. You can still ask for songs."),
     }
 }
 
 pub const JAM_UNSUPPORTED: &str = "Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.";
 pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     use nori_core::remote::JamError;
-    let action = if hosting { "start" } else { "join" };
+    let action = if hosting { tr("start") } else { tr("join") };
     let help = match e {
-        JamError::UnsupportedRelay => return JAM_UNSUPPORTED.into(),
-        JamError::InvalidInvite => return NOT_AN_INVITE.into(),
-        JamError::BrowserLan => "Use the nori app on the host's local network.".into(),
-        JamError::InvalidReply => "The relay sent an unexpected reply. Check the relay and try again.".into(),
-        JamError::Local { reason } => format!("{}. Check your local network and try again.", reason.trim_end_matches('.')),
+        JamError::UnsupportedRelay => return tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.").into(),
+        JamError::InvalidInvite => return tr("That is not a jam invite. Paste the whole link the host sent you.").into(),
+        JamError::BrowserLan => tr("Use the nori app on the host's local network.").into(),
+        JamError::InvalidReply => tr("The relay sent an unexpected reply. Check the relay and try again.").into(),
+        JamError::Local { reason } => tr("{value}. Check your local network and try again.").replace("{value}", reason.trim_end_matches('.')),
         JamError::Request { error } => match error {
-            NetError::Transport { kind: FailureKind::Timeout, .. } => "The request timed out. Check the connection and try again.".into(),
-            NetError::Transport { kind: FailureKind::Tls, .. } => "The server's certificate was not accepted. Check the server address and certificate.".into(),
-            NetError::Transport { .. } if hosting => "Could not reach the server. Check your connection and server address.".into(),
-            NetError::Transport { .. } => "Could not reach the host. Check your connection and ask the host if the jam is still open.".into(),
-            NetError::Http { status: 401 | 403 } if hosting => "The server denied access. Check your server sign-in.".into(),
-            NetError::Http { status: 401 | 403 } if !hosting => "The host refused the invite. Ask for a fresh link.".into(),
-            NetError::Http { status: 404 } if !hosting => "The host could not find the jam. Ask for a fresh link.".into(),
-            NetError::Http { status } => format!("The request failed (HTTP {status}). Try again later."),
-            _ => "The request failed. Check the connection and try again.".into(),
+            NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The request timed out. Check the connection and try again.").into(),
+            NetError::Transport { kind: FailureKind::Tls, .. } => tr("The server's certificate was not accepted. Check the server address and certificate.").into(),
+            NetError::Transport { .. } if hosting => tr("Could not reach the server. Check your connection and server address.").into(),
+            NetError::Transport { .. } => tr("Could not reach the host. Check your connection and ask the host if the jam is still open.").into(),
+            NetError::Http { status: 401 | 403 } if hosting => tr("The server denied access. Check your server sign-in.").into(),
+            NetError::Http { status: 401 | 403 } if !hosting => tr("The host refused the invite. Ask for a fresh link.").into(),
+            NetError::Http { status: 404 } if !hosting => tr("The host could not find the jam. Ask for a fresh link.").into(),
+            NetError::Http { status } => tr("The request failed (HTTP {status}). Try again later.").replace("{status}", &status.to_string()),
+            _ => tr("The request failed. Check the connection and try again.").into(),
         },
     };
-    format!("Could not {action} the jam. {help}")
+    message(tr("Could not {action} the jam. {help}"), &[("action", action.to_string()), ("help", help.to_string())])
 }
 /// Under the invite, when the server's address is a home network's.
 pub fn jam_home_only(address: &str) -> String {
-    format!("This invite only works on your home network ({address}). Set a public address in the server settings for guests elsewhere.")
+    tr("This invite only works on your home network ({address}). Set a public address in the server settings for guests elsewhere.").replace("{address}", address)
 }
 
 /// The undo pill after a song is taken out of the queue.
 /// Where the offered song stands in its queue, on Home's Continue card: "Artist · 3 of 12".
 pub fn offer_place(artist: &str, at: usize, of: usize) -> String {
-    format!("{artist} · {at} of {of}")
+    message(tr("{artist} · {at} of {of}"), &[("artist", artist.to_string()), ("at", at.to_string()), ("of", of.to_string())])
 }
 
 pub fn removed(title: &str) -> String {
-    format!("Removed “{title}”")
+    tr("Removed “{title}”").replace("{title}", title)
 }
 
 /// The undo pill after the queue is cleared.
 pub fn cleared(songs: usize) -> String {
-    match songs {
-        1 => "Cleared 1 song".into(),
-        n => format!("Cleared {n} songs"),
-    }
+    tr_plural("queue_cleared", songs as u64, "Cleared 1 song", "Cleared %d songs")
+        .replace("%1$d", &songs.to_string())
 }
 
 pub const LINK_COPIED: &str = "Link copied";
 
 pub fn paired_with(name: &str) -> String {
-    format!("Paired with {name}")
+    tr("Paired with {name}").replace("{name}", name)
 }
 
 /// A paired device's row: whether it answers now, or when it was last nearby.
 pub fn paired_row(d: &nori_core::remote::PairedDevice) -> crate::PairedRow {
     use nori_core::remote::PairedReach;
     let line = match (d.reach, d.seen_days) {
-        (PairedReach::Answers, _) => "Nearby".to_string(),
-        (PairedReach::Silent, _) => "Can’t reach it".into(),
-        (PairedReach::Away, 0) => "Not nearby · seen today".into(),
-        (PairedReach::Away, 1) => "Not nearby · seen yesterday".into(),
-        (PairedReach::Away, n) => format!("Not nearby · seen {n} days ago"),
+        (PairedReach::Answers, _) => tr("Nearby").to_string(),
+        (PairedReach::Silent, _) => tr("Can’t reach it").into(),
+        (PairedReach::Away, 0) => tr("Not nearby · seen today").into(),
+        (PairedReach::Away, 1) => tr("Not nearby · seen yesterday").into(),
+        (PairedReach::Away, n) => tr("Not nearby · seen {n} days ago").replace("{n}", &n.to_string()),
     };
     let reachable = d.reach == PairedReach::Answers;
     crate::PairedRow { id: d.id.clone().into(), name: d.name.clone().into(), line: line.into(), kind: device_glyph(d.kind), reachable, active: d.active }
@@ -1332,15 +1319,15 @@ pub fn paired_row(d: &nori_core::remote::PairedDevice) -> crate::PairedRow {
 /// Why pairing with the device `name` (when its code says it) failed.
 pub fn pair_failed(e: nori_core::remote::PairError, name: Option<&str>) -> String {
     use nori_core::remote::PairError;
-    let (who, at_start) = name.map_or(("the other device", "The other device"), |n| (n, n));
+    let (who, at_start) = name.map_or((tr("the other device"), tr("The other device")), |n| (n, n));
     match e {
-        PairError::NotACode => "That is not a pairing link. Copy the whole link from the other device.".into(),
-        PairError::Own => "That is this computer’s own code.".into(),
-        PairError::Unavailable => "This profile doesn’t pair: devices signed in to one server find each other.".into(),
-        PairError::Incompatible => format!("{at_start} uses an incompatible pairing version. Update nori on both devices and copy a new link."),
-        PairError::Unreachable => format!("Can’t reach {who}. Is it on this network, with remote control on?"),
-        PairError::TimedOut => format!("{at_start} didn’t answer in time."),
-        PairError::Refused => format!("{at_start} turned the code down. Paste the one it shows now."),
+        PairError::NotACode => tr("That is not a pairing link. Copy the whole link from the other device.").into(),
+        PairError::Own => tr("That is this computer’s own code.").into(),
+        PairError::Unavailable => tr("This profile doesn’t pair: devices signed in to one server find each other.").into(),
+        PairError::Incompatible => tr("{at_start} uses an incompatible pairing version. Update nori on both devices and copy a new link.").replace("{at_start}", at_start),
+        PairError::Unreachable => tr("Can’t reach {who}. Is it on this network, with remote control on?").replace("{who}", who),
+        PairError::TimedOut => tr("{at_start} didn’t answer in time.").replace("{at_start}", at_start),
+        PairError::Refused => tr("{at_start} turned the code down. Paste the one it shows now.").replace("{at_start}", at_start),
     }
 }
 
@@ -1348,17 +1335,17 @@ pub fn pair_failed(e: nori_core::remote::PairError, name: Option<&str>) -> Strin
 pub fn sign_in_failed(r: &nori_core::providers::SignInResult) -> String {
     use nori_core::providers::SignInResult as R;
     match r {
-        R::SignedIn { name } => format!("Signed in as {name}"),
-        R::NoSession => "These aren’t a signed-in session’s cookies.".into(),
-        R::Refused => "These cookies weren’t accepted. Sign in again in a private window and copy them anew.".into(),
-        R::Unreachable { reason } => format!("Couldn’t be reached ({reason})."),
+        R::SignedIn { name } => tr("Signed in as {name}").replace("{name}", &name.to_string()),
+        R::NoSession => tr("These aren’t a signed-in session’s cookies.").into(),
+        R::Refused => tr("These cookies weren’t accepted. Sign in again in a private window and copy them anew.").into(),
+        R::Unreachable { reason } => tr("Couldn’t be reached ({reason}).").replace("{reason}", &reason.to_string()),
     }
 }
 
 /// Why a profile was not added: the form's gap, or the refusal as worded when it came.
 pub fn add_failure(f: &nori_core::providers::flow::AddFailure) -> &str {
     match f {
-        nori_core::providers::flow::AddFailure::Missing => "The server's address and a user name, please.",
+        nori_core::providers::flow::AddFailure::Missing => tr("The server's address and a user name, please."),
         nori_core::providers::flow::AddFailure::Refused { said } => said,
     }
 }
@@ -1368,19 +1355,19 @@ pub fn add_failure(f: &nori_core::providers::flow::AddFailure) -> &str {
 pub fn form_option(what: nori_core::providers::FormField) -> [&'static str; 3] {
     use nori_core::providers::FormField::*;
     match what {
-        Name => ["Name", "", "Optional"],
-        Address => ["Server address", "", ""],
-        User => ["User name", "", ""],
-        Password => ["Password", "", ""],
-        SecondAddress => ["Second address", "Used when the first one does not answer, for example away from home.", "https://"],
-        ApiKey => ["API key", "Instead of a password (OpenSubsonic).", "Optional"],
-        Headers => ["Extra HTTP headers", "One per line, Name: value. For reverse proxies, basic auth, Cloudflare Access.", "Name: value"],
-        LegacyAuth => ["Legacy authentication", "For old servers without token auth. Detected automatically when the server says so.", ""],
-        SelfSigned => ["Accept self-signed certificate", "Only for your own server.", ""],
-        WifiOnly => ["Wi-Fi only", "Never contact this server over mobile data.", ""],
-        ClientCert => ["Client certificate", "", ""],
-        Proxy => ["Proxy", "", ""],
-        Folders => ["Music folders", "", ""],
+        Name => [tr("Name"), "", tr("Optional")],
+        Address => [tr("Server address"), "", ""],
+        User => [tr("User name"), "", ""],
+        Password => [tr("Password"), "", ""],
+        SecondAddress => [tr("Second address"), tr("Used when the first one does not answer, for example away from home."), "https://"],
+        ApiKey => [tr("API key"), tr("Instead of a password (OpenSubsonic)."), tr("Optional")],
+        Headers => [tr("Extra HTTP headers"), tr("One per line, Name: value. For reverse proxies, basic auth, Cloudflare Access."), tr("Name: value")],
+        LegacyAuth => [tr("Legacy authentication"), tr("For old servers without token auth. Detected automatically when the server says so."), ""],
+        SelfSigned => [tr("Accept self-signed certificate"), tr("Only for your own server."), ""],
+        WifiOnly => [tr("Wi-Fi only"), tr("Never contact this server over mobile data."), ""],
+        ClientCert => [tr("Client certificate"), "", ""],
+        Proxy => [tr("Proxy"), "", ""],
+        Folders => [tr("Music folders"), "", ""],
     }
 }
 
@@ -1392,12 +1379,12 @@ pub const CERT_SET: &str = "Imported";
 pub fn cert_error(e: nori_core::cert::CertError) -> &'static str {
     use nori_core::cert::CertError;
     match e {
-        CertError::WriteFile => "Could not save the client certificate. Check free space and try again.",
-        CertError::ReadFile => "Could not read the certificate file. Check that you can open it.",
-        CertError::ReadIdentity => "Could not read the saved client certificate. Import it again.",
-        CertError::Password => "The password doesn’t open this certificate.",
-        CertError::NotPkcs12 => "This isn’t a .p12 certificate with its key.",
-        CertError::Unsupported => "This certificate is encrypted in a way nori doesn’t read.",
+        CertError::WriteFile => tr("Could not save the client certificate. Check free space and try again."),
+        CertError::ReadFile => tr("Could not read the certificate file. Check that you can open it."),
+        CertError::ReadIdentity => tr("Could not read the saved client certificate. Import it again."),
+        CertError::Password => tr("The password doesn’t open this certificate."),
+        CertError::NotPkcs12 => tr("This isn’t a .p12 certificate with its key."),
+        CertError::Unsupported => tr("This certificate is encrypted in a way nori doesn’t read."),
     }
 }
 
@@ -1408,10 +1395,10 @@ pub const CERT_FILE_MISSING: &str = "Type the path of a .p12 file.";
 pub fn proxy_error(e: nori_core::proxy::ProxyError) -> &'static str {
     use nori_core::proxy::ProxyError;
     match e {
-        ProxyError::NotSocks5 => "Only SOCKS5 proxies work here.",
-        ProxyError::Host => "The proxy needs a host: a name or an IP address.",
-        ProxyError::Port => "The proxy’s port is a number from 1 to 65535.",
-        ProxyError::Login => "The proxy’s login goes in its user and password fields, and a password needs a user.",
+        ProxyError::NotSocks5 => tr("Only SOCKS5 proxies work here."),
+        ProxyError::Host => tr("The proxy needs a host: a name or an IP address."),
+        ProxyError::Port => tr("The proxy’s port is a number from 1 to 65535."),
+        ProxyError::Login => tr("The proxy’s login goes in its user and password fields, and a password needs a user."),
     }
 }
 
@@ -1419,42 +1406,44 @@ pub fn proxy_error(e: nori_core::proxy::ProxyError) -> &'static str {
 pub fn code_failed(r: &nori_core::providers::SignInResult) -> String {
     use nori_core::providers::SignInResult as R;
     match r {
-        R::Unreachable { reason } => format!("Couldn’t be reached ({reason})."),
-        _ => "It wasn’t allowed. Get a new code and try again.".into(),
+        R::Unreachable { reason } => tr("Couldn’t be reached ({reason}).").replace("{reason}", &reason.to_string()),
+        _ => tr("It wasn’t allowed. Get a new code and try again.").into(),
     }
 }
 
 /// The account sheet's code step, for the service called `service`.
 pub fn code_words(service: &str) -> crate::CodeWords {
     crate::CodeWords {
-        with_code: "Sign in with a code".into(),
-        window_instead: "Sign in in a window instead".into(),
-        how: format!("Open the page in a browser where you’re signed in to {service}, check the code, and allow nori.").into(),
-        asking: "Getting a code…".into(),
-        copy: "Copy code".into(),
-        waiting: "Waiting for you to allow it…".into(),
-        expired: "This code expired.".into(),
-        renew: "Get a new code".into(),
+        with_code: tr("Sign in with a code").into(),
+        window_instead: tr("Sign in in a window instead").into(),
+        how: tr("Open the page in a browser where you’re signed in to {service}, check the code, and allow nori.").replace("{service}", service).into(),
+        asking: tr("Getting a code…").into(),
+        copy: tr("Copy code").into(),
+        waiting: tr("Waiting for you to allow it…").into(),
+        expired: tr("This code expired.").into(),
+        renew: tr("Get a new code").into(),
     }
 }
 
+#[cfg(test)]
 pub const OPEN_IN_BROWSER: &str = "Open in browser";
+#[cfg(test)]
 pub const COPY_LINK: &str = "Copy link";
 pub const CODE_COPIED: &str = "Code copied";
+#[cfg(test)]
 pub const BROWSER_UNAVAILABLE: &str = "Couldn’t open the browser. Copy the link to open it yourself.";
-pub const COPY_LINK_FAILED: &str = "Couldn’t copy the link";
 
 /// Why the sign-in window did not open, over the pasting it falls back to.
 pub fn no_sign_in_window(why: nori_sign_in_window::NoWindow) -> &'static str {
     match why {
-        nori_sign_in_window::NoWindow::Unavailable => "The sign-in window could not open here. Paste cookies from a browser instead.",
-        nori_sign_in_window::NoWindow::ProxyUnsupported => "On macOS, a profile with a proxy signs in by pasting. Paste cookies from a browser instead.",
+        nori_sign_in_window::NoWindow::Unavailable => tr("The sign-in window could not open here. Paste cookies from a browser instead."),
+        nori_sign_in_window::NoWindow::ProxyUnsupported => tr("On macOS, a profile with a proxy signs in by pasting. Paste cookies from a browser instead."),
     }
 }
 
 /// A song's title as shown: "Untitled" for one that has none (some uploads have a blank one).
 pub fn title(t: &str) -> &str {
-    if t.trim().is_empty() { "Untitled" } else { t }
+    if t.trim().is_empty() { tr("Untitled") } else { t }
 }
 
 /// What a profile is called: its name or address, else its provider's name.
@@ -1467,15 +1456,15 @@ pub fn profile_label(p: &nori_core::settings::SavedServer, kinds: &nori_core::pr
 pub fn profile_icon_name(icon: nori_core::settings::ProfileIcon, provider: &str, picture: bool) -> String {
     use nori_core::settings::ProfileIcon;
     match icon {
-        ProfileIcon::Letter if picture => "Picture",
-        ProfileIcon::Letter => "Letter",
+        ProfileIcon::Letter if picture => tr("Picture"),
+        ProfileIcon::Letter => tr("Letter"),
         ProfileIcon::Provider => provider,
-        ProfileIcon::Sing => "Singing",
-        ProfileIcon::Surprise => "Surprised",
-        ProfileIcon::Talking => "Talking",
-        ProfileIcon::LookUp => "Looking up",
-        ProfileIcon::Satisfied => "Smiling",
-        ProfileIcon::Think => "Thinking",
+        ProfileIcon::Sing => tr("Singing"),
+        ProfileIcon::Surprise => tr("Surprised"),
+        ProfileIcon::Talking => tr("Talking"),
+        ProfileIcon::LookUp => tr("Looking up"),
+        ProfileIcon::Satisfied => tr("Smiling"),
+        ProfileIcon::Think => tr("Thinking"),
     }
     .into()
 }
@@ -1488,7 +1477,7 @@ pub fn profile_lines(p: &nori_core::settings::SavedServer, kinds: &nori_core::pr
     let signs_in = kinds.providers().iter().any(|i| i.kind == p.kind && !i.sign_in.is_empty());
     match (p.user.is_empty(), signs_in) {
         (false, true) => (p.user.clone(), service),
-        (true, true) => (if place.is_empty() { service } else { place }, "Not signed in".into()),
+        (true, true) => (if place.is_empty() { service } else { place }, tr("Not signed in").into()),
         (false, false) => (p.user.clone(), place),
         (true, false) => (if place.is_empty() { service } else { place }, String::new()),
     }
@@ -1496,7 +1485,7 @@ pub fn profile_lines(p: &nori_core::settings::SavedServer, kinds: &nori_core::pr
 
 /// The AutoEQ search field's placeholder, with how many headphones the list has.
 pub fn autoeq_search(count: u32) -> String {
-    format!("Search {count} headphones")
+    tr("Search {count} headphones").replace("{count}", &count.to_string())
 }
 
 /// An AutoEQ curve's line under its name: who measured it, the form and the target, whichever are known.
@@ -1505,28 +1494,28 @@ pub fn autoeq_caption(e: &nori_core::AutoEqEntry) -> String {
 }
 
 pub fn autoeq_applied(name: &str) -> String {
-    format!("The equalizer is now {name}’s AutoEQ curve.")
+    tr("The equalizer is now {name}’s AutoEQ curve.").replace("{name}", name)
 }
 
 /// Over the curves suggested for the output playing.
 pub fn autoeq_for(output: &str) -> String {
-    format!("For {output}")
+    tr("For {output}").replace("{output}", output)
 }
 
 pub const AUTOEQ_NO_CURVE: &str = "AutoEQ has no curve for these headphones.";
 
 /// A saved profile's line: the devices it is used on by itself.
 pub fn profile_use(outputs: &[String]) -> String {
-    if outputs.is_empty() { String::new() } else { format!("Used on {}", outputs.join(", ")) }
+    if outputs.is_empty() { String::new() } else { tr("Used on {outputs}").replace("{outputs}", &outputs.join(", ")) }
 }
 
 /// The dialog offering downloaded songs an analysis: its title, why, and how long it takes.
 pub fn analysis_offer(o: &nori_core::automix::AnalysisOffer) -> (String, &'static str, String) {
     use nori_core::automix::AnalysisReason;
-    let title = format!("Analyze {} downloaded {}?", o.songs, if o.songs == 1 { "song" } else { "songs" });
+    let title = tr_plural("analysis_offer_title", o.songs as u64, "Analyze %d downloaded song?", "Analyze %d downloaded songs?");
     let why = match o.reason {
-        AnalysisReason::TurnedOn => "AutoMix mixes songs best once they're analyzed. Otherwise each is analyzed when it plays.",
-        AnalysisReason::Changed => "AutoMix's analysis changed in this update. Otherwise each is analyzed again when it plays.",
+        AnalysisReason::TurnedOn => tr("AutoMix mixes songs best once they're analyzed. Otherwise each is analyzed when it plays."),
+        AnalysisReason::Changed => tr("AutoMix's analysis changed in this update. Otherwise each is analyzed again when it plays."),
     };
     (title, why, about(o.minutes))
 }
@@ -1534,17 +1523,17 @@ pub fn analysis_offer(o: &nori_core::automix::AnalysisOffer) -> (String, &'stati
 /// "About 5 min", "About 1 h 20 min".
 fn about(minutes: u32) -> String {
     match (minutes / 60, minutes % 60) {
-        (0, 0) => "Under a minute".into(),
-        (0, m) => format!("About {m} min"),
-        (h, 0) => format!("About {h} h"),
-        (h, m) => format!("About {h} h {m} min"),
+        (0, 0) => tr("Under a minute").into(),
+        (0, m) => tr("About {m} min").replace("{m}", &m.to_string()),
+        (h, 0) => tr("About {h} h").replace("{h}", &h.to_string()),
+        (h, m) => message(tr("About {h} h {m} min"), &[("h", h.to_string()), ("m", m.to_string())]),
     }
 }
 
 /// What the account sheet calls those an account may act as, over their list.
 pub fn identities_title(kind: nori_core::providers::IdentityKind) -> &'static str {
     match kind {
-        nori_core::providers::IdentityKind::Channel => "CHANNEL",
+        nori_core::providers::IdentityKind::Channel => tr("CHANNEL"),
     }
 }
 
@@ -1556,13 +1545,13 @@ pub fn progress(p: &nori_core::transfers::Progress) -> [String; 3] {
     let join = |parts: &[String]| parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
     match p {
         Progress::Fetching(n) => {
-            let of = format!("{} of {}", n.position, n.total);
+            let of = message(tr("{value1} of {value2}"), &[("value1", n.position.to_string()), ("value2", n.total.to_string())]);
             let title = match n.kind {
-                NoticeKind::Waiting => "Waiting for a network".to_string(),
-                NoticeKind::OneNamed => format!("Downloading “{}”", n.current),
-                NoticeKind::One => "Downloading 1 song".into(),
-                NoticeKind::Many if !n.label.is_empty() => format!("Downloading “{}”", n.label),
-                NoticeKind::Many => format!("Downloading {of}"),
+                NoticeKind::Waiting => tr("Waiting for a network").to_string(),
+                NoticeKind::OneNamed => tr("Downloading “{name}”").replace("{name}", &n.current),
+                NoticeKind::One => tr_plural("said_downloading", 1, "Downloading 1 song", "Downloading %d songs"),
+                NoticeKind::Many if !n.label.is_empty() => tr("Downloading “{name}”").replace("{name}", &n.label),
+                NoticeKind::Many => tr("Downloading {of}").replace("{of}", &of),
             };
             let counted = n.kind == NoticeKind::Waiting || (n.kind == NoticeKind::Many && !n.label.is_empty());
             let current = if n.kind == NoticeKind::OneNamed { String::new() } else { n.current.clone() };
@@ -1571,14 +1560,14 @@ pub fn progress(p: &nori_core::transfers::Progress) -> [String; 3] {
         }
         Progress::Processing { work: w, .. } => {
             let title = if w.lyrics > 0 {
-                format!("Finding lyrics for {}…", songs(w.lyrics as usize))
+                tr("Finding lyrics for {value}…").replace("{value}", &songs(w.lyrics as usize))
             } else if w.analysing > 0 {
-                format!("Analyzing {}…", songs(w.analysing as usize))
+                tr("Analyzing {value}…").replace("{value}", &songs(w.analysing as usize))
             } else {
-                format!("Detecting beats for {}…", songs(w.beats as usize))
+                tr("Detecting beats for {value}…").replace("{value}", &songs(w.beats as usize))
             };
-            let analysing = if w.lyrics > 0 && w.analysing > 0 { format!("{} to analyze", w.analysing) } else { String::new() };
-            let beats = if (w.lyrics > 0 || w.analysing > 0) && w.beats > 0 { format!("{} for beat detection", w.beats) } else { String::new() };
+            let analysing = if w.lyrics > 0 && w.analysing > 0 { tr_plural("processing_analysing", w.analysing as u64, "%d to analyze", "%d to analyze") } else { String::new() };
+            let beats = if (w.lyrics > 0 || w.analysing > 0) && w.beats > 0 { tr_plural("processing_beats", w.beats as u64, "%d for beat detection", "%d for beat detection") } else { String::new() };
             [title, join(&[analysing, beats]), time_left(w.eta_s)]
         }
     }
@@ -1588,17 +1577,17 @@ pub fn progress(p: &nori_core::transfers::Progress) -> [String; 3] {
 fn time_left(seconds: i64) -> String {
     match seconds {
         ..0 => String::new(),
-        0..60 => format!("{seconds} s left"),
-        _ => format!("{} left", numbers::clock(seconds, false)),
+        0..60 => tr("{seconds} s left").replace("{seconds}", &seconds.to_string()),
+        _ => tr("{value} left").replace("{value}", &numbers::clock(seconds, false)),
     }
 }
 
 /// The Support page's Give button: what is chosen comes to `amount`, every month or once; nothing payable, none.
 pub fn support_give(amount: Option<&str>, monthly: bool) -> String {
     match amount {
-        None => "Choose an amount".into(),
-        Some(a) if monthly => format!("Give {a} a month"),
-        Some(a) => format!("Give {a}"),
+        None => tr("Choose an amount").into(),
+        Some(a) if monthly => tr("Give {a} a month").replace("{a}", a),
+        Some(a) => tr("Give {a}").replace("{a}", a),
     }
 }
 
@@ -1606,50 +1595,53 @@ pub fn support_give(amount: Option<&str>, monthly: bool) -> String {
 pub fn support_limit(c: &nori_core::support::SupportChoice) -> String {
     use nori_core::support::TypedAmount;
     match c.typed {
-        Some(TypedAmount::TooLittle { least }) => format!("At least {}", nori_host::support::money(least, &c.currency)),
-        Some(TypedAmount::TooMuch { most }) => format!("At most {}", nori_host::support::money(most, &c.currency)),
+        Some(TypedAmount::TooLittle { least }) => tr("At least {amount}").replace("{amount}", &nori_host::support::money(least, &c.currency)),
+        Some(TypedAmount::TooMuch { most }) => tr("At most {amount}").replace("{amount}", &nori_host::support::money(most, &c.currency)),
         _ => String::new(),
     }
 }
 
 /// When a monthly payment set to stop ends, on `day`.
 pub fn support_ends(day: &str) -> String {
-    format!("Ends {day}")
+    tr("Ends {day}").replace("{day}", day)
 }
 
 /// The thanks for the `n` months a monthly payment that just stopped paid for.
 pub fn support_thanks_months(n: u32) -> String {
-    if n == 1 { "Thank you for a month of support.".into() } else { format!("Thank you for {n} months of support.") }
+    tr_plural("support_thanks_months", n as u64, "Thank you for a month of support.", "Thank you for %d months of support.")
 }
 
 /// Why the support service could not start a payment, stop or keep the monthly one, or open its page.
 pub fn support_failed(e: &NetError) -> String {
     match e {
-        NetError::Http { status: 409 } => "Your monthly support is in another currency".into(),
-        e => format!("The support service didn't answer. {}", net_error(e)),
+        NetError::Http { status: 409 } => tr("Your monthly support is in another currency").into(),
+        e => tr("The support service didn't answer. {value}").replace("{value}", &net_error(e)),
     }
 }
 
 // Settings › About, as Android's: what this is and what it is built out of; the first row copies it all.
+#[cfg(test)]
 pub const SUPPORT_TITLE: &str = "Support nori";
+#[cfg(test)]
 pub const COPY_IT: &str = "Copy";
 pub const REPORT_COPIED: &str = "Copied";
+#[cfg(test)]
 pub const UNDER_THE_HOOD: &str = "Under the hood";
+#[cfg(test)]
 pub const OPEN_SOURCE: &str = "Open source";
+#[cfg(test)]
 pub const FREE_SOFTWARE: &str = "nori is free software";
 pub const LICENCE_LINE: &str = "AGPL-3.0 license · Copyright (c) 2026 norifm";
 pub const LICENCES: &str = "Licenses";
-pub const LICENCES_DETAIL: &str = "The libraries, fonts and data this app is made of, and their terms";
-pub const NO_LICENCE_TEXT: &str = "No license text to reproduce.";
 pub const CLOSE: &str = "Close";
 
 /// A group of the licenses page, by what its credits are part of.
 pub fn credit_group(g: crate::settings::CreditGroup) -> &'static str {
     use crate::settings::CreditGroup;
     match g {
-        CreditGroup::Core => "Rust core",
-        CreditGroup::Desktop => "Desktop",
-        CreditGroup::Data => "Fonts and data",
+        CreditGroup::Core => tr("Rust core"),
+        CreditGroup::Desktop => tr("Desktop"),
+        CreditGroup::Data => tr("Fonts and data"),
     }
 }
 
@@ -1672,13 +1664,13 @@ pub fn about_facts(version: &str, debug: bool, os: &str, arch: &str) -> AboutFac
         "freebsd" => "FreeBSD",
         other => other,
     };
-    let title = format!("nori {version}");
-    let build = format!("Desktop {} · {os} {arch}", if debug { "debug" } else { "release" });
+    let title = tr("nori {version}").replace("{version}", version);
+    let build = message(tr("Desktop {value} · {os} {arch}"), &[("value", (if debug { "debug" } else { "release" }).to_string()), ("os", os.to_string()), ("arch", arch.to_string())]);
     let parts = [
-        ("Playback", "Symphonia decodes, cpal plays · equalizer, crossfeed and limiter in the Rust core"),
-        ("Library and search", "SQLite with full-text search through rusqlite · the Rust core, built in"),
-        ("AutoMix", "Beat and key analysis on this computer with RustFFT · tempo changes by Signalsmith Stretch, ported to Rust"),
-        ("Interface", "Slint, drawn by Skia on wgpu · covers fetched, kept and decoded by the Rust core"),
+        (tr("Playback"), tr("Symphonia decodes, cpal plays · equalizer, crossfeed and limiter in the Rust core")),
+        (tr("Library and search"), tr("SQLite with full-text search through rusqlite · the Rust core, built in")),
+        ("AutoMix", tr("Beat and key analysis on this computer with RustFFT · tempo changes by Signalsmith Stretch, ported to Rust")),
+        (tr("Interface"), tr("Slint, drawn by Skia on wgpu · covers fetched, kept and decoded by the Rust core")),
     ];
     let report = std::iter::once(format!("{title} ({build})")).chain(parts.iter().map(|(what, line)| format!("{what}: {line}"))).collect::<Vec<_>>().join("\n");
     AboutFacts { title, build, parts, report }
@@ -1714,7 +1706,6 @@ mod tests {
         assert!(playback_error(nori_core::model::PlaybackError::Output).contains("audio output"));
         assert!(playback_error(nori_core::model::PlaybackError::Network).contains("music server"));
     }
-
 
     #[test]
     fn progress_names_the_song_then_the_work_after_it() {
@@ -1814,5 +1805,20 @@ mod tests {
     #[test]
     fn formats_counts() {
         assert_eq!((songs(1), songs_caption(2, 200)), ("1 song".into(), "2 songs · 3:20".into()));
+    }
+
+    #[test]
+    fn translations_lookup_and_plurals() {
+        use crate::i18n_gen::{lookup_for, plural_for};
+        assert_eq!(lookup_for("en", "Albums"), "Albums");
+        assert_eq!(lookup_for("es", "Albums"), "Álbumes");
+        assert_eq!(lookup_for("pl", "Albums"), "Albumy");
+        assert_eq!(lookup_for("es", "untranslated-key"), "untranslated-key");
+        assert_eq!(plural_for("es", "songs", 1, "%d song", "%d songs"), "1 canción");
+        assert_eq!(plural_for("es", "songs", 3, "%d song", "%d songs"), "3 canciones");
+        assert_eq!(plural_for("pl", "songs", 1, "%d song", "%d songs"), "1 utwór");
+        assert_eq!(plural_for("pl", "songs", 2, "%d song", "%d songs"), "2 utwory");
+        assert_eq!(plural_for("pl", "songs", 5, "%d song", "%d songs"), "5 utworów");
+        assert_eq!(plural_for("pl", "songs", 22, "%d song", "%d songs"), "22 utwory");
     }
 }

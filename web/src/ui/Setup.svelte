@@ -114,7 +114,7 @@
           {/each}
         </div>
       {:else}
-        <Look />
+        <Look showLanguage={false} />
       {/if}
     </div>
   {/key}

@@ -128,7 +128,7 @@ class PluginHost(
     /** Each plugin's assets and where they stand, by plugin; read with the cards, then as they change. */
     val assets: StateFlow<Map<String, List<AssetLine>>> = _assets
 
-    private val lang get() = Locale.getDefault().language
+    private val lang get() = dev.nori.music.ffi.settings.resolveLanguage(settings.value.language, Locale.getDefault().toLanguageTag())
 
     private val _cast = MutableStateFlow<Cast?>(null)
     /** A plugin's cast while one runs: the devices sheet shows it, the playback service plays along. */

@@ -114,7 +114,7 @@ private fun ListBar(
     Column(Modifier.fillMaxWidth().padding(bottom = LIST_GAP)) {
         Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.tight), verticalAlignment = Alignment.CenterVertically) {
             Box {
-                BarPill(true, { open = true }, Modifier.semantics { contentDescription = "${say.sortBy} ${orders[chosen]}" }) {
+                BarPill(true, { open = true }, Modifier.semantics { contentDescription = say.sortByOrder(orders[chosen]) }) {
                     Text(orders[chosen], style = BAR_TEXT)
                     when (direction) {
                         SortDirection.ASCENDING -> Icon(Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))

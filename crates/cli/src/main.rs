@@ -5,6 +5,7 @@ mod app;
 mod art;
 mod backend;
 mod chrome;
+mod i18n_gen;
 mod keys;
 mod lyrics;
 mod menu;

@@ -4,15 +4,22 @@
   // calendar), Follow the calendar, then System, Day, Night or Midnight. The core keeps the settings and hands
   // out the colors.
   import { ask } from "../rpc";
+  import { i18n } from "../state/i18n.svelte";
   import { looks, refreshTheme, worn } from "../state/theme.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  type Look = { season: string; theme: string };
-  let look = $state<Look>({ season: "FOLLOW", theme: "SYSTEM" });
+  let { showLanguage = true }: { showLanguage?: boolean } = $props();
+
+  type Look = { season: string; theme: string; language: string };
+  let look = $state<Look>({ season: "FOLLOW", theme: "SYSTEM", language: "SYSTEM" });
   const read = async () => {
-    const v = JSON.parse(await ask<string>("settings", "season,theme")) as Look;
-    look = { season: v.season.toUpperCase(), theme: v.theme.toUpperCase() };
+    const v = JSON.parse(await ask<string>("settings", "season,theme,language")) as Partial<Look>;
+    look = {
+      season: (v.season ?? "FOLLOW").toUpperCase(),
+      theme: (v.theme ?? "SYSTEM").toUpperCase(),
+      language: (v.language ?? "SYSTEM").toUpperCase(),
+    };
   };
   // Again whenever the colors change, whatever changed the settings.
   $effect(() => {
@@ -22,6 +29,7 @@
 
   const kanji: Record<string, string> = { SPRING: "kanji-spring", SUMMER: "kanji-summer", AUTUMN: "kanji-autumn", WINTER: "kanji-winter" };
   const themes = ["SYSTEM", "LIGHT", "DARK", "MIDNIGHT"];
+  const languages = ["SYSTEM", "ENGLISH", "SPANISH", "POLISH"];
   const following = $derived(look.season === "FOLLOW");
   /** The tile worn: the calendar's while following. */
   const shown = $derived(following ? worn.season : look.season);
@@ -30,7 +38,8 @@
   async function set(name: keyof Look, value: string) {
     look[name] = value;
     await ask("setting", name, value);
-    await refreshTheme();
+    if (name === "language") await i18n.apply(value);
+    else await refreshTheme();
   }
 </script>
 
@@ -61,6 +70,16 @@
         {/each}
       </div>
     </div>
+    {#if showLanguage}
+      <div class="group-row chips-row" data-setting="language">
+        <span class="words">{W.settingNames.language}</span>
+        <div class="choices" role="radiogroup" aria-label={W.settingNames.language}>
+          {#each languages as id (id)}
+            <button class="chip" class:on={look.language === id} role="radio" aria-checked={look.language === id} data-language={id} onclick={() => look.language !== id && void set("language", id)}>{W.choice("language", id)}</button>
+          {/each}
+        </div>
+      </div>
+    {/if}
   </div>
 </div>
 

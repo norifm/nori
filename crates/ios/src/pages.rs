@@ -2057,6 +2057,17 @@ pub unsafe extern "C" fn nori_ios_set(name: *const c_char, value: *const c_char)
     with_session(|s| i32::from(s.setting(&name, &value).is_some())).unwrap_or(0)
 }
 
+/// Resolves the stored `language` setting against `system_locale` (`"en"`, `"es"`, `"pl"`). Free with `nori_ios_free`.
+///
+/// # Safety
+/// `system_locale` is NULL or NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_language(system_locale: *const c_char) -> *mut c_char {
+    let sys = c_text(system_locale);
+    let lang = with_session(|s| s.core.session.settings.current().unwrap_or_default().language).unwrap_or_default();
+    CString::new(lang.resolve(&sys)).map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
 /// The active server's music libraries as `{id, name, on, tapped}` rows, when it has more than one;
 /// `tapped` is the `musicFolders` value switching that library stores (`folder_switches`).
 fn music_folder_rows(shown: Vec<String>, folders: Vec<nori_core::MusicFolder>) -> Vec<Value> {

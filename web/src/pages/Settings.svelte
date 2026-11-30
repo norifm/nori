@@ -11,6 +11,7 @@
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { folder } from "../state/folder.svelte";
+  import { refreshLanguage } from "../state/i18n.svelte";
   import { remote } from "../state/remote.svelte";
   import { route, href } from "../state/route.svelte";
   import { refreshTheme, worn } from "../state/theme.svelte";
@@ -56,6 +57,7 @@
   async function set(setting: string, value: string) {
     await ask("setting", setting, value);
     if (setting === "season" || setting === "theme" || setting === "motion") await refreshTheme();
+    if (setting === "language") await refreshLanguage();
     rev++;
   }
 

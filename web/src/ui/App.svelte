@@ -7,6 +7,7 @@
   import { ask, boot, facts, onMovedAway, playerSoon, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig } from "../state/hostConfig.svelte";
+  import { refreshLanguage } from "../state/i18n.svelte";
   import { drawn } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { refreshTheme } from "../state/theme.svelte";
@@ -153,6 +154,7 @@
       return;
     }
     void refreshTheme();
+    void refreshLanguage();
     await configReady;
     if (await ask<boolean>("resume")) enter();
     else {

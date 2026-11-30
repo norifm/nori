@@ -9,6 +9,7 @@ mod compositor;
 mod control;
 mod eq;
 mod form;
+mod i18n_gen;
 mod icon;
 mod jam;
 mod look;
@@ -64,6 +65,7 @@ fn main() -> Result<(), String> {
     nori_host::keep_log(&data);
     let root = std::sync::Arc::new(nori_host::desktop::Root::new(&data));
     let mut prefs = root.open_settings().map_err(|e| format!("the settings: {e}"))?;
+    i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
     // A server given on the command line is added if new, and made active.
     if let (Some(url), Some(user)) = (url, user) {
         let found = prefs.servers.iter().find(|s| s.url == url && s.user == user).map(|s| s.id.clone());

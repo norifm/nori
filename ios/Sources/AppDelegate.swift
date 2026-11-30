@@ -41,7 +41,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             let mode = SettingsPage.value("theme") ?? Theme.mode
             let season = SettingsPage.value("season") ?? Theme.season
             DispatchQueue.main.async {
-                if Theme.keep(mode: mode, season: season) { self.restyle() }
+                let langChanged = Say.refreshLanguage()
+                if Theme.keep(mode: mode, season: season) || langChanged { self.restyle() }
                 Core.shared.opened()
             }
         }

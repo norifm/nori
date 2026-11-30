@@ -1008,12 +1008,15 @@ fn feed_sections(feed: Vec<nori_core::FeedShelf>) -> Vec<(String, Vec<Song>, Vec
 pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefCell<App>> {
     let shelves = Rc::new(VecModel::from(Vec::new()));
     ui.set_shelves(ModelRc::from(shelves.clone()));
-    ui.set_greeting(words::LISTEN_NOW.into());
-    ui.set_show_all_text(words::SHOW_ALL.into());
-    ui.set_mixing_label(words::MIXING.into());
+    let l10n = ui.global::<crate::L10n>();
+    l10n.on_tr(|s| crate::i18n_gen::tr_dyn(&s).into());
+    l10n.set_bound(true);
+    ui.set_greeting(crate::i18n_gen::tr(words::LISTEN_NOW).into());
+    ui.set_show_all_text(crate::i18n_gen::tr(words::SHOW_ALL).into());
+    ui.set_mixing_label(crate::i18n_gen::tr(words::MIXING).into());
     ui.set_first_run_words(words::first_run());
-    ui.set_open_in_browser_text(words::OPEN_IN_BROWSER.into());
-    ui.set_copy_link_text(words::COPY_LINK.into());
+    ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
+    ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
     let stage = nori_core::stage::stage();
     let sketch = ui.global::<crate::Sketch>();
     sketch.set_after(stage.quick_load_ms);
@@ -2076,7 +2079,7 @@ impl App {
     }
 
     fn copy_link_feedback(&self, link: SharedString) -> SharedString {
-        if self.compositor.copy(link.into()).is_ok() { words::LINK_COPIED.into() } else { words::COPY_LINK_FAILED.into() }
+        if self.compositor.copy(link.into()).is_ok() { crate::i18n_gen::tr("Link copied").into() } else { crate::i18n_gen::tr("Couldn’t copy the link").into() }
     }
 
     fn copy_code(&self) {
@@ -3876,7 +3879,7 @@ impl App {
                 self.details_song = Some(one.id.clone());
                 if self.plugins_fill(nori_plugins::Place::SongInfo) {
                     let (host, tx) = (self.plugin_host().clone(), self.tx.clone());
-                    nori_host::spawn("nori-plugin-info", move || tx.send(Msg::SongInfo { song: one.id.clone(), groups: nori_core::transport::block_on(host.song_info(one, "en".into())) }));
+                    nori_host::spawn("nori-plugin-info", move || tx.send(Msg::SongInfo { song: one.id.clone(), groups: nori_core::transport::block_on(host.song_info(one, crate::i18n_gen::language().into())) }));
                 }
             }
             k if k >= PLUGIN_MENU => self.plugin_menu_run(3, (k - PLUGIN_MENU) as usize, nori_plugins::Items::Songs(vec![one])),
@@ -4528,7 +4531,8 @@ impl App {
     /// Reads the plugins and repos again.
     fn plugins_read(&mut self) {
         let host = self.plugin_host().clone();
-        let mut cards = host.cards("en".into());
+        let lang = crate::i18n_gen::language();
+        let mut cards = host.cards(lang.into());
         // What was installed since the repos were asked shows as installed.
         if let crate::settings::Shelf::Read(offers) = &mut self.plugged.shelf {
             host.offers_stand(&mut offers.offers);
@@ -4538,15 +4542,15 @@ impl App {
         self.plugged.assets = cards.iter().map(|c| (c.id.clone(), host.assets(c.id.clone()))).filter(|(_, a)| !a.is_empty()).collect();
         self.plugged.cards = cards;
         self.plugged.repos = host.repos();
-        self.plugin_menus = MENU_KINDS.map(|k| host.menu_entries(k, "en".into()));
+        self.plugin_menus = MENU_KINDS.map(|k| host.menu_entries(k, lang.into()));
         let ui = self.ui();
         let prefs = self.root.app.settings.current().unwrap_or_default();
         let today = crate::look::Today::now();
-        self.plugged.controlled = host.controlled("en".into());
+        self.plugged.controlled = host.controlled(lang.into());
         for d in &mut self.plugged.controlled {
             self.plugged.off.extend(watched.as_said(std::slice::from_mut(&mut d.card)));
         }
-        let mut shown_here = host.device_cards("en".into());
+        let mut shown_here = host.device_cards(lang.into());
         self.plugged.off.extend(watched.as_said(&mut shown_here));
         self.plugged.panel = shown_here;
         // What a page showed gone, the page closes and stays closed when it comes back.
@@ -4905,7 +4909,7 @@ impl App {
                 }
                 self.plugged.getting = Some(id);
                 let tx = self.tx.clone();
-                nori_host::spawn("nori-plugin-get", move || tx.send(Msg::PluginPreview(nori_core::transport::block_on(host.preview_version(v, "en".into())))));
+                nori_host::spawn("nori-plugin-get", move || tx.send(Msg::PluginPreview(nori_core::transport::block_on(host.preview_version(v, crate::i18n_gen::language().into())))));
                 return self.plugins_shown();
             }
             PluginAct::AllowMobile(id) => host.allow_mobile_assets(id),
@@ -4923,7 +4927,7 @@ impl App {
             PluginAct::Row(id, row) => host.set(id, row, nori_plugins::Value::Text(text)),
             PluginAct::Install => {
                 let (tx, path) = (self.tx.clone(), text.trim().to_string());
-                nori_host::spawn("nori-plugin-preview", move || tx.send(Msg::PluginPreview(host.preview_file(path, "en".into()))));
+                nori_host::spawn("nori-plugin-preview", move || tx.send(Msg::PluginPreview(host.preview_file(path, crate::i18n_gen::language().into()))));
                 return;
             }
             PluginAct::InstallPreview => {
@@ -5712,10 +5716,10 @@ impl App {
             Msg::SignInBrowserFailed(url) => {
                 let ui = self.ui();
                 if ui.get_signin_open() && (ui.get_signin_link() == url || ui.get_signin_page_url() == url) {
-                    ui.set_signin_link_note(words::BROWSER_UNAVAILABLE.into());
+                    ui.set_signin_link_note(crate::i18n_gen::tr("Couldn’t open the browser. Copy the link to open it yourself.").into());
                 }
                 if ui.get_scrobbler_page() == url {
-                    ui.set_scrobbler_link_note(words::BROWSER_UNAVAILABLE.into());
+                    ui.set_scrobbler_link_note(crate::i18n_gen::tr("Couldn’t open the browser. Copy the link to open it yourself.").into());
                 }
             }
             Msg::CodeStep { code, event } => {
@@ -6287,6 +6291,20 @@ impl App {
         if changed.is_none() {
             self.say(&format!("{name}: not a setting"), true);
         }
+        if name == "language" {
+            if let Some(p) = self.root.app.settings.current() {
+                crate::i18n_gen::set_language(p.language.resolve(&nori_core::settings::system_locale_from_env()));
+                let ui = self.ui();
+                ui.set_greeting(crate::i18n_gen::tr(words::LISTEN_NOW).into());
+                ui.set_show_all_text(crate::i18n_gen::tr(words::SHOW_ALL).into());
+                ui.set_mixing_label(crate::i18n_gen::tr(words::MIXING).into());
+                ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
+                ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
+                ui.set_first_run_words(words::first_run());
+                let l10n = ui.global::<crate::L10n>();
+                l10n.set_rev(l10n.get_rev().wrapping_add(1));
+            }
+        }
         self.settings_shown();
         self.jam_shown();
     }
@@ -6353,7 +6371,7 @@ impl App {
             for plugin in plugins {
                 let version = offers.iter().find(|o| o.id == plugin).and_then(|o| o.versions.first().cloned());
                 let on = installed.contains(&plugin)
-                    || version.and_then(|v| nori_core::transport::block_on(host.preview_version(v, "en".into())).ok()).is_some_and(|p| host.install_preview(p).is_ok());
+                    || version.and_then(|v| nori_core::transport::block_on(host.preview_version(v, crate::i18n_gen::language().into())).ok()).is_some_and(|p| host.install_preview(p).is_ok());
                 if on {
                     host.turn(plugin.clone(), true);
                 }

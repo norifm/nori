@@ -157,7 +157,7 @@ struct Runner {
 fn copy(app: &mut App, text: String, copied: &str) {
     use ratatui::crossterm::clipboard::CopyToClipboard;
     let result = ratatui::crossterm::execute!(std::io::stdout(), CopyToClipboard::to_clipboard_from(text));
-    app.say(if result.is_ok() { copied } else { crate::text::COPY_FAILED }, result.is_err());
+    app.say(if result.is_ok() { crate::i18n_gen::tr_dyn(copied) } else { crate::i18n_gen::tr("Couldn’t copy to the clipboard") }, result.is_err());
 }
 
 pub fn run(o: Options) -> Result<(), String> {
@@ -171,6 +171,7 @@ pub fn run(o: Options) -> Result<(), String> {
 
 fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     let mut prefs = root.open_settings().map_err(|e| format!("the settings: {e}"))?;
+    crate::i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
     // A server given on the command line is added (or found) and made active.
     if let Some((url, user, password)) = o.login.clone() {
         let found = prefs.servers.iter().find(|s| s.url == url && s.user == user).map(|s| s.id.clone());
@@ -441,7 +442,7 @@ impl Runner {
             PluginCmd::Read => {}
             PluginCmd::Switched => host.switched(),
             PluginCmd::Install(path) => nori_host::spawn("nori-plugin-preview", move || {
-                let _ = tx.send(Msg::Preview(host.preview_file(path, "en".into())));
+                let _ = tx.send(Msg::Preview(host.preview_file(path, crate::i18n_gen::language().into())));
             }),
             PluginCmd::InstallPreview(p) => {
                 app.settings.own.getting = Some(p.card.id.clone());
@@ -458,7 +459,7 @@ impl Runner {
             }
             PluginCmd::Ask(song) => {
                 return nori_host::spawn("nori-plugin-slots", move || {
-                    let info = block_on(host.song_info((*song).clone(), "en".into()));
+                    let info = block_on(host.song_info((*song).clone(), crate::i18n_gen::language().into()));
                     let status = block_on(host.player_status());
                     let _ = tx.send(Msg::Slots { song: song.id, info, status });
                 });
@@ -479,7 +480,7 @@ impl Runner {
                     for id in ids {
                         // One installed but off is only turned on.
                         let got = installed.contains(&id) || offers.iter().find(|o| o.id == id).and_then(|o| o.versions.first().cloned()).is_some_and(|v| {
-                            block_on(host.preview_version(v, "en".into())).and_then(|p| host.install_preview(p)).is_ok()
+                            block_on(host.preview_version(v, crate::i18n_gen::language().into())).and_then(|p| host.install_preview(p)).is_ok()
                         });
                         if got {
                             host.turn(id.clone(), true);
@@ -531,7 +532,7 @@ impl Runner {
                 }
                 app.settings.own.getting = Some(id);
                 nori_host::spawn("nori-plugin-get", move || {
-                    let _ = tx.send(Msg::Preview(block_on(host.preview_version(v, "en".into()))));
+                    let _ = tx.send(Msg::Preview(block_on(host.preview_version(v, crate::i18n_gen::language().into()))));
                 });
             }
             PluginCmd::Hold(id, held) => host.hold(id, held),
@@ -553,7 +554,8 @@ impl Runner {
         }
         let plugged = self.root.plugins();
         let host = &plugged.host;
-        let mut cards = host.cards("en".into());
+        let lang = crate::i18n_gen::language();
+        let mut cards = host.cards(lang.into());
         let own = &mut app.settings.own;
         // What was installed since the repos were asked shows as installed.
         if let crate::settings_view::Shelf::Read(offers) = &mut own.shelf {
@@ -564,13 +566,13 @@ impl Runner {
         own.assets = cards.iter().map(|c| (c.id.clone(), host.assets(c.id.clone()))).filter(|(_, a)| !a.is_empty()).collect();
         own.plugins = cards;
         own.repos = host.repos();
-        app.slots.menu = [ItemKind::Song, ItemKind::Album, ItemKind::Artist, ItemKind::Playlist].into_iter().flat_map(|k| host.menu_entries(k, "en".into()).into_iter().map(move |e| (k, e))).collect();
+        app.slots.menu = [ItemKind::Song, ItemKind::Album, ItemKind::Artist, ItemKind::Playlist].into_iter().flat_map(|k| host.menu_entries(k, lang.into()).into_iter().map(move |e| (k, e))).collect();
         // A controlled device's settings are on its own page, not in the panel.
-        let mut controlled = host.controlled("en".into());
+        let mut controlled = host.controlled(lang.into());
         for d in &mut controlled {
             own.off.extend(plugged.watched.as_said(std::slice::from_mut(&mut d.card)));
         }
-        let mut shown = host.device_cards("en".into());
+        let mut shown = host.device_cards(lang.into());
         shown.retain(|c| !controlled.iter().any(|d| d.card.id == c.id));
         own.off.extend(plugged.watched.as_said(&mut shown));
         app.devices.plugins = shown;
@@ -1037,6 +1039,11 @@ impl Runner {
                 if changed.is_none() {
                     app.say(format!("{name}: not a setting"), true);
                 }
+                if name == "language" {
+                    if let Some(p) = self.root.app.settings.current() {
+                        crate::i18n_gen::set_language(p.language.resolve(&nori_core::settings::system_locale_from_env()));
+                    }
+                }
                 prefs_changed(app);
                 // Remote control or jams may have come or gone.
                 self.remote_read(app);
@@ -1279,7 +1286,7 @@ impl Runner {
                 let tx = self.tx.clone();
                 nori_host::desktop::open_in_browser_then(url, move |opened| {
                     if !opened {
-                        let _ = tx.send(Msg::Note { text: crate::text::BROWSER_UNAVAILABLE.into(), error: true });
+                        let _ = tx.send(Msg::Note { text: crate::i18n_gen::tr("Couldn’t open the browser. Copy the link to open it yourself.").into(), error: true });
                     }
                 });
             }

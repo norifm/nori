@@ -17,6 +17,9 @@ class NoriApp : Application() {
         dev.nori.music.playback.CarWords.mix = { dev.nori.music.app.ui.Say.current.mixName(it) }
         // Loading the native core and opening SQLite overlaps with the activity being created instead of preceding it.
         val nori = Nori.get(this)
+        val localized = dev.nori.music.app.ui.Say.localizedContext(this, nori.settings.value.language)
+        dev.nori.music.app.ui.Say.use(localized.resources)
+        dev.nori.music.net.Failures.use(localized.resources)
         // Only a release build installs a release over itself: a debug build is the same app signed and
         // built differently, and the perf build another app, so both only say a newer version is out.
         nori.updates.configure(BuildConfig.VERSION_NAME, installs = BuildConfig.BUILD_TYPE in setOf("release", "nightly"))
@@ -29,8 +32,10 @@ class NoriApp : Application() {
     /** A new locale changes the words, read again from the resources (fractions follow it by themselves: "12,4 MB"). */
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        dev.nori.music.app.ui.Say.use(resources)
-        dev.nori.music.net.Failures.use(resources)
+        val lang = runCatching { Nori.get(this).settings.value.language }.getOrDefault(dev.nori.music.ffi.settings.Language.SYSTEM)
+        val localized = dev.nori.music.app.ui.Say.localizedContext(this, lang)
+        dev.nori.music.app.ui.Say.use(localized.resources)
+        dev.nori.music.net.Failures.use(localized.resources)
     }
 
     /**

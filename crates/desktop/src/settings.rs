@@ -1,6 +1,7 @@
 //! Settings pages: the core's (`settings_pages`, desktop client), worded and drawn. Rows report back the
 //! setting name and the picked value.
 
+use crate::i18n_gen::{tr, tr_plural};
 use std::collections::{HashMap, HashSet};
 use nori_core::numbers::{self, POINT};
 use nori_core::settings::{season_follow_value, season_of, EqLevel, Level, StoredPrefs, ThemeSeason};
@@ -66,9 +67,6 @@ pub fn appearance_theme(pick: usize) -> &'static str {
     }
 }
 
-/// The heading over the season tiles.
-const SEASON_GROUP: &str = "Season";
-
 /// The season tiles and the "follow the seasons" switch under them.
 struct Seasons {
     /// The tile worn (0 spring to 3 winter): the calendar's while following.
@@ -80,15 +78,21 @@ struct Seasons {
     detail: String,
 }
 
-const SEASON_NAMES: [&str; 4] = ["Spring", "Summer", "Autumn", "Winter"];
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+fn season_names() -> [&'static str; 4] {
+    [tr("Spring"), tr("Summer"), tr("Autumn"), tr("Winter")]
+}
 
 fn seasons(p: &StoredPrefs, today: Today) -> Seasons {
     let now = theme::season_now(today.month, today.day, today.southern);
     let following = p.season == ThemeSeason::Follow;
     let worn = season_of(p.season).unwrap_or(now.season) as i32;
+    let months = [tr("January"), tr("February"), tr("March"), tr("April"), tr("May"), tr("June"), tr("July"), tr("August"), tr("September"), tr("October"), tr("November"), tr("December")];
     let detail = if following {
-        format!("{} comes in on {} {}", SEASON_NAMES[now.next as usize], MONTHS[now.next_month as usize - 1], now.next_day)
+        words::message(tr("{season} comes in on {month} {day}"), &[
+            ("season", season_names()[now.next as usize].into()),
+            ("month", months[now.next_month as usize - 1].into()),
+            ("day", now.next_day.to_string()),
+        ])
     } else {
         String::new()
     };
@@ -296,7 +300,7 @@ struct Row {
 /// The profile whose rows are kept under `profile` (`server_db`), as the server list names it.
 fn profile_name(p: &StoredPrefs, kinds: &Kinds, profile: &str) -> String {
     p.servers.iter().find(|sv| nori_core::settings::server_db_id(&sv.id) == profile).map_or_else(
-        || "A removed profile".into(),
+        || tr("A removed profile").into(),
         |sv| Some(nori_core::settings::label(&sv.name, &sv.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| crate::words::provider_of(kinds, &sv.kind).name),
     )
 }
@@ -339,18 +343,18 @@ pub fn tabs(parts: &[nori_core::settings_pages::SettingsPart]) -> Vec<Tab> {
 pub fn tab_name(tab: Tab) -> &'static str {
     let page = match tab {
         Tab::Page(page) => page,
-        Tab::Plugins => return words::PLUGINS,
-        Tab::Support => return words::SUPPORT_TITLE,
+        Tab::Plugins => return tr("Plugins"),
+        Tab::Support => return tr("Support nori"),
     };
     match page {
-        SettingsPage::Servers => "Profiles",
-        SettingsPage::Playing => "Playback",
-        SettingsPage::Sound => "Sound",
-        SettingsPage::Look => "Appearance",
-        SettingsPage::Lyrics | SettingsPage::LyricsSources => "Lyrics",
-        SettingsPage::Library => "Library",
-        SettingsPage::Data => "Downloads and storage",
-        SettingsPage::About => "About",
+        SettingsPage::Servers => tr("Profiles"),
+        SettingsPage::Playing => tr("Playback"),
+        SettingsPage::Sound => tr("Sound"),
+        SettingsPage::Look => tr("Appearance"),
+        SettingsPage::Lyrics | SettingsPage::LyricsSources => tr("Lyrics"),
+        SettingsPage::Library => tr("Library"),
+        SettingsPage::Data => tr("Downloads and storage"),
+        SettingsPage::About => tr("About"),
     }
 }
 
@@ -365,132 +369,140 @@ fn tab_page(f: &Facts, tab: i32) -> SettingsPage {
 fn section_title(id: SectionId) -> &'static str {
     use SectionId::*;
     match id {
-        Accounts => "Accounts",
-        MusicFolders => "This profile",
-        ThisServer => "This profile",
-        Between => "Between songs",
-        Queue => "Queue",
-        Equalizer => "Equalizer",
-        Effects => "Effects",
-        Volume => "Volume",
-        Output => "Output",
-        Theme => "Theme",
-        Home => "Layout",
-        Screen => "Screen",
-        Motion => "Motion",
-        Display => "Display",
-        Sources => "Sources",
-        AskedOrder => "In the order they're asked",
-        Lists => "Songs in lists",
-        Search => "Search",
-        History => "Listening history",
-        Online => "Online",
-        Devices => "Other devices",
-        Streaming => "Streaming",
-        Downloads => "Downloads",
-        Storage => "Storage",
-        Backup => "Backup",
-        Updates => "Updates",
+        Accounts => tr("Accounts"),
+        MusicFolders => tr("This profile"),
+        ThisServer => tr("This profile"),
+        Between => tr("Between songs"),
+        Queue => tr("Queue"),
+        Equalizer => tr("Equalizer"),
+        Effects => tr("Effects"),
+        Volume => tr("Volume"),
+        Output => tr("Output"),
+        Theme => tr("Theme"),
+        Home => tr("Layout"),
+        Screen => tr("Screen"),
+        Motion => tr("Motion"),
+        Display => tr("Display"),
+        Sources => tr("Sources"),
+        AskedOrder => tr("In the order they're asked"),
+        Lists => tr("Songs in lists"),
+        Search => tr("Search"),
+        History => tr("Listening history"),
+        Online => tr("Online"),
+        Devices => tr("Other devices"),
+        Streaming => tr("Streaming"),
+        Downloads => tr("Downloads"),
+        Storage => tr("Storage"),
+        Backup => tr("Backup"),
+        Updates => tr("Updates"),
     }
 }
 
 /// A setting's title and the line under it, which says only how things stand now.
 fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
     let (title, detail) = match name {
-        "crossfadeSec" => ("Crossfade", ""),
+        "crossfadeSec" => (tr("Crossfade"), ""),
         "autoMix" => {
             let detail = match &s.beat_model {
                 BeatModel::Unavailable | BeatModel::Unused => String::new(),
-                BeatModel::Downloading => format!("Downloading the beat model (about {} MB)…", s.beat_model_mb),
+                BeatModel::Downloading => tr("Downloading the beat model (about {name} MB)…").replace("{name}", &s.beat_model_mb.to_string()),
                 BeatModel::Failed { why } => words::beat_failure(*why),
-                BeatModel::Absent | BeatModel::Ready => "Uses more battery while songs are measured".into(),
+                BeatModel::Absent | BeatModel::Ready => tr("Uses more battery while songs are measured").into(),
             };
             return ("AutoMix".into(), detail);
         }
-        "crossfadeKeepAlbums" => ("Keep albums gapless", ""),
-        "skipExplicit" => ("Skip explicit songs", ""),
-        "autoFill" => ("When the queue ends", ""),
-        "autoFillBasis" => ("Chosen by", ""),
-        "autoFillRemote" => ("Include remote songs", ""),
-        "updateCheck" => ("Check automatically", "At most once a day, from GitHub"),
-        "updateBeta" => ("Beta updates", "Test versions of the next release. They may have bugs"),
-        "bridgeOffline" => ("Play downloads when offline", ""),
-        "playOnBluetooth" => ("Play when Bluetooth connects", "Headphones, a speaker or a car: the queue goes on where it stopped"),
-        "autoEqAuto" => ("AutoEQ for headphones", ""),
-        "autoEqDownload" => ("Keep the AutoEQ list", ""),
-        "profilePerOutput" => ("Remember sound per device", ""),
-        "soundBypass" => ("No processing on this output", ""),
-        "headphoneSound" => ("Headphone sound", ""),
-        "compressor" => ("Compressor", ""),
-        "replayGain" => ("Volume leveling", ""),
-        "loudnessLevel" => ("Level", ""),
-        "volumeBoostDb" => ("Volume boost", ""),
-        "hiRes" => ("High quality output", ""),
-        "maxRate" => ("Highest sample rate", ""),
-        "season" => ("Season", ""),
-        "lyricsSweep" => ("Fill in words as they're sung", ""),
-        "lyricsTranslation" => ("Show translations", ""),
-        "lyricsOnline" => ("Find missing lyrics online", ""),
-        "lyricsPreferWords" => ("Prefer word-by-word lyrics", ""),
-        "tasteModel" => ("Keep listening history", ""),
-        "thirdPartyLookups" => ("Look things up online", ""),
-        "remoteControl" => ("Remote control and jams", ""),
-        "wifi" => ("Streaming quality", ""),
-        "download" => ("Quality for downloads", ""),
-        "songsAheadWifi" => ("Prepare songs ahead", ""),
-        "cacheMb" => ("Space for streamed music", ""),
+        "crossfadeKeepAlbums" => (tr("Keep albums gapless"), ""),
+        "skipExplicit" => (tr("Skip explicit songs"), ""),
+        "autoFill" => (tr("When the queue ends"), ""),
+        "autoFillBasis" => (tr("Chosen by"), ""),
+        "autoFillRemote" => (tr("Include remote songs"), ""),
+        "updateCheck" => (tr("Check automatically"), tr("At most once a day, from GitHub")),
+        "updateBeta" => (tr("Beta updates"), tr("Test versions of the next release. They may have bugs")),
+        "bridgeOffline" => (tr("Play downloads when offline"), ""),
+        "playOnBluetooth" => (tr("Play when Bluetooth connects"), tr("Headphones, a speaker or a car: the queue goes on where it stopped")),
+        "autoEqAuto" => (tr("AutoEQ for headphones"), ""),
+        "autoEqDownload" => (tr("Keep the AutoEQ list"), ""),
+        "profilePerOutput" => (tr("Remember sound per device"), ""),
+        "soundBypass" => (tr("No processing on this output"), ""),
+        "headphoneSound" => (tr("Headphone sound"), ""),
+        "compressor" => (tr("Compressor"), ""),
+        "replayGain" => (tr("Volume leveling"), ""),
+        "loudnessLevel" => (tr("Level"), ""),
+        "volumeBoostDb" => (tr("Volume boost"), ""),
+        "hiRes" => (tr("High quality output"), ""),
+        "maxRate" => (tr("Highest sample rate"), ""),
+        "season" => (tr("Season"), ""),
+        "language" => (tr("Language"), ""),
+        "lyricsSweep" => (tr("Fill in words as they're sung"), ""),
+        "lyricsTranslation" => (tr("Show translations"), ""),
+        "lyricsOnline" => (tr("Find missing lyrics online"), ""),
+        "lyricsPreferWords" => (tr("Prefer word-by-word lyrics"), ""),
+        "tasteModel" => (tr("Keep listening history"), ""),
+        "thirdPartyLookups" => (tr("Look things up online"), ""),
+        "remoteControl" => (tr("Remote control and jams"), ""),
+        "wifi" => (tr("Streaming quality"), ""),
+        "download" => (tr("Quality for downloads"), ""),
+        "songsAheadWifi" => (tr("Prepare songs ahead"), ""),
+        "cacheMb" => (tr("Space for streamed music"), ""),
         other => (other, ""),
     };
-    (title.to_string(), detail.to_string())
+    (crate::i18n_gen::tr_dyn(title).to_string(), crate::i18n_gen::tr_dyn(detail).to_string())
 }
 
 /// A setting's value in words.
 fn option_words(name: &str, v: &str) -> String {
     match (name, v) {
-        ("crossfadeSec", "0") => "Off".into(),
+        ("crossfadeSec", "0") => tr("Off").into(),
         ("crossfadeSec", v) => format!("{v} s"),
-        ("season", "FOLLOW") => "Follow the seasons".into(),
-        ("season", "SPRING") => "Spring".into(),
-        ("season", "SUMMER") => "Summer".into(),
-        ("season", "AUTUMN") => "Autumn".into(),
-        ("season", "WINTER") => "Winter".into(),
-        ("autoFill", "OFF") => "Stop".into(),
-        ("autoFill", "SONGS") => "Add songs".into(),
-        ("autoFill", "ALBUMS") => "Add albums".into(),
-        ("autoMix", "OFF") => "Off".into(),
-        ("autoMix", "SMOOTH") => "Smooth".into(),
+        ("season", "FOLLOW") => tr("Follow the seasons").into(),
+        ("season", "SPRING") => tr("Spring").into(),
+        ("season", "SUMMER") => tr("Summer").into(),
+        ("season", "AUTUMN") => tr("Autumn").into(),
+        ("season", "WINTER") => tr("Winter").into(),
+        ("language", "SYSTEM") => tr("System").into(),
+        ("language", "ENGLISH") => "English".into(),
+        ("language", "SPANISH") => "Español".into(),
+        ("language", "POLISH") => "Polski".into(),
+        ("autoFill", "OFF") => tr("Stop").into(),
+        ("autoFill", "SONGS") => tr("Add songs").into(),
+        ("autoFill", "ALBUMS") => tr("Add albums").into(),
+        ("autoMix", "OFF") => tr("Off").into(),
+        ("autoMix", "SMOOTH") => tr("Smooth").into(),
         ("autoMix", "DJ") => "DJ".into(),
-        ("autoFillBasis", "SIMILAR") => "Similar music".into(),
-        ("autoFillBasis", "ARTIST") => "The same artist".into(),
-        ("autoFillBasis", "GENRE") => "The same genre".into(),
-        ("autoFillBasis", "ERA") => "The same era".into(),
-        ("headphoneSound" | "replayGain" | "compressor", "OFF") => "Off".into(),
-        ("headphoneSound", "NATURAL") => "Natural".into(),
-        ("headphoneSound", "WIDE") => "Wide".into(),
-        ("compressor", "LIGHT") => "Light".into(),
-        ("compressor", "CAR") => "Car".into(),
-        ("compressor", "NIGHT") => "Night".into(),
-        ("replayGain", "TRACK") => "Song".into(),
-        ("replayGain", "ALBUM") => "Album".into(),
-        ("replayGain", "AUTO") => "Auto".into(),
-        ("loudnessLevel", "QUIET") => format!("Quiet ({})", lufs(Level::Quiet)),
-        ("loudnessLevel", "NORMAL") => format!("Normal ({})", lufs(Level::Normal)),
-        ("loudnessLevel", "LOUD") => format!("Loud ({})", lufs(Level::Loud)),
-        ("maxRate", "AUTO") => "Each song's own".into(),
-        ("maxRate", "KHZ48") => "48 kHz".into(),
-        ("maxRate", "KHZ96") => "96 kHz".into(),
-        ("maxRate", "KHZ192") => "192 kHz".into(),
+        ("autoFillBasis", "SIMILAR") => tr("Similar music").into(),
+        ("autoFillBasis", "ARTIST") => tr("The same artist").into(),
+        ("autoFillBasis", "GENRE") => tr("The same genre").into(),
+        ("autoFillBasis", "ERA") => tr("The same era").into(),
+        ("headphoneSound" | "replayGain" | "compressor", "OFF") => tr("Off").into(),
+        ("headphoneSound", "NATURAL") => tr("Natural").into(),
+        ("headphoneSound", "WIDE") => tr("Wide").into(),
+        ("compressor", "LIGHT") => tr("Light").into(),
+        ("compressor", "CAR") => tr("Car").into(),
+        ("compressor", "NIGHT") => tr("Night").into(),
+        ("replayGain", "TRACK") => tr("Song").into(),
+        ("replayGain", "ALBUM") => tr("Album").into(),
+        ("replayGain", "AUTO") => tr("Auto").into(),
+        ("loudnessLevel", "QUIET") => tr("Quiet ({value})").replace("{value}", &lufs(Level::Quiet)),
+        ("loudnessLevel", "NORMAL") => tr("Normal ({value})").replace("{value}", &lufs(Level::Normal)),
+        ("loudnessLevel", "LOUD") => tr("Loud ({value})").replace("{value}", &lufs(Level::Loud)),
+        ("maxRate", "AUTO") => tr("Each song's own").into(),
+        ("maxRate", "KHZ48") => tr("48 kHz").into(),
+        ("maxRate", "KHZ96") => tr("96 kHz").into(),
+        ("maxRate", "KHZ192") => tr("192 kHz").into(),
         ("wifi" | "download", v) => {
             let (rate, format) = v.split_once(':').unwrap_or((v, ""));
             match format {
-                "" => "Original".into(),
+                "" => tr("Original").into(),
                 "mp3" => format!("MP3 {rate}"),
                 "opus" => format!("Opus {rate}"),
                 _ => format!("{rate} {format}"),
             }
         }
-        ("songsAheadWifi", "1") => "Next song".into(),
-        ("songsAheadWifi", v) => format!("{v} songs"),
+        ("songsAheadWifi", "1") => tr("Next song").into(),
+        ("songsAheadWifi", v) => match v.parse::<u64>() {
+            Ok(n) if n.to_string() == v => tr_plural("settings_ahead_songs", n, "%d songs", "%d songs").replace("%1$d", v),
+            _ => tr("{n} songs").replace("{n}", v),
+        },
         ("cacheMb", v) => match v.parse::<u32>() {
             Ok(mb) if mb >= 1024 && mb % 1024 == 0 => format!("{} GB", mb / 1024),
             _ => format!("{v} MB"),
@@ -545,7 +557,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 }
                 SettingKind::Level => {
                     let v: f32 = value.parse().unwrap_or(spec.min);
-                    let shown = if v <= 0.0 { "Off".to_string() } else { format!("{} dB", crate::eq::signed(v)) };
+                    let shown = if v <= 0.0 { tr("Off").to_string() } else { format!("{} dB", crate::eq::signed(v)) };
                     Row { kind: SLIDER, name: spec.name, title, button: shown, value: v.clamp(spec.min, spec.max), min: spec.min, max: spec.max, enabled: true, ..Default::default() }
                 }
                 // Drawn by `flag_rows`.
@@ -554,21 +566,21 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
         }
         RowItem::Link { to: SettingsLink::Equalizer } => {
             let status = match s.eq_status {
-                EqStatus::BitPerfect => "Off now",
-                EqStatus::NoProcessing => "No processing",
-                EqStatus::On => "On",
-                EqStatus::Off => "Off",
+                EqStatus::BitPerfect => tr("Off now"),
+                EqStatus::NoProcessing => tr("No processing"),
+                EqStatus::On => tr("On"),
+                EqStatus::Off => tr("Off"),
             };
-            Row { kind: LINK, name: EQUALIZER.into(), title: "Equalizer".into(), detail: status.into(), enabled: true, ..Default::default() }
+            Row { kind: LINK, name: EQUALIZER.into(), title: tr("Equalizer").into(), detail: status.into(), enabled: true, ..Default::default() }
         }
         RowItem::Stored => {
             let bytes = |b: u64| numbers::bytes(b as i64, POINT);
             let downloads = words::count(f.all_download_songs, "download", "downloads");
-            let parts = [("Streamed music", f.stream_bytes), (downloads.as_str(), f.download_bytes), ("Covers", f.cover_bytes), ("Lyrics", f.lyrics_bytes), ("Library index", f.database_bytes)];
+            let parts = [(tr("Streamed music"), f.stream_bytes), (downloads.as_str(), f.download_bytes), (tr("Covers"), f.cover_bytes), (tr("Lyrics"), f.lyrics_bytes), (tr("Library index"), f.database_bytes)];
             let total: u64 = parts.iter().map(|p| p.1).sum();
             Row {
                 kind: USAGE,
-                title: "Stored on this computer".into(),
+                title: tr("Stored on this computer").into(),
                 detail: bytes(total),
                 options: parts.iter().map(|(name, b)| (format!("{name} · {}", bytes(*b)), String::new())).collect(),
                 shares: parts.iter().map(|p| p.1 as f32 / total.max(1) as f32).collect(),
@@ -582,8 +594,11 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             }
         }
         RowItem::Unsent { waiting, dropped } => {
-            let parts = [(waiting, "waiting for the server"), (dropped, "the server would not take")];
-            info("Changes not sent", parts.iter().filter(|p| p.0 > 0).map(|(n, what)| format!("{n} {what}")).collect::<Vec<_>>().join(" · "))
+            let parts = [
+                (waiting > 0).then(|| tr_plural("settings_unsent_waiting", waiting as u64, "%d waiting for the server", "%d waiting for the server").replace("%1$d", &waiting.to_string())),
+                (dropped > 0).then(|| tr_plural("settings_unsent_dropped", dropped as u64, "%d the server would not take", "%d the server would not take").replace("%1$d", &dropped.to_string())),
+            ];
+            info(tr("Changes not sent"), parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
         }
         RowItem::Link { .. } | RowItem::CompressionMeter => return None,
         RowItem::Action { action: a } => {
@@ -591,23 +606,23 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let bytes = |b: u64| numbers::bytes(b as i64, POINT);
             match a {
                 SettingsAction::SyncLibrary => {
-                    let counts = format!("{} · {} · {} on this Mac", words::count(songs, "song", "songs"), words::count(albums, "album", "albums"), words::count(artists, "artist", "artists"));
-                    action("Offline search", counts, if f.syncing { "Updating…" } else { "Update" }, enabled, Chore::SyncLibrary)
+                    let counts = words::message(tr("{value1} · {value2} · {value3} on this Mac"), &[("value1", (words::count(songs, "song", "songs")).to_string()), ("value2", (words::count(albums, "album", "albums")).to_string()), ("value3", (words::count(artists, "artist", "artists")).to_string())]);
+                    action(tr("Offline search"), counts, if f.syncing { tr("Updating…") } else { tr("Update") }, enabled, Chore::SyncLibrary)
                 }
-                SettingsAction::DownloadLibrary => action("Download the whole library", "Every song, at the download quality.".into(), "Download", enabled, Chore::DownloadLibrary),
-                SettingsAction::ClearStream => action("Streamed music", format!("{}. Oldest goes first. Downloads stay.", bytes(f.stream_bytes)), "Clear", enabled, Chore::ClearStream),
-                SettingsAction::ClearCovers => action("Covers", format!("{}. Fetched again when needed.", bytes(f.cover_bytes)), "Clear", enabled, Chore::ClearCovers),
-                SettingsAction::ClearLyrics => action("Lyrics", format!("{} found online. Looked up again when needed.", bytes(f.lyrics_bytes)), "Clear", enabled, Chore::ClearLyrics),
-                SettingsAction::AddServer => Row { kind: BUTTON, name: ADD_SERVER.into(), title: "Add profile".into(), enabled: true, ..Default::default() },
-                SettingsAction::MakeBackup => Row { kind: ACTION, name: BACKUP.into(), title: words::BACK_UP.into(), detail: words::BACK_UP_DETAIL.into(), button: "Save".into(), enabled, ..Default::default() },
-                SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: words::RESTORE.into(), detail: words::RESTORE_DETAIL.into(), button: "Open".into(), enabled, ..Default::default() },
-                SettingsAction::CheckUpdate => Row { kind: ACTION, name: CHECK_UPDATE.into(), title: "Check for updates".into(), detail: format!("Version {}", env!("CARGO_PKG_VERSION")), button: "Check".into(), enabled: true, ..Default::default() },
+                SettingsAction::DownloadLibrary => action(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), enabled, Chore::DownloadLibrary),
+                SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),
+                SettingsAction::ClearCovers => action(tr("Covers"), tr("{value}. Fetched again when needed.").replace("{value}", &bytes(f.cover_bytes)), tr("Clear"), enabled, Chore::ClearCovers),
+                SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} found online. Looked up again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
+                SettingsAction::AddServer => Row { kind: BUTTON, name: ADD_SERVER.into(), title: tr("Add profile").into(), enabled: true, ..Default::default() },
+                SettingsAction::MakeBackup => Row { kind: ACTION, name: BACKUP.into(), title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, ..Default::default() },
+                SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, ..Default::default() },
+                SettingsAction::CheckUpdate => Row { kind: ACTION, name: CHECK_UPDATE.into(), title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, ..Default::default() },
                 SettingsAction::JoinJam => return None,
             }
         }
         RowItem::Note { note: n } => note(match n {
-            SettingsNote::HeldByDac => "The audio is played untouched: no mixing, skipping or effects.",
-            SettingsNote::LyricsSources => "Your server's lyrics always come first. Among these, the best match wins; the order breaks ties.",
+            SettingsNote::HeldByDac => tr("The audio is played untouched: no mixing, skipping or effects."),
+            SettingsNote::LyricsSources => tr("Your server's lyrics always come first. Among these, the best match wins; the order breaks ties."),
             SettingsNote::Dac => return None,
         }),
         RowItem::Server { index } => {
@@ -624,7 +639,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 parts.push(format!("+ {}", sources.iter().map(|s| words::profile_label(s, kinds)).collect::<Vec<_>>().join(", ")));
             }
             if !sv.alt_url.trim().is_empty() {
-                parts.push("second address".into());
+                parts.push(tr("second address").into());
             }
             let detail = parts.join(" · ");
             let title = crate::words::profile_label(sv, kinds);
@@ -633,15 +648,15 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let edits = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
             let menu = if edits {
                 let sources_item = if sources.is_empty() {
-                    (words::MERGE_WITH.to_string(), format!("merge:{}", sv.id))
+                    (tr("Merge with…").to_string(), format!("merge:{}", sv.id))
                 } else {
-                    (words::SOURCES.to_string(), format!("sources:{}", sv.id))
+                    (tr("Sources").to_string(), format!("sources:{}", sv.id))
                 };
                 vec![
-                    ("Rename".to_string(), format!("rename:{}", sv.id)),
-                    ("Edit".to_string(), format!("edit:{}", sv.id)),
+                    (tr("Rename").to_string(), format!("rename:{}", sv.id)),
+                    (tr("Edit").to_string(), format!("edit:{}", sv.id)),
                     sources_item,
-                    ("Remove".to_string(), format!("remove:{}", sv.id)),
+                    (tr("Remove").to_string(), format!("remove:{}", sv.id)),
                 ]
             } else {
                 Vec::new()
@@ -659,8 +674,8 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let src = s.lyrics_sources.get(index as usize)?;
             let (title, about) = service(&src.id)?;
             let button = match src.key {
-                KeyAction::Change => "Change key",
-                KeyAction::Add => "Add key",
+                KeyAction::Change => tr("Change key"),
+                KeyAction::Add => tr("Add key"),
                 KeyAction::None => "",
             };
             Row { kind: RANKED, name: src.id.clone(), title: title.into(), detail: about.into(), on: src.on, enabled: r.enabled, button: button.into(), rank: index as i32, keyed: src.asks_key_on_enable, ..Default::default() }
@@ -743,18 +758,18 @@ pub fn profile_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, itself: 
         let account = Row {
             kind: ACTION,
             name: ProfilePart::Account.name(),
-            title: if signed { sv.user.clone() } else { words::NOT_SIGNED_IN.into() },
-            detail: if signed { words::SIGNED_IN.into() } else { String::new() },
-            button: if signed { words::MANAGE } else { words::SIGN_IN }.into(),
+            title: if signed { sv.user.clone() } else { tr("Not signed in").into() },
+            detail: if signed { tr("Signed in").into() } else { String::new() },
+            button: if signed { tr("Manage") } else { tr("Sign in") }.into(),
             enabled: true,
             ..Default::default()
         };
-        groups.push((words::ACCOUNT.to_string(), vec![account]));
+        groups.push((tr("Account").to_string(), vec![account]));
     }
     let mut rows = Vec::new();
     if itself {
         let name = words::provider_of(kinds, &sv.kind).name;
-        rows.push(Row { kind: TOGGLE, name: ProfilePart::ServerScrobbles.name(), title: name, detail: words::BUILT_IN.into(), on: !sv.scrobble_off, enabled: true, ..Default::default() });
+        rows.push(Row { kind: TOGGLE, name: ProfilePart::ServerScrobbles.name(), title: name, detail: tr("Built in").into(), on: !sv.scrobble_off, enabled: true, ..Default::default() });
     }
     rows.extend(sv.scrobblers.iter().map(|a| Row {
         kind: TOGGLE,
@@ -763,17 +778,17 @@ pub fn profile_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, itself: 
         detail: words::scrobbler_detail(a),
         on: a.on,
         enabled: true,
-        options: vec![(words::REMOVE.to_string(), ProfilePart::RemoveScrobbler(a.id.clone()).name())],
+        options: vec![(tr("Remove").to_string(), ProfilePart::RemoveScrobbler(a.id.clone()).name())],
         ..Default::default()
     }));
-    let hint = if sv.scrobblers.is_empty() && !itself { words::SCROBBLING_HINT } else { "" };
-    rows.push(Row { kind: BUTTON, name: ProfilePart::AddScrobbler.name(), title: words::ADD_SCROBBLER.into(), detail: hint.into(), enabled: true, ..Default::default() });
-    groups.push((words::SCROBBLING.to_string(), rows));
+    let hint = if sv.scrobblers.is_empty() && !itself { tr("Plays go to each one that’s on, whatever this profile plays from") } else { "" };
+    rows.push(Row { kind: BUTTON, name: ProfilePart::AddScrobbler.name(), title: tr("Add scrobbler").into(), detail: hint.into(), enabled: true, ..Default::default() });
+    groups.push((tr("Scrobbling").to_string(), rows));
     // Shown only once the profile has merged sources; singular profiles and member sources show no Sources group.
     if !nori_core::settings::profile_sources(p.servers.clone(), sv.clone()).is_empty()
         && nori_core::settings::servers_shown(p.servers.clone()).iter().any(|s| s.id == sv.id)
     {
-        groups.push((words::SOURCES.to_string(), source_rows(kinds, plugged, sv, p)));
+        groups.push((tr("Sources").to_string(), source_rows(kinds, plugged, sv, p)));
     }
     model(groups, p, f, today)
 }
@@ -798,18 +813,18 @@ fn source_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, p: &StoredPre
             let words = words::provider_of(kinds, &s.kind);
             let detail = if s.user.is_empty() { words.name } else { s.user.clone() };
             let mark = profile_mark(plugged, s, &title);
-            let mut options = vec![("Edit".to_string(), format!("edit:{}", s.id))];
+            let mut options = vec![(tr("Edit").to_string(), format!("edit:{}", s.id))];
             if at > 0 {
-                options.push((words::MOVE_UP.to_string(), ProfilePart::SourceEarlier(s.id.clone()).name()));
+                options.push((tr("Move up").to_string(), ProfilePart::SourceEarlier(s.id.clone()).name()));
             }
             if at < last {
-                options.push((words::MOVE_DOWN.to_string(), ProfilePart::SourceLater(s.id.clone()).name()));
+                options.push((tr("Move down").to_string(), ProfilePart::SourceLater(s.id.clone()).name()));
             }
-            options.push((words::REMOVE.to_string(), ProfilePart::RemoveSource(s.id.clone()).name()));
+            options.push((tr("Remove").to_string(), ProfilePart::RemoveSource(s.id.clone()).name()));
             Row { kind: INFO, name: s.id.clone(), title, detail, enabled: true, options, icon: mark.icon, letter: mark.letter.into(), glyph: mark.glyph, picture: mark.picture, ..Default::default() }
         })
         .collect();
-    rows.push(Row { kind: BUTTON, name: ProfilePart::OpenAddSource.name(), title: words::ADD_SOURCE.into(), enabled: true, ..Default::default() });
+    rows.push(Row { kind: BUTTON, name: ProfilePart::OpenAddSource.name(), title: tr("Add source").into(), enabled: true, ..Default::default() });
     rows
 }
 
@@ -833,17 +848,17 @@ pub const REMOVE_PROFILE: &str = "remove-profile:";
 /// Display name and description of a lyrics service by core id.
 fn service(id: &str) -> Option<(&'static str, &'static str)> {
     Some(match id {
-        "BINILYRICS" => ("BiniLyrics", "Apple Music's lyrics, syllable by syllable, from a volunteer's copy. Unofficial."),
-        "BETTER_LYRICS" => ("BetterLyrics", "Apple Music's lyrics, syllable by syllable. Finds more with a key. Unofficial."),
-        "PAXSENIX" => ("PaxSenix", "Apple Music's lyrics, syllable by syllable, looked up another way. Unofficial."),
-        "LYRICS_PLUS" => ("LyricsPlus", "Apple Music's lyrics and others', syllable by syllable, from volunteers. Unofficial."),
-        "PAXSENIX_MUSIXMATCH" => ("PaxSenix: Musixmatch", "Musixmatch's lyrics, often word by word. Needs a PaxSenix key."),
-        "UNISON" => ("Unison", "Open, written and timed by listeners. Many songs word by word."),
-        "NETEASE" => ("NetEase Cloud Music", "The Chinese streaming service's own lyrics, often word by word. Unofficial."),
-        "KUGOU" => ("KuGou", "Strong on Chinese, Japanese and Korean music, often word by word. Unofficial."),
-        "LRCLIB" => ("LRCLIB", "Open and run by volunteers. Timed line by line, some songs word by word."),
-        "PAXSENIX_SPOTIFY" => ("PaxSenix: Spotify", "Spotify's lyrics, timed line by line. Needs a PaxSenix key."),
-        "YOUTUBE_MUSIC" => ("YouTube Music", "The words YouTube Music shows for the song. Not timed. Unofficial."),
+        "BINILYRICS" => ("BiniLyrics", tr("Apple Music's lyrics, syllable by syllable, from a volunteer's copy. Unofficial.")),
+        "BETTER_LYRICS" => ("BetterLyrics", tr("Apple Music's lyrics, syllable by syllable. Finds more with a key. Unofficial.")),
+        "PAXSENIX" => ("PaxSenix", tr("Apple Music's lyrics, syllable by syllable, looked up another way. Unofficial.")),
+        "LYRICS_PLUS" => ("LyricsPlus", tr("Apple Music's lyrics and others', syllable by syllable, from volunteers. Unofficial.")),
+        "PAXSENIX_MUSIXMATCH" => ("PaxSenix: Musixmatch", tr("Musixmatch's lyrics, often word by word. Needs a PaxSenix key.")),
+        "UNISON" => ("Unison", tr("Open, written and timed by listeners. Many songs word by word.")),
+        "NETEASE" => ("NetEase Cloud Music", tr("The Chinese streaming service's own lyrics, often word by word. Unofficial.")),
+        "KUGOU" => ("KuGou", tr("Strong on Chinese, Japanese and Korean music, often word by word. Unofficial.")),
+        "LRCLIB" => ("LRCLIB", tr("Open and run by volunteers. Timed line by line, some songs word by word.")),
+        "PAXSENIX_SPOTIFY" => ("PaxSenix: Spotify", tr("Spotify's lyrics, timed line by line. Needs a PaxSenix key.")),
+        "YOUTUBE_MUSIC" => ("YouTube Music", tr("The words YouTube Music shows for the song. Not timed. Unofficial.")),
         _ => return None,
     })
 }
@@ -873,9 +888,9 @@ fn groups(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, 
             // The four seasons' tiles and following the calendar as a switch under them, then the appearance:
             // the theme has no row on the desktop's page of the core, and it stands for it.
             let s = seasons(p, today);
-            let tiles = Row { options: SEASON_NAMES.map(|n| (n.to_string(), n.to_string())).to_vec(), ..r };
-            let follow = Row { kind: TOGGLE, name: s.switch, title: "Follow the calendar".into(), detail: s.detail, on: s.following, enabled: true, ..Default::default() };
-            let appearance = Row { kind: APPEARANCE_ROW, name: APPEARANCE.into(), title: "Appearance".into(), options: ["System", "Day", "Night", "Midnight"].map(|o| (o.to_string(), o.to_string())).to_vec(), enabled: true, ..Default::default() };
+            let tiles = Row { options: season_names().into_iter().zip(["Spring", "Summer", "Autumn", "Winter"]).map(|(label, value)| (label.into(), value.into())).collect(), ..r };
+            let follow = Row { kind: TOGGLE, name: s.switch, title: tr("Follow the calendar").into(), detail: s.detail, on: s.following, enabled: true, ..Default::default() };
+            let appearance = Row { kind: APPEARANCE_ROW, name: APPEARANCE.into(), title: tr("Appearance").into(), options: [tr("System"), tr("Day"), tr("Night"), tr("Midnight")].into_iter().zip(["System", "Day", "Night", "Midnight"]).map(|(label, value)| (label.into(), value.into())).collect(), enabled: true, ..Default::default() };
             vec![tiles, follow, appearance]
         }).collect();
         // The season stands under a heading of its own, as on Android, above the rest of the theme.
@@ -888,7 +903,7 @@ fn groups(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, 
             None => (Vec::new(), rows),
         };
         if !season.is_empty() {
-            groups.push((SEASON_GROUP.into(), season));
+            groups.push((tr("Season").into(), season));
         }
         let title = section_title(sec.id);
         // Sections that share a title are one group here.
@@ -900,11 +915,11 @@ fn groups(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, 
     }
     // The device played through ends Sound's Output group, its note under it.
     if page == SettingsPage::Sound {
-        let mut devices = vec![("The system's own".to_string(), String::new())];
+        let mut devices = vec![(tr("The system's own").to_string(), String::new())];
         devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
         let device = [
-            Row { kind: CHOICE, name: DEVICE.into(), title: "Play through".into(), options: devices, enabled: true, ..Default::default() },
-            note("A new device is used from the next start of nori."),
+            Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), options: devices, enabled: true, ..Default::default() },
+            note(tr("A new device is used from the next start of nori.")),
         ];
         let output = section_title(SectionId::Output);
         match groups.iter_mut().find(|(t, _)| t == output) {
@@ -923,15 +938,15 @@ fn groups(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, 
 fn about(updates: Vec<(String, Vec<Row>)>) -> Vec<(String, Vec<Row>)> {
     let f = words::about_facts(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions), std::env::consts::OS, std::env::consts::ARCH);
     let fact = |title: &str, detail: &str, end: &str, name: &str| Row { kind: FACT, name: name.into(), title: title.into(), detail: detail.into(), button: end.into(), enabled: true, ..Default::default() };
-    let nori = vec![fact(&f.title, &f.build, words::COPY_IT, COPY_REPORT)];
+    let nori = vec![fact(&f.title, &f.build, tr("Copy"), COPY_REPORT)];
     let hood = f.parts.iter().map(|(what, line)| fact(what, line, "", "")).collect();
     let open = vec![
-        fact(words::FREE_SOFTWARE, words::LICENCE_LINE, "AGPL-3.0", ""),
-        Row { kind: PAGE, name: LICENCES.into(), title: words::LICENCES.into(), detail: words::LICENCES_DETAIL.into(), enabled: true, ..Default::default() },
+        fact(tr("nori is free software"), words::LICENCE_LINE, "AGPL-3.0", ""),
+        Row { kind: PAGE, name: LICENCES.into(), title: tr("Licenses").into(), detail: tr("The libraries, fonts and data this app is made of, and their terms").into(), enabled: true, ..Default::default() },
     ];
     let mut groups = vec![("nori".to_string(), nori)];
     groups.extend(updates);
-    groups.extend([(words::UNDER_THE_HOOD.to_string(), hood), (words::OPEN_SOURCE.to_string(), open)]);
+    groups.extend([(tr("Under the hood").to_string(), hood), (tr("Open source").to_string(), open)]);
     groups
 }
 
@@ -976,7 +991,7 @@ pub fn licence_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<Setting
 /// The credit at `at` on the licenses page: its name, whose it is, its terms, and their full text.
 pub fn licence(at: usize) -> Option<(String, String, String, &'static str)> {
     let c = credits().into_iter().flat_map(|(_, list)| list).nth(at)?;
-    let text = c.file.as_deref().map_or(Some(words::NO_LICENCE_TEXT), licence_text)?;
+    let text = c.file.as_deref().map_or(Some(tr("No license text to reproduce.")), licence_text)?;
     Some((c.name, c.copyright, c.licence, text.trim()))
 }
 
@@ -1003,7 +1018,7 @@ pub fn setup_look_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs
     let look = groups(model, p, f, kinds, plugged, SettingsPage::Look, today)
         .into_iter()
         .filter_map(|(title, rows)| {
-            let rows: Vec<Row> = if title == SEASON_GROUP { rows } else { rows.into_iter().filter(|r| r.kind == APPEARANCE_ROW).collect() };
+            let rows: Vec<Row> = if title == tr("Season") { rows } else { rows.into_iter().filter(|r| r.kind == APPEARANCE_ROW).collect() };
             (!rows.is_empty()).then_some((title, rows))
         })
         .collect();
@@ -1545,11 +1560,11 @@ pub fn source_row(p: &Plugged, kinds: &Kinds, source: &WelcomeSource, mark: Sour
     match source {
         WelcomeSource::Kind { kind: kind @ ServerKind::Subsonic } => {
             let title = words::provider_of(kinds, kind).name.into();
-            crate::SourceRow { title, detail: words::PROVIDER_SUBSONIC_ABOUT.into(), glyph: MarkGlyph::Server, mark, ..Default::default() }
+            crate::SourceRow { title, detail: tr("Navidrome and other servers").into(), glyph: MarkGlyph::Server, mark, ..Default::default() }
         }
         WelcomeSource::Kind { kind: kind @ ServerKind::Local } => {
             let title = words::provider_of(kinds, kind).name.into();
-            crate::SourceRow { title, detail: words::PROVIDER_LOCAL_ABOUT.into(), glyph: MarkGlyph::Files, mark, ..Default::default() }
+            crate::SourceRow { title, detail: tr("Music in folders on this computer").into(), glyph: MarkGlyph::Files, mark, ..Default::default() }
         }
         WelcomeSource::Kind { kind: kind @ ServerKind::Plugin { id } } => plugin_source(p, id, &words::provider_of(kinds, kind).name, mark),
         WelcomeSource::Offered { plugin } => plugin_source(p, plugin, &nori_plugins::plugin_display_name(plugin.clone(), p.cards.clone(), p.offers().to_vec()), mark),
@@ -1563,7 +1578,7 @@ fn plugin_source(p: &Plugged, id: &str, name: &str, mark: i32) -> crate::SourceR
 
 /// The first screen's head: what it asks, and the plus to every plugin and the repos.
 pub fn provider_top() -> PluginTop {
-    PluginTop { title: words::PROVIDER_CHOOSE.into(), tools: tools(&[(TOOL_PLUS, words::GET_PLUGINS, PluginAct::Sheet)]), ..Default::default() }
+    PluginTop { title: tr("Choose a provider").into(), tools: tools(&[(TOOL_PLUS, tr("Get plugins"), PluginAct::Sheet)]), ..Default::default() }
 }
 
 /// nori's own and the plugins' providers in ink, then, quieter, those a repo offers that aren't on.
@@ -1572,8 +1587,8 @@ fn provider_choices(p: &Plugged, kinds: &Kinds) -> Vec<Row> {
         let name = crate::words::provider_of(kinds, &i.kind).name;
         let act = PluginAct::Choose(i.kind.clone()).name();
         match &i.kind {
-            ServerKind::Subsonic => Row { kind: PLUGIN, name: act, title: name, detail: words::PROVIDER_SUBSONIC_ABOUT.into(), glyph: MarkGlyph::Server, enabled: true, ..Default::default() },
-            ServerKind::Local => Row { kind: PLUGIN, name: act, title: name, detail: words::PROVIDER_LOCAL_ABOUT.into(), glyph: MarkGlyph::Files, enabled: true, ..Default::default() },
+            ServerKind::Subsonic => Row { kind: PLUGIN, name: act, title: name, detail: tr("Navidrome and other servers").into(), glyph: MarkGlyph::Server, enabled: true, ..Default::default() },
+            ServerKind::Local => Row { kind: PLUGIN, name: act, title: name, detail: tr("Music in folders on this computer").into(), glyph: MarkGlyph::Files, enabled: true, ..Default::default() },
             ServerKind::Plugin { id } => Row { name: act, ..plugin_line(p, id, &name, None, String::new()) },
         }
     });
@@ -1590,7 +1605,7 @@ fn provider_choices(p: &Plugged, kinds: &Kinds) -> Vec<Row> {
 /// while a package is on its way ([`Plugged::getting`]), the one coming saying so.
 fn get_button(p: &Plugged, id: &str, button: &str, act: PluginAct) -> (String, String) {
     match &p.getting {
-        Some(getting) if getting == id => (words::INSTALLING.into(), String::new()),
+        Some(getting) if getting == id => (tr("Installing…").into(), String::new()),
         Some(_) => (button.into(), String::new()),
         None => (button.into(), act.name()),
     }
@@ -1667,22 +1682,22 @@ fn plugin_list(p: &Plugged, all_off: bool) -> Vec<(String, Vec<Row>)> {
         .filter_map(|o| {
             let at = at_of(p.offers(), o);
             let line = words::update_line(o.installed.as_deref()?, &o.versions.first()?.version);
-            let (button, control) = get_button(p, &o.id, words::UPDATE, PluginAct::Get(at as u32, 0));
+            let (button, control) = get_button(p, &o.id, tr("Update"), PluginAct::Get(at as u32, 0));
             Some(Row { control, button, ..plugin_line(p, &o.id, &o.name, None, line) })
         })
         .collect();
     if !updates.is_empty() {
-        groups.push((words::UPDATES.to_string(), updates));
+        groups.push((tr("Updates").to_string(), updates));
     }
     let installed = p.cards.iter().map(|c| {
         let kinds = words::plugin_is(&c.points, !c.overrides.is_empty());
         if let Some(stopped) = c.stopped {
-            return Row { control: PluginAct::TurnOn(c.id.clone()).name(), button: words::RESTART.into(), enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, words::plugin_stopped(stopped).into()) };
+            return Row { control: PluginAct::TurnOn(c.id.clone()).name(), button: tr("Restart").into(), enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, words::plugin_stopped(stopped).into()) };
         }
         let line = [kinds, c.version.clone()].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ");
         Row { control: PluginAct::Turn(c.id.clone()).name(), on: c.enabled, enabled: !all_off, ..plugin_line(p, &c.id, &c.name, None, line) }
     });
-    groups.push((words::INSTALLED_LIST.to_string(), installed.collect()));
+    groups.push((tr("Installed").to_string(), installed.collect()));
     groups
 }
 
@@ -1711,25 +1726,25 @@ pub fn found(p: &Plugged) -> Vec<Offer> {
 fn browser(p: &Plugged) -> Vec<(String, Vec<Row>)> {
     let mut rows = Vec::new();
     match &p.shelf {
-        Shelf::Unasked | Shelf::Asking => rows.push(note(words::LOOKING)),
+        Shelf::Unasked | Shelf::Asking => rows.push(note(tr("Looking…"))),
         Shelf::Read(Offers { offers, failed }) => {
             rows.extend(failed.iter().map(|f| note(&words::repo_failed(f))));
             let found = found(p);
             if found.is_empty() {
-                rows.push(note(words::NONE_FOUND));
+                rows.push(note(tr("No plugins found")));
             }
             let shown = categories(&found, p.category_shown).1;
             rows.extend(found.iter().filter(|o| shown.is_none_or(|s| o.category == s)).filter_map(|o| {
                 let line = format!("{} · {}", o.versions.first()?.version, words::repo_name(&o.repo));
                 let get = |button| get_button(p, &o.id, button, PluginAct::Get(at_of(offers, o) as u32, 0));
                 let (button, control) = match o.state {
-                    OfferState::New => get(words::INSTALL),
-                    OfferState::Update => get(words::UPDATE),
-                    OfferState::Installed => (words::INSTALLED.into(), String::new()),
+                    OfferState::New => get(tr("Install")),
+                    OfferState::Update => get(tr("Update")),
+                    OfferState::Installed => (tr("Installed").into(), String::new()),
                 };
                 Some(Row { button, control, ..plugin_line(p, &o.id, &o.name, o.about.as_deref(), line) })
             }));
-            rows.push(Row { kind: BUTTON, name: PluginAct::Look.name(), title: words::LOOK_AGAIN.into(), enabled: true, ..Default::default() });
+            rows.push(Row { kind: BUTTON, name: PluginAct::Look.name(), title: tr("Look again").into(), enabled: true, ..Default::default() });
         }
     }
     vec![(String::new(), rows)]
@@ -1743,7 +1758,7 @@ fn repos_page(p: &Plugged) -> Vec<(String, Vec<Row>)> {
                 Some(f) => words::repo_problem(f.problem).into(),
                 None => words::plugin_count(o.offers.iter().filter(|x| x.repo.url == r.url).count()),
             },
-            _ => words::LOOKING.into(),
+            _ => tr("Looking…").into(),
         };
         match r.official {
             true => info(&words::repo_name(r), line),
@@ -1753,7 +1768,7 @@ fn repos_page(p: &Plugged) -> Vec<(String, Vec<Row>)> {
                 control: PluginAct::RenameRepo(r.url.clone()).name(),
                 title: words::repo_name(r),
                 detail: format!("{} · {line}", r.url),
-                button: words::REMOVE.into(),
+                button: tr("Remove").into(),
                 enabled: true,
                 ..Default::default()
             },
@@ -1770,11 +1785,11 @@ fn plugin_page(p: &Plugged, id: &str) -> Vec<(String, Vec<Row>)> {
     let mut groups = Vec::new();
     if let Some(c) = card {
         let mut head = vec![match c.stopped {
-            Some(stopped) => Row { kind: ACTION, name: PluginAct::TurnOn(c.id.clone()).name(), title: words::plugin_stopped(stopped).into(), button: words::RESTART.into(), enabled: true, ..Default::default() },
-            None => Row { kind: TOGGLE, name: PluginAct::Turn(c.id.clone()).name(), title: words::PLUGIN_ON.into(), on: c.enabled, enabled: true, ..Default::default() },
+            Some(stopped) => Row { kind: ACTION, name: PluginAct::TurnOn(c.id.clone()).name(), title: words::plugin_stopped(stopped).into(), button: tr("Restart").into(), enabled: true, ..Default::default() },
+            None => Row { kind: TOGGLE, name: PluginAct::Turn(c.id.clone()).name(), title: tr("On").into(), on: c.enabled, enabled: true, ..Default::default() },
         }];
         if c.repo.is_some() {
-            head.push(Row { kind: TOGGLE, name: PluginAct::Hold(c.id.clone()).name(), title: words::KEEP_VERSION.into(), on: c.held, enabled: true, ..Default::default() });
+            head.push(Row { kind: TOGGLE, name: PluginAct::Hold(c.id.clone()).name(), title: tr("Keep this version").into(), on: c.held, enabled: true, ..Default::default() });
         }
         // A device's settings are on the device's own page.
         let controls_devices = c.points.iter().any(|p| p == "device-control");
@@ -1782,20 +1797,20 @@ fn plugin_page(p: &Plugged, id: &str) -> Vec<(String, Vec<Row>)> {
         if let Some(assets) = p.assets.get(&c.id) {
             let mut rows: Vec<Row> = assets.iter().map(|a| info(&a.name, words::asset_state(a))).collect();
             if assets.iter().any(|a| a.state == AssetState::WaitingForWifi) {
-                rows.push(Row { kind: BUTTON, name: PluginAct::AllowMobile(c.id.clone()).name(), title: words::ASSETS_ON_MOBILE.into(), enabled: true, ..Default::default() });
+                rows.push(Row { kind: BUTTON, name: PluginAct::AllowMobile(c.id.clone()).name(), title: tr("Download on mobile data").into(), enabled: true, ..Default::default() });
             }
-            groups.push((words::FILES.to_string(), rows));
+            groups.push((tr("Files").to_string(), rows));
         }
     }
-    groups.push((words::ABOUT.to_string(), p.readme.iter().map(readme_row).collect()));
+    groups.push((tr("About").to_string(), p.readme.iter().map(readme_row).collect()));
     if let Some(c) = card {
         let may: Vec<Row> = words::plugin_may(c).iter().map(|l| info(l, String::new())).collect();
         if !may.is_empty() {
-            groups.push((words::PLUGIN_MAY.to_string(), may));
+            groups.push((tr("What it may do").to_string(), may));
         }
     }
     if let Some((at, o)) = found {
-        groups.push((words::VERSIONS.to_string(), versions(card, at, o, p.getting.is_none())));
+        groups.push((tr("Versions").to_string(), versions(card, at, o, p.getting.is_none())));
     }
     groups.retain(|(_, rows)| !rows.is_empty());
     groups
@@ -1825,13 +1840,13 @@ fn versions(card: Option<&PluginCard>, at: usize, o: &Offer, free: bool) -> Vec<
                 name: PluginAct::Get(at as u32, i as u32).name(),
                 title: v.version.clone(),
                 detail: v.released.clone().unwrap_or_default(),
-                button: (if here { words::INSTALLED } else { words::INSTALL }).into(),
+                button: (if here { tr("Installed") } else { tr("Install") }).into(),
                 enabled: !here && free,
                 ..Default::default()
             }
         })
         .collect();
-    rows.extend(o.source.iter().map(|url| Row { kind: LINK, name: PluginAct::Open(url.clone()).name(), title: words::SOURCE.into(), detail: words::host(url).into(), enabled: true, ..Default::default() }));
+    rows.extend(o.source.iter().map(|url| Row { kind: LINK, name: PluginAct::Open(url.clone()).name(), title: tr("Source").into(), detail: words::host(url).into(), enabled: true, ..Default::default() }));
     rows
 }
 
@@ -1860,18 +1875,18 @@ pub fn plugin_top(p: &Plugged, all_off: bool) -> PluginTop {
     let back = !p.stack.is_empty();
     match p.stack.last() {
         // Under its tab, which names it: no title. With none installed, what to do instead of the list.
-        None if p.cards.is_empty() => PluginTop { back, about: words::NO_PLUGINS.into(), action: words::GET_PLUGINS.into(), action_name: PluginAct::Browser.name().into(), ..Default::default() },
-        None => PluginTop { back, tools: tools(&[(TOOL_PLUS, words::GET_PLUGINS, PluginAct::Browser)]), every: true, all_on: !all_off, ..Default::default() },
-        Some(PluginPage::Repos) => PluginTop { title: words::REPOS.into(), back, tools: tools(&[(TOOL_PLUS, words::ADD_REPO, PluginAct::AddRepo)]), ..Default::default() },
+        None if p.cards.is_empty() => PluginTop { back, about: tr("No plugins installed.").into(), action: tr("Get plugins").into(), action_name: PluginAct::Browser.name().into(), ..Default::default() },
+        None => PluginTop { back, tools: tools(&[(TOOL_PLUS, tr("Get plugins"), PluginAct::Browser)]), every: true, all_on: !all_off, ..Default::default() },
+        Some(PluginPage::Repos) => PluginTop { title: tr("Repos").into(), back, tools: tools(&[(TOOL_PLUS, tr("Add repo"), PluginAct::AddRepo)]), ..Default::default() },
         Some(PluginPage::Browser) => {
             let shown = p.repos.iter().position(|r| p.repo_shown.as_ref() == Some(&r.url)).map_or(0, |i| i as i32 + 1);
-            let chips = if p.repos.len() > 1 { std::iter::once(words::ALL.to_string()).chain(p.repos.iter().map(words::repo_name)).collect() } else { Vec::new() };
+            let chips = if p.repos.len() > 1 { std::iter::once(tr("All").to_string()).chain(p.repos.iter().map(words::repo_name)).collect() } else { Vec::new() };
             let (categories, category) = category_chips(p);
             PluginTop {
-                title: words::GET_PLUGINS.into(),
+                title: tr("Get plugins").into(),
                 back,
-                tools: tools(&[(TOOL_FOLDER, words::INSTALL_FROM_FILE, PluginAct::Install), (TOOL_SERVER, words::REPOS, PluginAct::Repos)]),
-                search: words::SEARCH_PLUGINS.into(),
+                tools: tools(&[(TOOL_FOLDER, tr("Install from file"), PluginAct::Install), (TOOL_SERVER, tr("Repos"), PluginAct::Repos)]),
+                search: tr("Search plugins").into(),
                 query: p.query.as_str().into(),
                 chips: strings(chips),
                 chip: shown,
@@ -1894,7 +1909,7 @@ pub fn plugin_top(p: &Plugged, all_off: bool) -> PluginTop {
             let name = card.map(|c| c.name.as_str()).or(offer.map(|o| o.name.as_str())).unwrap_or(id);
             let (icon, letter) = p.tile(id, name);
             let from = match (card, offer) {
-                (Some(c), _) if c.repo.is_none() => Some(words::FROM_A_FILE.to_string()),
+                (Some(c), _) if c.repo.is_none() => Some(tr("From a file").to_string()),
                 (_, Some(o)) => Some(words::repo_name(&o.repo)),
                 _ => None,
             };
@@ -1902,19 +1917,19 @@ pub fn plugin_top(p: &Plugged, all_off: bool) -> PluginTop {
             let line = card.map(|c| c.version.clone()).or(newest.map(|v| v.version.clone())).into_iter().chain(from).chain(kinds).collect::<Vec<_>>().join(" · ");
             let about = card.and_then(|c| c.about.as_ref()).or(offer.and_then(|o| o.about.as_ref())).cloned().unwrap_or_default();
             let get = found.zip(newest).and_then(|((offer_at, o), v)| match (card, o.state) {
-                (None, _) => Some(get_button(p, id, words::INSTALL, PluginAct::Get(offer_at as u32, 0))),
+                (None, _) => Some(get_button(p, id, tr("Install"), PluginAct::Get(offer_at as u32, 0))),
                 (_, OfferState::Update) => Some(get_button(p, id, &words::update_to(&v.version), PluginAct::Get(offer_at as u32, 0))),
                 _ => None,
             });
             let mut menu: Vec<(String, PluginAct)> = Vec::new();
             if let Some(at) = at {
                 if at > 0 {
-                    menu.push((words::MOVE_UP.into(), PluginAct::Move(id.clone(), -1)));
+                    menu.push((tr("Move up").into(), PluginAct::Move(id.clone(), -1)));
                 }
                 if at + 1 < p.cards.len() {
-                    menu.push((words::MOVE_DOWN.into(), PluginAct::Move(id.clone(), 1)));
+                    menu.push((tr("Move down").into(), PluginAct::Move(id.clone(), 1)));
                 }
-                menu.push((words::REMOVE.into(), PluginAct::Remove(id.clone())));
+                menu.push((tr("Remove").into(), PluginAct::Remove(id.clone())));
             }
             let (labels, names): (Vec<String>, Vec<String>) = menu.into_iter().map(|(l, a)| (l, a.name())).unzip();
             PluginTop {
@@ -1976,11 +1991,11 @@ fn plugin_row(plugin: &str, r: &PluginRow, off: bool, opens: Opens) -> Row {
                 _ => None,
             };
             let detail = match typed {
-                Some(_) if r.kind == RowKind::Secret => words::SECRET_SET.into(),
+                Some(_) if r.kind == RowKind::Secret => tr("Set").into(),
                 Some(t) => t,
-                None => words::NOT_SET.into(),
+                None => tr("Not set").into(),
             };
-            Row { kind: ACTION, detail: said(detail), button: words::CHANGE.into(), ..base }
+            Row { kind: ACTION, detail: said(detail), button: tr("Change").into(), ..base }
         }
         RowKind::Action => Row { kind: BUTTON, ..base },
         RowKind::Flags => Row {
@@ -2083,7 +2098,7 @@ fn device_controls(d: &ControlledDevice, named: bool) -> Vec<Row> {
     if named {
         rows.push(Row { kind: CONTROLLED, title: d.name.clone(), detail: battery, ..Default::default() });
     } else if !battery.is_empty() {
-        rows.push(info(words::BATTERY, battery));
+        rows.push(info(tr("Battery"), battery));
     }
     if !d.noise_modes.is_empty() {
         let options = d.noise_modes.iter().map(|m| (words::noise(*m).to_string(), String::new())).collect();
@@ -2098,7 +2113,7 @@ fn device_controls(d: &ControlledDevice, named: bool) -> Vec<Row> {
 fn device_card(d: &ControlledDevice) -> Vec<Row> {
     let mut rows = device_controls(d, true);
     if d.card.rows.iter().any(|r| nori_plugins::row_on_device_page(r.kind) && r.kind != RowKind::Section) {
-        rows.push(Row { kind: LINK, name: PluginAct::DeviceOpen(d.id.clone()).name(), title: words::DEVICE_SETTINGS.into(), enabled: true, ..Default::default() });
+        rows.push(Row { kind: LINK, name: PluginAct::DeviceOpen(d.id.clone()).name(), title: tr("Device settings").into(), enabled: true, ..Default::default() });
     }
     rows
 }

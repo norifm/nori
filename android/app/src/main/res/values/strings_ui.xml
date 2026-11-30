@@ -190,6 +190,7 @@
     <string name="remove_rule">Remove rule</string>
     <string name="add_rule">Add rule</string>
     <string name="sort_by">Sort by</string>
+    <string name="sort_by_order">Sort by %1$s</string>
     <string name="descending">Descending</string>
     <string name="smart_rules">Rules</string>
     <string name="smart_order">Order</string>

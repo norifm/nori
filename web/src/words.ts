@@ -2,6 +2,7 @@
 // what happened; the words are the client's.
 
 import { failure } from "./errors";
+import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
 /** A length: "3:07", or "1:02:03" from an hour. */
@@ -13,51 +14,51 @@ const clock = (ms: number) => {
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 };
 
-const serverUnreachable = "The browser couldn’t reach the server. Check the address, HTTPS, and whether the server allows requests from this site (CORS).";
+const serverUnreachable = () => t("The browser couldn’t reach the server. Check the address, HTTPS, and whether the server allows requests from this site (CORS).");
 
 function serverProblem(error: unknown, signingIn = false): string | undefined {
   const e = failure(error);
   switch (e.kind) {
     case "transport":
       switch (e.failureKind) {
-        case "Other": return "Check the server address.";
-        case "Timeout": return "The server took too long to respond. Try again.";
-        default: return serverUnreachable;
+        case "Other": return t("Check the server address.");
+        case "Timeout": return t("The server took too long to respond. Try again.");
+        default: return serverUnreachable();
       }
     case "http":
       switch (e.status) {
-        case 401: return signingIn ? "Check your username and password (HTTP 401)." : "The server requires sign-in (HTTP 401).";
-        case 403: return "The server denied access (HTTP 403).";
-        case 404: return signingIn ? "The server’s Subsonic API wasn’t found (HTTP 404). Check the server address." : "The requested resource wasn’t found (HTTP 404).";
-        case 429: return "The server is receiving too many requests (HTTP 429). Try again in a moment.";
+        case 401: return signingIn ? t("Check your username and password (HTTP 401).") : t("The server requires sign-in (HTTP 401).");
+        case 403: return t("The server denied access (HTTP 403).");
+        case 404: return signingIn ? t("The server’s Subsonic API wasn’t found (HTTP 404). Check the server address.") : t("The requested resource wasn’t found (HTTP 404).");
+        case 429: return t("The server is receiving too many requests (HTTP 429). Try again in a moment.");
         default:
-          return e.status && e.status >= 500 ? `The server returned an error (HTTP ${e.status}). Try again later.` : `The server refused the request (HTTP ${e.status}).`;
+          return e.status && e.status >= 500 ? tf("The server returned an error (HTTP %1$d). Try again later.", e.status) : tf("The server refused the request (HTTP %1$d).", e.status ?? 0);
       }
     case "api":
       switch (e.apiCode) {
-        case 40: return "Check your username and password.";
-        case 50: return "This account doesn’t have access.";
-        case 70: return "The requested item wasn’t found on the server.";
-        default: return e.detail || "The Subsonic server rejected the request.";
+        case 40: return t("Check your username and password.");
+        case 50: return t("This account doesn’t have access.");
+        case 70: return t("The requested item wasn’t found on the server.");
+        default: return e.detail || t("The Subsonic server rejected the request.");
       }
-    case "parse": return "The server didn’t return a valid Subsonic response. Check the server address.";
-    case "storage": return "Couldn’t access the browser’s saved data.";
+    case "parse": return t("The server didn’t return a valid Subsonic response. Check the server address.");
+    case "storage": return t("Couldn’t access the browser’s saved data.");
   }
 }
 
 function playbackFailed(error: unknown): string {
   const e = failure(error);
   switch (e.kind) {
-    case "output": return "Couldn’t start audio in this browser. Check your audio output.";
-    case "network": return serverUnreachable;
-    case "audio": return "This track’s audio format is unsupported or the file is damaged.";
-    case "missingFile": return "This track couldn’t be found.";
-    case "source": return e.detail || "Couldn’t read this track.";
+    case "output": return t("Couldn’t start audio in this browser. Check your audio output.");
+    case "network": return serverUnreachable();
+    case "audio": return t("This track’s audio format is unsupported or the file is damaged.");
+    case "missingFile": return t("This track couldn’t be found.");
+    case "source": return e.detail || t("Couldn’t read this track.");
     case "api":
-      if (e.apiCode === 70) return "This track couldn’t be found.";
+      if (e.apiCode === 70) return t("This track couldn’t be found.");
       break;
   }
-  return serverProblem(e) || "Couldn’t play this track.";
+  return serverProblem(e) || t("Couldn’t play this track.");
 }
 
 function jamFailed(error: unknown, joining: boolean): string {
@@ -72,7 +73,7 @@ function jamFailed(error: unknown, joining: boolean): string {
   }
 }
 
-export const W = {
+export const W = localized({
   appName: "nori",
   server: "Server",
   user: "User",
@@ -168,8 +169,8 @@ export const W = {
         : "Navidrome counts plays from when it was updated to 0.59, without skips or time listened.",
   /** "Most around 21:00, mostly on Fridays". */
   statsHabit: (hour: number, weekday: number | null) => {
-    const days = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
-    return weekday === null ? `Most around ${hour}:00` : `Most around ${hour}:00, mostly on ${days[weekday]}`;
+    const days = ta("stats_weekdays", ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]);
+    return weekday === null ? tf("Most around %1$d:00", hour) : tf("Most around %1$d:00, mostly on %2$s", hour, days[weekday]);
   },
   /** What a number of the listening stats counts, by the core's `StatKind`. */
   statKinds: { Songs: "songs", Artists: "artists", Albums: "albums", Skips: "skips", ActiveDays: "active days", DayStreak: "day streak" } as Record<string, string>,
@@ -323,8 +324,8 @@ export const W = {
   noFavoriteAlbums: "No favorite albums yet. Tap the seal on an album and it will be here.",
   loading: "Loading",
   failed: (why: string) => `Something went wrong: ${why}`,
-  songCount: (n: number) => plural(n, "song", "songs"),
-  albumCount: (n: number) => plural(n, "album", "albums"),
+  songCount: (n: number) => tp("songs", n, "%d song", "%d songs"),
+  albumCount: (n: number) => tp("albums", n, "%d album", "%d albums"),
   /** A list's head: "8 songs · 36:28". */
   listCaption: (n: number, seconds: number) => `${plural(n, "song", "songs")} · ${clock(seconds * 1000)}`,
   time: clock,
@@ -545,6 +546,7 @@ export const W = {
     thirdPartyLookups: "Look things up online",
     remoteControl: "Remote control and jams",
     theme: "Appearance",
+    language: "Language",
     motion: "Motion",
   } as Record<string, string>,
   /** A setting's value in words, by setting and value. */
@@ -557,6 +559,7 @@ export const W = {
     loudnessLevel: { QUIET: "Quiet", NORMAL: "Normal", LOUD: "Loud" },
     headphoneSound: { OFF: "Off", NATURAL: "Natural", WIDE: "Wide" },
     theme: { SYSTEM: "System", LIGHT: "Day", DARK: "Night", MIDNIGHT: "Midnight" },
+    language: { SYSTEM: "System", ENGLISH: "English", SPANISH: "Español", POLISH: "Polski" },
     motion: { FULL: "Full", REDUCED: "Reduced", EINK: "E-ink" },
   } as Record<string, Record<string, string>>,
   choice: (name: string, v: string) => {
@@ -592,7 +595,7 @@ export const W = {
   supportCard: "Card and receipts",
   supportStop: "Stop",
   supportKeep: "Keep going",
-  supportThanksMonths: (n: number) => (n === 1 ? "Thank you for a month of support." : `Thank you for ${n} months of support.`),
+  supportThanksMonths: (n: number) => tp("support_thanks_months", n, "Thank you for a month of support.", "Thank you for %d months of support."),
   supportOtherCurrency: "Your monthly support is in another currency",
   supportFailed: "The payment didn't go through",
   supportThanks: "Thank you",
@@ -663,7 +666,7 @@ export const W = {
   seasonFollow: "Follow the calendar",
   /** Following the calendar: "Winter comes in on November 7". */
   seasonNext: (next: string, month: number, day: number) =>
-    `${next} comes in on ${new Date(2001, month - 1, day).toLocaleDateString("en-US", { month: "long", day: "numeric" })}`,
+    tf("%1$s comes in on %2$s", next, new Date(2001, month - 1, day).toLocaleDateString(i18n.lang === "en" ? "en-US" : i18n.lang, { month: "long", day: "numeric" })),
   seasons: { SPRING: "Spring", SUMMER: "Summer", AUTUMN: "Autumn", WINTER: "Winter" } as Record<string, string>,
   volume: "Volume",
   moreResults: "All results",
@@ -733,9 +736,9 @@ export const W = {
   devicesOff: "Remote control is off in Settings.",
   kinds: { phone: "phone", desktop: "computer", terminal: "terminal", guest: "guest" },
   tapToPlay: "Click to play here",
-  queued: (n: number, next: boolean) => `${plural(n, "song", "songs")} ${next ? "plays next" : "added to the queue"}`,
+  queued: (n: number, next: boolean) => (next ? tp("queued_next", n, "%d song plays next", "%d songs play next") : tp("queued_end", n, "%d song added to the queue", "%d songs added to the queue")),
   songsFailed: "The songs could not be fetched.",
-  starFailed: (error: unknown) => `Couldn’t update the favorite. ${serverProblem(error) ?? "Try again."}`,
+  starFailed: (error: unknown) => `${t("Couldn’t update the favorite.")} ${serverProblem(error) ?? t("Try again.")}`,
   offline: "The server cannot be reached.",
   restarted: "The player stopped and started again where it was.",
   elsewhere: "nori is open in another tab",
@@ -744,4 +747,4 @@ export const W = {
   openAlbumInNavidrome: "Open album in Navidrome",
   openArtistInNavidrome: "Open artist in Navidrome",
   openPlaylistInNavidrome: "Open playlist in Navidrome",
-};
+});

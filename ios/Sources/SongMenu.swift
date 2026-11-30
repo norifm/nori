@@ -261,7 +261,7 @@ enum SongMenu {
         let text = Say.details(d)
         let alert = UIAlertController(title: Say.detailsTitle, message: text, preferredStyle: .alert)
         alert.view.tintColor = .black
-        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+        alert.addAction(UIAlertAction(title: Say.ok, style: .cancel))
         host.present(alert, animated: true)
     }
 }

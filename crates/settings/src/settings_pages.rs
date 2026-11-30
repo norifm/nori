@@ -385,6 +385,7 @@ impl Page<'_> {
         if self.phone() || self.client == SettingsClient::Terminal {
             theme.push(self.chips("theme"));
         }
+        theme.push(self.setting("language"));
         if self.web() {
             return vec![(SectionId::Theme, theme)];
         }

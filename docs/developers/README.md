@@ -30,6 +30,7 @@ these pages.
 | [Testing](testing.md) | Every contributor | The test tiers, the local server, device checks |
 | [Contributing](contributing.md) | Every contributor | The checks before a commit, commits, pull requests, where docs go |
 | [Writing a client](writing-a-client.md) | Client authors | What the core does, what a client builds, how to call the core |
+| [Translations](translations.md) | Every contributor | The `i18n/` catalog, generator, and adding a language |
 | [Providers](providers.md) | Client and core authors | Where a profile's music comes from, and how to add a source |
 | [Plugins](plugins.md) | Plugin authors | What a plugin can do, and how it runs |
 | [Plugin tutorial](plugin-tutorial.md) | Plugin authors | A first plugin, built step by step |

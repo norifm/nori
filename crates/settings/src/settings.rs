@@ -180,6 +180,95 @@ pub enum ThemeMode {
     Midnight,
 }
 
+/// UI language (`System` follows the OS or browser locale and falls back to English).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, nori_settings_derive::Choice)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum Language {
+    #[default]
+    System,
+    English,
+    Spanish,
+    Polish,
+}
+
+impl Language {
+    /// Explicit BCP-47 language tag when overridden, or `None` for `System`.
+    pub const fn tag(self) -> Option<&'static str> {
+        match self {
+            Language::System => None,
+            Language::English => Some("en"),
+            Language::Spanish => Some("es"),
+            Language::Polish => Some("pl"),
+        }
+    }
+
+    /// Resolves this setting against an OS or browser locale tag (`en-US`, `es_ES.UTF-8`, `pl`, ...).
+    pub fn resolve(self, system_locale: &str) -> &'static str {
+        if let Some(tag) = self.tag() {
+            return tag;
+        }
+        let primary = system_locale
+            .split(['-', '_', '.', '@'])
+            .next()
+            .unwrap_or("");
+        if primary.eq_ignore_ascii_case("es") {
+            "es"
+        } else if primary.eq_ignore_ascii_case("pl") {
+            "pl"
+        } else {
+            "en"
+        }
+    }
+}
+
+/// Resolves `language` against the host's `system_locale` into one of the supported language tags.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn resolve_language(language: Language, system_locale: String) -> String {
+    language.resolve(&system_locale).to_string()
+}
+
+/// CLDR cardinal plural category for integer counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluralCategory {
+    One,
+    Few,
+    Many,
+    Other,
+}
+
+/// CLDR cardinal plural category for `count` in language `lang` (primary tag such as `"en"`, `"es"`, `"pl"`).
+pub fn plural_category(lang: &str, count: u64) -> PluralCategory {
+    let primary = lang.split(['-', '_', '.', '@']).next().unwrap_or("en");
+    if primary.eq_ignore_ascii_case("pl") {
+        let mod10 = count % 10;
+        let mod100 = count % 100;
+        if count == 1 {
+            PluralCategory::One
+        } else if (2..=4).contains(&mod10) && !(12..=14).contains(&mod100) {
+            PluralCategory::Few
+        } else {
+            PluralCategory::Many
+        }
+    } else if count == 1 {
+        PluralCategory::One
+    } else {
+        PluralCategory::Other
+    }
+}
+
+/// Best-effort OS locale tag from POSIX environment variables (`LC_ALL`, `LC_MESSAGES`, `LANG`).
+pub fn system_locale_from_env() -> String {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("C") && !trimmed.eq_ignore_ascii_case("POSIX") {
+                return trimmed.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 impl ThemeMode {
     /// Whether the interface is dark, `system_dark` being the system's scheme.
     pub fn is_dark(self, system_dark: bool) -> bool {
@@ -747,6 +836,8 @@ pub struct StoredPrefs {
     pub season: ThemeSeason,
     #[setting("theme", PICK, default = ThemeMode::System, show = K::Choice(ThemeMode::NAMES))]
     pub theme: ThemeMode,
+    #[setting("language", PICK, default = Language::System, show = K::Choice(Language::NAMES))]
+    pub language: Language,
     #[setting("hideStatusBarWhen", Flags, default = vec![HideBarWhen::Sideways], name = "hideStatusBar", show = K::Flags(HideBarWhen::NAMES))]
     pub hide_status_bar: Vec<HideBarWhen>,
     #[setting("keepAwakeWhen", Flags, default = Vec::new(), name = "keepAwake", show = K::Flags(AwakeWhen::NAMES))]
@@ -3181,6 +3272,24 @@ mod tests {
         let updated = servers_activated(list, SavedServer { url: "https://new.example".into(), ..work });
         assert_eq!(updated.active_server_id, "home", "a merged member source never opens alone outside its group");
         assert_eq!(updated.servers[1].url, "https://new.example", "the member source itself is still updated in place");
+    }
+
+    #[test]
+    fn language_resolution_and_cldr_plurals() {
+        assert_eq!(Language::System.resolve("es-ES"), "es");
+        assert_eq!(Language::System.resolve("es_419.UTF-8"), "es");
+        assert_eq!(Language::System.resolve("pl_PL.UTF-8"), "pl");
+        assert_eq!(Language::System.resolve("de-DE"), "en");
+        assert_eq!(Language::System.resolve(""), "en");
+        assert_eq!(Language::English.resolve("pl_PL.UTF-8"), "en");
+        assert_eq!(Language::Spanish.resolve("en-US"), "es");
+        assert_eq!(Language::Polish.resolve("en-US"), "pl");
+        assert_eq!(set_by_name(&StoredPrefs::default(), "language", "SPANISH").map(|c| c.prefs.language), Some(Language::Spanish));
+
+        use PluralCategory::*;
+        assert_eq!([0, 1, 2, 5].map(|n| plural_category("en", n)), [Other, One, Other, Other]);
+        assert_eq!([0, 1, 2, 5].map(|n| plural_category("es", n)), [Other, One, Other, Other]);
+        assert_eq!([0, 1, 2, 3, 4, 5, 11, 12, 14, 21, 22, 24, 25, 112, 122].map(|n| plural_category("pl", n)), [Many, One, Few, Few, Few, Many, Many, Many, Many, Many, Few, Few, Many, Many, Few]);
     }
 
 }
