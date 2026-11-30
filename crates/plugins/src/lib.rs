@@ -559,7 +559,7 @@ impl Plugins {
 
     /// What the enabled plugins lay over the settings.
     pub(crate) fn layer(&self) -> nori_settings::overrides::Layer {
-        let preparing = self.preparing().map(nori_player::stage::Prepares);
+        let preparing = self.preparing().map(|p| nori_player::stage::Prepares(Arc::downgrade(&p)));
         nori_settings::overrides::Layer { overrides: self.overrides(), stages: self.stages(), preparing }
     }
 

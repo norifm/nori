@@ -29,13 +29,30 @@ pub(crate) type Parts = Box<dyn Fn(types::PlaylistPage) + Send>;
 /// What an instance is told before its calls ([`Worker::opens`]).
 type Opening = Arc<dyn Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + Sync>;
 
+type ProviderAnswer = Option<Option<ProviderInfo>>;
+
+/// Completes the first info request when its job runs or is dropped.
+struct InfoReply(Arc<OnceLock<ProviderAnswer>>);
+
+impl InfoReply {
+    fn send(self, answer: ProviderAnswer) {
+        let _ = self.0.set(answer);
+    }
+}
+
+impl Drop for InfoReply {
+    fn drop(&mut self) {
+        let _ = self.0.get_or_init(|| None);
+    }
+}
+
 /// The handle the core calls a plugin through.
 #[derive(Clone)]
 pub struct Worker {
     jobs: mpsc::Sender<Job>,
     opening: Arc<Mutex<Option<Opening>>>,
     /// A provider's info, set by its first call: None when it didn't answer, or is no provider.
-    info: Arc<OnceLock<Option<Option<ProviderInfo>>>>,
+    info: Arc<OnceLock<ProviderAnswer>>,
 }
 
 impl Worker {
@@ -78,11 +95,11 @@ impl Worker {
                 }
             })
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
-        let info: Arc<OnceLock<Option<Option<ProviderInfo>>>> = Arc::default();
+        let info: Arc<OnceLock<ProviderAnswer>> = Arc::default();
         if provider {
-            let kept = info.clone();
+            let reply = InfoReply(info.clone());
             let _ = jobs.send(Box::new(move |running| {
-                let _ = kept.set(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
+                reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
             }));
         } else {
             let _ = info.set(None);

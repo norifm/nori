@@ -48,6 +48,7 @@ struct Web {
     asked: Mutex<Vec<String>>,
     serves: Mutex<Vec<(String, Vec<u8>)>>,
     together: (Mutex<u32>, std::sync::Condvar),
+    panic_on_get: bool,
     /// The requests sent with a method and body of their own.
     sent: Mutex<Vec<Exchange>>,
 }
@@ -56,6 +57,7 @@ struct Web {
 impl Transport for Web {
     async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
         self.asked.lock().unwrap().push(url.clone());
+        assert!(!self.panic_on_get, "host panicked during startup");
         if let Some(name) = url.split("/together/").nth(1) {
             let (waiting, both) = &self.together;
             let mut n = waiting.lock().unwrap();
@@ -154,12 +156,29 @@ fn a_first_start_that_fails_keeps_the_install() {
     let session = Arc::new(Session::default());
     let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
     plugins.install(&fixture("fails-to-start")).unwrap();
-    assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), None, "it never started");
+    let worker = plugins.worker(ID).unwrap();
+    assert!(worker.provider_info().is_none());
+    assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(1))), None, "it never started");
+    drop(worker);
     assert_eq!(plugins.installed().iter().map(|i| (i.manifest.id.as_str(), i.enabled)).collect::<Vec<_>>(), vec![(ID, true)]);
     drop(plugins);
     nori_plugins::testing::marks_released(dir.path());
     let again = Plugins::open(dir.path().to_path_buf(), session);
     assert_eq!(again.installed().len(), 1, "kept in the index");
+}
+
+#[test]
+fn provider_info_returns_after_a_host_panic() {
+    let dir = nori_testdir::TempDir::new("plugins-start-panic");
+    let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default()));
+    let web = Arc::new(Web { panic_on_get: true, ..Web::default() });
+    plugins.set_transport(Some(web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    let worker = plugins.worker(ID).unwrap();
+    let (reply, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || reply.send(worker.provider_info().is_none()));
+    assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
+    assert_eq!(*web.asked.lock().unwrap(), ["https://allowed.example/a"]);
 }
 
 #[test]

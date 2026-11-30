@@ -2318,10 +2318,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.chain_wanted = Some(ChainSettings { sound, speed, pitch, skip_silence: policy.skip_silence, keep_eq: !policy.untouched, stages, around: self.around });
         self.p.set_song_stages(song_stages);
         if s.preparing != self.settings.preparing || first {
-            if let Some(p) = &s.preparing {
-                p.0.on_prepared(self.prepared.clone());
+            let preparing = s.preparing.as_ref().and_then(|p| p.0.upgrade());
+            if let Some(p) = &preparing {
+                p.on_prepared(self.prepared.clone());
             }
-            self.p.set_preparing(s.preparing.as_ref().map(|p| p.0.clone()));
+            self.p.set_preparing(preparing);
         }
         // The plan out of the current song was made under the old transition settings.
         let replan = first || was.untouched != now.untouched || (self.settings.crossfade_s, self.settings.auto_mix) != (s.crossfade_s, s.auto_mix);

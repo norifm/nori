@@ -6,7 +6,7 @@
 //! rows a stage reads the volume, the route and the song's facts ([`Inputs`]); a change of the volume,
 //! the route or its rows is spliced in like a sound change, and a song's facts start at its first frame.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::key::ItemKey;
 use crate::outputs::OutputKind;
@@ -87,13 +87,13 @@ pub trait Preparing: Send + Sync {
     fn on_prepared(&self, wake: Arc<dyn Fn() + Send + Sync>);
 }
 
-/// The [`Preparing`] the settings hold: the same one is equal.
+/// A weak reference in the settings to the plugin host's song preparation.
 #[derive(Clone)]
-pub struct Prepares(pub Arc<dyn Preparing>);
+pub struct Prepares(pub Weak<dyn Preparing>);
 
 impl PartialEq for Prepares {
     fn eq(&self, o: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &o.0)
+        Weak::ptr_eq(&self.0, &o.0)
     }
 }
 

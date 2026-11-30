@@ -46,6 +46,23 @@ fn a_song_slot_stage_installs_in_its_slot() {
     assert_eq!(plugins.stages().iter().map(|s| s.slot).collect::<Vec<_>>(), vec![Slot::Song]);
 }
 
+#[test]
+fn dropping_the_host_releases_preparation() {
+    let dir = nori_testdir::TempDir::new("plugins-preparation-drop");
+    let settings = nori_settings::settings_store::Settings::new();
+    let plugins = nori_plugins::open(dir.to_path_buf(), settings.clone(), Arc::new(nori_plugins::testing::Quiet));
+    plugins.install(&nori_plugins::testing::fixture("")).unwrap();
+    assert!(settings.layer().preparing.is_some());
+    drop((plugins, settings));
+    let (released, done) = mpsc::channel();
+    let path = dir.to_path_buf();
+    std::thread::spawn(move || {
+        nori_plugins::testing::marks_released(&path);
+        released.send(())
+    });
+    assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(()));
+}
+
 /// The song `id` titled `title`, as the profile knows it.
 fn songs(titles: &'static [(&'static str, &'static str)]) -> nori_plugins::Songs {
     Arc::new(move |key: &nori_model::ItemKey| titles.iter().find(|(i, _)| *i == key.id).map(|(i, t)| Song { id: i.to_string(), title: t.to_string(), duration: 60, ..Default::default() }))

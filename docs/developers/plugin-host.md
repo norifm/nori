@@ -90,9 +90,10 @@ Each running plugin has its own instance on a thread of its own, the `Worker` (`
 call. Its calls may block: its HTTP waits on the core's transport there, so the core's executors never
 wait on a plugin.
 
-- **A provider's info.** A provider's first call asks for its info: its add form and its sign-in. The
-  worker keeps the answer (`Worker::provider_info`), so a screen that shows it never waits behind a
-  read.
+- **A provider's info.** The worker asks for the add form and sign-in first and caches the answer
+  (`Worker::provider_info`). If the worker exits during startup, waiting callers get no info.
+- **Song preparation.** The plugin host owns the preparation workers. The settings hold a weak
+  reference because the workers can read and change those same settings.
 - **Fresh instances.** A call that traps or spends its fuel fails, and the instance is dropped. The
   next job makes a fresh one, which runs `lifecycle.start` again and hears the provider's opening again
   (`Worker::opens`).

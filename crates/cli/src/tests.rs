@@ -3050,6 +3050,8 @@ fn a_plugin_says_what_it_is_before_it_is_installed() {
     assert!(plugins.installed().iter().all(|i| i.enabled) && plugins.installed().len() == 1);
     a.handle(Msg::Installed(Ok(nori_plugins::testing::FIXTURE.into())));
     assert!(matches!(&a.note, Some((t, false, _)) if t == "Plugin installed"), "{:?}", a.note);
+    drop(plugins);
+    nori_plugins::testing::marks_released(&dir.join("plugins"));
 }
 
 /// A plugin's action comes after nori's own in a song's menu, and runs on that song.
