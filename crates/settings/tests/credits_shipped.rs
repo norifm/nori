@@ -19,7 +19,7 @@ const BUILDS: [(CreditClient, &str, &str, &str); 5] = [
 /// The packages `package` links for `target`: normal dependencies, not build tools or proc macros.
 fn tree(package: &str, target: &str, features: &str) -> BTreeSet<String> {
     let mut cargo = Command::new(env!("CARGO"));
-    cargo.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).args(["tree", "--frozen", "-p", package, "--target", target, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}"]);
+    cargo.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).args(["tree", "--locked", "-p", package, "--target", target, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}"]);
     if !features.is_empty() {
         cargo.args(["--features", features]);
     }
