@@ -120,6 +120,7 @@ private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.m
         TextAction(words.pasteInstead, { pasting = true }, Modifier.padding(start = GROUP_MARGIN - 12.dp).testTag("paste-instead"))
     } else if (pastes) {
         Text(words.pasteHint, inLine, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        info.signIn.firstNotNullOfOrNull { (it as? SignIn.WebPage)?.startUrl }?.let { BrowserSignInLinks(it, "paste-sign-in") }
         FormField(answer, { answer = it }, label = { Text(words.pasteLabel) }, minLines = 3, maxLines = 6, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().testTag("pasted"))
         // The sign-in page shows its own failures.
         ui.failed?.takeIf { ui.flow.shown !is dev.nori.music.ffi.SignInShown.Page && ui.flow.shown !is dev.nori.music.ffi.SignInShown.Code }?.let { Text(say.signIn(words, it), inLine.testTag("sign-in-failed"), color = MaterialTheme.colorScheme.error) }

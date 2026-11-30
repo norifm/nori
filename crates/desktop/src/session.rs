@@ -82,7 +82,8 @@ pub enum Msg {
     /// The token to allow on a scrobbling service's page, and that page, or why there is none.
     ScrobblerApproval(Result<nori_core::scrobblers::ScrobblerApproval, String>),
     /// The sign-in window (its process id) came back on a signed-in page, and the core's answer.
-    SignInWindowDone(u32, nori_core::providers::SignInResult),
+    SignInWindowDone(u32, Result<Option<nori_core::providers::SignInResult>, nori_sign_in_window::NoWindow>),
+    SignInBrowserFailed(String),
     /// The `code`th code sign-in's code came, or expired.
     CodeStep { code: u32, event: nori_core::providers::flow::SignInEvent },
     /// A provider's plugin asks for its sign-in page at `url`.

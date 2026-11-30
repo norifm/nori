@@ -1431,7 +1431,6 @@ pub fn code_words(service: &str) -> crate::CodeWords {
         window_instead: "Sign in in a window instead".into(),
         how: format!("Open the page in a browser where you’re signed in to {service}, check the code, and allow nori.").into(),
         asking: "Getting a code…".into(),
-        open: format!("Open {service}").into(),
         copy: "Copy code".into(),
         waiting: "Waiting for you to allow it…".into(),
         expired: "This code expired.".into(),
@@ -1439,7 +1438,11 @@ pub fn code_words(service: &str) -> crate::CodeWords {
     }
 }
 
+pub const OPEN_IN_BROWSER: &str = "Open in browser";
+pub const COPY_LINK: &str = "Copy link";
 pub const CODE_COPIED: &str = "Code copied";
+pub const BROWSER_UNAVAILABLE: &str = "Couldn’t open the browser. Copy the link to open it yourself.";
+pub const COPY_LINK_FAILED: &str = "Couldn’t copy the link";
 
 /// Why the sign-in window did not open, over the pasting it falls back to.
 pub fn no_sign_in_window(why: nori_sign_in_window::NoWindow) -> &'static str {

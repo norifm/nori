@@ -359,6 +359,10 @@ export const W = {
   scrobblerCost: (kind: string) => (kind === "lastfm" ? "Needs Last.fm Pro" : ""),
   scrobblerHelp: (kind: string) => (kind === "lastfm" ? "Get an API key" : "Get your token"),
   scrobblerContinue: (kind: string) => `Continue on ${W.scrobbler(kind)}`,
+  openInBrowser: "Open in browser",
+  signInBrowserFailed: "Couldn’t open the browser. Copy the link to open it yourself.",
+  copyLinkFailed: "Couldn’t copy the link",
+  linkCopied: "Link copied",
   scrobblerAllow: (kind: string) => `Allow nori on ${W.scrobbler(kind)}, then come back and press Done.`,
   scrobblerPasswordNote: "The password signs in once; only the session is kept.",
   scrobblerAddressNote: (kind: string) =>

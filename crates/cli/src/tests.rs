@@ -1199,12 +1199,41 @@ fn the_account_sheet_signs_in_with_a_code() {
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.is_empty(), "no new code while this one is checked");
+    assert!(s.contains("l copy link") && s.contains("o open in browser"), "{s}");
+    key(&mut a, KeyCode::Char('l'));
+    assert!(matches!(a.cmds.pop(), Some(Cmd::CopyLink(url)) if url == "https://a.example/activate/AB12"));
+    key(&mut a, KeyCode::Char('o'));
+    assert!(matches!(a.cmds.pop(), Some(Cmd::OpenSignInLink(url)) if url == "https://a.example/activate/AB12"));
+    a.handle(Msg::Note { text: crate::text::BROWSER_UNAVAILABLE.into(), error: true });
+    let failed = draw(&mut a, 100, 30);
+    assert!(failed.contains("Couldn’t open the browser") && failed.contains("l copy link") && a.checks_code(), "{failed}");
     a.handle(Msg::CodeStep { code: 1, event: SignInEvent::CodeExpired });
     assert!(!a.checks_code() && draw(&mut a, 100, 30).contains("This code expired"));
     key(&mut a, KeyCode::Enter);
     assert!(matches!(a.cmds.last(), Some(Cmd::SignInCode)) && a.checks_code(), "a new code");
     a.handle(Msg::SignedIn(nori_core::providers::SignInResult::SignedIn { name: "Ann".into() }));
     assert!(a.overlay.is_none() && !a.checks_code());
+}
+
+#[test]
+fn cookie_paste_keeps_the_link_when_the_window_fails() {
+    use nori_core::providers::flow::SignInEvent;
+    use nori_core::providers::SignIn;
+    let mut a = app();
+    let mut sheet = account("", false);
+    let Overlay::Account { ways, flow, .. } = &mut sheet else { unreachable!() };
+    ways.push(SignIn::WebPage { start_url: "https://a.example/sign-in".into() });
+    flow.on(SignInEvent::Open { start: Some("https://a.example/continue".into()) });
+    flow.on(SignInEvent::Sent);
+    a.overlay = Some(sheet);
+    a.sign_in_window_failed(crate::app::NoWindow::Unavailable);
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("sign-in window couldn't open") && s.contains("https://a.example/continue") && s.contains("ctrl-l copy link"), "{s}");
+    a.handle(Msg::Key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)));
+    assert!(matches!(a.cmds.pop(), Some(Cmd::CopyLink(url)) if url == "https://a.example/continue"));
+    a.handle(Msg::Paste("SID=xyz".into()));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.pop(), Some(Cmd::SignIn(cookies)) if cookies == "SID=xyz"));
 }
 
 #[test]

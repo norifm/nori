@@ -36,6 +36,7 @@ parking_lot = "0.12"
 async-trait = "0.1"
 # The screen: ratatui over crossterm (its re-export, so the two always agree on a version). MIT.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+crossterm = { version = "0.29", default-features = false, features = ["osc52"] }
 # Covers in the terminal: kitty graphics, sixel, iTerm2 or half blocks, whichever the terminal answers to.
 # Without its default features: no chafa, and image with no codecs (nori-covers decodes). MIT.
 ratatui-image = { version = "10.0.8", default-features = false, features = ["crossterm"] }

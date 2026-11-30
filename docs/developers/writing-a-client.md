@@ -100,6 +100,15 @@ The core also owns the parts a client is most tempted to write itself:
   each profile has its own pool.
 - **Network state.** `Transport::network` answers whether the network is metered.
 
+### Provider sign-in
+
+The core supplies the approval URL and code through `SignInEvent::CodeShown`. The client opens or
+copies the URL while the core checks the code. A browser launch failure leaves the code active.
+
+The desktop and terminal apps run the embedded sign-in page in a child process
+(`crates/sign-in-window`). The child signals when the web view is ready. If it exits before then,
+the client offers cookie paste and keeps the original sign-in URL available to copy.
+
 ### The profile's connection options
 
 A profile's form lists its fields in `ProviderInfo::fields`, each plain or folded under the form's

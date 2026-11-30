@@ -456,7 +456,6 @@ export struct CodeWords {
     window-instead: string,
     how: string,
     asking: string,
-    open: string,
     copy: string,
     waiting: string,
     expired: string,
@@ -9427,7 +9426,10 @@ export component AppWindow inherits Window {
     in-out property <bool> scrobbler-advanced;
     in property <string> scrobbler-help;
     in property <bool> scrobbler-browser;
-    in property <bool> scrobbler-page-opened;
+    in property <string> scrobbler-page;
+    in property <string> scrobbler-link-note;
+    callback scrobbler-open-page();
+    callback scrobbler-copy-link();
     in-out property <string> scrobbler-key;
     in-out property <string> scrobbler-secret;
     in-out property <string> scrobbler-user;
@@ -9462,7 +9464,13 @@ export component AppWindow inherits Window {
     in property <bool> signin-busy;
     in property <string> signin-error;
     callback sign-in(string);
+    in property <string> open-in-browser-text;
+    in property <string> copy-link-text;
+    in property <string> signin-page-url;
+    in property <string> signin-link;
+    in property <string> signin-link-note;
     callback open-sign-in-page();
+    callback copy-signin-link();
     // The account sheet: who is signed in (empty: no one), and pasting unfolded under Sign in.
     in property <string> signin-user;
     // What the profile in use signs in to, by name.
@@ -14316,8 +14324,24 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.scrobbler-page-opened: Wrapped {
+                if root.scrobbler-page != "": Wrapped {
                     text: "Allow nori on " + root.scrobbler-kinds[root.scrobbler-adding].name + " in your browser, then press Done.";
+                    color: Theme.dim;
+                    font-size: 12px;
+                }
+                if root.scrobbler-page != "": HorizontalLayout {
+                    spacing: 8px;
+                    SmallButton {
+                        text: root.open-in-browser-text;
+                        clicked => { root.scrobbler-open-page(); }
+                    }
+                    SmallButton {
+                        text: root.copy-link-text;
+                        clicked => { root.scrobbler-copy-link(); }
+                    }
+                }
+                if root.scrobbler-link-note != "": Wrapped {
+                    text: root.scrobbler-link-note;
                     color: Theme.dim;
                     font-size: 12px;
                 }
@@ -14337,7 +14361,7 @@ export component AppWindow inherits Window {
                     Capsule {
                         text: root.scrobbler-busy ? "Connecting…"
                             : !root.scrobbler-browser ? "Add"
-                            : root.scrobbler-page-opened ? "Done"
+                            : root.scrobbler-page != "" ? "Done"
                             : "Continue on " + root.scrobbler-kinds[root.scrobbler-adding].name;
                         clicked => { root.scrobbler-sign-in(); }
                     }
@@ -14668,7 +14692,7 @@ export component AppWindow inherits Window {
                 alignment: center;
                 spacing: 8px;
                 Capsule {
-                    text: root.signin-code-words.open;
+                    text: root.open-in-browser-text;
                     icon: Icons.share-ios;
                     clicked => { root.open-code-page(); }
                 }
@@ -14679,6 +14703,20 @@ export component AppWindow inherits Window {
                     label: Theme.plate-ink;
                     clicked => { root.copy-code(); }
                 }
+                if root.signin-link != "": Capsule {
+                    text: root.copy-link-text;
+                    icon: Icons.copy;
+                    ink: Theme.plate;
+                    label: Theme.plate-ink;
+                    clicked => { root.copy-signin-link(); }
+                }
+            }
+            if root.signin-link-note != "" && (root.signin-link != "" || root.signin-pasting): Text {
+                text: root.signin-link-note;
+                color: Theme.dim;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
             }
             if root.signin-code-step && root.signin-code != "" && root.signin-error == "": Text {
                 text: root.signin-code-expired ? root.signin-code-words.expired : root.signin-code-words.waiting;
@@ -14745,6 +14783,18 @@ export component AppWindow inherits Window {
                 font-size: 12px;
                 wrap: word-wrap;
             }
+            if root.signin-user == "" && root.signin-pasting && !root.signin-code-step && root.signin-page-url != "": HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                SmallButton {
+                    text: root.open-in-browser-text;
+                    clicked => { root.open-sign-in-page(); }
+                }
+                SmallButton {
+                    text: root.copy-link-text;
+                    clicked => { root.copy-signin-link(); }
+                }
+            }
             if root.signin-user == "" && root.signin-pasting && !root.signin-code-step: HorizontalLayout {
                 spacing: 8px;
                 Field {
@@ -14753,11 +14803,6 @@ export component AppWindow inherits Window {
                     placeholder: "Cookie header";
                     text <=> root.signin-text;
                     accepted => { root.sign-in(root.signin-text); }
-                }
-                SmallButton {
-                    y: (parent.height - self.height) / 2;
-                    text: "Open the sign-in page";
-                    clicked => { root.open-sign-in-page(); }
                 }
                 SmallButton {
                     y: (parent.height - self.height) / 2;

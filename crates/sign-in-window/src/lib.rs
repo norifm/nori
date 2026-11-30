@@ -50,23 +50,22 @@ fn refused(proxied: bool) -> Option<NoWindow> {
 }
 
 impl SignInWindow {
-    /// Opens `kind`'s sign-in page (one of `kinds`) titled `title`, through `proxy` (the profile's);
-    /// `done` gets the window's [`SignInWindow::id`] and the signed-in session's cookies (a `Cookie`
-    /// header's value), on a thread of its own.
-    pub fn open(kinds: Arc<Kinds>, kind: ServerKind, title: String, proxy: Option<SavedProxy>, done: impl FnOnce(u32, String) + Send + 'static) -> Result<SignInWindow, NoWindow> {
-        let start = kinds.providers().into_iter().find(|i| i.kind == kind).and_then(|i| i.page().map(str::to_string)).ok_or(NoWindow::Unavailable)?;
-        SignInWindow::open_at(kinds, kind, title, start, proxy, done)
-    }
-
-    /// [`SignInWindow::open`] at `start`: a page the provider's plugin asked for (`sign-in.open`).
-    pub fn open_at(kinds: Arc<Kinds>, kind: ServerKind, title: String, start: String, proxy: Option<SavedProxy>, done: impl FnOnce(u32, String) + Send + 'static) -> Result<SignInWindow, NoWindow> {
+    /// Opens `kind`'s sign-in page at `start`, through the profile's `proxy`.
+    /// `done` gets the window's id and either the cookies, a closed window, or a startup failure.
+    pub fn open(
+        kinds: Arc<Kinds>, kind: ServerKind, title: String, start: String, proxy: Option<SavedProxy>,
+        done: impl FnOnce(u32, Result<Option<String>, NoWindow>) + Send + 'static,
+    ) -> Result<SignInWindow, NoWindow> {
         if let Some(why) = refused(proxy.is_some()) {
             return Err(why);
         }
         SignInWindow::start(kinds, kind, title, start, proxy, done).ok_or(NoWindow::Unavailable)
     }
 
-    fn start(kinds: Arc<Kinds>, kind: ServerKind, title: String, start: String, proxy: Option<SavedProxy>, done: impl FnOnce(u32, String) + Send + 'static) -> Option<SignInWindow> {
+    fn start(
+        kinds: Arc<Kinds>, kind: ServerKind, title: String, start: String, proxy: Option<SavedProxy>,
+        done: impl FnOnce(u32, Result<Option<String>, NoWindow>) + Send + 'static,
+    ) -> Option<SignInWindow> {
         let me = std::env::current_exe().ok()?;
         let mut window = Command::new(me);
         // WebKitGTK hands the page's frames to the window as GPU buffers, which fail silently where its
@@ -82,16 +81,12 @@ impl SignInWindow {
         }
         let mut child = window.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let (out, id) = (child.stdout.take()?, child.id());
-        let watch = std::thread::Builder::new().name("nori-sign-in-window".into()).spawn(move || {
-            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                let Some((address, cookies)) = line.split_once('\t') else { continue };
-                if kinds.sign_in_done(kind.clone(), address.to_string(), cookies.to_string()) {
-                    return done(id, cookies.to_string());
-                }
-            }
-        });
-        watch.ok()?;
-        Some(SignInWindow(child))
+        let window = SignInWindow(child);
+        std::thread::Builder::new().name("nori-sign-in-window".into()).spawn(move || {
+            let result = read_window(std::io::BufReader::new(out), |address, cookies| kinds.sign_in_done(kind.clone(), address.into(), cookies.into()));
+            done(id, result);
+        }).ok()?;
+        Some(window)
     }
 
     pub fn id(&self) -> u32 {
@@ -104,6 +99,20 @@ impl SignInWindow {
     }
 }
 
+fn read_window(out: impl BufRead, signed_in: impl Fn(&str, &str) -> bool) -> Result<Option<String>, NoWindow> {
+    let mut lines = out.lines().map_while(Result::ok);
+    if lines.next().as_deref() != Some(window::READY) {
+        return Err(NoWindow::Unavailable);
+    }
+    for line in lines {
+        let Some((address, cookies)) = line.split_once('\t') else { continue };
+        if signed_in(address, cookies) {
+            return Ok(Some(cookies.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 impl Drop for SignInWindow {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -114,6 +123,14 @@ impl Drop for SignInWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_that_exits_before_the_web_view_is_ready_reports_failure() {
+        let signed_in = |_: &str, cookies: &str| cookies == "SID=abc";
+        assert_eq!(read_window(&b""[..], signed_in), Err(NoWindow::Unavailable));
+        assert_eq!(read_window(&b"ready\n"[..], signed_in), Ok(None));
+        assert_eq!(read_window(&b"ready\nhttps://a.example\tSID=abc\n"[..], signed_in), Ok(Some("SID=abc".into())));
+    }
 
     /// Only macOS, whose web view takes no proxy here, refuses a window through one; without a proxy no
     /// system does.

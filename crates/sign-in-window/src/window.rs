@@ -15,6 +15,8 @@ use nori_core::proxy::{proxy_host, SavedProxy};
 use tao::window::WindowBuilder;
 use wry::{NewWindowResponse, PageLoadEvent, ProxyConfig, ProxyEndpoint, WebViewBuilder};
 
+pub(crate) const READY: &str = "ready";
+
 /// Runs the window for `title`, starting at `start`, through `proxy`, until it is closed or the app ends it.
 pub(crate) fn run(title: String, start: String, proxy: Option<SavedProxy>) -> ! {
     let event_loop = EventLoopBuilder::<String>::with_user_event().build();
@@ -64,6 +66,12 @@ pub(crate) fn run(title: String, start: String, proxy: Option<SavedProxy>) -> ! 
         Ok(w) => w,
         Err(e) => fail(&format!("no web view: {e}")),
     };
+    {
+        let mut out = std::io::stdout().lock();
+        if writeln!(out, "{READY}").and_then(|_| out.flush()).is_err() {
+            fail("no sign-in reader");
+        }
+    }
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {

@@ -77,6 +77,8 @@ pub enum Msg {
     Left(String),
     /// How signing the account in went.
     SignedIn(nori_core::providers::SignInResult),
+    #[cfg(feature = "sign-in-window")]
+    SignInWindowDone { id: u32, result: Result<Option<nori_core::providers::SignInResult>, crate::app::NoWindow> },
     /// The account acts as another of its identities now, or why not.
     IdentityChosen(Result<(), String>),
     /// A scrobbling account for saved profile `profile` signed in to, or why not.
@@ -163,6 +165,8 @@ impl Msg {
             Msg::Joined(r) => format!("jam joined: {}", r.is_ok()),
             Msg::Paired(r) => format!("paired: {}", r.is_ok()),
             Msg::Left(said) => format!("jam left: {said}"),
+            #[cfg(feature = "sign-in-window")]
+            Msg::SignInWindowDone { .. } => "sign-in window closed".into(),
             Msg::SignedIn(r) => format!("signed in: {}", matches!(r, nori_core::providers::SignInResult::SignedIn { .. })),
             Msg::IdentityChosen(r) => format!("identity chosen: {}", r.is_ok()),
             Msg::ScrobblerSignedIn { account, .. } => format!("scrobbler signed in: {}", account.is_ok()),

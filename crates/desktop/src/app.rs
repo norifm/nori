@@ -1012,6 +1012,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
     ui.set_show_all_text(words::SHOW_ALL.into());
     ui.set_mixing_label(words::MIXING.into());
     ui.set_first_run_words(words::first_run());
+    ui.set_open_in_browser_text(words::OPEN_IN_BROWSER.into());
+    ui.set_copy_link_text(words::COPY_LINK.into());
     let stage = nori_core::stage::stage();
     let sketch = ui.global::<crate::Sketch>();
     sketch.set_after(stage.quick_load_ms);
@@ -1562,11 +1564,20 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
     });
     on!(ui.on_scrobbler_sign_in, h, |a| a.scrobbler_sign_in());
+    on!(ui.on_scrobbler_open_page, h, |a| a.open_sign_in_link(a.ui().get_scrobbler_page()));
+    on!(ui.on_scrobbler_copy_link, h, |a| {
+        let ui = a.ui();
+        let link = ui.get_scrobbler_page();
+        if !link.is_empty() {
+            ui.set_scrobbler_link_note(a.copy_link_feedback(link));
+        }
+    });
     on!(ui.on_sign_in_quiet, h, |a| a.sign_in_quiet());
     on!(ui.on_signin_closed, h, |a| {
         a.sign_in_on(SignInEvent::Close);
     });
-    on!(ui.on_open_sign_in_page, h, |a| a.open_sign_in_page());
+    on!(ui.on_open_sign_in_page, h, |a| a.open_sign_in_link(a.ui().get_signin_page_url()));
+    on!(ui.on_copy_signin_link, h, |a| a.copy_signin_link());
     on!(ui.on_support_picked, h, |a, at| {
         a.support.pick(at);
         a.support_shown();
@@ -1593,7 +1604,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
     });
     on!(ui.on_sign_in_code, h, |a| a.sign_in_code());
-    on!(ui.on_open_code_page, h, |a| a.open_code_page());
+    on!(ui.on_open_code_page, h, |a| a.open_sign_in_link(a.ui().get_signin_link()));
     on!(ui.on_copy_code, h, |a| a.copy_code());
     on!(jam.on_listen, h, |a, on| {
         if let Some(r) = a.session.as_ref().and_then(|s| s.remote()) {
@@ -2005,11 +2016,16 @@ impl App {
         ui.set_signin_busy(self.sign_in.busy());
         ui.set_signin_ended(self.sign_in.shown == SignInShown::Offered { ended: true });
         let (step, code, expired) = match &self.sign_in.shown {
-            SignInShown::Code { code, expired } => (true, code.as_ref().map_or("", |c| c.code.as_str()), *expired),
-            _ => (false, "", false),
+            SignInShown::Code { code, expired } => (true, code.as_ref(), *expired),
+            _ => (false, None, false),
         };
+        let link = code.filter(|_| self.sign_in.checks_code()).map_or("", |c| c.url.as_str());
+        if ui.get_signin_link() != link {
+            ui.set_signin_link_note("".into());
+        }
+        ui.set_signin_link(link.into());
         ui.set_signin_code_step(step);
-        ui.set_signin_code(code.into());
+        ui.set_signin_code(code.map_or("", |c| c.code.as_str()).into());
         ui.set_signin_code_expired(expired);
         let error = match &self.sign_in.attempt {
             nori_core::providers::flow::SignInAttempt::Failed { result } if step => words::code_failed(result),
@@ -2032,11 +2048,35 @@ impl App {
         self.code = Some((self.codes, client.sign_in_with_code(Arc::new(heard))));
     }
 
-    /// The code's page, in the browser.
-    fn open_code_page(&self) {
-        if let SignInShown::Code { code: Some(c), .. } = &self.sign_in.shown {
-            nori_host::desktop::open_in_browser(&c.url);
+    fn open_sign_in_link(&self, url: SharedString) {
+        if url.is_empty() {
+            return;
         }
+        let ui = self.ui();
+        if url == ui.get_scrobbler_page() {
+            ui.set_scrobbler_link_note("".into());
+        } else {
+            ui.set_signin_link_note("".into());
+        }
+        let tx = self.tx.clone();
+        let url = url.to_string();
+        nori_host::desktop::open_in_browser_then(url.clone(), move |opened| {
+            if !opened {
+                tx.send(Msg::SignInBrowserFailed(url));
+            }
+        });
+    }
+
+    fn copy_signin_link(&self) {
+        let ui = self.ui();
+        let link = if ui.get_signin_code_step() { ui.get_signin_link() } else { ui.get_signin_page_url() };
+        if !link.is_empty() {
+            ui.set_signin_link_note(self.copy_link_feedback(link));
+        }
+    }
+
+    fn copy_link_feedback(&self, link: SharedString) -> SharedString {
+        if self.compositor.copy(link.into()).is_ok() { words::LINK_COPIED.into() } else { words::COPY_LINK_FAILED.into() }
     }
 
     fn copy_code(&self) {
@@ -4481,15 +4521,6 @@ impl App {
         &self.root.plugins().kinds
     }
 
-    /// The sign-in page of the profile in use's provider, in the browser.
-    fn open_sign_in_page(&self) {
-        let Some(kind) = self.root.app.settings.current().and_then(|p| p.active_server().map(|sv| sv.kind.clone())) else { return };
-        let page = self.kinds().providers().into_iter().find(|i| i.kind == kind).and_then(|i| i.page().map(str::to_string));
-        if let Some(url) = page {
-            nori_host::desktop::open_in_browser(&url);
-        }
-    }
-
     fn plugin_host(&self) -> &Arc<nori_plugins::Plugins> {
         &self.root.plugins().host
     }
@@ -4988,6 +5019,8 @@ impl App {
         let service = words::provider_of(self.kinds(), &profile.kind).name;
         let ui = self.ui();
         ui.set_signin_user(user.into());
+        ui.set_signin_page_url(info.as_ref().and_then(|i| i.page()).unwrap_or_default().into());
+        ui.set_signin_link_note("".into());
         ui.set_signin_code_first(info.as_ref().is_some_and(|i| i.sign_in.first() == Some(&nori_core::providers::SignIn::Code)));
         ui.set_signin_window_too(info.as_ref().is_some_and(|i| i.page().is_some()));
         ui.set_signin_code_words(words::code_words(&service));
@@ -5124,7 +5157,8 @@ impl App {
             set(&ui, "".into());
         }
         self.scrobbler_approved = None;
-        ui.set_scrobbler_page_opened(false);
+        ui.set_scrobbler_page("".into());
+        ui.set_scrobbler_link_note("".into());
         ui.set_scrobbler_adding(i as i32);
         ui.set_scrobbler_step(2);
     }
@@ -5191,25 +5225,40 @@ impl App {
         if self.sign_in_window.as_mut().is_some_and(|w| w.open_now()) {
             return;
         }
+        let ui = self.ui();
+        let start = start.or_else(|| {
+            self.kinds().providers().iter().find(|i| i.kind == kind).and_then(|i| i.page().map(str::to_string))
+        });
+        let Some(start) = start else {
+            self.sign_in_window_failed(nori_sign_in_window::NoWindow::Unavailable);
+            return;
+        };
+        if self.ui().get_signin_code_step() {
+            self.sign_in_on(SignInEvent::Open { start: None });
+        }
+        ui.set_signin_page_url(start.as_str().into());
+        ui.set_signin_link_note("".into());
         let tx = self.tx.clone();
         let title = format!("Sign in to {}", words::provider_of(self.kinds(), &kind).name);
-        let done = move |id, cookies| tx.send(Msg::SignInWindowDone(id, account.sign_in(cookies)));
+        let done = move |id, result: Result<Option<String>, _>| {
+            tx.send(Msg::SignInWindowDone(id, result.map(|cookies| cookies.map(|cookies| account.sign_in(cookies)))));
+        };
         let proxy = self.sheet_profile().and_then(|p| p.proxy);
-        let window = match start {
-            Some(start) => nori_sign_in_window::SignInWindow::open_at(self.kinds().clone(), kind, title, start, proxy, done),
-            None => nori_sign_in_window::SignInWindow::open(self.kinds().clone(), kind, title, proxy, done),
-        };
-        let window = match window {
-            Ok(window) => window,
-            Err(why) => {
-                let ui = self.ui();
-                ui.set_signin_pasting(true);
-                ui.set_signin_error(words::no_sign_in_window(why).into());
-                return;
+        match nori_sign_in_window::SignInWindow::open(self.kinds().clone(), kind, title, start, proxy, done) {
+            Ok(window) => {
+                self.sign_in_on(SignInEvent::Sent);
+                self.sign_in_window = Some(window);
             }
-        };
-        self.sign_in_on(SignInEvent::Sent);
-        self.sign_in_window = Some(window);
+            Err(why) => self.sign_in_window_failed(why),
+        }
+    }
+
+    fn sign_in_window_failed(&mut self, why: nori_sign_in_window::NoWindow) {
+        self.sign_in_on(SignInEvent::Unsent);
+        let ui = self.ui();
+        ui.set_signin_pasting(true);
+        ui.set_signin_user("".into());
+        ui.set_signin_error(words::no_sign_in_window(why).into());
     }
 
     fn sign_out(&mut self) {
@@ -5654,18 +5703,41 @@ impl App {
                 self.say(&words::plugins_updated(&named), false);
                 self.plugins_read();
             }
-            Msg::PluginSignIn { plugin, url } => self.sign_in_page(nori_core::settings::ServerKind::Plugin { id: plugin }, Some(url)),
+            Msg::PluginSignIn { plugin, url } => {
+                if self.sign_in.shown == SignInShown::Closed {
+                    self.offer_sign_in(SignInEvent::Offer { ended: false });
+                }
+                self.sign_in_page(nori_core::settings::ServerKind::Plugin { id: plugin }, Some(url));
+            }
+            Msg::SignInBrowserFailed(url) => {
+                let ui = self.ui();
+                if ui.get_signin_open() && (ui.get_signin_link() == url || ui.get_signin_page_url() == url) {
+                    ui.set_signin_link_note(words::BROWSER_UNAVAILABLE.into());
+                }
+                if ui.get_scrobbler_page() == url {
+                    ui.set_scrobbler_link_note(words::BROWSER_UNAVAILABLE.into());
+                }
+            }
             Msg::CodeStep { code, event } => {
                 if self.code.as_ref().is_some_and(|c| c.0 == code) {
                     self.sign_in_on(event);
                 }
             }
-            Msg::SignInWindowDone(pid, r) => {
-                self.sign_in_window.take_if(|w| w.id() == pid);
-                let signed_in = matches!(r, nori_core::providers::SignInResult::SignedIn { .. });
-                self.sign_in_on(SignInEvent::Answered { result: r });
-                if signed_in {
-                    self.account_kept();
+            Msg::SignInWindowDone(pid, result) => {
+                if self.sign_in_window.take_if(|w| w.id() == pid).is_some() {
+                    match result {
+                        Ok(Some(result)) => {
+                            let signed_in = matches!(result, nori_core::providers::SignInResult::SignedIn { .. });
+                            self.sign_in_on(SignInEvent::Answered { result });
+                            if signed_in {
+                                self.account_kept();
+                            }
+                        }
+                        Ok(None) => {
+                            self.sign_in_on(SignInEvent::Unsent);
+                        }
+                        Err(why) => self.sign_in_window_failed(why),
+                    }
                 }
             }
             Msg::SupportGiven(Ok(Some(url))) => {
@@ -5714,9 +5786,9 @@ impl App {
                 ui.set_scrobbler_busy(false);
                 match approval {
                     Ok(a) => {
-                        nori_host::desktop::open_in_browser(&a.page);
                         self.scrobbler_approved = Some(a.token);
-                        ui.set_scrobbler_page_opened(true);
+                        ui.set_scrobbler_page(a.page.into());
+                        self.open_sign_in_link(ui.get_scrobbler_page());
                     }
                     Err(why) => ui.set_scrobbler_failed(why.into()),
                 }
@@ -9908,13 +9980,17 @@ pub(crate) mod tests {
         ui.set_signin_code_first(true);
         ui.set_signin_window_too(true);
         ui.set_signin_code_words(words::code_words("SoundCloud"));
+        ui.set_open_in_browser_text(words::OPEN_IN_BROWSER.into());
+        ui.set_copy_link_text(words::COPY_LINK.into());
         let did = Rc::new(RefCell::new(Vec::new()));
-        for (name, seen) in ["code", "open", "copy", "window"].map(|n| (n, did.clone())) {
+        for (name, seen) in ["code", "open", "copy", "link", "window", "open-cookie-page"].map(|n| (n, did.clone())) {
             let heard = move || seen.borrow_mut().push(name);
             match name {
                 "code" => ui.on_sign_in_code(heard),
                 "open" => ui.on_open_code_page(heard),
                 "copy" => ui.on_copy_code(heard),
+                "link" => ui.on_copy_signin_link(heard),
+                "open-cookie-page" => ui.on_open_sign_in_page(heard),
                 _ => ui.on_sign_in_window(heard),
             }
         }
@@ -9943,9 +10019,19 @@ pub(crate) mod tests {
         ui.set_signin_code_step(true);
         assert!(pressed().is_empty(), "nothing to press while the code is asked for");
         ui.set_signin_code("UJ6MYK".into());
-        assert_eq!(pressed(), ["copy", "open"]);
+        ui.set_signin_link("https://a.example/activate/UJ6MYK".into());
+        assert_eq!(pressed(), ["copy", "link", "open"]);
+        ui.set_signin_link_note(words::BROWSER_UNAVAILABLE.into());
+        assert_eq!(pressed(), ["copy", "link", "open"], "browser failure keeps the code and link usable");
         ui.set_signin_code_expired(true);
         assert_eq!(pressed(), ["code"], "a new code");
+
+        ui.set_signin_code_step(false);
+        ui.set_signin_pasting(true);
+        ui.set_signin_page_url("https://a.example/sign-in".into());
+        ui.set_signin_error(words::no_sign_in_window(nori_sign_in_window::NoWindow::Unavailable).into());
+        let fallback = pressed();
+        assert!(fallback.contains(&"open-cookie-page") && fallback.contains(&"link"), "{fallback:?}");
     }
 
     /// A provider with an account and nothing to fill gets two ways on; any other gets its one button.

@@ -2674,7 +2674,7 @@ fn qr_lines(code: &nori_core::remote::QrCode) -> Vec<Line<'static>> {
 
 fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let missing = app.page_missing();
-    let App { overlay, hits, devices, settings, login, .. } = app;
+    let App { overlay, hits, devices, settings, login, view, note, .. } = app;
     let kinds = &*settings.own.kinds;
     let Some(o) = overlay else { return };
     match o {
@@ -2873,7 +2873,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let name = crate::text::provider_of(kinds, kind).name;
             let title = if user.is_empty() { format!(" Sign in to {name} ") } else { format!(" {name} ") };
             let mut said: Vec<(String, Style)> = Vec::new();
-            if !user.is_empty() {
+            if !user.is_empty() && !*pasting {
                 said.push((format!("Signed in as {user}"), Style::default().fg(t.ink)));
                 said.push((crate::text::SIGNED_IN_KEYS.into(), t.dim()));
             } else if let nori_core::providers::flow::SignInShown::Code { code, expired } = &flow.shown {
@@ -2886,9 +2886,14 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                         said.push(((if *expired { crate::text::CODE_EXPIRED } else { crate::text::CODE_WAITING }).into(), t.dim()));
                     }
                 }
-                said.push(((if flow.checks_code() { crate::text::CODE_KEYS } else { crate::text::CODE_AGAIN_KEYS }).into(), t.dim()));
+                let keys = if !flow.checks_code() { crate::text::CODE_AGAIN_KEYS } else if code.is_some() { crate::text::CODE_KEYS } else { "esc close" };
+                said.push((keys.into(), t.dim()));
             } else if *pasting {
                 said.push((crate::text::PASTE_COOKIES.into(), t.dim()));
+                if let Some(url) = crate::app::sign_in_page(ways, flow) {
+                    said.push((url.into(), Style::default().fg(t.ink)));
+                    said.push((crate::text::PASTE_LINK_KEYS.into(), t.dim()));
+                }
                 // Cookies are a secret: their length shows, not them.
                 let dots = "•".repeat(typed.chars().count().min(iw.saturating_sub(1)));
                 said.push((format!("{dots}▏"), Style::default().fg(t.ink)));
@@ -2911,6 +2916,9 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             };
             if let Some(e) = error {
                 said.push((e, Style::default().fg(Color::LightRed)));
+            }
+            if let Some((message, error, _)) = note.as_ref().filter(|_| *view == View::Login) {
+                said.push((message.clone(), if *error { Style::default().fg(Color::LightRed) } else { t.dim() }));
             }
             let rows: usize = said.iter().map(|(l, _)| l.chars().count().div_ceil(iw).max(1)).sum::<usize>() + said.len() - 1;
             let r = centred(area, w, rows as u16 + 3);
@@ -2952,7 +2960,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let shown = if *secret { "•".repeat(typed.chars().count()) } else { typed.clone() };
             put(f, Paragraph::new(format!(" {shown}▏")), inner);
         }
-        Overlay::Confirm { title, lines: said, yes, .. } => {
+        Overlay::Confirm { title, lines: said, yes, link, .. } => {
             let w = 64.min(area.width);
             let iw = w.saturating_sub(4).max(1) as usize;
             let mut lines = Vec::new();
@@ -2960,8 +2968,13 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 lines.push(Line::from(Span::styled(l.clone(), if i == 0 { Style::default().fg(t.ink) } else { t.dim() })));
                 lines.push(Line::from(""));
             }
+            if let Some(page) = link {
+                lines.push(Line::from(Span::styled(page.as_str(), t.dim())));
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(crate::text::SCROBBLER_LINK_KEYS, t.dim())));
+            }
             lines.push(Line::from(Span::styled(crate::text::confirm_keys(yes), t.dim())));
-            let rows: usize = said.iter().map(|l| l.chars().count().div_ceil(iw).max(1) + 1).sum::<usize>() + 1;
+            let rows = lines.iter().map(|l| l.width().div_ceil(iw).max(1)).sum::<usize>();
             let r = centred(area, w, rows as u16 + 2);
             let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
             put(f, Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner });

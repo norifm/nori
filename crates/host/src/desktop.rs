@@ -45,8 +45,55 @@ fn zone(tz: Option<String>, link: Option<String>) -> Option<String> {
 
 /// Opens `url` in the system's browser.
 pub fn open_in_browser(url: &str) {
+    open_in_browser_then(url.into(), |_| {});
+}
+
+/// Opens a browser and reports whether the system accepted the request, off the UI thread.
+pub fn open_in_browser_then(url: String, done: impl FnOnce(bool) + Send + 'static) {
+    crate::spawn("nori-browser", move || done(launch_browser(&url)));
+}
+
+#[cfg(not(windows))]
+fn launch_browser(url: &str) -> bool {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = std::process::Command::new(opener).arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    let mut command = std::process::Command::new(opener);
+    command.arg(url);
+    browser_accepted(command)
+}
+
+#[cfg(not(windows))]
+fn browser_accepted(mut command: std::process::Command) -> bool {
+    use std::process::Stdio;
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+}
+
+#[cfg(windows)]
+fn launch_browser(url: &str) -> bool {
+    use std::ptr::null;
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    if url.contains('\0') || !url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
+        return false;
+    }
+    let wide: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        lpFile: wide.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // The worker owns this COM apartment and the URL stays alive through the shell call.
+    unsafe {
+        if CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) < 0 {
+            return false;
+        }
+        let opened = ShellExecuteExW(&mut request) != 0;
+        CoUninitialize();
+        opened
+    }
 }
 
 /// What removing a profile leaves open.
@@ -585,6 +632,18 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_open_checks_the_launch_and_exit_status() {
+        use std::process::Command;
+        assert!(!browser_accepted(Command::new("nori-test-no-such-browser-opener")));
+        for (status, accepted) in [("exit 0", true), ("exit 3", false)] {
+            let mut command = Command::new("sh");
+            command.args(["-c", status]);
+            assert_eq!(browser_accepted(command), accepted);
+        }
+    }
 
     #[test]
     fn a_plugins_page_shows_what_it_said_of_its_rows() {

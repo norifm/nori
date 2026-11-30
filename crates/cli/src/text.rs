@@ -752,8 +752,8 @@ pub fn scrobbler_field(profile: String, form: Box<nori_core::scrobblers::Scrobbl
 
 /// The page to allow nori on for a `kind` account, then Done runs `cmd`, which signs in.
 pub fn scrobbler_allow(kind: nori_core::settings::ScrobblerKind, page: &str, cmd: Box<crate::app::Cmd>) -> crate::app::Overlay {
-    let lines = vec![format!("Open this page and allow nori on {}, then press enter:", scrobbler(kind)), page.to_string()];
-    crate::app::Overlay::Confirm { title: format!("Sign in on {}", scrobbler(kind)), lines, yes: "Done".into(), cmd }
+    let lines = vec![format!("Allow nori on {} in your browser, then press enter.", scrobbler(kind))];
+    crate::app::Overlay::Confirm { title: format!("Sign in on {}", scrobbler(kind)), lines, yes: "Done".into(), cmd, link: Some(page.into()) }
 }
 
 /// Why a scrobbling service gave no page to allow nori on.
@@ -1629,7 +1629,14 @@ pub fn code_how(name: &str) -> String {
 }
 pub const CODE_WAITING: &str = "Waiting for you to allow it…";
 pub const CODE_EXPIRED: &str = "This code expired.";
-pub const CODE_KEYS: &str = "esc close";
+pub const SCROBBLER_LINK_KEYS: &str = "o open in browser · l copy link";
+pub const CODE_KEYS: &str = "o open in browser · l copy link · c copy code · esc close";
+pub const PASTE_LINK_KEYS: &str = "ctrl-o open in browser · ctrl-l copy link";
+pub const LINK_COPIED: &str = "Link copied";
+pub const CODE_COPIED: &str = "Code copied";
+pub const COPY_FAILED: &str = "Couldn’t copy to the clipboard";
+
+pub const BROWSER_UNAVAILABLE: &str = "Couldn’t open the browser. Copy the link to open it yourself.";
 pub const CODE_AGAIN_KEYS: &str = "enter get a new code · esc close";
 pub const SIGNING_IN: &str = "Finish signing in in the window that opened.";
 pub const PASTE_COOKIES: &str = "Sign in in a private browser window, copy the Cookie header of any request the page makes from the developer tools, and paste it here. enter signs in · esc back";

@@ -14,8 +14,9 @@
   let asks = $state<ScrobblerKindForm | null>(null);
   let typed = $state<Partial<Record<ScrobblerField, string>>>({});
   let advanced = $state(false);
-  /** The token allowed on the service's page, once it was opened. */
-  let approved = $state("");
+  let approval = $state<{ token: string; page: string } | null>(null);
+  let browserFailed = $state(false);
+  let linkNote = $state("");
   let busy = $state(false);
   let said = $state("");
   const ready = $derived(!!asks && asks.fields.every((f) => !f.required || !!typed[f.id]?.trim()));
@@ -27,8 +28,19 @@
     asks = k;
     typed = {};
     advanced = false;
-    approved = "";
+    approval = null;
+    browserFailed = false;
+    linkNote = "";
     said = "";
+  }
+
+  async function copyLink(page: string) {
+    try {
+      await navigator.clipboard.writeText(page);
+      linkNote = W.linkCopied;
+    } catch {
+      linkNote = W.copyLinkFailed;
+    }
   }
 
   async function add(e: SubmitEvent) {
@@ -38,15 +50,18 @@
     said = "";
     const fields = JSON.stringify(typed);
     // Opened while the click still counts as the user's, or the browser blocks it; pointed at the page once known.
-    const tab = browser && !approved ? window.open("", "_blank") : null;
+    const tab = browser && !approval ? window.open("", "_blank") : null;
     try {
-      if (browser && !approved) {
+      if (browser && !approval) {
         const a = JSON.parse(await ask<string>("scrobbler_approval", asks.kind, fields)) as { token: string; page: string };
-        approved = a.token;
-        if (tab) tab.location.href = a.page;
-        else window.open(a.page, "_blank");
+        approval = a;
+        browserFailed = !tab || tab.closed;
+        if (tab && !tab.closed) {
+          tab.opener = null;
+          tab.location.replace(a.page);
+        }
       } else {
-        await ask("scrobbler_add", profile, asks.kind, fields, approved);
+        await ask("scrobbler_add", profile, asks.kind, fields, approval?.token ?? "");
         added();
       }
     } catch (err) {
@@ -102,12 +117,22 @@
         {#each asks.fields.filter((f) => f.advanced) as f (f.id)}{@render field(f)}{/each}
         <p class="sub">{W.scrobblerAddressNote(asks.kind)}</p>
       {/if}
-      {#if browser && approved}<p class="sub" id="scrobbler-allow">{W.scrobblerAllow(asks.kind)}</p>{/if}
+      {#if browser && approval}
+        {@const page = approval.page}
+        <p class="sub" id="scrobbler-allow">{W.scrobblerAllow(asks.kind)}</p>
+        <p class="sub sign-in-url">{page}</p>
+        <div class="end">
+          <a class="pill quiet" href={page} target="_blank" rel="noreferrer">{W.openInBrowser}</a>
+          <button type="button" class="pill quiet" onclick={() => void copyLink(page)}>{W.copyLink}</button>
+        </div>
+        {#if browserFailed}<p class="error">{W.signInBrowserFailed}</p>{/if}
+        <p class="sub" role="status">{linkNote}</p>
+      {/if}
       {#if said}<p class="error">{said}</p>{/if}
       <div class="end">
         <button type="button" class="text-action" onclick={() => (asks = null)}>{W.back}</button>
         <button class="text-action" disabled={busy || !ready}>
-          {busy ? W.connecting : !browser ? W.add : approved ? W.done : W.scrobblerContinue(asks.kind)}
+          {busy ? W.connecting : !browser ? W.add : approval ? W.done : W.scrobblerContinue(asks.kind)}
         </button>
       </div>
     </form>
@@ -115,6 +140,11 @@
 </dialog>
 
 <style>
+  .sign-in-url {
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
   /* The page opens elsewhere: the arrow leans out. */
   a.group-row > :global(.icon) {
     transform: rotate(45deg);

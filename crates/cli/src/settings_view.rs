@@ -614,13 +614,13 @@ impl SettingsView {
 
     /// Asks before removing plugin `c`.
     fn remove_sheet(c: &PluginCard) -> Overlay {
-        Overlay::Confirm { title: text::remove_plugin(&c.name), lines: vec![text::REMOVE_PLUGIN_NOTE.into()], yes: text::REMOVE.into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))) }
+        Overlay::Confirm { link: None, title: text::remove_plugin(&c.name), lines: vec![text::REMOVE_PLUGIN_NOTE.into()], yes: text::REMOVE.into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))) }
     }
 
     /// d on a plugin, or a repo the user added: asks before removing it.
     pub fn plugin_key(&self) -> Option<Overlay> {
         if let Some(Row::Repo { url, title, removable: true, .. }) = self.selected() {
-            return Some(Overlay::Confirm { title: text::remove_plugin(title), lines: vec![url.clone()], yes: text::REMOVE.into(), cmd: Box::new(Cmd::Plugin(PluginCmd::RemoveRepo(url.clone()))) });
+            return Some(Overlay::Confirm { link: None, title: text::remove_plugin(title), lines: vec![url.clone()], yes: text::REMOVE.into(), cmd: Box::new(Cmd::Plugin(PluginCmd::RemoveRepo(url.clone()))) });
         }
         self.plugin_here().map(Self::remove_sheet)
     }

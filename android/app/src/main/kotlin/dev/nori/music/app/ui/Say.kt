@@ -64,7 +64,7 @@ class AccountWords(
 
 /** The words of signing in with a code allowed in a browser (`SignIn::Code`). */
 class CodeWords(
-    val button: String, val how: String, val asking: String, val open: String, val copy: String, val copied: String, val waiting: String,
+    val button: String, val how: String, val asking: String, val copy: String, val copied: String, val waiting: String,
     val expired: String, val renew: String, val refused: String,
 )
 
@@ -83,7 +83,7 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
         r.getString(R.string.provider_unreachable, name),
         CodeWords(
             r.getString(R.string.provider_code_button), r.getString(R.string.provider_code_how, name), r.getString(R.string.provider_code_asking),
-            r.getString(R.string.provider_code_open, name), r.getString(R.string.provider_code_copy), r.getString(R.string.provider_code_copied),
+            r.getString(R.string.provider_code_copy), r.getString(R.string.provider_code_copied),
             r.getString(R.string.provider_code_waiting), r.getString(R.string.provider_code_expired), r.getString(R.string.provider_code_renew),
             r.getString(R.string.provider_code_refused),
         ),

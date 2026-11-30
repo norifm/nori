@@ -12,7 +12,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -116,7 +115,6 @@ private fun ScrobblerFormPart(vm: SettingsViewModel, profile: SavedServer, kind:
     val asks = remember(kind) { scrobblerFields(kind) }
     val browser = remember(kind) { scrobblerSignIn(kind) == ScrobblerSignIn.BROWSER }
     val approval = ui.approval
-    LaunchedEffect(approval) { approval?.let { runCatching { uri.openUri(it.page) } } }
     SheetTitle(say.addScrobbler(kind))
     val help = remember(kind) { scrobblerHelpPage(kind) }
     GroupCard {
@@ -138,7 +136,10 @@ private fun ScrobblerFormPart(vm: SettingsViewModel, profile: SavedServer, kind:
         }
     }
     Column(Modifier.padding(horizontal = GROUP_MARGIN, vertical = 16.dp), Arrangement.spacedBy(12.dp)) {
-        if (browser && approval != null) Text(say.scrobblerAllow(kind), Modifier.testTag("scrobbler-allow"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (browser && approval != null) {
+            Text(say.scrobblerAllow(kind), Modifier.testTag("scrobbler-allow"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            BrowserSignInLinks(approval.page, "scrobbler", autoOpen = true)
+        }
         ui.failed?.let { Text(it, Modifier.testTag("scrobbler-failed"), color = MaterialTheme.colorScheme.error) }
         val ready = scrobblerFormReady(form) && !ui.busy
         when {

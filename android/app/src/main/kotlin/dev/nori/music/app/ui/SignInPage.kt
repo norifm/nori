@@ -1,6 +1,8 @@
 package dev.nori.music.app.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.os.Message
 import android.webkit.WebChromeClient
@@ -14,6 +16,8 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import dev.nori.music.app.R
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +41,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -99,7 +106,7 @@ private fun CodeCard(vm: SettingsViewModel, shown: dev.nori.music.ffi.SignInShow
         confirmButton = { TextAction(say.cancel, vm::closeSignInPage, Modifier.testTag("code-cancel")) },
         title = { Text(words.pageButton) },
         text = {
-            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                 Text(words.code.how, textAlign = TextAlign.Center)
                 if (code == null) {
                     LoadingDots(Modifier.testTag("code-asking"))
@@ -119,9 +126,7 @@ private fun CodeCard(vm: SettingsViewModel, shown: dev.nori.music.ffi.SignInShow
                     PillButton(words.code.renew, Iconoir.Refresh, vm::signInWithCode, Modifier.fillMaxWidth().testTag("code-renew"), prominent = true)
                     return@Column
                 }
-                PillButton(words.code.open, Iconoir.ShareIos, {
-                    runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(code.url))) }
-                }, Modifier.fillMaxWidth().testTag("code-open"), prominent = true)
+                BrowserSignInLinks(code.url, "code", prominent = true)
                 PillButton(words.code.copy, Iconoir.Copy, {
                     val clip = context.getSystemService(android.content.ClipboardManager::class.java)
                     clip?.setPrimaryClip(android.content.ClipData.newPlainText(code.code, code.code))
@@ -135,6 +140,30 @@ private fun CodeCard(vm: SettingsViewModel, shown: dev.nori.music.ffi.SignInShow
             }
         },
     )
+}
+
+/** Opens the external approval page or copies its address for use in another browser. */
+@Composable
+internal fun BrowserSignInLinks(url: String, tag: String, prominent: Boolean = false, autoOpen: Boolean = false) {
+    val context = LocalContext.current
+    val uri = LocalUriHandler.current
+    val words = say
+    var failed by remember(url) { mutableStateOf(false) }
+    var copied by remember(url) { mutableStateOf<Boolean?>(null) }
+    fun open() {
+        failed = runCatching { uri.openUri(url) }.isFailure
+    }
+    if (autoOpen) LaunchedEffect(url) { open() }
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+        PillButton(words.word(R.string.sign_in_open_browser), Iconoir.ShareIos, ::open, Modifier.fillMaxWidth().testTag("$tag-open"), prominent = prominent)
+        PillButton(words.word(if (copied == true) R.string.jam_link_copied else R.string.jam_copy_link), Iconoir.Copy, {
+            copied = runCatching {
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(null, url)) != null
+            }.getOrDefault(false)
+        }, Modifier.fillMaxWidth().testTag("$tag-copy-link"))
+        if (failed) Text(words.word(R.string.sign_in_browser_failed), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+        if (copied == false) Text(words.word(R.string.sign_in_copy_link_failed), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+    }
 }
 
 /** The sign-in page as a sheet: Cancel and the title over the provider's page, then the core's answer. */

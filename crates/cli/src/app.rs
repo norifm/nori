@@ -116,6 +116,9 @@ pub enum Cmd {
     Load(Req),
     /// Opens a page outside nori in the browser.
     OpenLink(String),
+    OpenSignInLink(String),
+    CopyLink(String),
+    CopyCode(String),
     /// Saves a backup to `path`, or restores the one there, with `password`.
     Backup { restore: bool, path: String, password: String },
     /// `from`: the page the songs are the list of (`playlist_set`'s origin).
@@ -1197,7 +1200,7 @@ fn preview_sheet(p: nori_plugins::PluginPreview, turns_on: bool, repos: &[nori_p
     lines.extend(p.repo.as_deref().map(|url| crate::text::from_repo(url, repos)));
     lines.extend(p.key.is_none().then(|| crate::text::UNSIGNED.to_string()));
     lines.extend(turns_on.then(|| crate::text::INSTALLED_ON.to_string()));
-    Overlay::Confirm { title: crate::text::install_version(&c.name, &c.version), lines, yes: crate::text::INSTALL.into(), cmd: Box::new(Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p)))) }
+    Overlay::Confirm { link: None, title: crate::text::install_version(&c.name, &c.version), lines, yes: crate::text::INSTALL.into(), cmd: Box::new(Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p)))) }
 }
 
 /// What the enabled plugins add to the screens, as last read.
@@ -1428,7 +1431,7 @@ pub enum Overlay {
     /// A text field whose text goes to `target`.
     Input { title: String, text: String, secret: bool, target: Target },
     /// A question before `cmd` is carried out: what it is about, and the word for going ahead.
-    Confirm { title: String, lines: Vec<String>, yes: String, cmd: Box<Cmd> },
+    Confirm { title: String, lines: Vec<String>, yes: String, cmd: Box<Cmd>, link: Option<String> },
     /// What the selection's menu offers, the song's less used actions `folded` under More until it opens.
     Menu { title: String, item: Box<Item>, lines: Vec<crate::menu::MenuLine>, folded: Vec<crate::menu::MenuLine>, sel: Sel },
     /// A new playlist's name, for `songs`.
@@ -1459,6 +1462,16 @@ pub enum Overlay {
 /// Why the sign-in window did not open.
 #[cfg(feature = "sign-in-window")]
 pub use nori_sign_in_window::NoWindow;
+
+pub(crate) fn sign_in_page<'a>(ways: &'a [nori_core::providers::SignIn], flow: &'a SignInFlow) -> Option<&'a str> {
+    if let SignInShown::Page { start: Some(url) } = &flow.shown {
+        return Some(url);
+    }
+    ways.iter().find_map(|way| match way {
+        nori_core::providers::SignIn::WebPage { start_url } => Some(start_url.as_str()),
+        _ => None,
+    })
+}
 
 /// Why the sign-in window did not open: built without one, none can.
 #[cfg(not(feature = "sign-in-window"))]
@@ -2400,7 +2413,7 @@ impl App {
             Msg::Starred(marks) => self.marks = marks,
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);
-                self.overlay = Some(Overlay::Confirm { title, lines, yes: crate::text::ANALYZE.into(), cmd: Box::new(Cmd::AnalyseDownloads) });
+                self.overlay = Some(Overlay::Confirm { link: None, title, lines, yes: crate::text::ANALYZE.into(), cmd: Box::new(Cmd::AnalyseDownloads) });
             }
             // The runner read the devices into `devices`, and the settings in effect.
             Msg::Remote | Msg::Overridden => {}
@@ -2509,6 +2522,8 @@ impl App {
                 self.cmds.push(Cmd::Plugin(PluginCmd::Read));
             }
             Msg::PluginsChanged => self.cmds.push(Cmd::Plugin(PluginCmd::Read)),
+            #[cfg(feature = "sign-in-window")]
+            Msg::SignInWindowDone { .. } => {}
             Msg::From(..) | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) => {}
         }
     }
@@ -3687,9 +3702,23 @@ impl App {
             Overlay::Account { flow, .. } if matches!(flow.shown, SignInShown::Code { .. }) => match k.code {
                 KeyCode::Enter if !flow.checks_code() => self.sign_in_with_code(),
                 KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
+                KeyCode::Char(key @ ('o' | 'l' | 'c')) if k.modifiers.is_empty() && flow.checks_code() => {
+                    if let SignInShown::Code { code: Some(code), .. } = &flow.shown {
+                        self.cmds.push(match key {
+                            'o' => Cmd::OpenSignInLink(code.url.clone()),
+                            'l' => Cmd::CopyLink(code.url.clone()),
+                            _ => Cmd::CopyCode(code.code.clone()),
+                        });
+                    }
+                }
                 _ => {}
             },
-            Overlay::Account { pasting: true, text, flow, no_window, .. } => match k.code {
+            Overlay::Account { pasting: true, text, flow, no_window, ways, .. } => match k.code {
+                KeyCode::Char(key @ ('o' | 'l')) if k.modifiers == KeyModifiers::CONTROL => {
+                    if let Some(url) = sign_in_page(ways, flow) {
+                        self.cmds.push(if key == 'o' { Cmd::OpenSignInLink(url.into()) } else { Cmd::CopyLink(url.into()) });
+                    }
+                }
                 KeyCode::Enter if !text.trim().is_empty() => {
                     *no_window = None;
                     if flow.on(SignInEvent::Sent) {
@@ -3827,7 +3856,9 @@ impl App {
                 KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
                 _ => {}
             },
-            Overlay::Confirm { cmd, .. } => match k.code {
+            Overlay::Confirm { cmd, link, .. } => match k.code {
+                KeyCode::Char('o') if k.modifiers.is_empty() && link.is_some() => self.cmds.extend(link.clone().map(Cmd::OpenSignInLink)),
+                KeyCode::Char('l') if k.modifiers.is_empty() && link.is_some() => self.cmds.extend(link.clone().map(Cmd::CopyLink)),
                 KeyCode::Enter => {
                     self.cmds.push((**cmd).clone());
                     self.overlay = None;
@@ -5223,7 +5254,7 @@ impl App {
     fn forget_asked(&mut self, i: usize) {
         let Some(d) = self.devices.paired.get(i) else { return };
         let lines = vec![crate::text::FORGET_HOW.into()];
-        self.overlay = Some(Overlay::Confirm { title: crate::text::forget_title(&d.name), lines, yes: crate::text::FORGET.into(), cmd: Box::new(Cmd::Forget(d.id.clone())) });
+        self.overlay = Some(Overlay::Confirm { link: None, title: crate::text::forget_title(&d.name), lines, yes: crate::text::FORGET.into(), cmd: Box::new(Cmd::Forget(d.id.clone())) });
     }
 
     /// The account sheet's code step: a new code asked for, to be shown and checked.
@@ -5233,6 +5264,15 @@ impl App {
             if flow.on(SignInEvent::Code) {
                 self.cmds.push(Cmd::SignInCode);
             }
+        }
+    }
+
+    pub fn sign_in_window_failed(&mut self, why: NoWindow) {
+        if let Some(Overlay::Account { pasting, flow, no_window, .. }) = &mut self.overlay {
+            *pasting = true;
+            *no_window = Some(why);
+            flow.on(SignInEvent::Unsent);
+            self.dirty = true;
         }
     }
 

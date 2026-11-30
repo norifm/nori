@@ -566,16 +566,33 @@ final class ScrobblingPage: TablePage {
                 guard let token = approval?["token"], let page = approval?["page"].flatMap(URL.init(string:)) else {
                     return self.add(kind, failed: Say.failure(code, extra))
                 }
-                UIApplication.shared.openURL(page)
                 var approved = form
                 approved["approved"] = token
-                let done = UIAlertController(title: Say.addScrobbler(kind.id), message: Say.scrobblerAllow(kind.id), preferredStyle: .alert)
-                done.view.tintColor = .black
-                done.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
-                done.addAction(UIAlertAction(title: Say.done, style: .default) { [weak self] _ in self?.signIn(kind, approved) })
-                self.present(done, animated: true)
+                self.openScrobblerApproval(kind, approved, page)
             }
         }
+    }
+
+    private func openScrobblerApproval(_ kind: Kind, _ form: [String: Any], _ page: URL) {
+        UIApplication.shared.open(page, options: [:]) { [weak self] opened in
+            self?.showScrobblerApproval(kind, form, page, feedback: opened ? nil : Say.signInBrowserFailed)
+        }
+    }
+
+    private func showScrobblerApproval(_ kind: Kind, _ form: [String: Any], _ page: URL, feedback: String?) {
+        let message = [Say.scrobblerAllow(kind.id), feedback].compactMap { $0 }.joined(separator: "\n\n")
+        let done = UIAlertController(title: Say.addScrobbler(kind.id), message: message, preferredStyle: .alert)
+        done.view.tintColor = .black
+        done.addAction(UIAlertAction(title: Say.openInBrowser, style: .default) { [weak self] _ in
+            self?.openScrobblerApproval(kind, form, page)
+        })
+        done.addAction(UIAlertAction(title: Say.copyLink, style: .default) { [weak self] _ in
+            UIPasteboard.general.string = page.absoluteString
+            self?.showScrobblerApproval(kind, form, page, feedback: Say.linkCopied)
+        })
+        done.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
+        done.addAction(UIAlertAction(title: Say.done, style: .default) { [weak self] _ in self?.signIn(kind, form) })
+        present(done, animated: true)
     }
 
     private func signIn(_ kind: Kind, _ form: [String: Any]) {

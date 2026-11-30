@@ -154,6 +154,12 @@ struct Runner {
     codes: u32,
 }
 
+fn copy(app: &mut App, text: String, copied: &str) {
+    use ratatui::crossterm::clipboard::CopyToClipboard;
+    let result = ratatui::crossterm::execute!(std::io::stdout(), CopyToClipboard::to_clipboard_from(text));
+    app.say(if result.is_ok() { copied } else { crate::text::COPY_FAILED }, result.is_err());
+}
+
 pub fn run(o: Options) -> Result<(), String> {
     crate::term::stderr_to(&o.data.join("nori.log"));
     crate::term::hook_panics();
@@ -660,18 +666,26 @@ impl Runner {
                 return self.plugin(app, crate::app::PluginCmd::Read);
             }
             Msg::PluginSignIn { plugin, url } => {
-                #[cfg(feature = "sign-in-window")]
-                if let Some(s) = &self.session {
-                    let kind = nori_core::settings::ServerKind::Plugin { id: plugin.clone() };
-                    let (h, tx) = ((**s).clone(), self.tx.clone());
-                    let title = format!("Sign in to {}", crate::text::provider_of(&app.settings.own.kinds, &kind).name);
-                    let proxy = app.prefs.active_server().and_then(|p| p.proxy.clone());
-                    self.sign_in_window = nori_sign_in_window::SignInWindow::open_at(app.settings.own.kinds.clone(), kind, title, url.clone(), proxy, move |_, cookies| {
-                        let _ = tx.send(Msg::SignedIn(h.account().sign_in(cookies)));
-                    })
-                    .ok();
+                if app.prefs.active_server().is_some_and(|p| p.kind == (nori_core::settings::ServerKind::Plugin { id: plugin.clone() })) {
+                    self.offer_sign_in(app, SignInEvent::Open { start: Some(url.clone()) });
+                    self.carry(app, Cmd::SignInWindow);
                 }
-                let _ = (plugin, url);
+                return;
+            }
+            #[cfg(feature = "sign-in-window")]
+            Msg::SignInWindowDone { id, result } => {
+                if self.sign_in_window.take_if(|w| w.id() == *id).is_some() {
+                    match result {
+                        Ok(Some(result)) => self.take(app, Msg::SignedIn(result.clone())),
+                        Ok(None) => {
+                            if let Some(crate::app::Overlay::Account { flow, .. }) = &mut app.overlay {
+                                flow.on(SignInEvent::Unsent);
+                                app.dirty = true;
+                            }
+                        }
+                        Err(why) => app.sign_in_window_failed(*why),
+                    }
+                }
                 return;
             }
             Msg::IdentityChosen(Ok(())) => {
@@ -939,35 +953,33 @@ impl Runner {
                 });
             }
             Cmd::SignInWindow => {
-                let (Some(s), Some(crate::app::Overlay::Account { kind, pasting, flow, no_window, .. })) = (&self.session, &mut app.overlay) else { return };
                 #[cfg(feature = "sign-in-window")]
                 {
+                    let (Some(s), Some(crate::app::Overlay::Account { kind, ways, flow, .. })) = (&self.session, &mut app.overlay) else { return };
                     if self.sign_in_window.as_mut().is_some_and(|w| w.open_now()) {
                         return;
                     }
+                    let Some(start) = crate::app::sign_in_page(ways, flow).map(str::to_string) else {
+                        app.sign_in_window_failed(crate::app::NoWindow::Unavailable);
+                        return;
+                    };
                     let (h, tx) = ((**s).clone(), self.tx.clone());
                     let title = format!("Sign in to {}", crate::text::provider_of(&app.settings.own.kinds, kind).name);
                     let proxy = app.prefs.active_server().and_then(|p| p.proxy.clone());
-                    let opened = nori_sign_in_window::SignInWindow::open(app.settings.own.kinds.clone(), kind.clone(), title, proxy, move |_, cookies| {
-                        let _ = tx.send(Msg::SignedIn(h.account().sign_in(cookies)));
+                    let opened = nori_sign_in_window::SignInWindow::open(app.settings.own.kinds.clone(), kind.clone(), title, start, proxy, move |id, result| {
+                        let result = result.map(|cookies| cookies.map(|cookies| h.account().sign_in(cookies)));
+                        let _ = tx.send(Msg::SignInWindowDone { id, result });
                     });
                     match opened {
                         Ok(window) => {
                             self.sign_in_window = Some(window);
-                            // Its cookies are the answer: one is on its way (already so when a key opened it).
                             flow.on(SignInEvent::Sent);
-                            return;
                         }
-                        Err(why) => *no_window = Some(why),
+                        Err(why) => app.sign_in_window_failed(why),
                     }
                 }
                 #[cfg(not(feature = "sign-in-window"))]
-                {
-                    *no_window = Some(crate::app::NoWindow::Unavailable);
-                }
-                let _ = (s, kind);
-                *pasting = true;
-                flow.on(SignInEvent::Unsent);
+                app.sign_in_window_failed(crate::app::NoWindow::Unavailable);
                 return;
             }
             Cmd::SignInCode => {
@@ -1263,6 +1275,16 @@ impl Runner {
             Cmd::Action(c) => s.action(c),
             Cmd::Curve => s.curve_answer(),
             Cmd::OpenLink(url) => nori_host::desktop::open_in_browser(&url),
+            Cmd::OpenSignInLink(url) => {
+                let tx = self.tx.clone();
+                nori_host::desktop::open_in_browser_then(url, move |opened| {
+                    if !opened {
+                        let _ = tx.send(Msg::Note { text: crate::text::BROWSER_UNAVAILABLE.into(), error: true });
+                    }
+                });
+            }
+            Cmd::CopyLink(text) => copy(app, text, crate::text::LINK_COPIED),
+            Cmd::CopyCode(text) => copy(app, text, crate::text::CODE_COPIED),
             Cmd::CheckUpdate => s.update_check(true),
             Cmd::SupportGive(choice) => {
                 let (client, tx) = (s.account().client().clone(), self.tx.clone());
