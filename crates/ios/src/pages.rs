@@ -381,12 +381,19 @@ fn artist_json(a: &Artist) -> Value {
 }
 
 /// A playlist row; `s` is its own line (a provider's, who made it), for one not counted until opened.
-fn playlist_json(p: &Playlist) -> Value {
+pub(crate) fn playlist_json(p: &Playlist) -> Value {
     let mut v = json!({ "k": "playlist", "id": p.id, "ref": ItemRef::sent(&p.id, &p.source, p.mixed), "t": p.name, "n": p.song_count, "d": p.duration, "c": cover(&p.cover_art), "marked": p.source_marked, "src": p.source });
     if let Some(line) = &p.comment {
         v["s"] = json!(line);
     }
     v
+}
+
+fn playlist_editable(client: &nori_core::client::Client, playlist: &Playlist) -> bool {
+    let prefs = client.core().session.settings.current().unwrap_or_default();
+    let user = nori_core::settings::source_profile(prefs.servers, prefs.active_server_id, playlist.source.clone())
+        .map(|s| s.user).unwrap_or_default();
+    client.playlist_editable_in(playlist, &user)
 }
 
 /// A smart playlist row: `n` is the built-in's [`SmartBuiltin`] for the client to word, or absent when named.
@@ -948,24 +955,12 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             })),
             _ => None,
         }),
-        // In a profile of several sources, each playlist names the source it is kept in (`on`).
-        PAGE_PLAYLISTS => {
-            let prefs = core.session.settings.current().unwrap_or_default();
-            let several = prefs.active_server().is_some_and(|p| !p.sources.is_empty());
-            let on = |p: &Playlist| nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), p.source.clone()).map(|sv| crate::account::label(&sv)).unwrap_or_default();
-            pages(&client, token, Read::PlaylistList, &|page| match page {
-                Page::Playlists { v } => Some(json!({
-                    "sections": [section("playlists", false, v.iter().map(|p| {
-                        let mut row = playlist_json(p);
-                        if several && !p.mixed {
-                            row["on"] = json!(on(p));
-                        }
-                        row
-                    }).collect())]
-                })),
-                _ => None,
-            })
-        }
+        PAGE_PLAYLISTS => pages(&client, token, Read::PlaylistList, &|p| match p {
+            Page::Playlists { v } => Some(json!({
+                "sections": [section("playlists", false, v.iter().map(playlist_json).collect())]
+            })),
+            _ => None,
+        }),
         // The genres with songs, by name (`Core::genres_listed`).
         PAGE_GENRES => pages(&client, token, Read::GenreList, &|p| match p {
             Page::Genres { v } => Some(json!({
@@ -1129,12 +1124,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             pages_from(token, &mut |got| nori_core::transport::block_on(client.clone().read_each_playlist(it.id.clone(), it.at(), got)), &|p| match p {
             Page::PlaylistPage { v } => {
                 let pl = &v.playlist;
-                let editable = with_session(|s| {
-                    let prefs = s.core.session.settings.current().unwrap_or_default();
-                    let user = nori_core::settings::source_profile(prefs.servers, prefs.active_server_id, pl.source.clone()).map(|sv| sv.user).unwrap_or_default();
-                    s.client.playlist_editable_in(pl, &user)
-                });
-                let editable = editable.unwrap_or(false).then(|| pl.clone());
+                let editable = playlist_editable(&client, pl).then(|| pl.clone());
                 keep(List { token, songs: v.songs.clone(), origin: Some(Fetch::Playlist(pl.id.clone(), nori_core::sources::playlist_at(pl)).origin()), editable });
                 Some(json!({
                     "head": {
@@ -1415,21 +1405,22 @@ fn act_on(s: &nori_host::session::Session, songs: Vec<Song>, act: i32, playlist:
     n
 }
 
-/// The songs of album, playlist or artist `id` (its item's `ref`; `kind` as in [`nori_ios_read`]), each
-/// saying its source: the stored copy, then the source's; offline the stored one alone.
-fn collection_songs(core: &nori_core::Core, client: &Arc<nori_core::client::Client>, kind: i32, id: String) -> NetResult<Vec<Song>> {
+/// The songs of collection `id` (its item's `ref`) and its playlist metadata, when it is a playlist.
+/// The stored copy stands when the source is offline.
+fn collection(core: &nori_core::Core, client: &Arc<nori_core::client::Client>, kind: i32, id: String) -> NetResult<(Vec<Song>, Option<Playlist>)> {
     if kind == PAGE_DOWNLOADED_ALBUM {
-        return Ok(core.downloaded_album(id)?.map(|a| a.songs).unwrap_or_default());
+        return Ok((core.downloaded_album(id)?.map(|a| a.songs).unwrap_or_default(), None));
     }
     if let PAGE_ARTIST = kind {
         let it = ItemRef::taken(&id);
-        return nori_core::transport::block_on(Fetch::Artist(it.id, it.source).songs(client));
+        let songs = nori_core::transport::block_on(Fetch::Artist(it.id, it.source).songs(client))?;
+        return Ok((songs, None));
     }
     let it = ItemRef::taken(&id);
-    let mut songs = Vec::new();
+    let mut read = (Vec::new(), None);
     let mut take = |p: Page| match p {
-        Page::AlbumPage { v } => songs = v.songs,
-        Page::PlaylistPage { v } => songs = v.songs,
+        Page::AlbumPage { v } => read = (v.songs, None),
+        Page::PlaylistPage { v } => read = (v.songs, Some(v.playlist)),
         _ => {}
     };
     match kind {
@@ -1437,7 +1428,7 @@ fn collection_songs(core: &nori_core::Core, client: &Arc<nori_core::client::Clie
         PAGE_PLAYLIST => nori_core::transport::block_on(client.clone().read_each_playlist(it.id.clone(), it.at(), &mut take)),
         _ => Ok(()),
     }?;
-    Ok(songs)
+    Ok(read)
 }
 
 /// List `token`'s download entries ([`entries_of`]) as JSON to free.
@@ -1577,16 +1568,19 @@ pub extern "C" fn nori_ios_download_act(token: u64, act: i32) -> i32 {
     with_session(|s| act_on(s, songs, act, playlist)).unwrap_or(0)
 }
 
-/// The download entries for a collection card, as an action's JSON value. Blocks.
+/// A collection card's download entries and playlist editability, as an action's JSON value. Blocks.
 ///
 /// # Safety
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_collection_download_entries(kind: i32, id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_collection_menu(kind: i32, id: *const c_char) -> *mut c_char {
     let id = c_text(id);
     let Some((client, core)) = server() else { return std::ptr::null_mut() };
-    match collection_songs(&core, &client, kind, id) {
-        Ok(songs) => with_session(|s| action(Ok(entries_of(s, &songs)))).unwrap_or(std::ptr::null_mut()),
+    match collection(&core, &client, kind, id) {
+        Ok((songs, playlist)) => {
+            let editable = playlist.as_ref().is_some_and(|p| playlist_editable(&client, p));
+            with_session(|s| action(Ok(json!({ "downloads": entries_of(s, &songs), "editable": editable })))).unwrap_or(std::ptr::null_mut())
+        }
         Err(error) => action(Err::<Value, _>(error)),
     }
 }
@@ -1599,8 +1593,8 @@ pub unsafe extern "C" fn nori_ios_collection_download_entries(kind: i32, id: *co
 pub unsafe extern "C" fn nori_ios_collection_download_act(kind: i32, id: *const c_char, act: i32) -> *mut c_char {
     let id = c_text(id);
     let Some((client, core)) = server() else { return std::ptr::null_mut() };
-    let songs = match collection_songs(&core, &client, kind, id.clone()) {
-        Ok(songs) => songs,
+    let songs = match collection(&core, &client, kind, id.clone()) {
+        Ok((songs, _)) => songs,
         Err(error) => return action(Err::<i32, _>(error)),
     };
     // A playlist of the profile's own source is kept downloaded as it changes.

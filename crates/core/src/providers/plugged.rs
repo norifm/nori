@@ -24,6 +24,7 @@ fn failed(e: NetError) -> t::Error {
         NetError::Http { status: 401 | 403 } => t::ErrorKind::Unauthorized,
         NetError::Http { status: 404 } | NetError::Api { code: 70, .. } => t::ErrorKind::NotFound,
         NetError::Api { code: 40 | 41 | 50, .. } => t::ErrorKind::Unauthorized,
+        NetError::PlaylistReadOnly => t::ErrorKind::Refused,
         NetError::Http { .. } | NetError::Api { .. } => t::ErrorKind::Refused,
         NetError::Parse { .. } => t::ErrorKind::Parse,
         NetError::Db { .. } | NetError::LocalScan { .. } => t::ErrorKind::Other,

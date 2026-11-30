@@ -203,6 +203,36 @@ pub extern "C" fn nori_ios_song_share(token: u64, index: i32) -> *mut c_char {
     }
 }
 
+/// The playlists offered for song `index` of list `token`, or for the queue when `index` is negative.
+/// Blocks. The action's value is the list of playlist rows.
+#[no_mangle]
+pub extern "C" fn nori_ios_playlist_choices(token: u64, index: i32) -> *mut c_char {
+    let songs = if index < 0 {
+        queue_songs()
+    } else {
+        song_at(token, index).into_iter().collect()
+    };
+    let Some((client, core)) = server() else { return std::ptr::null_mut() };
+    if songs.is_empty() {
+        return action(Ok(Vec::<Value>::new()));
+    }
+    let choices = nori_core::transport::block_on(client.playlist_choices(songs));
+    action(choices.map(|choices| {
+        let prefs = core.session.settings.current().unwrap_or_default();
+        let several = prefs.active_server().is_some_and(|p| !p.sources.is_empty());
+        choices.into_iter().map(|c| {
+            let p = c.playlist;
+            let mut row = crate::pages::playlist_json(&p);
+            if several && !p.mixed {
+                let name = nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), p.source)
+                    .map(|s| crate::account::label(&s)).unwrap_or_default();
+                row["on"] = json!(name);
+            }
+            row
+        }).collect::<Vec<_>>()
+    }))
+}
+
 /// Adds song `index` of list `token` to playlist `playlist` (its item's `ref`). Blocks. The action
 /// value is true when taken and false when the playlist takes only its own source's songs.
 ///

@@ -193,22 +193,19 @@ enum SongMenu {
 
     /// The playlists, a new one first; the song goes into the one picked.
     static func pickPlaylist(token: UInt64, index: Int, from host: UIViewController) {
-        pickPlaylist(from: host, add: { nori_ios_playlist_add(token, Int32(index), $0) }, create: { nori_ios_playlist_create(token, Int32(index), $0) })
+        pickPlaylist(token: token, index: Int32(index), from: host, add: { nori_ios_playlist_add(token, Int32(index), $0) }, create: { nori_ios_playlist_create(token, Int32(index), $0) })
     }
 
     /// The playlists, a new one first; the whole queue goes into the one picked.
     static func pickPlaylistForQueue(from host: UIViewController) {
-        pickPlaylist(from: host, add: { nori_ios_queue_playlist_add($0) }, create: { nori_ios_queue_playlist_create($0) })
+        pickPlaylist(token: 0, index: -1, from: host, add: { nori_ios_queue_playlist_add($0) }, create: { nori_ios_queue_playlist_create($0) })
     }
 
     /// The playlists, a new one first: `add` puts what was asked about into the playlist whose `ref` it is
     /// given, and `create` into a new one of the name it is given.
-    private static func pickPlaylist(from host: UIViewController, add: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?, create: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?) {
-        var asked: UInt64 = 0
-        asked = Core.shared.read(NORI_PAGE_PLAYLISTS) { a in
-            // The stored copy is enough to pick from; the server's later answer is not waited for.
-            Core.shared.forget(asked)
-            let playlists = a.sections.flatMap { $0.items }.filter { $0.kind == "playlist" }
+    private static func pickPlaylist(token: UInt64, index: Int32, from host: UIViewController, add: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?, create: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?) {
+        off({ takeAction(nori_ios_playlist_choices(token, index)) }) { (result: Result<[[String: Any]], BridgeFailure>) in
+            let playlists = (try? result.get())?.map(Item.init) ?? []
             let sheet = Sheet(Say.addToPlaylist)
             sheet.add(Say.newPlaylist) { newPlaylist(from: host, create: create) }
             for p in playlists {

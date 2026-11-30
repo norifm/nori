@@ -4,6 +4,7 @@
   // `playlist_choices`), a click adding the ones it lacks. One that has them all is checked and takes
   // nothing. New playlist with nothing typed asks for its name in the field, as the desktop's turns into one.
   import { library } from "../state/library.svelte";
+  import { changePlaylist } from "../state/menus";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
@@ -23,8 +24,7 @@
 
   async function add(c: PlaylistChoice) {
     close();
-    await library.change({ kind: "addToPlaylist", id: c.playlist.id, songIds: c.adds });
-    ui.say(W.addedTo(c.playlist.name));
+    if (await changePlaylist({ kind: "addToPlaylist", id: c.playlist.id, songIds: c.adds })) ui.say(W.addedTo(c.playlist.name));
   }
   async function create() {
     if (!typed) {

@@ -291,6 +291,7 @@ enum Say {
         case NORI_ERROR_NO_FILTERS: return L("The sound curve has no usable filters.")
         case NORI_LOGIN_PASSWORD: return L("Wrong user name or password.")
         case NORI_LOGIN_FORBIDDEN: return L("This user is not allowed to do that.")
+        case NORI_ERROR_PLAYLIST_READ_ONLY: return L("This playlist is read-only for your account.")
         case NORI_LOGIN_NOT_SUBSONIC: return L("That address answered, but not like a Subsonic server. Check the URL.")
         case NORI_LOGIN_DATABASE:
             guard let detail, !detail.isEmpty else { return L("Could not access the database.") }

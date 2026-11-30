@@ -143,7 +143,7 @@ pub fn artist_out(a: &Artist) -> t::Artist {
 }
 
 pub fn playlist_in(p: t::Playlist) -> Playlist {
-    Playlist { id: p.id, name: p.name, comment: p.comment, owner: p.owner, public: true, song_count: p.song_count, duration: p.duration, cover_art: p.cover, source: None, mixed: false, source_marked: false }
+    Playlist { id: p.id, name: p.name, comment: p.comment, owner: p.owner, public: true, song_count: p.song_count, duration: p.duration, cover_art: p.cover, ..Default::default() }
 }
 
 pub fn playlist_out(p: &Playlist) -> t::Playlist {

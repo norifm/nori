@@ -332,8 +332,8 @@ void nori_ios_queue_offer_done(int32_t take);
 /// Album (8), artist (9) or playlist (10) by id, fetched first.
 void nori_ios_play_collection(int32_t kind, const char *id, int32_t shuffle);
 void nori_ios_enqueue_collection(int32_t kind, const char *id, int32_t next);
-/// Download entries for an album, playlist or artist by id (a card's menu); as the list doors. Block.
-char *nori_ios_collection_download_entries(int32_t kind, const char *id);
+/// A collection card's download entries and playlist editability. Blocks.
+char *nori_ios_collection_menu(int32_t kind, const char *id);
 char *nori_ios_collection_download_act(int32_t kind, const char *id, int32_t act);
 
 /// Song 1, album 2, artist 3, by its item's `ref`.
@@ -508,6 +508,8 @@ char *nori_ios_song_menu(uint64_t token, int32_t index, int32_t starred, int32_t
 int32_t nori_ios_song_act(uint64_t token, int32_t index, int32_t action, int32_t on);
 /// The server's link to the song, to free; NULL when none. Blocks.
 char *nori_ios_song_share(uint64_t token, int32_t index);
+/// Picker rows for song `index` of list `token`, or the whole queue if `index` is negative. Blocks.
+char *nori_ios_playlist_choices(uint64_t token, int32_t index);
 /// Playlist edits; a playlist is named by its item's `ref`. Block; JSON action result to free.
 char *nori_ios_playlist_add(uint64_t token, int32_t index, const char *playlist);
 char *nori_ios_playlist_create(uint64_t token, int32_t index, const char *name);
@@ -620,6 +622,7 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 #define NORI_LOGIN_PROXY_NO_ROUTE 17
 #define NORI_LOGIN_IO 18
 #define NORI_ERROR_NO_FILTERS 19
+#define NORI_ERROR_PLAYLIST_READ_ONLY 20
 
 /// Jam join report codes (`NORI_REPORT_JAM_JOINED` flag).
 #define NORI_JAM_REQUEST 0

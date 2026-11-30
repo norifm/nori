@@ -31,6 +31,7 @@ pub const LOGIN_PROXY_UNREACHABLE: i32 = 15;
 pub const LOGIN_PROXY_LOGIN: i32 = 16;
 pub const LOGIN_PROXY_NO_ROUTE: i32 = 17;
 pub const LOGIN_IO: i32 = 18;
+pub const ERROR_PLAYLIST_READ_ONLY: i32 = 20;
 
 fn owned(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_else(|_| CString::new("").unwrap())
@@ -185,6 +186,7 @@ pub(crate) fn fail(e: NetError) -> (i32, Option<String>) {
         NetError::Http { status } => (LOGIN_HTTP, Some(HttpStatus(status).to_string())),
         NetError::Api { code: 40, .. } => (LOGIN_PASSWORD, None),
         NetError::Api { code: 50, .. } => (LOGIN_FORBIDDEN, None),
+        NetError::PlaylistReadOnly => (ERROR_PLAYLIST_READ_ONLY, None),
         NetError::Api { reason, .. } => (LOGIN_OTHER, Some(reason)),
         NetError::Parse { .. } => (LOGIN_NOT_SUBSONIC, None),
         NetError::Db { reason } => (LOGIN_DATABASE, Some(reason)),

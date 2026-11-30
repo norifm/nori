@@ -384,11 +384,11 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** Whether the profile may change [p]: nori's own always, a source's as that source's account (the core's `playlist_editable_in`). */
     fun editable(p: Playlist): Boolean = nori.client.playlistEditableIn(p, sourceProfile(p.source)?.user.orEmpty())
 
-    fun deletePlaylist(p: Playlist) = viewModelScope.launch { runCatching { nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Delete) } }
+    fun deletePlaylist(p: Playlist) = attempt(null) { nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Delete) }
 
     fun renamePlaylist(p: Playlist, name: String) {
         val named = name.trim()
-        if (named.isNotEmpty()) viewModelScope.launch { runCatching { nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Rename(named)) } }
+        if (named.isNotEmpty()) attempt(null) { nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Rename(named)) }
     }
 
     /** What row [at] of [playlist], which holds [songs], offers to change (the core's `playlist_edits`); null for nothing. */
@@ -396,7 +396,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         val edits = dev.nori.music.ffi.library.playlistEdits(at.toUInt(), songs.size.toUInt(), editable(playlist))
         if (edits.isEmpty()) return null
         return RowEdits(edits) { edit ->
-            viewModelScope.launch { runCatching { nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Edit(songs.map { it.id }, at.toUInt(), edit)) } }
+            attempt(null) { nori.library.playlistChange(playlist, dev.nori.music.ffi.PlaylistChange.Edit(songs.map { it.id }, at.toUInt(), edit)) }
         }
     }
 

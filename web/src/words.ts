@@ -41,6 +41,7 @@ function serverProblem(error: unknown, signingIn = false): string | undefined {
         case 70: return t("The requested item wasn’t found on the server.");
         default: return e.detail || t("The Subsonic server rejected the request.");
       }
+    case "playlistReadOnly": return t("This playlist is read-only for your account.");
     case "parse": return t("The server didn’t return a valid Subsonic response. Check the server address.");
     case "storage": return t("Couldn’t access the browser’s saved data.");
   }
@@ -240,6 +241,7 @@ export const W = localized({
   addToFavorites: "Add to favorites",
   removeFromFavorites: "Remove from favorites",
   addToPlaylist: "Add to playlist",
+  playlistChangeFailed: (e: unknown) => serverProblem(e) || "Could not change the playlist.",
   newPlaylist: "New playlist",
   newPlaylistNamed: (name: string) => `New playlist "${name}"`,
   findOrName: "Find a playlist or name a new one",

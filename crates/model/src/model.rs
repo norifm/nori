@@ -490,6 +490,10 @@ pub struct Playlist {
     pub comment: Option<String>,
     pub owner: Option<String>,
     pub public: bool,
+    /// The source reports that the current account cannot edit this playlist.
+    #[serde(rename = "readonly", skip_serializing_if = "core::ops::Not::not")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub read_only: bool,
     pub song_count: u32,
     pub duration: u32,
     #[serde(deserialize_with = "opt_id")]

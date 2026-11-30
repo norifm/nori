@@ -319,13 +319,24 @@ impl Client {
             }
             self.flush_pending().await?;
         } else {
-            match self.send(endpoint, params.clone(), repeatable).await.and_then(|body| Ok(self.core.parse_status(body)?)) {
-                Ok(_) => {}
+            match self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable).await) {
+                Ok(()) => {}
                 Err(e) if e.nothing_sent() || (repeatable && e.outcome() != Outcome::Refused) => self.core.pending_add(endpoint, &params)?,
                 Err(e) => return Err(e),
             }
         }
         Ok(())
+    }
+
+    /// A refusal to change an existing playlist is final for that write.
+    fn write_status(&self, endpoint: &str, params: &[(String, String)], response: NetResult<Vec<u8>>) -> NetResult<()> {
+        let result = response.and_then(|body| self.core.parse_status(body).map(drop).map_err(NetError::from));
+        match result {
+            Err(NetError::Api { code: 50, .. } | NetError::Http { status: 403 })
+                if matches!(endpoint, "updatePlaylist" | "deletePlaylist")
+                    || (endpoint == "createPlaylist" && params.iter().any(|(key, _)| key == "playlistId")) => Err(NetError::PlaylistReadOnly),
+            result => result,
+        }
     }
 }
 
@@ -385,7 +396,7 @@ impl Client {
                 queued
             };
             for p in queued {
-                if let Err(e) = self.get(&p.endpoint, &p.params).await.and_then(|body| Ok(self.core.parse_status(body)?)) {
+                if let Err(e) = self.write_status(&p.endpoint, &p.params, self.get(&p.endpoint, &p.params).await) {
                     match e.outcome() {
                         Outcome::Offline => return Ok(()),
                         Outcome::Later => {
@@ -554,6 +565,36 @@ mod tests {
         assert!(matches!(block(c.write(Write::Star { kind: Starrable::Song, id: "1".into(), on: false })), Err(NetError::Api { code: 70, .. })));
         assert!(c.core.pending_list().unwrap().is_empty());
         assert!(c.core.cache_get("page:starred".into()).unwrap().is_some());
+    }
+
+    #[test]
+    fn playlist_permission_errors_refuse_the_change() {
+        const FORBIDDEN: &str = r#"{"subsonic-response":{"status":"failed","error":{"code":50,"message":"User not authorised for operation."}}}"#;
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let add = Write::AddToPlaylist { id: "1".into(), song_ids: vec!["s1".into()] };
+        for write in [
+            add.clone(),
+            Write::RemoveFromPlaylist { id: "1".into(), index: 0 },
+            Write::RenamePlaylist { id: "1".into(), name: "Road".into() },
+            Write::ReplacePlaylist { id: "1".into(), song_ids: vec!["s1".into()] },
+            Write::DeletePlaylist { id: "1".into() },
+        ] {
+            fake.answer(FORBIDDEN);
+            assert!(matches!(block(c.write(write)), Err(NetError::PlaylistReadOnly)));
+        }
+        fake.answers.lock().push_back(Ok((403, Vec::new())));
+        assert!(matches!(block(c.write(add.clone())), Err(NetError::PlaylistReadOnly)));
+        fake.answer(FORBIDDEN);
+        assert!(matches!(block(c.write(Write::CreatePlaylist { name: "Road".into(), song_ids: vec![] })), Err(NetError::Api { code: 50, .. })));
+        assert!(c.core.pending_list().unwrap().is_empty());
+
+        fake.fail(FailureKind::Connect);
+        block(c.write(add)).unwrap();
+        fake.answer(FORBIDDEN);
+        fake.answer(OK);
+        block(c.write(Write::Star { kind: Starrable::Song, id: "s1".into(), on: true })).unwrap();
+        assert_eq!(c.unsent().unwrap().dropped, 1);
+        assert!(c.core.pending_list().unwrap().is_empty(), "replay continues after the refused edit");
     }
 
     /// A request a proxy refuses as it stands (too long, not there) is refused again however often it is

@@ -42,6 +42,7 @@ fn net_failure(e: &NetError) -> Value {
         NetError::Transport { kind, detail } => json!({ "kind": "transport", "failureKind": format!("{kind:?}"), "detail": detail }),
         NetError::Http { status } => json!({ "kind": "http", "status": status, "detail": e.to_string() }),
         NetError::Api { code, reason } => json!({ "kind": "api", "apiCode": code, "detail": reason }),
+        NetError::PlaylistReadOnly => json!({ "kind": "playlistReadOnly" }),
         NetError::Parse { reason } => json!({ "kind": "parse", "detail": reason }),
         NetError::Db { reason } => json!({ "kind": "storage", "detail": reason }),
         NetError::LocalScan { reason } => json!({ "kind": "localScan", "detail": reason }),
@@ -608,7 +609,7 @@ impl Nori {
                 return Ok(());
             }
         }
-        pages::change(&client, change).await.map_err(error)
+        pages::change(&client, change).await
     }
 
     /// Reads a page (`{ kind, ... }`, see `pages::Ask`): its JSON.

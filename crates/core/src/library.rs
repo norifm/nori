@@ -166,11 +166,10 @@ impl Client {
             return Ok(mine.into_iter().map(|p| (p, None)).collect());
         }
         let pages = futures_util::future::join_all(mine.iter().map(|p| self.cached_or_fetched(Read::PlaylistById { id: p.id.clone() }))).await;
-        let held = pages.into_iter().map(|page| match page {
-            Ok(Some(Page::PlaylistPage { v })) => Some(v.songs),
-            _ => None,
-        });
-        Ok(mine.into_iter().zip(held).collect())
+        Ok(mine.into_iter().zip(pages).filter_map(|(p, page)| match page {
+            Ok(Some(Page::PlaylistPage { v })) => crate::menus::playlist_editable(&v.playlist, &user, playlists).then_some((p, Some(v.songs))),
+            _ => Some((p, None)),
+        }).collect())
     }
 }
 
@@ -507,8 +506,9 @@ pub(crate) mod tests {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         let list = |names: &str| format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{names}]}}}}}}"#);
         let road = r#"{"id":"1","name":"Road","owner":"u"}"#;
-        let theirs = r#"{"id":"2","name":"Theirs","owner":"someone"}"#;
-        let rain = r#"{"id":"3","name":"Rain","owner":"u"}"#;
+        let theirs = r#"{"id":"2","name":"Theirs","owner":"someone","public":true}"#;
+        let rain = r#"{"id":"3","name":"Rain","owner":"u","readonly":false}"#;
+        let smart = r#"{"id":"4","name":"Smart","owner":"u","readonly":true}"#;
         let songs = |id: &str, ids: &[&str]| {
             let entry: Vec<String> = ids.iter().map(|s| format!(r#"{{"id":"{s}","title":"{s}","isDir":false}}"#)).collect();
             format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"{id}","name":"p","entry":[{}]}}}}}}"#, entry.join(","))
@@ -516,16 +516,36 @@ pub(crate) mod tests {
         let seen = |c: &Arc<Client>| -> Vec<(String, Vec<String>, u32)> {
             block(c.clone().playlist_choices(vec![Song::only_id("s1".into()), Song::only_id("s2".into())])).unwrap().into_iter().map(|p| (p.playlist.name, p.adds.into_iter().map(|s| s.id).collect(), p.holds)).collect()
         };
-        fake.answer(&list(&format!("{road},{theirs}")));
+        fake.answer(&list(&format!("{road},{theirs},{smart}")));
         fake.answer(&songs("1", &["s1"]));
-        assert_eq!(seen(&c), [("Road".to_string(), vec!["s2".to_string()], 1)], "another user's playlist is not offered");
+        assert_eq!(seen(&c), [("Road".to_string(), vec!["s2".to_string()], 1)]);
+        assert_eq!(fake.asked().len(), 2, "only the editable playlist needs its tracks read");
         fake.answer(crate::client::tests::OK);
         block(c.write(Write::CreatePlaylist { name: "Rain".into(), song_ids: vec!["s1".into(), "s2".into()] })).unwrap();
-        fake.answer(&list(&format!("{road},{theirs},{rain}")));
+        fake.answer(&list(&format!("{road},{theirs},{smart},{rain}")));
         fake.answer(&songs("3", &["s1", "s2"]));
         let asked = fake.asked().len();
         assert_eq!(seen(&c), [("Road".to_string(), vec!["s2".to_string()], 1), ("Rain".to_string(), vec![], 2)]);
         assert_eq!(fake.asked().len(), asked + 2, "the list again and the new playlist; Road's songs are still fresh");
+    }
+
+    #[test]
+    fn a_read_only_playlist_is_still_browsable() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"1","owner":"u","public":true,"readonly":true,"entry":[{"id":"s1","title":"One","isDir":false}]}}}"#);
+        let read = Read::PlaylistById { id: "1".into() };
+        for _ in 0..2 {
+            let Some(Page::PlaylistPage { v }) = block(c.cached_or_fetched(read.clone())).unwrap() else { panic!("missing playlist") };
+            assert_eq!(v.songs[0].id, "s1");
+            assert!(v.playlist.public);
+            assert_eq!(v.playlist.owner.as_deref(), Some("u"));
+            assert!(!c.playlist_editable_in(&v.playlist, "u"));
+            let change = crate::sources::PlaylistChange::Add { songs: v.songs };
+            assert!(matches!(block(c.clone().playlist_change(v.playlist, change)), Err(crate::transport::NetError::PlaylistReadOnly)));
+        }
+        assert_eq!(fake.asked().len(), 1, "the cached answer retains the playlist's permissions");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"1","owner":"u"}]}}}"#);
+        assert!(block(c.playlist_choices(vec![Song::only_id("s2".into())])).unwrap().is_empty(), "the playlist detail marked it read-only");
     }
 
     const GENRES: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Rock","songCount":1,"albumCount":1}]}}}"#;

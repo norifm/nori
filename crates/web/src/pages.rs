@@ -138,7 +138,7 @@ impl nori_core::library::StarsShown for Unshown {
 }
 
 /// Asks the server for `change`; kept for later when offline.
-pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(), String> {
+pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(), JsValue> {
     use nori_core::client::{Starrable, Write};
     let w = match change {
         Change::CreatePlaylist { name, song_ids } => Write::CreatePlaylist { name, song_ids },
@@ -152,12 +152,12 @@ pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(
                 "song" => Starrable::Song,
                 "album" => Starrable::Album,
                 "artist" => Starrable::Artist,
-                _ => return Err(format!("no heart for {what}")),
+                _ => return Err(error(format!("no heart for {what}"))),
             };
-            return client.clone().star_in(source, kind, id, on, std::sync::Arc::new(Unshown)).await.map_err(|e| e.to_string());
+            return client.clone().star_in(source, kind, id, on, std::sync::Arc::new(Unshown)).await.map_err(net_error);
         }
     };
-    client.write(w).await.map_err(|e| e.to_string())
+    client.write(w).await.map_err(net_error)
 }
 
 /// A scope's name in the page's words to the worker: `everything`, `library`, `providers`.
@@ -460,7 +460,7 @@ pub(crate) fn playlist(core: &Core, p: &nori_core::Playlist, user: Option<&str>)
         if let Some(art) = p.cover_art.as_ref() {
             m.insert("cover".into(), Value::String(cover(core, art, 300)));
         }
-        m.insert("editable".into(), Value::Bool(user.is_some_and(|u| nori_core::menus::playlist_editable(p, u, true))));
+        m.insert("editable".into(), Value::Bool(p.mixed || user.is_some_and(|u| nori_core::menus::playlist_editable(p, u, core.rules_of(&p.source).is_some_and(|r| r.playlists)))));
         m.insert("pinned".into(), Value::Bool(nori_core::browse::playlist_pinned(&core.session.settings, &p.id)));
         m.insert("remote".into(), Value::Bool(nori_core::is_provider_id(&p.id)));
     }

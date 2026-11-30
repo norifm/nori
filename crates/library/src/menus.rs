@@ -393,10 +393,10 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool) -
 
 /// Whether the profile, signed in as `user`, may change `playlist`: add songs to it, remove them, rename
 /// and delete it. Only where its `playlists` can be changed ([`crate::browse::ProfileRules::playlists`]),
-/// and only the account's own: not a provider's, nor one another user shares or made.
+/// and only for writable playlists that belong to the account or have no owner listed.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn playlist_editable(playlist: &Playlist, user: &str, playlists: bool) -> bool {
-    playlists && !is_provider_id(&playlist.id) && playlist.owner.as_deref().is_none_or(|o| o.eq_ignore_ascii_case(user))
+    playlists && !playlist.read_only && !is_provider_id(&playlist.id) && playlist.owner.as_deref().is_none_or(|o| o.eq_ignore_ascii_case(user))
 }
 
 /// A change a song row of the account's own playlist offers.

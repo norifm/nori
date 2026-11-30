@@ -742,11 +742,12 @@ class PageController: TablePage {
         case "playlist": kind = NORI_PAGE_PLAYLIST
         default: return
         }
-        // The download entries need the songs (stored, else the server's): read off the main thread.
+        // Read the songs and playlist permissions off the main thread.
         DispatchQueue.global(qos: .userInitiated).async {
-            let downloads: Result<[[String: Int]], BridgeFailure> = item.external || !Core.shared.rules.downloads
-                ? .success([])
-                : item.ref.withCString { takeAction(nori_ios_collection_download_entries(kind, $0)) }
+            let offersDownloads = !item.external && Core.shared.rules.downloads
+            let menu: Result<[String: Any], BridgeFailure> = offersDownloads || kind == NORI_PAGE_PLAYLIST
+                ? item.ref.withCString { takeAction(nori_ios_collection_menu(kind, $0)) }
+                : .success([:])
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 let sheet = Sheet(item.title, item.subtitle.isEmpty ? nil : item.subtitle, cover: item.cover)
@@ -756,10 +757,15 @@ class PageController: TablePage {
                 sheet.add(Say.shuffle, glyph: Glyph.draw(Iconoir.shuffle, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 1) } }
                 sheet.add(Say.playNext, glyph: Glyph.draw(Iconoir.playlistPlay, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 1) } }
                 sheet.add(Say.addToQueue, glyph: Glyph.draw(Iconoir.playlist, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 0) } }
-                switch downloads {
-                case .success(let entries):
-                    PageController.add(entries, to: sheet, from: self) { act in
-                        item.ref.withCString { takeAction(nori_ios_collection_download_act(kind, $0, act)) }
+                switch menu {
+                case .success(let actions):
+                    if offersDownloads, let entries = actions["downloads"] as? [[String: Int]] {
+                        PageController.add(entries, to: sheet, from: self) { act in
+                            item.ref.withCString { takeAction(nori_ios_collection_download_act(kind, $0, act)) }
+                        }
+                    }
+                    if actions["editable"] as? Bool == true {
+                        sheet.add(Say.deleteNamed(item.title), glyph: Glyph.draw(Iconoir.trash, 20), destructive: true) { [weak self] in self?.delete(playlist: item) }
                     }
                 case .failure(let error):
                     Toast.show(Say.failure(error, during: Say.couldNotLoadSongs))
@@ -769,9 +775,6 @@ class PageController: TablePage {
                     sheet.add(on ? Say.removeFromFavorites : Say.addToFavorites, glyph: Glyph.draw(on ? Iconoir.seal : Iconoir.sealOutline, 20)) {
                         Core.shared.favorite(item, !on)
                     }
-                }
-                if kind == NORI_PAGE_PLAYLIST {
-                    sheet.add(Say.deleteNamed(item.title), glyph: Glyph.draw(Iconoir.trash, 20), destructive: true) { [weak self] in self?.delete(playlist: item) }
                 }
                 sheet.show(from: self)
             }

@@ -1,7 +1,7 @@
 // Menus: a song's (the core's `song_menu`, worded and done here), a card's, adding to a playlist, a
 // playlist's name. What each does is the core's; this offers it.
 
-import { ask } from "../rpc";
+import { ask, Elsewhere } from "../rpc";
 import { W } from "../words";
 import { library } from "./library.svelte";
 import { player } from "./player.svelte";
@@ -74,11 +74,21 @@ async function jamWith(kind: Whole, id: string) {
   }
 }
 
+/** Whether the playlist change went through. */
+export async function changePlaylist(change: Record<string, unknown>): Promise<boolean> {
+  try {
+    await library.change(change);
+    return true;
+  } catch (e) {
+    if (!(e instanceof Elsewhere)) ui.say(W.playlistChangeFailed(e));
+    return false;
+  }
+}
+
 /** Deletes playlist `id` (called `name`) once asked whether to; whether it was. */
 export async function deletePlaylist(id: string, name: string): Promise<boolean> {
   if (!(await ui.confirm(W.deleteConfirm(name), W.deleteLine, W.delete))) return false;
-  await library.change({ kind: "deletePlaylist", id });
-  return true;
+  return changePlaylist({ kind: "deletePlaylist", id });
 }
 
 /** Asks for a name and makes a playlist of `songIds` called that. */

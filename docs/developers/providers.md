@@ -257,6 +257,11 @@ kept whole, with its source, and is never indexed. They come first in the Playli
 - `Client::playlist_create` keeps a new playlist where `Client::new_playlist_in` says: in the songs' one
   source when it makes playlists, else as nori's own.
 
+The picker and playlist actions use `menus::playlist_editable`. The Subsonic provider reads
+`readonly` from both `getPlaylists` and `getPlaylist`. The core keeps read-only playlists available
+for browsing and playback. When a server returns Subsonic error 50 or HTTP 403 for an existing
+playlist change, the provider returns `NetError::PlaylistReadOnly` so clients can explain the refusal.
+
 ### Songs in the queue
 
 A queued song is its key: `ItemKey`, its source and its id (`crates/player/src/key.rs`). The playlist's

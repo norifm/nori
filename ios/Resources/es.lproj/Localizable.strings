@@ -508,6 +508,7 @@
 "This iPod" = "Este iPod";
 "This isn’t a .p12 certificate with its key." = "Esto no es un certificado .p12 con su llave.";
 "This jam has ended" = "La Jam ha terminado";
+"This playlist is read-only for your account." = "Esta lista es de solo lectura para tu cuenta.";
 "This profile" = "Este perfil";
 "This profile doesn't pair: devices signed in to one server find each other." = "Este perfil no se puede vincular. Los dispositivos conectados al mismo servidor se detectan entre sí.";
 "This server does not support the nori jam relay." = "Este servidor no admite Jams remotas de nori.";

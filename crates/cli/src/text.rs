@@ -1167,6 +1167,7 @@ pub fn net_error(e: &NetError) -> String {
         NetError::Api { code: 40, .. } => tr("Wrong user name or password."),
         NetError::Api { code: 41, .. } => tr("This server does not support token authentication."),
         NetError::Api { code: 50, .. } => tr("This user is not allowed to do that."),
+        NetError::PlaylistReadOnly => tr("This playlist is read-only for your account."),
         NetError::Api { reason, .. } => return reason.clone(),
         NetError::Parse { .. } => tr("That address answered, but not like a Subsonic server. Check the URL (and any reverse-proxy path)."),
         NetError::Db { reason } => return tr("database: {reason}").replace("{reason}", &reason.to_string()),
