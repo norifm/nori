@@ -65,6 +65,11 @@ impl CacheOrder {
         keys
     }
 
+    /// `key` is no longer cached.
+    pub fn forget(&mut self, key: &str) {
+        self.used.remove(key);
+    }
+
     /// The cache was emptied.
     pub fn clear(&mut self) {
         self.used.clear();
@@ -269,39 +274,44 @@ impl Store {
 
     /// Sets the cache limit, evicting what is over it.
     pub fn set_limit(&self, limit: u64) {
-        self.held.lock().limit = limit;
-        self.trim(0);
+        let mut h = self.held.lock();
+        h.limit = limit;
+        self.trim(&mut h, 0);
     }
 
     /// Drops the cached `keys` (e.g. a song now downloaded).
     pub fn drop_cached(&self, keys: &[String]) {
+        let mut h = self.held.lock();
         for k in keys {
-            self.remove(k);
+            self.remove(&mut h, k);
         }
     }
 
     /// Drops every cached copy of song `id`, at any quality (`<id>:<quality>` keys): the order knows them
     /// all once the cache was counted, without listing the folder.
     pub fn drop_copies(&self, id: &ItemKey) {
-        self.counted();
+        let mut h = self.held.lock();
+        self.count(&mut h);
         let keys = self.order.lock().copies(id);
         for k in keys {
-            self.remove(&k);
+            self.remove(&mut h, &k);
         }
     }
 
     /// Empties the stream cache; downloads stay.
     pub fn clear_cache(&self) {
+        let mut h = self.held.lock();
+        self.count(&mut h);
         for (k, _) in self.entries() {
-            self.remove(&k);
+            if self.remove(&mut h, &k) {
+                self.order.lock().forget(&k);
+            }
         }
-        self.order.lock().clear();
-        self.held.lock().bytes = Some(0);
     }
 
     /// Bytes the stream cache holds.
     pub fn cache_bytes(&self) -> u64 {
-        self.counted()
+        self.count(&mut self.held.lock())
     }
 
     /// Bytes the finished downloads of songs `ids` hold, counted from disk. Every profile's downloads share
@@ -320,54 +330,62 @@ impl Store {
         .collect()
     }
 
+    // The stream folder's entries change only under `held`'s lock, with their count, so no change lands
+    // between a listing and the count made from it.
+
     /// The cache's size, counted from disk on first use (seeding the order with what is there).
-    fn counted(&self) -> u64 {
-        if let Some(b) = self.held.lock().bytes {
+    fn count(&self, h: &mut Held) -> u64 {
+        if let Some(b) = h.bytes {
             return b;
         }
         let entries = self.entries();
-        let keys: Vec<String> = entries.iter().map(|e| e.0.clone()).collect();
-        self.order.lock().seed(keys.iter().map(String::as_str));
-        let total = entries.iter().map(|e| e.1).sum();
-        let mut h = self.held.lock();
-        *h.bytes.get_or_insert(total)
+        self.order.lock().seed(entries.iter().map(|e| e.0.as_str()));
+        *h.bytes.insert(entries.iter().map(|e| e.1).sum())
     }
 
-    fn remove(&self, key: &str) {
-        let p = self.stream_path(key);
-        let Ok(len) = fs::metadata(&p).map(|m| m.len()) else { return };
-        if fs::remove_file(&p).is_ok() {
-            if let Some(b) = self.held.lock().bytes.as_mut() {
-                *b = b.saturating_sub(len);
-            }
+    /// Removes `key`'s entry; whether there was one.
+    fn remove(&self, h: &mut Held, key: &str) -> bool {
+        let Some(len) = self.remove_file(key) else { return false };
+        if let Some(b) = h.bytes.as_mut() {
+            *b = b.saturating_sub(len);
         }
+        true
+    }
+
+    /// Removes `key`'s file, leaving the count to the caller; its length if it was there.
+    fn remove_file(&self, key: &str) -> Option<u64> {
+        let p = self.stream_path(key);
+        let len = fs::metadata(&p).ok()?.len();
+        fs::remove_file(&p).ok().map(|_| len)
     }
 
     /// Accounts `added` bytes and evicts whole songs until the cache fits.
-    fn trim(&self, added: u64) {
-        let total = self.counted();
-        let limit = {
-            let mut h = self.held.lock();
-            let b = h.bytes.get_or_insert(total);
-            *b += added;
-            if *b <= h.limit {
-                return;
-            }
-            h.limit
-        };
-        self.order.lock().trim(limit as i64, || self.held.lock().bytes.map_or(0, |b| b as i64), |key| self.remove(key));
+    fn trim(&self, h: &mut Held, added: u64) {
+        let bytes = std::cell::Cell::new(self.count(h) + added);
+        if bytes.get() > h.limit {
+            let removed = |key: &str| {
+                if let Some(len) = self.remove_file(key) {
+                    bytes.set(bytes.get().saturating_sub(len));
+                }
+            };
+            self.order.lock().trim(h.limit as i64, || bytes.get() as i64, removed);
+        }
+        h.bytes = Some(bytes.get());
     }
 
     /// `key` is fully written: turns the part into an entry.
     fn finished(&self, key: &str, part: &Path, len: u64) -> bool {
-        // Count first, so the new entry is counted once.
-        self.counted();
-        if fs::rename(part, self.stream_path(key)).is_err() {
-            let _ = fs::remove_file(part);
-            return false;
+        {
+            let mut h = self.held.lock();
+            // Count first, so the new entry is counted once.
+            self.count(&mut h);
+            if fs::rename(part, self.stream_path(key)).is_err() {
+                let _ = fs::remove_file(part);
+                return false;
+            }
+            self.order.lock().touch(key);
+            self.trim(&mut h, len);
         }
-        self.order.lock().touch(key);
-        self.trim(len);
         for told in self.whole.lock().iter() {
             told();
         }
@@ -638,5 +656,32 @@ mod tests {
         assert!(s.cached("d:0").is_some(), "the latest used stays");
         s.clear_cache();
         assert_eq!(s.cache_bytes(), 0);
+    }
+
+    /// Clearing the cache while songs finish leaves the count true to the disk, and everything left can
+    /// still be evicted.
+    #[test]
+    fn clearing_while_songs_finish_keeps_the_count() {
+        let d = dir("store-clear-race");
+        let s = Store::open(d.path(), 1 << 30).unwrap();
+        let on_disk = |s: &Store| s.entries().iter().map(|e| e.1).sum::<u64>();
+        for round in 0..300 {
+            let writer = {
+                let s = s.clone();
+                std::thread::spawn(move || {
+                    for i in 0..20 {
+                        put(&s, &format!("{round}-{i}:0"), 100);
+                    }
+                })
+            };
+            for _ in 0..20 {
+                s.clear_cache();
+            }
+            writer.join().unwrap();
+            assert_eq!(s.cache_bytes(), on_disk(&s), "round {round}");
+            s.set_limit(0);
+            assert_eq!(on_disk(&s), 0, "round {round}: every entry left is in the order");
+            s.set_limit(1 << 30);
+        }
     }
 }
