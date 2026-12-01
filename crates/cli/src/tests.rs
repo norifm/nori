@@ -462,7 +462,7 @@ fn the_library_has_its_places_and_orders() {
     a.go(View::Albums);
     assert!(a.cmds.contains(&Cmd::Load(Req::DownloadsSize)));
     a.handle(Msg::Data(Req::DownloadsSize, Ok(Data::DownloadsSize(511 * 1024 * 1024))));
-    let albums = vec![Album { artist_id: Some("ar-a".into()), artist: "Ann".into(), ..album("al-1", "First") }, Album { artist_id: Some("ar-a".into()), artist: "Ann".into(), ..album("al-2", "Second") }, Album { artist_id: Some("ar-b".into()), artist: "Bo".into(), ..album("al-3", "Third") }];
+    let albums = vec![Album { artist_id: Some("ar-a".into()), artist: "Ann".into(), ..album("al-1", "First") }, Album { artist_id: Some("ar-a".into()), artist: "Ann".into(), ..album("al-2", "Second") }, Album { artist_id: Some("ar-b".into()), artist: "Bo".into(), source: Some("tube".into()), ..album("al-3", "Third") }];
     a.handle(Msg::Data(albums_req(), Ok(Data::Albums(albums.clone()))));
     let s = draw(&mut a, 120, 30);
     dump("library", &s);
@@ -497,11 +497,11 @@ fn the_library_has_its_places_and_orders() {
     let ann = lines.iter().position(|l| l.trim_start().starts_with("Ann")).unwrap_or_else(|| panic!("{s}"));
     assert!(lines[ann].ends_with("2 albums") && lines[ann + 1].contains("  First") && lines[ann + 2].contains("  Second") && lines[ann + 3].trim_start().starts_with("Bo"), "{s}");
     assert!(s.contains("Sort by  Artist"), "{s}");
-    // An artist's line opens the artist.
+    // An artist's line opens the artist, in the source of their albums.
     a.library.albums_sel.at = a.library_lines().iter().position(|l| *l == crate::app::LibLine::Shelf(2)).unwrap();
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
-    assert!(a.cmds.contains(&Cmd::Load(Req::Artist("ar-b".into(), None))), "{:?}", a.cmds);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Artist("ar-b".into(), Some("tube".into())))), "{:?}", a.cmds);
     // *: only the favorites, in the order chosen; another order keeps them so.
     a.go(View::Albums);
     key(&mut a, KeyCode::Char('*'));

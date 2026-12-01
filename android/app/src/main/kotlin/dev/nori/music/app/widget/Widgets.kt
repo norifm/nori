@@ -197,6 +197,8 @@ object Widgets {
     const val ACTION_PLAY = "dev.nori.music.widget.PLAY"
     private const val EXTRA_KIND = "kind"
     private const val EXTRA_ID = "id"
+    /** The merged source the page is read from; none for the profile's own. */
+    private const val EXTRA_SOURCE = "source"
 
     /** Whether the queue is the one page [origin] started (nori-queue `playlist_from`), playing or paused. */
     fun playsFrom(context: Context, origin: PageOrigin): Boolean = runCatching { Nori.get(context).session.playlistFrom(PageQueue(origin)) }.getOrDefault(false)
@@ -207,11 +209,11 @@ object Widgets {
      * broadcast from a widget may not open the app, so the choice cannot wait for the tap. The shelves are
      * drawn again when the queue changes ([queueMoved]).
      */
-    fun playOrOpen(context: Context, provider: Class<*>, origin: PageOrigin): PendingIntent =
+    fun playOrOpen(context: Context, provider: Class<*>, origin: PageOrigin, source: String? = null): PendingIntent =
         if (playsFrom(context, origin)) open(context, "player")
         else PendingIntent.getBroadcast(
-            context, "${origin.kind}:${origin.id}".hashCode(),
-            Intent(context, provider).setAction(ACTION_PLAY).putExtra(EXTRA_KIND, origin.kind.name).putExtra(EXTRA_ID, origin.id),
+            context, "${origin.kind}:${origin.id}:$source".hashCode(),
+            Intent(context, provider).setAction(ACTION_PLAY).putExtra(EXTRA_KIND, origin.kind.name).putExtra(EXTRA_ID, origin.id).putExtra(EXTRA_SOURCE, source),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
@@ -224,12 +226,13 @@ object Widgets {
     /**
      * Plays page [origin] from its first song, as its Play does: an album's songs, or a mix's draw. Nothing
      * when its queue is already the one playing. The player connects to the service for it if it has to.
+     * An album is read from [source], the merged source it came from.
      */
-    suspend fun play(context: Context, origin: PageOrigin) {
+    suspend fun play(context: Context, origin: PageOrigin, source: String? = null) {
         if (playsFrom(context, origin)) return
         val nori = Nori.get(context)
         val songs = when (origin.kind) {
-            OriginKind.ALBUM -> nori.library.album(origin.id).first().songs
+            OriginKind.ALBUM -> nori.library.album(origin.id, source).first().songs
             OriginKind.PLAYLIST -> nori.library.playlist(origin.id, dev.nori.music.ffi.PlaylistAt.Source(null)).first().songs
             OriginKind.MIX -> dev.nori.music.app.vm.MixStore.songs(nori, origin.id)
             else -> emptyList()
@@ -242,7 +245,7 @@ object Widgets {
         val origin = originOf(intent) ?: return
         val pending = receiver.goAsync()
         scope.launch {
-            try { kotlinx.coroutines.withTimeoutOrNull(9_000) { runCatching { play(context.applicationContext, origin) } } } finally { pending.finish() }
+            try { kotlinx.coroutines.withTimeoutOrNull(9_000) { runCatching { play(context.applicationContext, origin, intent.getStringExtra(EXTRA_SOURCE)) } } } finally { pending.finish() }
         }
     }
 

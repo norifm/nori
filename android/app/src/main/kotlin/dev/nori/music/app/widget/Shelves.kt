@@ -173,7 +173,7 @@ class AlbumsWidget : NoriWidget() {
             if (drawn.size < want && nori.settings.value.loggedIn) {
                 val more = withTimeoutOrNull(15_000) { runCatching { library.featuredAlbums(want) }.getOrNull() }
                 if (nori.settings.value.activeServerId != profile || drawnFor != profile) return emptyList()
-                if (more != null) drawn = (drawn + more.filter { a -> drawn.none { it.id == a.id } }).take(maxOf(want, drawn.size))
+                if (more != null) drawn = (drawn + more.filter { a -> drawn.none { it.id == a.id && it.source == a.source } }).take(maxOf(want, drawn.size))
             }
             return drawn.take(want)
         }
@@ -209,7 +209,7 @@ class AlbumsWidget : NoriWidget() {
                     v.setImageViewBitmap(cell, tiles[i])
                     if (a != null) {
                         v.setContentDescription(cell, a.name)
-                        v.setOnClickPendingIntent(cell, Widgets.playOrOpen(context, AlbumsWidget::class.java, PageOrigin(OriginKind.ALBUM, a.id)))
+                        v.setOnClickPendingIntent(cell, Widgets.playOrOpen(context, AlbumsWidget::class.java, PageOrigin(OriginKind.ALBUM, a.id), a.source))
                     }
                 }
                 AppWidgetManager.getInstance(context).updateAppWidget(id, v)

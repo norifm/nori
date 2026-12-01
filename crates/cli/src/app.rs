@@ -4445,7 +4445,7 @@ impl App {
         // An artist's shelf stands for the artist, as its line opens their page.
         let shelf = |start: usize| {
             let a = l.albums.ready()?.get(start)?;
-            Some(Item::Artist(Artist { id: a.artist_id.clone()?, name: a.artist.clone(), ..Default::default() }))
+            Some(Item::Artist(Artist { id: a.artist_id.clone()?, name: a.artist.clone(), source: a.source.clone(), ..Default::default() }))
         };
         match self.view {
             View::Home => self.home.item(),
