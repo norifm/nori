@@ -1,0 +1,48 @@
+name: Android app tests
+on:
+  workflow_call:
+    inputs:
+      source:
+        required: true
+        type: string
+permissions:
+  contents: read
+env:
+  RUSTC_WRAPPER: ''
+  CARGO_BUILD_JOBS: '4'
+jobs:
+  debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+      - uses: ./.github/actions/apt
+        with:
+          packages: ffmpeg
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-debug
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - uses: ./.github/actions/android-toolchain
+      - run: tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64
+      - run: sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          NORI_E2E_SERVER: local
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install android/app/build/outputs/apk/debug/app-debug.apk
+            tools/android-startup.sh
+            tools/feature-e2e.sh --only search
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: android-test-failures
+          path: build/e2e/
+          if-no-files-found: ignore

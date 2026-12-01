@@ -48,7 +48,7 @@ jobs:
           {
             echo "rust=$(touches "$shared|$read_by_rust")"
             echo "web=$(touches "$shared|^web/")"
-            echo "android=$(touches "$shared|^(android/|gradle|gradlew|build\.gradle\.kts|settings\.gradle\.kts)")"
+            echo "android=$(touches "$shared|^(android/|gradle|gradlew|build\.gradle\.kts|settings\.gradle\.kts|tools/(android-startup|app|feature-e2e|smoke|e2e-lib|ui-dump|dev-server)\.sh|tools/(dev-user|lying-proxy)\.py|tools/UiDump\.java)")"
             if [ "$(touches '^(ios/|tools/ipod\.sh|tools/ios-build/)')" = true ] || [ -z "$crates" ] || grep -qE '(^| )nori-ios( |$)' <<< "$crates"; then
               echo ipod=true
             else
@@ -141,16 +141,9 @@ jobs:
   android:
     needs: changes
     if: needs.changes.outputs.android == 'true'
-    timeout-minutes: 40
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: android-debug
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - uses: ./.github/actions/android-toolchain
-      - run: ./gradlew :app:compileDebugKotlin :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=arm64-v8a
+    uses: ./.github/workflows/android-tests.yml
+    with:
+      source: ${{ github.sha }}
   # The iPod's Swift is compiled only here and by the release builds.
   ipod:
     needs: changes

@@ -1053,6 +1053,7 @@ if want sheets; then section "a sheet over the sideways player, the shade pulled
 fi
 
 if want search; then section "search: the keyboard's Search key, the kind chips and Back"
+  search_since=$(device_now)
   # What the page holds and in what order is the core's, tested in Rust; the field's keyboard action,
   # the chips' taps and Back through the activity's dispatcher are Compose's.
   "$app" open search >/dev/null
@@ -1063,6 +1064,10 @@ if want search; then section "search: the keyboard's Search key, the kind chips 
   check "the field takes the keyboard" wait_until 10 field_focused
   fill_field "long track"
   check "the answer comes with its top result" wait_until 20 on_screen 'text="Top result"'
+  fill_field "lossless song"
+  check "the newer answer replaces the old result" wait_until 20 on_screen 'text="Lossless Song"'
+  fill_field "long track"
+  check "the broader answer comes back" wait_until 20 on_screen 'text="Top result"'
   "$here/ui-dump.sh" --ime-enter >/dev/null
   keyboard_away() { adb shell dumpsys input_method | grep -q "mInputShown=false"; }
   check "the keyboard's Search key puts the keyboard away" wait_until 10 keyboard_away
@@ -1075,6 +1080,7 @@ if want search; then section "search: the keyboard's Search key, the kind chips 
   check "Back again clears the search" wait_until 10 off_screen 'text="Top result"'
   check "and the query sent is a recent search" wait_until 10 on_screen 'text="Recent searches"'
   check "named as it was sent" on_screen 'text="long track"'
+  check "search refreshes leave the app running" test "$(dropbox_since data_app_crash "$search_since")" = 0
   "$app" open home >/dev/null
 fi
 

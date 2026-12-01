@@ -25,10 +25,18 @@ Run the tiers that match your change:
 
 ### What CI runs
 
-On a push, CI runs only the jobs the push can affect. For the Rust tests, `tools/affected.py` picks the
-crates you changed and the crates that depend on them. A change to `Cargo.*`, `vendor/`, `wit/`,
-`.cargo/`, `.config/` or `.github/` runs every test. The Android job compiles the Kotlin and runs its unit
-tests. It does not run device checks.
+On a push, CI runs the jobs that can change. For Rust, `tools/affected.py` picks the changed crates
+and their dependents. Changes to `Cargo.*`, `vendor/`, `wit/`, `.cargo/`, `.config/` or `.github/`
+run all Rust tests.
+
+Android CI runs the Kotlin unit tests and opens the debug APK on an API 36 emulator. The search
+check replaces one visible result set with another. It exercises Compose's list rendering while
+the results change.
+
+The Full release workflow runs the search check against the selected commit. It also opens the
+signed x86_64 APK on API 26, 32, and 36 emulators before it assembles a release.
+`tools/android-startup.sh` checks the Activity, its first frame, and the Android crash and ANR logs.
+These checks run after Android loads the APK, where Rust tests cannot reach.
 
 ## Run the Rust tests
 

@@ -68,8 +68,10 @@ public final class UiDump {
         Object connection = Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
         Constructor<UiAutomation> constructor = UiAutomation.class.getConstructor(android.os.Looper.class, connectionType);
         UiAutomation automation = constructor.newInstance(thread.getLooper(), connection);
+        boolean connected = false;
         try {
             UiAutomation.class.getMethod("connect", int.class).invoke(automation, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            connected = true;
             Semaphore changed = new Semaphore(0);
             automation.setOnAccessibilityEventListener(event -> changed.release());
             android.accessibilityservice.AccessibilityServiceInfo info = automation.getServiceInfo();
@@ -136,8 +138,11 @@ public final class UiDump {
             xml.endDocument();
             xml.flush();
         } finally {
-            UiAutomation.class.getMethod("disconnect").invoke(automation);
-            thread.quitSafely();
+            try {
+                if (connected) UiAutomation.class.getMethod("disconnect").invoke(automation);
+            } finally {
+                thread.quitSafely();
+            }
         }
     }
 }

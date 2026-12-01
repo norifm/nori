@@ -129,6 +129,46 @@ jobs:
             android-release/*.apk
             android-release/SHA256SUMS
           if-no-files-found: error
+  android-search:
+    needs: resolve
+    uses: ./.github/workflows/android-tests.yml
+    with:
+      source: ${{ needs.resolve.outputs.sha }}
+  android-startup:
+    name: Start signed APK on Android API ${{ matrix.api }}
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 32, 36]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: android
+          path: android-release
+      - run: sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          NORI_E2E_SERVER: local
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install android-release/*-x86_64.apk
+            tools/android-startup.sh
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: android-startup-api-${{ matrix.api }}
+          path: build/e2e/
+          if-no-files-found: ignore
   ipod:
     needs: resolve
     runs-on: ubuntu-22.04
@@ -181,7 +221,7 @@ jobs:
       - run: tools/with-resource.py build cargo test -j4 --workspace
   release:
     name: Assemble release
-    needs: [resolve, hosts, android, ipod, test]
+    needs: [resolve, hosts, android, android-startup, android-search, ipod, test]
     runs-on: ubuntu-22.04
     defaults:
       run:
