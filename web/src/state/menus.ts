@@ -6,31 +6,32 @@ import { W } from "../words";
 import { library } from "./library.svelte";
 import { player } from "./player.svelte";
 import { remote } from "./remote.svelte";
-import { go, route } from "./route.svelte";
+import { go, itemHref, route } from "./route.svelte";
 import { pointer, ui, type Anchor, type Head, type Item } from "./ui.svelte";
-import type { MenuAction, PlaylistChoice, Song, Whole } from "./types";
+import type { Kept, MenuAction, PlaylistChoice, PlaylistAt, Song, SongAt, Whole } from "./types";
 
 /** Picks a playlist for `songs`, or makes a new one with them there. */
 export async function addToPlaylist(songs: Song[]) {
-  const songIds = songs.map((s) => s.id);
+  const at: SongAt[] = songs.map((s) => ({ id: s.id, source: s.source ?? null }));
   ui.open = null;
-  const picking = (ui.picking = { songIds, choices: null });
-  const choices = await ask<string>("playlist_choices", JSON.stringify(songIds)).then((j) => JSON.parse(j) as PlaylistChoice[], () => []);
-  if (ui.picking === picking) ui.picking = { songIds, choices };
+  const picking = (ui.picking = { songs: at, choices: null });
+  const choices = await ask<string>("playlist_choices", JSON.stringify(at)).then((j) => JSON.parse(j) as PlaylistChoice[], () => []);
+  if (ui.picking === picking) ui.picking = { songs: at, choices };
 }
 
 /** An album's, playlist's, artist's or mix's card menu, opening `at`, as the desktop's: play it, play it
  * next, add it to the queue, start a jam with it where one can start, and for a playlist the account may
  * change (`editable`), delete it. */
-export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, editable = false) {
+export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, editable = false, kept: Kept = {}) {
+  const { source, mixed = false } = kept;
   ui.menu(
     head,
     [[
-      { label: W.play, icon: "play", run: () => player.playWhole(kind, id, false) },
-      { label: W.playNext, icon: "playlist-play", run: () => player.queueWhole(kind, id, true) },
-      { label: W.addToQueue, icon: "playlist", run: () => player.queueWhole(kind, id, false) },
-      ...(remote.jam?.start === "Offered" ? [{ label: W.startJam, icon: "community", run: () => jamWith(kind, id) }] : []),
-      ...(editable ? [{ label: W.deletePlaylist, icon: "trash", run: () => deletePlaylist(id, head.title) }] : []),
+      { label: W.play, icon: "play", run: () => player.playWhole(kind, id, false, source, mixed) },
+      { label: W.playNext, icon: "playlist-play", run: () => player.queueWhole(kind, id, true, source, mixed) },
+      { label: W.addToQueue, icon: "playlist", run: () => player.queueWhole(kind, id, false, source, mixed) },
+      ...(remote.jam?.start === "Offered" ? [{ label: W.startJam, icon: "community", run: () => jamWith(kind, id, kept) }] : []),
+      ...(editable ? [{ label: W.deletePlaylist, icon: "trash", run: () => deletePlaylist({ id, source, mixed }, head.title) }] : []),
     ]],
     at,
   );
@@ -38,10 +39,10 @@ export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, edita
 
 const WHOLES: readonly string[] = ["album", "artist", "playlist", "mix"] satisfies Whole[];
 
-/** What makes an element album, artist, playlist or mix `id`: a right click on it opens its menu
- * ([`itemMenu`]), with `head` at the menu's head. Spread on the element. */
-export const itemMark = (kind: Whole, id: string, head: Head, editable = false) => ({
-  "data-item": `${kind}/${encodeURIComponent(id)}`,
+/** What makes an element album, artist, playlist or mix `id`, kept where `kept` says: a right click on it
+ * opens its menu ([`itemMenu`]), with `head` at the menu's head. Spread on the element. */
+export const itemMark = (kind: Whole, id: string, head: Head, editable = false, kept: Kept = {}) => ({
+  "data-item": itemHref(kind, id, kept.source, kept.mixed).slice(2),
   "data-title": head.title,
   "data-line": head.line ?? "",
   "data-cover": head.cover ?? "",
@@ -54,17 +55,19 @@ export const itemMark = (kind: Whole, id: string, head: Head, editable = false) 
 export function itemMenu(e: MouseEvent) {
   const t = (e.target as Element | null)?.closest?.("[data-item], a[href^='#/']");
   if (!(t instanceof HTMLElement)) return;
-  const [kind = "", id = ""] = (t.dataset.item ?? t.getAttribute("href")!.replace(/^#\//, "")).split("/");
+  // The item's address, as `itemHref` writes it: its source after its id, or `~` for nori's own.
+  const [kind = "", id = "", at = ""] = (t.dataset.item ?? t.getAttribute("href")!.replace(/^#\//, "")).split("/");
   if (!WHOLES.includes(kind) || !id) return;
   e.preventDefault();
   e.stopPropagation();
   const head = { title: t.dataset.title ?? t.textContent?.trim() ?? "", line: t.dataset.line || undefined, cover: t.dataset.cover || undefined };
-  wholeMenu(kind as Whole, decodeURIComponent(id), head, pointer(e), t.dataset.editable !== undefined);
+  const kept: Kept = at === "~" ? { mixed: true } : at ? { source: decodeURIComponent(at) } : {};
+  wholeMenu(kind as Whole, decodeURIComponent(id), head, pointer(e), t.dataset.editable !== undefined, kept);
 }
 
 /** Plays album, playlist, artist or mix `id` and opens a jam around it, as a song's Start jam does. */
-async function jamWith(kind: Whole, id: string) {
-  if (!(await player.playWhole(kind, id, false))) return;
+async function jamWith(kind: Whole, id: string, kept: Kept) {
+  if (!(await player.playWhole(kind, id, false, kept.source, kept.mixed))) return;
   try {
     await remote.act(() => ask("jam_open"));
     await player.refresh();
@@ -85,16 +88,16 @@ export async function changePlaylist(change: Record<string, unknown>): Promise<b
   }
 }
 
-/** Deletes playlist `id` (called `name`) once asked whether to; whether it was. */
-export async function deletePlaylist(id: string, name: string): Promise<boolean> {
+/** Deletes `playlist` (called `name`) where it is kept, once asked whether to; whether it was. */
+export async function deletePlaylist(playlist: PlaylistAt, name: string): Promise<boolean> {
   if (!(await ui.confirm(W.deleteConfirm(name), W.deleteLine, W.delete))) return false;
-  return changePlaylist({ kind: "deletePlaylist", id });
+  return changePlaylist({ kind: "deletePlaylist", playlist });
 }
 
-/** Asks for a name and makes a playlist of `songIds` called that. */
-export async function newPlaylist(songIds: string[] = []) {
+/** Asks for a name and makes a playlist called that, with nothing in it. */
+export async function newPlaylist() {
   const name = await ui.ask(W.newPlaylist);
-  if (name) await library.change({ kind: "createPlaylist", name, songIds });
+  if (name) await library.change({ kind: "createPlaylist", name, songs: [] });
 }
 
 /** The sleep timer's choices; the timer itself is the core's. */

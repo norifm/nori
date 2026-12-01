@@ -618,15 +618,16 @@ impl Nori {
         pages::read(&client, &ask, self.user().as_deref()).await
     }
 
-    /// Where songs `ids` (JSON) can be added (`Client::playlist_choices`): `[{ playlist, adds, holds }]`,
-    /// each playlist as a page reads it, `adds` the songs it lacks, `holds` how many it has.
-    pub async fn playlist_choices(&self, ids: String) -> Result<String, JsValue> {
+    /// Where `songs` (JSON, `[{ id, source }]`) can be added (`Client::playlist_choices`): `[{ playlist,
+    /// adds, holds }]`, each playlist as a page reads it, `adds` the songs it lacks (`{ id, source }`),
+    /// `holds` how many it has.
+    pub async fn playlist_choices(&self, songs: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let ids: Vec<String> = serde_json::from_str(&ids).map_err(error)?;
+        let songs: Vec<nori_core::Song> = serde_json::from_str(&songs).map_err(error)?;
         let user = self.user();
-        // The web client opens one source: its songs are the profile's own.
-        let choices = client.clone().playlist_choices(ids.into_iter().map(nori_core::Song::only_id).collect()).await.map_err(error)?;
-        let v: Vec<Value> = choices.iter().map(|c| json!({ "playlist": pages::playlist(client.core(), &c.playlist, user.as_deref()), "adds": c.adds.iter().map(|s| &s.id).collect::<Vec<_>>(), "holds": c.holds })).collect();
+        let choices = client.clone().playlist_choices(songs).await.map_err(error)?;
+        let added = |s: &nori_core::Song| json!({ "id": s.id, "source": s.source });
+        let v: Vec<Value> = choices.iter().map(|c| json!({ "playlist": pages::playlist(client.core(), &c.playlist, user.as_deref()), "adds": c.adds.iter().map(added).collect::<Vec<_>>(), "holds": c.holds })).collect();
         Ok(Value::Array(v).to_string())
     }
 

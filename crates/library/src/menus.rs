@@ -400,7 +400,7 @@ pub fn playlist_editable(playlist: &Playlist, user: &str, playlists: bool) -> bo
 }
 
 /// A change a song row of the account's own playlist offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum PlaylistEdit {
     MoveUp,
@@ -429,19 +429,31 @@ pub fn playlist_edits(index: u32, songs: u32, editable: bool) -> Vec<PlaylistEdi
 /// What the server is asked for `edit` of row `index` of playlist `id`, which holds `song_ids`: a move
 /// sends every song in the new order, a removal the row. None for a row the edit can't reach.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn playlist_edit_write(id: String, mut song_ids: Vec<String>, index: u32, edit: PlaylistEdit) -> Option<nori_net::requests::Write> {
+pub fn playlist_edit_write(id: String, song_ids: Vec<String>, index: u32, edit: PlaylistEdit) -> Option<nori_net::requests::Write> {
     use nori_net::requests::Write;
-    let at = index as usize;
     let to = match edit {
-        PlaylistEdit::Remove => return (at < song_ids.len()).then_some(Write::RemoveFromPlaylist { id, index: index as i32 }),
-        PlaylistEdit::MoveUp => at.checked_sub(1)?,
-        PlaylistEdit::MoveDown => at + 1,
+        PlaylistEdit::Remove => return ((index as usize) < song_ids.len()).then_some(Write::RemoveFromPlaylist { id, index: index as i32 }),
+        PlaylistEdit::MoveUp => index.checked_sub(1)?,
+        PlaylistEdit::MoveDown => index + 1,
     };
-    if to >= song_ids.len() {
-        return None;
+    playlist_move_write(id, song_ids, index, to)
+}
+
+/// What the server is asked for to move row `from` of playlist `id`, which holds `song_ids`, to `to`: every
+/// song in the new order. None for a row past the end.
+pub fn playlist_move_write(id: String, mut song_ids: Vec<String>, from: u32, to: u32) -> Option<nori_net::requests::Write> {
+    move_row(&mut song_ids, from as usize, to as usize).then_some(nori_net::requests::Write::ReplacePlaylist { id, song_ids })
+}
+
+/// Row `from` of `rows` moved to `to`, the rows between stepping over; false, nothing moved, when either is
+/// past the end.
+pub fn move_row<T>(rows: &mut Vec<T>, from: usize, to: usize) -> bool {
+    if from >= rows.len() || to >= rows.len() {
+        return false;
     }
-    song_ids.swap(at, to);
-    Some(Write::ReplacePlaylist { id, song_ids })
+    let row = rows.remove(from);
+    rows.insert(to, row);
+    true
 }
 
 /// Something the queue's head offers for the whole queue.
@@ -903,5 +915,7 @@ mod tests {
         assert!(playlist_edit_write("p".into(), ids(), 0, PlaylistEdit::MoveUp).is_none());
         assert!(playlist_edit_write("p".into(), ids(), 2, PlaylistEdit::MoveDown).is_none());
         assert!(playlist_edit_write("p".into(), ids(), 3, PlaylistEdit::Remove).is_none());
+        assert_eq!(order(playlist_move_write("p".into(), vec!["a".into(), "b".into(), "c".into()], 0, 2)), ["b", "c", "a"], "a drag over two rows");
+        assert!(playlist_move_write("p".into(), ids(), 1, 3).is_none());
     }
 }

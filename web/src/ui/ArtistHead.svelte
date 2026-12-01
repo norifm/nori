@@ -14,7 +14,7 @@
   import { still } from "./motion";
 
   // A right click on the name opens the artist's menu.
-  let { id, name, cover, picture, onplay, actions }: { id: string; name: string; cover?: string; picture?: string; onplay: (shuffle: boolean) => void; actions?: Snippet } = $props();
+  let { id, name, cover, picture, source, onplay, actions }: { id: string; name: string; cover?: string; picture?: string; source?: string | null; onplay: (shuffle: boolean) => void; actions?: Snippet } = $props();
 
   const lent = lendCover(() => cover);
   let loaded = $state(false);
@@ -56,7 +56,7 @@
   {#if picture}<img src={picture} alt="" class:loaded onload={() => (loaded = true)} />{/if}
 </div>
 <header class="head">
-  <h1 {...itemMark("artist", id, { title: name, cover })}>{name}</h1>
+  <h1 {...itemMark("artist", id, { title: name, cover }, false, { source })}>{name}</h1>
   <div class="actions">
     <button class="glyph shuffle" aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /></button>
     <button class="pill play" onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>

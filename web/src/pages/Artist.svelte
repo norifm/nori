@@ -59,7 +59,7 @@
 
 <Page back sketch="Artist" ready={!!a} error={page.error}>
   {#if a}
-    <ArtistHead id={a.id} name={a.name} cover={a.cover} picture={data?.picture} onplay={(s) => void player.playWhole("artist", id, s, a.source ?? source)}>
+    <ArtistHead id={a.id} name={a.name} cover={a.cover} picture={data?.picture} source={a.source ?? source} onplay={(s) => void player.playWhole("artist", id, s, a.source ?? source)}>
       {#snippet actions()}
         {#if !remote.jam?.guest}<Seal what="artist" id={a.id} source={a.source ?? source} on={!!a.starred} />{/if}
       {/snippet}

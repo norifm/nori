@@ -24,7 +24,7 @@
 
   async function add(c: PlaylistChoice) {
     close();
-    if (await changePlaylist({ kind: "addToPlaylist", id: c.playlist.id, songIds: c.adds })) ui.say(W.addedTo(c.playlist.name));
+    if (await changePlaylist({ kind: "addToPlaylist", playlist: c.playlist, songs: c.adds })) ui.say(W.addedTo(c.playlist.name));
   }
   async function create() {
     if (!typed) {
@@ -32,9 +32,9 @@
       field?.focus();
       return;
     }
-    const [name, songIds] = [typed, p.songIds];
+    const [name, songs] = [typed, p.songs];
     close();
-    await library.change({ kind: "createPlaylist", name, songIds });
+    await library.change({ kind: "createPlaylist", name, songs });
     ui.say(W.addedTo(name));
   }
 </script>
@@ -60,7 +60,7 @@
         {@const full = c.adds.length === 0}
         <button class="group-row row" disabled={full} onclick={() => void add(c)}>
           <span class="art"><Cover src={c.playlist.cover} /></span>
-          <span class="words text"><span class="clip">{c.playlist.name}</span><span class="sub">{W.playlistHolds(c.holds, p.songIds.length, c.playlist.songCount)}</span></span>
+          <span class="words text"><span class="clip">{c.playlist.name}</span><span class="sub">{W.playlistHolds(c.holds, p.songs.length, c.playlist.songCount)}</span></span>
           {#if full}<Icon name="check" />{/if}
         </button>
       {/each}

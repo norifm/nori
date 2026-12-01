@@ -570,6 +570,8 @@ pub enum PlaylistChange {
     Add { songs: Vec<crate::Song> },
     /// Row `index` of its songs (`songs`, by id) moved or taken out.
     Edit { songs: Vec<String>, index: u32, edit: crate::menus::PlaylistEdit },
+    /// Row `from` of its songs (`songs`, by id) moved to `to`, as a drag does.
+    Move { songs: Vec<String>, from: u32, to: u32 },
     Rename { name: String },
     Delete,
 }
@@ -624,6 +626,7 @@ impl Client {
             match change {
                 PlaylistChange::Add { songs } => self.core.mixed_playlist_add(id, songs),
                 PlaylistChange::Edit { index, edit, .. } => self.core.mixed_playlist_edit(id, index, edit),
+                PlaylistChange::Move { from, to, .. } => self.core.mixed_playlist_move(id, from, to),
                 PlaylistChange::Rename { name } => self.core.mixed_playlist_rename(id, name),
                 PlaylistChange::Delete => self.core.mixed_playlist_delete(id),
             }?;
@@ -632,6 +635,10 @@ impl Client {
         let write = match change {
             PlaylistChange::Add { songs } => Write::AddToPlaylist { id, song_ids: songs.into_iter().map(|s| s.id).collect() },
             PlaylistChange::Edit { songs, index, edit } => match crate::menus::playlist_edit_write(id, songs, index, edit) {
+                Some(w) => w,
+                None => return Ok(PlaylistChanged::Done { kept: Default::default() }),
+            },
+            PlaylistChange::Move { songs, from, to } => match crate::menus::playlist_move_write(id, songs, from, to) {
                 Some(w) => w,
                 None => return Ok(PlaylistChanged::Done { kept: Default::default() }),
             },

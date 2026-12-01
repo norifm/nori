@@ -59,20 +59,27 @@ impl Core {
     /// Row `index` of nori's own playlist `id` moved or removed ([`PlaylistEdit`]); nothing for a row the
     /// edit can't reach.
     pub fn mixed_playlist_edit(&self, id: String, index: u32, edit: PlaylistEdit) -> Result<()> {
-        let at = index as usize;
-        self.mixed_playlist_change(&id, |held| {
-            let to = match edit {
-                PlaylistEdit::Remove if at < held.len() => {
-                    held.remove(at);
-                    return;
-                }
-                PlaylistEdit::Remove => return,
-                PlaylistEdit::MoveUp => at.checked_sub(1),
-                PlaylistEdit::MoveDown => Some(at + 1),
-            };
-            if let Some(to) = to.filter(|&to| to < held.len() && at < held.len()) {
-                held.swap(at, to);
+        let to = match edit {
+            PlaylistEdit::Remove => {
+                return self.mixed_playlist_change(&id, |held| {
+                    if (index as usize) < held.len() {
+                        held.remove(index as usize);
+                    }
+                })
             }
+            PlaylistEdit::MoveUp => match index.checked_sub(1) {
+                Some(to) => to,
+                None => return Ok(()),
+            },
+            PlaylistEdit::MoveDown => index + 1,
+        };
+        self.mixed_playlist_move(id, index, to)
+    }
+
+    /// Row `from` of nori's own playlist `id` moved to `to`; nothing for a row past the end.
+    pub fn mixed_playlist_move(&self, id: String, from: u32, to: u32) -> Result<()> {
+        self.mixed_playlist_change(&id, |held| {
+            crate::menus::move_row(held, from as usize, to as usize);
         })
     }
 
@@ -145,6 +152,9 @@ mod tests {
         core.mixed_playlist_edit(made.id.clone(), 1, PlaylistEdit::MoveDown).unwrap();
         let own = |id: &str, source: &str| (id.to_string(), Some(source.to_string()));
         assert_eq!(held(&core, &made.id), [own("c", "nd2"), own("b", "yt")], "a past the end move does nothing");
+        core.mixed_playlist_add(made.id.clone(), vec![song("d", None)]).unwrap();
+        core.mixed_playlist_move(made.id.clone(), 2, 0).unwrap();
+        assert_eq!(held(&core, &made.id), [("d".to_string(), None), own("c", "nd2"), own("b", "yt")], "a drag over two rows");
         core.mixed_playlist_create("Other".into(), Vec::new()).unwrap();
         core.mixed_playlist_rename(made.id.clone(), "Renamed".into()).unwrap();
         assert_eq!(core.mixed_playlists().unwrap().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Renamed", "Other"], "the one changed last first");

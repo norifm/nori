@@ -109,17 +109,18 @@ impl Ask {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Change {
+    /// Each song by its id and source; kept where `Client::new_playlist_in` says.
+    CreatePlaylist { name: String, songs: Vec<nori_core::Song> },
+    /// Each playlist as a page read it, which says where it is kept: its source, or nori's own (`mixed`).
+    AddToPlaylist { playlist: nori_core::Playlist, songs: Vec<nori_core::Song> },
+    /// Row `index` of the playlist's songs (`song_ids`, as shown) moved or taken out.
     #[serde(rename_all = "camelCase")]
-    CreatePlaylist { name: String, song_ids: Vec<String> },
+    EditPlaylist { playlist: nori_core::Playlist, song_ids: Vec<String>, index: u32, edit: nori_core::menus::PlaylistEdit },
+    /// Row `from` dragged to `to`.
     #[serde(rename_all = "camelCase")]
-    AddToPlaylist { id: String, song_ids: Vec<String> },
-    /// The song at list index `index` of playlist `id`.
-    RemoveFromPlaylist { id: String, index: i32 },
-    RenamePlaylist { id: String, name: String },
-    /// The playlist's songs in their new order.
-    #[serde(rename_all = "camelCase")]
-    ReorderPlaylist { id: String, song_ids: Vec<String> },
-    DeletePlaylist { id: String },
+    MovePlaylistSong { playlist: nori_core::Playlist, song_ids: Vec<String>, from: u32, to: u32 },
+    RenamePlaylist { playlist: nori_core::Playlist, name: String },
+    DeletePlaylist { playlist: nori_core::Playlist },
     /// A heart on a song, album or artist (`what`), or off.
     Star {
         what: String,
@@ -137,16 +138,17 @@ impl nori_core::library::StarsShown for Unshown {
     fn marks(&self, _: nori_core::stars::StarMarks) {}
 }
 
-/// Asks the server for `change`; kept for later when offline.
+/// Makes `change` where its item is kept; a server's kept for later when offline.
 pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(), JsValue> {
-    use nori_core::client::{Starrable, Write};
-    let w = match change {
-        Change::CreatePlaylist { name, song_ids } => Write::CreatePlaylist { name, song_ids },
-        Change::AddToPlaylist { id, song_ids } => Write::AddToPlaylist { id, song_ids },
-        Change::RemoveFromPlaylist { id, index } => Write::RemoveFromPlaylist { id, index },
-        Change::RenamePlaylist { id, name } => Write::RenamePlaylist { id, name },
-        Change::ReorderPlaylist { id, song_ids } => Write::ReplacePlaylist { id, song_ids },
-        Change::DeletePlaylist { id } => Write::DeletePlaylist { id },
+    use nori_core::client::Starrable;
+    use nori_core::sources::{PlaylistChange, PlaylistChanged};
+    let (playlist, change) = match change {
+        Change::CreatePlaylist { name, songs } => return client.clone().playlist_create(name, songs).await.map_err(net_error),
+        Change::AddToPlaylist { playlist, songs } => (playlist, PlaylistChange::Add { songs }),
+        Change::EditPlaylist { playlist, song_ids, index, edit } => (playlist, PlaylistChange::Edit { songs: song_ids, index, edit }),
+        Change::MovePlaylistSong { playlist, song_ids, from, to } => (playlist, PlaylistChange::Move { songs: song_ids, from, to }),
+        Change::RenamePlaylist { playlist, name } => (playlist, PlaylistChange::Rename { name }),
+        Change::DeletePlaylist { playlist } => (playlist, PlaylistChange::Delete),
         Change::Star { what, id, source, on } => {
             let kind = match what.as_str() {
                 "song" => Starrable::Song,
@@ -157,7 +159,10 @@ pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(
             return client.clone().star_in(source, kind, id, on, std::sync::Arc::new(Unshown)).await.map_err(net_error);
         }
     };
-    client.write(w).await.map_err(net_error)
+    match client.clone().playlist_change(playlist, change).await.map_err(net_error)? {
+        PlaylistChanged::Done { .. } => Ok(()),
+        PlaylistChanged::Refused { why } => Err(error(format!("{why:?}"))),
+    }
 }
 
 /// A scope's name in the page's words to the worker: `everything`, `library`, `providers`.

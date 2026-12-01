@@ -1,6 +1,6 @@
 // What the shell shows over the pages: a line of news, a menu, a question and the full player.
 
-import type { PlaylistChoice, ProfileIcon } from "./types";
+import type { PlaylistChoice, ProfileIcon, SongAt } from "./types";
 
 /** A menu's line, or a bare glyph (`lit`: in the accent, a favorite's seal). One that switches a state (the seal)
  * `turns` into the line that switches it back, and the menu stays open. A profile's line leads with its
@@ -37,8 +37,8 @@ class Ui {
   confirming = $state.raw<{ title: string; line: string; action: string; done: (yes: boolean) => void } | null>(null);
   /** Joining someone's jam: the sheet asking for its link. */
   joining = $state(false);
-  /** Adding `songIds` to a playlist: where they can go (the core's `playlist_choices`), null while read. */
-  picking = $state.raw<{ songIds: string[]; choices: PlaylistChoice[] | null } | null>(null);
+  /** Adding `songs` to a playlist: where they can go (the core's `playlist_choices`), null while read. */
+  picking = $state.raw<{ songs: SongAt[]; choices: PlaylistChoice[] | null } | null>(null);
   /** The full player, and what it shows beside the cover (on a phone: in its place). Open, it is a step in
    * the browser's history, so Back closes it rather than leaving the page under it. */
   #full = $state(false);

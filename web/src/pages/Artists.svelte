@@ -65,7 +65,7 @@
       <ul class="names" role="listbox" aria-label={W.artists}>
         {#each shown as a (a.id)}
           <li>
-            <button class="name" class:chosen={a.id === chosen?.id} role="option" aria-selected={a.id === chosen?.id} onclick={() => (picked = a.id)} ondblclick={() => go("artist", a.id)} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover })}>
+            <button class="name" class:chosen={a.id === chosen?.id} role="option" aria-selected={a.id === chosen?.id} onclick={() => (picked = a.id)} ondblclick={() => go("artist", a.id)} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover }, false, a)}>
               <span class="art"><Cover src={a.cover} round fallback="user" /></span>
               <span class="words"><span class="clip">{a.name}</span>{#if a.albumCount}<span class="sub">{W.albumCount(a.albumCount)}</span>{/if}</span>
             </button>

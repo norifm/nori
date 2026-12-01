@@ -54,15 +54,15 @@
     switch (l.line) {
       case "artist": {
         const a = f.artists[l.at];
-        return itemMark("artist", a.id, { title: a.name, cover: a.cover });
+        return itemMark("artist", a.id, { title: a.name, cover: a.cover }, false, a);
       }
       case "album": {
         const a = f.albums[l.at];
-        return itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover });
+        return itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, false, a);
       }
       case "playlist": {
         const p = f.playlists[l.at];
-        return itemMark("playlist", p.id, { title: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover }, !!p.editable);
+        return itemMark("playlist", p.id, { title: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover }, !!p.editable, p);
       }
       default:
         return {};

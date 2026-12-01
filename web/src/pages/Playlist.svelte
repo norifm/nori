@@ -11,7 +11,7 @@
   import { remote } from "../state/remote.svelte";
   import { go } from "../state/route.svelte";
   import { ui, type Item } from "../state/ui.svelte";
-  import type { Playlist, Song } from "../state/types";
+  import type { Playlist, PlaylistAt, Song } from "../state/types";
   import { W } from "../words";
   import Hero from "../ui/Hero.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -52,15 +52,15 @@
     };
   });
 
-  const moved = (i: number, to: number) => {
-    const order = songs.map((s) => s.id);
-    order.splice(to, 0, ...order.splice(i, 1));
-    return changePlaylist({ kind: "reorderPlaylist", id, songIds: order });
-  };
+  /** Where the playlist is kept, which its changes go to. */
+  const at = $derived<PlaylistAt>({ id, source, mixed });
+  /** Row `i` moved or taken out (`edit`, the core's `PlaylistEdit`), where the playlist is kept. */
+  const edited = (i: number, edit: string) => changePlaylist({ kind: "editPlaylist", playlist: at, songIds: songs.map((s) => s.id), index: i, edit });
+  const moved = (from: number, to: number) => changePlaylist({ kind: "movePlaylistSong", playlist: at, songIds: songs.map((s) => s.id), from, to });
   const edit: Record<string, (i: number) => Item> = {
-    MoveUp: (i) => ({ label: W.moveUp, icon: "nav-arrow-up", run: () => moved(i, i - 1) }),
-    MoveDown: (i) => ({ label: W.moveDown, icon: "nav-arrow-down", run: () => moved(i, i + 1) }),
-    Remove: (i) => ({ label: W.removeFromPlaylist, icon: "xmark", run: () => changePlaylist({ kind: "removeFromPlaylist", id, index: i }) }),
+    MoveUp: (i) => ({ label: W.moveUp, icon: "nav-arrow-up", run: () => edited(i, "MoveUp") }),
+    MoveDown: (i) => ({ label: W.moveDown, icon: "nav-arrow-down", run: () => edited(i, "MoveDown") }),
+    Remove: (i) => ({ label: W.removeFromPlaylist, icon: "xmark", run: () => edited(i, "Remove") }),
   };
   const edits = async (_: Song, i: number): Promise<Item[]> =>
     (JSON.parse(await ask<string>("playlist_edits", i, songs.length, !!pl?.editable)) as string[]).map((e) => edit[e](i));
@@ -70,13 +70,13 @@
         label: W.rename,
         run: async () => {
           const name = await ui.ask(W.playlistName, pl!.name);
-          if (name) await changePlaylist({ kind: "renamePlaylist", id, name });
+          if (name) await changePlaylist({ kind: "renamePlaylist", playlist: at, name });
         },
       },
       {
         label: W.deletePlaylist,
         run: async () => {
-          if (await deletePlaylist(id, pl!.name)) go("playlists");
+          if (await deletePlaylist(at, pl!.name)) go("playlists");
         },
       },
     ]);
@@ -88,7 +88,7 @@
       cover={pl.cover}
       title={pl.name}
       fallback="playlist"
-      item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, !!pl.editable)}
+      item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, !!pl.editable, at)}
       label={data ? (songs.length ? W.listCaption(songs.length, data.seconds) : "") : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
       playable={!!data && songs.length > 0}
       onplay={(s) => void player.play(songs, 0, s, "Playlist", id)}

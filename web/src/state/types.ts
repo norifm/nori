@@ -42,7 +42,13 @@ export type MixPage = { id: string; name: string; favourites: boolean; seconds: 
 export type Artist = { id: string; name: string; cover?: string; albumCount?: number | null; starred?: boolean; isExternal?: boolean; source?: string | null; sourceMarked?: boolean };
 export type Playlist = { id: string; name: string; songCount: number; duration: number; cover?: string; comment?: string; owner?: string; /** The account may change it (the core's `playlist_editable`). */ editable?: boolean; /** Pinned in this browser. */ pinned?: boolean; /** A provider's, not in the library yet. */ remote?: boolean; source?: string | null; sourceMarked?: boolean; mixed?: boolean };
 /** A playlist songs can go into: `adds`, the ones it lacks; `holds`, how many it has already. */
-export type PlaylistChoice = { playlist: Playlist; adds: string[]; holds: number };
+export type PlaylistChoice = { playlist: Playlist; adds: SongAt[]; holds: number };
+/** Where an album, artist or playlist is kept: a merged source, or nori's own (`mixed`); neither for the profile's own. */
+export type Kept = { source?: string | null; mixed?: boolean };
+/** A song by its id and the merged source it comes from (null for the profile's own). */
+export type SongAt = { id: string; source: string | null };
+/** A playlist by its id and where it is kept. */
+export type PlaylistAt = Kept & { id: string };
 /** As the server names it: the name is `value`. */
 /** A genre with songs, as the core lists them (`genres_listed`): a cover of its songs where it has one. */
 export type Genre = { name: string; songCount: number; cover?: string };
