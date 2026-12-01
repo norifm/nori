@@ -658,7 +658,9 @@ impl Client {
     /// Stars or unstars an item of `source` in that source ([`Client::star_marked`]); `marked` is handed
     /// the profile's marks ([`Core::star_marks`]) each time they move.
     pub async fn star_in(self: Arc<Self>, source: Option<String>, kind: Starrable, id: String, on: bool, marked: Arc<dyn crate::library::StarsShown>) -> NetResult<()> {
-        self.in_source(&source)?.star_marked(kind, id, on, || marked.marks(self.core.star_marks())).await
+        let sent = self.in_source(&source)?.star_marked(kind, id.clone(), on, || marked.marks(self.core.star_marks())).await;
+        self.mark_synced(kind, ItemKey { source, id });
+        sent
     }
 
     /// Whether the profile may change `playlist`: nori's own always; a source's as

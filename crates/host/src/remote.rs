@@ -137,7 +137,7 @@ impl RemotePlayer for HostPlayer {
             Op::Volume { percent } => return h.volume_from_afar(percent as f32 / 100.0),
             Op::CastTo { output } => return h.cast_from_afar(output),
             // The devices see it once the core has marked it.
-            Op::Star { id, on } => return h.star_from_afar(id, on),
+            Op::Star { id, on, source } => return h.star_from_afar(id, source, on),
             // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
             Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } => {}
         }
@@ -187,11 +187,9 @@ impl Elsewhere {
         self.row().map(|r| &r.song)
     }
 
-    /// Whether song `key` is starred as the device shows it; None when it is not in its queue, which
-    /// holds the profile's own songs alone.
+    /// Whether song `key` is starred as the device shows it; None when it is not in its queue.
     pub(crate) fn starred(&self, key: &ItemKey) -> Option<bool> {
-        let id = key.own_id()?;
-        self.mirror.rows.iter().find(|r| r.song.id == id).map(|r| r.song.starred)
+        self.mirror.rows.iter().find(|r| nori_core::Keyed::key(&r.song) == *key).map(|r| r.song.starred)
     }
 
     /// Stars song `key` there when its queue has it ([`Remote::star_where_playing`]); false otherwise.

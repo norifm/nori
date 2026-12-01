@@ -794,7 +794,7 @@ impl Runner {
         let moved = e.is_some() != self.playback.mirrored().is_some();
         let device = e.filter(|_| !guest);
         d.active = device.map(|e| (e.mirror.id.clone(), e.mirror.name.clone()));
-        d.hearts = device.map(|e| e.mirror.rows.iter().map(|r| (r.song.id.clone(), r.song.starred)).collect()).unwrap_or_default();
+        d.hearts = device.map(|e| e.mirror.rows.iter().map(|r| (nori_core::Keyed::key(&r.song), r.song.starred)).collect()).unwrap_or_default();
         if let Some(v) = e.and_then(|e| e.volume()) {
             app.volume = v;
         }

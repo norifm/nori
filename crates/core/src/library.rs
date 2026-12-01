@@ -30,8 +30,11 @@ impl Client {
 
     /// [`Client::star_marked`] of an item of this client's own source, its marks handed to `marked`.
     pub async fn star(&self, kind: Starrable, id: String, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
-        self.star_marked(kind, id, on, || marked.marks(self.core.star_marks())).await
+        let sent = self.star_marked(kind, id.clone(), on, || marked.marks(self.core.star_marks())).await;
+        self.mark_synced(kind, crate::ItemKey::own(id));
+        sent
     }
+
 
     /// Hands the cached starred songs (with session marks) to the mixes; the cached half of the read.
     pub fn mix_favourites_stored(&self) -> NetResult<FavouritesHanded> {
@@ -111,6 +114,14 @@ impl Client {
 }
 
 impl Client {
+    /// A like made here of `key`, told to the devices nearby ([`crate::remote::Remote::sync_mark`]).
+    pub(crate) fn mark_synced(&self, kind: Starrable, key: crate::ItemKey) {
+        let remote = self.core.remote.lock().upgrade();
+        if let Some(remote) = remote {
+            remote.sync_mark(kind, key);
+        }
+    }
+
     /// Stars or unstars an item of this client's source: the mark is shown at once (`marked` is called
     /// once the marks moved), then the write is sent (queued offline), or, where the account can't keep
     /// favorites or has nowhere for one of this kind, the item is kept on this device (favorites.rs). An
@@ -143,10 +154,6 @@ impl Client {
         #[cfg(feature = "plugins")]
         if let (Ok(()), Some(p)) = (&sent, self.core.kinds.read().plugins()) {
             p.favorite_changed(id.clone(), on);
-        }
-        let remote = self.core.remote.lock().upgrade();
-        if let Some(remote) = remote {
-            remote.sync_mark(kind, id);
         }
         sent
     }

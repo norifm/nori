@@ -295,7 +295,7 @@ keys into media ids and back with `item_key_texts` and `item_keys_of`, one call 
 the web's song rows carry the text as `key`, and the apps compare and send it as it is.
 
 Other devices hear of the profile's own songs alone (`ItemKey::own_id`): the server's play queue, a
-controlled device, a jam's lyrics and transitions.
+jam's lyrics and transitions. A queue's seals carry their source ([Favorite marks](#favorite-marks)).
 
 ### Covers
 
@@ -323,8 +323,11 @@ seal up there with `StarMarks::starred`. So one id in two sources is two marks.
   once. If the source refuses, the mark from before comes back, and the client is handed the marks again.
 - A source's pages are laid over with that source's marks alone. A page kept for offline shows them too.
 - `Core::starred_in` answers for one item. The desktop app and the iPod app ask it for each row.
-- Another device's queue holds the profile's own songs alone. A seal of another source's song is never
-  read from that queue or sent there (`Remote::star_where_playing`).
+- The queue another device shows carries each song's `source` (`wire::Entry`). The device playing shows
+  each seal as the song's source has it. A seal pressed for it elsewhere (`Op::Star`) and a like told to
+  the devices nearby (`wire::LibraryMark`) name the source too, so it reaches that source
+  (`Remote::star_where_playing`). A device of an older version names no source: its seal stars the song
+  of the queue with that id, and nothing when songs of two sources there share it (`Remote::star_asked`).
 
 ### Remote control and jams
 

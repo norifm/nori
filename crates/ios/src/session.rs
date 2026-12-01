@@ -1534,7 +1534,7 @@ mod tests {
         for kind in [nori_core::client::Starrable::Song, nori_core::client::Starrable::Album] {
             for on in [true, false] {
                 let at = mark();
-                phone.clone().send(ipod.clone(), Op::LibraryMarks { marks: vec![nori_core::remote::wire::LibraryMark { kind, id: "a".into(), on }] });
+                phone.clone().send(ipod.clone(), Op::LibraryMarks { marks: vec![nori_core::remote::wire::LibraryMark { kind, id: "a".into(), on, source: None }] });
                 expect(at, super::REPORT_STARRED, |_| true);
                 let h = super::held().unwrap();
                 assert_eq!(h.session.lock().unwrap().core.starred(kind, "a", !on), on);

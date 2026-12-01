@@ -761,7 +761,7 @@ enum Change {
     Shuffle(bool),
     Repeat(u8),
     Volume(u8),
-    Star { id: String, on: bool },
+    Star { key: crate::ItemKey, on: bool },
     /// Playback handed to it as `state`, as of `at` (this device's clock).
     Handed { state: Box<DeviceState>, at: i64 },
 }
@@ -942,8 +942,8 @@ impl Mirrored {
             Change::Shuffle(on) => return st.shuffle = on,
             Change::Repeat(mode) => return st.repeat = mode,
             Change::Volume(percent) => return st.volume = Some(percent),
-            Change::Star { ref id, on } => {
-                for e in st.entries.iter_mut().chain(self.pages.iter_mut().flatten()).filter(|e| e.id == *id) {
+            Change::Star { ref key, on } => {
+                for e in st.entries.iter_mut().chain(self.pages.iter_mut().flatten()).filter(|e| e.id == key.id && e.source == key.source) {
                     e.starred = on;
                 }
                 return;
@@ -1006,14 +1006,15 @@ impl Mirrored {
         all
     }
 
-    /// Song `id`'s star as [`Mirrored::rows`] has it, without copying them; None when it is not there.
-    fn starred(&self, id: &str) -> Option<bool> {
+    /// Song `key`'s star as [`Mirrored::rows`] has it, without copying them; None when it is not there.
+    fn starred(&self, key: &crate::ItemKey) -> Option<bool> {
         let st = self.shown.as_ref()?;
+        let is = |e: &&Entry| e.id == key.id && e.source == key.source;
         if self.pages.is_empty() || self.pages.iter().any(Option::is_none) {
-            return st.entries.iter().find(|e| e.id == id).map(|e| e.starred);
+            return st.entries.iter().find(is).map(|e| e.starred);
         }
         let newer = |turn: usize, page: &Entry| st.entries.iter().find(|e| e.turn as usize == turn && e.index == page.index);
-        self.pages.iter().flatten().enumerate().map(|(turn, e)| newer(turn, e).unwrap_or(e)).find(|e| e.id == id).map(|e| e.starred)
+        self.pages.iter().flatten().enumerate().map(|(turn, e)| newer(turn, e).unwrap_or(e)).find(is).map(|e| e.starred)
     }
 
     /// Command `id`, `op`, as expected: until the player reports it, it is refused, or an unanswered
@@ -1040,7 +1041,7 @@ impl Mirrored {
             Op::Shuffle { on } => Change::Shuffle(on),
             Op::Repeat { mode } => Change::Repeat(mode),
             Op::Volume { percent } => Change::Volume(percent),
-            Op::Star { ref id, on } => Change::Star { id: id.clone(), on },
+            Op::Star { ref id, on, ref source } => Change::Star { key: crate::ItemKey { source: source.clone(), id: id.clone() }, on },
             _ => return,
         };
         self.put(&change);
@@ -2030,16 +2031,30 @@ impl Remote {
     }
 
     /// A heart pressed for song `key` while another device plays: sent there when its queue has the song
-    /// (that device stars it on the server and shows it), so the server hears it once. False when this
-    /// device stars it itself: nothing is mirrored, the song is not in that queue, or it is another
-    /// source's, which that queue never holds.
+    /// (that device stars it in the song's source and shows it), so the source hears it once. False when
+    /// this device stars it itself: nothing is mirrored, or the song is not in that queue.
     pub fn star_where_playing(self: Arc<Self>, key: crate::ItemKey, on: bool) -> bool {
-        let Some(id) = key.own_id().map(String::from) else { return false };
-        let device = self.inner.lock().active.mirror().filter(|m| m.rows().iter().any(|e| e.id == id)).map(|m| m.id.clone());
+        let device = self.inner.lock().active.mirror().filter(|m| m.rows().iter().any(|e| e.id == key.id && e.source == key.source)).map(|m| m.id.clone());
         let Some(device) = device else { return false };
-        self.clone().send(device, Op::Star { id: id.clone(), on });
-        self.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Song, id, on }]);
+        self.clone().send(device, Op::Star { id: key.id.clone(), on, source: key.source.clone() });
+        self.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Song, id: key.id, on, source: key.source }]);
         true
+    }
+
+    /// The song an [`Op::Star`] for `id` of `source` asks this device to star. An older device names no
+    /// source: the song of this queue with that id, or the profile's own of that id when the queue holds
+    /// none; None when songs of two sources in the queue have it.
+    pub fn star_asked(&self, id: String, source: Option<String>) -> Option<crate::ItemKey> {
+        if source.is_some() {
+            return Some(crate::ItemKey { source, id });
+        }
+        let mut queued: Vec<crate::ItemKey> = self.client.core.session.playlist(|p| p.ids().iter().filter(|k| k.id == id).cloned().collect());
+        queued.dedup();
+        match queued.len() {
+            0 => Some(crate::ItemKey::own(id)),
+            1 => queued.pop(),
+            _ => None,
+        }
     }
 
     /// A door the platform's discovery found: service `service` at `port` on each of `hosts` (every
@@ -2805,13 +2820,13 @@ async fn deliver(client: &Client, who: &[(String, String)], o: Out) {
 }
 
 impl Remote {
-    /// Song `id`'s star in the queue of the device [`Remote::active`] shows, without copying that queue;
+    /// Song `key`'s star in the queue of the device [`Remote::active`] shows, without copying that queue;
     /// None while nothing is mirrored or the song is not in it.
-    pub fn mirrored_starred(&self, id: &str) -> Option<bool> {
+    pub fn mirrored_starred(&self, key: &crate::ItemKey) -> Option<bool> {
         let i = self.inner.lock();
         let m = i.active.mirror()?;
         i.who(&m.id)?;
-        m.starred(id)
+        m.starred(key)
     }
 
     /// Hands this device's queue and position to device `to`, which plays on; this one pauses.
@@ -3097,34 +3112,32 @@ impl Remote {
         pairing::shared_key(&self.client).map(|secret| lan::account_tag(&user, &secret))
     }
 
-    /// Likes this account made on another device: this session's marks, and the cached pages they touch
-    /// stale.
+    /// Likes this account made on another device: this session's marks in the source each is kept in,
+    /// and the cached pages they touch stale. A mark of a source the profile does not have is passed over.
     fn marked(&self, marks: Vec<wire::LibraryMark>) {
         if marks.is_empty() {
             return;
         }
-        for mark in &marks {
+        for mark in marks {
+            let Ok(kept) = self.client.in_source(&mark.source) else { continue };
             for prefix in crate::cache_policy::stale(&crate::client::Write::Star { kind: mark.kind, id: mark.id.clone(), on: mark.on }) {
-                let _ = self.client.core.cache_stale(prefix);
+                let _ = kept.core.cache_stale(prefix);
             }
-        }
-        {
-            let mut stars = self.client.core.stars.lock();
-            for mark in marks {
-                stars.insert(mark.kind, mark.id, mark.on);
-            }
+            kept.core.stars.lock().insert(mark.kind, mark.id, mark.on);
         }
         self.shown.marks_changed();
     }
 
-    /// A like made here: shown in this device's state, and sent to nearby devices that keep marks.
-    pub(crate) fn sync_mark(self: &Arc<Self>, kind: crate::client::Starrable, id: String) {
+    /// A like made here, of item `key`: shown in this device's state, and sent to nearby devices that keep
+    /// marks.
+    pub(crate) fn sync_mark(self: &Arc<Self>, kind: crate::client::Starrable, key: crate::ItemKey) {
         // Its queue's hearts are in its state.
         self.publish();
         if !self.client.core.session.settings.with_effective(|p| p.remote_control).unwrap_or(false) {
             return;
         }
-        let Some(on) = self.client.core.stars.lock().get(kind, &id) else { return };
+        let Ok(kept) = self.client.in_source(&key.source) else { return };
+        let Some(on) = kept.core.stars.lock().get(kind, &key.id) else { return };
         let (command, peers) = {
             let mut i = self.inner.lock();
             if i.stopped { return }
@@ -3134,7 +3147,7 @@ impl Remote {
             (command, peers)
         };
         for (to, base) in peers {
-            let op = Op::LibraryMarks { marks: vec![wire::LibraryMark { kind, id: id.clone(), on }] };
+            let op = Op::LibraryMarks { marks: vec![wire::LibraryMark { kind, id: key.id.clone(), on, source: key.source.clone() }] };
             self.out(Out::send(Link::Lan(base), Outgoing { to: Some(to), body: Some(Body::Command { id: command, op: Box::new(op) }), ..Default::default() }));
         }
     }
@@ -4206,9 +4219,9 @@ impl Remote {
             (entries, current.map(|c| c as u32), p.rev(), p.len() as u32, p.lit(), p.repeat())
         });
         // Hearts as this device shows them: pressed here or by another device since the song was read,
-        // listed by the source or kept here.
+        // listed by the song's source or kept here.
         for e in &mut entries {
-            e.starred = self.client.core.starred(crate::client::Starrable::Song, &e.id, e.starred);
+            e.starred = self.client.core.starred_in(e.source.clone(), crate::client::Starrable::Song, &e.id, e.starred);
         }
         QueueRead { entries, index, rev, len, shuffle, repeat }
     }
@@ -4377,8 +4390,8 @@ fn note(i: &mut Inner, from: &str, id: u64, refusal: Option<Refusal>, now: i64) 
 fn liked_since(last: &DeviceState, now: &DeviceState) -> Vec<wire::LibraryMark> {
     now.entries
         .iter()
-        .filter(|e| last.entries.iter().any(|l| l.id == e.id && l.starred != e.starred))
-        .map(|e| wire::LibraryMark { kind: crate::client::Starrable::Song, id: e.id.clone(), on: e.starred })
+        .filter(|e| last.entries.iter().any(|l| l.id == e.id && l.source == e.source && l.starred != e.starred))
+        .map(|e| wire::LibraryMark { kind: crate::client::Starrable::Song, id: e.id.clone(), on: e.starred, source: e.source.clone() })
         .collect()
 }
 
@@ -4970,14 +4983,16 @@ mod tests {
         let from_rows = |m: &Mirrored, id: &str| m.view("Desk".into(), DeviceKind::Desktop, None).unwrap().rows.iter().find(|r| r.song.id == id).map(|r| r.song.starred);
         let ids = ["a", "b", "c", "d", "e"];
         for id in ids {
-            assert_eq!(m.starred(id), from_rows(&m, id), "{id}, the window only");
+            assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&m, id), "{id}, the window only");
         }
         m.page(7, 0, vec![entry(0, 0, "a", true), entry(1, 1, "b", false), entry(2, 2, "c", true), entry(3, 3, "d", true)]);
-        m.foresee(1, &Op::Star { id: "c".into(), on: true }, clock::now_us());
+        m.foresee(1, &Op::Star { id: "c".into(), on: true, source: None }, clock::now_us());
         for id in ids {
-            assert_eq!(m.starred(id), from_rows(&m, id), "{id}, every page in, the window over them");
+            assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&m, id), "{id}, every page in, the window over them");
         }
-        assert_eq!((m.starred("a"), m.starred("b"), m.starred("c")), (Some(true), Some(true), Some(true)));
+        let own = |id: &str| m.starred(&crate::ItemKey::own(id));
+        assert_eq!((own("a"), own("b"), own("c")), (Some(true), Some(true), Some(true)));
+        assert_eq!(m.starred(&crate::ItemKey { source: Some("acct2".into()), id: "a".into() }), None, "another source's song of the same id");
     }
 
     #[test]

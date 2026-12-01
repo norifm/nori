@@ -121,6 +121,10 @@ pub struct LibraryMark {
     pub kind: nori_model::Starrable,
     pub id: String,
     pub on: bool,
+    /// The source of a profile of several it is kept in; None for the profile's own, and from an older
+    /// device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// What a controller asks of a device. Index-based edits carry the queue revision they were made
@@ -189,8 +193,14 @@ pub enum Op {
         #[serde(default)]
         listen_handoff: bool,
     },
-    /// Favourites song `id` (or not) where the device shows it.
-    Star { id: String, on: bool },
+    /// Favourites song `id` of `source` (or not) where the device shows it. An older device names no
+    /// source: the device stars the song of its queue with that id.
+    Star {
+        id: String,
+        on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
     /// Asks for `count` songs of the queue from turn `from` of its play order; answered with [`Body::Page`].
     Page { from: u32, count: u32 },
     /// A time exchange sent at `t1` on the sender's clock; answered with [`Body::Clock`].
@@ -251,6 +261,10 @@ pub struct Entry {
     pub external: bool,
     /// The jam member who asked for it.
     pub by: Option<String>,
+    /// The source of a profile of several it comes from; None for the profile's own, and from an older
+    /// device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl Entry {
@@ -269,6 +283,7 @@ impl Entry {
             starred: song.starred,
             external: song.is_external,
             by,
+            source: song.source.clone(),
         }
     }
 
@@ -285,6 +300,7 @@ impl Entry {
             duration: self.duration,
             starred: self.starred,
             is_external: self.external,
+            source: self.source.clone(),
             ..Default::default()
         }
         .dressed()
@@ -578,5 +594,18 @@ mod tests {
         let json = serde_json::to_string(&page).unwrap();
         assert_eq!(serde_json::from_str::<Body>(&json).unwrap(), page);
         assert!(Entry::of(3, 40, &song, None).song().is_external, "the provider flag goes both ways");
+
+        // A song of another source says so both ways; an older device's says nothing, and reads as the
+        // profile's own.
+        let theirs = Song { id: "s1".into(), source: Some("acct2".into()), ..Default::default() };
+        assert_eq!(Entry::of(0, 0, &theirs, None).song().source.as_deref(), Some("acct2"));
+        let star = Op::Star { id: "s1".into(), on: true, source: Some("acct2".into()) };
+        assert_eq!(serde_json::from_str::<Op>(&serde_json::to_string(&star).unwrap()).unwrap(), star);
+        let old: Op = serde_json::from_str(r#"{"op":"star","id":"s1","on":true}"#).unwrap();
+        assert_eq!(old, Op::Star { id: "s1".into(), on: true, source: None });
+        let own = serde_json::to_string(&Op::Star { id: "s1".into(), on: true, source: None }).unwrap();
+        assert!(!own.contains("source"), "the profile's own song's reads as before: {own}");
+        let old: Entry = serde_json::from_str(r#"{"index":1,"id":"s2"}"#).unwrap();
+        assert_eq!(old.source, None);
     }
 }

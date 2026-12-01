@@ -429,6 +429,9 @@ class Remotes(private val context: Context, private val nori: Nori) {
         starred
     }
 
+    /** The song an `Op.Star` from another device for [id] of [source] asks this phone to star (the core's `star_asked`). */
+    fun starAsked(id: String, source: String?): dev.nori.music.ffi.model.ItemKey? = remote?.starAsked(id, source)
+
     /** Asks the host of the jam this phone is a guest in for [song]. */
 
     /** Everything else a screen asks, on the worker; [then] gets the answer back on the main thread. */

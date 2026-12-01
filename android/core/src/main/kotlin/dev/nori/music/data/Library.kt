@@ -324,7 +324,7 @@ class Library(
     suspend fun flushPending() = withContext(Dispatchers.IO) { lifted { client.flushPending() } }
 
     /** Stars or unstars an item of the profile's [source] (null: its own) in that source (the core's `star_in`). */
-    suspend fun star(kind: StarKind, id: String, on: Boolean, source: String? = null) {
+    suspend fun star(kind: StarKind, id: String, on: Boolean, source: String?) {
         // The core puts the mark up before it asks the server, so the heart fills under the finger, and
         // puts the one from before back if the server refuses (offline is not refusing: the core keeps
         // those and replays them), handing the profile's marks over each time (`Client::star_in`).

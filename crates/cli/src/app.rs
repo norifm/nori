@@ -1168,8 +1168,8 @@ pub struct Devices {
     pub sel: Sel,
     /// The device playing while it is another one: its id and name.
     pub active: Option<(String, String)>,
-    /// Hearts as the device playing shows them, by song id, while it is another one.
-    pub hearts: HashMap<String, bool>,
+    /// Hearts as the device playing shows them, by song, while it is another one.
+    pub hearts: HashMap<nori_core::ItemKey, bool>,
     /// The jam this computer hosts, or is a guest in.
     pub jam: Option<JamView>,
     /// Who asked for each song that came in through the jam, by song id.
@@ -4956,7 +4956,7 @@ impl App {
         if on && kind == Starrable::Song && self.song.as_ref().is_some_and(|s| nori_core::Keyed::is(s, &key)) {
             self.pressed(Button::StarSong);
         }
-        match key.own_id().and_then(|id| self.devices.hearts.get_mut(id)).filter(|_| kind == Starrable::Song) {
+        match self.devices.hearts.get_mut(&key).filter(|_| kind == Starrable::Song) {
             Some(heart) => *heart = on,
             None => self.marks.mark(kind, key.clone(), on),
         }
@@ -4966,7 +4966,7 @@ impl App {
     /// Whether item `key` shows starred (`listed`: its record's flag): a song in the queue of another
     /// device playing as that device shows it, else as this session marked it in its source.
     pub fn starred(&self, kind: Starrable, key: &nori_core::ItemKey, listed: bool) -> bool {
-        match key.own_id().and_then(|id| self.devices.hearts.get(id)).filter(|_| kind == Starrable::Song) {
+        match self.devices.hearts.get(key).filter(|_| kind == Starrable::Song) {
             Some(on) => *on,
             None => self.marks.starred(kind, key, listed),
         }

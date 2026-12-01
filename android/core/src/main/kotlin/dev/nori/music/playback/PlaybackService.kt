@@ -674,7 +674,9 @@ class PlaybackService : MediaLibraryService() {
                 is dev.nori.music.ffi.remote.Op.Shuffle -> controls.shuffleModeEnabled = op.on
                 is dev.nori.music.ffi.remote.Op.Repeat -> controls.repeatMode = op.mode.toInt()
                 is dev.nori.music.ffi.remote.Op.Star -> scope.launch {
-                    runCatching { nori.library.star(StarKind.SONG, op.id, op.on) }.onFailure { dev.nori.music.NoriLog.w("star from another device failed: $it") }
+                    // The song in the source it names (an older device names none: the queue's song of that id).
+                    val key = nori.remotes.starAsked(op.id, op.source) ?: return@launch dev.nori.music.NoriLog.w("star from another device: songs of two sources in the queue have its id")
+                    runCatching { nori.library.star(StarKind.SONG, key.id, op.on, key.source) }.onFailure { dev.nori.music.NoriLog.w("star from another device failed: $it") }
                 }
                 // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
                 is dev.nori.music.ffi.remote.Op.LibraryMarks, is dev.nori.music.ffi.remote.Op.Transfer, is dev.nori.music.ffi.remote.Op.Page, is dev.nori.music.ffi.remote.Op.Clock, is dev.nori.music.ffi.remote.Op.LyricsTiming, is dev.nori.music.ffi.remote.Op.Request,

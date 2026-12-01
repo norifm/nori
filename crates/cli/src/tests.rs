@@ -1799,7 +1799,7 @@ fn another_device_playing_shows_in_the_player_bar() {
     a.volume = 0.4;
     // The device shows the song unstarred, though this session marked it.
     a.marks.mark(nori_core::client::Starrable::Song, nori_core::ItemKey::own("s1"), true);
-    a.devices.hearts.insert("s1".into(), false);
+    a.devices.hearts.insert(nori_core::ItemKey::own("s1"), false);
     let s = draw(&mut a, 160, 30);
     dump("playing-on", &s);
     assert!(s.contains("Playing on Desk") && !seal_filled(&a, crate::app::Button::StarSong) && s.contains("First") && s.contains("1:01"), "{s}");

@@ -953,6 +953,46 @@ fn only_the_device_playing_shows_a_song() {
     relay.close();
 }
 
+/// A queue holding a song of another source (a profile of several): the device playing shows its seal
+/// as that source has it, and a seal pressed for it elsewhere reaches that source, not the profile's own
+/// song of the same id. An older device's seal, which names no source, stars the song its queue holds.
+#[test]
+fn a_seal_on_another_sources_song_reaches_that_source() {
+    // A profile of several sources reaches other devices over the LAN alone.
+    let relay = Relay::absent();
+    let announced = Arc::new(Announced::default());
+    let phone = Device::found(&relay, ann(), DeviceKind::Phone, "Phone", Some(announced.clone()));
+    let desk = Device::found(&relay, ann(), DeviceKind::Desktop, "Desk", Some(Arc::new(Announced::default())));
+    let other = nori_core::settings::SavedServer { id: "acct2".into(), url: SERVER.into(), ..Default::default() };
+    let source = phone.core.open_source(String::new(), other, relay.clone(), Default::default()).unwrap();
+    let theirs = ItemKey { source: Some("acct2".into()), id: "s1".into() };
+    phone.core.session.register(vec![
+        Song { id: "s1".into(), title: "Own".into(), duration: 200, ..Default::default() },
+        Song { id: "s1".into(), source: Some("acct2".into()), title: "Theirs".into(), duration: 200, ..Default::default() },
+        Song { id: "s2".into(), source: Some("acct2".into()), title: "Only theirs".into(), duration: 200, ..Default::default() },
+    ]);
+    phone.core.session.set(vec![ItemKey::own("s1"), theirs.clone(), ItemKey { source: Some("acct2".into()), id: "s2".into() }], Some(0), false, None);
+    relay.sim.run("a request", source.star(Starrable::Song, "s1".into(), true, Arc::new(NoMarks))).unwrap();
+    phone.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+    phone.remote.clone().serve(true);
+    let door = announced.0.lock().clone().expect("the door announced");
+    desk.remote.clone().discover_active(true);
+    desk.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
+    let m = desk.until("the queue", |r| r.active().filter(|m| m.rows.len() == 3));
+    let starred = |m: &nori_core::remote::Mirror, key: &ItemKey| m.rows.iter().find(|r| nori_core::Keyed::key(&r.song) == *key).map(|r| r.song.starred);
+    assert_eq!(starred(&m, &theirs), Some(true), "its source's seal");
+    assert_eq!(starred(&m, &ItemKey::own("s1")), Some(false), "not the own song's of the same id");
+
+    assert!(desk.remote.clone().star_where_playing(theirs.clone(), false));
+    assert_eq!(phone.told(), Op::Star { id: "s1".into(), on: false, source: Some("acct2".into()) });
+    assert_eq!(phone.remote.star_asked("s1".into(), Some("acct2".into())), Some(theirs.clone()));
+    // An older device names the id alone: the song of the queue with it, where only one has it.
+    assert_eq!(phone.remote.star_asked("s2".into(), None), Some(ItemKey { source: Some("acct2".into()), id: "s2".into() }));
+    assert_eq!(phone.remote.star_asked("s1".into(), None), None, "two songs of the queue have it");
+    assert_eq!(phone.remote.star_asked("elsewhere".into(), None), Some(ItemKey::own("elsewhere")), "one the queue does not hold: the profile's own, as before");
+    relay.close();
+}
+
 #[test]
 fn a_like_where_the_music_plays_shows_on_every_page() {
     let relay = Relay::new();
@@ -1462,7 +1502,7 @@ fn nearby_favorites_update_without_playback_commands() {
     let mut prefs = phone.core.session.settings.current().unwrap();
     prefs.remote_control = false;
     phone.core.session.settings.put(prefs);
-    desk.remote.clone().send(phone.remote.id(), Op::LibraryMarks { marks: vec![nori_remote::wire::LibraryMark { kind: Starrable::Song, id: "blocked".into(), on: true }] });
+    desk.remote.clone().send(phone.remote.id(), Op::LibraryMarks { marks: vec![nori_remote::wire::LibraryMark { kind: Starrable::Song, id: "blocked".into(), on: true, source: None }] });
     desk.until("disabled favorites refused", |r| r.devices().into_iter().find(|d| d.id == phone.remote.id() && d.refused == Some(Refusal::NotAllowed)));
     assert!(!phone.core.starred(Starrable::Song, "blocked", false));
     desk.remote.stop();
@@ -1884,7 +1924,7 @@ fn a_device_playing_elsewhere_is_mirrored_whole() {
     let m = desk.remote.active().unwrap();
     assert_eq!(m.volume, Some(15));
     assert!(m.rows[m.at.unwrap() as usize].song.starred);
-    assert_eq!((phone.told(), phone.told()), (Op::Volume { percent: 15 }, Op::Star { id: "s60".into(), on: true }));
+    assert_eq!((phone.told(), phone.told()), (Op::Volume { percent: 15 }, Op::Star { id: "s60".into(), on: true, source: None }));
     // The phone's player stars it, as its own heart would: once, on the server.
     relay.sim.run("a request", phone.client.star(Starrable::Song, "s60".into(), true, Arc::new(NoMarks))).unwrap();
     assert_eq!(relay.asked().iter().filter(|a| a.starts_with("star ")).count(), 1);

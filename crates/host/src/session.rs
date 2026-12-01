@@ -1454,7 +1454,7 @@ impl Handle {
     /// Whether song `key` shows starred, its record saying `listed`, as [`Handle::starred`] does with the
     /// device playing elsewhere, without copying that device's queue.
     pub fn song_starred(&self, key: &ItemKey, listed: bool) -> bool {
-        key.own_id().and_then(|id| self.remotes.get()?.mirrored_starred(id)).unwrap_or_else(|| self.core.starred_in(key.source.clone(), Starrable::Song, &key.id, listed))
+        self.remotes.get().and_then(|r| r.mirrored_starred(key)).unwrap_or_else(|| self.core.starred_in(key.source.clone(), Starrable::Song, &key.id, listed))
     }
 
     /// Stars or unstars song `key` once: through `there` while the song is in its queue (that device
@@ -1719,10 +1719,13 @@ impl Handle {
 
     /// Another device favourited a song (or not): the server is told, and the core's marks follow; the
     /// devices see it once marked.
-    pub(crate) fn star_from_afar(&self, id: String, on: bool) {
+    pub(crate) fn star_from_afar(&self, id: String, source: Option<String>, on: bool) {
+        let Some(key) = self.remotes.get().and_then(|r| r.star_asked(id, source)) else {
+            return nori_core::alog::info("remote: star not kept: songs of two sources in the queue have its id");
+        };
         let (client, hearts) = (self.client.clone(), self.hearts());
         self.run(async move {
-            if let Err(e) = client.star(Starrable::Song, id, on, hearts).await {
+            if let Err(e) = client.star_in(key.source, Starrable::Song, key.id, on, hearts).await {
                 nori_core::alog::info(&format!("remote: star not kept: {e}"));
             }
         });
