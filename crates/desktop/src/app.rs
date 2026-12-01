@@ -3602,7 +3602,7 @@ impl App {
         }
         match line {
             Some(PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. }) => self.open_card(card),
-            Some(PreviewLine::Song { at }) => self.song(2, at as usize, -1),
+            Some(PreviewLine::Song { .. }) => self.song(4, i, -1),
             Some(PreviewLine::All) => {
                 self.trail.left();
                 self.go(View::Search);
