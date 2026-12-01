@@ -168,14 +168,14 @@ class Library(
         cached(Read.AlbumList(sort, size, offset, genre)) { (it as Page.Albums).v }
 
     fun artists(): Flow<List<Artist>> = cached(Read.ArtistIndex) { (it as Page.Artists).v }
-    fun album(id: String, source: String? = null): Flow<AlbumDetail> = cachedIn(source, Read.AlbumById(id)) { (it as Page.AlbumPage).v }
+    fun album(id: String, source: String?): Flow<AlbumDetail> = cachedIn(source, Read.AlbumById(id)) { (it as Page.AlbumPage).v }
 
     /** Page [offset] of a home album shelf, read as the core says (`shelf_albums_read`). */
     fun shelfAlbums(shelf: dev.nori.music.ffi.library.HomeShelf.Albums, offset: Int = 0): Flow<List<Album>> =
         cached(dev.nori.music.ffi.shelfAlbumsRead(shelf.sort, shelf.size, shelf.followsStars, offset.toUInt())) { (it as Page.Albums).v }
     /** Artist [id] of [source] as one artist across the profile's sources (the core's `read_artist`). */
-    fun artist(id: String, source: String? = null): Flow<ArtistDetail> = shown { c, page -> c.readArtist(source, id, page) }.map { (it as Page.ArtistPage).v }
-    fun artistInfo(id: String, source: String? = null): Flow<ArtistInfo> = cachedIn(source, Read.ArtistAbout(id)) { (it as Page.About).v }
+    fun artist(id: String, source: String?): Flow<ArtistDetail> = shown { c, page -> c.readArtist(source, id, page) }.map { (it as Page.ArtistPage).v }
+    fun artistInfo(id: String, source: String?): Flow<ArtistInfo> = cachedIn(source, Read.ArtistAbout(id)) { (it as Page.About).v }
     /** An artist page's top songs, by the core's read for them (`artist_top_songs`). */
     fun topSongs(read: Read): Flow<List<Song>> = cached(read) { (it as Page.Songs).v }
     fun playlists(): Flow<List<Playlist>> = cached(Read.PlaylistList) { (it as Page.Playlists).v }

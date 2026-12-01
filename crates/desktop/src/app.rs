@@ -2615,6 +2615,7 @@ impl App {
                         Some(first) => self.choose_artist(first.id.clone(), first.source.clone()),
                         None => {
                             ui.set_artist_chosen("".into());
+                            ui.set_artist_chosen_source("".into());
                             self.chosen_artist_source = None;
                         }
                     }
@@ -3418,6 +3419,7 @@ impl App {
     fn choose_artist(&mut self, id: String, source: Option<String>) {
         let ui = self.ui();
         ui.set_artist_chosen(id.as_str().into());
+        ui.set_artist_chosen_source(source.clone().unwrap_or_default().into());
         self.chosen_artist_source = source.clone();
         ui.set_artist_name("".into());
         ui.set_artist_caption("".into());

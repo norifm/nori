@@ -1986,8 +1986,9 @@ fn a_mirrored_queue_is_cleared_and_put_back_in_its_place() {
     desk.remote.clone().send(phone_id.clone(), Op::Remove { index: 2, rev: m.rev });
     assert_eq!(phone.told(), Op::Remove { index: 2, rev: m.rev });
     phone.core.session.remove(2, 3);
-    assert!(!desk.remote.clone().put_back(phone_id.clone(), "s4".into()), "only a song taken out from here");
-    assert!(desk.remote.clone().put_back(phone_id.clone(), "s3".into()));
+    assert!(!desk.remote.clone().put_back(phone_id.clone(), ItemKey::own("s4")), "only a song taken out from here");
+    assert!(!desk.remote.clone().put_back(phone_id.clone(), ItemKey { source: Some("acct2".into()), id: "s3".into() }), "another source's song of the same id");
+    assert!(desk.remote.clone().put_back(phone_id.clone(), ItemKey::own("s3")));
     match phone.told() {
         Op::Restore { song, index } => {
             assert_eq!((song.id.as_str(), song.title.as_str(), index), ("s3", "S3", 2));
@@ -1996,7 +1997,7 @@ fn a_mirrored_queue_is_cleared_and_put_back_in_its_place() {
         op => panic!("{op:?}"),
     }
     assert_eq!(phone.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()), ["s1", "s2", "s3", "s4", "s5"]);
-    assert!(!desk.remote.clone().put_back(phone_id.clone(), "s3".into()), "put back once");
+    assert!(!desk.remote.clone().put_back(phone_id.clone(), ItemKey::own("s3")), "put back once");
 
     // Clear: the phone's player clears its queue, and the desk's undo has it put back what it took.
     assert!(!desk.remote.clone().put_back_cleared(phone_id.clone()), "only a clear from here");

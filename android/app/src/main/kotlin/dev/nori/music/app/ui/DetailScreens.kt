@@ -527,7 +527,8 @@ private fun PlaylistPage(
         },
         headLabel = head,
         headActions = {
-            PageActionGlyphs(PageKind.Playlist, detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id)
+            // Kept downloaded as it changes where the profile's own source keeps it, as the core keeps playlists (`download_playlist`).
+            PageActionGlyphs(PageKind.Playlist, detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { playlist.source == null && !playlist.mixed })
         },
     ) {
         when {
@@ -549,7 +550,7 @@ private fun PlaylistPage(
 
 @Composable
 fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = viewModel()) {
-    LaunchedEffect(name) { vm.open(name) }
+    LaunchedEffect(name) { vm.open(name, source = null) }
     val load by vm.ui.collectAsStateWithLifecycle()
     val list = rememberSongListState(actions)
     val from = rememberOrigin(OriginKind.GENRE, name)

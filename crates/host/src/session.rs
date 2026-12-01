@@ -1014,8 +1014,7 @@ impl Handle {
     /// song is unchanged.
     pub fn put_back(&self, id: &ItemKey) {
         let back = match self.elsewhere() {
-            // Another device holds the profile's own songs alone.
-            Some(e) => id.own_id().is_some_and(|id| e.put_back(id)),
+            Some(e) => e.put_back(id),
             None => self.restore_here(id),
         };
         if !back {

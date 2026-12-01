@@ -209,7 +209,7 @@ object Widgets {
      * broadcast from a widget may not open the app, so the choice cannot wait for the tap. The shelves are
      * drawn again when the queue changes ([queueMoved]).
      */
-    fun playOrOpen(context: Context, provider: Class<*>, origin: PageOrigin, source: String? = null): PendingIntent =
+    fun playOrOpen(context: Context, provider: Class<*>, origin: PageOrigin, source: String?): PendingIntent =
         if (playsFrom(context, origin)) open(context, "player")
         else PendingIntent.getBroadcast(
             context, "${origin.kind}:${origin.id}:$source".hashCode(),
@@ -228,12 +228,12 @@ object Widgets {
      * when its queue is already the one playing. The player connects to the service for it if it has to.
      * An album is read from [source], the merged source it came from.
      */
-    suspend fun play(context: Context, origin: PageOrigin, source: String? = null) {
+    suspend fun play(context: Context, origin: PageOrigin, source: String?) {
         if (playsFrom(context, origin)) return
         val nori = Nori.get(context)
         val songs = when (origin.kind) {
             OriginKind.ALBUM -> nori.library.album(origin.id, source).first().songs
-            OriginKind.PLAYLIST -> nori.library.playlist(origin.id, dev.nori.music.ffi.PlaylistAt.Source(null)).first().songs
+            OriginKind.PLAYLIST -> nori.library.playlist(origin.id, dev.nori.music.ffi.PlaylistAt.Source(source)).first().songs
             OriginKind.MIX -> dev.nori.music.app.vm.MixStore.songs(nori, origin.id)
             else -> emptyList()
         }

@@ -241,7 +241,7 @@ object TestActions {
      * octo-fiesta fetch it, so the test tools pass over them, even inside an album that mixes them in.
      */
     private suspend fun songsOf(nori: Nori, ref: TestRef): List<Song> = when (ref) {
-        is TestRef.Album -> nori.library.album(ref.id).first().songs.filterNot { it.id.startsWith("ext-") }
+        is TestRef.Album -> nori.library.album(ref.id, null).first().songs.filterNot { it.id.startsWith("ext-") }
         is TestRef.Song -> listOfNotNull(nori.library.song(dev.nori.music.ffi.model.ItemKey(null, ref.id))).filterNot { it.id.startsWith("ext-") }
         is TestRef.Search -> nori.library.search(ref.text).songs.filterNot { it.id.startsWith("ext-") }.take(1)
         // Straight from what is already on the device: the only way to start playback with the

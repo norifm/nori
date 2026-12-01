@@ -2002,13 +2002,13 @@ impl Remote {
         self.command(id, device, op);
     }
 
-    /// Undoes the removal of song `id` from the mirrored device `device`'s queue: it goes back where it
+    /// Undoes the removal of song `key` from the mirrored device `device`'s queue: it goes back where it
     /// was there ([`Op::Restore`]). False when this device did not take it out.
-    pub fn put_back(self: Arc<Self>, device: String, id: String) -> bool {
+    pub fn put_back(self: Arc<Self>, device: String, key: crate::ItemKey) -> bool {
         let taken = {
             let mut i = self.inner.lock();
             let Some(m) = i.active.mirror_mut().filter(|m| m.id == device) else { return false };
-            let Some(at) = m.taken.iter().rposition(|(s, _)| s.id == id) else { return false };
+            let Some(at) = m.taken.iter().rposition(|(s, _)| crate::Keyed::is(s, &key)) else { return false };
             m.taken.remove(at)
         };
         let (song, index) = taken;

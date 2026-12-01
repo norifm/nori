@@ -570,7 +570,7 @@ class RadioViewModel(app: Application) : NoriViewModel(app) {
 abstract class DetailViewModel<T>(app: Application) : NoriViewModel(app) {
     /** The item shown: its id, and the profile's source it comes from (null: the profile's own). */
     protected val id = MutableStateFlow<Pair<String, String?>?>(null)
-    fun open(id: String, source: String? = null) { this.id.value = id to source }
+    fun open(id: String, source: String?) { this.id.value = id to source }
     protected abstract fun load(id: String, source: String?): kotlinx.coroutines.flow.Flow<T>
     val ui: StateFlow<Load<T>> by lazy { id.flatMapLatest { if (it == null) flow { } else load(it.first, it.second) }.asLoad() }
 }

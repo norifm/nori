@@ -609,7 +609,7 @@ impl Nori {
         let change = serde_json::from_str::<pages::Change>(&change).map_err(error)?;
         #[cfg(feature = "engine")]
         if let pages::Change::Star { what, id, source, on } = &change {
-            if what == "song" && source.is_none() && self.star_there(id, *on) {
+            if what == "song" && self.star_there(&nori_core::ItemKey { source: source.clone(), id: id.clone() }, *on) {
                 return Ok(());
             }
         }

@@ -122,6 +122,9 @@ struct List {
     origin: Option<PageOrigin>,
     /// The playlist it is, when the profile may change it (the core's `playlist_editable_in`).
     editable: Option<Playlist>,
+    /// The playlist it is, by its id, when downloaded whole it is kept so as it changes: one of the
+    /// profile's own source, as the core keeps playlists (`download_playlist`).
+    kept: Option<String>,
 }
 
 static LISTS: Mutex<VecDeque<List>> = Mutex::new(VecDeque::new());
@@ -135,18 +138,21 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Keeps `songs`, read for `token`, as a list of its own; its handle.
 pub(crate) fn keep_list(token: u64, songs: Vec<Song>, origin: Option<PageOrigin>) -> u64 {
-    keep(token, songs, origin, None)
+    keep(List { id: 0, token, songs, origin, editable: None, kept: None })
 }
 
-/// Keeps a list; its handle. Of `token`'s lists, the one before stays too: the app may still show it.
-fn keep(token: u64, songs: Vec<Song>, origin: Option<PageOrigin>, editable: Option<Playlist>) -> u64 {
+/// Keeps `list` under a new handle (its `id` is replaced); the handle. Of its token's lists, the one
+/// before stays too: the app may still show it.
+fn keep(mut list: List) -> u64 {
     let id = LAST_LIST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    list.id = id;
+    let token = list.token;
     let mut lists = lock(&LISTS);
     if let Some(newest) = lists.iter().rposition(|l| l.token == token) {
         let newest = lists[newest].id;
         lists.retain(|l| l.token != token || l.id == newest);
     }
-    lists.push_back(List { id, token, songs, origin, editable });
+    lists.push_back(list);
     while lists.len() > KEPT_LISTS {
         lists.pop_front();
     }
@@ -1151,7 +1157,9 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             Page::PlaylistPage { v } => {
                 let pl = &v.playlist;
                 let editable = playlist_editable(&client, pl).then(|| pl.clone());
-                let list = keep(token, v.songs.clone(), Some(Fetch::Playlist(pl.id.clone(), nori_core::sources::playlist_at(pl)).origin()), editable);
+                let at = nori_core::sources::playlist_at(pl);
+                let kept = (at == nori_core::sources::PlaylistAt::Source { source: None }).then(|| pl.id.clone());
+                let list = keep(List { id: 0, token, songs: v.songs.clone(), origin: Some(Fetch::Playlist(pl.id.clone(), at).origin()), editable, kept });
                 Some(with_list(json!({
                     "head": {
                         "k": "playlist", "id": pl.id, "ref": ItemRef::sent(&pl.id, &pl.source, pl.mixed), "t": pl.name, "s": pl.owner.as_deref().unwrap_or(""),
@@ -1618,9 +1626,8 @@ pub extern "C" fn nori_ios_shuffle_library(albums: i32) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn nori_ios_download_act(list: u64, act: i32) -> i32 {
     nori_core::door::door(|| {
-        let Some((songs, origin)) = list_songs(list) else { return 0 };
-        let playlist = origin.filter(|o| o.kind == OriginKind::Playlist).map(|o| o.id);
-        with_session(|s| act_on(s, songs, act, playlist)).unwrap_or(0)
+        let Some((songs, kept)) = lock(&LISTS).iter().find(|l| l.id == list).map(|l| (l.songs.clone(), l.kept.clone())) else { return 0 };
+        with_session(|s| act_on(s, songs, act, kept)).unwrap_or(0)
     })
 }
 
@@ -2559,8 +2566,8 @@ mod tests {
         let _turn = lock(&ABI_IN_USE);
         forget_lists();
         let origin = Some(PageOrigin::new(OriginKind::Playlist, "p1"));
-        let own = keep(70, vec![song("a"), song("b")], origin.clone(), Some(Playlist { id: "p".into(), ..Playlist::default() }));
-        let theirs = keep(71, vec![song("a"), song("b")], origin, None);
+        let own = keep(List { id: 0, token: 70, songs: vec![song("a"), song("b")], origin: origin.clone(), editable: Some(Playlist { id: "p".into(), ..Playlist::default() }), kept: None });
+        let theirs = keep(List { id: 0, token: 71, songs: vec![song("a"), song("b")], origin, editable: None, kept: None });
         assert_eq!(list_edits(own, 0), [PlaylistEdit::MoveDown, PlaylistEdit::Remove]);
         let change = nori_host::session::PlaylistChange::Edit { songs: vec!["a".into(), "b".into()], index: 0, edit: PlaylistEdit::MoveDown };
         assert_eq!(list_edit(own, 0, PlaylistEdit::MoveDown), Some((Playlist { id: "p".into(), ..Playlist::default() }, change)));

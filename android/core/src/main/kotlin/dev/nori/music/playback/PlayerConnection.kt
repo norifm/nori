@@ -618,7 +618,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     }
     /** Undo of [remove]: [song] back where it was (the core's `playlist_restore`, or the mirrored device's), or at [index] if the core no longer has it. */
     fun restore(song: Song, index: Int) = with { c ->
-        if (mirror != null) return@with run { nori.remotes.putBack(song.id) }
+        if (mirror != null) return@with run { nori.remotes.putBack(song.key) }
         c.addMediaItem(index.coerceIn(0, c.mediaItemCount), items(listOf(song)).single().restored())
         if (c.playbackState == Player.STATE_IDLE) c.prepare()
     }

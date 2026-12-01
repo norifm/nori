@@ -902,7 +902,7 @@ component ArtistLine inherits HorizontalLayout {
                             pointer-event(e) => {
                                 if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                                     list.close();
-                                    Go.card-menu({ kind: 1, id: c.id, title: c.text }, @image-url(""), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    Go.card-menu({ kind: 1, id: c.id, source: root.source, title: c.text }, @image-url(""), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                                 }
                             }
                         }
@@ -9169,6 +9169,8 @@ export component AppWindow inherits Window {
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
     // its releases; Play and Shuffle play it.
     in property <string> artist-chosen;
+    // The source the chosen artist comes from; empty for the profile's own.
+    in property <string> artist-chosen-source;
     in property <string> artist-name;
     in property <string> artist-caption;
     in property <[Shelf]> artist-shelves;
@@ -10948,7 +10950,7 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     overflow: elide;
                                     RightPress {
-                                        menu(x, y) => { Go.card-menu({ kind: 1, id: root.artist-chosen, title: root.page-title, art: root.page-art }, @image-url(""), x, y); }
+                                        menu(x, y) => { Go.card-menu({ kind: 1, id: root.artist-chosen, source: root.artist-chosen-source, title: root.page-title, art: root.page-art }, @image-url(""), x, y); }
                                     }
                                 }
                                 IconButton {

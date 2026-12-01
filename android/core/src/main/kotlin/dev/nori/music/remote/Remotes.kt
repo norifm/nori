@@ -403,11 +403,11 @@ class Remotes(private val context: Context, private val nori: Nori) {
         return done
     }
 
-    /** Undoes the removal of song [id] from the mirrored device's queue: it goes back where it was there. */
-    fun putBack(id: String) = work {
+    /** Undoes the removal of song [key] from the mirrored device's queue: it goes back where it was there. */
+    fun putBack(key: dev.nori.music.ffi.model.ItemKey) = work {
         val r = remote
         val device = _mirror.value?.id
-        if (r != null && device != null) r.putBack(device, id)
+        if (r != null && device != null) r.putBack(device, key)
         mirrorNow()
     }
 

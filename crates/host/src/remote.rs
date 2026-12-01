@@ -240,8 +240,8 @@ impl Elsewhere {
     }
 
     /// Puts song `id`, removed here, back where it was in the device's queue; false when it was not.
-    pub(crate) fn put_back(&self, id: &str) -> bool {
-        self.remote.clone().put_back(self.mirror.id.clone(), id.to_string())
+    pub(crate) fn put_back(&self, key: &ItemKey) -> bool {
+        self.remote.clone().put_back(self.mirror.id.clone(), key.clone())
     }
 
     /// Puts back what the last clear from here took out of the device's queue; false when there was none.
