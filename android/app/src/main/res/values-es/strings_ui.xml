@@ -377,7 +377,11 @@
     <string name="provider_code_expired">Este código caducó.</string>
     <string name="provider_code_renew">Obtenga un nuevo código</string>
     <string name="provider_code_refused">No estaba permitido. Obtenga un nuevo código e intente de nuevo.</string>
-    <string name="provider_paste_hint">En una ventana del navegador privado, ingrese a %1$s, copie el encabezado de cookies de cualquier solicitud que haga (en las herramientas del desarrollador), pega aquí, luego cierre la ventana. nori mantiene la sesión fresca de entonces en.</string>
+    <string name="provider_paste_step_1">En una ventana privada del navegador, inicia sesión en %1$s.</string>
+    <string name="provider_paste_step_2">Abre las herramientas para desarrolladores: pulsa F12 o haz clic derecho en la página y elige Inspeccionar. Luego abre la pestaña Red.</string>
+    <string name="provider_paste_step_3">Elige Doc (HTML en Firefox) y recarga con Ctrl+Mayús+R (Cmd+Mayús+R en Mac).</string>
+    <string name="provider_paste_step_4">Haz clic derecho en la solicitud que aparece y elige Copiar › Copiar como cURL. En Firefox: Copiar valor › Copiar como cURL.</string>
+    <string name="provider_paste_step_5">Cierra la ventana sin cerrar sesión y pega aquí la solicitud.</string>
     <string name="signing_in">Firmando...</string>
     <string name="provider_page_refused">%1$s no aceptó este registro.</string>
     <string name="try_again">Otra vez.</string>
@@ -385,7 +389,8 @@
     <string name="provider_offer_text">Accede a tu página de inicio, tu biblioteca y tus favoritos. También puedes escuchar música sin iniciar sesión.</string>
     <string name="not_now">Ahora no.</string>
     <string name="dont_show_again">No vuelvas a aparecer</string>
-    <string name="provider_cookies">Cookies</string>
+    <string name="provider_cookies">Solicitud copiada</string>
+    <string name="provider_paste_guide">Guía con capturas</string>
     <string name="sign_in_action">Iniciar sesión</string>
     <string name="provider_account_risk">Iniciar sesión a través de un complemento podría incumplir las condiciones de %1$s. Puedes seguir escuchando música sin iniciar sesión.</string>
     <string name="provider_no_session">Estas cookies no corresponden a una sesión iniciada. Cópialas después de iniciar sesión.</string>

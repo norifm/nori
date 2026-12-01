@@ -2899,7 +2899,9 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 let keys = if !flow.checks_code() { crate::text::CODE_AGAIN_KEYS } else if code.is_some() { crate::text::CODE_KEYS } else { "esc close" };
                 said.push((keys.into(), t.dim()));
             } else if *pasting {
-                said.push((crate::text::PASTE_COOKIES.into(), t.dim()));
+                said.push((crate::text::paste_steps(&name), Style::default().fg(t.ink)));
+                said.push((crate::text::paste_guide(&nori_core::providers::paste_guide()), t.dim()));
+                said.push((crate::text::PASTE_KEYS.into(), t.dim()));
                 if let Some(url) = crate::app::sign_in_page(ways, flow) {
                     said.push((url.into(), Style::default().fg(t.ink)));
                     said.push((crate::text::PASTE_LINK_KEYS.into(), t.dim()));
@@ -2930,7 +2932,8 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             if let Some((message, error, _)) = note.as_ref().filter(|_| *view == View::Login) {
                 said.push((message.clone(), if *error { Style::default().fg(Color::LightRed) } else { t.dim() }));
             }
-            let rows: usize = said.iter().map(|(l, _)| l.chars().count().div_ceil(iw).max(1)).sum::<usize>() + said.len() - 1;
+            // An entry is a paragraph; its own lines stay together.
+            let rows: usize = said.iter().flat_map(|(l, _)| l.split('\n')).map(|l| l.chars().count().div_ceil(iw).max(1)).sum::<usize>() + said.len() - 1;
             let r = centred(area, w, rows as u16 + 3);
             let inner = popup(f, r, Span::styled(title, bold().fg(t.ink)), t);
             let mut lines = Vec::new();
@@ -2938,7 +2941,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 if i > 0 {
                     lines.push(Line::from(""));
                 }
-                lines.push(Line::from(Span::styled(l, style)));
+                lines.extend(l.split('\n').map(|l| Line::from(Span::styled(l.to_string(), style))));
             }
             put(f, Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) });
         }

@@ -1412,6 +1412,19 @@ pub fn code_failed(r: &nori_core::providers::SignInResult) -> String {
     }
 }
 
+/// The numbered steps, one a line, to copy a signed-in browser's request for the paste sign-in, at the service
+/// called `service`.
+pub fn paste_steps(service: &str) -> String {
+    let steps = [
+        tr("In a private browser window, sign in to {service}.").replace("{service}", service),
+        tr("Open the developer tools: press F12, or right-click the page and choose Inspect. Then open the Network tab.").into(),
+        tr("Choose Doc (HTML in Firefox), then reload with Ctrl+Shift+R (Cmd+Shift+R on a Mac).").into(),
+        tr("Right-click the request that appears and choose Copy › Copy as cURL. In Firefox: Copy Value › Copy as cURL.").into(),
+        tr("Close the window without signing out, then paste the request here.").into(),
+    ];
+    steps.iter().enumerate().map(|(n, step)| format!("{}. {step}", n + 1)).collect::<Vec<_>>().join("\n")
+}
+
 /// The account sheet's code step, for the service called `service`.
 pub fn code_words(service: &str) -> crate::CodeWords {
     crate::CodeWords {

@@ -385,7 +385,11 @@
     <string name="provider_code_expired">Ten kod wygasł.</string>
     <string name="provider_code_renew">Pobierz nowy kod</string>
     <string name="provider_code_refused">Odmówiono dostępu. Pobierz nowy kod i spróbuj ponownie.</string>
-    <string name="provider_paste_hint">Zaloguj się do %1$s w prywatnym oknie przeglądarki. W narzędziach deweloperskich skopiuj nagłówek Cookie dowolnego żądania, wklej go tutaj i zamknij okno. nori będzie odświeżać sesję.</string>
+    <string name="provider_paste_step_1">Zaloguj się do %1$s w prywatnym oknie przeglądarki.</string>
+    <string name="provider_paste_step_2">Otwórz narzędzia deweloperskie: naciśnij F12 albo kliknij stronę prawym przyciskiem i wybierz Zbadaj. Potem otwórz kartę Sieć.</string>
+    <string name="provider_paste_step_3">Wybierz Doc (HTML w Firefoksie) i odśwież stronę skrótem Ctrl+Shift+R (Cmd+Shift+R na Macu).</string>
+    <string name="provider_paste_step_4">Kliknij prawym przyciskiem żądanie, które się pojawi, i wybierz Kopiuj › Kopiuj jako cURL. W Firefoksie: Kopiuj wartość › Kopiuj jako cURL.</string>
+    <string name="provider_paste_step_5">Zamknij okno bez wylogowywania się i wklej tutaj żądanie.</string>
     <string name="signing_in">Logowanie…</string>
     <string name="provider_page_refused">%1$s odrzucił logowanie.</string>
     <string name="try_again">Spróbuj ponownie</string>
@@ -393,7 +397,8 @@
     <string name="provider_offer_text">Zobacz swoją stronę główną, bibliotekę i ulubione. Muzyka działa też bez logowania.</string>
     <string name="not_now">Nie teraz</string>
     <string name="dont_show_again">Nie pokazuj ponownie</string>
-    <string name="provider_cookies">Pliki cookie</string>
+    <string name="provider_cookies">Skopiowane żądanie</string>
+    <string name="provider_paste_guide">Poradnik ze zrzutami ekranu</string>
     <string name="sign_in_action">Zaloguj się</string>
     <string name="provider_account_risk">Logowanie przez wtyczkę może naruszać warunki korzystania z %1$s. Możesz słuchać bez logowania.</string>
     <string name="provider_no_session">Te pliki cookie nie pochodzą z zalogowanej sesji. Skopiuj je po zalogowaniu.</string>

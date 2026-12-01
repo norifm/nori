@@ -1623,7 +1623,23 @@ pub const CODE_COPIED: &str = "Code copied";
 pub const BROWSER_UNAVAILABLE: &str = "Couldn’t open the browser. Copy the link to open it yourself.";
 pub const CODE_AGAIN_KEYS: &str = "enter get a new code · esc close";
 pub const SIGNING_IN: &str = "Finish signing in in the window that opened.";
-pub const PASTE_COOKIES: &str = "Sign in in a private browser window, copy the Cookie header of any request the page makes from the developer tools, and paste it here. enter signs in · esc back";
+/// The numbered steps, one a line, to copy a signed-in browser's request for the paste sign-in, at the service
+/// called `service`.
+pub fn paste_steps(service: &str) -> String {
+    let steps = [
+        tr("In a private browser window, sign in to {service}.").replace("{service}", service),
+        tr("Open the developer tools: press F12, or right-click the page and choose Inspect. Then open the Network tab.").into(),
+        tr("Choose Doc (HTML in Firefox), then reload with Ctrl+Shift+R (Cmd+Shift+R on a Mac).").into(),
+        tr("Right-click the request that appears and choose Copy › Copy as cURL. In Firefox: Copy Value › Copy as cURL.").into(),
+        tr("Close the window without signing out, then paste the request here.").into(),
+    ];
+    steps.iter().enumerate().map(|(n, step)| format!("{}. {step}", n + 1)).collect::<Vec<_>>().join("\n")
+}
+pub const PASTE_KEYS: &str = "enter signs in · esc back";
+/// The line pointing at the guide to copying the request, with screenshots, at `url`.
+pub fn paste_guide(url: &str) -> String {
+    tr("Guide with screenshots: {url}").replace("{url}", url)
+}
 /// Why the sign-in window did not open, over the pasting it falls back to.
 pub fn no_sign_in_window(why: crate::app::NoWindow) -> &'static str {
     match why {

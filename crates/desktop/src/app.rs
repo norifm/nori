@@ -1017,6 +1017,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
     ui.set_first_run_words(words::first_run());
     ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
     ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
+    ui.set_paste_guide(nori_core::providers::paste_guide().into());
     let stage = nori_core::stage::stage();
     let sketch = ui.global::<crate::Sketch>();
     sketch.set_after(stage.quick_load_ms);
@@ -5028,6 +5029,7 @@ impl App {
         ui.set_signin_code_first(info.as_ref().is_some_and(|i| i.sign_in.first() == Some(&nori_core::providers::SignIn::Code)));
         ui.set_signin_window_too(info.as_ref().is_some_and(|i| i.page().is_some()));
         ui.set_signin_code_words(words::code_words(&service));
+        ui.set_signin_paste_steps(words::paste_steps(&service).into());
         ui.set_signin_service(service.into());
         ui.set_signin_pasting(false);
         self.identities.clear();

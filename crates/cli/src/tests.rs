@@ -1160,7 +1160,7 @@ fn the_account_sheet_signs_in_and_out() {
     key(&mut a, KeyCode::Char('p'));
     a.handle(Msg::Paste("SID=x; SAPISID=y".into()));
     let s = draw(&mut a, 100, 30);
-    assert!(s.contains("paste it here") && !s.contains("SAPISID"), "pasted cookies stay hidden:\n{s}");
+    assert!(s.contains("1. In a private browser window, sign in to dev.example.music.") && s.contains("https://norifm.com/paste") && !s.contains("SAPISID"), "the steps show, pasted cookies stay hidden:\n{s}");
     key(&mut a, KeyCode::Enter);
     assert!(matches!(a.cmds.last(), Some(Cmd::SignIn(c)) if c == "SID=x; SAPISID=y"));
     a.handle(Msg::SignedIn(nori_core::providers::SignInResult::SignedIn { name: "Ann".into() }));

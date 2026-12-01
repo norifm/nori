@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -119,7 +120,11 @@ private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.m
     if (pastes && !pasting) {
         TextAction(words.pasteInstead, { pasting = true }, Modifier.padding(start = GROUP_MARGIN - 12.dp).testTag("paste-instead"))
     } else if (pastes) {
-        Text(words.pasteHint, inLine, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(inLine, Arrangement.spacedBy(4.dp)) {
+            words.pasteSteps.forEachIndexed { n, step -> Text("${n + 1}. $step", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        val uri = LocalUriHandler.current
+        TextAction(words.pasteGuide, { runCatching { uri.openUri(dev.nori.music.ffi.pasteGuide()) } }, Modifier.padding(start = GROUP_MARGIN - 12.dp).testTag("paste-guide"))
         info.signIn.firstNotNullOfOrNull { (it as? SignIn.WebPage)?.startUrl }?.let { BrowserSignInLinks(it, "paste-sign-in") }
         FormField(answer, { answer = it }, label = { Text(words.pasteLabel) }, minLines = 3, maxLines = 6, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().testTag("pasted"))
         // The sign-in page shows its own failures.

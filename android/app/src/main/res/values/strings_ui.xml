@@ -386,7 +386,11 @@
     <string name="provider_code_expired">This code expired.</string>
     <string name="provider_code_renew">Get a New Code</string>
     <string name="provider_code_refused">It wasn’t allowed. Get a new code and try again.</string>
-    <string name="provider_paste_hint">In a private browser window, sign in to %1$s, copy the Cookie header of any request it makes (in the developer tools), paste it here, then close the window. nori keeps the session fresh from then on.</string>
+    <string name="provider_paste_step_1">In a private browser window, sign in to %1$s.</string>
+    <string name="provider_paste_step_2">Open the developer tools: press F12, or right-click the page and choose Inspect. Then open the Network tab.</string>
+    <string name="provider_paste_step_3">Choose Doc (HTML in Firefox), then reload with Ctrl+Shift+R (Cmd+Shift+R on a Mac).</string>
+    <string name="provider_paste_step_4">Right-click the request that appears and choose Copy › Copy as cURL. In Firefox: Copy Value › Copy as cURL.</string>
+    <string name="provider_paste_step_5">Close the window without signing out, then paste the request here.</string>
     <string name="signing_in">Signing in…</string>
     <string name="provider_page_refused">%1$s didn’t accept this sign-in.</string>
     <string name="try_again">Try Again</string>
@@ -394,7 +398,8 @@
     <string name="provider_offer_text">See your own Home, your library and your likes. Music plays without it too.</string>
     <string name="not_now">Not Now</string>
     <string name="dont_show_again">Don’t Show Again</string>
-    <string name="provider_cookies">Cookies</string>
+    <string name="provider_cookies">Copied request</string>
+    <string name="provider_paste_guide">Guide with screenshots</string>
     <string name="sign_in_action">Sign In</string>
     <string name="provider_account_risk">Signing in through a plugin may be against %1$s’s terms. Music still plays without signing in.</string>
     <string name="provider_no_session">These aren’t a signed-in session’s cookies. Copy them while signed in.</string>

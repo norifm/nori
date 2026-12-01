@@ -452,6 +452,12 @@ impl Platform {
     }
 }
 
+/// The page showing how to copy a signed-in browser's request, for pasting into [`Client::sign_in`].
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn paste_guide() -> String {
+    "https://norifm.com/paste".into()
+}
+
 /// The fields of `info`'s form on `platform`, in its order, as they show for `profile` as typed: those the
 /// platform honors; a user and password step aside while an API key is given; a saved profile (`adding`
 /// false) is renamed from its menu, not on its form, and only its form changes a local profile's folders.
