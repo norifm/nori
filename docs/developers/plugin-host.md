@@ -134,7 +134,8 @@ An update keeps the store, the cache and the assets. Removing the plugin removes
 `http.fetch` checks the URL's host against the manifest's `net`, and private addresses against `lan`.
 It sends the request through the open profile's `Transport`, nori's one connection pool. `http.start`
 puts up to 16 requests on their way at once, each on a thread of its own. `wait` and `take` collect
-their answers.
+their answers. A request belongs to the call that started it: once that call ends, a request it didn't
+take is dropped and frees its place.
 
 Plugin HTTP takes the open profile's proxy, as nori's own requests do, except to a local address (see
 the profile's proxy in `writing-a-client.md`). Without one, it takes the client's. On Android that is the system's proxy. On the desktop and terminal apps it is the one

@@ -82,7 +82,8 @@ interface http {
     }
 
     fetch: func(request: request) -> result<response, error>;
-    /// Sends `request` without waiting: requests started together run at once. Its answer is `take`n.
+    /// Sends `request` without waiting: requests started together run at once. Its answer is `take`n
+    /// in the call that started it; at the call's end, a request not taken is dropped.
     start: func(request: request) -> result<u64, error>;
     /// Waits until one of the started requests `ids` has its answer; that one's id.
     wait: func(ids: list<u64>) -> u64;

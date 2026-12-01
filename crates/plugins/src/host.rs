@@ -235,6 +235,12 @@ impl Started {
         self.caller = caller;
     }
 
+    /// The call that started the requests left has ended: no one will take their answers, so they
+    /// free their places.
+    pub(crate) fn call_ended(&mut self) {
+        self.answers.clear();
+    }
+
     fn gone(&self) -> bool {
         self.caller.as_ref().is_some_and(|c| c.gone.load(std::sync::atomic::Ordering::Acquire))
     }

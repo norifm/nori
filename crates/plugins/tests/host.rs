@@ -246,6 +246,25 @@ fn requests_started_together_are_on_their_way_at_once() {
     assert_eq!(said, Some(vec!["200 one|200 two".to_string()]), "each answered, in order, neither waiting on the other");
 }
 
+#[test]
+fn a_request_never_taken_frees_its_place_when_its_call_ends() {
+    let dir = nori_testdir::TempDir::new("plugins-unclaimed");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    plugins.turn(ID.into(), true);
+    for _ in 0..20 {
+        plugins.act(ID.into(), "unclaimed".into());
+    }
+    plugins.act(ID.into(), "together".into());
+    let w = plugins.worker(ID).unwrap();
+    assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1));
+    let said = |what: &str| session.notices.lock().unwrap().iter().filter(|(w, _)| w == what).map(|(_, a)| a.join(" ")).collect::<Vec<_>>();
+    assert_eq!(said("unclaimed"), vec!["started"; 20]);
+    assert_eq!(said("together"), ["200 one|200 two"]);
+}
+
 /// A plugin's request goes with its own method, headers and bytes, and its answer's headers come back.
 #[test]
 fn a_request_keeps_its_method_body_and_answers_headers() {

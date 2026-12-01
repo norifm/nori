@@ -190,6 +190,16 @@ pub mod fetching {
         }
     }
 
+    impl Drop for Fetch {
+        /// Dropped before its answer (a race lost): `run` waits for it no more, and nori drops it when
+        /// the call ends.
+        fn drop(&mut self) {
+            if let Some(id) = self.id {
+                ON_THEIR_WAY.with(|w| w.borrow_mut().retain(|&i| i != id));
+            }
+        }
+    }
+
     /// `f`'s answer, its requests waited for together.
     pub fn run<F: Future>(f: F) -> F::Output {
         let mut f = std::pin::pin!(f);

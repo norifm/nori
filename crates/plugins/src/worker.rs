@@ -213,7 +213,9 @@ impl Worker {
 /// `f` on the running instance; a failed call lets it go, and the next job starts a fresh one.
 fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R>) -> Option<R> {
     let r = running.as_mut()?;
-    match f(&mut r.store, &r.plugin) {
+    let called = f(&mut r.store, &r.plugin);
+    r.store.data_mut().started.call_ended();
+    match called {
         Ok(v) => Some(v),
         Err(e) => {
             nori_model::alog::info(&format!("plugin {}: a call failed: {e}", r.store.data().id));

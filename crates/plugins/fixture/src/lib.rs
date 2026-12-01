@@ -104,6 +104,16 @@ impl Lifecycle for Test {
             };
             nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "put", &heard);
         }
+        if id == "unclaimed" {
+            // Started, then dropped before its answer, as a race's loser is.
+            let mut sent = Box::pin(nori_plugin_sdk::fetching::send(Request { method: Method::Get, url: "https://allowed.example/unclaimed".into(), headers: Vec::new(), body: None, timeout_ms: None }));
+            let polled = std::future::Future::poll(sent.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop()));
+            let heard = match polled {
+                std::task::Poll::Ready(Err(e)) => format!("{:?}", e.kind),
+                _ => "started".into(),
+            };
+            nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "unclaimed", &[heard]);
+        }
         if id == "together" {
             let heard = fetch_together("https://allowed.example/together/one", "https://allowed.example/together/two");
             nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "together", &[heard]);
