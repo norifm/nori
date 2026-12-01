@@ -308,7 +308,9 @@ fn run(shared: &Shared) {
         cell.queued.store(false, Ordering::Release);
         let waker = Waker::from(cell.clone());
         let mut future = cell.future.lock().unwrap_or_else(|e| e.into_inner());
-        let ended = future.as_mut().is_some_and(|f| f.as_mut().poll(&mut Context::from_waker(&waker)).is_ready());
+        // A task that panics ends there, logged by the panic hook; the executor's other tasks run on.
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().is_some_and(|f| f.as_mut().poll(&mut Context::from_waker(&waker)).is_ready())));
+        let ended = polled.unwrap_or(true);
         if ended {
             *future = None;
         }
@@ -386,6 +388,18 @@ mod tests {
         }
         let got: Vec<_> = (0..2).map(|_| heard.recv_timeout(std::time::Duration::from_secs(5)).unwrap()).collect();
         assert_eq!(got, ["early", "late"]);
+    }
+
+    #[test]
+    fn a_task_that_panics_leaves_the_others_running() {
+        let tasks = Native::simulated("test-panics", 0).unwrap();
+        let ran = Arc::new(AtomicBool::new(false));
+        let r = ran.clone();
+        tasks.spawn(Box::pin(async { panic!("a task's bug") }));
+        tasks.spawn(Box::pin(async move { r.store(true, Ordering::Release) }));
+        tasks.settle();
+        assert!(ran.load(Ordering::Acquire), "the executor ended with the panic");
+        assert_eq!(tasks.shared.state().live, 0, "the panicked task still counts as running");
     }
 
     #[test]
