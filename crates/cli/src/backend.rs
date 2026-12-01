@@ -410,30 +410,26 @@ impl Session {
             }
             Req::Home => {
                 let rows = self.host.home_rows();
-                // The library's shelves and the sources' own (their feeds), drawn in the order woven
-                // (`HomePart::Places`): a feed shelf's songs first (a song plays the shelf's songs from it),
-                // then its albums, playlists and artists, as the desktop's.
-                let home = std::sync::Mutex::new((vec![None; rows.len()], Vec::new(), Vec::new()));
+                // The library's shelves and the sources' own (their feeds), drawn in the order woven: a
+                // feed shelf's songs first (a song plays the shelf's songs from it), then its albums,
+                // playlists and artists, as the desktop's.
                 self.host.read_home(rows.clone(), true, move |r| {
                     use crate::app::Item;
-                    let mut home = home.lock().unwrap_or_else(|e| e.into_inner());
-                    let (shelves, feed, places) = &mut *home;
-                    match r {
-                        Ok(HomePart::Feed(v)) => *feed = v,
-                        Ok(HomePart::Shelf { at, items }) => {
-                            shelves[at] = Some(match items {
+                    let home = match r {
+                        Ok(HomePart::Shelves(home)) => home,
+                        Ok(HomePart::Mixes(tiles)) => return send(Ok(Data::Mixes(tiles))),
+                        Err(e) => return send(Err(unreachable(&e))),
+                    };
+                    let shown = home.places.iter().map(|p| match *p {
+                        HomePlace::Row { at } => rows.get(at as usize).zip(home.rows.get(at as usize).cloned().flatten()).map(|(&row, items)| {
+                            let items = match items {
                                 ShelfItems::Albums { v } => v.into_iter().map(Item::Album).collect(),
                                 ShelfItems::Playlists { v } => v.into_iter().map(Item::Playlist).collect(),
                                 ShelfItems::Songs { v } => (0..v.len()).map(|n| Item::Song(v.clone(), n)).collect::<Vec<_>>(),
-                            })
-                        }
-                        Ok(HomePart::Places(v)) => *places = v,
-                        Ok(HomePart::Mixes(tiles)) => return send(Ok(Data::Mixes(tiles))),
-                        Err(e) => return send(Err(unreachable(&e))),
-                    }
-                    let shown = places.iter().map(|p| match *p {
-                        HomePlace::Row { at } => shelves[at as usize].clone().map(|items| crate::app::Shelf { row: Some(rows[at as usize]), title: crate::text::home_row(rows[at as usize]).to_string(), items }),
-                        HomePlace::Feed { at } => feed.get(at as usize).map(|f| {
+                            };
+                            crate::app::Shelf { row: Some(row), title: crate::text::home_row(row).to_string(), items }
+                        }),
+                        HomePlace::Feed { at } => home.feed.get(at as usize).map(|f| {
                             let songs = (0..f.songs.len()).map(|n| Item::Song(f.songs.clone(), n));
                             let rest = f.albums.iter().cloned().map(Item::Album).chain(f.playlists.iter().cloned().map(Item::Playlist)).chain(f.artists.iter().cloned().map(Item::Artist));
                             crate::app::Shelf { row: None, title: f.title.clone(), items: songs.chain(rest).collect() }

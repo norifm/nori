@@ -142,13 +142,21 @@ pub enum HomePart {
     /// own Home. Sent first, and again
     /// once the mixes are drawn, when they changed.
     Mixes(Vec<MixTile>),
-    /// A source's own Home (`ProfileRules::feed`): its shelves.
-    Feed(Vec<FeedShelf>),
-    /// Shelf `at` of the rows asked for, with what it holds; a shelf with nothing in it comes too.
-    Shelf { at: usize, items: ShelfItems },
-    /// The order the rows' shelves and the feed's show in ([`nori_core::home::home_woven`]): sent once
-    /// what is kept came, and again when a source's answer changed it.
-    Places(Vec<HomePlace>),
+    /// Every shelf, whole: sent once what is kept came, and again with each answer that changed one.
+    Shelves(HomeShelves),
+}
+
+/// Home's shelves and the order they show in, in one answer, so the order never indexes another
+/// answer's shelves.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HomeShelves {
+    /// The shelves of the rows asked for, in their order; None where nothing came yet, empty where the
+    /// server has nothing.
+    pub rows: Vec<Option<ShelfItems>>,
+    /// The sources' own Homes (`ProfileRules::feed`): their shelves.
+    pub feed: Vec<FeedShelf>,
+    /// The order `rows` and `feed` show in ([`nori_core::home::home_woven`]).
+    pub places: Vec<HomePlace>,
 }
 
 impl Handle {
@@ -312,17 +320,8 @@ impl Handle {
         if mixes {
             each(Ok(HomePart::Mixes(kept.mixes.clone())));
         }
-        if let Some(feed) = &kept.feed {
-            each(Ok(HomePart::Feed(feed.clone())));
-        }
-        for (at, items) in kept.shelves.iter().enumerate() {
-            if let Some(items) = items {
-                each(Ok(HomePart::Shelf { at, items: items.clone() }));
-            }
-        }
-        each(Ok(HomePart::Places(kept.places.clone())));
-        let (mut feed, mut shelves) = (kept.feed.clone().unwrap_or_default(), kept.shelves.clone());
-        let woven = |feed: &[FeedShelf], shelves: &[Option<ShelfItems>]| each(Ok(HomePart::Places(home_woven(shelves, feed))));
+        let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone() };
+        each(Ok(HomePart::Shelves(home.clone())));
         let mut any = mixes || kept.feed.is_some() || kept.shelves.iter().any(Option::is_some);
         let mut answered = |r: Result<(), NetError>| match r {
             Ok(()) => {
@@ -337,9 +336,9 @@ impl Handle {
         };
         let r = block_on(client.clone().home_feed_refreshed()).map(|fresh| {
             if let Some(v) = fresh {
-                each(Ok(HomePart::Feed(v.clone())));
-                feed = v;
-                woven(&feed, &shelves);
+                home.places = home_woven(&home.rows, &v);
+                home.feed = v;
+                each(Ok(HomePart::Shelves(home.clone())));
             }
         });
         if !answered(r) {
@@ -349,19 +348,24 @@ impl Handle {
         let rows = if client.library_home() { rows } else { Vec::new() };
         for (at, shelf) in home_shelves(rows).iter().enumerate() {
             let Some(read) = shelf_read(shelf) else { continue };
-            let r = block_on(client.read_refreshed(read)).map(|page| match page.and_then(|p| shelf_items(shelf, p, &pins)) {
-                Some(items) => {
-                    each(Ok(HomePart::Shelf { at, items: items.clone() }));
-                    shelves[at] = Some(items);
+            let r = block_on(client.read_refreshed(read)).map(|page| {
+                let Some(kept) = home.rows.get_mut(at) else { return };
+                match page.and_then(|p| shelf_items(shelf, p, &pins)) {
+                    Some(items) => *kept = Some(items),
+                    None if kept.is_none() => *kept = Some(ShelfItems::Albums { v: Vec::new() }),
+                    None => return,
                 }
-                None if kept.shelves.get(at).is_none_or(Option::is_none) => each(Ok(HomePart::Shelf { at, items: ShelfItems::Albums { v: Vec::new() } })),
-                None => {}
+                each(Ok(HomePart::Shelves(home.clone())));
             });
             if !answered(r) {
                 return;
             }
         }
-        woven(&feed, &shelves);
+        let woven = home_woven(&home.rows, &home.feed);
+        if woven != home.places {
+            home.places = woven;
+            each(Ok(HomePart::Shelves(home.clone())));
+        }
         if mixes && client.mixes_anywhere() {
             match client.mix_favourites_stored() {
                 Ok(f) if f.fresh => {}

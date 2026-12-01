@@ -238,7 +238,8 @@ rows. A row of the profile's own reads as before.
 A profile of several sources has one Home. Its rows read every source, and the Homes of the sources that
 have their own (`ProfileRules::feed`) come after one another as one feed. `home::home_woven` gives the
 order: a row and a feed shelf in turns. A shelf that holds at least half of the shelf before it is left
-out. The host sends that order as `HomePart::Places`.
+out. The host sends that order with the shelves it orders, in one `HomePart::Shelves`, so a client never
+reads an order against another answer's shelves.
 
 ### Playlists
 

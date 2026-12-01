@@ -542,7 +542,7 @@ enum Taken {
 }
 
 /// Home's parts as they came: the library's rows (with any song items), the sources' own Home shelves,
-/// and the order they show in (`HomePart::Places`).
+/// and the order they show in (`HomeShelves::places`).
 type HomeParts = (Vec<(Shelf, Vec<Song>)>, Vec<nori_core::FeedShelf>, Vec<HomePlace>);
 
 pub struct App {
@@ -597,8 +597,8 @@ pub struct App {
     shelf_songs: Vec<Vec<Song>>,
     /// The song card whose menu is open, by its section and place there (list 5).
     card_song: Option<(usize, usize)>,
-    /// Home's sections are a source's feed, not the profile's rows.
-    home_feed: bool,
+    /// The row of each of Home's sections; None for a source's own shelf.
+    shelf_rows: Vec<Option<nori_core::settings::HomeRow>>,
     /// The Home row shown whole (Show all), read a page at a time.
     row_view: Option<RowView>,
     /// Home's parts as they came.
@@ -929,6 +929,45 @@ fn home_shelves(rows: &[nori_core::settings::HomeRow]) -> Vec<Shelf> {
     rows.iter().zip(shapes).map(|(&r, shape)| Shelf { title: words::home_row(r).into(), cards: ModelRc::default(), loaded: false, shape }).collect()
 }
 
+/// Home's sections as shown: each shelf, its songs (a song card plays the shelf's songs from it), and
+/// its row (None for a source's own shelf).
+struct HomeShown {
+    shelves: Vec<Shelf>,
+    songs: Vec<Vec<Song>>,
+    rows: Vec<Option<nori_core::settings::HomeRow>>,
+}
+
+/// Home's sections in the order woven (`HomeShelves::places`) from `parts`, whose rows are `rows`: a
+/// row's shelf, or a source's own Home shelf as it lists it, its songs first, then its albums, playlists
+/// and artists. An empty shelf of a source's own is left out. `shown(at)` is the section shown at `at`
+/// now, whose cards stay in place.
+fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: impl Fn(usize) -> Option<Shelf>) -> HomeShown {
+    let (row_shelves, feed, places) = parts;
+    let mut out = HomeShown { shelves: Vec::new(), songs: Vec::new(), rows: Vec::new() };
+    for place in places {
+        match *place {
+            HomePlace::Row { at } => {
+                let (Some((shelf, songs)), Some(&row)) = (row_shelves.get(at as usize), rows.get(at as usize)) else { continue };
+                out.shelves.push(shelf.clone());
+                out.songs.push(songs.clone());
+                out.rows.push(Some(row));
+            }
+            HomePlace::Feed { at } => {
+                let Some(f) = feed.get(at as usize).filter(|f| !(f.songs.is_empty() && f.albums.is_empty() && f.playlists.is_empty() && f.artists.is_empty())) else { continue };
+                let sections = feed_sections(vec![f.clone()]);
+                let shapes = home_shapes(&sections.iter().map(|(_, s, _)| if s.is_empty() { Holds::Other } else { Holds::Songs }).collect::<Vec<_>>());
+                for ((title, songs, fresh), shape) in sections.into_iter().zip(shapes) {
+                    let old = shown(out.shelves.len()).filter(|o| o.title == title.as_str());
+                    out.shelves.push(Shelf { title: title.into(), cards: cards(moved(old.as_ref(), fresh).into_iter()), loaded: true, shape });
+                    out.songs.push(songs);
+                    out.rows.push(None);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// What the view `req` fills stands in place of it while it reads (the core's `sketch`): the parts of its
 /// page, its head known (a page shows what the card that opened it knew).
 fn sketch(req: &Req) -> Vec<SketchPart> {
@@ -1077,7 +1116,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             scrobbler_approved: None,
             shelf_songs: Vec::new(),
             card_song: None,
-            home_feed: false,
+            shelf_rows: Vec::new(),
             row_view: None,
             home_parts: Default::default(),
             profiles: Vec::new(),
@@ -2222,35 +2261,11 @@ impl App {
         s.load(req);
     }
 
-    /// Home's shelves in the order woven ([`HomePart::Places`]): a row's shelf, or a source's own Home shelf
-    /// as it lists it, its songs first (a song card plays the shelf's songs from it), then its albums,
-    /// playlists and artists. An empty shelf of a source's own is left out.
     fn show_home(&mut self) {
-        let (rows, feed, places) = &self.home_parts;
-        let mut shown = Vec::new();
-        let mut songs = Vec::new();
-        for place in places {
-            match *place {
-                HomePlace::Row { at } => {
-                    let Some((shelf, row_songs)) = rows.get(at as usize) else { continue };
-                    shown.push(shelf.clone());
-                    songs.push(row_songs.clone());
-                }
-                HomePlace::Feed { at } => {
-                    let Some(f) = feed.get(at as usize).filter(|f| !(f.songs.is_empty() && f.albums.is_empty() && f.playlists.is_empty() && f.artists.is_empty())) else { continue };
-                    let sections = feed_sections(vec![f.clone()]);
-                    let shapes = home_shapes(&sections.iter().map(|(_, s, _)| if s.is_empty() { Holds::Other } else { Holds::Songs }).collect::<Vec<_>>());
-                    for ((title, sec_songs, fresh), shape) in sections.into_iter().zip(shapes) {
-                        let old = self.shelves.row_data(shown.len()).filter(|o| o.title == title.as_str());
-                        shown.push(Shelf { title: title.into(), cards: cards(moved(old.as_ref(), fresh).into_iter()), loaded: true, shape });
-                        songs.push(sec_songs);
-                    }
-                }
-            }
-        }
-        self.home_feed = places.iter().any(|p| matches!(p, HomePlace::Feed { .. })) && rows.is_empty();
-        put_shelves(&self.shelves, shown);
-        self.shelf_songs = songs;
+        let shown = home_shown(&self.home_parts, &self.home_rows, |at| self.shelves.row_data(at));
+        put_shelves(&self.shelves, shown.shelves);
+        self.shelf_songs = shown.songs;
+        self.shelf_rows = shown.rows;
     }
 
     /// Home's read: the shelves of the rows the profile shows, drawn anew when those changed.
@@ -2560,27 +2575,23 @@ impl App {
                 self.mixes = tiles;
                 self.show_picks();
             }
-            Data::Home(HomePart::Feed(feed)) => {
-                self.home_parts.1 = feed;
-                self.show_home();
-            }
-            Data::Home(HomePart::Shelf { at, items }) => {
-                let (fresh, songs) = match items {
-                    ShelfItems::Albums { v } => (v.iter().map(album_card).collect(), Vec::new()),
-                    ShelfItems::Playlists { v } => (v.iter().map(playlist_card).collect(), Vec::new()),
-                    ShelfItems::Songs { v } => (v.iter().map(song_card).collect(), v),
-                };
-                if let Some((shelf, row_songs)) = self.home_parts.0.get_mut(at) {
+            // Shelves of rows the profile no longer shows are an older read's.
+            Data::Home(HomePart::Shelves(home)) if matches!(&req, Req::Home(rows) if *rows == self.home_rows) => {
+                for ((shelf, row_songs), items) in self.home_parts.0.iter_mut().zip(home.rows) {
+                    let Some(items) = items else { continue };
+                    let (fresh, songs) = match items {
+                        ShelfItems::Albums { v } => (v.iter().map(album_card).collect(), Vec::new()),
+                        ShelfItems::Playlists { v } => (v.iter().map(playlist_card).collect(), Vec::new()),
+                        ShelfItems::Songs { v } => (v.iter().map(song_card).collect(), v),
+                    };
                     let old = shelf.clone();
                     *shelf = Shelf { cards: cards(moved(Some(&old), fresh).into_iter()), loaded: true, ..old };
                     *row_songs = songs;
                 }
+                (self.home_parts.1, self.home_parts.2) = (home.feed, home.places);
                 self.show_home();
             }
-            Data::Home(HomePart::Places(places)) => {
-                self.home_parts.2 = places;
-                self.show_home();
-            }
+            Data::Home(HomePart::Shelves(_)) => {}
             Data::Page(got) if matches!(req, Req::Page(PageAsk::HomeRow { .. })) => self.row_page(&req, got),
             Data::Page(PageGot::Albums(v)) => {
                 // Pages of the list, each asked for once the one before came full.
@@ -3770,7 +3781,7 @@ impl App {
         ui.set_shelf_cards(shelf.clone());
         ui.set_shelf_more(false);
         self.row_view = None;
-        let row = *self.home_rows.get(at).filter(|_| !self.home_feed)?;
+        let row = (*self.shelf_rows.get(at)?)?;
         let mut pages = Paged::new(0);
         let offset = pages.ask()?;
         let songs = self.shelf_songs.get(at).cloned().unwrap_or_default();
@@ -10217,6 +10228,19 @@ pub(crate) mod tests {
 
     /// A row shown whole asks for its next page once its end comes within a screen, and only while more
     /// may follow.
+    /// A source's shelf woven in before the rows: each section keeps its own row, so Show all opens the
+    /// row it was pressed on (and a source's shelf as it is).
+    #[test]
+    fn woven_sections_keep_their_rows() {
+        use nori_core::settings::HomeRow;
+        let rows = [HomeRow::Newest, HomeRow::Recent];
+        let feed = nori_core::FeedShelf { title: "Picked".into(), albums: vec![nori_core::Album { id: "a".into(), ..Default::default() }], ..Default::default() };
+        let parts: HomeParts = (home_shelves(&rows).into_iter().map(|s| (s, Vec::new())).collect(), vec![feed], vec![HomePlace::Feed { at: 0 }, HomePlace::Row { at: 1 }, HomePlace::Row { at: 0 }]);
+        let shown = home_shown(&parts, &rows, |_| None);
+        assert_eq!(shown.rows, [None, Some(HomeRow::Recent), Some(HomeRow::Newest)]);
+        assert_eq!(shown.shelves.len(), shown.songs.len());
+    }
+
     #[test]
     fn show_all_asks_for_more_near_its_end() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(

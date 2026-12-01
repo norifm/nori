@@ -831,24 +831,23 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         PAGE_HOME => {
             let Some(h) = with_session(|s| nori_host::session::Handle::clone(s)) else { return };
             let rows = h.home_rows();
-            let home = Mutex::new((Vec::new(), vec![None; rows.len()], Vec::new(), Vec::new()));
+            let home = Mutex::new((Vec::new(), nori_host::pages::HomeShelves::default()));
             h.read_home(rows.clone(), true, move |r| {
                 let mut home = lock(&home);
-                let (mixes, shelves, feed, places) = &mut *home;
+                let (mixes, shelves) = &mut *home;
                 match r {
-                    Ok(HomePart::Feed(v)) => *feed = v,
                     Ok(HomePart::Mixes(tiles)) => *mixes = tiles.iter().map(mix_json).collect(),
-                    Ok(HomePart::Shelf { at, items }) => shelves[at] = Some(items),
-                    Ok(HomePart::Places(v)) => *places = v,
+                    Ok(HomePart::Shelves(v)) => *shelves = v,
                     Err(e) => return send_error(token, &e),
                 }
                 let mut songs = Vec::new();
                 let mut sections = vec![section("mixes", true, mixes.clone())];
-                for place in places.iter() {
+                for place in &shelves.places {
                     match *place {
                         HomePlace::Row { at } => {
-                            let (row, key) = (rows[at as usize], shelf_key(rows[at as usize]));
-                            sections.push(match &shelves[at as usize] {
+                            let Some(&row) = rows.get(at as usize) else { continue };
+                            let key = shelf_key(row);
+                            sections.push(match shelves.rows.get(at as usize).and_then(Option::as_ref) {
                                 None => section(key, shelf_grid(row), Vec::new()),
                                 Some(ShelfItems::Albums { v }) => section(key, true, v.iter().map(album_json).collect()),
                                 Some(ShelfItems::Playlists { v }) => section(key, true, v.iter().map(playlist_json).collect()),
@@ -860,7 +859,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                             });
                         }
                         HomePlace::Feed { at } => {
-                            let Some(f) = feed.get(at as usize) else { continue };
+                            let Some(f) = shelves.feed.get(at as usize) else { continue };
                             sections.extend(feed_shelf(f, &mut songs));
                         }
                     }
