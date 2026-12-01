@@ -227,7 +227,7 @@ pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_cha
         let choices = nori_core::transport::block_on(client.playlist_choices(songs));
         action(choices.map(|choices| {
             let prefs = core.session.settings.current().unwrap_or_default();
-            let several = prefs.active_server().is_some_and(|p| !p.sources.is_empty());
+            let several = prefs.active_server().is_some_and(|p| p.is_group());
             choices.into_iter().map(|c| {
                 let p = c.playlist;
                 let mut row = crate::pages::playlist_json(&p);

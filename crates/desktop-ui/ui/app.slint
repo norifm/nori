@@ -31,7 +31,7 @@ export enum PageLayout { album, artist, list }
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
 export enum SongPlace { main, names, rest, title, note, glyphs }
 // The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
-export enum MarkGlyph { none, server, files, sing, surprise, talking, look-up, satisfied, think }
+export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think }
 
 // A profile's circle: its plugin's icon in ink, else a letter, else a glyph.
 // The library's tabs a profile has (its rules' sections), and the places it keeps (Downloads, History).
@@ -1702,7 +1702,7 @@ component PluginTile inherits Rectangle {
         colorize: Theme.text;
     }
     if root.glyph != MarkGlyph.none: Icon {
-        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.files ? Icons.folder : Icons.server;
+        glyph: root.glyph == MarkGlyph.sing ? Icons.emoji-sing-right : root.glyph == MarkGlyph.surprise ? Icons.emoji-surprise-alt : root.glyph == MarkGlyph.talking ? Icons.emoji-talking-happy : root.glyph == MarkGlyph.look-up ? Icons.emoji-look-up : root.glyph == MarkGlyph.satisfied ? Icons.emoji-satisfied : root.glyph == MarkGlyph.think ? Icons.emoji-think-right : root.glyph == MarkGlyph.files ? Icons.folder : root.glyph == MarkGlyph.group ? Icons.community : Icons.server;
         colour: Theme.text;
         width: root.side * 0.6;
         height: root.side * 0.6;
@@ -6307,6 +6307,12 @@ component SettingLine inherits VerticalLayout {
                     mark: { icon: root.item.icon, letter: root.item.letter, glyph: root.item.glyph, picture: root.item.picture };
                     pickable: false;
                 }
+                // A row adding something: its glyph in ink, as Android's.
+                if root.item.kind == 12 && root.item.glyph != MarkGlyph.none: Icon {
+                    y: (parent.height - self.height) / 2;
+                    glyph: root.item.glyph == MarkGlyph.group ? Icons.community : Icons.plus;
+                    colour: Theme.text;
+                }
                 if root.item.kind == 17: PluginTile {
                     y: (parent.height - self.height) / 2;
                     side: 44px;
@@ -6321,7 +6327,7 @@ component SettingLine inherits VerticalLayout {
                     // Dimmed by their colors, not under an `opacity` layer.
                     Wrapped {
                         text: root.item.title;
-                        color: (root.item.kind == 12 ? Theme.accent : Theme.text).transparentize(root.item.enabled || root.item.kind == 4 || root.item.kind == 26 ? 0 : 0.55);
+                        color: Theme.text.transparentize(root.item.enabled || root.item.kind == 4 || root.item.kind == 26 ? 0 : 0.55);
                         font-size: 14px;
                     }
                     if root.item.detail != "" && root.item.kind != 11: Wrapped {
@@ -9468,11 +9474,13 @@ export component AppWindow inherits Window {
     callback scrobbler-add(int);
     callback scrobbler-help-opened();
     callback scrobbler-sign-in();
-    // Managing a merged profile's sources (`source-list-open`), or picking another profile to merge/add (`source-add-open`).
+    // A group's members (`source-list-open`, titled with the group's name), or picking a profile to add to it
+    // (`source-add-open`).
     in-out property <bool> source-list-open;
+    in property <string> source-list-title;
     in property <[SettingRow]> source-list-rows;
     in-out property <bool> source-add-open;
-    in property <string> source-add-title: "Add source";
+    in property <string> source-add-title: "Add profile";
     in property <[ProfileItem]> source-offered;
     // Deleting a playlist, asked first.
     in-out property <bool> delete-open;
@@ -14184,7 +14192,7 @@ export component AppWindow inherits Window {
         }
 
         if root.source-list-open: Dialog {
-            title: L10n.t("Sources");
+            title: root.source-list-title;
             sheet-width: 460px;
             dismissed => { root.source-list-open = false; }
             VerticalLayout {

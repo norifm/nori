@@ -484,6 +484,47 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// What a profile that merged others in as its sources (1.2.1) kept of listening, moved to the group it
+/// became (`settings::grouped`): its saved queue and place, nori's own playlists and its searches. A
+/// group holds no songs of its own, so each song kept there that was the profile's own now names the
+/// profile as its source. The group is marked as served, so opening it keeps them.
+pub fn rows_grouped(c: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
+    c.execute_batch(SCHEMA)?;
+    let tx = c.unchecked_transaction()?;
+    let sourced = |json: &str| -> String {
+        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(json) else { return json.to_string() };
+        if let Some(o) = v.as_object_mut() {
+            o.entry("source").or_insert_with(|| from.into());
+        }
+        v.to_string()
+    };
+    let queue: Option<String> = tx.query_row("SELECT value FROM kv WHERE server=?1 AND key='queue'", [from], |r| r.get(0)).optional()?;
+    if let Some(queue) = queue {
+        let mut v = serde_json::from_str::<serde_json::Value>(&queue).unwrap_or_default();
+        if let Some(songs) = v.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
+            for s in songs.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                s.entry("source").or_insert_with(|| from.into());
+            }
+        }
+        tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'queue', ?2)", params![group, v.to_string()])?;
+    }
+    tx.execute("INSERT OR REPLACE INTO kv(server, key, value) SELECT ?2, key, value FROM kv WHERE server=?1 AND key='queue_place'", params![from, group])?;
+    tx.execute("DELETE FROM kv WHERE server=?1 AND key IN ('queue', 'queue_place')", [from])?;
+    tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'server', ?2)", params![group, format!("group:{group}")])?;
+    tx.execute("UPDATE OR REPLACE mixed_playlists SET server=?2 WHERE server=?1", params![from, group])?;
+    let songs: Vec<(String, i64, String)> = {
+        let mut st = tx.prepare("SELECT playlist, at, song FROM mixed_playlist_songs WHERE server=?1")?;
+        let rows = st.query_map([from], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    tx.execute("DELETE FROM mixed_playlist_songs WHERE server=?1", [from])?;
+    for (playlist, at, song) in songs {
+        tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, sourced(&song)])?;
+    }
+    tx.execute("INSERT OR IGNORE INTO searches(server, query, ts) SELECT ?2, query, ts FROM searches WHERE server=?1", params![from, group])?;
+    tx.commit()
+}
+
 pub fn kv_get(c: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     c.prepare_cached("SELECT value FROM kv WHERE server=sid() AND key=?1")?.query_row([key], |r| r.get(0)).optional()
 }

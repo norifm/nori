@@ -745,9 +745,9 @@ impl Runner {
                     AddDo::Open { added } => added,
                     _ => None,
                 };
-                if let Some(to) = app.login.source_for.take() {
+                if let Some(to) = app.login.member_of.take() {
                     let settings = &self.root.app.settings;
-                    nori_host::source_added(settings, &to, &p.id);
+                    nori_host::member_added(settings, &to, &p.id);
                     prefs_changed(app);
                     if let Some(active) = settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == to) {
                         self.open(app, active, None);
@@ -1092,18 +1092,22 @@ impl Runner {
                 }
                 return prefs_changed(app);
             }
-            Cmd::Source { profile, change } => {
+            Cmd::Member { profile, change } => {
                 let settings = &self.root.app.settings;
                 match change {
-                    crate::app::SourceChange::Add(id) => nori_host::source_added(settings, &profile, &id),
-                    crate::app::SourceChange::Move { id, by } => nori_host::source_moved(settings, &profile, &id, by),
-                    crate::app::SourceChange::Remove(id) => nori_host::source_removed(settings, &profile, &id),
+                    crate::app::MemberChange::Add(id) => nori_host::member_added(settings, &profile, &id),
+                    crate::app::MemberChange::Move { id, by } => nori_host::member_moved(settings, &profile, &id, by),
+                    crate::app::MemberChange::Remove(id) => nori_host::member_removed(settings, &profile, &id),
                 }
                 prefs_changed(app);
                 if let Some(active) = settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == profile) {
                     self.open(app, active, None);
                 }
                 return;
+            }
+            Cmd::NewGroup(name) => {
+                nori_host::group_made(&self.root.app.settings, &name);
+                return prefs_changed(app);
             }
             Cmd::ChooseIdentity(index) => {
                 let (Some(s), tx) = (&self.session, self.tx.clone()) else { return };
@@ -1354,7 +1358,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::Source { .. } | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
+            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::Member { .. } | Cmd::NewGroup(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
         }
     }
 

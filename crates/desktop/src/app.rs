@@ -735,7 +735,7 @@ pub struct App {
     /// The songs the playlist picker is open for (one whose menu asked, or the queue's), and the playlists
     /// offered for them.
     picking: Vec<Song>,
-    /// The profile whose `Sources` or `Merge with…` dialog is open from the Profiles list.
+    /// The group whose members' dialog, or its Add profile dialog, is open from the Profiles list.
     source_target: Option<String>,
     /// The profile asking for a new source (`(profile_id, return_to_edit)`): the profile signed in to next
     /// becomes its source.
@@ -1816,6 +1816,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_setting_typed, h, |a, name, text| match (crate::settings::PluginAct::of(&name), crate::settings::Act::of(&name)) {
         _ if name == words::REMOVE_DOWNLOADS => a.remove_asked(),
+        _ if name == crate::settings::GROUP_NAME => a.group_made(&text),
         _ if name.starts_with(crate::settings::REMOVE_PROFILE) => a.remove_profile(&name[crate::settings::REMOVE_PROFILE.len()..]),
         (Some(act), _) => a.plugin_typed(act, text.to_string()),
         (None, Some(act)) => a.backup_typed(act, text.to_string()),
@@ -4328,7 +4329,7 @@ impl App {
         self.ui().set_login_editing(false);
     }
 
-    /// Opens the dialog picking a saved profile (or signing in to a new one) to merge into profile `id`.
+    /// Opens the dialog picking a saved profile (or signing in to a new one) to add to group `id`.
     fn open_merge_dialog(&mut self, id: String, title: &str) {
         let prefs = self.root.app.settings.current().unwrap_or_default();
         let Some(profile) = prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
@@ -4341,20 +4342,21 @@ impl App {
         ui.set_source_add_open(true);
     }
 
-    /// Opens the `Sources` dialog for merged profile `id` (from its row menu on Settings -> Profiles).
+    /// Opens group `id`'s dialog of its members (from its row's Edit on Settings -> Profiles).
     fn open_sources_dialog(&mut self, id: String) {
         let prefs = self.root.app.settings.current().unwrap_or_default();
         let Some(profile) = prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
         let rows = crate::settings::source_list_rows(self.kinds(), &self.plugged, &profile, &prefs, &self.facts, crate::look::Today::now());
         let offered = crate::settings::source_offered(&self.plugged, &prefs, &profile, self.kinds());
         let ui = self.ui();
+        ui.set_source_list_title(words::profile_label(&profile, self.kinds()).into());
         self.source_target = Some(id);
         ui.set_source_list_rows(rows);
         ui.set_source_offered(ModelRc::new(VecModel::from(offered)));
         ui.set_source_list_open(true);
     }
 
-    /// Refreshes the open `Sources` dialog for profile `id`, closing it if its last source was removed.
+    /// Refreshes the open dialog of group `id`.
     fn refresh_source_dialogs(&mut self, id: &str) {
         let ui = self.ui();
         if !ui.get_source_list_open() {
@@ -4364,17 +4366,13 @@ impl App {
         let Some(profile) = prefs.servers.iter().find(|s| s.id == id).cloned() else {
             return ui.set_source_list_open(false);
         };
-        if nori_core::settings::profile_sources(prefs.servers.clone(), profile.clone()).is_empty() {
-            ui.set_source_list_open(false);
-            return;
-        }
         let rows = crate::settings::source_list_rows(self.kinds(), &self.plugged, &profile, &prefs, &self.facts, crate::look::Today::now());
         let offered = crate::settings::source_offered(&self.plugged, &prefs, &profile, self.kinds());
         ui.set_source_list_rows(rows);
         ui.set_source_offered(ModelRc::new(VecModel::from(offered)));
     }
 
-    /// What a row of the Edit page under its form (or a profile's Sources/Merge dialog) does: `on` is a switch's new state.
+    /// What a row of the Edit page under its form (or a group's dialogs) does: `on` is a switch's new state.
     fn profile_part(&mut self, part: crate::settings::ProfilePart, on: bool) {
         use crate::settings::ProfilePart;
         let is_source_part = matches!(
@@ -4403,11 +4401,11 @@ impl App {
             ProfilePart::Scrobbler(account) => nori_host::scrobbler_switched(settings, &id, &account, on),
             ProfilePart::RemoveScrobbler(account) => nori_host::scrobbler_removed(settings, &id, &account),
             ProfilePart::AddScrobbler => return self.ui().set_scrobbler_step(1),
-            ProfilePart::OpenAddSource => return self.open_merge_dialog(id, words::ADD_SOURCE),
-            ProfilePart::AddSource(source) => nori_host::source_added(settings, &id, &source),
-            ProfilePart::SourceEarlier(source) => nori_host::source_moved(settings, &id, &source, -1),
-            ProfilePart::SourceLater(source) => nori_host::source_moved(settings, &id, &source, 1),
-            ProfilePart::RemoveSource(source) => nori_host::source_removed(settings, &id, &source),
+            ProfilePart::OpenAddSource => return self.open_merge_dialog(id, words::ADD_MEMBER),
+            ProfilePart::AddSource(source) => nori_host::member_added(settings, &id, &source),
+            ProfilePart::SourceEarlier(source) => nori_host::member_moved(settings, &id, &source, -1),
+            ProfilePart::SourceLater(source) => nori_host::member_moved(settings, &id, &source, 1),
+            ProfilePart::RemoveSource(source) => nori_host::member_removed(settings, &id, &source),
             ProfilePart::NewSource => {
                 let from_edit = self.editing.is_some();
                 self.source_for = Some((id, from_edit));
@@ -5153,7 +5151,7 @@ impl App {
             Some(s) if prefs.active_server_id == profile.id => s.rules().scrobbles,
             _ => self.kinds().rules_of(profile.clone(), false).scrobbles,
         };
-        let rows = crate::settings::profile_rows(self.kinds(), &self.plugged, &profile, itself, &prefs, &self.facts, crate::look::Today::now());
+        let rows = crate::settings::profile_rows(self.kinds(), &profile, itself, &prefs, &self.facts, crate::look::Today::now());
         let offered = crate::settings::source_offered(&self.plugged, &prefs, &profile, self.kinds());
         let ui = self.ui();
         ui.set_profile_rows(rows);
@@ -5227,6 +5225,18 @@ impl App {
             let account = nori_core::transport::block_on(client.sign_in_scrobbler(form)).map_err(|e| words::scrobbler_failure(&e).to_string());
             tx.send(Msg::ScrobblerSignedIn { profile, account });
         });
+    }
+
+    /// A new group called `name`, its members' dialog open on adding one.
+    fn group_made(&mut self, name: &str) {
+        if name.trim().is_empty() {
+            return;
+        }
+        let id = nori_host::group_made(&self.root.app.settings, name);
+        self.profiles_shown();
+        self.settings_shown();
+        self.open_sources_dialog(id.clone());
+        self.open_merge_dialog(id, words::ADD_MEMBER);
     }
 
     fn rename_profile(&mut self, id: &str, name: &str) {
@@ -5825,9 +5835,9 @@ impl App {
                     };
                     self.edited();
                     self.ui().set_login_password("".into());
-                    // A source signed in to from a profile's Merge/Sources flow: add it and return where it started.
+                    // A member signed in to from a group's dialog: add it and return where it started.
                     if let Some((to, edit)) = self.source_for.take() {
-                        nori_host::source_added(&self.root.app.settings, &to, &p.id);
+                        nori_host::member_added(&self.root.app.settings, &to, &p.id);
                         if self.root.app.settings.current().is_some_and(|prefs| prefs.active_server_id == to) {
                             self.reopen();
                         }
@@ -6884,9 +6894,10 @@ impl App {
                 let Some(p) = nori_host::profile_picked(&self.root.app.settings, &id) else { return };
                 self.open(p, None);
             }
+            // A group's Edit is its members.
+            Some(Act::Edit(id)) if self.root.app.settings.current().is_some_and(|p| p.servers.iter().any(|s| s.id == id && s.is_group())) => self.open_sources_dialog(id),
             Some(Act::Edit(id)) => self.edit_profile(id),
-            Some(Act::Merge(id)) => self.open_merge_dialog(id, words::MERGE_WITH),
-            Some(Act::Sources(id)) => self.open_sources_dialog(id),
+            Some(Act::NewGroup) => self.ask_field(words::NEW_GROUP, crate::settings::GROUP_NAME, false),
             Some(Act::Remove(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
                 let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return };
@@ -11885,47 +11896,43 @@ pub(crate) mod tests {
         assert_eq!(*typed.borrow(), ["m"]);
     }
 
-    /// Singular profiles show no Sources group on Edit and offer `Merge with…`; merged profiles show Sources
-    /// in their Sources dialog and on Edit, and open `Add source` / `Merge with…` with offered profiles.
+    /// The Profiles list shows a group beside the profiles, its line its members; its Edit lists the
+    /// members, each movable and taken out, then Add profile, whose dialog offers the profiles it lacks; a
+    /// profile's Edit has no members.
     #[test]
-    fn a_profiles_edit_sources_and_add_source_dialog() {
+    fn a_groups_members_are_edited_in_its_dialog() {
         use nori_core::settings::StoredPrefs;
         let ui = shown_window(1280.0, 900.0);
         let kinds = nori_core::providers::Kinds::builtin();
         let plugged = crate::settings::Plugged::default();
-        let home = SavedServer {
-            id: "home".into(),
-            name: "Home".into(),
-            url: "https://music.example".into(),
-            user: "ann".into(),
-            sources: vec!["local".into(), "work".into()],
-            ..Default::default()
-        };
+        let group = SavedServer { id: "home".into(), name: "Everything".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["nd".into(), "local".into()], ..Default::default() };
+        let nd = SavedServer { id: "nd".into(), name: "Navidrome".into(), url: "https://music.example".into(), user: "ann".into(), ..Default::default() };
         let local = SavedServer { id: "local".into(), name: "Local Music".into(), kind: nori_core::settings::ServerKind::Local, ..Default::default() };
-        let work = SavedServer { id: "work".into(), name: "Work".into(), url: "https://work.example".into(), user: "bob".into(), ..Default::default() };
         let extra = SavedServer { id: "extra".into(), name: "Archive".into(), url: "https://archive.example".into(), user: "carol".into(), ..Default::default() };
-        let prefs = StoredPrefs { servers: vec![home.clone(), local, work, extra.clone()], active_server_id: "home".into(), ..StoredPrefs::default() };
+        let prefs = StoredPrefs { servers: vec![group.clone(), nd, local, extra.clone()], active_server_id: "home".into(), ..StoredPrefs::default() };
         let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
         let today = crate::look::Today { month: 10, day: 15, southern: false };
 
-        // 1. Settings -> Profiles shows Home with "+ Local Music, Work" and Archive; merged sources stay hidden.
+        // 1. Settings -> Profiles: the group, its members' names under it, then every profile, and New group.
         ui.set_view(View::Settings);
         ui.set_settings_tab(0);
         ui.set_settings_tabs(ModelRc::new(VecModel::from(vec![SharedString::from("Profiles"), SharedString::from("Sound"), SharedString::from("Appearance")])));
         ui.set_settings(crate::settings::rows(&Default::default(), &prefs, &facts, &kinds, &plugged, 0, today));
         ui.show().unwrap();
         settled(&ui);
+        assert!(middle(&ui, "Everything").is_some() && middle(&ui, "Navidrome, Local Music").is_some() && middle(&ui, "Archive").is_some() && middle(&ui, "New group").is_some());
         keep_shot(&ui.window().take_snapshot().unwrap(), "profiles-list");
 
-        // 2. Sources dialog for merged profile Home lists Local Music, Work, and + Add source.
-        ui.set_source_list_rows(crate::settings::source_list_rows(&kinds, &plugged, &home, &prefs, &facts, today));
+        // 2. The group's dialog lists its members and Add profile.
+        ui.set_source_list_title("Everything".into());
+        ui.set_source_list_rows(crate::settings::source_list_rows(&kinds, &plugged, &group, &prefs, &facts, today));
         ui.set_source_list_open(true);
         settled(&ui);
-        assert!(middle(&ui, "Local Music").is_some() && middle(&ui, "Work").is_some() && middle(&ui, "Add source").is_some());
-        keep_shot(&ui.window().take_snapshot().unwrap(), "profile-sources-dialog");
+        assert!(middle(&ui, "Navidrome").is_some() && middle(&ui, "Local Music").is_some() && middle(&ui, "Add profile").is_some());
+        keep_shot(&ui.window().take_snapshot().unwrap(), "group-members");
         ui.set_source_list_open(false);
 
-        // 3. Singular profile Edit (Archive) shows NO Sources section at all.
+        // 3. A profile's Edit has no members.
         ui.set_view(View::Login);
         ui.set_login_editing(true);
         ui.set_login_choosing(false);
@@ -11933,33 +11940,25 @@ pub(crate) mod tests {
         ui.set_login_name("Archive".into());
         ui.set_login_url("https://archive.example".into());
         ui.set_login_user("carol".into());
-        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &plugged, &extra, true, &prefs, &facts, today));
+        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &extra, true, &prefs, &facts, today));
         settled(&ui);
-        assert!(middle(&ui, "SOURCES").is_none() && middle(&ui, "Add source").is_none(), "singular profile Edit must not show Sources");
-        keep_shot(&ui.window().take_snapshot().unwrap(), "profile-edit-singular");
+        assert!(middle(&ui, "Add profile").is_none(), "a profile's Edit has no members");
 
-        // 4. Merged profile Edit (Home) shows Home's form, Scrobbling, and Sources (Local Music, Work, + Add source).
-        ui.set_login_name("Home".into());
-        ui.set_login_url("https://music.example".into());
-        ui.set_login_user("ann".into());
-        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &plugged, &home, true, &prefs, &facts, today));
-        ui.set_source_offered(ModelRc::new(VecModel::from(crate::settings::source_offered(&plugged, &prefs, &home, &kinds))));
+        // 4. Add profile offers Archive, the profile the group lacks, and signing in to a new one; picking it
+        // sends source-add:extra.
+        ui.set_source_offered(ModelRc::new(VecModel::from(crate::settings::source_offered(&plugged, &prefs, &group, &kinds))));
         let actions = Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         ui.on_setting_action(move |name| seen.borrow_mut().push(name.to_string()));
-        settled(&ui);
-        keep_shot(&ui.window().take_snapshot().unwrap(), "profile-edit-sources");
-
-        // 5. Merge with… / Add source dialog lists Archive (offered) and Sign in to a new one; clicking Archive sends source-add:extra.
-        ui.set_source_add_title(words::MERGE_WITH.into());
+        ui.set_source_add_title(words::ADD_MEMBER.into());
         ui.set_source_add_open(true);
         settled(&ui);
-        keep_shot(&ui.window().take_snapshot().unwrap(), "profile-merge-dialog");
-        let archive = middle(&ui, "Archive").expect("Archive offered in Merge with… dialog");
-        assert!(middle(&ui, "Merge with…").is_some() && middle(&ui, "Sign in to a new one").is_some());
+        keep_shot(&ui.window().take_snapshot().unwrap(), "group-add-member");
+        let archive = middle(&ui, "Archive").expect("Archive offered");
+        assert!(middle(&ui, "Sign in to a new one").is_some());
         press(ui.window(), archive.0, archive.1, slint::platform::PointerEventButton::Left);
         settled(&ui);
-        assert!(!ui.get_source_add_open(), "dialog closed after picking a source");
+        assert!(!ui.get_source_add_open(), "closed once one is picked");
         assert_eq!(*actions.borrow(), ["source-add:extra"]);
     }
 }

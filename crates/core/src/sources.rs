@@ -1,8 +1,10 @@
-//! A profile's other sources ([`crate::settings::SavedServer::sources`]), browsed with its own as one
-//! library. Each is the client of its saved profile, over a core of its own: its provider, account,
-//! kept pages, favorite marks, queued writes and rows stay that source's. A list read asks every source
-//! and merges their pages ([`nori_library::merged`]); an item's own reads, writes and stream go to the
-//! source it came from, which its `source` names.
+//! A group's members ([`crate::settings::SavedServer::members`]), browsed as one library. Each is the
+//! client of its saved profile, over a core of its own: its provider, account, kept pages, favorite
+//! marks, queued writes and rows stay that member's. The group's own core holds no music
+//! ([`crate::providers`]' group provider): it keeps the queue, Home and what is heard. A list read asks
+//! every member and merges their pages ([`nori_library::merged`]); an item's own reads, writes and
+//! stream go to the member it came from, which its `source` names. An item that lost its source reaches
+//! the group's own core, which has nothing to read or change: never another member.
 
 use std::sync::Arc;
 
@@ -49,7 +51,16 @@ impl Core {
         crate::db::source_read(&self.db.lock(), &id, client.core.rules().mixes)?;
         self.session.db.source_opened(id.clone(), &client.core.session.db);
         self.sources.write().push(Source { id, client });
+        if self.is_group() {
+            let members = self.others().into_iter().map(|(_, c)| c.core.rules()).collect();
+            self.set_rules(crate::browse::group_rules(members));
+        }
         Ok(())
+    }
+
+    /// Whether this is a group's core, which holds no music of its own: every item is a member's.
+    pub(crate) fn is_group(&self) -> bool {
+        self.kind() == crate::settings::ServerKind::Group
     }
 
     /// What the profile's own source holds.
@@ -82,7 +93,7 @@ impl Core {
             let r = c.rules();
             r.indexed && !r.rescans && c.index_size().map_or(true, |s| s.songs == 0)
         };
-        empty(self) || self.others().into_iter().any(|(_, c)| empty(&c.core))
+        (!self.is_group() && empty(self)) || self.others().into_iter().any(|(_, c)| empty(&c.core))
     }
 
     /// This session's marks in each of the profile's sources, each item by its key: what a client shows
@@ -97,7 +108,7 @@ impl Core {
 impl Core {
     /// Whether the profile or any of its other sources rescans files on open and resume.
     pub fn any_rescans(&self) -> bool {
-        self.rules().rescans || self.others().into_iter().any(|(_, c)| c.core.rules().rescans)
+        (!self.is_group() && self.rules().rescans) || self.others().into_iter().any(|(_, c)| c.core.rules().rescans)
     }
 
     /// [`Core::starred`] for an item of `source`: that source's mark over its record. An item of a source
@@ -373,10 +384,11 @@ impl Client {
         }
     }
 
-    /// The profile's sources whose rules have a Home of their own (a service's feed), its own first, each
-    /// with the source it is.
+    /// The profile's sources whose rules have a Home of their own (a service's feed), its own first (not
+    /// a group's, which has none), each with the source it is.
     pub fn home_feeds(self: &Arc<Self>) -> Vec<(Option<String>, Arc<Client>)> {
-        std::iter::once((None, self.clone())).chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c))).filter(|(_, c)| c.core.rules().feed).collect()
+        let own = std::iter::once((None, self.clone())).filter(|_| !self.core.is_group());
+        own.chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c))).filter(|(_, c)| c.core.rules().feed).collect()
     }
 
     /// The other sources a list read asks besides the profile's own; none for a profile of one source,
@@ -389,9 +401,11 @@ impl Client {
     }
 
     /// The client of the source an item of `source` comes from: this one for the profile's own; an error
-    /// for a source the profile does not have (any more).
+    /// for a source the profile does not have (any more), and for an item of no source in a group, which
+    /// has no music of its own: it lost its source, and no member is written to in its place.
     pub fn in_source(self: &Arc<Self>, source: &Option<String>) -> NetResult<Arc<Client>> {
         match source {
+            None if self.core.is_group() => Err(crate::providers::nowhere("source for an item that names none")),
             None => Ok(self.clone()),
             Some(id) => self.core.source(id).ok_or_else(|| crate::providers::nowhere("such source")),
         }
@@ -450,12 +464,13 @@ impl Client {
         Ok(())
     }
 
-    /// [`Client::read_each`] of an item's read in the source it comes from; its pages say that source.
+    /// [`Client::read_each`] of an item's read in the source it comes from; its pages say that source. A
+    /// list read naming no source is the whole profile's, every source asked.
     pub async fn read_each_in(self: Arc<Self>, source: Option<String>, read: Read, mut each: impl FnMut(Page)) -> NetResult<()> {
-        let client = self.in_source(&source)?;
         match source {
-            None => client.read_each(read, each).await,
-            Some(id) => client.read_each(read, |p| each(stamped(p, &id))).await,
+            None if lists(&read) => self.read_each(read, each).await,
+            None => self.in_source(&None)?.read_each(read, each).await,
+            Some(id) => self.in_source(&Some(id.clone()))?.read_each(read, |p| each(stamped(p, &id))).await,
         }
     }
 }
@@ -475,7 +490,7 @@ impl Client {
     /// The sources' own Homes as kept, one after another; None when none is kept.
     pub fn home_feed_kept(&self) -> NetResult<Option<Vec<crate::FeedShelf>>> {
         let mut feed: Option<Vec<crate::FeedShelf>> = None;
-        let own = std::iter::once((None, self)).filter(|(_, c)| c.core.rules().feed);
+        let own = std::iter::once((None, self)).filter(|(_, c)| !c.core.is_group() && c.core.rules().feed);
         let others = self.core.others();
         for (id, c) in own.chain(others.iter().filter(|(_, c)| c.core.rules().feed).map(|(id, c)| (Some(id.as_str()), &**c))) {
             if let Some(Page::Feed { v }) = c.read_stored(Read::HomeFeed)?.page.map(|p| stamped_in(p, id)) {
@@ -589,10 +604,15 @@ pub enum PlaylistChanged {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Where a new playlist of `songs` is kept: in their one source when its rules let the account make
-    /// playlists (no songs: the profile's own), else as nori's own in a profile of several sources; None
-    /// where it can be neither.
+    /// playlists (no songs: the profile's own, or a group's first member that makes playlists), else as
+    /// nori's own in a group; None where it can be neither.
     pub fn new_playlist_in(&self, songs: Vec<crate::Song>) -> Option<NewPlaylist> {
-        let source = if songs.is_empty() { Some(None) } else { one_source(&songs) };
+        let first_member = || self.core.others().into_iter().find(|(_, c)| c.core.rules().playlists).map(|(id, _)| Some(id));
+        let source = match songs.is_empty() {
+            true if self.core.is_group() => first_member(),
+            true => Some(None),
+            false => one_source(&songs),
+        };
         match source {
             Some(source) if self.core.rules_of(&source).is_some_and(|r| r.playlists) => Some(NewPlaylist::InSource { source }),
             _ if !self.core.others().is_empty() => Some(NewPlaylist::Mixed),
@@ -1052,6 +1072,79 @@ mod tests {
         let (second, theirs) = account("acct2", second_url, "v");
         home.core.source_added("acct2".into(), second.clone()).unwrap();
         (dir, home, own, second, theirs)
+    }
+
+    /// A group of two services (`a` and `b`, the fake provider's, both signed in): its own core holds no
+    /// music.
+    fn group() -> (Arc<Client>, Arc<Client>, Arc<Client>) {
+        let (g, _) = client(NetProfile::default());
+        g.core.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
+        assert!(g.core.rules().sections.is_empty() && !g.core.rules().playlists, "nothing before its members open");
+        let member = |id: &str| {
+            let c = crate::providers::fake::source(String::new(), id);
+            block(c.sign_in("let me in".into()));
+            g.core.source_added(id.into(), c.clone()).unwrap();
+            c
+        };
+        let (a, b) = (member("a"), member("b"));
+        (g, a, b)
+    }
+
+    /// A group offers what its members do, and every item it lists names the member it comes from; it has
+    /// no Home of its own beside its members'.
+    #[test]
+    fn a_groups_items_each_name_their_member() {
+        let (g, _, _) = group();
+        assert!(g.core.rules().playlists && g.core.rules().stars, "its members'");
+        let Page::Found { v } = block(g.read_now(Read::Search { query: "o".into(), songs: 10, albums: 10, artists: 10 })).unwrap() else { panic!("found") };
+        assert!(!v.songs.is_empty() && v.songs.iter().all(|s| s.source.is_some()), "{:?}", ids(&v.songs));
+        let feeds: Vec<Option<String>> = g.home_feeds().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(feeds, [Some("a".to_string()), Some("b".to_string())], "its members' feeds alone");
+        assert!(!g.core.any_empty_index(), "no index of its own to fill");
+    }
+
+    /// In a group each write goes to the member its item names; an item that lost its source reaches the
+    /// group's own core, which changes nothing, so no member is written to in its place.
+    #[test]
+    fn a_groups_writes_go_to_the_member_an_item_names() {
+        let (g, a, b) = group();
+        let marked = |c: &Client| c.core.starred(crate::client::Starrable::Song, "f-1", false);
+        block(g.clone().star_in(Some("b".into()), crate::client::Starrable::Song, "f-1".into(), true, Arc::new(Unseen))).unwrap();
+        assert_eq!((marked(&a), marked(&b)), (false, true), "the favorite is b's");
+        assert!(g.core.starred_in(Some("b".into()), crate::client::Starrable::Song, "f-1", false));
+        assert!(block(g.clone().star_in(None, crate::client::Starrable::Song, "f-2".into(), true, Arc::new(Unseen))).is_err(), "a lost source is refused");
+        let star = |c: &Client| c.core.starred(crate::client::Starrable::Song, "f-2", false);
+        assert_eq!((star(&a), star(&b), star(&g)), (false, false, false), "and written nowhere");
+        let lost = crate::Playlist { id: "f-own".into(), ..Default::default() };
+        assert!(block(g.clone().playlist_change(lost, PlaylistChange::Rename { name: "x".into() })).is_err(), "a playlist that lost its source changes nowhere");
+        assert!(block(g.clone().radio_in(None, "f-1".into())).is_err(), "nothing to read in the group itself");
+    }
+
+    /// A group's list pages, read as the clients read every page, with no source named, come from its
+    /// members: its favorites are b's, its playlists both members'.
+    #[test]
+    fn a_groups_list_pages_come_from_its_members() {
+        let (g, _, _) = group();
+        block(g.clone().star_in(Some("b".into()), crate::client::Starrable::Song, "f-1".into(), true, Arc::new(Unseen))).unwrap();
+        let mut favorites = Vec::new();
+        block(g.clone().read_each_in(None, Read::StarredItems, |p| if let Page::StarredPage { v } = p { favorites = v.songs })).unwrap();
+        assert_eq!(ids(&favorites), [("f-1", Some("b"))]);
+        let mut playlists = Vec::new();
+        block(g.clone().read_each_in(None, Read::PlaylistList, |p| if let Page::Playlists { v } = p { playlists = v.into_iter().map(|p| p.source).collect() })).unwrap();
+        assert!(playlists.contains(&Some("a".to_string())) && playlists.contains(&Some("b".to_string())), "{playlists:?}");
+    }
+
+    /// A new playlist with nothing in it yet goes to the group's first member that makes playlists; one of
+    /// a member's songs, to that member; songs of both, to nori's own.
+    #[test]
+    fn a_groups_new_playlist_goes_to_its_first_member_that_makes_them() {
+        let (g, a, _) = group();
+        assert_eq!(g.new_playlist_in(Vec::new()), Some(NewPlaylist::InSource { source: Some("a".into()) }));
+        a.core.set_rules(crate::browse::ProfileRules { playlists: false, ..a.core.rules() });
+        assert_eq!(g.new_playlist_in(Vec::new()), Some(NewPlaylist::InSource { source: Some("b".into()) }), "a makes none");
+        let of = |id: &str| crate::Song { id: "f-1".into(), source: Some(id.into()), ..Default::default() };
+        assert_eq!(g.new_playlist_in(vec![of("b")]), Some(NewPlaylist::InSource { source: Some("b".into()) }));
+        assert_eq!(g.new_playlist_in(vec![of("a"), of("b")]), Some(NewPlaylist::Mixed));
     }
 
     /// Star marks no screen shows.

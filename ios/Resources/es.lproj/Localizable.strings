@@ -35,6 +35,7 @@
 "Accept self-signed certificate" = "Aceptar certificado autosignificado";
 "Add" = "Añadir";
 "Add %@" = "Añadir %@";
+"Add a profile" = "Añadir un perfil";
 "Add a scrobbler" = "Añadir un servicio de scrobbling";
 "Add albums" = "Añadir álbumes";
 "Add one in Settings → Profiles." = "Añade uno en Ajustes → Perfiles.";
@@ -202,6 +203,7 @@
 "Go to album" = "Ir al disco";
 "Go to artist" = "Ir al artista";
 "Graphic" = "Gráfico";
+"Group" = "Grupo";
 "Headphone presets" = "Presets de auriculares";
 "Headphone sound" = "Sonido de los auriculares";
 "Hide advanced" = "Ocultar avanzado";
@@ -293,6 +295,7 @@
 "Navidrome, octo-fiesta or any Subsonic server" = "Navidrome, octo-fiesta o cualquier servidor Subsonic";
 "Needs Last.fm Pro" = "Necesidades Last.fm Pro";
 "Never played" = "Nunca reproducido";
+"New group" = "Nuevo grupo";
 "New mix" = "Nueva mezcla";
 "New playlist" = "Nueva lista";
 "Next" = "Siguiente";
@@ -303,6 +306,7 @@
 "No mixing" = "Sin mezclar";
 "No processing" = "Sin procesamiento";
 "No profile yet" = "Todavía no hay perfil";
+"No profiles yet" = "Aún sin perfiles";
 "None" = "Ninguno";
 "Not Now" = "Ahora no.";
 "Not playing here" = "No se reproduce aquí";
@@ -364,6 +368,7 @@
 "Presets" = "Preajustes";
 "Previous" = "Anterior";
 "Profiles" = "Perfiles";
+"Profiles in the group" = "Perfiles del grupo";
 "Proxy" = "Proxy";
 "Public URL" = "URL pública";
 "Quality" = "Calidad";
@@ -383,6 +388,7 @@
 "Remove download" = "Quitar descarga";
 "Remove downloads" = "Quitar descargas";
 "Remove from favorites" = "Quitar de favoritos";
+"Remove from group" = "Quitar del grupo";
 "Remove from playlist" = "Quitar de la lista";
 "Remove proxy" = "Quitar proxy";
 "Remove the %lld downloaded" = "Quitar las %lld descargadas";

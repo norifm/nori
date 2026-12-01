@@ -60,7 +60,7 @@
   const named = (p: Profile) => p.label || W.subsonic;
   const line = (p: Profile) => {
     const base = p.user && p.user !== named(p) ? p.user : p.host;
-    return [base, p.sources?.length ? `+ ${p.sources.join(", ")}` : ""].filter(Boolean).join(" · ");
+    return p.kind === "group" ? (p.members.length ? p.members.join(", ") : W.groupEmpty) : base;
   };
   /** The library and the player are another profile's now. */
   function opened() {

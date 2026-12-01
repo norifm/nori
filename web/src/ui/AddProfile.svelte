@@ -7,7 +7,7 @@
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  let { close, added, forProfile }: { close: () => void; added: () => void; forProfile?: string } = $props();
+  let { close, added, forGroup }: { close: () => void; added: () => void; forGroup?: string } = $props();
   let dialog = $state<HTMLDialogElement>();
   $effect(() => dialog?.showModal());
   /** The provider chosen; null on the choice. */
@@ -26,7 +26,7 @@
     failed = "";
     try {
       const addr = url.trim().replace(/\/$/, "");
-      if (forProfile) await ask("login_source", forProfile, addr, user.trim(), password);
+      if (forGroup) await ask("login_member", forGroup, addr, user.trim(), password);
       else await ask("login", addr, user.trim(), password);
       added();
     } catch (err) {
@@ -40,7 +40,7 @@
     if (!picked) return;
     busy = true;
     try {
-      await folder.add(picked, forProfile);
+      await folder.add(picked, forGroup);
       added();
     } catch (err) {
       failed = String((err as Error).message ?? err);

@@ -395,9 +395,9 @@ impl Client {
     }
 
     /// Tells what [`nori_queue::Session::scrobble_track`] said to the played song's source
-    /// ([`Client::tell_source`]), and to the profile's accounts that are on, whatever
-    /// those say: their accounts are their own. A play the server can't take now waits in its queue
-    /// of writes; one an account can't, in `scrobbles_waiting`.
+    /// ([`Client::tell_source`]), and to the accounts that are on of the profile that keeps the song (a
+    /// group's member), whatever those say: their accounts are their own. A play the server can't take
+    /// now waits in its queue of writes; one an account can't, in `scrobbles_waiting`.
     pub async fn scrobble(&self, send: ScrobbleSend) {
         if let Some(s) = &send.counted {
             self.tell_source(s, Some(send.counted_at)).await;
@@ -405,15 +405,20 @@ impl Client {
         if let Some(s) = &send.playing {
             self.tell_source(s, None).await;
         }
-        let accounts: Vec<SavedScrobbler> = self.settings().prefs(|p| p.active_server().map(|s| s.scrobblers.iter().filter(|a| a.on).cloned().collect()).unwrap_or_default());
+        let prefs = self.settings().prefs(|p| p.clone());
+        let on = |p: &crate::settings::SavedServer| p.scrobblers.iter().filter(|a| a.on).cloned().collect::<Vec<SavedScrobbler>>();
+        // The accounts of the profile `song` comes from: the one open, or a group's member.
+        let accounts_of = |song: &Song| crate::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), song.source.clone()).map(|p| on(&p)).unwrap_or_default();
+        let open = prefs.active_server().cloned().unwrap_or_default();
+        let accounts: Vec<SavedScrobbler> = std::iter::once(open.clone()).chain(crate::settings::group_members(prefs.servers.clone(), open)).flat_map(|p| on(&p)).collect();
         if let Err(e) = self.core.waiting_trim(&accounts, crate::db::now_ms()) {
             crate::alog::info(&format!("scrobble: the waiting plays could not be read: {e}"));
         }
         if accounts.is_empty() {
             return;
         }
-        if let Some(t) = send.counted.as_ref().and_then(Track::of) {
-            for a in &accounts {
+        if let Some((s, t)) = send.counted.as_ref().and_then(|s| Some((s, Track::of(s)?))) {
+            for a in &accounts_of(s) {
                 if let Err(e) = self.core.waiting_add(&a.id, &t, send.counted_at) {
                     crate::alog::info(&format!("scrobble: a play could not be kept: {e}"));
                 }
@@ -426,8 +431,8 @@ impl Client {
                 self.send_waiting(a).await;
             }
         }
-        if let Some(t) = send.playing.as_ref().and_then(Track::of) {
-            for a in &accounts {
+        if let Some((s, t)) = send.playing.as_ref().and_then(|s| Some((s, Track::of(s)?))) {
+            for a in &accounts_of(s) {
                 if let Err(e) = self.tell_playing(a, &t).await {
                     crate::alog::info(&format!("now playing, {}: {e}", a.kind.id()));
                 }
@@ -783,5 +788,19 @@ mod tests {
                 assert!(url.contains("/rest/scrobble") && url.ends_with(end), "{url}");
             }
         }
+    }
+
+    /// In a group, a play goes to the accounts of the member its song comes from, not the other's.
+    #[test]
+    fn a_groups_play_goes_to_its_members_accounts() {
+        let (c, _) = client(NetProfile::default());
+        c.core.session.settings.open("").unwrap();
+        let member = |id: &str, account: SavedScrobbler| SavedServer { id: id.into(), scrobblers: vec![account], ..Default::default() };
+        let group = SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["m1".into(), "m2".into()], ..Default::default() };
+        c.core.session.settings.put(StoredPrefs { servers: vec![group, member("m1", lastfm()), member("m2", listenbrainz())], active_server_id: "g".into(), ..Default::default() });
+        let theirs = Song { source: Some("m1".into()), ..song("1") };
+        block(c.scrobble(ScrobbleSend { counted: Some(theirs), counted_at: 1_000, playing: None }));
+        let kept = |account: &str| c.core.db.lock().query_row("SELECT count(*) FROM scrobbles_waiting WHERE account=?1", [account], |r| r.get::<_, u32>(0)).unwrap();
+        assert_eq!((kept("fm"), kept("lb")), (1, 0), "m1's account alone");
     }
 }

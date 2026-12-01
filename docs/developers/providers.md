@@ -190,20 +190,28 @@ Once the account signs in, new seals go to the account. An item kind the account
 (`Provider::keeps_favorites` answers false) stays on this device while signed in too. Favorites kept
 here are not indexed or synced. They go with the profile when it is removed, and a backup holds them.
 
-## A profile of several sources
+## A group of profiles
 
-A profile can play from more sources than its own and browse them as one library. Its
-`SavedServer::sources` lists other saved profiles, in order. A profile listed there is a source, not a
-profile of its own, so `settings::servers_shown` leaves it out of the profile lists. A client adds a
-source on the profile's Edit page: a saved profile from `providers::sources_offered`, or a new one signed
-in to there. `settings::servers_source_added` keeps the edited profile in use.
+A group plays from several saved profiles, its members, and browses them as one library. It is a saved
+profile of its own kind (`ServerKind::Group`), with a name and an icon picked as any profile's, and
+`SavedServer::members` lists its members in order (`settings::group_members`). The profile lists show
+groups beside the profiles, and every member stays a profile that opens on its own.
 
-When a profile opens, the client opens each source with `Core::open_source`. A source gets a `Core` and a
-`Client` of its own. Its provider, account, kept pages, favorite marks and queued writes stay that
-source's. The profile's queue and saved queue stay the profile's.
+- Settings → Profiles ends with New group (`SettingsAction::NewGroup`): its name is asked, and the group is
+  made empty (`settings::group_new`). A group's Edit lists its members, each moved or taken out
+  (`settings::group_member_placed`, `group_member_removed`), then adds a saved profile from
+  `providers::members_offered` or a new one signed in to there (`settings::servers_member_added`, which
+  keeps the group in use). Removing a profile takes it out of every group (`settings::servers_removed`).
+- A group's core holds no music: its provider (`providers/group.rs`) reads nothing and writes nowhere. Its
+  rules are what any member offers (`browse::group_rules`). It keeps what is about listening: the queue
+  and saved queue, Home's rows, the mixes, the history view, nori's own playlists and the recent searches.
+  Each member keeps its account's things: favorites, playlists, downloads, its offline index, scrobbling.
+- When a group opens, the client opens each member with `Core::open_source`. A member gets a `Core` and a
+  `Client` of its own; its provider, account, kept pages, favorite marks and queued writes stay its own.
 
-Each song, album, artist and playlist from another source carries that source's id in `source`. An item
-of the profile's own source has none, so a profile of one source reads, stores and plays as before.
+Each song, album, artist and playlist a group shows carries its member's id in `source`. An item of a
+profile opened alone has none. In a group nothing is the default: an item that lost its source reaches the
+group's own core, where `Client::in_source` refuses it, so no member is written to in its place.
 `crates/core/src/sources.rs` routes on that field:
 
 | What | Where it goes |
@@ -215,8 +223,17 @@ of the profile's own source has none, so a profile of one source reads, stores a
 | A playlist's page, songs and changes (`PlaylistAt`, `Client::playlist_change`) | Where the playlist is kept |
 | A favorite (`star_in`) | The item's source |
 | A song's stream, its resolver and how far ahead it is fetched | The song's source |
-| A play's scrobble and now playing | The song's source, and the profile's scrobbling accounts |
+| A play's scrobble and now playing | The song's source, and the scrobbling accounts of the profile that keeps it |
 | What may be done with an item (`Core::rules_of`) | The item's source's rules |
+
+### From 1.2.1
+
+In 1.2.1 a profile merged others in as its sources (a stored `sources` list). Such a profile loads as a
+group named and marked as it was, holding it and then its sources, before it in the list and in use where
+it was (`settings::grouped`); the profile stands alone again. The settings store writes this at once and
+moves the profile's saved queue and place, nori's own playlists and recent searches to the group's rows
+(`db::rows_grouped`), each of its own songs there now naming it as its source. A playlist pinned by its id
+alone, before pins named their profile, stays pinned in each profile.
 
 ### Rows kept per source
 
@@ -235,7 +252,7 @@ rows. A row of the profile's own reads as before.
 
 ### Home
 
-A profile of several sources has one Home. Its rows read every source, and the Homes of the sources that
+A group has one Home. Its rows read every source, and the Homes of the sources that
 have their own (`ProfileRules::feed`) come after one another as one feed. `home::home_woven` gives the
 order: a row and a feed shelf in turns. A shelf that holds at least half of the shelf before it is left
 out. The host sends that order with the shelves it orders, in one `HomePart::Shelves`, so a client never
@@ -256,7 +273,8 @@ kept whole, with its source, and is never indexed. They come first in the Playli
 - `Client::playlist_choices` offers nori's own first, then every source's playlists that the account may
   change. Those that do not take the songs come last, with the same `refused`.
 - `Client::playlist_create` keeps a new playlist where `Client::new_playlist_in` says: in the songs' one
-  source when it makes playlists, else as nori's own.
+  source when it makes playlists, else as nori's own. A new playlist with no songs yet goes to the group's
+  first member that makes playlists.
 
 A playlist pinned on the device is kept by the profile that keeps it and its id there
 (`browse::playlist_pin`, `Core::pin_playlist`): a source's under that source, the profile's own and nori's
@@ -331,8 +349,8 @@ seal up there with `StarMarks::starred`. So one id in two sources is two marks.
 
 ### Remote control and jams
 
-No one server has every source. So a profile of several sources reaches other devices over the LAN alone
-(`Core::lan_only`), as a profile with no server does. Jams open on the LAN door, and pairing is by
+No one server has every member. So a group reaches other devices over the LAN alone (`Core::lan_only`),
+as a profile with no server does. Jams open on the LAN door, and pairing is by
 code or link. A guest reads through its host, across the host's sources. A queue sent to a controlled
 device is refused while it holds another source's song (`Refusal::OtherSource`).
 
@@ -382,7 +400,7 @@ A client asks the core and draws the answer, the same way on every client.
 - **Logging in** is `providers::log_in`. It runs `Kinds::login_profile`, then `Kinds::check_profile`,
   and keeps the profile as the active one. A login to a saved server's address and user is that saved
   profile again. A login saves only what the form holds. The rest of a saved profile stays as it is saved
-  at that moment: its music folders, bitrate cap, icon, account, scrobbling and sources. Other pages
+  at that moment: its music folders, bitrate cap, icon, account and scrobbling. Other pages
   change these while a profile's Edit form is open.
 - **Opening a profile** asks `Kinds::waits` first, for a plugin's profile. It then calls
   `Core::configure_profile` and wraps the engine's byte source with `nori_engine::core::resolving`.

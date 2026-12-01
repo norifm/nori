@@ -186,28 +186,38 @@ pub fn scrobbler_removed(settings: &Settings, id: &str, account: &str) {
     profile_look(settings, id, |p| *p = nori_core::settings::profile_scrobbler_removed(std::mem::take(p), account.to_string()));
 }
 
-/// Saved profile `id` taking saved profile `source` as one more source, after its others.
-pub fn source_added(settings: &Settings, id: &str, source: &str) {
+/// A new group called `name`, with no members yet, saved after the profiles; its id.
+pub fn group_made(settings: &Settings, name: &str) -> String {
     let mut prefs = settings.current().unwrap_or_default();
-    let Some(saved) = prefs.servers.iter().find(|s| s.id == source).cloned() else { return };
+    let group = nori_core::settings::group_new(name.trim().to_string(), Vec::new());
+    let id = group.id.clone();
+    prefs.servers.push(group);
+    settings.put(prefs);
+    id
+}
+
+/// Group `id` taking saved profile `member` as one more member, after its others.
+pub fn member_added(settings: &Settings, id: &str, member: &str) {
+    let mut prefs = settings.current().unwrap_or_default();
+    let Some(saved) = prefs.servers.iter().find(|s| s.id == member).cloned() else { return };
     let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-    let list = nori_core::settings::servers_source_added(list, id.to_string(), saved);
+    let list = nori_core::settings::servers_member_added(list, id.to_string(), saved);
     (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
     settings.put(prefs);
 }
 
-/// Saved profile `id`'s source `source` moved `by` places among its sources.
-pub fn source_moved(settings: &Settings, id: &str, source: &str, by: i32) {
+/// Group `id`'s member `member` moved `by` places among its members.
+pub fn member_moved(settings: &Settings, id: &str, member: &str, by: i32) {
     profile_look(settings, id, |p| {
-        let Some(at) = p.sources.iter().position(|s| s == source) else { return };
+        let Some(at) = p.members.iter().position(|s| s == member) else { return };
         let to = (at as i64 + by as i64).max(0) as u32;
-        *p = nori_core::settings::profile_source_placed(std::mem::take(p), source.to_string(), to);
+        *p = nori_core::settings::group_member_placed(std::mem::take(p), member.to_string(), to);
     });
 }
 
-/// Saved profile `id` without its source `source`, which is a profile of its own again.
-pub fn source_removed(settings: &Settings, id: &str, source: &str) {
-    profile_look(settings, id, |p| *p = nori_core::settings::profile_source_removed(std::mem::take(p), source.to_string()));
+/// Group `id` without member `member`, which stays a profile of its own.
+pub fn member_removed(settings: &Settings, id: &str, member: &str) {
+    profile_look(settings, id, |p| *p = nori_core::settings::group_member_removed(std::mem::take(p), member.to_string()));
 }
 
 /// Runs `f` on a named thread.

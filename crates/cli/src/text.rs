@@ -42,6 +42,7 @@ pub fn provider(kind: &ServerKind, plugin_name: Option<String>) -> ProviderWords
         ServerKind::Subsonic => ProviderWords { name: "OpenSubsonic".into(), no_user: tr("API key") },
         ServerKind::Plugin { id } => ProviderWords { name: plugin_name.unwrap_or_else(|| id.clone()), no_user: tr("no account") },
         ServerKind::Local => ProviderWords { name: tr("Local files").into(), no_user: tr("on this computer") },
+        ServerKind::Group => ProviderWords { name: tr("Group").into(), no_user: tr("no profiles yet") },
     }
 }
 
@@ -187,7 +188,7 @@ pub fn provider_about(kind: &ServerKind) -> Option<&'static str> {
     match kind {
         ServerKind::Subsonic => Some(tr("Navidrome and other servers")),
         ServerKind::Local => Some(tr("Music in folders on this computer")),
-        ServerKind::Plugin { .. } => None,
+        ServerKind::Plugin { .. } | ServerKind::Group => None,
     }
 }
 #[cfg(test)]
@@ -1266,8 +1267,8 @@ pub mod hints {
     pub const PLUGIN_BROWSER: Hints = &[("enter", "open"), ("/", "search"), ("← →", "repo"), ("esc", "back"), ("?", "keys")];
     pub const PLUGIN_REPOS: Hints = &[("enter", "add"), ("e", "rename"), ("d", "remove"), ("esc", "back"), ("?", "keys")];
     pub const SETTINGS: Hints = &[("enter", "switch"), ("← →", "change"), ("[ ]", "group"), ("?", "keys")];
-    pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("a", "merge"), ("m", "scrobbling"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
-    pub const PROFILE_ROW_MERGED: Hints = &[("enter", "switch"), ("e", "rename"), ("a", "sources"), ("m", "scrobbling"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
+    pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("m", "scrobbling"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
+    pub const GROUP_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("a", "members"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
     pub const SUPPORT: Hints = &[("↑ ↓", "choose"), ("← →", "change"), ("enter", "type, pick or give"), ("R", "ask again"), ("esc", "back"), ("?", "keys")];
     pub const EQUALIZER: Hints = &[("← →", "choose"), ("↑ ↓", "change"), ("enter", "switch"), ("d", "remove a band"), ("?", "keys")];
     pub const DOWNLOADS: Hints = &[("enter", "play"), ("d", "remove"), ("esc", "back"), ("?", "keys")];

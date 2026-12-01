@@ -326,6 +326,7 @@
     <string name="profile_kind_server">OpenSubsonic</string>
     <string name="profile_kind_local">Archivos locales</string>
     <string name="profile_kind_local_no_user">En este dispositivo</string>
+    <string name="profile_kind_group">Grupo</string>
     <string name="provider_choose">Elija un proveedor</string>
     <string name="welcome_title">Te damos la bienvenida a nori</string>
     <string name="welcome_where">¿Dónde está tu música?</string>
@@ -448,9 +449,10 @@
     <string name="cert_not_pkcs12">Esto no es un certificado .p12 con su llave.</string>
     <string name="cert_unsupported">Este certificado está encriptado de forma que nori no lee.</string>
     <string name="scrobbling">Scrobbling</string>
-    <string name="sources">Fuentes</string>
-    <string name="merge_with">Suba con...</string>
-    <string name="add_source">Añadir fuente</string>
+    <string name="new_group">Nuevo grupo</string>
+    <string name="add_member">Añadir perfil</string>
+    <string name="remove_from_group">Quitar del grupo</string>
+    <string name="group_empty">Aún sin perfiles</string>
     <string name="source_sign_in">Iniciar sesión en otro</string>
     <string name="source_earlier">Muévanse.</string>
     <string name="source_later">Muévete.</string>

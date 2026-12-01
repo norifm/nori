@@ -220,7 +220,9 @@ pub enum Cmd {
     /// Saved profile `profile`'s scrobbling accounts changed, or one signed in to and added.
     Scrobbler { profile: String, change: ScrobblerChange },
     /// Saved profile `profile`'s merged sources changed.
-    Source { profile: String, change: SourceChange },
+    Member { profile: String, change: MemberChange },
+    /// Makes a group of this name.
+    NewGroup(String),
     /// The account acts as its identity at this place from now on.
     ChooseIdentity(u32),
     /// Moves the music to this device, or here (None).
@@ -370,9 +372,9 @@ impl Cmd {
     }
 }
 
-/// A change to a saved profile's merged sources ([`Cmd::Source`]).
+/// A change to a group's members ([`Cmd::Member`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceChange {
+pub enum MemberChange {
     Add(String),
     Move { id: String, by: i32 },
     Remove(String),
@@ -960,7 +962,7 @@ pub struct Login {
     /// Selection among the first screen's providers ([`App::provider_lines`]).
     pub choice: Sel,
     /// When set, signing in adds the new profile as a source of this profile id.
-    pub source_for: Option<String>,
+    pub member_of: Option<String>,
 }
 
 /// The first run's questions (the core's `setup_steps`), over the app once the install's first profile
@@ -1498,6 +1500,8 @@ pub enum ScrobblerChange {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Setting(String),
+    /// A new group's name.
+    GroupName,
     Device,
     Preset,
     /// The playlist these songs go to: one of `choices` by index, or a new one (empty).
@@ -1529,8 +1533,8 @@ pub enum Target {
     ProfileName(String),
     /// A line of saved profile `0`'s scrobbling accounts ([`crate::settings_view::SettingsView::scrobbling_menu`]).
     Scrobbling(String),
-    /// A line of saved profile `0`'s merged sources ([`crate::settings_view::SettingsView::sources_menu`]).
-    Sources(String),
+    /// A line of group `0`'s members ([`crate::settings_view::SettingsView::members_menu`]).
+    Members(String),
     /// The kind of scrobbling account to add to saved profile `0`.
     ScrobblerKind(String),
     /// The next field of a scrobbling account being added to `profile`: `step` of
@@ -1585,16 +1589,16 @@ impl Target {
                 };
                 Some(Cmd::Scrobbler { profile, change })
             }
-            Target::Sources(profile) => {
+            Target::Members(profile) => {
                 let (what, id) = value.split_once(':')?;
                 let change = match what {
-                    "add" => SourceChange::Add(id.to_string()),
-                    "earlier" => SourceChange::Move { id: id.to_string(), by: -1 },
-                    "later" => SourceChange::Move { id: id.to_string(), by: 1 },
-                    "remove" => SourceChange::Remove(id.to_string()),
+                    "add" => MemberChange::Add(id.to_string()),
+                    "earlier" => MemberChange::Move { id: id.to_string(), by: -1 },
+                    "later" => MemberChange::Move { id: id.to_string(), by: 1 },
+                    "remove" => MemberChange::Remove(id.to_string()),
                     _ => return None,
                 };
-                Some(Cmd::Source { profile, change })
+                Some(Cmd::Member { profile, change })
             }
             Target::ScrobblerField { profile, form, step } => {
                 use nori_core::scrobblers::{scrobbler_fields, scrobbler_form_with, scrobbler_sign_in, ScrobblerSignIn};
@@ -1629,6 +1633,7 @@ impl Target {
                 Some(Cmd::Plugin(PluginCmd::Set(plugin, row, v)))
             }
             Target::Install => Some(Cmd::Plugin(PluginCmd::Install(value.trim().to_string()))),
+            Target::GroupName => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(Cmd::NewGroup),
             Target::RepoName(url) => Some(Cmd::Plugin(PluginCmd::RenameRepo(url, value))),
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
             Target::PluginRepo => Some(Cmd::Plugin(PluginCmd::ShowRepo(Some(value).filter(|u| !u.is_empty())))),
@@ -3415,24 +3420,23 @@ impl App {
     /// A key on the first screen.
     fn provider_key(&mut self, k: KeyEvent) {
         let providers = self.provider_lines().len();
-        let shown = nori_core::settings::servers_shown(self.prefs.servers.clone());
-        let profiles = shown.len();
+        let profiles = self.prefs.servers.len();
         let l = &mut self.login;
         match k.code {
             KeyCode::Up | KeyCode::Char('k') if l.on_list => l.sel.by(-1, profiles),
             KeyCode::Down | KeyCode::Char('j') if l.on_list => l.sel.by(1, profiles),
             KeyCode::Up | KeyCode::Char('k') => l.choice.by(-1, providers),
             KeyCode::Down | KeyCode::Char('j') => l.choice.by(1, providers),
-            KeyCode::Tab if profiles > 0 && l.source_for.is_none() => l.on_list = !l.on_list,
+            KeyCode::Tab if profiles > 0 && l.member_of.is_none() => l.on_list = !l.on_list,
             KeyCode::Esc if l.on_list => l.on_list = false,
-            KeyCode::Esc if profiles > 0 || l.source_for.is_some() => {
-                l.source_for = None;
+            KeyCode::Esc if profiles > 0 || l.member_of.is_some() => {
+                l.member_of = None;
                 self.view = View::Settings;
             }
             KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('p') => self.plugins_alone(Alone::Plugins),
             KeyCode::Enter if l.on_list => {
-                if let Some(s) = shown.get(l.sel.at) {
+                if let Some(s) = self.prefs.servers.get(l.sel.at) {
                     self.cmds.push(Cmd::SwitchServer(s.id.clone()));
                 }
             }
@@ -3674,8 +3678,8 @@ impl App {
                                 None
                             }
                             Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
-                            Target::Sources(profile) if value == "new" => {
-                                self.login.source_for = Some(profile);
+                            Target::Members(profile) if value == "new" => {
+                                self.login.member_of = Some(profile);
                                 self.login.flow.on(AddEvent::Start);
                                 self.login.on_list = false;
                                 self.view = View::Login;
@@ -4111,7 +4115,7 @@ impl App {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
-            Action::Enqueue if self.on_settings() => match self.settings.sources_menu() {
+            Action::Enqueue if self.on_settings() => match self.settings.members_menu() {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },

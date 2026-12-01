@@ -334,6 +334,7 @@
     <string name="profile_kind_server">OpenSubsonic</string>
     <string name="profile_kind_local">Local files</string>
     <string name="profile_kind_local_no_user">On this device</string>
+    <string name="profile_kind_group">Group</string>
     <string name="provider_choose">Choose a provider</string>
     <!-- The first run: the welcome, where the music is, then the questions once it connects (nori-settings setup.rs). -->
     <string name="welcome_title">Welcome to nori</string>
@@ -457,9 +458,10 @@
     <string name="cert_not_pkcs12">This isn’t a .p12 certificate with its key.</string>
     <string name="cert_unsupported">This certificate is encrypted in a way nori doesn’t read.</string>
     <string name="scrobbling">Scrobbling</string>
-    <string name="sources">Sources</string>
-    <string name="merge_with">Merge with…</string>
-    <string name="add_source">Add source</string>
+    <string name="new_group">New group</string>
+    <string name="add_member">Add profile</string>
+    <string name="remove_from_group">Remove from group</string>
+    <string name="group_empty">No profiles yet</string>
     <string name="source_sign_in">Sign in to a new one</string>
     <string name="source_earlier">Move up</string>
     <string name="source_later">Move down</string>

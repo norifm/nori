@@ -413,12 +413,12 @@ internal fun BackupPasswordDialog(restore: Boolean, onDismiss: () -> Unit, onDon
     )
 }
 
-/** A new name for what is called [name]; [shown] stands in the field while it is blank. */
+/** A new name for what is called [name]; [shown] stands in the field while it is blank. [title] what it asks. */
 @Composable
-internal fun RenameDialog(name: String, shown: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+internal fun RenameDialog(name: String, shown: String, onDismiss: () -> Unit, title: String = say.rename, onSave: (String) -> Unit) {
     var text by remember { mutableStateOf(name) }
     AlertCard(
-        title = { Text(say.rename) },
+        title = { Text(title) },
         text = { FormField(text, { text = it }, Modifier.fillMaxWidth().testTag("rename"), placeholder = { Text(shown) }, singleLine = true, autofocus = true, onDone = { onSave(text) }) },
         confirmButton = { TextAction(say.save, { onSave(text) }) },
         dismissButton = { TextAction(say.cancel, onDismiss) },
@@ -455,6 +455,11 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.set("playOnBluetooth", "true") }
     val bluetoothAllowed = { android.os.Build.VERSION.SDK_INT < 31 || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED }
     NoriDialog(editing, { editing = null }, DialogStyle.Page) { e -> LoginScreen(vm, e) { editing = null } }
+    // A group's sheet, by its id, and whether it opens on its picker of profiles to add (a group just made).
+    var group by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var naming by remember { mutableStateOf(false) }
+    group?.let { (id, adding) -> GroupSheet(vm, id, open = true, adding = adding, onDismiss = { group = null }) { s -> group = null; editing = s.also(vm::openLogin) } }
+    NoriDialog(naming, { naming = false }) { RenameDialog("", say.newGroup, { naming = false }, title = say.newGroup) { name -> naming = false; if (name.isNotBlank()) group = vm.newGroup(name.trim()) to true } }
     // A backup's file, picked first; its password is asked next (`restore`: a backup to open).
     var backupFile by remember { mutableStateOf<Pair<android.net.Uri, Boolean>?>(null) }
     val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null) backupFile = uri to false }
@@ -478,6 +483,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             }
             "downloads" -> nav.downloads()
             "add-server" -> { vm.openLogin(null); editing = vm.newProfile() }
+            "new-group" -> naming = true
             "backup" -> saveBackup.launchPicker(dev.nori.music.ffi.backup.backupFileName())
             "restore" -> openBackup.launchPicker(arrayOf("*/*"))
             // A page of its own inside this one (the lyrics sources), as the row names it.
@@ -636,15 +642,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     var removing by remember(row.id) { mutableStateOf(false) }
                     var picking by remember(row.id) { mutableStateOf(false) }
                     var renaming by remember(row.id) { mutableStateOf(false) }
-                    var merging by remember(row.id) { mutableStateOf(false) }
-                    var managingSources by remember(row.id) { mutableStateOf(false) }
-                    val merged = remember(p.servers, profile) { dev.nori.music.ffi.settings.profileSources(p.servers, profile).isNotEmpty() }
                     ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
-                    MergeProfileSheet(vm, profile.id, merging) { merging = false }
-                    ProfileSourcesSheet(vm, profile.id, managingSources, { managingSources = false }) { s ->
-                        managingSources = false
-                        editing = s.also(vm::openLogin)
-                    }
                     NoriDialog(renaming, { renaming = false }) { RenameDialog(profile.name, profileLabel(vm, profile), { renaming = false }) { renaming = false; vm.renameProfile(profile, it) } }
                     NoriDialog(removing, { removing = false }) {
                         AlertCard(
@@ -661,8 +659,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                             trailing = {
                                 if (options) MoreButton(listOf(
                                     say.rename to { renaming = true },
-                                    say.edit to { editing = profile.also(vm::openLogin) },
-                                    (if (merged) say.sources else say.mergeWith) to { if (merged) managingSources = true else merging = true },
+                                    // A group's Edit is its members; a profile's, its form.
+                                    say.edit to { if (profile.kind == dev.nori.music.ffi.settings.ServerKind.Group) group = profile.id to false else editing = profile.also(vm::openLogin) },
                                     say.remove to { removing = true },
                                 ))
                             },
@@ -679,7 +677,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                         if (divider && row.libraries.isNotEmpty()) Hairline(startIndent = GROUP_INSET)
                     }
                 }
-                is SettingRow.Button -> GroupRow(row.title, { act(row.action) }, icon = Iconoir.Plus, divider = divider)
+                is SettingRow.Button -> GroupRow(row.title, { act(row.action) }, icon = if (row.action == "new-group") Iconoir.Community else Iconoir.Plus, divider = divider)
                 // The switch still turns the service on or off where it stands with a tap.
                 is SettingRow.Ranked -> Placing(row, movable = true) { pickUp ->
                     Row(

@@ -102,11 +102,11 @@ class Nori private constructor(private val context: Context) {
                 })
                 _reportedRules.value = key to core.rules()
                 dev.nori.music.downloads.DownloadsJni.use(core)
-                // Its other sources, browsed with its own as one library; one that can't open here (its
-                // plugin off) is left out until the profile opens again.
+                // A group's members, browsed as one library; one that can't open here (its plugin off) is
+                // left out until the group opens again.
                 p?.let { profile ->
                     val db = File(context.filesDir, dev.nori.music.ffi.db.dbFileName()).path
-                    dev.nori.music.ffi.settings.profileSources(settings.value.servers, profile).forEach { source ->
+                    dev.nori.music.ffi.settings.groupMembers(settings.value.servers, profile).forEach { source ->
                         runCatching { core.openSource(db, source, transport, coverNet) }.onFailure { NoriLog.w("source ${source.id} not opened: ${it.message}") }
                     }
                 }
@@ -294,7 +294,7 @@ class Nori private constructor(private val context: Context) {
         val before = settings.value.server
         settings.update { p -> p.withServers(list) }
         val now = settings.value.server ?: return
-        if (before?.id != now.id || before.sources != now.sources) activate(now)
+        if (before?.id != now.id || before.members != now.members) activate(now)
     }
 
     /** Settings that do not need the server asked again: headers, Wi-Fi only, music folder, name. */

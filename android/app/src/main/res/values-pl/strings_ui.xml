@@ -334,6 +334,7 @@
     <string name="profile_kind_server">OpenSubsonic</string>
     <string name="profile_kind_local">Pliki lokalne</string>
     <string name="profile_kind_local_no_user">Na tym urządzeniu</string>
+    <string name="profile_kind_group">Grupa</string>
     <string name="provider_choose">Wybierz dostawcę</string>
     <string name="welcome_title">Witaj w nori</string>
     <string name="welcome_where">Gdzie jest Twoja muzyka?</string>
@@ -456,9 +457,10 @@
     <string name="cert_not_pkcs12">To nie jest certyfikat .p12 z kluczem.</string>
     <string name="cert_unsupported">nori nie obsługuje metody szyfrowania tego certyfikatu.</string>
     <string name="scrobbling">Rejestrowanie odsłuchów</string>
-    <string name="sources">Źródła</string>
-    <string name="merge_with">Połącz z…</string>
-    <string name="add_source">Dodaj źródło</string>
+    <string name="new_group">Nowa grupa</string>
+    <string name="add_member">Dodaj profil</string>
+    <string name="remove_from_group">Usuń z grupy</string>
+    <string name="group_empty">Jeszcze bez profili</string>
     <string name="source_sign_in">Zaloguj się do nowego źródła</string>
     <string name="source_earlier">Przesuń w górę</string>
     <string name="source_later">Przesuń w dół</string>

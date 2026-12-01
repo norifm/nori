@@ -1,6 +1,6 @@
 <script lang="ts">
-  // A profile's mark on a circle, as its icon says: its letter, its provider's mark (a server's glyph, or a
-  // folder for local files), or one of Iconoir's faces. `side` its width, px.
+  // A profile's mark on a circle, as its icon says: its letter, its provider's mark (a server's glyph, a
+  // folder for local files, people for a group), or one of Iconoir's faces. `side` its width, px.
   import type { ProfileIcon } from "../state/types";
   import Icon from "./Icon.svelte";
 
@@ -17,7 +17,7 @@
   };
 </script>
 
-<span class="mark" style:--side="{side}px" data-icon={icon}>{#if icon === "Letter"}{letter}{:else}<Icon name={icon === "Provider" && kind === "local" ? "folder" : glyphs[icon]} />{/if}</span>
+<span class="mark" style:--side="{side}px" data-icon={icon}>{#if icon === "Letter"}{letter}{:else}<Icon name={icon === "Provider" && kind === "local" ? "folder" : icon === "Provider" && kind === "group" ? "community" : glyphs[icon]} />{/if}</span>
 
 <style>
   .mark {

@@ -164,6 +164,7 @@ private val IDENTITY_PICTURE = 40.dp
 fun kindTag(kind: dev.nori.music.ffi.settings.ServerKind): String = when (kind) {
     dev.nori.music.ffi.settings.ServerKind.Subsonic -> "subsonic"
     dev.nori.music.ffi.settings.ServerKind.Local -> "local"
+    dev.nori.music.ffi.settings.ServerKind.Group -> "group"
     is dev.nori.music.ffi.settings.ServerKind.Plugin -> "plugin:${kind.id}"
 }
 
@@ -323,7 +324,6 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
             if (info != null && info.signIn.isNotEmpty() && !adding) AccountPart(vm, info, p.id) { name -> p = p.copy(user = name) }
             val saved = vm.prefs.collectAsStateWithLifecycle().value.servers.firstOrNull { it.id == p.id }?.takeIf { !adding }
             if (saved != null) ScrobblingPart(vm, saved)
-            if (saved != null) SourcesPart(vm, saved)
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -469,6 +469,8 @@ private fun ProviderChoice(vm: SettingsViewModel, onClose: (() -> Unit)?, choose
                         is ServerKind.Plugin -> ProviderLine(plugins, kind.id, null, words.name, null, divider, tag) { choose(kind) }
                         ServerKind.Subsonic -> ProviderLine(Iconoir.Server, words.name, say.providerSubsonicAbout, divider, tag) { choose(kind) }
                         ServerKind.Local -> ProviderLine(Iconoir.Folder, words.name, say.providerLocalAbout, divider, tag) { choose(kind) }
+                        // A group is made of saved profiles, never added as one.
+                        ServerKind.Group -> {}
                     }
                 }
                 offers.forEachIndexed { i, o ->
@@ -527,7 +529,7 @@ fun WaitingProfile(vm: SettingsViewModel, wait: dev.nori.music.ffi.ProfileWait) 
             // This profile too, unavailable, so the list is the one the user knows.
             GroupLabel(say.profiles)
             GroupCard {
-                remember(prefs.servers) { dev.nori.music.ffi.settings.serversShown(prefs.servers) }.forEach { saved ->
+                prefs.servers.forEach { saved ->
                     val active = saved.id == profile.id
                     ProfileLine(vm, saved, active, divider = true, onClick = if (active) null else ({ vm.switchServer(saved) }))
                 }
@@ -537,116 +539,77 @@ fun WaitingProfile(vm: SettingsViewModel, wait: dev.nori.music.ffi.ProfileWait) 
     }
 }
 
-/**
- * The other saved profiles this profile plays from, browsed with its own as one library: shown only once
- * this profile has merged sources, keeping Edit uncluttered for a singular profile. Each source has its
- * mark and a menu editing, moving, or removing it, followed by a row adding another.
- */
+/** A group's members, in order, each with its mark and a menu editing, moving or taking it out, then a row adding another. */
 @Composable
-private fun SourcesPart(vm: SettingsViewModel, profile: SavedServer) {
-    val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val ui by androidx.compose.runtime.produceState<SettingsViewModel.SourcesUi?>(null, prefs.servers, profile.id) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.sourcesUi(profile.id) }
-    }
-    val shown = ui?.takeIf { it.sources.isNotEmpty() } ?: return
-    var picking by remember { mutableStateOf(false) }
-    var editingSource by remember { mutableStateOf<SavedServer?>(null) }
-    GroupLabel(say.sources)
-    SourcesListCard(vm, profile.id, shown.sources, onEdit = { editingSource = it.also(vm::openLogin) }, onAdd = { picking = true })
-    SourcePickerSheet(vm, profile.id, shown.offered, say.addSource, picking) { picking = false }
-    NoriDialog(editingSource, { editingSource = null }, DialogStyle.Page) { s -> LoginScreen(vm, s) { editingSource = null } }
-}
-
-@Composable
-private fun SourcesListCard(
+private fun MembersCard(
     vm: SettingsViewModel,
-    profileId: String,
-    sources: List<SavedServer>,
+    groupId: String,
+    members: List<SavedServer>,
     onEdit: (SavedServer) -> Unit,
     onAdd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     GroupCard(modifier) {
-        sources.forEachIndexed { i, s ->
+        members.forEachIndexed { i, s ->
             val moves = listOfNotNull(
                 say.edit to { onEdit(s) },
-                (say.sourceEarlier to { vm.moveSource(profileId, s.id, -1) }).takeIf { i > 0 },
-                (say.sourceLater to { vm.moveSource(profileId, s.id, 1) }).takeIf { i < sources.lastIndex },
-                say.remove to { vm.removeSource(profileId, s.id) },
+                (say.sourceEarlier to { vm.moveMember(groupId, s.id, -1) }).takeIf { i > 0 },
+                (say.sourceLater to { vm.moveMember(groupId, s.id, 1) }).takeIf { i < members.lastIndex },
+                say.removeFromGroup to { vm.removeMember(groupId, s.id) },
             )
-            ProfileLine(vm, s, active = false, divider = true, Modifier.testTag("source-${s.id}"), trailing = { MoreButton(moves) }, onClick = null)
+            ProfileLine(vm, s, active = false, divider = true, Modifier.testTag("member-${s.id}"), trailing = { MoreButton(moves) }, onClick = null)
         }
-        GroupRow(say.addSource, onAdd, Modifier.testTag("add-source"), icon = Iconoir.Plus, divider = false)
+        GroupRow(say.addMember, onAdd, Modifier.testTag("add-member"), icon = Iconoir.Plus, divider = false)
     }
 }
 
-/** Sheet picking another saved profile to merge into [profileId], or signing in to a new one. */
+/** Sheet picking a saved profile to add to group [groupId], or signing in to a new one. */
 @Composable
-internal fun SourcePickerSheet(
-    vm: SettingsViewModel,
-    profileId: String,
-    offered: List<SavedServer>,
-    title: String,
-    open: Boolean,
-    onDismiss: () -> Unit,
-) {
-    var signingIn by remember(profileId) { mutableStateOf(false) }
+private fun MemberPickerSheet(vm: SettingsViewModel, groupId: String, offered: List<SavedServer>, open: Boolean, onDismiss: () -> Unit) {
+    var signingIn by remember(groupId) { mutableStateOf(false) }
     NoriSheet(open, onDismiss) {
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
-            SheetTitle(title)
+            SheetTitle(say.addMember)
             GroupCard(Modifier.padding(bottom = 16.dp)) {
                 offered.forEach { o ->
-                    ProfileLine(vm, o, active = false, divider = true, Modifier.testTag("offered-${o.id}")) { vm.addSource(profileId, o); onDismiss() }
+                    ProfileLine(vm, o, active = false, divider = true, Modifier.testTag("offered-${o.id}")) { vm.addMember(groupId, o); onDismiss() }
                 }
-                GroupRow(say.sourceSignIn, { onDismiss(); signingIn = true }, Modifier.testTag("source-sign-in"), icon = Iconoir.Plus, divider = false)
+                GroupRow(say.sourceSignIn, { onDismiss(); signingIn = true }, Modifier.testTag("member-sign-in"), icon = Iconoir.Plus, divider = false)
             }
         }
     }
     NoriDialog(signingIn, { signingIn = false }, DialogStyle.Page) {
-        // A new profile's flow from its start, not the edited profile's form.
-        androidx.compose.runtime.DisposableEffect(profileId) {
+        // A new profile's flow from its start, the profile it adds then a member of the group.
+        androidx.compose.runtime.DisposableEffect(groupId) {
             vm.addOn(dev.nori.music.ffi.AddEvent.Start)
-            vm.signInAsSourceOf(profileId)
-            onDispose { vm.signInAsSourceOf(null) }
+            vm.signInAsMemberOf(groupId)
+            onDispose { vm.signInAsMemberOf(null) }
         }
         LoginScreen(vm) { signingIn = false }
     }
 }
 
-/** Sheet opened from a singular profile's `Merge with…` menu item. */
+/** A group's sheet, opened from its Edit or once it is made ([adding]: its picker of profiles first): its members, edited, moved, taken out or added. */
 @Composable
-internal fun MergeProfileSheet(vm: SettingsViewModel, profileId: String, open: Boolean, onDismiss: () -> Unit) {
-    val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val ui by androidx.compose.runtime.produceState<SettingsViewModel.SourcesUi?>(null, prefs.servers, profileId, open) {
-        value = if (open) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.sourcesUi(profileId) } else null
-    }
-    SourcePickerSheet(vm, profileId, ui?.offered.orEmpty(), say.mergeWith, open && ui != null, onDismiss)
-}
-
-/** Sheet opened from a merged profile's `Sources` menu item: edit, reorder, remove, or add sources. */
-@Composable
-internal fun ProfileSourcesSheet(
+internal fun GroupSheet(
     vm: SettingsViewModel,
-    profileId: String,
+    groupId: String,
     open: Boolean,
+    adding: Boolean,
     onDismiss: () -> Unit,
     onEdit: (SavedServer) -> Unit,
 ) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val ui by androidx.compose.runtime.produceState<SettingsViewModel.SourcesUi?>(null, prefs.servers, profileId, open) {
-        value = if (open) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.sourcesUi(profileId) } else null
+    val ui by androidx.compose.runtime.produceState<SettingsViewModel.GroupUi?>(null, prefs.servers, groupId, open) {
+        value = if (open) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.groupUi(groupId) } else null
     }
-    var picking by remember(profileId) { mutableStateOf(false) }
+    var picking by remember(groupId, open) { mutableStateOf(open && adding) }
     val shown = ui
-    // Removing the last source turns the profile back into a plain singular one.
-    LaunchedEffect(open, shown?.sources?.isEmpty()) {
-        if (open && shown != null && shown.sources.isEmpty()) onDismiss()
-    }
-    NoriSheet(open && shown != null && shown.sources.isNotEmpty(), onDismiss) {
+    NoriSheet(open && shown != null && !picking, onDismiss) {
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
-            SheetTitle(say.sources)
-            SourcesListCard(vm, profileId, shown?.sources.orEmpty(), onEdit = onEdit, onAdd = { onDismiss(); picking = true }, modifier = Modifier.padding(bottom = 16.dp))
+            SheetTitle(shown?.let { profileLabel(vm, it.group) }.orEmpty())
+            MembersCard(vm, groupId, shown?.members.orEmpty(), onEdit = onEdit, onAdd = { picking = true }, modifier = Modifier.padding(bottom = 16.dp))
         }
     }
-    SourcePickerSheet(vm, profileId, shown?.offered.orEmpty(), say.addSource, picking) { picking = false }
+    MemberPickerSheet(vm, groupId, shown?.offered.orEmpty(), open && picking && shown != null) { picking = false }
 }

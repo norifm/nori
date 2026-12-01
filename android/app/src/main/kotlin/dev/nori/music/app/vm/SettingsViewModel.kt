@@ -745,8 +745,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                 }
                 if (addOn(dev.nori.music.ffi.AddEvent.Send(ready, afterAdding.takeIf { adds })) !is dev.nori.music.ffi.AddDo.Send) return@launch
                 val accepted = nori.login(profile)
-                // Signed in to from a profile's Edit page: a source of that profile, which stays in use.
-                sourceFor?.let { to -> nori.sourcesChanged(dev.nori.music.ffi.settings.serversSourceAdded(prefs.value.serverList(), to, accepted)) }
+                // Signed in to from a group's sheet: a member of that group too.
+                memberFor?.let { to -> nori.sourcesChanged(dev.nori.music.ffi.settings.serversMemberAdded(prefs.value.serverList(), to, accepted)) }
                 val opened = addOn(dev.nori.music.ffi.AddEvent.Accepted) as? dev.nori.music.ffi.AddDo.Open
                 val added = opened?.added
                 // A new profile, in use now: the account shown so far was the last one's.
@@ -766,40 +766,47 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     fun switchServer(profile: SavedServer) = nori.activate(profile)
 
-    /** What a profile's Edit page lists of its sources: those it has, in order, and those it can take. */
-    data class SourcesUi(val sources: List<SavedServer>, val offered: List<SavedServer>)
+    /** What a group's sheet lists: the group, its members in order, and the saved profiles it can take. */
+    data class GroupUi(val group: SavedServer, val members: List<SavedServer>, val offered: List<SavedServer>)
 
-    /** Profile [id]'s sources and those it can take (the core's `profile_sources`, `sources_offered`); null for a profile that is a source. */
-    fun sourcesUi(id: String): SourcesUi? {
+    /** Group [id]'s members and the profiles it can take (the core's `group_members`, `members_offered`); null for no group. */
+    fun groupUi(id: String): GroupUi? {
         val servers = prefs.value.servers
-        val profile = servers.firstOrNull { it.id == id } ?: return null
-        if (dev.nori.music.ffi.settings.serversShown(servers).none { it.id == id }) return null
-        return SourcesUi(dev.nori.music.ffi.settings.profileSources(servers, profile), dev.nori.music.ffi.sourcesOffered(servers, profile))
+        val group = servers.firstOrNull { it.id == id && it.kind == dev.nori.music.ffi.settings.ServerKind.Group } ?: return null
+        return GroupUi(group, dev.nori.music.ffi.settings.groupMembers(servers, group), dev.nori.music.ffi.membersOffered(servers, group))
     }
 
-    /** Saved profile [source] as one more source of profile [to]. */
-    fun addSource(to: String, source: SavedServer) =
-        nori.sourcesChanged(dev.nori.music.ffi.settings.serversSourceAdded(prefs.value.serverList(), to, source))
-
-    /** Profile [id]'s source [source] moved [by] places among its sources. */
-    fun moveSource(id: String, source: String, by: Int) = changeProfile(id) { p ->
-        val at = p.sources.indexOf(source)
-        dev.nori.music.ffi.settings.profileSourcePlaced(p, source, (at + by).coerceAtLeast(0).toUInt())
+    /** A new group called [name], with no members yet; its id. */
+    fun newGroup(name: String): String {
+        val group = dev.nori.music.ffi.settings.groupNew(name, emptyList())
+        val list = prefs.value.serverList()
+        nori.sourcesChanged(list.copy(servers = list.servers + group))
+        return group.id
     }
 
-    /** Profile [id] without its source [source], which is a profile of its own again. */
-    fun removeSource(id: String, source: String) = changeProfile(id) { p -> dev.nori.music.ffi.settings.profileSourceRemoved(p, source) }
+    /** Saved profile [member] as one more member of group [to]. */
+    fun addMember(to: String, member: SavedServer) =
+        nori.sourcesChanged(dev.nori.music.ffi.settings.serversMemberAdded(prefs.value.serverList(), to, member))
+
+    /** Group [id]'s member [member] moved [by] places among its members. */
+    fun moveMember(id: String, member: String, by: Int) = changeProfile(id) { p ->
+        val at = p.members.indexOf(member)
+        dev.nori.music.ffi.settings.groupMemberPlaced(p, member, (at + by).coerceAtLeast(0).toUInt())
+    }
+
+    /** Group [id] without member [member], which stays a profile of its own. */
+    fun removeMember(id: String, member: String) = changeProfile(id) { p -> dev.nori.music.ffi.settings.groupMemberRemoved(p, member) }
 
     private fun changeProfile(id: String, change: (SavedServer) -> SavedServer) {
         val list = prefs.value.serverList()
         nori.sourcesChanged(list.copy(servers = list.servers.map { if (it.id == id) change(it) else it }))
     }
 
-    /** The profile a new one signed in to becomes a source of ([signInAsSourceOf]); null for a profile of its own. */
-    private var sourceFor: String? = null
+    /** The group a profile signed in to becomes a member of ([signInAsMemberOf]); null for a profile of its own. */
+    private var memberFor: String? = null
 
-    /** A profile signed in to from now on becomes a source of profile [id], from its Edit page; null: a profile of its own again. */
-    fun signInAsSourceOf(id: String?) { sourceFor = id }
+    /** A profile signed in to from now on becomes a member of group [id], from its sheet; null: a profile of its own again. */
+    fun signInAsMemberOf(id: String?) { memberFor = id }
     fun updateServer(profile: SavedServer) = nori.updateServer(profile)
     fun setProfileIcon(profile: SavedServer, icon: dev.nori.music.ffi.settings.ProfileIcon) = nori.setProfileIcon(profile, icon)
 

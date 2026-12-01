@@ -3837,34 +3837,30 @@ fn a_profile_moves_with_k_and_j() {
     assert!(!draw(&mut a, 140, 40).contains("K J move"));
 }
 
-/// A singular profile's `a` opens "Merge … with…" (hint `a merge`), while a merged profile's `a` opens
-/// "Sources for …" (hint `a sources`) to move, remove, add offered profiles, or sign in to a new one.
+/// The profiles list shows a group beside the profiles, its line its members; a group's `a` (hint `a
+/// members`) moves or takes out its members, adds a profile it lacks, or signs in to a new one; a profile has
+/// no members. New group asks a name and makes it.
 #[test]
-fn a_profiles_sources_are_added_moved_and_removed() {
-    use crate::app::SourceChange;
-    let sv = |id: &str, name: &str, sources: &[&str]| nori_core::settings::SavedServer {
-        id: id.into(),
-        name: name.into(),
-        url: format!("http://{id}"),
-        sources: sources.iter().map(|s| s.to_string()).collect(),
-        ..Default::default()
-    };
-    let mut a = App::new(StoredPrefs { servers: vec![sv("home", "Home", &["s1", "s2"]), sv("s1", "One", &[]), sv("s2", "Two", &[]), sv("extra", "Extra", &[]), sv("solo", "Solo", &[])], active_server_id: "home".into(), ..StoredPrefs::default() });
+fn a_groups_members_are_added_moved_and_removed() {
+    use crate::app::MemberChange;
+    let sv = |id: &str, name: &str| nori_core::settings::SavedServer { id: id.into(), name: name.into(), url: format!("http://{id}"), ..Default::default() };
+    let group = nori_core::settings::SavedServer { id: "home".into(), name: "Home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["s1".into(), "s2".into()], ..Default::default() };
+    let mut a = App::new(StoredPrefs { servers: vec![group, sv("s1", "One"), sv("s2", "Two"), sv("extra", "Extra")], active_server_id: "home".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
-    // Singular profile: hint says `a merge` and menu offers profiles to merge with.
+    // A profile: no members.
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "extra"));
-    let singular = draw(&mut a, 140, 40);
-    assert!(singular.contains("a merge") && !singular.contains("a sources"), "singular profile shows merge hint:\n{singular}");
+    let profile = draw(&mut a, 140, 40);
+    assert!(!profile.contains("a members") && !profile.contains("a merge"), "{profile}");
     key(&mut a, KeyCode::Char('a'));
-    let merge_menu = draw(&mut a, 140, 40);
-    assert!(merge_menu.contains("Merge Extra with…") && merge_menu.contains("Solo") && merge_menu.contains("Sign in to a new one") && !merge_menu.contains("Sources for"), "{merge_menu}");
-    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none(), "a profile has no members' menu");
 
-    // Merged profile: hint says `a sources` and menu manages its sources.
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "home"));
     let s = draw(&mut a, 140, 40);
-    assert!(s.contains("+ One, Two") && s.contains("a sources"), "merged sources in detail and hint:\n{s}");
+    assert!(s.contains("One, Two") && s.contains("a members") && s.contains("New group"), "the group's members and hint:\n{s}");
+    if let Some(dir) = std::env::var_os("NORI_TUI_DUMP") {
+        let _ = std::fs::write(std::path::Path::new(&dir).join("profiles-list.txt"), &s);
+    }
     a.cmds.clear();
     let pick = |a: &mut App, n: usize| {
         key(a, KeyCode::Char('a'));
@@ -3875,21 +3871,33 @@ fn a_profiles_sources_are_added_moved_and_removed() {
     };
     key(&mut a, KeyCode::Char('a'));
     let menu = draw(&mut a, 140, 40);
-    assert!(menu.contains("Sources for Home") && menu.contains("Move down One") && menu.contains("Remove One") && menu.contains("Move up Two") && menu.contains("Remove Two") && menu.contains("Add Extra") && menu.contains("Sign in to a new one"), "{menu}");
+    assert!(menu.contains("Move down One") && menu.contains("Remove One from the group") && menu.contains("Move up Two") && menu.contains("Add Extra") && menu.contains("Sign in to a new one") && !menu.contains("Add One"), "{menu}");
+    if let Some(dir) = std::env::var_os("NORI_TUI_DUMP") {
+        let _ = std::fs::write(std::path::Path::new(&dir).join("group-members.txt"), &menu);
+    }
     key(&mut a, KeyCode::Esc);
-    // 0: Move down One, 1: Remove One, 2: Move up Two, 3: Remove Two, 4: Add Extra, 5: Add Solo, 6: Sign in to a new one
+    // 0: Move down One, 1: Remove One, 2: Move up Two, 3: Remove Two, 4: Add Extra, 5: Sign in to a new one
     pick(&mut a, 0);
-    assert_eq!(a.cmds.pop(), Some(Cmd::Source { profile: "home".into(), change: SourceChange::Move { id: "s1".into(), by: 1 } }));
+    assert_eq!(a.cmds.pop(), Some(Cmd::Member { profile: "home".into(), change: MemberChange::Move { id: "s1".into(), by: 1 } }));
     pick(&mut a, 1);
-    assert_eq!(a.cmds.pop(), Some(Cmd::Source { profile: "home".into(), change: SourceChange::Remove("s1".into()) }));
+    assert_eq!(a.cmds.pop(), Some(Cmd::Member { profile: "home".into(), change: MemberChange::Remove("s1".into()) }));
     pick(&mut a, 4);
-    assert_eq!(a.cmds.pop(), Some(Cmd::Source { profile: "home".into(), change: SourceChange::Add("extra".into()) }));
-    pick(&mut a, 6);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Member { profile: "home".into(), change: MemberChange::Add("extra".into()) }));
+    pick(&mut a, 5);
     assert_eq!(a.view, View::Login);
-    assert_eq!(a.login.source_for.as_deref(), Some("home"));
+    assert_eq!(a.login.member_of.as_deref(), Some("home"));
     key(&mut a, KeyCode::Esc);
     assert_eq!(a.view, View::Settings);
-    assert_eq!(a.login.source_for, None);
+    assert_eq!(a.login.member_of, None);
+
+    // New group: its name asked, then made.
+    select_row(&mut a, |r| matches!(r, Row::Button { title, .. } if title == "New group"));
+    key(&mut a, KeyCode::Enter);
+    for c in "Mine".chars() {
+        key(&mut a, KeyCode::Char(c));
+    }
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.pop(), Some(Cmd::NewGroup("Mine".into())));
 }
 
 /// A profile's m lists its server, then its scrobbling accounts: picking one switches it, another line

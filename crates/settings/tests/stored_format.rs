@@ -50,12 +50,19 @@ fn sample() -> StoredPrefs {
                 user: "listener".into(),
             }],
             folders: Vec::new(),
-            sources: vec!["b2".into()],
+            members: Vec::new(),
         }, SavedServer {
             id: "b2".into(),
             kind: ServerKind::Local,
             name: "Records".into(),
             folders: vec!["/home/me/Music".into(), "/mnt/disk/Rips".into()],
+            ..SavedServer::default()
+        }, SavedServer {
+            id: "g3".into(),
+            kind: ServerKind::Group,
+            name: "Everything".into(),
+            icon: nori_settings::settings::ProfileIcon::Sing,
+            members: vec!["a1".into(), "b2".into()],
             ..SavedServer::default()
         }],
         active_server_id: "a1".into(),

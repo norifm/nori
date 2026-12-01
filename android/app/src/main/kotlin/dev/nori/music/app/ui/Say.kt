@@ -73,6 +73,7 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
     val name = when (kind) {
         ServerKind.Subsonic -> r.getString(R.string.profile_kind_server)
         ServerKind.Local -> r.getString(R.string.profile_kind_local)
+        ServerKind.Group -> r.getString(R.string.profile_kind_group)
         is ServerKind.Plugin -> pluginName ?: kind.id
     }
     val account = AccountWords(
@@ -95,6 +96,7 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
     return when (kind) {
         ServerKind.Subsonic -> ProviderWords(name, r.getString(R.string.server_hint), r.getString(R.string.connect), r.getString(R.string.settings_server_api_key), account)
         ServerKind.Local -> ProviderWords(name, "", r.getString(R.string.provider_add, name), r.getString(R.string.profile_kind_local_no_user), account)
+        ServerKind.Group -> ProviderWords(name, "", r.getString(R.string.new_group), r.getString(R.string.group_empty), account)
         is ServerKind.Plugin -> ProviderWords(name, pluginAbout.orEmpty(), r.getString(R.string.provider_add, name), r.getString(R.string.profile_kind_plugin_no_user), account)
     }
 }
@@ -761,9 +763,10 @@ class Say(private val r: Resources) {
     )
 
     val scrobbling: String = r.getString(R.string.scrobbling)
-    val sources: String = r.getString(R.string.sources)
-    val mergeWith: String = r.getString(R.string.merge_with)
-    val addSource: String = r.getString(R.string.add_source)
+    val newGroup: String = r.getString(R.string.new_group)
+    val addMember: String = r.getString(R.string.add_member)
+    val removeFromGroup: String = r.getString(R.string.remove_from_group)
+    val groupEmpty: String = r.getString(R.string.group_empty)
     val sourceSignIn: String = r.getString(R.string.source_sign_in)
     val sourceEarlier: String = r.getString(R.string.source_earlier)
     val sourceLater: String = r.getString(R.string.source_later)

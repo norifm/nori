@@ -9,6 +9,7 @@ mod plugin;
 #[cfg(feature = "plugins")]
 mod plugged;
 pub(crate) mod hosted;
+mod group;
 pub mod local;
 pub mod flow;
 pub mod code;
@@ -627,6 +628,7 @@ impl Kinds {
             #[cfg(not(feature = "plugins"))]
             ServerKind::Plugin { .. } => None,
             ServerKind::Local => Some(Arc::new(local::Local::new(self.files.read().clone()?))),
+            ServerKind::Group => Some(Arc::new(group::Group)),
         }
     }
 
@@ -777,7 +779,7 @@ fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer)
 /// `form` saved over profile `saved`. What the profile keeps besides its form stays as saved, as other
 /// pages may have changed it while the form was open: its id (and so its library and downloads), music
 /// folders, bitrate cap, icon, account (its user, when the form does not ask it, and picture),
-/// scrobbling and sources.
+/// and scrobbling.
 fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> SavedServer {
     SavedServer {
         id: saved.id.clone(),
@@ -788,7 +790,6 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
         picture: saved.picture.clone(),
         scrobble_off: saved.scrobble_off,
         scrobblers: saved.scrobblers.clone(),
-        sources: saved.sources.clone(),
         ..form
     }
 }
@@ -815,12 +816,11 @@ pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: Saved
     prefs
 }
 
-/// The saved profiles `profile` can take as a source: each standing alone (no profile's source, with no
-/// sources of its own), not itself, not a jam's guest profile.
+/// The saved profiles group `group` can take as members: each profile it does not hold, never a group
+/// nor a jam's guest profile.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn sources_offered(servers: Vec<SavedServer>, profile: SavedServer) -> Vec<SavedServer> {
-    let alone = crate::settings::servers_shown(servers);
-    alone.into_iter().filter(|s| s.id != profile.id && s.sources.is_empty() && !profile.sources.contains(&s.id) && !nori_remote::is_guest_key(&s.api_key)).collect()
+pub fn members_offered(servers: Vec<SavedServer>, group: SavedServer) -> Vec<SavedServer> {
+    servers.into_iter().filter(|s| !s.is_group() && !group.members.contains(&s.id) && !nori_remote::is_guest_key(&s.api_key)).collect()
 }
 
 /// Every request a profile's provider has nowhere to send: not an I/O failure, so a write is dropped,
@@ -1274,7 +1274,6 @@ mod tests {
             picture: Some("https://pictures.example.com/ann".into()),
             scrobble_off: true,
             scrobblers,
-            sources: vec!["b2".into()],
             ..saved("a1", ServerKind::Subsonic, "https://music.example.com", "ann")
         };
         let list = ServerList { servers: vec![now.clone()], active_server_id: "a1".into() };
@@ -1333,15 +1332,15 @@ mod tests {
         assert!(!k.server_ready(SavedServer { url: "  ".into(), user: "u".into(), ..p }));
     }
 
-    /// A profile is offered as a source only standing alone: not one already a source, nor one with
-    /// sources of its own, nor itself or a jam's guest.
+    /// A group is offered each profile it does not hold: never a group, nor a jam's guest.
     #[test]
-    fn a_source_offered_stands_alone() {
-        let with = |id: &str, sources: &[&str]| SavedServer { id: id.into(), sources: sources.iter().map(|s| s.to_string()).collect(), ..Default::default() };
-        let guest = SavedServer { api_key: nori_remote::guest_key("k"), ..with("guest", &[]) };
-        let servers = vec![with("home", &["a"]), with("a", &[]), with("b", &[]), with("merged", &["c"]), with("c", &[]), guest];
-        let offered: Vec<String> = sources_offered(servers.clone(), servers[0].clone()).into_iter().map(|s| s.id).collect();
-        assert_eq!(offered, ["b"]);
+    fn a_group_is_offered_the_profiles_it_lacks() {
+        let profile = |id: &str| SavedServer { id: id.into(), ..Default::default() };
+        let group = |id: &str, members: &[&str]| SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let guest = SavedServer { api_key: nori_remote::guest_key("k"), ..profile("guest") };
+        let servers = vec![group("g", &["a"]), profile("a"), profile("b"), group("h", &["b"]), guest];
+        let offered: Vec<String> = members_offered(servers.clone(), servers[0].clone()).into_iter().map(|s| s.id).collect();
+        assert_eq!(offered, ["b"], "a member of another group too");
     }
 
     /// A jam's guest profile lasts only while it is the one open.

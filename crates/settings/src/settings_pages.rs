@@ -120,6 +120,8 @@ pub enum SettingsAction {
     ClearCovers,
     ClearLyrics,
     AddServer,
+    /// Makes a group of saved profiles, listened to as one.
+    NewGroup,
     JoinJam,
     CheckUpdate,
     /// Saves the settings, sound profiles and plugins to a file, sealed with a password (nori-backup).
@@ -305,10 +307,10 @@ impl Page<'_> {
 
     fn servers(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
         let p = self.p;
-        // A profile's source shows inside that profile's Edit, not as a profile of its own.
-        let shown = crate::settings::servers_shown(p.servers.clone());
-        let mut accounts: Vec<SettingsRow> = (0..p.servers.len() as u32).filter(|&i| shown.iter().any(|s| s.id == p.servers[i as usize].id)).map(|index| row(RowItem::Server { index })).collect();
+        // The groups beside the profiles, in the order they are kept.
+        let mut accounts: Vec<SettingsRow> = (0..p.servers.len() as u32).map(|index| row(RowItem::Server { index })).collect();
         accounts.push(row(RowItem::Action { action: SettingsAction::AddServer }));
+        accounts.push(row(RowItem::Action { action: SettingsAction::NewGroup }));
         let shown = p.active_server().map(|s| s.music_folder_ids.clone()).unwrap_or_default();
         let folders = crate::settings::folder_switches(shown, self.f.folders.clone())
             .into_iter()
@@ -532,7 +534,7 @@ pub fn page(page: SettingsPage, client: SettingsClient, p: &StoredPrefs, s: &Set
         .into_iter()
         .filter(|(id, _)| f.parts.contains(&section_part(page, *id)))
         .map(|(id, rows)| {
-            let rows = rows.into_iter().filter(|r| server_options || !matches!(r.item, RowItem::Action { action: SettingsAction::AddServer })).collect();
+            let rows = rows.into_iter().filter(|r| server_options || !matches!(r.item, RowItem::Action { action: SettingsAction::AddServer | SettingsAction::NewGroup })).collect();
             SettingsSection { id, rows }
         })
         .filter(|s| !s.rows.is_empty())
@@ -699,7 +701,7 @@ mod tests {
         assert!(!pages(SettingsClient::Phone, &guest.parts).contains(&SettingsPage::Library));
         let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &s, &guest);
         assert_eq!(servers.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Accounts]);
-        assert!(!servers[0].rows.iter().any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::AddServer })));
+        assert!(!servers[0].rows.iter().any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::AddServer | SettingsAction::NewGroup })));
         let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &s, &guest);
         assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage, SectionId::Backup]);
     }

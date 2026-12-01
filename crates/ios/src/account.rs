@@ -112,30 +112,47 @@ fn edit_servers(dir: &Path, change: impl FnOnce(ServerList) -> ServerList) -> Re
     Ok(())
 }
 
-/// The saved servers as `{id, label, name, url, active, kind, waits, icon, letter}`, in the order they were
-/// saved; `name` as it was given (empty for none), `icon` as the settings store it, `letter` what its circle
-/// shows for the letter.
+/// The saved servers and groups as `{id, label, name, url, active, kind, waits, icon, letter, members,
+/// offered}`, in the order they were saved; `name` as it was given (empty for none), `url` a group's members'
+/// names, `icon` as the settings store it, `letter` what its circle shows for the letter. A group's
+/// `members` and `offered` (the profiles it lacks) are `[{id, label}]`, in order.
 pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
     let (_, prefs) = opened(dir)?;
-    Ok(nori_core::settings::servers_shown(prefs.servers.clone())
+    let named = |list: Vec<SavedServer>| list.iter().map(|m| serde_json::json!({ "id": m.id, "label": label(m) })).collect::<Vec<_>>();
+    Ok(prefs.servers
         .iter()
         .map(|s| {
             let active = s.id == prefs.active_server_id;
             // A plugin's profile never opens here: the iPod runs none.
             let waits = crate::kinds().waits(s.clone()).is_some();
             let letter = profile_letter(s.clone(), nori_core::settings::label(&s.name, &s.url));
-            let sources: Vec<String> = nori_core::settings::profile_sources(prefs.servers.clone(), s.clone()).iter().map(label).collect();
-            let url = if sources.is_empty() {
-                s.url.clone()
-            } else if s.url.is_empty() {
-                format!("+ {}", sources.join(", "))
-            } else {
-                format!("{} · + {}", s.url, sources.join(", "))
-            };
+            let members = nori_core::settings::group_members(prefs.servers.clone(), s.clone());
+            let url = if s.is_group() { members.iter().map(label).collect::<Vec<_>>().join(", ") } else { s.url.clone() };
+            let offered = if s.is_group() { nori_core::providers::members_offered(prefs.servers.clone(), s.clone()) } else { Vec::new() };
             serde_json::json!({ "id": s.id, "label": label(s), "name": s.name, "url": url, "active": active, "kind": s.kind.id(), "waits": waits,
-                "icon": s.icon.id(), "letter": letter })
+                "icon": s.icon.id(), "letter": letter, "members": named(members), "offered": named(offered) })
         })
         .collect())
+}
+
+/// A new group called `name`, no members yet; its id.
+pub(crate) fn group_made(dir: &Path, name: &str) -> Result<String, String> {
+    let settings = live_settings(dir)?;
+    let id = nori_host::group_made(&settings, name);
+    settings.writer.flush();
+    Ok(id)
+}
+
+/// Group `id`'s members changed: `member` added (`by` 0), moved `by` places, or taken out (`remove`).
+pub(crate) fn member_changed(dir: &Path, id: &str, member: &str, by: i32, remove: bool) -> Result<(), String> {
+    let settings = live_settings(dir)?;
+    match (remove, by) {
+        (true, _) => nori_host::member_removed(&settings, id, member),
+        (false, 0) => nori_host::member_added(&settings, id, member),
+        (false, by) => nori_host::member_moved(&settings, id, member, by),
+    }
+    settings.writer.flush();
+    Ok(())
 }
 
 /// Saved server `id`'s circle shows `icon`; an unknown id changes nothing.
@@ -585,8 +602,8 @@ pub unsafe extern "C" fn nori_ios_login(
     })
 }
 
-/// The saved servers as JSON to free: `[{id, label, name, url, active, kind, waits, icon, letter}]`. NULL for an
-/// unreadable path.
+/// The saved servers and groups as JSON to free: `[{id, label, name, url, active, kind, waits, icon, letter,
+/// members, offered}]` ([`servers`]). NULL for an unreadable path.
 ///
 /// # Safety
 /// `data_dir` is NUL-terminated UTF-8, or NULL.
@@ -624,6 +641,29 @@ pub unsafe extern "C" fn nori_ios_set_server_icon(data_dir: *const c_char, id: *
         if let Some(icon) = ProfileIcon::from_id(&text(icon)) {
             let _ = set_icon(Path::new(&text(data_dir)), &text(id), icon);
         }
+    })
+}
+
+/// Makes a group called `name`, no members yet: its id as a string to free, NULL when it could not be kept.
+///
+/// # Safety
+/// Both are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_new_group(data_dir: *const c_char, name: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| match group_made(Path::new(&text(data_dir)), &text(name)) {
+        Ok(id) => owned(&id).into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    })
+}
+
+/// Group `id` takes saved profile `member` (`by` 0), moves it `by` places, or lets it go (`remove` 1).
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_group_member(data_dir: *const c_char, id: *const c_char, member: *const c_char, by: i32, remove: i32) {
+    nori_core::door::door(|| {
+        let _ = member_changed(Path::new(&text(data_dir)), &text(id), &text(member), by, remove != 0);
     })
 }
 

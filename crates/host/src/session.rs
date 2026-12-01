@@ -425,7 +425,7 @@ impl Session {
         let cover_net = CoverNet::over(o.http.clone());
         // A source that can't open here (its plugin off) is left out until the profile opens again.
         let servers = o.queue.settings.prefs(|p| p.servers.clone());
-        for source in nori_core::settings::profile_sources(servers, o.profile.clone()) {
+        for source in nori_core::settings::group_members(servers, o.profile.clone()) {
             if let Err(e) = core.open_source(db.clone(), source, transport.clone(), cover_net.clone()) {
                 nori_core::alog::info(&format!("a source of the profile did not open: {e}"));
             }
@@ -2117,17 +2117,18 @@ mod tests {
         s.close();
     }
 
-    /// A profile opens with the sources it lists that are saved; its queue stays its own, its sources'
-    /// songs in it saying where they come from.
+    /// A group opens with the members it lists that are saved; its queue stays its own, each song in it
+    /// saying which member it comes from.
     #[test]
-    fn a_profile_opens_with_its_sources() {
+    fn a_group_opens_with_its_members() {
         let dir = nori_testdir::TempDir::new("host-sources");
         let settings = nori_core::settings_store::Settings::new();
         let mut prefs = settings.open(&db_path(dir.path())).unwrap();
         prefs.remote_control = false;
-        let home = SavedServer { id: "home".into(), url: "http://own".into(), user: "ann".into(), sources: vec!["nd2".into(), "missing".into()], ..Default::default() };
+        let home = SavedServer { id: "home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["nd1".into(), "nd2".into(), "missing".into()], ..Default::default() };
+        let own = SavedServer { id: "nd1".into(), url: "http://own".into(), user: "ann".into(), ..Default::default() };
         let other = SavedServer { id: "nd2".into(), url: "http://other".into(), user: "ann".into(), ..Default::default() };
-        prefs.servers = vec![home.clone(), other];
+        prefs.servers = vec![home.clone(), own, other];
         prefs.active_server_id = "home".into();
         settings.put(prefs);
         let queue = Arc::new(nori_core::queue::Session::new(settings));
@@ -2135,13 +2136,14 @@ mod tests {
         let s = open();
         assert!(s.client.in_source(&Some("nd2".into())).is_ok());
         assert!(s.client.in_source(&Some("missing".into())).is_err(), "a source not saved is left out");
-        let songs = vec![Song { id: "a".into(), ..Default::default() }, Song { id: "b".into(), source: Some("nd2".into()), ..Default::default() }];
+        assert!(s.client.in_source(&None).is_err(), "the group holds no music of its own");
+        let songs = vec![Song { id: "a".into(), source: Some("nd1".into()), ..Default::default() }, Song { id: "b".into(), source: Some("nd2".into()), ..Default::default() }];
         s.play(songs, 0, false, None);
         s.keep(QueueMoment::Closing);
         s.close();
         let s = open();
-        let b = ItemKey { source: Some("nd2".into()), id: "b".into() };
-        assert_eq!(s.core.session.playlist(|p| p.ids().to_vec()), [ItemKey::own("a"), b.clone()], "kept with the profile's queue");
+        let (a, b) = (ItemKey { source: Some("nd1".into()), id: "a".into() }, ItemKey { source: Some("nd2".into()), id: "b".into() });
+        assert_eq!(s.core.session.playlist(|p| p.ids().to_vec()), [a, b.clone()], "kept with the group's queue");
         assert!(s.core.session.song(&b).is_some() && s.core.session.song(&ItemKey::own("b")).is_none(), "b is nd2's");
         s.close();
     }

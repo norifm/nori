@@ -194,7 +194,7 @@ impl Nori {
         let prefs = self.app.settings.current().unwrap_or_default();
         let active = prefs.active_server()?.clone();
         std::iter::once(active.clone())
-            .chain(nori_core::settings::profile_sources(prefs.servers, active))
+            .chain(nori_core::settings::group_members(prefs.servers, active))
             .find(|p| p.kind == nori_core::settings::ServerKind::Local && !self.files.handed(&p.id))
             .map(|p| p.id)
     }
@@ -207,34 +207,38 @@ impl Nori {
         self.enter(profile)
     }
 
-    /// Adds local profile `id` of a folder called `name` as a merged source of profile `to`.
-    pub async fn add_local_source(&self, to: String, id: String, name: String) -> Result<(), JsValue> {
+    /// Adds local profile `id` of a folder called `name` as a member of group `to`.
+    pub async fn add_local_member(&self, to: String, id: String, name: String) -> Result<(), JsValue> {
         self.may_change()?;
         let form = SavedServer { id, kind: nori_core::settings::ServerKind::Local, name, ..Default::default() };
-        let source = SavedServer { ..form };
-        self.attach_source(&to, source)
+        let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(net_error)?;
+        self.member_joined(&to, profile)
     }
 
-    /// Signs in to `url` and attaches the new profile as a merged source of profile `to`.
-    pub async fn login_source(&self, to: String, url: String, user: String, password: String) -> Result<(), JsValue> {
+    /// Signs in to `url` and keeps the new profile as a member of group `to`.
+    pub async fn login_member(&self, to: String, url: String, user: String, password: String) -> Result<(), JsValue> {
         self.may_change()?;
         let form = SavedServer { id: nori_core::settings::new_server_id(), name: user.clone(), url, user, password, ..Default::default() };
         let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(net_error)?;
-        self.attach_source(&to, profile)
+        self.member_joined(&to, profile)
     }
 
-    /// Saves `source` as a merged source of profile `to`, keeping the active profile (re-entering it if `to`).
-    fn attach_source(&self, to: &str, source: SavedServer) -> Result<(), JsValue> {
+    /// Keeps `member` as a member of group `to`; the group, in use, opens again with it.
+    fn member_joined(&self, to: &str, member: SavedServer) -> Result<(), JsValue> {
         let mut prefs = self.app.settings.current().unwrap_or_default();
         let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-        let next = nori_core::settings::servers_source_added(list, to.to_string(), source);
+        let next = nori_core::settings::servers_member_added(list, to.to_string(), member);
         (prefs.servers, prefs.active_server_id) = (next.servers, next.active_server_id);
-        let active = prefs.active_server().cloned();
         self.app.settings.put(prefs);
-        if let Some(active) = active.filter(|p| p.id == to) {
-            self.enter(active)?;
+        self.reopened(to)
+    }
+
+    /// Profile `id`, in use, opens again as it is saved now.
+    fn reopened(&self, id: &str) -> Result<(), JsValue> {
+        match self.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == id) {
+            Some(active) => self.enter(active),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// A new profile's id.
@@ -242,79 +246,75 @@ impl Nori {
         nori_core::settings::new_server_id()
     }
 
-    /// The saved profiles shown in their order (sources live inside their profile), as `{ picks, icons,
-    /// list: [{ id, kind, label, user, host, icon, letter, on, sources }] }`.
+    /// The saved profiles and groups in their order, as `{ picks, icons, list: [{ id, kind, label, user,
+    /// host, icon, letter, on, members }] }`, `members` a group's members' names.
     pub fn profiles(&self) -> String {
-        use nori_core::settings::{label, profile_icons, profile_letter, profile_sources, servers_shown};
+        use nori_core::settings::{group_members, profile_icons};
         let prefs = self.app.settings.current().unwrap_or_default();
-        let row = |p: &SavedServer, all: &[SavedServer], active: &str| {
-            let named = label(&p.name, &p.url);
-            let letter = profile_letter(p.clone(), named.clone());
-            let sources: Vec<String> = profile_sources(all.to_vec(), p.clone()).iter().map(|s| label(&s.name, &s.url)).collect();
-            json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": label("", &p.url), "icon": format!("{:?}", p.icon), "letter": letter, "on": p.id == active, "sources": sources })
-        };
-        let shown = servers_shown(prefs.servers.clone());
-        let list: Vec<Value> = shown.iter().map(|p| row(p, &prefs.servers, &prefs.active_server_id)).collect();
+        let list: Vec<Value> = prefs
+            .servers
+            .iter()
+            .map(|p| {
+                let mut row = profile_row(p, &prefs.active_server_id);
+                row["members"] = group_members(prefs.servers.clone(), p.clone()).iter().map(|m| nori_core::settings::label(&m.name, &m.url)).collect::<Vec<_>>().into();
+                row
+            })
+            .collect();
         let icons: Vec<String> = profile_icons().iter().map(|i| format!("{i:?}")).collect();
         json!({ "picks": self.changes_profile(), "icons": icons, "list": list }).to_string()
     }
 
-    /// Profile `id`'s metadata, merged sources, and saved profiles it can take:
-    /// `{ profile, shown, sources, offered }`, `shown` false when `id` is itself a source of another profile.
-    pub fn profile_sources(&self, id: String) -> Result<String, JsValue> {
-        use nori_core::settings::{label, profile_letter, profile_sources, servers_shown};
+    /// Profile `id` and, when it is a group, its members in order and the saved profiles it can take:
+    /// `{ profile, members, offered }`.
+    pub fn group_members(&self, id: String) -> Result<String, JsValue> {
         let prefs = self.app.settings.current().unwrap_or_default();
         let profile = prefs.servers.iter().find(|p| p.id == id).cloned().ok_or_else(|| error("no such profile"))?;
-        let shown = servers_shown(prefs.servers.clone()).iter().any(|p| p.id == id);
-        let row = |p: &SavedServer| {
-            let named = label(&p.name, &p.url);
-            let letter = profile_letter(p.clone(), named.clone());
-            json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": label("", &p.url), "icon": format!("{:?}", p.icon), "letter": letter, "on": false })
-        };
-        let self_row = row(&profile);
-        let sources: Vec<Value> = if shown { profile_sources(prefs.servers.clone(), profile.clone()).iter().map(row).collect() } else { Vec::new() };
-        let offered: Vec<Value> = if shown { nori_core::providers::sources_offered(prefs.servers, profile).iter().map(row).collect() } else { Vec::new() };
-        Ok(json!({ "profile": self_row, "shown": shown, "sources": sources, "offered": offered }).to_string())
+        let row = |p: &SavedServer| profile_row(p, "");
+        let members: Vec<Value> = nori_core::settings::group_members(prefs.servers.clone(), profile.clone()).iter().map(row).collect();
+        let offered: Vec<Value> = if profile.is_group() { nori_core::providers::members_offered(prefs.servers.clone(), profile.clone()).iter().map(row).collect() } else { Vec::new() };
+        Ok(json!({ "profile": row(&profile), "members": members, "offered": offered }).to_string())
     }
 
-    /// Adds saved profile `source_id` as a merged source of profile `id`.
-    pub fn source_add(&self, id: String, source_id: String) -> Result<(), JsValue> {
+    /// A new group called `name`, no members yet; its id.
+    pub fn group_new(&self, name: String) -> Result<String, JsValue> {
         self.may_change()?;
-        let source = self.saved(&source_id)?;
-        self.attach_source(&id, source)
+        let group = nori_core::settings::group_new(name.trim().to_string(), Vec::new());
+        let id = group.id.clone();
+        let mut prefs = self.app.settings.current().unwrap_or_default();
+        prefs.servers.push(group);
+        self.app.settings.put(prefs);
+        Ok(id)
     }
 
-    /// Moves merged source `source_id` of profile `id` by `by` places (-1 earlier, +1 later).
-    pub fn source_move(&self, id: String, source_id: String, by: i32) -> Result<(), JsValue> {
+    /// Group `id` as `change` leaves it; the group, in use, opens again as it is now.
+    fn group_changed(&self, id: &str, change: impl FnOnce(SavedServer) -> SavedServer) -> Result<(), JsValue> {
         self.may_change()?;
         let mut prefs = self.app.settings.current().unwrap_or_default();
-        for s in prefs.servers.iter_mut().filter(|s| s.id == id) {
-            if let Some(at) = s.sources.iter().position(|x| x == &source_id) {
-                let to = (at as i32 + by).max(0) as u32;
-                *s = nori_core::settings::profile_source_placed(s.clone(), source_id.clone(), to);
-            }
+        if let Some(g) = prefs.servers.iter_mut().find(|s| s.id == id) {
+            *g = change(std::mem::take(g));
         }
-        let active = prefs.active_server().cloned();
         self.app.settings.put(prefs);
-        if let Some(active) = active.filter(|p| p.id == id) {
-            self.enter(active)?;
-        }
-        Ok(())
+        self.reopened(id)
     }
 
-    /// Removes merged source `source_id` from profile `id`; it becomes a profile of its own again.
-    pub fn source_remove(&self, id: String, source_id: String) -> Result<(), JsValue> {
+    /// Group `id` takes saved profile `member` as its last member.
+    pub fn member_add(&self, id: String, member: String) -> Result<(), JsValue> {
         self.may_change()?;
-        let mut prefs = self.app.settings.current().unwrap_or_default();
-        for s in prefs.servers.iter_mut().filter(|s| s.id == id) {
-            *s = nori_core::settings::profile_source_removed(s.clone(), source_id.clone());
-        }
-        let active = prefs.active_server().cloned();
-        self.app.settings.put(prefs);
-        if let Some(active) = active.filter(|p| p.id == id) {
-            self.enter(active)?;
-        }
-        Ok(())
+        let member = self.saved(&member)?;
+        self.member_joined(&id, member)
+    }
+
+    /// Group `id`'s member `member` moved `by` places (-1 earlier, +1 later).
+    pub fn member_move(&self, id: String, member: String, by: i32) -> Result<(), JsValue> {
+        self.group_changed(&id, |g| {
+            let at = g.members.iter().position(|m| *m == member).unwrap_or_default() as i32;
+            nori_core::settings::group_member_placed(g, member, (at + by).max(0) as u32)
+        })
+    }
+
+    /// Group `id` without member `member`, which stays a profile of its own.
+    pub fn member_remove(&self, id: String, member: String) -> Result<(), JsValue> {
+        self.group_changed(&id, |g| nori_core::settings::group_member_removed(g, member))
     }
 
     /// The active server's music libraries, when it has more than one and this profile may pick them
@@ -1335,7 +1335,7 @@ impl Nori {
         let transport: Arc<dyn nori_core::transport::Transport> = Arc::new(Fetch(()));
         let cover_net = nori_core::covers::CoverNet::new();
         let servers = self.app.settings.prefs(|p| p.servers.clone());
-        for source in nori_core::settings::profile_sources(servers, profile.clone()) {
+        for source in nori_core::settings::group_members(servers, profile.clone()) {
             let _ = core.open_source(db(), source, transport.clone(), cover_net.clone());
         }
         let client = Client::new(core, transport, cover_net);
@@ -1385,4 +1385,12 @@ impl Nori {
         self.app.settings.set_layer(nori_core::overrides::Layer { overrides, ..self.app.settings.layer() });
         Ok(())
     }
+}
+
+/// A saved profile's row as the profile lists show it: `{ id, kind, label, user, host, icon, letter, on }`,
+/// `on` when it is `active`.
+fn profile_row(p: &SavedServer, active: &str) -> Value {
+    let named = nori_core::settings::label(&p.name, &p.url);
+    let letter = nori_core::settings::profile_letter(p.clone(), named.clone());
+    json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": nori_core::settings::label("", &p.url), "icon": format!("{:?}", p.icon), "letter": letter, "on": p.id == active })
 }

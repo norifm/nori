@@ -386,6 +386,8 @@ pub fn welcome_sources(kinds: Vec<ServerKind>, offered: Vec<String>) -> Vec<Welc
         match &kind {
             ServerKind::Plugin { id } => plugins.push((id.clone(), WelcomeSource::Kind { kind })),
             ServerKind::Subsonic | ServerKind::Local => sources.push(WelcomeSource::Kind { kind }),
+            // Made of saved profiles, never a place music is found.
+            ServerKind::Group => {}
         }
     }
     plugins.sort_by(|a, b| a.0.cmp(&b.0));

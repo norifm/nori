@@ -47,6 +47,7 @@ pub fn provider(kind: &ServerKind, plugin_name: Option<String>) -> ProviderWords
             ProviderWords { add: tr("Add {name}").replace("{name}", &name.to_string()), name, note: tr("From a plugin."), no_user: tr("No account") }
         }
         ServerKind::Local => ProviderWords { name: tr("Local files").into(), note: "", add: tr("Add Local files").into(), no_user: tr("On this computer") },
+        ServerKind::Group => ProviderWords { name: tr("Group").into(), note: "", add: tr("New group").into(), no_user: tr("No profiles yet") },
     }
 }
 
@@ -176,8 +177,8 @@ pub fn category(c: nori_plugins::Category) -> &'static str {
 pub const MOVE_DOWN: &str = "Move down";
 pub const REMOVE: &str = "Remove";
 // A profile's Edit page, under its form: its account, and where its plays go.
-pub const MERGE_WITH: &str = "Merge with…";
-pub const ADD_SOURCE: &str = "Add source";
+pub const NEW_GROUP: &str = "New group";
+pub const ADD_MEMBER: &str = "Add profile";
 #[cfg(test)]
 pub const SCROBBLING_HINT: &str = "Plays go to each one that’s on, whatever this profile plays from";
 pub const SAVE: &str = "Save";

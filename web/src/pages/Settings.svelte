@@ -16,7 +16,7 @@
   import { route, href } from "../state/route.svelte";
   import { refreshTheme, worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
-  import type { MusicFolderSwitch, Profile, ProfileIcon, Profiles, ProfileSources, SettingRow, SettingsSection } from "../state/types";
+  import type { GroupMembers, MusicFolderSwitch, Profile, ProfileIcon, Profiles, SettingRow, SettingsSection } from "../state/types";
   import { W } from "../words";
   import About from "../ui/About.svelte";
   import AddProfile from "../ui/AddProfile.svelte";
@@ -63,7 +63,8 @@
 
   const profiles = $derived(page.data?.profiles);
   const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
-  const sub = (p: Profile) => [p.user, p.sources?.length ? `+ ${p.sources.join(", ")}` : ""].filter(Boolean).join(" · ");
+  /** Under its name: who signs in; a group's, its members. */
+  const sub = (p: Profile) => (p.kind === "group" ? (p.members.length ? p.members.join(", ") : W.groupEmpty) : p.user);
   const inUse = $derived(profiles?.list.find((p) => p.on));
   /** The profile whose icon is being picked. */
   let picking = $state.raw<Profile | null>(null);
@@ -73,31 +74,37 @@
   }
   /** A profile being added. */
   let adding = $state(false);
-  /** A profile whose `Merge with…` / `Add source` picker or `Sources` dialog is open. */
-  let sourceState = $state<{ id: string; mode: "merge" | "sources" | "add"; data: ProfileSources } | null>(null);
-  let signingInSourceFor = $state<string | null>(null);
-  let sourcesDialog = $state<HTMLDialogElement>();
+  /** A group whose members' dialog is open, and whether its picker of profiles to add is (`adding`). */
+  let group = $state<{ id: string; adding: boolean; data: GroupMembers } | null>(null);
+  /** The group a profile being signed in to joins. */
+  let signingInFor = $state<string | null>(null);
+  let membersDialog = $state<HTMLDialogElement>();
   $effect(() => {
-    if (sourceState?.mode === "sources") sourcesDialog?.showModal();
+    if (group && !group.adding) membersDialog?.showModal();
   });
 
-  const sourceDetail = (p: Profile) => p.user || (p.kind === "local" ? W.local : p.host || W.subsonic);
+  const memberDetail = (p: Profile) => p.user || (p.kind === "local" ? W.local : p.host || W.subsonic);
 
-  async function openSources(p: Profile, mode: "merge" | "sources" | "add") {
-    const data = JSON.parse(await ask<string>("profile_sources", p.id)) as ProfileSources;
-    sourceState = { id: p.id, mode, data };
+  /** Opens group `id`'s members (`adding`: its picker of profiles to add). */
+  async function openGroup(id: string, adding = false) {
+    const data = JSON.parse(await ask<string>("group_members", id)) as GroupMembers;
+    group = { id, adding, data };
   }
 
-  async function sourceChange(profileId: string, call: string, ...args: unknown[]) {
-    await ask(call, profileId, ...args);
+  /** A change to group `id`'s members (`call`, the worker's): the group reads again, open where it was. */
+  async function memberChange(id: string, call: string, ...args: unknown[]) {
+    await ask(call, id, ...args);
     opened();
-    if (sourceState?.id === profileId && sourceState.mode === "sources") {
-      const data = JSON.parse(await ask<string>("profile_sources", profileId)) as ProfileSources;
-      // Removing the last source turns the profile back into a plain singular one.
-      sourceState = data.sources.length ? { id: profileId, mode: "sources", data } : null;
-    } else {
-      sourceState = null;
-    }
+    await openGroup(id);
+  }
+
+  /** A new group, named as asked, its members' dialog open to add them. */
+  async function newGroup() {
+    const name = await ui.ask(W.newGroup);
+    if (!name) return;
+    const id = await ask<string>("group_new", name);
+    ui.profilesRev++;
+    await openGroup(id, true);
   }
 
   /** The library and the player are another profile's now. */
@@ -128,8 +135,7 @@
           ui.profilesRev++;
         },
       },
-      { label: W.edit, run: () => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(p.id)}`) },
-      { label: p.sources?.length ? W.sources : W.mergeWith, run: () => void openSources(p, p.sources?.length ? "sources" : "merge") },
+      { label: W.edit, run: () => (p.kind === "group" ? void openGroup(p.id) : (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(p.id)}`)) },
       { label: W.remove, run: () => remove(p) },
     ]);
 
@@ -212,6 +218,7 @@
       </div>
     {/each}
     {#if profiles?.picks}<button class="group-row" id="add-profile-row" onclick={() => (adding = true)}><Icon name="plus" /><span class="words">{W.addProfile}</span></button>{/if}
+    {#if profiles?.picks}<button class="group-row" id="new-group-row" onclick={() => void newGroup()}><Icon name="community" /><span class="words">{W.newGroup}</span></button>{/if}
     <button class="group-row" onclick={() => void signOut()}><Icon name="log-out" /><span class="words">{W.signOut}</span></button>
   </div>
   {#if page.data?.folders.length}
@@ -236,72 +243,59 @@
   {/if}
   {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} />{/if}
   {#if picking && profiles}{@const p = picking}<ProfileIconPicker profile={p} icons={profiles.icons} pick={(icon) => void pickIcon(p, icon)} close={() => (picking = null)} />{/if}
-  {#if sourceState && (sourceState.mode === "merge" || sourceState.mode === "add")}
-    {@const st = sourceState}
+  {#if group?.adding}
+    {@const g = group}
     <SourcePickerDialog
-      title={st.mode === "merge" ? W.mergeWith : W.addSource}
-      offered={st.data.offered}
-      pick={(oid) => void sourceChange(st.id, "source_add", oid)}
+      title={W.addMember}
+      offered={g.data.offered}
+      pick={(oid) => void memberChange(g.id, "member_add", oid)}
       signIn={() => {
-        sourceState = null;
-        signingInSourceFor = st.id;
+        group = null;
+        signingInFor = g.id;
       }}
-      close={() => (sourceState = null)}
+      close={() => void openGroup(g.id)}
     />
-  {/if}
-  {#if sourceState?.mode === "sources"}
-    {@const st = sourceState}
-    <dialog class="menu card" id="profile-sources-dialog" bind:this={sourcesDialog} onclose={() => (sourceState = null)}>
+  {:else if group}
+    {@const g = group}
+    <dialog class="menu card" id="group-members" bind:this={membersDialog} onclose={() => group?.adding || (group = null)}>
       <div class="body">
-        <h2>{W.sources}</h2>
+        <h2>{named(g.data.profile)}</h2>
         <div class="group">
-          {#each st.data.sources as s, i (s.id)}
-            <div class="group-row" data-source={s.id}>
+          {#each g.data.members as s, i (s.id)}
+            <div class="group-row" data-member={s.id}>
               <ProfileMark icon={s.icon} letter={s.letter} kind={s.kind} />
-              <span class="words"><span>{named(s)}</span><span class="sub">{sourceDetail(s)}</span></span>
+              <span class="words"><span>{named(s)}</span><span class="sub">{memberDetail(s)}</span></span>
               <button
                 class="glyph"
                 aria-label={W.more}
                 title={W.more}
                 onclick={(e) =>
                   ui.drop(e, [
-                    {
-                      label: W.edit,
-                      run: () => {
-                        sourceState = null;
-                        location.hash = `${href("settings", "Servers")}/${encodeURIComponent(s.id)}`;
-                      },
-                    },
-                    ...(i > 0 ? [{ label: W.moveUp, run: () => sourceChange(st.id, "source_move", s.id, -1) }] : []),
-                    ...(i < st.data.sources.length - 1 ? [{ label: W.moveDown, run: () => sourceChange(st.id, "source_move", s.id, 1) }] : []),
-                    { label: W.remove, run: () => sourceChange(st.id, "source_remove", s.id) },
+                    ...(i > 0 ? [{ label: W.moveUp, run: () => memberChange(g.id, "member_move", s.id, -1) }] : []),
+                    ...(i < g.data.members.length - 1 ? [{ label: W.moveDown, run: () => memberChange(g.id, "member_move", s.id, 1) }] : []),
+                    { label: W.removeFromGroup, run: () => memberChange(g.id, "member_remove", s.id) },
                   ])}><Icon name="more-horiz" /></button
               >
             </div>
           {/each}
-          <button
-            class="group-row"
-            id="add-source-row"
-            onclick={() => {
-              sourceState = { ...st, mode: "add" };
-            }}
-          >
+          <button class="group-row" id="add-member-row" onclick={() => (group = { ...g, adding: true })}>
             <Icon name="plus" />
-            <span class="words">{W.addSource}</span>
+            <span class="words">{W.addMember}</span>
           </button>
         </div>
-        <div class="end"><button type="button" class="text-action" onclick={() => (sourceState = null)}>{W.done}</button></div>
+        <div class="end"><button type="button" class="text-action" onclick={() => (group = null)}>{W.done}</button></div>
       </div>
     </dialog>
   {/if}
-  {#if signingInSourceFor}
-    {@const target = signingInSourceFor}
+  {#if signingInFor}
+    {@const target = signingInFor}
     <AddProfile
-      forProfile={target}
-      close={() => (signingInSourceFor = null)}
+      forGroup={target}
+      close={() => (signingInFor = null)}
       added={() => {
-        signingInSourceFor = null;
+        signingInFor = null;
         opened();
+        void openGroup(target);
       }}
     />
   {/if}

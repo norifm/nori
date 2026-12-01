@@ -166,7 +166,7 @@ if (!only || only.includes("profile")) {
   // The saved profiles as Android lists them, each entry clicked: a profile's icon picked from its mark (the
   // picker draws every icon, the one shown checked), a profile added, opened from its row, renamed, edited
   // (its form filled from it, its scrobbling switched, Add scrobbler offering the services, Save opening
-  // it) and removed while in use (the other opens again).
+  // it), joined with the first into a group that opens, and removed while in use (the other opens again).
   const profiles = async () => JSON.parse(await ask("profiles"));
   const open = async () => (await profiles()).list.find((p) => p.on);
   const row = (id) => `#profiles [data-profile="${id}"]`;
@@ -245,18 +245,50 @@ if (!only || only.includes("profile")) {
   await page.click("#profile-save");
   await page.waitForSelector("#profiles");
   await listed(2, second.id);
+  // A group made of both: named, its members picked one by one, listed in that order, then opened from
+  // its row, reading its members' library as one; removed, the second opens again.
+  await page.click("#new-group-row");
+  await page.waitForSelector("dialog input.field");
+  await page.type("dialog input.field", "Both Doors");
+  await page.keyboard.press("Enter");
+  const member = async (id) => {
+    await page.waitForSelector(`#add-member [data-offered="${id}"]`);
+    await page.click(`#add-member [data-offered="${id}"]`);
+    await page.waitForSelector(`#group-members [data-member="${id}"]`);
+  };
+  await member(first.id);
+  await page.click("#add-member-row");
+  await member(second.id);
+  const members = await page.$$eval("#group-members [data-member]", (r) => r.map((x) => x.dataset.member));
+  const membersNamed = await page.$eval("#group-members h2", (h) => h.textContent.trim());
+  await page.click("#group-members .end .text-action");
+  await page.waitForFunction(() => !document.querySelector("#group-members"));
+  const made = (await profiles()).list.find((p) => p.kind === "group");
+  await page.click(`${row(made.id)} .opens`);
+  await listed(3, made.id);
+  const groupAlbums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
+  const groupEntries = await menu(made.id, "Remove");
+  await page.waitForSelector("#confirm-yes");
+  await page.click("#confirm-yes");
+  await page.waitForFunction(async () => !JSON.parse(await window.ask("profiles")).list.some((x) => x.kind === "group"), { timeout: 30000, polling: 200 });
+  await page.click(`${row(second.id)} .opens`);
+  await listed(2, second.id);
   // Removed while in use: the first opens again, and its library reads.
   await menu(second.id, "Remove");
   await page.waitForSelector("#confirm-yes");
   await page.click("#confirm-yes");
   await listed(1, first.id);
   const albumsAfter = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
-  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await open()).icon, entries, form, services, albumsAfter };
+  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await open()).icon, entries, form, services, albumsAfter, group: { members, named: membersNamed, sub: made.members, entries: groupEntries, albums: groupAlbums } };
   expect(drawn.length === 8 && drawn.map((d) => d.icon).join() === icons.join(), "the icon picker draws every icon in the core's order");
   expect(drawn.filter((d) => d.on).map((d) => d.icon).join() === first.icon, "the icon picker checks the icon shown");
   expect(drawn.every((d) => d.icon === "Letter" || d.glyph), "every face and the server's mark has its glyph in the sprite");
   expect(kept.icon === other && report.profile.back === first.icon, "a picked icon is kept, and the one before comes back");
-  expect(entries.join() === "Rename,Edit,Merge with…,Remove", "a profile's menu is Rename, Edit, Merge with…, Remove");
+  expect(entries.join() === "Rename,Edit,Remove", "a profile's menu is Rename, Edit, Remove");
+  expect(members.join() === [first.id, second.id].join() && membersNamed === "Both Doors", "a new group lists its members in the order they were added, under its name");
+  expect(made.members.length === 2, "the group's row names both members");
+  expect(groupEntries.join() === "Rename,Edit,Remove", "a group's menu is Rename, Edit, Remove");
+  expect(groupAlbums > 0, "an open group reads its members' library");
   expect(form.url === address && form.user === "admin", "Edit's form is filled from the profile");
   expect(firstKept === true, "scrobbling switched on one profile leaves another's");
   expect(services.length === 3, "Add scrobbler offers the services");

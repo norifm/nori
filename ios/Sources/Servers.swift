@@ -1,8 +1,9 @@
 import UIKit
 
-/// Settings → Servers: the saved ones in their order with their marks, the active one ticked where it
-/// stands. A tap switches to it at once; a tap on its mark chooses its icon; holding and dragging one moves
-/// it in the order (the core's `profilePlace`); a swipe renames or forgets it; the last row adds one.
+/// Settings → Servers: the saved profiles and groups in their order with their marks, the active one ticked
+/// where it stands. A tap switches to it at once; a tap on its mark chooses its icon; holding and dragging
+/// one moves it in the order (the core's `profilePlace`); a swipe renames or forgets it, and opens a
+/// profile's scrobbling or a group's members; the last rows add a profile or make a group.
 final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDelegate {
     fileprivate struct Saved {
         let id: String
@@ -17,6 +18,10 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         let icon: ProfileIcon
         /// What its circle shows for the letter; empty for none.
         let letter: String
+        /// A group's members and the profiles it lacks, `(id, label)` in order.
+        let members: [(String, String)]
+        let offered: [(String, String)]
+        var group: Bool { kind == "group" }
     }
 
     private struct Folder {
@@ -55,7 +60,8 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
                       url: $0["url"] as? String ?? "", active: $0["active"] as? Bool ?? false,
                       waits: $0["waits"] as? Bool ?? false, kind: $0["kind"] as? String ?? "",
                       icon: ($0["icon"] as? String).flatMap(ProfileIcon.init(rawValue:)) ?? .letter,
-                      letter: $0["letter"] as? String ?? "")
+                      letter: $0["letter"] as? String ?? "",
+                      members: named($0["members"]), offered: named($0["offered"]))
             }
             DispatchQueue.main.async {
                 self.servers = saved
@@ -89,7 +95,7 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return servers.count
-        case 1: return 1
+        case 1: return 2
         default: return folders.count
         }
     }
@@ -119,24 +125,24 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         }
         if indexPath.section == 1 {
             let cell = row(tableView, id: "add")
-            cell.textLabel?.text = Say.addServer
+            cell.textLabel?.text = indexPath.row == 0 ? Say.addServer : Say.newGroup
             cell.accessoryType = .disclosureIndicator
             return cell
         }
         let cell = row(tableView, id: "server", style: .subtitle)
         let s = servers[indexPath.row]
         cell.textLabel?.text = s.label
-        cell.detailTextLabel?.text = s.waits ? Say.profileWaitsNoPlugins : s.url
+        cell.detailTextLabel?.text = s.waits ? Say.profileWaitsNoPlugins : s.group && s.members.isEmpty ? Say.groupEmpty : s.url
         cell.accessoryType = s.active ? .checkmark : .none
         cell.tintColor = Theme.accent
-        cell.imageView?.image = ProfileMark.image(s.icon, letter: s.letter, side: ProfileMark.side)
+        cell.imageView?.image = ProfileMark.image(s.icon, letter: s.letter, side: ProfileMark.side, group: s.group)
         if let mark = cell.imageView, mark.gestureRecognizers?.isEmpty ?? true {
             mark.isUserInteractionEnabled = true
             mark.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tappedMark(_:))))
         }
         cell.accessibilityCustomActions = [SpokenAction(Say.profileIcon) { [weak self] in self?.chooseIcon(s) },
                                            SpokenAction(Say.rename) { [weak self] in self?.rename(s) },
-                                           SpokenAction(Say.scrobbling) { [weak self] in self?.scrobbling(s) }]
+                                           SpokenAction(s.group ? Say.members : Say.scrobbling) { [weak self] in self?.scrobbling(s) }]
         return cell
     }
 
@@ -145,8 +151,32 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         chooseIcon(servers[path.row])
     }
 
+    /// A profile's scrobbling; a group's members, which keep their own.
     private func scrobbling(_ s: Saved) {
-        navigationController?.pushViewController(ScrobblingPage(id: s.id), animated: true)
+        navigationController?.pushViewController(s.group ? GroupPage(id: s.id) : ScrobblingPage(id: s.id), animated: true)
+    }
+
+    /// Asks a new group's name, makes it and opens its members.
+    private func newGroup() {
+        let ask = UIAlertController(title: Say.newGroup, message: nil, preferredStyle: .alert)
+        ask.view.tintColor = .black
+        ask.addTextField { field in
+            field.autocapitalizationType = .words
+            field.returnKeyType = .done
+        }
+        ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
+        ask.addAction(UIAlertAction(title: Say.save, style: .default) { [weak self] _ in
+            let name = (ask.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let id = dataDirectory().path.withCString { d in name.withCString { taken(nori_ios_new_group(d, $0)) } }
+                DispatchQueue.main.async {
+                    self?.load()
+                    if let id { self?.navigationController?.pushViewController(GroupPage(id: id), animated: true) }
+                }
+            }
+        })
+        present(ask, animated: true)
     }
 
     private func chooseIcon(_ s: Saved) {
@@ -156,7 +186,7 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 1 {
-            navigationController?.pushViewController(LoginPage(), animated: true)
+            if indexPath.row == 0 { navigationController?.pushViewController(LoginPage(), animated: true) } else { newGroup() }
             return
         }
         guard indexPath.section == 0 else { return }
@@ -181,7 +211,7 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
             self?.rename(s)
         }
         rename.backgroundColor = Theme.secondary
-        let scrobbling = UIContextualAction(style: .normal, title: Say.scrobbling) { [weak self] _, _, done in
+        let scrobbling = UIContextualAction(style: .normal, title: s.group ? Say.members : Say.scrobbling) { [weak self] _, _, done in
             done(true)
             self?.scrobbling(s)
         }
@@ -287,6 +317,107 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
     }
 }
 
+/// `(id, label)` pairs from the core's `[{id, label}]`.
+private func named(_ rows: Any?) -> [(String, String)] {
+    (rows as? [[String: Any]] ?? []).map { ($0["id"] as? String ?? "", $0["label"] as? String ?? "") }
+}
+
+/// A group's members, as Android's group sheet lists them: each with a swipe moving it up or down or taking
+/// it out, then a row adding a saved profile the group lacks.
+final class GroupPage: TablePage {
+    private let group: String
+    private var members: [(String, String)] = []
+    private var offered: [(String, String)] = []
+
+    init(id: String) {
+        group = id
+        super.init(style: .grouped)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        dress(tableView)
+        load()
+    }
+
+    private func load() {
+        let id = group
+        DispatchQueue.global(qos: .userInitiated).async {
+            let rows = dataDirectory().path.withCString { takenJSON(nori_ios_servers($0)) } as? [[String: Any]] ?? []
+            let row = rows.first { $0["id"] as? String == id }
+            DispatchQueue.main.async {
+                self.title = row?["label"] as? String
+                self.members = named(row?["members"])
+                self.offered = named(row?["offered"])
+                self.tableView.reloadData()
+            }
+        }
+    }
+
+    /// Member `member` added (`by` 0), moved `by` places, or taken out; the group, in use, opens again.
+    private func change(_ member: String, by: Int32, remove: Bool) {
+        let id = group
+        DispatchQueue.global(qos: .userInitiated).async {
+            dataDirectory().path.withCString { d in id.withCString { g in member.withCString { nori_ios_group_member(d, g, $0, by, remove ? 1 : 0) } } }
+            let active = (dataDirectory().path.withCString { takenJSON(nori_ios_servers($0)) } as? [[String: Any]] ?? []).contains { $0["id"] as? String == id && $0["active"] as? Bool == true }
+            let failed = active ? Core.reopen() : nil
+            DispatchQueue.main.async {
+                if active { Core.shared.opened() }
+                if let failed { Toast.show(failed) }
+                self.load()
+            }
+        }
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? members.count : 1
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = row(tableView, id: indexPath.section == 0 ? "member" : "add")
+        cell.textLabel?.text = indexPath.section == 0 ? members[indexPath.row].1 : Say.addMember
+        cell.accessoryType = indexPath.section == 0 ? .none : .disclosureIndicator
+        cell.selectionStyle = indexPath.section == 0 ? .none : .default
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.section == 1 else { return }
+        let sheet = Sheet(Say.addMember, nil)
+        for (id, label) in offered {
+            sheet.add(label) { [weak self] in self?.change(id, by: 0, remove: false) }
+        }
+        sheet.show(from: self)
+    }
+
+    override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool { indexPath.section == 0 }
+
+    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard indexPath.section == 0 else { return nil }
+        let (id, _) = members[indexPath.row]
+        var actions = [UIContextualAction(style: .destructive, title: Say.removeFromGroup) { [weak self] _, _, done in
+            done(true)
+            self?.change(id, by: 0, remove: true)
+        }]
+        for (by, words) in [(Int32(1), Say.moveDown), (Int32(-1), Say.moveUp)] where (by > 0 ? indexPath.row < members.count - 1 : indexPath.row > 0) {
+            let move = UIContextualAction(style: .normal, title: words) { [weak self] _, _, done in
+                done(true)
+                self?.change(id, by: by, remove: false)
+            }
+            move.backgroundColor = Theme.secondary
+            actions.append(move)
+        }
+        let swipe = UISwipeActionsConfiguration(actions: actions)
+        swipe.performsFirstActionWithFullSwipe = false
+        return swipe
+    }
+}
+
 /// What a profile's circle shows (`ProfileIcon` in the settings), by the id the core gives it.
 enum ProfileIcon: String {
     case letter, provider, sing, surprise, talking
@@ -298,12 +429,12 @@ enum ProfileIcon: String {
 }
 
 /// A profile's mark on a circle, as its icon says: its letter, its provider's mark (the server's glyph:
-/// the iPod has no plugin icons), or a face. With no letter to show, the provider's.
+/// the iPod has no plugin icons; people for a group), or a face. With no letter to show, the provider's.
 enum ProfileMark {
     /// A profile row's.
     static let side: CGFloat = 36
 
-    static func image(_ icon: ProfileIcon, letter: String, side: CGFloat) -> UIImage {
+    static func image(_ icon: ProfileIcon, letter: String, side: CGFloat, group: Bool = false) -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
             Theme.track.setFill()
             UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: side, height: side)).fill()
@@ -312,7 +443,7 @@ enum ProfileMark {
                 let size = text.size()
                 text.draw(at: CGPoint(x: (side - size.width) / 2, y: (side - size.height) / 2))
             } else {
-                Glyph.draw(glyph(icon), side * 0.6).tinted(Theme.label).draw(at: CGPoint(x: side * 0.2, y: side * 0.2))
+                Glyph.draw(group && icon == .provider ? Iconoir.community : glyph(icon), side * 0.6).tinted(Theme.label).draw(at: CGPoint(x: side * 0.2, y: side * 0.2))
             }
         }
     }

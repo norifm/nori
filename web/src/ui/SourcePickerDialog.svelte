@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Sheet picking another saved profile to merge into a profile, or signing in to a new one.
+  // Sheet picking a saved profile to add to a group, or signing in to a new one.
   import type { Profile } from "../state/types";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
@@ -15,7 +15,7 @@
   const detailOf = (p: Profile) => p.user || (p.kind === "local" ? W.local : p.host || W.subsonic);
 </script>
 
-<dialog class="menu card" id="add-source" bind:this={dialog} onclose={close}>
+<dialog class="menu card" id="add-member" bind:this={dialog} onclose={close}>
   <div class="body">
     <h2>{title}</h2>
     <div class="group">

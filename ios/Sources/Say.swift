@@ -422,6 +422,11 @@ enum Say {
     static var thisProfile: String { L("This profile") }
     static var none: String { L("None") }
     static var addServer: String { L("Add profile") }
+    static var newGroup: String { L("New group") }
+    static var members: String { L("Profiles in the group") }
+    static var addMember: String { L("Add a profile") }
+    static var removeFromGroup: String { L("Remove from group") }
+    static var groupEmpty: String { L("No profiles yet") }
     static var profileIcon: String { L("Icon") }
     /// What `icon` is called on the picker: the letter, the provider's (`provider`), or the face.
     static func profileIconName(_ icon: ProfileIcon, provider: String) -> String {
@@ -491,6 +496,8 @@ enum Say {
             return ProviderWords(name: "OpenSubsonic", about: L("Navidrome and other servers"), note: L("Navidrome, octo-fiesta or any Subsonic server"), add: connect)
         case "local":
             return ProviderWords(name: L("Local files"), about: L("Songs copied to nori"), note: L("Copy songs to nori in Finder or iTunes: they show up here."), add: L("Add"))
+        case "group":
+            return ProviderWords(name: L("Group"), about: "", note: "", add: newGroup)
         default:
             // A plugin's kind, which the iPod never offers.
             return ProviderWords(name: L("Plugin"), about: "", note: "", add: connect)

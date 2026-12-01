@@ -155,6 +155,9 @@ const LICENCES: &str = "licences";
 /// A credit's row on the licenses page is `licence:<its place in the page>`.
 const LICENCE: &str = "licence:";
 const ADD_SERVER: &str = "add-server";
+const NEW_GROUP: &str = "new-group";
+/// The ask sheet's name for a new group's name.
+pub const GROUP_NAME: &str = "group-name";
 const BACKUP: &str = "backup";
 const RESTORE: &str = "restore";
 const CHECK_UPDATE: &str = "check-update";
@@ -184,12 +187,11 @@ pub enum Act {
     /// A credit's license, by its place on the licenses page.
     Licence(usize),
     AddServer,
-    /// A server row's Edit: the profile's page, its form, account and scrobbling.
+    /// A server row's Edit: a profile's page, its form, account and scrobbling; a group's dialog of its
+    /// members.
     Edit(String),
-    /// A singular server row's Merge with…: picks another saved profile (or a new sign-in) to merge in.
-    Merge(String),
-    /// A merged server row's Sources: opens the dialog editing, reordering, removing or adding its sources.
-    Sources(String),
+    /// Makes a group: its name asked for, then its members' dialog opened.
+    NewGroup,
     /// A server row's Rename: its name asked for.
     Rename(String),
     /// A server row's Remove: asked first ([`REMOVE_PROFILE`]).
@@ -213,12 +215,6 @@ impl Act {
         if let Some(id) = name.strip_prefix("edit:") {
             return Some(Act::Edit(id.to_string()));
         }
-        if let Some(id) = name.strip_prefix("merge:") {
-            return Some(Act::Merge(id.to_string()));
-        }
-        if let Some(id) = name.strip_prefix("sources:") {
-            return Some(Act::Sources(id.to_string()));
-        }
         if let Some(id) = name.strip_prefix("rename:") {
             return Some(Act::Rename(id.to_string()));
         }
@@ -236,6 +232,7 @@ impl Act {
             COPY_REPORT => Some(Act::CopyReport),
             LICENCES => Some(Act::Licences),
             ADD_SERVER => Some(Act::AddServer),
+            NEW_GROUP => Some(Act::NewGroup),
             BACKUP => Some(Act::Backup { restore: false }),
             RESTORE => Some(Act::Backup { restore: true }),
             CHECK_UPDATE => Some(Act::CheckUpdate),
@@ -613,7 +610,8 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),
                 SettingsAction::ClearCovers => action(tr("Covers"), tr("{value}. Fetched again when needed.").replace("{value}", &bytes(f.cover_bytes)), tr("Clear"), enabled, Chore::ClearCovers),
                 SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} found online. Looked up again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
-                SettingsAction::AddServer => Row { kind: BUTTON, name: ADD_SERVER.into(), title: tr("Add profile").into(), enabled: true, ..Default::default() },
+                SettingsAction::AddServer => Row { kind: BUTTON, name: ADD_SERVER.into(), title: tr("Add profile").into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() },
+                SettingsAction::NewGroup => Row { kind: BUTTON, name: NEW_GROUP.into(), title: tr("New group").into(), enabled: true, glyph: MarkGlyph::Group, ..Default::default() },
                 SettingsAction::MakeBackup => Row { kind: ACTION, name: BACKUP.into(), title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, ..Default::default() },
                 SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, ..Default::default() },
                 SettingsAction::CheckUpdate => Row { kind: ACTION, name: CHECK_UPDATE.into(), title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, ..Default::default() },
@@ -629,14 +627,15 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let sv = p.servers.get(index as usize)?;
             let active = sv.id == p.active_server_id;
             let words = crate::words::provider_of(kinds, &sv.kind);
-            let who = if sv.user.is_empty() { words.no_user.to_string() } else { sv.user.clone() };
+            // Who signs in; a group's members.
+            let who = match sv.is_group() {
+                true => nori_core::settings::group_members(p.servers.clone(), sv.clone()).iter().map(|s| words::profile_label(s, kinds)).collect::<Vec<_>>().join(", "),
+                false => sv.user.clone(),
+            };
+            let who = if who.is_empty() { words.no_user.to_string() } else { who };
             let mut parts: Vec<String> = Vec::new();
             if !who.is_empty() {
                 parts.push(who);
-            }
-            let sources = nori_core::settings::profile_sources(p.servers.clone(), sv.clone());
-            if !sources.is_empty() {
-                parts.push(format!("+ {}", sources.iter().map(|s| words::profile_label(s, kinds)).collect::<Vec<_>>().join(", ")));
             }
             if !sv.alt_url.trim().is_empty() {
                 parts.push(tr("second address").into());
@@ -647,15 +646,9 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             // A jam guest switches between the profiles; changing them is not its to do.
             let edits = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
             let menu = if edits {
-                let sources_item = if sources.is_empty() {
-                    (tr("Merge with…").to_string(), format!("merge:{}", sv.id))
-                } else {
-                    (tr("Sources").to_string(), format!("sources:{}", sv.id))
-                };
                 vec![
                     (tr("Rename").to_string(), format!("rename:{}", sv.id)),
                     (tr("Edit").to_string(), format!("edit:{}", sv.id)),
-                    sources_item,
                     (tr("Remove").to_string(), format!("remove:{}", sv.id)),
                 ]
             } else {
@@ -694,16 +687,16 @@ pub enum ProfilePart {
     Scrobbler(String),
     RemoveScrobbler(String),
     AddScrobbler,
-    /// Opens the dialog adding a source (saved profiles or signing in to a new one).
+    /// Opens the dialog adding a member to a group (saved profiles or signing in to a new one).
     OpenAddSource,
-    /// A saved profile taken as one more source.
+    /// A saved profile taken as one more member.
     AddSource(String),
-    /// A source moved one place earlier or later.
+    /// A member moved one place earlier or later.
     SourceEarlier(String),
     SourceLater(String),
-    /// A source given back its own profile.
+    /// A member taken out of the group; it stays a profile.
     RemoveSource(String),
-    /// A new source signed in to here: the first screen, its profile then this one's source.
+    /// A new member signed in to here: the first screen, its profile then the group's member.
     NewSource,
 }
 
@@ -749,9 +742,8 @@ impl ProfilePart {
 
 /// The rows of profile `sv`'s Edit page under its form, as Android's: its account where its provider signs
 /// in to one, then where its plays go: its own server first where it takes them (`itself`, the core's
-/// rules), each scrobbling account with its switch and a menu removing it, then adding one; then its
-/// other sources (unless it is itself a source of another profile).
-pub fn profile_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, itself: bool, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
+/// rules), each scrobbling account with its switch and a menu removing it, then adding one.
+pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, itself: bool, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
     let mut groups = Vec::new();
     if kinds.providers().into_iter().any(|i| i.kind == sv.kind && !i.sign_in.is_empty()) {
         let signed = !sv.user.is_empty();
@@ -782,28 +774,22 @@ pub fn profile_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, itself: 
         ..Default::default()
     }));
     let hint = if sv.scrobblers.is_empty() && !itself { tr("Plays go to each one that’s on, whatever this profile plays from") } else { "" };
-    rows.push(Row { kind: BUTTON, name: ProfilePart::AddScrobbler.name(), title: tr("Add scrobbler").into(), detail: hint.into(), enabled: true, ..Default::default() });
+    rows.push(Row { kind: BUTTON, name: ProfilePart::AddScrobbler.name(), title: tr("Add scrobbler").into(), detail: hint.into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() });
     groups.push((tr("Scrobbling").to_string(), rows));
-    // Shown only once the profile has merged sources; singular profiles and member sources show no Sources group.
-    if !nori_core::settings::profile_sources(p.servers.clone(), sv.clone()).is_empty()
-        && nori_core::settings::servers_shown(p.servers.clone()).iter().any(|s| s.id == sv.id)
-    {
-        groups.push((tr("Sources").to_string(), source_rows(kinds, plugged, sv, p)));
-    }
     model(groups, p, f, today)
 }
 
-/// The rows of a merged profile's `Sources` dialog (without a group heading): each source with Edit, Move
-/// up/down, and Remove, followed by `+ Add source`.
+/// The rows of a group's dialog (without a heading): each member with Edit, Move up/down and Remove from
+/// group, followed by `+ Add profile`.
 pub fn source_list_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
     let rows: Vec<SettingRow> = lines(vec![(String::new(), source_rows(kinds, plugged, sv, p))], p, f, today).into_iter().skip(1).collect();
     ModelRc::new(VecModel::from(rows))
 }
 
-/// The Sources rows for merged profile `sv`, matching Android's `SourcesPart`: each other source with its
-/// mark and menu editing, moving, or removing it, then a row opening the Add source dialog.
+/// The rows of group `sv`, as Android's group sheet: each member with its mark and a menu editing, moving
+/// or taking it out, then a row opening the Add profile dialog.
 fn source_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, p: &StoredPrefs) -> Vec<Row> {
-    let sources = nori_core::settings::profile_sources(p.servers.clone(), sv.clone());
+    let sources = nori_core::settings::group_members(p.servers.clone(), sv.clone());
     let last = sources.len().saturating_sub(1);
     let mut rows: Vec<Row> = sources
         .iter()
@@ -820,17 +806,17 @@ fn source_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, p: &StoredPre
             if at < last {
                 options.push((tr("Move down").to_string(), ProfilePart::SourceLater(s.id.clone()).name()));
             }
-            options.push((tr("Remove").to_string(), ProfilePart::RemoveSource(s.id.clone()).name()));
+            options.push((tr("Remove from group").to_string(), ProfilePart::RemoveSource(s.id.clone()).name()));
             Row { kind: INFO, name: s.id.clone(), title, detail, enabled: true, options, icon: mark.icon, letter: mark.letter.into(), glyph: mark.glyph, picture: mark.picture, ..Default::default() }
         })
         .collect();
-    rows.push(Row { kind: BUTTON, name: ProfilePart::OpenAddSource.name(), title: tr("Add source").into(), enabled: true, ..Default::default() });
+    rows.push(Row { kind: BUTTON, name: ProfilePart::OpenAddSource.name(), title: tr("Add profile").into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() });
     rows
 }
 
 /// The saved profiles `sv` can take as one more source, for the Add source dialog.
 pub fn source_offered(p: &Plugged, prefs: &StoredPrefs, sv: &SavedServer, kinds: &Kinds) -> Vec<crate::ProfileItem> {
-    nori_core::providers::sources_offered(prefs.servers.clone(), sv.clone())
+    nori_core::providers::members_offered(prefs.servers.clone(), sv.clone())
         .iter()
         .map(|s| {
             let (who, where_) = words::profile_lines(s, kinds);
@@ -1478,6 +1464,8 @@ impl PluginAct {
             PluginAct::Choose(ServerKind::Subsonic) => "provider-own".into(),
             PluginAct::Choose(ServerKind::Local) => "provider-local".into(),
             PluginAct::Choose(ServerKind::Plugin { id }) => format!("provider:{id}"),
+            // Never offered: a group is made of saved profiles, not added.
+            PluginAct::Choose(ServerKind::Group) => String::new(),
             PluginAct::TurnOn(id) => format!("provider-on:{id}"),
             PluginAct::OfferPage(id) => format!("provider-offer:{id}"),
             PluginAct::Sheet => "plugins-sheet".into(),
@@ -1567,6 +1555,8 @@ pub fn source_row(p: &Plugged, kinds: &Kinds, source: &WelcomeSource, mark: Sour
             crate::SourceRow { title, detail: tr("Music in folders on this computer").into(), glyph: MarkGlyph::Files, mark, ..Default::default() }
         }
         WelcomeSource::Kind { kind: kind @ ServerKind::Plugin { id } } => plugin_source(p, id, &words::provider_of(kinds, kind).name, mark),
+        // Never a place music is found (`welcome_sources`).
+        WelcomeSource::Kind { kind: ServerKind::Group } => crate::SourceRow::default(),
         WelcomeSource::Offered { plugin } => plugin_source(p, plugin, &nori_plugins::plugin_display_name(plugin.clone(), p.cards.clone(), p.offers().to_vec()), mark),
     }
 }
@@ -1590,6 +1580,8 @@ fn provider_choices(p: &Plugged, kinds: &Kinds) -> Vec<Row> {
             ServerKind::Subsonic => Row { kind: PLUGIN, name: act, title: name, detail: tr("Navidrome and other servers").into(), glyph: MarkGlyph::Server, enabled: true, ..Default::default() },
             ServerKind::Local => Row { kind: PLUGIN, name: act, title: name, detail: tr("Music in folders on this computer").into(), glyph: MarkGlyph::Files, enabled: true, ..Default::default() },
             ServerKind::Plugin { id } => Row { name: act, ..plugin_line(p, id, &name, None, String::new()) },
+            // Never a provider: a group is made of saved profiles.
+            ServerKind::Group => Row::default(),
         }
     });
     let offered = nori_plugins::provider_offers(p.offers().to_vec(), p.cards.clone(), p.all_off).into_iter().map(|o| {
@@ -1631,6 +1623,7 @@ pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
             }
             ServerKind::Subsonic => MarkGlyph::Server,
             ServerKind::Local => MarkGlyph::Files,
+            ServerKind::Group => MarkGlyph::Group,
         },
         ProfileIcon::Sing => MarkGlyph::Sing,
         ProfileIcon::Surprise => MarkGlyph::Surprise,
@@ -1642,21 +1635,21 @@ pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
     Mark { glyph, ..Default::default() }
 }
 
-/// The profiles menu's lines: every profile in its saved order (a source inside its profile), the one in
-/// use marked where it stands.
+/// The profiles menu's lines: every profile and group in its saved order, a group's line its members, the
+/// one in use marked where it stands.
 pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds) -> Vec<crate::ProfileItem> {
-    nori_core::settings::servers_shown(prefs.servers.clone())
+    prefs.servers
         .iter()
         .map(|sv| {
             let (who, where_) = words::profile_lines(sv, kinds);
             let title = words::profile_label(sv, kinds);
             let mark = profile_mark(p, sv, &title);
-            let base = if who == title { where_ } else { who };
-            let sources = nori_core::settings::profile_sources(prefs.servers.clone(), sv.clone());
-            let detail = match (base.is_empty(), sources.is_empty()) {
-                (_, true) => base,
-                (true, false) => format!("+ {}", sources.iter().map(|s| words::profile_label(s, kinds)).collect::<Vec<_>>().join(", ")),
-                (false, false) => format!("{base} · + {}", sources.iter().map(|s| words::profile_label(s, kinds)).collect::<Vec<_>>().join(", ")),
+            let members = nori_core::settings::group_members(prefs.servers.clone(), sv.clone());
+            let detail = match sv.is_group() {
+                true if members.is_empty() => tr("No profiles yet").to_string(),
+                true => members.iter().map(|s| words::profile_label(s, kinds)).collect::<Vec<_>>().join(", "),
+                false if who == title => where_,
+                false => who,
             };
             crate::ProfileItem { name: sv.id.as_str().into(), title: title.into(), detail: detail.into(), mark, on: sv.id == prefs.active_server_id }
         })
@@ -2209,7 +2202,7 @@ mod tests {
         let account = SavedScrobbler { id: "a".into(), kind: ScrobblerKind::ListenBrainz, on: true, user: "me".into(), ..Default::default() };
         let sv = SavedServer { id: "p".into(), scrobblers: vec![account], scrobble_off: true, ..Default::default() };
         let shown = |sv: &SavedServer, itself: bool| -> Vec<(i32, String, bool, Vec<String>, String)> {
-            profile_rows(&kinds, &Plugged::default(), sv, itself, &StoredPrefs::default(), &Facts::default(), OCTOBER)
+            profile_rows(&kinds, sv, itself, &StoredPrefs::default(), &Facts::default(), OCTOBER)
                 .iter()
                 .map(|r| (r.kind, r.name.to_string(), r.on, r.values.iter().map(|v| v.to_string()).collect(), r.detail.to_string()))
                 .collect()
@@ -2228,49 +2221,43 @@ mod tests {
         }
     }
 
-    /// Merged profiles show a Sources section on Edit (with Edit, Move up/down, Remove, Add source) and
-    /// `Sources` in their list menu; singular profiles show `Merge with…` in their list menu and NO Sources
-    /// group on Edit; member sources show no Sources group either.
+    /// A group's dialog lists its members (Edit, Move up/down, Remove from group) then Add profile, which
+    /// offers the profiles it lacks; no profile's Edit has members; every row's menu is Rename, Edit,
+    /// Remove, and the list ends with Add profile and New group.
     #[test]
-    fn a_profiles_edit_rows_list_its_sources() {
+    fn a_groups_rows_list_its_members() {
         let kinds = Kinds::builtin();
         let plugged = Plugged::default();
-        let saved = |id: &str, sources: &[&str]| SavedServer { id: id.into(), name: id.into(), sources: sources.iter().map(|s| s.to_string()).collect(), ..Default::default() };
-        let home = saved("home", &["a", "b"]);
-        let a = saved("a", &[]);
-        let c = saved("c", &[]);
-        let prefs = StoredPrefs { servers: vec![home.clone(), a.clone(), saved("b", &[]), c.clone()], ..Default::default() };
+        let saved = |id: &str| SavedServer { id: id.into(), name: id.into(), ..Default::default() };
+        let home = SavedServer { kind: ServerKind::Group, members: vec!["a".into(), "b".into()], ..saved("home") };
+        let c = saved("c");
+        let prefs = StoredPrefs { servers: vec![home.clone(), saved("a"), saved("b"), c.clone()], ..Default::default() };
         let rows: Vec<(String, String, Vec<String>)> = source_rows(&kinds, &plugged, &home, &prefs).iter().map(|r| (r.name.clone(), r.title.clone(), r.options.iter().map(|o| o.1.clone()).collect())).collect();
         let row = |name: &str, title: &str, options: &[&str]| (name.to_string(), title.to_string(), options.iter().map(|o| o.to_string()).collect::<Vec<_>>());
-        assert_eq!(rows, [row("a", "a", &["edit:a", "source-later:a", "source-remove:a"]), row("b", "b", &["edit:b", "source-earlier:b", "source-remove:b"]), row("source-open", words::ADD_SOURCE, &[])]);
+        assert_eq!(rows, [row("a", "a", &["edit:a", "source-later:a", "source-remove:a"]), row("b", "b", &["edit:b", "source-earlier:b", "source-remove:b"]), row("source-open", words::ADD_MEMBER, &[])]);
         let offered: Vec<String> = source_offered(&plugged, &prefs, &home, &kinds).into_iter().map(|o| o.name.to_string()).collect();
         assert_eq!(offered, ["c"]);
-        let home_rows: Vec<String> = profile_rows(&kinds, &plugged, &home, true, &prefs, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect();
-        assert!(home_rows.iter().any(|n| n == "source-open"), "merged profile shows Sources on Edit: {home_rows:?}");
-        let singular_rows: Vec<String> = profile_rows(&kinds, &plugged, &c, true, &prefs, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect();
-        assert!(!singular_rows.iter().any(|n| n == "source-open"), "singular profile shows no Sources group on Edit: {singular_rows:?}");
-        let child_rows: Vec<String> = profile_rows(&kinds, &plugged, &a, true, &prefs, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect();
-        assert!(!child_rows.iter().any(|n| n == "source-open"), "a profile that is itself a source shows no Sources group: {child_rows:?}");
-        // List menus: merged profile offers Sources, singular profile offers Merge with….
+        let profile_rows: Vec<String> = profile_rows(&kinds, &c, true, &prefs, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect();
+        assert!(!profile_rows.iter().any(|n| n == "source-open"), "a profile's Edit has no members: {profile_rows:?}");
+        // As Android's: the rows adding something are ink, each with its glyph.
+        assert_eq!(source_rows(&kinds, &plugged, &home, &prefs).last().map(|r| r.glyph), Some(MarkGlyph::Plus));
+        let scrobbler = self::profile_rows(&kinds, &c, true, &prefs, &Facts::default(), OCTOBER).iter().find(|r| r.name == ProfilePart::AddScrobbler.name()).map(|r| r.glyph);
+        assert_eq!(scrobbler, Some(MarkGlyph::Plus));
         let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
-        let server_menus: Vec<(String, Vec<String>)> = groups(&Default::default(), &prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER)
+        let listed: Vec<(String, Vec<String>)> = groups(&Default::default(), &prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER)
             .into_iter()
             .flat_map(|(_, rs)| rs)
-            .filter(|r| r.kind == SERVER)
+            .filter(|r| r.kind == SERVER || r.kind == BUTTON)
             .map(|r| (r.name, r.options.into_iter().map(|(_, v)| v).collect()))
             .collect();
-        assert_eq!(
-            server_menus,
-            [
-                ("home".into(), vec!["rename:home".into(), "edit:home".into(), "sources:home".into(), "remove:home".into()]),
-                ("c".into(), vec!["rename:c".into(), "edit:c".into(), "merge:c".into(), "remove:c".into()]),
-            ]
-        );
+        let glyphs: Vec<MarkGlyph> = groups(&Default::default(), &prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER).into_iter().flat_map(|(_, rs)| rs).filter(|r| r.kind == BUTTON).map(|r| r.glyph).collect();
+        assert_eq!(glyphs, [MarkGlyph::Plus, MarkGlyph::Group], "Add profile's plus, New group's community");
+        let menu = |id: &str| (id.to_string(), vec![format!("rename:{id}"), format!("edit:{id}"), format!("remove:{id}")]);
+        assert_eq!(listed, [menu("home"), menu("a"), menu("b"), menu("c"), (ADD_SERVER.into(), vec![]), (NEW_GROUP.into(), vec![])]);
         for part in [ProfilePart::OpenAddSource, ProfilePart::AddSource("c".into()), ProfilePart::SourceEarlier("b".into()), ProfilePart::SourceLater("a".into()), ProfilePart::RemoveSource("a".into())] {
             assert_eq!(ProfilePart::of(&part.name()), Some(part.clone()));
         }
-        assert_eq!(Act::of("merge:c"), Some(Act::Merge("c".into())));
-        assert_eq!(Act::of("sources:home"), Some(Act::Sources("home".into())));
+        assert_eq!(Act::of(NEW_GROUP), Some(Act::NewGroup));
     }
 
     /// The device played through is Sound's, last in its Output group, and nowhere on Appearance.

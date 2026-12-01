@@ -162,8 +162,12 @@ impl SettingsStore {
             prefs.eq_mode = crate::settings::EqMode::Parametric;
         }
         let legacy = crate::settings::legacy(&raw);
-        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::bare_pins(&raw) {
+        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::bare_pins(&raw) || crate::settings::merged(&raw) {
             write(&mut c, &prefs)?;
+        }
+        // A profile that merged others in (1.2.1) is a group now: what it kept of listening goes with it.
+        for from in crate::settings::merged_ids(&raw) {
+            db::rows_grouped(&c, &crate::settings::server_db_id(&from), &crate::settings::server_db_id(&crate::settings::group_of_merged(&from)))?;
         }
         if legacy {
             migrate_profiles(&c)?;
@@ -1025,7 +1029,12 @@ mod tests {
 
     /// Settings as 0.6.2 stored them (testdata/stored_0.6.2.txt): its defaults, or every setting changed.
     fn stored_062(changed: bool) -> HashMap<String, PrefValue> {
-        let file = include_str!("../testdata/stored_0.6.2.txt");
+        stored_in(include_str!("../testdata/stored_0.6.2.txt"), changed)
+    }
+
+    /// Settings as a version stored them, as its golden `file` has them: its defaults, or every setting
+    /// changed.
+    fn stored_in(file: &str, changed: bool) -> HashMap<String, PrefValue> {
         let section = file.split("## ").filter(|s| !s.is_empty()).nth(if changed { 0 } else { 1 }).unwrap();
         section
             .lines()
@@ -1045,6 +1054,43 @@ mod tests {
                 (key.to_string(), value)
             })
             .collect()
+    }
+
+    /// A profile that merged another in, as 1.2.1 stored it (testdata/stored_1.2.1.txt), opens as a group
+    /// of the two, stored so at once. Its saved queue, nori's own playlists and searches go with the group,
+    /// each of its own songs naming it; the profile alone keeps no queue of them.
+    #[test]
+    fn a_merged_profile_of_1_2_1_opens_as_a_group() {
+        let dir = nori_testdir::TempDir::new("merged-1.2.1");
+        let path = dir.join("nori.db").display().to_string();
+        {
+            let c = db::open(&path, "a1").unwrap();
+            db::kv_put(&c, "queue", r#"{"songs":[{"id":"s1","title":"Own"},{"id":"y1","source":"b2"}],"index":1,"stamp":"x"}"#).unwrap();
+            db::kv_put(&c, "queue_place", r#"{"index":1,"position":5,"stamp":"x"}"#).unwrap();
+            c.execute("INSERT INTO mixed_playlists(server, id, name, changed_ms) VALUES('a1', 'm1', 'Both', 1)", []).unwrap();
+            c.execute(r#"INSERT INTO mixed_playlist_songs(server, playlist, at, song) VALUES('a1', 'm1', 0, '{"id":"s1"}')"#, []).unwrap();
+            c.execute("INSERT INTO searches(server, query, ts) VALUES('a1', 'blue', 1)", []).unwrap();
+            for (k, v) in stored_in(include_str!("../testdata/stored_1.2.1.txt"), true) {
+                c.execute("INSERT INTO settings(key, value) VALUES(?1, ?2)", params![k, to_json(&v)]).unwrap();
+            }
+        }
+        let prefs = SettingsStore::open(&path, Writer::default()).unwrap().prefs;
+        let shown: Vec<(&str, Vec<String>)> = prefs.servers.iter().map(|s| (s.id.as_str(), s.members.clone())).collect();
+        assert_eq!(shown, [("a1-group", vec!["a1".to_string(), "b2".to_string()]), ("a1", vec![]), ("b2", vec![])]);
+        assert_eq!(prefs.active_server_id, "a1-group");
+        assert!(!crate::settings::merged(&read(&db::open_app(&path).unwrap()).unwrap()), "stored as a group at once");
+
+        let group = db::open(&path, "a1-group").unwrap();
+        let queue: Value = serde_json::from_str(&db::kv_get(&group, "queue").unwrap().unwrap()).unwrap();
+        let songs: Vec<(&str, &str)> = queue["songs"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap(), s["source"].as_str().unwrap())).collect();
+        assert_eq!(songs, [("s1", "a1"), ("y1", "b2")], "the profile's own songs name it");
+        assert_eq!(queue["index"], 1);
+        assert!(db::kv_get(&group, "queue_place").unwrap().is_some_and(|p| p.contains("\"position\":5")));
+        assert_eq!(db::kv_get(&group, "server").unwrap().as_deref(), Some("group:a1-group"), "opening the group keeps them");
+        let song: String = group.query_row("SELECT song FROM mixed_playlist_songs WHERE server='a1-group' AND playlist='m1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&song).unwrap()["source"], "a1");
+        assert_eq!(group.query_row("SELECT count(*) FROM searches WHERE server='a1-group'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(db::kv_get(&db::open(&path, "a1").unwrap(), "queue").unwrap(), None, "the profile alone keeps no queue of them");
     }
 
     /// 0.6.2's defaults with `changes`.

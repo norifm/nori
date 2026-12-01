@@ -2395,8 +2395,8 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
 /// The first screen when adding another profile: what it plays from, those not on yet quieter, then the
 /// saved profiles.
 fn provider_choice(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
-    let shown = nori_core::settings::servers_shown(app.prefs.servers.clone());
-    let servers = if app.login.source_for.is_some() { 0 } else { shown.len() as u16 };
+    let shown = &app.prefs.servers;
+    let servers = if app.login.member_of.is_some() { 0 } else { shown.len() as u16 };
     let lines = provider_rows(app);
     let rows = (lines.len() as u16).min(area.height.saturating_sub(10));
     let r = centred(area, 64, 9 + rows + servers);

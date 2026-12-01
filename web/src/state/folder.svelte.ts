@@ -57,10 +57,10 @@ class Folder {
     if (picked) await this.read(picked);
   }
 
-  /** Adds a profile of `picked`, open from then on (or attached as a source of `forProfile`). */
-  async add(picked: Picked, forProfile?: string) {
+  /** Adds a profile of `picked`, open from then on (or a member of group `forGroup`). */
+  async add(picked: Picked, forGroup?: string) {
     this.id = await ask<string>("new_profile_id");
-    if (forProfile) await ask("add_local_source", forProfile, this.id, picked.name);
+    if (forGroup) await ask("add_local_member", forGroup, this.id, picked.name);
     else await ask("add_local", this.id, picked.name);
     await this.read(picked);
   }

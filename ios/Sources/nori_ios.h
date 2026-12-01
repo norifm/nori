@@ -142,6 +142,10 @@ char *nori_ios_servers(const char *data_dir);
 char *nori_ios_profile_icons(void);
 /// Server `id`'s circle shows `icon`, one of nori_ios_profile_icons' ids.
 void nori_ios_set_server_icon(const char *data_dir, const char *id, const char *icon);
+/// Makes a group called `name`, no members yet: its id to free, NULL when it could not be kept.
+char *nori_ios_new_group(const char *data_dir, const char *name);
+/// Group `id` takes saved profile `member` (`by` 0), moves it `by` places, or lets it go (`remove` 1).
+void nori_ios_group_member(const char *data_dir, const char *id, const char *member, int32_t by, int32_t remove);
 /// Renames saved server `id`; blank, it is called after its provider again.
 void nori_ios_rename_server(const char *data_dir, const char *id, const char *name);
 /// Server `id`'s scrobbling accounts as JSON to free: [{id, kind, user, host, on}], `kind` "listenbrainz",

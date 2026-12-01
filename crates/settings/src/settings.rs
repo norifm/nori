@@ -1,7 +1,7 @@
 //! The settings record, its stored format (one value per key, plus the band list, sound profile and
 //! server profile formats), defaults, ranges and edits. No database access (see settings_store.rs).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use nori_model::{EqBand, EqKind, EqPreset, NamedPreset, TransitionPrefs};
 pub use nori_model::CompressorPreset;
@@ -547,6 +547,9 @@ pub enum ServerKind {
     Plugin { id: String },
     /// Music files on this device.
     Local,
+    /// A group of saved profiles, listened to as one ([`SavedServer::members`]): it holds no music of its
+    /// own, and every item it shows is a member's.
+    Group,
 }
 
 impl ServerKind {
@@ -556,6 +559,7 @@ impl ServerKind {
             ServerKind::Subsonic => "subsonic",
             ServerKind::Plugin { id } => id,
             ServerKind::Local => "local",
+            ServerKind::Group => "group",
         }
     }
 
@@ -564,6 +568,7 @@ impl ServerKind {
         match id {
             "subsonic" => Some(ServerKind::Subsonic),
             "local" => Some(ServerKind::Local),
+            "group" => Some(ServerKind::Group),
             BUILT_IN_YOUTUBE_MUSIC => Some(ServerKind::Plugin { id: YOUTUBE_MUSIC_PLUGIN.into() }),
             // Only a plugin's id has a dot.
             p if p.contains('.') => Some(ServerKind::Plugin { id: p.to_string() }),
@@ -668,10 +673,17 @@ pub struct SavedServer {
     pub scrobblers: Vec<SavedScrobbler>,
     /// The folders a local profile reads music from, where the user picks them (`nori_local::MusicPlace`).
     pub folders: Vec<String>,
-    /// The saved profiles it also plays from, browsed with its own as one library, in order
-    /// ([`profile_sources`]). A profile listed here is this one's source, not a profile of its own.
+    /// A group's members: the saved profiles it plays from, browsed as one library, in order
+    /// ([`group_members`]). Empty for a profile of its own.
     #[cfg_attr(feature = "ffi", uniffi(default))]
-    pub sources: Vec<String>,
+    pub members: Vec<String>,
+}
+
+impl SavedServer {
+    /// Whether it is a group of other profiles ([`ServerKind::Group`]).
+    pub fn is_group(&self) -> bool {
+        self.kind == ServerKind::Group
+    }
 }
 
 /// A scrobbling account a profile's plays go to, whatever the profile plays from.
@@ -1036,13 +1048,13 @@ pub(crate) fn bare_pins(raw: &HashMap<String, PrefValue>) -> bool {
 }
 
 /// `pins` with each pinned before pins named their profile (by its id alone, so it pinned the playlist of
-/// that id in every profile) pinned in each saved profile: what it pinned before.
+/// that id in every profile) pinned in each saved profile but a group: what it pinned before.
 fn pins_of_every_profile(pins: Vec<nori_model::ItemKey>, servers: &[SavedServer]) -> Vec<nori_model::ItemKey> {
     let mut kept: Vec<nori_model::ItemKey> = Vec::new();
     for pin in pins {
         let each: Vec<nori_model::ItemKey> = match pin.source {
             Some(_) => vec![pin],
-            None => servers.iter().map(|s| nori_model::ItemKey { source: Some(s.id.clone()), id: pin.id.clone() }).collect(),
+            None => servers.iter().filter(|s| !s.is_group()).map(|s| nori_model::ItemKey { source: Some(s.id.clone()), id: pin.id.clone() }).collect(),
         };
         kept.extend(each.into_iter().filter(|k| !kept.contains(k)).collect::<Vec<_>>());
     }
@@ -1501,7 +1513,7 @@ fn server_from(v: &Value) -> Option<SavedServer> {
         scrobble_off: opt_bool(o, "scrobbleOff"),
         scrobblers: o.get("scrobblers").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(scrobbler_from).collect()),
         folders: o.get("folders").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(String::from).collect()),
-        sources: o.get("sources").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().map(text).collect()),
+        members: o.get("members").and_then(Value::as_array).filter(|_| kind == Some("group")).map_or_else(Vec::new, |a| a.iter().map(text).collect()),
     })
 }
 
@@ -1573,10 +1585,62 @@ fn server_json(s: &SavedServer) -> Value {
     if !s.folders.is_empty() {
         v["folders"] = s.folders.clone().into();
     }
-    if !s.sources.is_empty() {
-        v["sources"] = s.sources.clone().into();
+    if s.is_group() {
+        v["members"] = s.members.clone().into();
     }
     v
+}
+
+/// The profiles that merged other profiles in as their sources, before groups were (1.2.1): each with its
+/// sources' ids, in order.
+fn merged_profiles(raw: &HashMap<String, PrefValue>) -> Vec<(String, Vec<String>)> {
+    let Some(PrefValue::Text { v }) = raw.get("servers") else { return Vec::new() };
+    let Ok(Value::Array(servers)) = serde_json::from_str::<Value>(v) else { return Vec::new() };
+    servers
+        .iter()
+        .filter_map(|s| {
+            let id = text(s.get("id")?);
+            let sources: Vec<String> = s.get("sources")?.as_array()?.iter().map(text).filter(|x| *x != id).collect();
+            (!sources.is_empty()).then_some((id, sources))
+        })
+        .collect()
+}
+
+/// Whether stored settings hold a profile that merged others in as its sources (1.2.1), which loads as a
+/// group ([`grouped`]).
+pub(crate) fn merged(raw: &HashMap<String, PrefValue>) -> bool {
+    !merged_profiles(raw).is_empty()
+}
+
+/// The ids of the profiles that merged others in as their sources (1.2.1).
+pub(crate) fn merged_ids(raw: &HashMap<String, PrefValue>) -> Vec<String> {
+    merged_profiles(raw).into_iter().map(|(id, _)| id).collect()
+}
+
+/// The id of the group made of profile `id` and the sources it merged in (1.2.1).
+pub fn group_of_merged(id: &str) -> String {
+    format!("{id}-group")
+}
+
+/// Each profile that merged others in as its sources (1.2.1, `merges`) as a group named and marked as
+/// it was, before it in the list, holding it and then its sources; the profile stands alone again. The
+/// group is in use where the profile was.
+fn grouped(p: &mut StoredPrefs, merges: &[(String, Vec<String>)]) {
+    for (id, sources) in merges {
+        let Some(at) = p.servers.iter().position(|s| s.id == *id) else { continue };
+        let group_id = group_of_merged(id);
+        if p.servers.iter().any(|s| s.id == group_id) {
+            continue;
+        }
+        let profile = &p.servers[at];
+        let name = if profile.name.trim().is_empty() { label(&profile.name, &profile.url) } else { profile.name.clone() };
+        let members = std::iter::once(id.clone()).chain(sources.iter().filter(|s| p.servers.iter().any(|x| x.id == **s)).cloned()).collect();
+        let group = SavedServer { id: group_id.clone(), kind: ServerKind::Group, name, icon: profile.icon, members, ..SavedServer::default() };
+        p.servers.insert(at, group);
+        if p.active_server_id == *id {
+            p.active_server_id = group_id;
+        }
+    }
 }
 
 /// The settings from what is stored: defaults for missing or mistyped values, ranges enforced.
@@ -1608,6 +1672,7 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     }
     migrate_picks(raw, &mut p);
     migrate_pure_black(raw, &mut p);
+    grouped(&mut p, &merged_profiles(raw));
     p.pinned_playlists = pins_of_every_profile(std::mem::take(&mut p.pinned_playlists), &p.servers);
     // Before each profile had its own: one switch telling every profile's server.
     if let Some(PrefValue::Flag { v: false }) = raw.get(SCROBBLE_KEY) {
@@ -2272,17 +2337,14 @@ pub struct ServerList {
 }
 
 /// `profile` made active: it replaces the saved one with its id where that one stands, or is appended.
-/// When `profile` is a merged source of another profile, that profile stays active so a source never
-/// opens alone outside its group.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_activated(list: ServerList, profile: SavedServer) -> ServerList {
-    let id = profile.id.clone();
+    let active_server_id = profile.id.clone();
     let mut servers = list.servers;
-    match servers.iter_mut().find(|s| s.id == id) {
+    match servers.iter_mut().find(|s| s.id == profile.id) {
         Some(saved) => *saved = profile,
         None => servers.push(profile),
     }
-    let active_server_id = servers.iter().find(|s| s.id != id && s.sources.contains(&id)).map_or(id, |owner| owner.id.clone());
     ServerList { servers, active_server_id }
 }
 
@@ -2302,78 +2364,78 @@ pub fn servers_updated(list: ServerList, profile: SavedServer) -> ServerList {
     ServerList { servers, ..list }
 }
 
-/// A profile removed, and from the sources of every other. Removing the active one activates the first
-/// one shown left ([`servers_shown`]), or none; its sources are profiles of their own again.
+/// A profile or group removed, and from every group's members. Removing the active one activates the
+/// first one left, or none.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_removed(list: ServerList, id: String) -> ServerList {
     let was_active = list.active_server_id == id;
-    let servers: Vec<SavedServer> = list.servers.into_iter().filter(|s| s.id != id).map(|s| profile_source_removed(s, id.clone())).collect();
-    let active_server_id = if was_active { servers_shown(servers.clone()).first().map(|s| s.id.clone()).unwrap_or_default() } else { list.active_server_id };
+    let servers: Vec<SavedServer> = list.servers.into_iter().filter(|s| s.id != id).map(|s| group_member_removed(s, id.clone())).collect();
+    let active_server_id = if was_active { servers.first().map(|s| s.id.clone()).unwrap_or_default() } else { list.active_server_id };
     ServerList { servers, active_server_id }
 }
 
-/// The other saved profiles `profile` plays from, in its order: each found once, never itself
-/// ([`SavedServer::sources`]). A source's own sources are not followed.
+/// The saved profiles group `group` plays from, in its order: each found once, never a group
+/// ([`SavedServer::members`]). Empty for a profile that is no group.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn profile_sources(servers: Vec<SavedServer>, profile: SavedServer) -> Vec<SavedServer> {
+pub fn group_members(servers: Vec<SavedServer>, group: SavedServer) -> Vec<SavedServer> {
     let mut found: Vec<SavedServer> = Vec::new();
-    for id in &profile.sources {
-        if *id != profile.id && !found.iter().any(|f| f.id == *id) {
-            found.extend(servers.iter().find(|s| s.id == *id).cloned());
+    for id in group.members.iter().filter(|_| group.is_group()) {
+        if !found.iter().any(|f| f.id == *id) {
+            found.extend(servers.iter().find(|s| s.id == *id && !s.is_group()).cloned());
         }
     }
     found
 }
 
+/// A new group named `name`, holding the saved profiles `members` in that order, its icon its name's
+/// letter.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn group_new(name: String, members: Vec<String>) -> SavedServer {
+    SavedServer { id: new_server_id(), kind: ServerKind::Group, name, members, icon: ProfileIcon::Letter, ..SavedServer::default() }
+}
+
 /// The saved profile an item of `source` comes from: the profile in use, `active`, for its own (None),
-/// else the saved profile of that id.
+/// else the saved profile of that id (a member, in a group).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn source_profile(servers: Vec<SavedServer>, active: String, source: Option<String>) -> Option<SavedServer> {
     let id = source.unwrap_or(active);
     servers.into_iter().find(|s| s.id == id)
 }
 
-/// The profiles a profile list shows: those no other profile plays from as its source.
+/// `member` saved (in place of its namesake by id, else last) as a member of group `to`, after its
+/// others. The one in use stays in use, unless it is the member: one just signed in to from the group's
+/// page is in use as that sign-in left it, so the group is in use then, as before the sign-in.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn servers_shown(servers: Vec<SavedServer>) -> Vec<SavedServer> {
-    let sources: HashSet<String> = servers.iter().flat_map(|s| profile_sources(servers.clone(), s.clone())).map(|s| s.id).collect();
-    servers.into_iter().filter(|s| !sources.contains(&s.id)).collect()
-}
-
-/// `source` saved (in place of its namesake by id, else last) as a source of profile `to`, after its
-/// others. The profile in use stays in use, unless it is the source: a source is no profile of its own,
-/// so `to` is in use then (a source just signed in to from `to`'s Edit page).
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn servers_source_added(list: ServerList, to: String, source: SavedServer) -> ServerList {
-    let id = source.id.clone();
+pub fn servers_member_added(list: ServerList, to: String, member: SavedServer) -> ServerList {
+    let id = member.id.clone();
     let mut servers = list.servers;
     match servers.iter_mut().find(|s| s.id == id) {
-        Some(saved) => *saved = source,
-        None => servers.push(source),
+        Some(saved) => *saved = member,
+        None => servers.push(member),
     }
-    for s in servers.iter_mut().filter(|s| s.id == to && s.id != id && !s.sources.contains(&id)) {
-        s.sources.push(id.clone());
+    for s in servers.iter_mut().filter(|s| s.id == to && s.is_group() && !s.members.contains(&id)) {
+        s.members.push(id.clone());
     }
-    let active_server_id = if list.active_server_id == id { to } else { list.active_server_id };
+    let active_server_id = if list.active_server_id == id && servers.iter().any(|s| s.id == to) { to } else { list.active_server_id };
     ServerList { servers, active_server_id }
 }
 
-/// `profile` without source `id`, which is a profile of its own again.
+/// `group` without member `id`; anything else as it is.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn profile_source_removed(mut profile: SavedServer, id: String) -> SavedServer {
-    profile.sources.retain(|s| *s != id);
-    profile
+pub fn group_member_removed(mut group: SavedServer, id: String) -> SavedServer {
+    group.members.retain(|s| *s != id);
+    group
 }
 
-/// `profile` with source `id` moved to place `to` among its sources (past the end is last).
+/// `group` with member `id` moved to place `to` among its members (past the end is last).
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn profile_source_placed(mut profile: SavedServer, id: String, to: u32) -> SavedServer {
-    if let Some(at) = profile.sources.iter().position(|s| *s == id) {
-        let moved = profile.sources.remove(at);
-        let to = (to as usize).min(profile.sources.len());
-        profile.sources.insert(to, moved);
+pub fn group_member_placed(mut group: SavedServer, id: String, to: u32) -> SavedServer {
+    if let Some(at) = group.members.iter().position(|s| *s == id) {
+        let moved = group.members.remove(at);
+        let to = (to as usize).min(group.members.len());
+        group.members.insert(to, moved);
     }
-    profile
+    group
 }
 
 /// The profiles once a backup's are restored: the backup's first, then those here, which stay as they
@@ -3042,44 +3104,76 @@ mod tests {
         assert_eq!(server_from(&stored).unwrap().proxy, None, "a stored proxy the form would refuse is none");
     }
 
-    fn with_sources(id: &str, sources: &[&str]) -> SavedServer {
-        SavedServer { id: id.into(), sources: sources.iter().map(|s| s.to_string()).collect(), ..SavedServer::default() }
+    fn group(id: &str, members: &[&str]) -> SavedServer {
+        SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|s| s.to_string()).collect(), ..SavedServer::default() }
+    }
+
+    fn profile(id: &str) -> SavedServer {
+        SavedServer { id: id.into(), ..SavedServer::default() }
     }
 
     fn ids(servers: &[SavedServer]) -> Vec<&str> {
         servers.iter().map(|s| s.id.as_str()).collect()
     }
 
-    /// A profile's sources come in its order, each once; itself, one not saved and a source's own sources
-    /// are not among them.
+    /// A group's members come in its order, each once; one not saved and a group are not among them, and
+    /// a profile has none.
     #[test]
-    fn a_profile_plays_from_its_sources_in_order() {
-        let servers = vec![with_sources("home", &["yt", "home", "gone", "nd", "yt"]), with_sources("yt", &["sc"]), with_sources("nd", &[]), with_sources("sc", &[])];
-        assert_eq!(ids(&profile_sources(servers.clone(), servers[0].clone())), ["yt", "nd"]);
-        assert_eq!(ids(&servers_shown(servers.clone())), ["home"], "a source shows inside its profile; a source's source too");
+    fn a_group_plays_from_its_members_in_order() {
+        let servers = vec![group("g", &["yt", "g", "gone", "nd", "yt", "h"]), profile("yt"), profile("nd"), group("h", &["nd"])];
+        assert_eq!(ids(&group_members(servers.clone(), servers[0].clone())), ["yt", "nd"]);
+        assert!(group_members(servers.clone(), SavedServer { members: vec!["yt".into()], ..profile("p") }).is_empty(), "a profile is no group");
         let stored = server_json(&servers[0]);
         assert_eq!(server_from(&stored).unwrap(), servers[0], "kept");
-        assert!(server_json(&servers[2]).get("sources").is_none(), "a profile of one source is stored as before");
+        assert!(server_json(&servers[1]).get("members").is_none(), "a profile is stored as before");
+        let made = group_new("Both".into(), vec!["yt".into()]);
+        assert!(made.is_group() && made.name == "Both" && made.members == ["yt"] && !made.id.is_empty());
     }
 
-    /// Adding a source saves it and lists it last; removing one makes it a profile of its own again;
-    /// removing a profile takes it out of every profile's sources.
+    /// Adding a member saves it and lists it last; one signed in to from the group's page leaves the group
+    /// in use; taking one out leaves it a profile; removing a profile takes it out of every group.
     #[test]
-    fn sources_are_added_placed_and_removed() {
-        let list = ServerList { servers: vec![with_sources("home", &["a"]), with_sources("a", &[])], active_server_id: "home".into() };
-        let added = servers_source_added(list.clone(), "home".into(), with_sources("b", &[]));
-        assert_eq!((ids(&added.servers), added.servers[0].sources.clone(), added.active_server_id.as_str()), (vec!["home", "a", "b"], vec!["a".to_string(), "b".to_string()], "home"));
-        assert_eq!(servers_source_added(added.clone(), "home".into(), with_sources("b", &[])).servers[0].sources, ["a", "b"], "added again, listed once");
+    fn members_are_added_placed_and_removed() {
+        let list = ServerList { servers: vec![group("g", &["a"]), profile("a")], active_server_id: "g".into() };
+        let added = servers_member_added(list.clone(), "g".into(), profile("b"));
+        assert_eq!((ids(&added.servers), added.servers[0].members.clone(), added.active_server_id.as_str()), (vec!["g", "a", "b"], vec!["a".to_string(), "b".to_string()], "g"));
+        assert_eq!(servers_member_added(added.clone(), "g".into(), profile("b")).servers[0].members, ["a", "b"], "added again, listed once");
         let signed_in = ServerList { active_server_id: "c".into(), ..added.clone() };
-        assert_eq!(servers_source_added(signed_in, "home".into(), with_sources("c", &[])).active_server_id, "home", "a source just signed in to is no profile in use");
-        assert_eq!(profile_source_placed(added.servers[0].clone(), "b".into(), 0).sources, ["b", "a"]);
-        assert_eq!(profile_source_placed(added.servers[0].clone(), "a".into(), 9).sources, ["b", "a"], "past the end is last");
-        let left = profile_source_removed(added.servers[0].clone(), "a".into());
-        assert_eq!(ids(&servers_shown(vec![left, with_sources("a", &[])])), ["home", "a"]);
+        assert_eq!(servers_member_added(signed_in, "g".into(), profile("c")).active_server_id, "g", "a member just signed in to: the group in use");
+        assert_eq!(servers_member_added(added.clone(), "a".into(), profile("b")).servers[1].members, Vec::<String>::new(), "a profile takes no members");
+        assert_eq!(group_member_placed(added.servers[0].clone(), "b".into(), 0).members, ["b", "a"]);
+        assert_eq!(group_member_placed(added.servers[0].clone(), "a".into(), 9).members, ["b", "a"], "past the end is last");
+        assert_eq!(group_member_removed(added.servers[0].clone(), "a".into()).members, ["b"]);
         let removed = servers_removed(added.clone(), "a".into());
-        assert_eq!(removed.servers[0].sources, ["b"]);
-        let removed = servers_removed(added, "home".into());
-        assert_eq!((ids(&removed.servers), removed.active_server_id.as_str()), (vec!["a", "b"], "a"), "its sources stand alone again");
+        assert_eq!((ids(&removed.servers), removed.servers[0].members.clone()), (vec!["g", "b"], vec!["b".to_string()]));
+        let removed = servers_removed(added, "g".into());
+        assert_eq!((ids(&removed.servers), removed.active_server_id.as_str()), (vec!["a", "b"], "a"), "its members stay profiles");
+    }
+
+    /// A profile that merged others in as its sources (1.2.1) loads as a group of it and them, named and
+    /// marked as it was, before it in the list and in use where it was; the profile stands alone again, and
+    /// a playlist pinned by id alone stays pinned in each profile, not the group.
+    #[test]
+    fn a_merged_profile_becomes_a_group() {
+        let stored = serde_json::json!([
+            {"id": "a1", "kind": "subsonic", "name": "Home", "url": "https://nd", "user": "me", "icon": "satisfied", "sources": ["b2", "gone", "a1"]},
+            {"id": "b2", "kind": "local", "name": "Records"},
+            {"id": "c3", "kind": "subsonic", "url": "https://other", "user": "you"},
+        ]).to_string();
+        let old = raw(&[("servers", t(&stored)), ("activeServerId", t("a1")), ("pinnedPlaylists", t("p1"))]);
+        assert!(merged(&old));
+        let p = load(&old);
+        let g = &p.servers[0];
+        assert_eq!((g.id.as_str(), &g.kind, g.name.as_str(), g.icon, g.members.clone()), ("a1-group", &ServerKind::Group, "Home", ProfileIcon::Satisfied, vec!["a1".to_string(), "b2".to_string()]));
+        assert_eq!(ids(&p.servers), ["a1-group", "a1", "b2", "c3"]);
+        assert_eq!(p.active_server_id, "a1-group");
+        assert!(server_json(&p.servers[1]).get("sources").is_none() && server_json(&p.servers[1]).get("members").is_none(), "the profile stands alone");
+        let pin = |source: &str| nori_model::ItemKey { source: Some(source.into()), id: "p1".into() };
+        assert_eq!(p.pinned_playlists, [pin("a1"), pin("b2"), pin("c3")]);
+        assert_eq!(load(&save(&p)), p, "kept as a group from then on");
+        assert!(!merged(&save(&p)));
+        let elsewhere = load(&raw(&[("servers", t(&stored)), ("activeServerId", t("c3"))]));
+        assert_eq!(elsewhere.active_server_id, "c3", "another profile in use stays in use");
     }
 
     /// A profile's scrobbling accounts are kept; one of a kind nori doesn't have is left out.
@@ -3304,13 +3398,13 @@ mod tests {
     }
 
     #[test]
-    fn activating_a_merged_member_source_keeps_its_owner_active() {
-        let home = SavedServer { id: "home".into(), name: "Home".into(), sources: vec!["work".into()], ..Default::default() };
+    fn a_member_opens_on_its_own() {
+        let home = SavedServer { id: "home".into(), name: "Home".into(), kind: ServerKind::Group, members: vec!["work".into()], ..Default::default() };
         let work = SavedServer { id: "work".into(), name: "Work".into(), url: "https://old.example".into(), ..Default::default() };
         let list = ServerList { servers: vec![home, work.clone()], active_server_id: "home".into() };
         let updated = servers_activated(list, SavedServer { url: "https://new.example".into(), ..work });
-        assert_eq!(updated.active_server_id, "home", "a merged member source never opens alone outside its group");
-        assert_eq!(updated.servers[1].url, "https://new.example", "the member source itself is still updated in place");
+        assert_eq!(updated.active_server_id, "work", "a group's member stays a profile of its own");
+        assert_eq!(updated.servers[1].url, "https://new.example", "updated in place");
     }
 
     #[test]
