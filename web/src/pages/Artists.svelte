@@ -7,7 +7,7 @@
   import { ask, read } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
-  import { go, href } from "../state/route.svelte";
+  import { goItem, href, itemHref } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Album, Artist } from "../state/types";
   import { W } from "../words";
@@ -65,7 +65,7 @@
       <ul class="names" role="listbox" aria-label={W.artists}>
         {#each shown as a (a.id)}
           <li>
-            <button class="name" class:chosen={a.id === chosen?.id} role="option" aria-selected={a.id === chosen?.id} onclick={() => (picked = a.id)} ondblclick={() => go("artist", a.id)} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover }, false, a)}>
+            <button class="name" class:chosen={a.id === chosen?.id} role="option" aria-selected={a.id === chosen?.id} onclick={() => (picked = a.id)} ondblclick={() => goItem("artist", a.id, a)} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover }, a)}>
               <span class="art"><Cover src={a.cover} round fallback="user" /></span>
               <span class="words"><span class="clip">{a.name}</span>{#if a.albumCount}<span class="sub">{W.albumCount(a.albumCount)}</span>{/if}</span>
             </button>
@@ -75,9 +75,9 @@
       <section class="chosen-pane">
         <div class="title">
           {#if chosen}
-            <a class="clip" href={href("artist", chosen.id)}>{chosen.name}</a>
-            <button class="plate" aria-label={W.play} title={W.play} onclick={() => void player.playWhole("artist", chosen.id, false)}><Icon name="play-solid" /></button>
-            <button class="plate" aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.playWhole("artist", chosen.id, true)}><Icon name="shuffle" /></button>
+            <a class="clip" href={itemHref("artist", chosen.id, chosen)}>{chosen.name}</a>
+            <button class="plate" aria-label={W.play} title={W.play} onclick={() => void player.playWhole("artist", chosen.id, false, chosen)}><Icon name="play-solid" /></button>
+            <button class="plate" aria-label={W.shuffle} title={W.shuffle} onclick={() => void player.playWhole("artist", chosen.id, true, chosen)}><Icon name="shuffle" /></button>
           {/if}
           {@render field()}
         </div>
@@ -94,7 +94,7 @@
     <ul class="rows">
       {#each shown as a (a.id)}
         <li>
-          <a class="row" href={href("artist", a.id)}>
+          <a class="row" href={itemHref("artist", a.id, a)}>
             <span class="art big"><Cover src={a.cover} round fallback="user" /></span>
             <span class="words"><span class="clip">{a.name}</span>{#if a.albumCount}<span class="sub">{W.albumCount(a.albumCount)}</span>{/if}</span>
           </a>

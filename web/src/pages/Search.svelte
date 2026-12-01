@@ -7,7 +7,7 @@
   import { reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
-  import { href, route, searchFor } from "../state/route.svelte";
+  import { href, itemHref, route, searchFor } from "../state/route.svelte";
   import { forgetSearches, narrow, pick, remember, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
   import type { Decade, Genre, Song } from "../state/types";
@@ -59,15 +59,15 @@
       }
       case "albums": {
         const a = view.albums[t.at];
-        return { name: a.name, line: a.subtitle ?? a.artist, cover: a.cover, remote: !!a.isExternal, href: href("album", a.id), round: false };
+        return { name: a.name, line: a.subtitle ?? a.artist, cover: a.cover, remote: !!a.isExternal, href: itemHref("album", a.id, a), round: false };
       }
       case "artists": {
         const a = view.artists[t.at];
-        return { name: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover, remote: !!a.isExternal, href: href("artist", a.id), round: true };
+        return { name: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover, remote: !!a.isExternal, href: itemHref("artist", a.id, a), round: true };
       }
       case "playlists": {
         const p = view.playlists[t.at];
-        return { name: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover, remote: !!p.remote, href: href("playlist", p.id), round: false };
+        return { name: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover, remote: !!p.remote, href: itemHref("playlist", p.id, p), round: false };
       }
     }
   }
@@ -75,8 +75,8 @@
   function playTop(view: View, t: Item) {
     remember();
     if (t.kind === "songs") return playOne(view.songs[t.at]);
-    const id = t.kind === "albums" ? view.albums[t.at].id : t.kind === "artists" ? view.artists[t.at].id : view.playlists[t.at].id;
-    void player.playWhole(t.kind === "albums" ? "album" : t.kind === "artists" ? "artist" : "playlist", id, false);
+    const item = t.kind === "albums" ? view.albums[t.at] : t.kind === "artists" ? view.artists[t.at] : view.playlists[t.at];
+    void player.playWhole(t.kind === "albums" ? "album" : t.kind === "artists" ? "artist" : "playlist", item.id, false, item);
   }
 </script>
 
@@ -157,10 +157,10 @@
             <section class="songs-col">
               <SectionTitle title={W.songs} />
               <ol class="few">
-                {#each songs as i (v.songs[i].id)}
+                {#each songs as i (v.songs[i].key)}
                   {@const s = v.songs[i]}
                   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                  <li class:now={s.id === player.song?.id} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>
+                  <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>
                     <button onclick={() => playOne(s)}>
                       <span class="art"><Cover src={s.cover} radius="4px" /><Icon name="play-solid" /></span>
                       <span class="words"><span class="title clip">{s.title}</span><span class="sub clip">{#if s.isExternal}<Icon name="cloud-download" />{/if}{s.artist}</span></span>

@@ -8,7 +8,7 @@
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  let { what, id, source = null, on }: { what: "song" | "album" | "artist" | "playlist"; id: string; source?: string | null; on: boolean } = $props();
+  let { what, id, source, on }: { what: "song" | "album" | "artist" | "playlist"; id: string; source: string | null | undefined; on: boolean } = $props();
   let stamp = $state(false);
 
   // A favorite taken off ends the stamp.

@@ -6,7 +6,7 @@ import { W } from "../words";
 import { library } from "./library.svelte";
 import { player } from "./player.svelte";
 import { remote } from "./remote.svelte";
-import { go, itemHref, route } from "./route.svelte";
+import { goItem, href, itemHref, route } from "./route.svelte";
 import { pointer, ui, type Anchor, type Head, type Item } from "./ui.svelte";
 import type { Kept, MenuAction, PlaylistChoice, PlaylistAt, Song, SongAt, Whole } from "./types";
 
@@ -22,16 +22,15 @@ export async function addToPlaylist(songs: Song[]) {
 /** An album's, playlist's, artist's or mix's card menu, opening `at`, as the desktop's: play it, play it
  * next, add it to the queue, start a jam with it where one can start, and for a playlist the account may
  * change (`editable`), delete it. */
-export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, editable = false, kept: Kept = {}) {
-  const { source, mixed = false } = kept;
+export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, kept: Kept, editable = false) {
   ui.menu(
     head,
     [[
-      { label: W.play, icon: "play", run: () => player.playWhole(kind, id, false, source, mixed) },
-      { label: W.playNext, icon: "playlist-play", run: () => player.queueWhole(kind, id, true, source, mixed) },
-      { label: W.addToQueue, icon: "playlist", run: () => player.queueWhole(kind, id, false, source, mixed) },
+      { label: W.play, icon: "play", run: () => player.playWhole(kind, id, false, kept) },
+      { label: W.playNext, icon: "playlist-play", run: () => player.queueWhole(kind, id, true, kept) },
+      { label: W.addToQueue, icon: "playlist", run: () => player.queueWhole(kind, id, false, kept) },
       ...(remote.jam?.start === "Offered" ? [{ label: W.startJam, icon: "community", run: () => jamWith(kind, id, kept) }] : []),
-      ...(editable ? [{ label: W.deletePlaylist, icon: "trash", run: () => deletePlaylist({ id, source, mixed }, head.title) }] : []),
+      ...(editable ? [{ label: W.deletePlaylist, icon: "trash", run: () => deletePlaylist({ id, ...kept }, head.title) }] : []),
     ]],
     at,
   );
@@ -41,8 +40,8 @@ const WHOLES: readonly string[] = ["album", "artist", "playlist", "mix"] satisfi
 
 /** What makes an element album, artist, playlist or mix `id`, kept where `kept` says: a right click on it
  * opens its menu ([`itemMenu`]), with `head` at the menu's head. Spread on the element. */
-export const itemMark = (kind: Whole, id: string, head: Head, editable = false, kept: Kept = {}) => ({
-  "data-item": itemHref(kind, id, kept.source, kept.mixed).slice(2),
+export const itemMark = (kind: Whole, id: string, head: Head, kept: Kept, editable = false) => ({
+  "data-item": (kind === "mix" ? href(kind, id) : itemHref(kind, id, kept)).slice(2),
   "data-title": head.title,
   "data-line": head.line ?? "",
   "data-cover": head.cover ?? "",
@@ -61,13 +60,13 @@ export function itemMenu(e: MouseEvent) {
   e.preventDefault();
   e.stopPropagation();
   const head = { title: t.dataset.title ?? t.textContent?.trim() ?? "", line: t.dataset.line || undefined, cover: t.dataset.cover || undefined };
-  const kept: Kept = at === "~" ? { mixed: true } : at ? { source: decodeURIComponent(at) } : {};
-  wholeMenu(kind as Whole, decodeURIComponent(id), head, pointer(e), t.dataset.editable !== undefined, kept);
+  const kept: Kept = at === "~" ? { source: null, mixed: true } : { source: at ? decodeURIComponent(at) : null };
+  wholeMenu(kind as Whole, decodeURIComponent(id), head, pointer(e), kept, t.dataset.editable !== undefined);
 }
 
 /** Plays album, playlist, artist or mix `id` and opens a jam around it, as a song's Start jam does. */
 async function jamWith(kind: Whole, id: string, kept: Kept) {
-  if (!(await player.playWhole(kind, id, false, kept.source, kept.mixed))) return;
+  if (!(await player.playWhole(kind, id, false, kept))) return;
   try {
     await remote.act(() => ask("jam_open"));
     await player.refresh();
@@ -130,9 +129,9 @@ function item(a: MenuAction, s: Song): Item | null {
     case "AddToPlaylist":
       return { label: W.addToPlaylist, icon: "plus-circle", run: () => addToPlaylist([s]) };
     case "GoToAlbum":
-      return { label: W.goToAlbum, icon: "compact-disc", run: () => go("album", a.id!) };
+      return { label: W.goToAlbum, icon: "compact-disc", run: () => goItem("album", a.id!, s) };
     case "GoToArtist":
-      return { label: W.goToArtist(a.name ?? "", !!a.named), icon: "user", run: () => go("artist", a.id!) };
+      return { label: W.goToArtist(a.name ?? "", !!a.named), icon: "user", run: () => goItem("artist", a.id!, s) };
     case "Lyrics":
       return { label: W.lyricsTimingMenu, icon: "quote-message", run: () => (ui.lyricsInfo = true) };
     case "Radio":

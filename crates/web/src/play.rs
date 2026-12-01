@@ -387,10 +387,12 @@ impl Nori {
         self.with(|h| h.seek(ms as i64));
     }
 
-    /// Plays a radio seeded by song `id`: the songs played (0: the server had none).
-    pub async fn radio(&self, id: String) -> Result<usize, JsValue> {
+    /// Plays a radio seeded by song `key` (its key's text), from the song's source: the songs played (0:
+    /// the server had none).
+    pub async fn radio(&self, key: String) -> Result<usize, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let songs = client.radio(id).await.map_err(net_error)?;
+        let key = nori_core::ItemKey::from_text(&key);
+        let songs = client.radio_in(key.source, key.id).await.map_err(net_error)?;
         let n = songs.len();
         if n > 0 {
             self.with(|h| h.play_radio(songs));

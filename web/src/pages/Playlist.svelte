@@ -88,14 +88,14 @@
       cover={pl.cover}
       title={pl.name}
       fallback="playlist"
-      item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, !!pl.editable, at)}
+      item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
       label={data ? (songs.length ? W.listCaption(songs.length, data.seconds) : "") : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
       playable={!!data && songs.length > 0}
       onplay={(s) => void player.play(songs, 0, s, "Playlist", id)}
     >
       {#snippet by()}{#if pl.comment}<span class="comment">{pl.comment}</span>{/if}{/snippet}
       {#snippet actions()}
-        {#if !remote.jam?.guest}<Seal what="playlist" id={pl.id} on={!!pl.pinned} />{/if}
+        {#if !remote.jam?.guest}<Seal what="playlist" id={pl.id} source={pl.source} on={!!pl.pinned} />{/if}
         {#if data}<PageTools tools={data.tools} {songs} />{/if}
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}

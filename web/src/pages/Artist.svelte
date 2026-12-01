@@ -59,14 +59,14 @@
 
 <Page back sketch="Artist" ready={!!a} error={page.error}>
   {#if a}
-    <ArtistHead id={a.id} name={a.name} cover={a.cover} picture={data?.picture} source={a.source ?? source} onplay={(s) => void player.playWhole("artist", id, s, a.source ?? source)}>
+    <ArtistHead id={a.id} name={a.name} cover={a.cover} picture={data?.picture} source={a.source ?? source} onplay={(s) => void player.playWhole("artist", id, s, { source: a.source ?? source })}>
       {#snippet actions()}
         {#if !remote.jam?.guest}<Seal what="artist" id={a.id} source={a.source ?? source} on={!!a.starred} />{/if}
       {/snippet}
     </ArtistHead>
     <div class="list-head">
       <span class="caption">{label}</span>
-      {#if data}<PageTools tools={data.tools} artist={a.id} />{/if}
+      {#if data}<PageTools tools={data.tools} artist={{ id: a.id, source: a.source ?? source }} />{/if}
     </div>
     <Reads ready={!!data || !!page.error} reading="Artist" known />
     {#if about?.biography || links.length}

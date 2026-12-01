@@ -145,7 +145,7 @@ class Plugins {
       onRestart(() => this.lay());
       $effect.root(() => {
         // Once a song: `player.song` is new on every refresh, and a new sleeve starts its loop again.
-        const id = $derived(player.song?.id);
+        const id = $derived(player.song?.key);
         $effect(() => {
           void id;
           untrack(() => void this.asked(player.song));
@@ -233,7 +233,7 @@ class Plugins {
 
   /** Asks the plugins with a sleeve for the song, and tells those listening that it changed. */
   private async asked(s: typeof player.song) {
-    if (sleeves.current?.song !== s?.id) sleeves.current = null;
+    if (sleeves.current?.song !== s?.key) sleeves.current = null;
     for (const r of this.withHooks()) void r.call("hooks", "on", { tag: "song-changed", val: s ? song(s) : undefined });
     if (s) await this.sleeve(s);
   }
@@ -243,8 +243,8 @@ class Plugins {
     for (const i of this.installed) {
       if (!this.runs(i) || !i.plugin.points.includes("slots")) continue;
       const answer = await this.runningOf(i.plugin.id)?.call<Sleeve | undefined>("slots", "artwork", song(s)).catch((e) => console.warn(`plugin artwork: ${e}`));
-      if (!answer || player.song?.id !== s.id) continue;
-      sleeves.current = answer.tag === "loop" ? { song: s.id, video: answer.val.video, poster: answer.val.poster } : { song: s.id, still: answer.val };
+      if (!answer || player.song?.key !== s.key) continue;
+      sleeves.current = answer.tag === "loop" ? { song: s.key, video: answer.val.video, poster: answer.val.poster } : { song: s.key, still: answer.val };
       return sleeves.current;
     }
     return null;
@@ -252,7 +252,7 @@ class Plugins {
 
   private sleeveFailed(id: string, status: number) {
     const s = player.song;
-    if (s?.id !== id) return;
+    if (s?.key !== id) return;
     sleeves.current = null;
     for (const i of this.installed) if (this.runs(i) && i.plugin.points.includes("slots")) void this.runningOf(i.plugin.id)?.call("slots", "artworkFailed", song(s), status).catch(() => {});
   }

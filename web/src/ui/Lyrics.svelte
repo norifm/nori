@@ -28,7 +28,7 @@
   });
 
   $effect(() => {
-    void player.song?.id;
+    void player.song?.key;
     player.lyricsHeard();
   });
 

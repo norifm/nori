@@ -26,13 +26,13 @@
 {#snippet cells()}
   {#each artists as a (key(a.id, a.source))}
     <!-- How many albums: two artists of one name are told apart. -->
-    <div class="cell" animate:settle transition:come><Card href={itemHref("artist", a.id, a.source)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} onopen={() => know("artist", a)} /></div>
+    <div class="cell" animate:settle transition:come><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} onopen={() => know("artist", a)} /></div>
   {/each}
   {#each albums as a (key(a.id, a.source))}
-    <div class="cell" animate:settle transition:come><Card href={itemHref("album", a.id, a.source)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} onopen={() => know("album", a)} /></div>
+    <div class="cell" animate:settle transition:come><Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} onopen={() => know("album", a)} /></div>
   {/each}
   {#each playlists as p (key(p.id, p.source))}
-    <div class="cell" animate:settle transition:come><Card href={itemHref("playlist", p.id, p.source, !!p.mixed)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} onopen={() => know("playlist", p)} /></div>
+    <div class="cell" animate:settle transition:come><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} onopen={() => know("playlist", p)} /></div>
   {/each}
 {/snippet}
 

@@ -7,7 +7,7 @@
   import { fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import { itemMark, songMenu } from "../state/menus";
-  import { go, route, searchFor } from "../state/route.svelte";
+  import { go, goItem, route, searchFor } from "../state/route.svelte";
   import { pointer } from "../state/ui.svelte";
   import { player } from "../state/player.svelte";
   import { remember, search, typed, type Kind, type Line } from "../state/search.svelte";
@@ -54,15 +54,15 @@
     switch (l.line) {
       case "artist": {
         const a = f.artists[l.at];
-        return itemMark("artist", a.id, { title: a.name, cover: a.cover }, false, a);
+        return itemMark("artist", a.id, { title: a.name, cover: a.cover }, a);
       }
       case "album": {
         const a = f.albums[l.at];
-        return itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, false, a);
+        return itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a);
       }
       case "playlist": {
         const p = f.playlists[l.at];
-        return itemMark("playlist", p.id, { title: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover }, !!p.editable, p);
+        return itemMark("playlist", p.id, { title: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover }, p, !!p.editable);
       }
       default:
         return {};
@@ -83,11 +83,11 @@
     remember();
     switch (l.line) {
       case "artist":
-        return go("artist", f.artists[l.at].id);
+        return goItem("artist", f.artists[l.at].id, f.artists[l.at]);
       case "album":
-        return go("album", f.albums[l.at].id);
+        return goItem("album", f.albums[l.at].id, f.albums[l.at]);
       case "playlist":
-        return go("playlist", f.playlists[l.at].id);
+        return goItem("playlist", f.playlists[l.at].id, f.playlists[l.at]);
       case "song":
         return void player.play(f.songs.slice(l.at, l.at + 1), 0);
       case "all":

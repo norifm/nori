@@ -6,7 +6,7 @@
   import type { Snippet } from "svelte";
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
-  import { href } from "../state/route.svelte";
+  import { itemHref } from "../state/route.svelte";
   import type { Album, LibraryFilter } from "../state/types";
   import { W } from "../words";
   import Cards from "./Cards.svelte";
@@ -90,7 +90,7 @@
   {#each shelves as row (row[0].id)}
     <section class="artist">
       {#if row[0].artistId}
-        <a class="name" href={href("artist", row[0].artistId)}><span class="clip">{row[0].artist}</span><span class="count">{W.albumCount(row.length)}</span><Icon name="nav-arrow-right" /></a>
+        <a class="name" href={itemHref("artist", row[0].artistId, row[0])}><span class="clip">{row[0].artist}</span><span class="count">{W.albumCount(row.length)}</span><Icon name="nav-arrow-right" /></a>
       {:else}
         <span class="name"><span class="clip">{row[0].artist}</span><span class="count">{W.albumCount(row.length)}</span></span>
       {/if}

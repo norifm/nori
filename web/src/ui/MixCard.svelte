@@ -18,7 +18,7 @@
   href={href("mix", mix.id)}
   style:--card={mix.page}
   style:--card-ink={mix.ink}
-  {...itemMark("mix", mix.id, { title, cover: mix.covers[0] })}
+  {...itemMark("mix", mix.id, { title, cover: mix.covers[0] }, { source: null })}
 >
   <span class="art" class:mosaic={covers.length === 4}>
     {#each covers as c (c)}<img src={c} alt="" loading="lazy" decoding="async" />{/each}

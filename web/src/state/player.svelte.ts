@@ -8,7 +8,7 @@ import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
-import type { LyricsNow, Now, Song, Whole } from "./types";
+import type { Kept, LyricsNow, Now, Song, Whole } from "./types";
 
 /** Where the song was at a moment of the page's clock, and how fast it runs on from there (0: it holds). */
 /** The place `ms` at `at` runs on at `pace` until `until` (page clock, ms). */
@@ -145,19 +145,19 @@ class Player {
     return this.command("enqueue", [JSON.stringify(songs), next], true);
   }
 
-  /** A radio from `song`. */
+  /** A radio from `song`, in its source. */
   radio(song: Song) {
-    return this.command("radio", [song.id], true, W.mixEmpty);
+    return this.command("radio", [song.key], true, W.mixEmpty);
   }
 
   /** An album, a playlist, or everything an artist has in the library. */
-  playWhole(kind: Whole, id: string, shuffle: boolean, source?: string | null, mixed = false) {
-    return this.command("play_whole", [kind, id, shuffle, source ?? null, mixed], true, W.nothingToPlay);
+  playWhole(kind: Whole, id: string, shuffle: boolean, kept: Kept) {
+    return this.command("play_whole", [kind, id, shuffle, kept.source ?? null, !!kept.mixed], true, W.nothingToPlay);
   }
 
   /** An album, a playlist, or everything an artist has, after the song playing (`next`) or at the end. */
-  queueWhole(kind: Whole, id: string, next: boolean, source?: string | null, mixed = false) {
-    return this.command("queue_whole", [kind, id, next, source ?? null, mixed], true, W.nothingToPlay);
+  queueWhole(kind: Whole, id: string, next: boolean, kept: Kept) {
+    return this.command("queue_whole", [kind, id, next, kept.source ?? null, !!kept.mixed], true, W.nothingToPlay);
   }
 
   /** The Library's Shuffle: random albums, each whole, or random songs. */

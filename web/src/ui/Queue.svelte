@@ -7,7 +7,7 @@
   import { remote } from "../state/remote.svelte";
   import { ask } from "../rpc";
   import { addToPlaylist, songMenu } from "../state/menus";
-  import { href } from "../state/route.svelte";
+  import { itemHref } from "../state/route.svelte";
   import { beside, pointer, ui } from "../state/ui.svelte";
   import { W } from "../words";
   import type { QueueSong, Song } from "../state/types";
@@ -134,8 +134,8 @@
           <button class="play title clip" onclick={() => jump(q)}>{q.title ?? q.id ?? ""}</button>
           <!-- The artists, then the album, which is cut first; each opens its page. -->
           <span class="sub">
-            {#if q.artistId}<a class="artist clip" data-still href={href("artist", q.artistId)}>{q.artist ?? ""}</a>{:else}<span class="artist clip">{q.artist ?? ""}</span>{/if}
-            {#if q.album}<span class="dash">&nbsp;—&nbsp;</span>{#if q.albumId}<a class="album clip" data-still href={href("album", q.albumId)}>{q.album}</a>{:else}<span class="album clip">{q.album}</span>{/if}{/if}
+            {#if q.artistId}<a class="artist clip" data-still href={itemHref("artist", q.artistId, { source: q.source })}>{q.artist ?? ""}</a>{:else}<span class="artist clip">{q.artist ?? ""}</span>{/if}
+            {#if q.album}<span class="dash">&nbsp;—&nbsp;</span>{#if q.albumId}<a class="album clip" data-still href={itemHref("album", q.albumId, { source: q.source })}>{q.album}</a>{:else}<span class="album clip">{q.album}</span>{/if}{/if}
           </span>
         </span>
         <!-- Who asked for it in the jam. -->

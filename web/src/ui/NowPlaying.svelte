@@ -7,7 +7,7 @@
   // the song's menu.
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
-  import { go, href } from "../state/route.svelte";
+  import { goItem, itemHref, type ItemPage } from "../state/route.svelte";
   import { looks, RECOLOR_MS, worn } from "../state/theme.svelte";
   import { beside, pointer, ui, type Pane } from "../state/ui.svelte";
   import { remote } from "../state/remote.svelte";
@@ -36,10 +36,10 @@
     ui.pane = null;
   };
   /** A name's page, opened from the player: it takes the player's step in the history (`go`). */
-  const leave = (e: MouseEvent, top: string, id: string) => {
+  const leave = (e: MouseEvent, top: ItemPage, id: string) => {
     e.preventDefault();
     ui.pane = null;
-    go(top, id);
+    goItem(top, id, s);
   };
   const menu = (e: MouseEvent) => {
     e.preventDefault();
@@ -80,14 +80,14 @@
   {#if ui.wide}
     <section class="left">
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="art" class:held={!player.playing} oncontextmenu={menu}><Cover src={s.cover} radius="var(--r-cover)" /><Sleeve song={s.id} /></div>
+      <div class="art" class:held={!player.playing} oncontextmenu={menu}><Cover src={s.cover} radius="var(--r-cover)" /><Sleeve song={s.key} /></div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="title-row" oncontextmenu={menu}>
         <span class="title clip">{s.title}</span>
-        {#if !n?.asks}<Seal what="song" id={s.id} on={!!s.starred} />{/if}
+        {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
       </div>
       <div class="line clip">
-        {#if s.artistId}<a href={href("artist", s.artistId)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.album}<span class="album">&nbsp;— {#if s.albumId}<a href={href("album", s.albumId)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album}</a>{:else}{s.album}{/if}</span>{/if}
+        {#if s.artistId}<a href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.album}<span class="album">&nbsp;— {#if s.albumId}<a href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album}</a>{:else}{s.album}{/if}</span>{/if}
       </div>
       {#if n?.device}
         <button class="there" onclick={() => (ui.pane = "devices")}><Icon name={kindGlyph[n.deviceKind ?? ""] ?? "computer"} />{W.playingOn(n.device)}</button>
@@ -102,7 +102,7 @@
   {:else}
     <section class="main">
       {#if !pane}
-        <div class="art" class:held={!player.playing}><Cover src={s.cover} radius="var(--r-card)" /><Sleeve song={s.id} /></div>
+        <div class="art" class:held={!player.playing}><Cover src={s.cover} radius="var(--r-card)" /><Sleeve song={s.key} /></div>
       {:else}
         <div class="small-head">
           <div class="small-art"><Cover src={s.cover} /></div>
@@ -113,9 +113,9 @@
       <div class="phone-title">
         <div class="names">
           <span class="name clip">{s.title}</span>
-          {#if s.artistId}<a class="artist clip" href={href("artist", s.artistId)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}<span class="artist clip">{s.artist}</span>{/if}
+          {#if s.artistId}<a class="artist clip" href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}<span class="artist clip">{s.artist}</span>{/if}
         </div>
-        {#if !n?.asks}<Seal what="song" id={s.id} on={!!s.starred} />{/if}
+        {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
         <button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(s, beside(e), { inPlayer: true })}><Icon name="more-horiz" /></button>
       </div>
       <Seek />

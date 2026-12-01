@@ -1,6 +1,7 @@
 // The page shown, by its address (`#/album/<id>`): read from the hash whenever it changes.
 
 import { ui } from "./ui.svelte";
+import type { Kept } from "./types";
 
 /** Pages under the Library tab on a phone. */
 const LIBRARY = ["library", "albums", "artists", "playlists", "genres", "decades", "songs", "favorites", "history", "stats"];
@@ -53,19 +54,30 @@ addEventListener("hashchange", () => {
   document.getElementById("main")?.scrollTo(0, 0);
 });
 
+/** The pages of an item kept in a source: their addresses carry it ([`itemHref`]). */
+export type ItemPage = "album" | "artist" | "playlist";
+/** Any page but an item's, which [`itemHref`] and [`goItem`] address with its source. */
+type Plain<T extends string> = T extends ItemPage ? never : T;
+
 /** The address of a page. */
-export const href = (top: string, arg = "") => (arg ? `#/${top}/${encodeURIComponent(arg)}` : `#/${top}`);
+export const href = <T extends string>(top: Plain<T>, arg = "") => (arg ? `#/${top}/${encodeURIComponent(arg)}` : `#/${top}`);
 
-/** The address of an album, artist or playlist, carrying its source when it is not the profile's own. */
-export const itemHref = (top: string, id: string, source?: string | null, mixed = false) =>
-  mixed ? `#/${top}/${encodeURIComponent(id)}/~` : source ? `#/${top}/${encodeURIComponent(id)}/${encodeURIComponent(source)}` : href(top, id);
+/** The address of an album, artist or playlist, carrying where it is kept when that is not the profile's own. */
+export const itemHref = (top: ItemPage, id: string, kept: Kept) =>
+  kept.mixed ? `#/${top}/${encodeURIComponent(id)}/~` : kept.source ? `#/${top}/${encodeURIComponent(id)}/${encodeURIComponent(kept.source)}` : `#/${top}/${encodeURIComponent(id)}`;
 
-/** Opens page `top`; from the full player it takes the player's step in the history, so Back from it comes
+/** Opens address `to`; from the full player it takes the player's step in the history, so Back from it comes
  * to where the player was opened. */
-export function go(top: string, arg = "") {
-  if (ui.leaving()) location.replace(href(top, arg));
-  else location.hash = href(top, arg);
+function open(to: string) {
+  if (ui.leaving()) location.replace(to);
+  else location.hash = to;
 }
+
+/** Opens page `top`. */
+export const go = <T extends string>(top: Plain<T>, arg = "") => open(href(top, arg));
+
+/** Opens album, artist or playlist `id`, kept where `kept` says. */
+export const goItem = (top: ItemPage, id: string, kept: Kept) => open(itemHref(top, id, kept));
 
 /** Searches for `q`: on the search page the address follows the field, without a step back for each key.
  *  A search's first letters are one step, so Back comes to the blank search page rather than before it. */
