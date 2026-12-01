@@ -51,6 +51,8 @@ struct Agents {
     plain: Agent,
     /// The profile's server; None for no profile's.
     server: Option<Arc<Server>>,
+    /// Why the profile's proxy can't be used: every request fails with it rather than go around it.
+    proxy_error: Option<String>,
 }
 
 /// A profile's server: which requests are its, what they carry that others don't, and the agent they go
@@ -81,6 +83,9 @@ impl Agents {
         let (mut method, mut url, mut body) = (ask.method, ask.url.to_string(), ask.body);
         let origin = |url: &str| url::Url::parse(url).ok().map(|u| u.origin());
         let first = origin(&url);
+        if let Some(detail) = &self.proxy_error {
+            return Err(TransportError::Failed { kind: FailureKind::ProxyUnreachable, detail: Some(detail.clone()) });
+        }
         for _ in 0..=MAX_REDIRECTS {
             let same_origin = origin(&url) == first;
             let server = self.server.as_deref().filter(|s| s.hosts.policy(&url).server);
@@ -164,21 +169,25 @@ impl Http {
                 (None, Some(detail))
             }
         };
-        let proxied = || match &profile.proxy {
-            Some(proxy) => Agent::config_builder().proxy(Some(socks5(proxy))),
-            None => Agent::config_builder(),
+        let (proxy, proxy_error) = match profile.proxy.as_ref().map(socks5).transpose() {
+            Ok(proxy) => (proxy, None),
+            Err(detail) => {
+                nori_core::alog::info(&format!("http: {detail}"));
+                (None, Some(detail))
+            }
         };
+        let proxied = || Agent::config_builder().proxy(proxy.clone());
         let server_config = match profile.allow_self_signed || own.is_some() {
             true => proxied().tls_config(TlsConfig::builder().disable_verification(profile.allow_self_signed).client_cert(own).build()),
             false => proxied(),
         };
         let hosts = ServerHosts::new(Some(profile.url.clone()), Some(profile.alt_url.clone()), profile.wifi_only);
         let server = Server { hosts, headers: profile.headers.clone(), agent: agent(server_config), identity_error };
-        Arc::new(Http { agents: Agents { plain: agent(proxied()), server: Some(Arc::new(server)) }, stall: stall() })
+        Arc::new(Http { agents: Agents { plain: agent(proxied()), server: Some(Arc::new(server)), proxy_error }, stall: stall() })
     }
 
     fn with_config(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Arc<Http> {
-        Arc::new(Http { agents: Agents { plain: agent(config), server: None }, stall: stall() })
+        Arc::new(Http { agents: Agents { plain: agent(config), server: None, proxy_error: None }, stall: stall() })
     }
 
     /// A GET of `url` with `headers`.
@@ -251,10 +260,10 @@ fn tls_key(der: &[u8]) -> Option<PrivateKey<'static>> {
 }
 
 /// `proxy` as the agent keeps it: its login percent-encoded in its address, which [`Sockets`] decodes.
-fn socks5(proxy: &SavedProxy) -> ureq::Proxy {
+fn socks5(proxy: &SavedProxy) -> Result<ureq::Proxy, String> {
     use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
     let login = proxy.login.as_ref().map_or_else(String::new, |l| format!("{}:{}@", utf8_percent_encode(&l.user, NON_ALPHANUMERIC), utf8_percent_encode(&l.password, NON_ALPHANUMERIC)));
-    ureq::Proxy::new(&format!("socks5h://{login}{}:{}", proxy_host(proxy), proxy.port)).expect("a saved proxy's host is a name or an IP address (nori_core::proxy)")
+    ureq::Proxy::new(&format!("socks5h://{login}{}:{}", proxy_host(proxy), proxy.port)).map_err(|e| format!("The profile's proxy {}:{} can't be used: {e}", proxy.host, proxy.port))
 }
 
 fn failure(e: ureq::Error) -> TransportError {

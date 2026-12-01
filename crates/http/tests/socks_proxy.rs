@@ -143,6 +143,18 @@ fn failure(r: Result<String, TransportError>) -> FailureKind {
     kind
 }
 
+/// A proxy whose address can't be read fails every request rather than go around it.
+#[test]
+fn a_proxy_that_cant_be_read_fails_every_request() {
+    let (port, heard) = proxy(None);
+    let mut broken = profile(port, None);
+    broken.proxy.as_mut().unwrap().host = "not a host/".into();
+    let http = Http::for_profile(&broken, std::path::Path::new(""));
+    assert_eq!(failure(get(&http, "http://music.example/rest/ping")), FailureKind::ProxyUnreachable);
+    assert_eq!(failure(get(&http, "http://elsewhere.example/a")), FailureKind::ProxyUnreachable);
+    assert!(heard.try_recv().is_err());
+}
+
 /// The API's requests and a song's stream both go through the proxy, which looks the server's name up:
 /// this machine cannot.
 #[test]
