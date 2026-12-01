@@ -476,7 +476,7 @@ mod tests {
         assert!(block(c.write(heart.clone())).is_err(), "signed out: nowhere to go");
         assert_eq!(block(c.sign_in("guess".into())), SignInResult::Refused);
         assert_eq!(c.account(), AccountState::SignedOut);
-        assert_eq!(block(c.sign_in("let me in".into())), SignInResult::SignedIn { name: "Fay".into() });
+        assert_eq!(block(c.sign_in("curl 'https://fake/' -H 'accept: */*' -b 'let me in'".into())), SignInResult::SignedIn { name: "Fay".into() });
         assert_eq!(c.account(), AccountState::SignedIn);
         assert!(c.core.rules().stars);
         block(c.write(heart)).unwrap();

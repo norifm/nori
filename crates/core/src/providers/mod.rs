@@ -12,6 +12,7 @@ pub(crate) mod hosted;
 pub mod local;
 pub mod flow;
 pub mod code;
+mod pasted;
 #[cfg(test)]
 pub(crate) mod fake;
 #[cfg(test)]
@@ -1013,10 +1014,10 @@ impl Client {
         self.core.provider().sync_progress().or_else(|| self.core.others().into_iter().find_map(|(_, c)| c.sync_progress()))
     }
 
-    /// Signs the profile's account in with `answer` (a sign-in page's cookies, or what was pasted).
-    /// Anything but success leaves the account as it was.
+    /// Signs the profile's account in with `answer` (a sign-in page's cookies, or what was pasted, a whole
+    /// copied request included). Anything but success leaves the account as it was.
     pub async fn sign_in(&self, answer: String) -> SignInResult {
-        self.core.provider().sign_in(self, answer).await
+        self.core.provider().sign_in(self, pasted::sign_in_answer(&answer)).await
     }
 
     /// Takes the plugins back from `apart`, the client of an account opened apart from this profile (even
