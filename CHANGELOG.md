@@ -6,6 +6,21 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-01
+
+### Added
+
+- Spanish and Polish translations across Android, desktop, terminal, web, and iPod (`Settings › Appearance › Language`, defaulting to System)
+- Copy sign-in links on every client when signing in with a code, scrobbler, or browser page (#194)
+
+### Fixed
+
+- Android crash on startup and in Profiles settings when launching activity result pickers (#199)
+- Browser sign-in links failing to open on Windows (#194)
+- Read-only and smart playlists from servers no longer appear in Add to playlist or offer edit actions (#196)
+- Clearer, structured error messages across playback, downloads, sign-in, jams, backups, and certificates on all clients
+- Plugin store serialization, LAN pairing race, and plugin worker shutdown deadlocks
+
 ## [1.2.0] - 2026-11-29
 
 ### Added
