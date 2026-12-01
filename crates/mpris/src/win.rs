@@ -428,7 +428,18 @@ mod native {
         }
     }
 
+    /// A panic unwinding into Windows aborts: one is logged by the panic hook, and the message goes on to
+    /// the window's own procedure as if this one had left it.
     unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _uid: usize, ref_data: usize) -> LRESULT {
+        // SAFETY: as `handle`.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { handle(hwnd, msg, wparam, lparam, ref_data) }))
+            // SAFETY: the arguments Windows passed this subclass procedure.
+            .unwrap_or_else(|_| unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) })
+    }
+
+    /// [`wnd_proc`]'s work. `ref_data` is the window's `State`, set with the subclass and freed here at
+    /// `WM_NCDESTROY`.
+    unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, ref_data: usize) -> LRESULT {
         let state = ref_data as *mut State;
         if !state.is_null() {
             let st = unsafe { &mut *state };

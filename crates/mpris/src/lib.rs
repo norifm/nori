@@ -717,9 +717,12 @@ mod mac {
 struct Current(RwLock<Option<Arc<dyn Controls>>>);
 
 impl Current {
+    /// `f` on the session's controls. Called from the system's callbacks (a window procedure, an SMTC
+    /// handler, a Now Playing block), where a panic unwinding aborts: one is dropped here, logged by the
+    /// panic hook.
     fn with(&self, f: impl FnOnce(&dyn Controls)) {
         if let Some(c) = self.0.read().unwrap_or_else(|p| p.into_inner()).as_deref() {
-            f(c);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(c)));
         }
     }
 }
@@ -866,6 +869,30 @@ mod current_tests {
         current.play();
         assert_eq!((*old.0.lock().unwrap(), *new.0.lock().unwrap()), (1, 2));
         assert!(current.now().playing);
+    }
+
+    struct Broken;
+
+    impl Controls for Broken {
+        fn play(&self) {
+            panic!("a client's bug");
+        }
+        fn pause(&self) {}
+        fn toggle(&self) {}
+        fn next(&self) {}
+        fn previous(&self) {}
+        fn seek(&self, _: i64) {}
+        fn now(&self) -> Now {
+            panic!("a client's bug");
+        }
+    }
+
+    #[test]
+    fn a_panic_in_the_session_stays_out_of_the_systems_callback() {
+        let current = Current::default();
+        *current.0.write().unwrap() = Some(Arc::new(Broken));
+        current.play();
+        assert_eq!(current.now(), Now::default());
     }
 
     #[test]
