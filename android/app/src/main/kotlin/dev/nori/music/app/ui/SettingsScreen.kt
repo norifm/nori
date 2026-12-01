@@ -478,8 +478,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             }
             "downloads" -> nav.downloads()
             "add-server" -> { vm.openLogin(null); editing = vm.newProfile() }
-            "backup" -> saveBackup.launch(dev.nori.music.ffi.backup.backupFileName())
-            "restore" -> openBackup.launch(arrayOf("*/*"))
+            "backup" -> saveBackup.launchPicker(dev.nori.music.ffi.backup.backupFileName())
+            "restore" -> openBackup.launchPicker(arrayOf("*/*"))
             // A page of its own inside this one (the lyrics sources), as the row names it.
             else -> when {
                 action.startsWith("page:") -> nav.settingsGroup(action.removePrefix("page:"))

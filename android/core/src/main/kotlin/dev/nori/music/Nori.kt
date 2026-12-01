@@ -136,7 +136,7 @@ class Nori private constructor(private val context: Context) {
     val downloads = Downloads(context, ::core, ::client, { analyses }, lazySources, settings)
     val dac = BitPerfect(context)
     private val pluginScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
-    val outputs = Outputs(context, settings.core, { name, connected -> pluginScope.launch { plugins.device(name, connected) } }) { plugins.hears(dev.nori.music.ffi.plugins.Hook.DEVICE_CONNECTED) }
+    val outputs = Outputs(context, settings.core, { name, connected -> pluginScope.launch { logged("plugins: output $name") { plugins.device(name, connected) } } }) { plugins.hears(dev.nori.music.ffi.plugins.Hook.DEVICE_CONNECTED) }
     val widgets = dev.nori.music.playback.PlacedWidgets(context)
     /** A player for a plugin's looping sleeve; the screen's view model makes one when it first shows one. [onFailed] gets an HTTP status. */
     fun motionPlayer(onFailed: (Int) -> Unit) = dev.nori.music.playback.MotionPlayer(context, http, sources, onFailed)
@@ -282,7 +282,7 @@ class Nori private constructor(private val context: Context) {
      * app comes to the front and as a profile opens. Only files new or changed are read; nothing polls.
      */
     fun rescan() {
-        if (settings.value.loggedIn) pluginScope.launch { if (core.anyRescans()) runCatching { library.sync() } }
+        if (settings.value.loggedIn) pluginScope.launch { logged("rescan") { if (core.anyRescans()) library.sync() } }
     }
 
     /**
@@ -377,7 +377,7 @@ class Nori private constructor(private val context: Context) {
     fun signedIn(r: dev.nori.music.ffi.SignInResult) {
         if (r is dev.nori.music.ffi.SignInResult.SignedIn) accountProfile()?.let {
             updateServer(it.copy(user = r.name))
-            pluginScope.launch { keepAccountPicture() }
+            pluginScope.launch { logged("account picture") { keepAccountPicture() } }
         }
     }
 

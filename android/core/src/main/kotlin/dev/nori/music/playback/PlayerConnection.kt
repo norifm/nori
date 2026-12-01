@@ -811,12 +811,12 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     fun sleep(minutes: Int, endOfTrack: Boolean = false, songs: Int = 0) = with { c ->
         c.sendCustomCommand(SessionCommand(PlaybackService.CMD_SLEEP, Bundle.EMPTY), Bundle().apply {
             putInt(PlaybackService.ARG_MINUTES, minutes); putBoolean(PlaybackService.ARG_END_OF_TRACK, endOfTrack); putInt(PlaybackService.ARG_SONGS, songs)
-        }).addListener({ _state.value = _state.value.copy(sleep = nori.session.sleep()) }, MoreExecutors.directExecutor())
+        }).addListener({ dev.nori.music.logged("sleep timer") { _state.value = _state.value.copy(sleep = nori.session.sleep()) } }, MoreExecutors.directExecutor())
     }
     init {
         scope.launch {
             kotlinx.coroutines.flow.combine(nori.remotes.mirror, nori.remotes.jamPlaying, nori.remotes.jamControls) { m, host, jam -> m?.let { Triple(it, false, null) } ?: host?.let { Triple(it, true, jam) } }
-                .collect { mirrored(it?.first, it?.second == true, it?.third) }
+                .collect { dev.nori.music.logged("remote mirror") { mirrored(it?.first, it?.second == true, it?.third) } }
         }
     }
 

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import dev.nori.music.logged
 
 /** What paying is doing: nothing, asking the service, or a payment for the screen to take. */
 sealed interface Paying {
@@ -37,7 +38,7 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
     private val southern = dev.nori.music.ffi.look.southern(java.util.TimeZone.getDefault().id)
 
     val stamps: StateFlow<List<Stamp>> = nori.settings.prefs
-        .map { dev.nori.music.ffi.supportStamps(it.support.paid, southern) }
+        .map { logged("support stamps") { dev.nori.music.ffi.supportStamps(it.support.paid, southern) } ?: emptyList() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** The season a payment made now is stamped in: the kanji the book's empty place shows. */
@@ -64,7 +65,7 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
     private val other = MutableStateFlow(first.other)
 
     /** What is chosen and what it comes to (the core's `support_choice`). */
-    val choice: StateFlow<SupportChoice> = combine(currency, cadence, pick, other) { c, k, p, o -> dev.nori.music.ffi.supportChoice(c, k, p, o) }
+    val choice: StateFlow<SupportChoice> = combine(currency, cadence, pick, other) { c, k, p, o -> logged("support choice") { dev.nori.music.ffi.supportChoice(c, k, p, o) } ?: first }
         .stateIn(viewModelScope, SharingStarted.Eagerly, first)
 
     val allCurrencies: List<SupportCurrency> get() = currencies
@@ -81,7 +82,7 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
     /** Asks the service what this app has paid: when the page opens and after a payment. */
     fun refresh() {
         viewModelScope.launch {
-            runCatching { lifted { nori.client.supportRefresh() } }.onSuccess { c -> c?.let(nori.settings::took) }
+            runCatching { lifted { nori.client.supportRefresh() } }.onSuccess { c -> logged("support paid") { c?.let(nori.settings::took) } }
         }
     }
 
@@ -93,7 +94,7 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
         _paying.value = Paying.Starting
         viewModelScope.launch {
             _paying.value = runCatching { lifted { nori.client.supportStart(c.currency.code, amount, c.cadence, PayIn.APP, southern) } }.fold(
-                { s -> s.change?.let(nori.settings::took); Paying.Take(s.payment, c.currency.code) },
+                { s -> logged("support paid") { s.change?.let(nori.settings::took) }; Paying.Take(s.payment, c.currency.code) },
                 { e -> Paying.Failed(e.said ?: e.javaClass.simpleName, (e as? dev.nori.music.net.HttpStatusException)?.status == 409) },
             )
         }

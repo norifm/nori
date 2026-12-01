@@ -157,7 +157,9 @@ class PluginHost(
 
     /** The screen's on and off while a plugin's timer needs them (registered only then). */
     private val screen = object : android.content.BroadcastReceiver() {
-        override fun onReceive(c: android.content.Context, intent: android.content.Intent) = plugins.screen(intent.action == android.content.Intent.ACTION_SCREEN_ON)
+        override fun onReceive(c: android.content.Context, intent: android.content.Intent) {
+            dev.nori.music.logged("plugins: screen") { plugins.screen(intent.action == android.content.Intent.ACTION_SCREEN_ON) }
+        }
     }
 
     private val client = object : Client {

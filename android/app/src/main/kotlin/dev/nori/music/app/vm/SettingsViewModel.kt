@@ -3,6 +3,7 @@ package dev.nori.music.app.vm
 import android.app.Application
 import androidx.lifecycle.viewModelScope
 import dev.nori.music.ffi.model.IngestStats
+import dev.nori.music.logged
 import dev.nori.music.net.said
 import dev.nori.music.playback.DacState
 import dev.nori.music.playback.DeviceSound
@@ -161,7 +162,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
      * `source_profile`).
      */
     val sourceProfiles: StateFlow<Map<String?, SavedServer>> = nori.settings.prefs
-        .map { p -> p.servers.map { it.id }.plus<String?>(null).associateWith { dev.nori.music.ffi.settings.sourceProfile(p.servers, p.activeServerId, it) } }
+        .map { p -> logged("source profiles") { p.servers.map { it.id }.plus<String?>(null).associateWith { dev.nori.music.ffi.settings.sourceProfile(p.servers, p.activeServerId, it) } } ?: emptyMap() }
         .map { all -> all.filterValues { it != null }.mapValues { it.value!! } }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyMap())
@@ -235,9 +236,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     val setupCovers: StateFlow<List<android.graphics.Bitmap>> = _setupCovers
 
     private fun loadSetupCovers() = viewModelScope.launch {
-        _setupCovers.value = withContext(Dispatchers.Default) {
-            dev.nori.music.ffi.settings.setupCovers().mapNotNull { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
-        }
+        _setupCovers.value = logged("setup covers") {
+            withContext(Dispatchers.Default) {
+                dev.nori.music.ffi.settings.setupCovers().mapNotNull { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+            }
+        } ?: return@launch
     }
 
     /** The next question; past the last, the first run is over. */
@@ -355,9 +358,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             step()
         } catch (e: dev.nori.music.ffi.backup.BackupException) {
             BackupUi.Failed(restore, e)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            if (e !is java.io.IOException && e !is SecurityException) throw e
-            dev.nori.music.NoriLog.w("backup file", e)
+            // The file (I/O, a permission taken back), or the core failing outright.
+            dev.nori.music.NoriLog.w("backup", e)
             BackupUi.Failed(restore, null)
         }
     }
@@ -366,6 +371,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun act(action: String, onDownload: ((DownloadSubmission) -> Unit)?) {
         when (action) {
             "sync-library" -> syncLibrary()
+            // [Downloads.submit] catches what queueing throws, in the result.
             "download-library" -> viewModelScope.launch {
                 val result = nori.downloads.downloadLibrary()
                 onDownload?.invoke(result)
@@ -419,7 +425,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun changelogSeen() { _changelog.value = null }
 
     /** Applies "Space for streamed music" at once instead of at the next track. */
-    fun applyCacheLimit() = viewModelScope.launch(Dispatchers.IO) { nori.applyCacheLimit() }
+    fun applyCacheLimit() = viewModelScope.launch(Dispatchers.IO) { logged("cache limit") { nori.applyCacheLimit() } }
 
     // ---- storage ----
 
@@ -428,6 +434,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Measures what is on the phone; the caches answer from their index, the rest is weighed. */
     fun refreshStorage() = viewModelScope.launch(Dispatchers.IO) {
+        // Weighed again later; what showed stays, no longer busy.
+        logged("storage") { weighStorage() } ?: _storage.update { it.copy(busy = false) }
+    }
+
+    private fun weighStorage() {
         val app = getApplication<Application>()
         // Which files are the index is the core's rule; weighing them is the file system's.
         val files = app.filesDir.listFiles().orEmpty()
@@ -450,14 +461,14 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Empties the streamed-music cache; downloads, covers and the index stay. */
     fun clearStreamCache() = viewModelScope.launch(Dispatchers.IO) {
         _storage.update { it.copy(busy = true) }
-        nori.sources.clearStream()
+        logged("clearing the stream cache") { nori.sources.clearStream() }
         refreshStorage()
     }
 
     /** Empties the cover cache; pictures are fetched again as they are shown. */
     fun clearCovers() = viewModelScope.launch(Dispatchers.IO) {
         _storage.update { it.copy(busy = true) }
-        dev.nori.music.data.CoverLoader.get(getApplication()).clearDisk()
+        logged("clearing the covers") { dev.nori.music.data.CoverLoader.get(getApplication()).clearDisk() }
         refreshStorage()
     }
 
@@ -496,19 +507,19 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** The music goes to [target], from whatever played it. */
     fun castTo(target: dev.nori.music.ffi.plugins.CastTarget) {
-        viewModelScope.launch { nori.plugins.castTo(target) }
+        viewModelScope.launch { logged("cast to ${target.name}") { nori.plugins.castTo(target) } }
     }
 
     /** The music comes back to this phone: the plugin casting ends its cast. */
     fun endCast() {
-        viewModelScope.launch { nori.plugins.castButton(dev.nori.music.ffi.plugins.CastButton.STOP) }
+        viewModelScope.launch { logged("ending the cast") { nori.plugins.castButton(dev.nori.music.ffi.plugins.CastButton.STOP) } }
     }
 
     /** The installed plugins, for a plugin kind's about. */
     val pluginCards = nori.plugins.cards
 
     init {
-        viewModelScope.launch { nori.plugins.refresh() }
+        viewModelScope.launch { logged("plugins refresh") { nori.plugins.refresh() } }
     }
 
     /**
@@ -518,13 +529,13 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
      */
     val profileWait: StateFlow<dev.nori.music.ffi.ProfileWait?> =
         combine(prefs.map { it.server to it.pluginsOff }.distinctUntilChanged(), nori.plugins.cards, nori.plugins.providers) { (server, _), _, _ -> server }
-            .map { server -> server?.let { withContext(Dispatchers.IO) { nori.plugins.kinds.waits(it) } } }
+            .map { server -> server?.let { logged("profile wait") { withContext(Dispatchers.IO) { nori.plugins.kinds.waits(it) } } } }
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** What each saved profile that doesn't open here waits for, by its id: a list shows those unavailable. */
     val profileWaits: StateFlow<Map<String, dev.nori.music.ffi.ProfileWait>> =
         combine(prefs.map { it.servers to it.pluginsOff }.distinctUntilChanged(), nori.plugins.cards, nori.plugins.providers) { (servers, _), _, _ -> servers }
-            .map { servers -> withContext(Dispatchers.IO) { servers.mapNotNull { s -> nori.plugins.kinds.waits(s)?.let { s.id to it } }.toMap() } }
+            .map { servers -> logged("profile waits") { withContext(Dispatchers.IO) { servers.mapNotNull { s -> nori.plugins.kinds.waits(s)?.let { s.id to it } }.toMap() } } ?: emptyMap() }
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     init {
@@ -532,18 +543,18 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch {
             var waited = false
             profileWait.collect { wait ->
-                if (waited && wait == null) prefs.value.server?.let(nori::activate)
+                if (waited && wait == null) logged("opening the profile") { prefs.value.server?.let(nori::activate) }
                 waited = wait != null
             }
         }
     }
 
     /** Whether the add form [p] can be sent (its provider's say). */
-    suspend fun serverReady(p: SavedServer): Boolean = withContext(Dispatchers.IO) { nori.plugins.kinds.serverReady(p) }
+    suspend fun serverReady(p: SavedServer): Boolean = logged("server ready") { withContext(Dispatchers.IO) { nori.plugins.kinds.serverReady(p) } } ?: false
 
     /** Whether a [kind] sign-in page showing [address], holding [cookies], is done (its provider's say). */
     suspend fun signInDone(kind: dev.nori.music.ffi.settings.ServerKind, address: String, cookies: String): Boolean =
-        withContext(Dispatchers.IO) { nori.plugins.kinds.signInDone(kind, address, cookies) }
+        logged("sign-in done") { withContext(Dispatchers.IO) { nori.plugins.kinds.signInDone(kind, address, cookies) } } ?: false
 
     private val _account = MutableStateFlow(AccountUi())
     val account: StateFlow<AccountUi> = _account
@@ -574,12 +585,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         mine = nori.signInWithCode { event ->
             viewModelScope.launch {
                 if (code !== mine) return@launch
-                if (event is dev.nori.music.ffi.SignInEvent.Answered) {
+                if (event is dev.nori.music.ffi.SignInEvent.Answered) logged("code sign-in") {
                     nori.signedIn(event.result)
                     val account = nori.account()
                     _account.update { it.copy(account = account) }
                 }
-                signInOn(event)
+                logged("code sign-in step") { signInOn(event) }
             }
         }
         code = mine
@@ -598,7 +609,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     // A provider's plugin asks for its sign-in page (its `sign-in.open`): the page opens at that address.
     init {
         viewModelScope.launch {
-            nori.plugins.signIns.collect { (_, url) -> signInOn(dev.nori.music.ffi.SignInEvent.Open(url)) }
+            nori.plugins.signIns.collect { (_, url) -> logged("plugin sign-in page") { signInOn(dev.nori.music.ffi.SignInEvent.Open(url)) } }
         }
     }
 
@@ -609,8 +620,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch {
             nori.reportedRules.collect { reported ->
                 if (reported != null) {
-                    nori.signInDue(null)?.let(::signInOn)
-                    nori.keepAccountPicture()
+                    logged("sign-in due") { nori.signInDue(null)?.let(::signInOn) }
+                    logged("account picture") { nori.keepAccountPicture() }
                 }
             }
         }
@@ -619,7 +630,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** The ended session's offer no longer comes back at start. */
     fun stopReminding() {
         signInOn(dev.nori.music.ffi.SignInEvent.Close)
-        viewModelScope.launch { nori.stopReminding() }
+        viewModelScope.launch { logged("stop reminding") { nori.stopReminding() } }
     }
 
     /** One at a time, off the main thread: a client apart opens the database. */
@@ -639,6 +650,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch {
             val account = runCatching { nori.account() }.getOrNull()
             _account.update { it.copy(account = account) }
+            // Its own reads are caught: the page's state alone.
             if (account == dev.nori.music.ffi.AccountState.SIGNED_IN) readIdentities()
         }
     }
@@ -662,10 +674,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun signIn(answer: String) {
         if (!signInOn(dev.nori.music.ffi.SignInEvent.Sent)) return
         viewModelScope.launch {
-            val r = nori.signIn(answer)
-            val account = nori.account()
-            _account.update { it.copy(account = account, flow = dev.nori.music.ffi.signInFlowOn(it.flow, dev.nori.music.ffi.SignInEvent.Answered(r)).flow) }
-            if (account == dev.nori.music.ffi.AccountState.SIGNED_IN) readIdentities()
+            val r = logged("sign-in") { nori.signIn(answer) } ?: dev.nori.music.ffi.SignInResult.Unreachable("")
+            logged("sign-in answer") {
+                val account = runCatching { nori.account() }.getOrNull()
+                _account.update { it.copy(account = account, flow = dev.nori.music.ffi.signInFlowOn(it.flow, dev.nori.music.ffi.SignInEvent.Answered(r)).flow) }
+                if (account == dev.nori.music.ffi.AccountState.SIGNED_IN) readIdentities()
+            }
         }
     }
 
@@ -681,7 +695,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun openSignInPage() { signInOn(dev.nori.music.ffi.SignInEvent.Open(null)) }
 
     /** Opens the provider's first way to sign in elsewhere (its code or its page), from the offer. */
-    fun openSignIn() = viewModelScope.launch { nori.signInOpen()?.let(::signInOn) }
+    fun openSignIn() = viewModelScope.launch { logged("sign-in offer") { nori.signInOpen()?.let(::signInOn) } }
 
     /** The code step, or a new code there. */
     fun signInWithCode() { signInOn(dev.nori.music.ffi.SignInEvent.Code) }
@@ -718,18 +732,18 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun chooseKind(kind: dev.nori.music.ffi.settings.ServerKind, profile: () -> SavedServer) {
         viewModelScope.launch {
             val info = providers.map { all -> all.firstOrNull { it.kind == kind } }.filterNotNull().first()
-            if (addOn(dev.nori.music.ffi.AddEvent.Chose(info)) == dev.nori.music.ffi.AddDo.Connect) login(profile())
+            logged("choosing $kind") { if (addOn(dev.nori.music.ffi.AddEvent.Chose(info)) == dev.nori.music.ffi.AddDo.Connect) login(profile()) }
         }
     }
 
     fun login(profile: SavedServer, afterAdding: dev.nori.music.ffi.AfterAdding = dev.nori.music.ffi.AfterAdding.REMIND) {
         if (_add.value.send is dev.nori.music.ffi.AddSend.Sending) return
         viewModelScope.launch {
-            val (ready, adds) = withContext(Dispatchers.IO) {
-                nori.plugins.kinds.serverReady(profile) to nori.plugins.kinds.addsProfile(prefs.value.serverList(), profile)
-            }
-            if (addOn(dev.nori.music.ffi.AddEvent.Send(ready, afterAdding.takeIf { adds })) !is dev.nori.music.ffi.AddDo.Send) return@launch
             try {
+                val (ready, adds) = withContext(Dispatchers.IO) {
+                    nori.plugins.kinds.serverReady(profile) to nori.plugins.kinds.addsProfile(prefs.value.serverList(), profile)
+                }
+                if (addOn(dev.nori.music.ffi.AddEvent.Send(ready, afterAdding.takeIf { adds })) !is dev.nori.music.ffi.AddDo.Send) return@launch
                 val accepted = nori.login(profile)
                 // Signed in to from a profile's Edit page: a source of that profile, which stays in use.
                 sourceFor?.let { to -> nori.sourcesChanged(dev.nori.music.ffi.settings.serversSourceAdded(prefs.value.serverList(), to, accepted)) }
@@ -740,9 +754,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                 nori.signInDue(added)?.let(::signInOn)
                 if (_welcome.value.page == dev.nori.music.ffi.WelcomePage.SigningIn) welcomeOn(dev.nori.music.ffi.WelcomeEvent.Added(profile.kind))
                 _added.tryEmit(Unit)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                dev.nori.music.NoriLog.w("adding a profile", e)
                 val message = if (e is CertException) say.certError(e) else describeConnectionError(e)
-                addOn(dev.nori.music.ffi.AddEvent.Refused(message))
+                logged("the add form") { addOn(dev.nori.music.ffi.AddEvent.Refused(message)) }
             }
         }
     }
@@ -804,7 +821,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         _scrobblerAdd.value = ScrobblerAdd(busy = true, approval = approval)
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { nori.signInScrobbler(form.copy(approved = approval?.token.orEmpty())) } }
-                .onSuccess { a -> _scrobblerAdd.value = ScrobblerAdd(); putScrobbler(profile, a); added() }
+                .onSuccess { a -> _scrobblerAdd.value = ScrobblerAdd(); logged("keeping the scrobbler") { putScrobbler(profile, a) }; added() }
                 .onFailure { e -> _scrobblerAdd.value = ScrobblerAdd(failed = dev.nori.music.net.Failures.describe(e), approval = approval) }
         }
     }
@@ -860,7 +877,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     private val _folders = MutableStateFlow<List<MusicFolder>>(emptyList())
     val musicFolders: StateFlow<List<MusicFolder>> = _folders
-    fun loadMusicFolders() = viewModelScope.launch { runCatching { nori.library.musicFolders() }.onSuccess { _folders.value = it } }
+    fun loadMusicFolders() = viewModelScope.launch { logged("music folders") { nori.library.musicFolders() }?.let { _folders.value = it } }
 
     fun logout() = nori.logout()
 
@@ -938,6 +955,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         if (!step.watch) {
             touchWatch?.cancel(); touchWatch = null
         } else if (touchWatch == null) {
+            // Waits for a change of its own flows; nothing here throws.
             touchWatch = viewModelScope.launch {
                 merge(prefs.drop(1).map { }, nori.settings.effects.map { }).first()
                 touchWatch = null
@@ -959,7 +977,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     val currentOutput: StateFlow<String> = nori.outputs.current
 
     init { refreshProfiles() }
-    private fun refreshProfiles() = viewModelScope.launch { devices.refresh() }
+    private fun refreshProfiles() = viewModelScope.launch { logged("sound profiles") { devices.refresh() } }
 
     /** Every output seen, the one playing now first, each with the sound it gets. */
     val deviceRows: StateFlow<List<DeviceRow>> = combine(nori.outputs.known, currentOutput, profiles, devices.quiet, ::deviceRowsOf)
@@ -968,7 +986,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** The rows are the core's (nori_player::device::rows); their words are Say's, made once per change of the list. */
     private fun deviceRowsOf(known: List<String>, current: String, profiles: List<SoundProfile>, quiet: List<String>): List<DeviceRow> =
-        deviceRows(known, current, profiles, quiet).map { r ->
+        (logged("device rows") { deviceRows(known, current, profiles, quiet) } ?: emptyList()).map { r ->
             val choice = when (r.choice) {
                 ChoiceKind.AUTOMATIC -> DeviceSound.Choice.Automatic
                 ChoiceKind.QUIET -> DeviceSound.Choice.Quiet
@@ -1000,7 +1018,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         try {
             devices.assign(output, choice, currentOutput.value)
             onDone()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("device sound", e)
             _assignError.value = describeConnectionError(e)
         } finally {
             _assigning.value = null
@@ -1011,8 +1032,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Takes a device out of the list, with whatever was chosen for it. */
     fun forgetDevice(output: String) = viewModelScope.launch {
-        devices.forget(output)
-        nori.outputs.forget(output)
+        logged("forgetting $output") {
+            devices.forget(output)
+            nori.outputs.forget(output)
+        }
     }
 
     /** What to say about the device that just connected; only while it is still the one playing. */
@@ -1034,10 +1057,13 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         when (val src = n.source) {
             is dev.nori.music.ffi.devices.CurveNotice.Offer -> try {
                 devices.accept(src)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                dev.nori.music.NoriLog.w("AutoEQ offer", e)
                 _autoEq.update { it.copy(task = AutoEqTask.Failed(describeConnectionError(e))) }
             }
-            is dev.nori.music.ffi.devices.CurveNotice.Applied -> devices.undo(src)
+            is dev.nori.music.ffi.devices.CurveNotice.Applied -> logged("AutoEQ undo") { devices.undo(src) }
         }
     }
 
@@ -1073,7 +1099,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         try {
             val n = withContext(Dispatchers.IO) { nori.client.autoeqUpdate(true, nori.http.metered) }
             _autoEq.value = AutoEqUi().counted(n ?: withContext(Dispatchers.IO) { nori.core.autoeqCount() })
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("AutoEQ list", e)
             // The list held before stays.
             _autoEq.update { it.copy(task = AutoEqTask.Failed(describeConnectionError(e))) }
         }
@@ -1109,7 +1138,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             }
             withContext(Dispatchers.IO) { import(text) }
             _autoEq.update { it.copy(task = AutoEqTask.Applied(entry.name)) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("AutoEQ curve", e)
             _autoEq.update { it.copy(task = AutoEqTask.Failed(describeConnectionError(e))) }
         }
     }
@@ -1124,7 +1156,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             try {
                 nori.library.sync()
                 _sync.value = SyncUi(indexed = nori.library.indexSize())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _sync.update { it.copy(running = false) }
+                throw e
             } catch (e: Exception) {
+                dev.nori.music.NoriLog.w("library sync", e)
                 _sync.update { it.copy(running = false, error = e.said) }
             }
         }

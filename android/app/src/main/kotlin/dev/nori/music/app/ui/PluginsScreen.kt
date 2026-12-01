@@ -235,7 +235,7 @@ fun PluginBrowser(vm: PluginsViewModel, pages: PluginPages) {
     LaunchedEffect(Unit) { vm.loadOffers() }
     Column(Modifier.fillMaxSize()) {
         LargeTitle(say.pluginsGet, trailing = {
-            GlyphButton(Iconoir.FolderPlus, say.pluginsInstallFile, Modifier.testTag("plugin-install-file")) { pick.launch(arrayOf("*/*")) }
+            GlyphButton(Iconoir.FolderPlus, say.pluginsInstallFile, Modifier.testTag("plugin-install-file")) { pick.launchPicker(arrayOf("*/*")) }
             GlyphButton(Iconoir.Server, say.pluginRepos, Modifier.testTag("plugin-repos"), onClick = pages.repos)
         })
         SearchField(query, vm::search, say.pluginsSearch, Modifier.padding(horizontal = Space.gutter, vertical = 8.dp), testTag = "plugin-search")

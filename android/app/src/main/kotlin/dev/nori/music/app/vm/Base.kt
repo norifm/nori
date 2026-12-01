@@ -104,6 +104,7 @@ class Pager(private val scope: CoroutineScope) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                NoriLog.w("page read", e)
                 pages.failed(page)
             }
         }

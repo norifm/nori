@@ -218,7 +218,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
     /** The table's counts, from the core's memory of it: nothing is read or copied, however many songs it holds. */
     private fun publish() {
         val c = core
-        val n = c.downloadCounts()
+        val n = dev.nori.music.logged("download counts") { c.downloadCounts() } ?: return
         _state.value = DownloadState(n.done.toInt(), n.pending.toInt(), c, n.version.toLong(), ::songs, ::ids)
     }
 
@@ -441,7 +441,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
      * loses its progress. Runs on the main thread, the only one that applies them.
      */
     private fun refreshMarks(failed: ItemKey? = null, failure: DownloadFailure? = null) {
-        val m = core.downloadMarksChanged()
+        val m = dev.nori.music.logged("download marks") { core.downloadMarksChanged() } ?: return
         if (m.ids.isEmpty()) return
         val next = HashMap(_marks.value)
         for (i in m.ids.indices) {
@@ -473,6 +473,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
 
     /** Applies automatic changes to kept playlists. */
     fun kept(change: KeptChange) {
+        // [submit] catches what queueing throws.
         watcher.launch { submit { applyKept(change) } }
     }
 

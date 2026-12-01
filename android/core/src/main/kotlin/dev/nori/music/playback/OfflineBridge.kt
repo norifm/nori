@@ -82,11 +82,13 @@ class OfflineBridge(
 
     /** The core's edit, asked off the main thread and made here; once the queue is back nothing is watched. */
     private fun edited(ask: suspend () -> QueueEdit?) = scope.launch {
-        val edit = withContext(Dispatchers.IO) { runCatching { ask() }.getOrNull() } ?: return@launch
-        apply(edit)
-        if (!session.playlistBridgeState().bridging) {
-            Log.i(TAG, "resumed the parked queue")
-            stopWatching()
+        val edit = dev.nori.music.logged("bridge: asking") { withContext(Dispatchers.IO) { ask() } } ?: return@launch
+        dev.nori.music.logged("bridge: applying") {
+            apply(edit)
+            if (!session.playlistBridgeState().bridging) {
+                Log.i(TAG, "resumed the parked queue")
+                stopWatching()
+            }
         }
     }
 

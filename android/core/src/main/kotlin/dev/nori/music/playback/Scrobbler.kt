@@ -20,6 +20,6 @@ class Scrobbler(private val nori: Nori, private val scope: CoroutineScope) {
         val wall = System.currentTimeMillis()
         val send = nori.session.scrobbleTrack(id, why, playing, SystemClock.elapsedRealtime(), wall, java.util.TimeZone.getDefault().getOffset(wall))
         if (send.counted == null && send.playing == null) return
-        scope.launch(Dispatchers.IO) { nori.client.scrobble(send) }
+        scope.launch(Dispatchers.IO) { dev.nori.music.logged("scrobble") { nori.client.scrobble(send) } }
     }
 }

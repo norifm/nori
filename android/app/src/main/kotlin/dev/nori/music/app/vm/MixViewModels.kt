@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import dev.nori.music.logged
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -103,7 +104,7 @@ private fun Nori.favouritesHanded(): Flow<Unit> = library.starsVersion.flatMapLa
 
 /** The "For you" row: favourites first, then the mixes the core draws from the index and the listening history. */
 class MixesViewModel(app: Application) : NoriViewModel(app) {
-    private fun warm() = viewModelScope.launch { MixStore.warm(nori) }
+    private fun warm() = viewModelScope.launch { logged("mixes warm") { MixStore.warm(nori) } }
 
     private fun initial(taste: Boolean): List<MixCard> =
         MixStore.lastCards?.takeIf { it.first == nori.settings.value.activeServerId && it.second == taste }?.third
@@ -113,15 +114,16 @@ class MixesViewModel(app: Application) : NoriViewModel(app) {
     // the covers arrive later (the tile cross-fades to them).
     val cards: StateFlow<List<MixCard>> = combine(
         nori.favouritesHanded()
-            .catch { withContext(Dispatchers.IO) { nori.core.mixFavourites(emptyList()) }; emit(Unit) }
+            .catch { logged("mix favourites") { withContext(Dispatchers.IO) { nori.core.mixFavourites(emptyList()) } }; emit(Unit) }
             .onStart { emit(Unit) },
         // The mixes are the taste model's: switched off, it draws nothing and offers only favourites.
         nori.settings.effective.map { it.tasteModel }.distinctUntilChanged().onEach { if (it) warm() },
         MixStore.version,
     ) { _, taste, _ ->
         val server = nori.settings.value.activeServerId
-        withContext(Dispatchers.IO) { nori.core.mixCards(taste) }.map { card(it) }
-            .also { MixStore.lastCards = Triple(server, taste, it) }
+        // The row as it was when the core can't draw it now.
+        logged("mix cards") { withContext(Dispatchers.IO) { nori.core.mixCards(taste) } }?.map { card(it) }
+            ?.also { MixStore.lastCards = Triple(server, taste, it) } ?: initial(taste)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial(nori.settings.effective.value.tasteModel))
 }
 
@@ -133,11 +135,11 @@ class MixViewModel(app: Application) : NoriViewModel(app) {
     fun open(id: String) {
         if (this.id.value == id) return
         this.id.value = id
-        if (id != FAVOURITES_MIX) viewModelScope.launch { MixStore.ensure(nori, id) }
+        if (id != FAVOURITES_MIX) viewModelScope.launch { logged("mix $id") { MixStore.ensure(nori, id) } }
     }
 
     /** Another draw of the same mix. */
-    fun refresh() { id.value?.let { viewModelScope.launch { MixStore.ensure(nori, it, again = true) } } }
+    fun refresh() { id.value?.let { viewModelScope.launch { logged("mix $it again") { MixStore.ensure(nori, it, again = true) } } } }
 
     val ui: StateFlow<Load<MixPage>> = id.filterNotNull().flatMapLatest { id ->
         val changes: Flow<Any> = if (id == FAVOURITES_MIX) nori.favouritesHanded() else MixStore.version

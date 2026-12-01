@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.mapNotNull
+import dev.nori.music.logged
 
 class PlayerViewModel(app: Application) : NoriViewModel(app) {
     private val player = nori.player
@@ -108,15 +110,17 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     fun nudgeLyrics(song: dev.nori.music.ffi.model.ItemKey, dir: Int) {
         val found = lyrics.value.wordsOf(song) ?: return
         viewModelScope.launch {
-            val retimed = nori.library.lyricsNudge(song, found, dir)
-            val pick = LyricsPick(retimed.lyrics, retimed.source)
-            if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { lyricsHeard.retimed(song, pick) }) lyricsRetimed.tryEmit(LyricsNow.Shown(song, pick))
+            logged("lyrics nudge") {
+                val retimed = nori.library.lyricsNudge(song, found, dir)
+                val pick = LyricsPick(retimed.lyrics, retimed.source)
+                if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { lyricsHeard.retimed(song, pick) }) lyricsRetimed.tryEmit(LyricsNow.Shown(song, pick))
+            }
         }
     }
 
     /** The lyrics view came in sight ([open]) or left it: the core warms the songs ahead's lyrics only while one is. */
     fun lyricsView(open: Boolean) {
-        nori.client.lyricsView(open)
+        logged("lyrics view") { nori.client.lyricsView(open) }
         if (open) viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { nori.client.lyricsPrefetch() } }
     }
 
@@ -140,7 +144,7 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
                     throw e
                 }
                 lyricsHeard.ended(id, end)?.let { emit(it) }
-            }
+            }.catch { dev.nori.music.NoriLog.w("lyrics", it) }
         }.flowOn(kotlinx.coroutines.Dispatchers.IO)
 
     /** A plugin's sleeve paired with the song it belongs to, so a replayed value is never shown on another song. */
@@ -176,7 +180,7 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
      */
     /** The player is on screen and the app in front, or not: plugins' while-visible timers run only then. */
     fun playerShown(shown: Boolean) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { nori.plugins.playerShown(shown) }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { logged("plugins: player shown") { nori.plugins.playerShown(shown) } }
     }
 
     fun warmArtwork(song: dev.nori.music.ffi.model.Song, posterSize: Int): kotlinx.coroutines.Job = viewModelScope.launch {
@@ -184,9 +188,11 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         val art = runCatching { nori.plugins.artwork(song) }.getOrNull()
         warm = Warmed(song.key, art)
         val shown = art ?: return@launch
-        val picture = if (shown.looping) shown.poster?.replace("{size}", posterSize.toString()) else shown.url
-        picture?.let { dev.nori.music.data.CoverLoader.get(getApplication()).prefetch(it) }
-        if (shown.looping) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { motion.warm(shown.url) }
+        logged("warming artwork") {
+            val picture = if (shown.looping) shown.poster?.replace("{size}", posterSize.toString()) else shown.url
+            picture?.let { dev.nori.music.data.CoverLoader.get(getApplication()).prefetch(it) }
+            if (shown.looping) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { motion.warm(shown.url) }
+        }
     }
 
     /**
@@ -197,7 +203,7 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         nori.motionPlayer { status ->
             val song = state.value.current ?: return@motionPlayer
             val shown = artwork.value?.takeIf { it.song == song.key }?.artwork ?: return@motionPlayer
-            viewModelScope.launch { nori.plugins.artworkFailed(shown, song, status) }
+            viewModelScope.launch { logged("plugins: artwork failed") { nori.plugins.artworkFailed(shown, song, status) } }
         }
     }
     private val motion by motionLazy
@@ -243,7 +249,7 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch {
             state
                 .distinctUntilChanged { a, b -> a.queue === b.queue && a.index == b.index && a.previousIndex == b.previousIndex && a.nextIndex == b.nextIndex }
-                .map { s -> nori.core.coversAround(s.index, s.previousIndex, s.nextIndex, nori.client.coversAhead()) }
+                .mapNotNull { s -> logged("covers around") { nori.core.coversAround(s.index, s.previousIndex, s.nextIndex, nori.client.coversAhead()) } }
                 .distinctUntilChanged()
                 .collect { around ->
                     _coversNear.value = around.near
@@ -251,10 +257,12 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
                     // skip lands on a picture that is already there. The ones further out onto the disk
                     // only, as the server sent them: decoded they held a megabyte or two each, ten either
                     // way, and a skip that far is a disk read away.
-                    val loader = dev.nori.music.data.CoverLoader.get(getApplication<Application>())
-                    for (want in around.wants) {
-                        val url = nori.library.coverUrl(want.id, want.size.toInt()) ?: continue
-                        if (want.id in around.near) loader.prefetch(url) else loader.warm(url)
+                    logged("covers ahead") {
+                        val loader = dev.nori.music.data.CoverLoader.get(getApplication<Application>())
+                        for (want in around.wants) {
+                            val url = nori.library.coverUrl(want.id, want.size.toInt()) ?: continue
+                            if (want.id in around.near) loader.prefetch(url) else loader.warm(url)
+                        }
                     }
                 }
         }

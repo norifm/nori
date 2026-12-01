@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import dev.nori.music.logged
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -124,17 +125,19 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
     init {
         // Music started, or the player came to show the offered song (another device's it controls, found
         // after the page asked): the page lets the offer go.
-        viewModelScope.launch { nori.player.state.collect { s -> if (_offer.value != null && !offered.still(s.current?.key, s.playing)) _offer.value = null } }
+        viewModelScope.launch { nori.player.state.collect { s -> if (_offer.value != null && logged("home offer") { offered.still(s.current?.key, s.playing) } == false) _offer.value = null } }
     }
 
     /** Asked each time the page comes into sight; a jam guest's Home is the host's, and the core offers nothing. */
     fun lookForOffer() {
         val asked = nori.player.state.value
         viewModelScope.launch {
-            _offer.value = withContext(Dispatchers.IO) {
-                val found = runCatching { nori.library.queueOffer(asked.playing, asked.current?.key) }.getOrNull()
-                val now = nori.player.state.value
-                found.takeIf { offered.found(found, now.current?.key, now.playing) }
+            _offer.value = logged("home offer") {
+                withContext(Dispatchers.IO) {
+                    val found = nori.library.queueOffer(asked.playing, asked.current?.key)
+                    val now = nori.player.state.value
+                    found.takeIf { offered.found(found, now.current?.key, now.playing) }
+                }
             }
         }
     }
@@ -144,9 +147,11 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
 
     fun dismissOffer() { closeOffer() }
 
-    private fun closeOffer(): dev.nori.music.ffi.library.QueueOffer? = offered.end()?.also {
-        _offer.value = null
-        nori.library.queueOfferDone(it)
+    private fun closeOffer(): dev.nori.music.ffi.library.QueueOffer? = logged("home offer") {
+        offered.end()?.also {
+            _offer.value = null
+            nori.library.queueOfferDone(it)
+        }
     }
 
     /**
@@ -299,9 +304,9 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
         _refreshing.value = true
         viewModelScope.launch {
             try {
-                runCatching { nori.library.dropCached(*homeRefreshDrops().toTypedArray()) }
+                logged("home refresh") { nori.library.dropCached(*homeRefreshDrops().toTypedArray()) }
                 refreshed.update { it + 1 }
-                if (nori.rules.indexed) runCatching { nori.library.sync() }
+                logged("home refresh sync") { if (nori.rules.indexed) nori.library.sync() }
             } finally {
                 _refreshing.value = false
             }

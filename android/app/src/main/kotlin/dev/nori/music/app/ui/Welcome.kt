@@ -225,7 +225,7 @@ private fun WelcomeRestore(vm: SettingsViewModel) {
     }
     val said = say.backup(backup, restore = true)
     Column(Modifier.padding(start = Space.gutter - 12.dp, top = 10.dp, bottom = 24.dp)) {
-        TextAction(say.restoreBackup, { open.launch(arrayOf("*/*")) }, Modifier.testTag("welcome-restore"), enabled = backup !is dev.nori.music.app.vm.BackupUi.Working)
+        TextAction(say.restoreBackup, { open.launchPicker(arrayOf("*/*")) }, Modifier.testTag("welcome-restore"), enabled = backup !is dev.nori.music.app.vm.BackupUi.Working)
         if (said != null) Text(
             said, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall,
             color = if (backup is dev.nori.music.app.vm.BackupUi.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,

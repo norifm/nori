@@ -369,7 +369,7 @@ private fun CertSheet(set: Boolean, close: () -> Unit, import: (android.net.Uri,
             TextAction(say.cancel, close, Modifier.testTag("cert-cancel"))
             TextAction(
                 if (set) say.replaceClientCert else say.importClientCert,
-                { pick.launch(arrayOf("application/x-pkcs12", "application/octet-stream", "*/*")) }, Modifier.testTag("cert-import"),
+                { pick.launchPicker(arrayOf("application/x-pkcs12", "application/octet-stream", "*/*")) }, Modifier.testTag("cert-import"),
             )
         }
     }

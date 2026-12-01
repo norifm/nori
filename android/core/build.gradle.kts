@@ -57,6 +57,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // NoriLog writes to logcat, which a JVM test has only as stubs.
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 // ---- Rust core -------------------------------------------------------------

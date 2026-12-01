@@ -202,7 +202,7 @@ class PlaybackService : MediaLibraryService() {
         if (now == metered) return
         metered = now
         // Onto Wi-Fi: the AutoEQ list is fetched if the core says it is due, and nothing happens otherwise.
-        if (!now) scope.launch { nori.keepAutoEqList() }
+        if (!now) scope.launch { dev.nori.music.logged("AutoEQ list") { nori.keepAutoEqList() } }
     }
 
     override fun onCreate() {
@@ -238,25 +238,27 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             // A device arriving or leaving changes what the audio chain may do (see applyAudio), whether or
             // not the user binds sound profiles to outputs.
-            nori.outputs.usb.collect { applyAudio(nori.settings.effective.value) }
+            nori.outputs.usb.collect { dev.nori.music.logged("usb output") { applyAudio(nori.settings.effective.value) } }
         }
         scope.launch {
             // The device's own sound (a bound profile or AutoEQ curve), or the sound from before it came back.
-            nori.outputs.current.collect { output -> nori.deviceSound.onOutput(output); pluginMoment() }
+            nori.outputs.current.collect { output -> dev.nori.music.logged("output $output") { nori.deviceSound.onOutput(output); pluginMoment() } }
         }
         applyAudio(nori.settings.effective.value)
         scope.launch {
             // What a change asks of the player is the core's call (settings_store.rs); the sound chain and
             // the planner's settings follow there by themselves, so a screen's setting costs nothing here.
             nori.settings.effects.collect { e ->
-                if (e and 1 != 0) applyAudio(nori.settings.effective.value)
-                // The sound chain's values alone (8), or the fades and high quality output (16): the player
-                // keeps its own and is handed them.
-                else if (e and (8 or 16) != 0) player.applySettings()
-                // The player puts each song's volume on its own samples; it only needs telling the settings changed.
-                if (e and 2 != 0) player.gainChanged()
-                // The player hands the planner the output's say itself, and asks again.
-                if (e and 4 != 0) player.replan()
+                dev.nori.music.logged("settings effect $e") {
+                    if (e and 1 != 0) applyAudio(nori.settings.effective.value)
+                    // The sound chain's values alone (8), or the fades and high quality output (16): the player
+                    // keeps its own and is handed them.
+                    else if (e and (8 or 16) != 0) player.applySettings()
+                    // The player puts each song's volume on its own samples; it only needs telling the settings changed.
+                    if (e and 2 != 0) player.gainChanged()
+                    // The player hands the planner the output's say itself, and asks again.
+                    if (e and 4 != 0) player.replan()
+                }
             }
         }
 
@@ -286,22 +288,22 @@ class PlaybackService : MediaLibraryService() {
             .cancel(androidx.media3.session.DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
         // A heart changed anywhere in the app (or by the notification itself) redraws the notification's heart.
         // A StateFlow: it emits only on a change, so this is idle while music plays untouched.
-        scope.launch { nori.library.starMarks.collect { refreshButtons() } }
+        scope.launch { nori.library.starMarks.collect { dev.nori.music.logged("notification buttons") { refreshButtons() } } }
         // A plugin started or stopped deciding the buttons, or says its answer changed: they are asked again.
-        scope.launch { kotlinx.coroutines.flow.merge(nori.plugins.decidesButtons, nori.plugins.buttonsChanged).collect { refreshButtons() } }
+        scope.launch { kotlinx.coroutines.flow.merge(nori.plugins.decidesButtons, nori.plugins.buttonsChanged).collect { dev.nori.music.logged("notification buttons") { refreshButtons() } } }
         // Controllable from the account's other devices while this runs and remote control is on (Remotes).
         nori.remotes.service = remotePlayer
         nori.remotes.engine = player
         nori.remotes.onGuestQueue = ::guestQueue
         // A jam guest's controls by its role: what the session, the notification and a car offer.
-        scope.launch { nori.remotes.jamControls.collect { player.offer(it) } }
-        scope.launch { nori.settings.effective.map { it.remoteControl }.distinctUntilChanged().collect { nori.remotes.serve(true) } }
+        scope.launch { nori.remotes.jamControls.collect { dev.nori.music.logged("jam controls") { player.offer(it) } } }
+        scope.launch { nori.settings.effective.map { it.remoteControl }.distinctUntilChanged().collect { dev.nori.music.logged("remote control") { nori.remotes.serve(true) } } }
         elsewhere = dev.nori.music.remote.RemoteDevicePlayer(this, nori)
-        scope.launch { nori.remotes.mirror.collect(::mirrored) }
-        scope.launch { nori.plugins.cast.collect(::casted) }
+        scope.launch { nori.remotes.mirror.collect { dev.nori.music.logged("remote mirror") { mirrored(it) } } }
+        scope.launch { nori.plugins.cast.collect { dev.nori.music.logged("plugin cast") { casted(it) } } }
         restoreQueue()
         // The player is up, with the plugins' layer: a crash from here on is no startup crash for safe mode.
-        scope.launch { nori.plugins.started() }
+        scope.launch { dev.nori.music.logged("plugins started") { nori.plugins.started() } }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
@@ -420,7 +422,7 @@ class PlaybackService : MediaLibraryService() {
             item?.let { observer?.song(it.mediaId) }
             item?.let { i ->
                 if (nori.session.deciding()) scope.launch {
-                    withContext(Dispatchers.IO) { nori.session.nowPlaying(i.key) }?.let { player.showAs(i.mediaId, it) }
+                    dev.nori.music.logged("now playing") { withContext(Dispatchers.IO) { nori.session.nowPlaying(i.key) }?.let { player.showAs(i.mediaId, it) } }
                 }
             }
             observer?.arrived(player.currentMediaItemIndex, reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO, player.shuffleModeEnabled)
@@ -560,7 +562,7 @@ class PlaybackService : MediaLibraryService() {
             Player.REPEAT_MODE_ONE -> dev.nori.music.ffi.plugins.Repeat.ONE
             else -> dev.nori.music.ffi.plugins.Repeat.OFF
         }
-        buttonsAsked = scope.launch { showButtons(nori.plugins.notificationButtons(item?.key, own, mode), own, repeat) }
+        buttonsAsked = scope.launch { dev.nori.music.logged("plugin notification buttons") { showButtons(nori.plugins.notificationButtons(item?.key, own, mode), own, repeat) } }
     }
 
     private fun showButtons(buttons: List<NotificationButton>, own: dev.nori.music.ffi.model.SessionButtons, repeat: Int) {
@@ -667,7 +669,7 @@ class PlaybackService : MediaLibraryService() {
                 is dev.nori.music.ffi.remote.Op.Replace -> controls.handed(op)
                 is dev.nori.music.ffi.remote.Op.Volume -> dev.nori.music.remote.Remotes.setVolume(this@PlaybackService, op.percent.toInt())
                 is dev.nori.music.ffi.remote.Op.CastTo -> scope.launch {
-                    nori.plugins.castTo(dev.nori.music.ffi.plugins.CastTarget(op.output.plugin, op.output.id, op.output.name, dev.nori.music.ffi.plugins.CastLook.SPEAKER))
+                    dev.nori.music.logged("remote cast") { nori.plugins.castTo(dev.nori.music.ffi.plugins.CastTarget(op.output.plugin, op.output.id, op.output.name, dev.nori.music.ffi.plugins.CastLook.SPEAKER)) }
                 }
                 is dev.nori.music.ffi.remote.Op.Shuffle -> controls.shuffleModeEnabled = op.on
                 is dev.nori.music.ffi.remote.Op.Repeat -> controls.repeatMode = op.mode.toInt()
@@ -910,14 +912,16 @@ class PlaybackService : MediaLibraryService() {
      * octo-fiesta download a provider track.
      */
     private fun fetchFill() = scope.launch {
-        val fresh = runCatching { nori.library.autofill() }.getOrNull() ?: dev.nori.music.ffi.Refill(emptyList(), null, null, null)
-        // Player work stays on this scope's main dispatcher.
-        if (nori.library.autofillArrived(fresh)) {
-            controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
+        val fresh = dev.nori.music.logged("autofill") { nori.library.autofill() } ?: dev.nori.music.ffi.Refill(emptyList(), null, null, null)
+        dev.nori.music.logged("autofill arrived") {
+            // Player work stays on this scope's main dispatcher.
+            if (nori.library.autofillArrived(fresh)) {
+                controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
+            }
+            // A next pressed at the end while these were on the way is taken now, if the user is still there
+            // and pressed it moments ago; a press the user has long since settled after is not.
+            if (nori.session.autofillLanded()) player.seekToNextMediaItem()
         }
-        // A next pressed at the end while these were on the way is taken now, if the user is still there
-        // and pressed it moments ago; a press the user has long since settled after is not.
-        if (nori.session.autofillLanded()) player.seekToNextMediaItem()
     }
 
     /**
@@ -926,21 +930,25 @@ class PlaybackService : MediaLibraryService() {
      * `queue_follow`), and the player takes the same change. A queue that played out meanwhile plays on.
      */
     private fun follow() = scope.launch {
-        val followed = runCatching { nori.library.queueFollow() }.getOrNull() ?: return@launch
-        val ended = player.playbackState == Player.STATE_ENDED
-        applyEdit(followed.edit)
-        if (ended) { player.seekToNextMediaItem(); player.prepare(); player.play() }
+        dev.nori.music.logged("queue follow") {
+            val followed = nori.library.queueFollow() ?: return@launch
+            val ended = player.playbackState == Player.STATE_ENDED
+            applyEdit(followed.edit)
+            if (ended) { player.seekToNextMediaItem(); player.prepare(); player.play() }
+        }
     }
 
     /** The queue played out: a plugin may say what plays now (the core's `Client::queue_ended`). */
     private fun queueEnded() = scope.launch {
-        val fresh = runCatching { nori.library.queueEnded() }.getOrNull() ?: return@launch
-        // Something else started meanwhile: that plays.
-        if (fresh.songs.isEmpty() || player.playbackState != Player.STATE_ENDED) return@launch
-        controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
-        player.seekToNextMediaItem()
-        player.prepare()
-        player.play()
+        dev.nori.music.logged("queue ended") {
+            val fresh = nori.library.queueEnded()
+            // Something else started meanwhile: that plays.
+            if (fresh.songs.isEmpty() || player.playbackState != Player.STATE_ENDED) return@launch
+            controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
+            player.seekToNextMediaItem()
+            player.prepare()
+            player.play()
+        }
     }
 
     /** Next with nothing after: fetch, and take the skip when the songs land (the core remembers the press). */
@@ -973,18 +981,18 @@ class PlaybackService : MediaLibraryService() {
         // Not a child of the service's scope: the save made as the service closes runs after the scope is
         // cancelled, and was lost with it, leaving the queue where it was saved before.
         scope.launch(Dispatchers.IO + NonCancellable) {
-            runCatching { nori.core.playlistSave(position.toULong()) }
+            dev.nori.music.logged("queue save") { nori.core.playlistSave(position.toULong()) }
             // What the server is handed (only with scrobbling on, radio left out) is the core's too, read there.
-            if (push && nori.rules.account) runCatching { nori.library.pushQueue(current, position) }
+            dev.nori.music.logged("queue push") { if (push && nori.rules.account) nori.library.pushQueue(current, position) }
         }
     }
 
     private fun restoreQueue() = scope.launch {
-        val q = withContext(Dispatchers.IO) { runCatching { nori.core.loadQueue() }.getOrNull() } ?: return@launch
+        val q = dev.nori.music.logged("queue restore") { withContext(Dispatchers.IO) { nori.core.loadQueue() } } ?: return@launch
         if (q.songs.isEmpty() || player.mediaItemCount > 0) return@launch
         // Not prepared: nothing touches the network until the user presses play. The core keeps the index
         // inside the queue it hands back.
-        controls.setMediaItems(resumed(q), q.index.toInt(), q.positionMs.toLong())
+        dev.nori.music.logged("queue restore") { controls.setMediaItems(resumed(q), q.index.toInt(), q.positionMs.toLong()) }
     }
 
     /**
@@ -1045,7 +1053,7 @@ class PlaybackService : MediaLibraryService() {
         if (!nori.plugins.follows()) return
         val index = player.currentMediaItemIndex.takeIf { it >= 0 && player.mediaItemCount > 0 }?.toUInt()
         val moment = dev.nori.music.ffi.plugins.Moment(player.isPlaying, index, player.currentMediaItem?.key, player.currentPosition.coerceAtLeast(0).toULong(), nori.outputs.current.value)
-        scope.launch(Dispatchers.IO) { nori.plugins.played(moment) }
+        scope.launch(Dispatchers.IO) { dev.nori.music.logged("plugins: played") { nori.plugins.played(moment) } }
     }
 
     private inner class Callback : MediaLibrarySession.Callback {
@@ -1068,7 +1076,7 @@ class PlaybackService : MediaLibraryService() {
                     android.view.KeyEvent.KEYCODE_MEDIA_STOP -> dev.nori.music.ffi.plugins.Press.STOP
                     else -> null
                 }
-                heard?.let { scope.launch(Dispatchers.IO) { nori.plugins.heardPress(it) } }
+                heard?.let { scope.launch(Dispatchers.IO) { dev.nori.music.logged("plugins: heard press $it") { nori.plugins.heardPress(it) } } }
             }
             val press = when (key.keyCode) {
                 android.view.KeyEvent.KEYCODE_HEADSETHOOK, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (key.isLongPress) Press.LONG else Press.PLAY_PAUSE
@@ -1080,11 +1088,11 @@ class PlaybackService : MediaLibraryService() {
             // A key's release and its repeats while held are taken with it; a long press once.
             if (key.action != android.view.KeyEvent.ACTION_DOWN || (key.repeatCount > 0 && !key.isLongPress)) return true
             scope.launch {
-                when (withContext(Dispatchers.IO) { nori.session.mediaButton(press) }) {
+                when (dev.nori.music.logged("media button $press") { withContext(Dispatchers.IO) { nori.session.mediaButton(press) } }) {
                     ButtonAct.PLAY_PAUSE -> if (player.playWhenReady) player.pause() else player.play()
                     ButtonAct.NEXT -> player.seekToNext()
                     ButtonAct.PREVIOUS -> player.seekToPrevious()
-                    ButtonAct.NOTHING -> {}
+                    ButtonAct.NOTHING, null -> {}
                 }
             }
             return true
@@ -1102,49 +1110,51 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-            if (command.customAction == CMD_SLEEP) {
-                val alarms = getSystemService(AlarmManager::class.java)
-                alarms.cancel(sleepAlarm)
-                val choice = dev.nori.music.ffi.library.SleepChoice(args.getInt(ARG_MINUTES).coerceAtLeast(0).toUInt(), args.getBoolean(ARG_END_OF_TRACK), args.getInt(ARG_SONGS).coerceAtLeast(0).toUInt())
-                val plan = nori.session.sleepPick(choice, SystemClock.elapsedRealtime())
-                player.pauseAtEnd(plan.pauseAtEnd)
-                // An alarm, not a Handler: with offloaded playback the CPU sleeps and uptime stops counting.
-                plan.alarm?.let { alarms.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, it.atMs, it.windowMs, "nori.sleep", sleepAlarm, main) }
-            }
-            if (command.customAction == CMD_FAVOURITE || command.customAction == CMD_UNFAVOURITE) {
-                // Only while the heart shows (a song of the library is playing; the core's call).
-                val item = shown.currentMediaItem?.takeIf { ownShown?.buttons?.contains(NoriButton.FAVORITE) == true }
-                if (item != null) {
-                    val on = command.customAction == CMD_FAVOURITE
-                    // The same path as the app's heart: the mark goes up at once (and redraws both hearts),
-                    // the request runs on an IO thread inside Library, and a failure puts the mark back.
-                    scope.launch {
-                        val key = item.key
-                        runCatching { if (!nori.remotes.starWherePlaying(key, on)) nori.library.star(StarKind.SONG, key.id, on, key.source) }
-                            .onFailure { dev.nori.music.NoriLog.w("star from the notification failed: $it") }
+            dev.nori.music.logged("session command ${command.customAction}") {
+                if (command.customAction == CMD_SLEEP) {
+                    val alarms = getSystemService(AlarmManager::class.java)
+                    alarms.cancel(sleepAlarm)
+                    val choice = dev.nori.music.ffi.library.SleepChoice(args.getInt(ARG_MINUTES).coerceAtLeast(0).toUInt(), args.getBoolean(ARG_END_OF_TRACK), args.getInt(ARG_SONGS).coerceAtLeast(0).toUInt())
+                    val plan = nori.session.sleepPick(choice, SystemClock.elapsedRealtime())
+                    player.pauseAtEnd(plan.pauseAtEnd)
+                    // An alarm, not a Handler: with offloaded playback the CPU sleeps and uptime stops counting.
+                    plan.alarm?.let { alarms.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, it.atMs, it.windowMs, "nori.sleep", sleepAlarm, main) }
+                }
+                if (command.customAction == CMD_FAVOURITE || command.customAction == CMD_UNFAVOURITE) {
+                    // Only while the heart shows (a song of the library is playing; the core's call).
+                    val item = shown.currentMediaItem?.takeIf { ownShown?.buttons?.contains(NoriButton.FAVORITE) == true }
+                    if (item != null) {
+                        val on = command.customAction == CMD_FAVOURITE
+                        // The same path as the app's heart: the mark goes up at once (and redraws both hearts),
+                        // the request runs on an IO thread inside Library, and a failure puts the mark back.
+                        scope.launch {
+                            val key = item.key
+                            runCatching { if (!nori.remotes.starWherePlaying(key, on)) nori.library.star(StarKind.SONG, key.id, on, key.source) }
+                                .onFailure { dev.nori.music.NoriLog.w("star from the notification failed: $it") }
+                        }
                     }
                 }
+                if (command.customAction == CMD_SHUFFLE) shown.shuffleModeEnabled = !shown.shuffleModeEnabled
+                if (command.customAction == CMD_FILL_NEXT) fillThenNext()
+                if (command.customAction == CMD_CLEAR) controls.clearUpcoming()
+                if (command.customAction == CMD_PUT_BACK_CLEARED) controls.restoreAll()
+                if (command.customAction == CMD_TUNING) tuning(controller, args.getBoolean(ARG_ON))
+                if (command.customAction == CMD_REPEAT) shown.repeatMode = when (shown.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+                // Likewise only beside the heart: a station's id has no similar songs.
+                if (command.customAction == CMD_RADIO && ownShown?.buttons?.contains(NoriButton.RADIO) == true) shown.currentMediaItem?.key?.let(::radioFrom)
+                // The notification's own extras come with the command; the system's media controls hand them as its args.
+                if (command.customAction == CMD_PLUGIN_BUTTON) {
+                    val extras = command.customExtras.takeIf { it.containsKey(ARG_PLUGIN) } ?: args
+                    val plugin = extras.getString(ARG_PLUGIN)
+                    val action = extras.getString(ARG_ACTION)
+                    if (plugin != null && action != null) scope.launch { dev.nori.music.logged("plugins: notification press") { nori.plugins.notificationPress(plugin, action) } }
+                }
+                args.getString(androidx.media3.session.MediaConstants.EXTRA_KEY_MEDIA_ID)?.let { id -> carItemCommand(command.customAction, id) }
             }
-            if (command.customAction == CMD_SHUFFLE) shown.shuffleModeEnabled = !shown.shuffleModeEnabled
-            if (command.customAction == CMD_FILL_NEXT) fillThenNext()
-            if (command.customAction == CMD_CLEAR) controls.clearUpcoming()
-            if (command.customAction == CMD_PUT_BACK_CLEARED) controls.restoreAll()
-            if (command.customAction == CMD_TUNING) tuning(controller, args.getBoolean(ARG_ON))
-            if (command.customAction == CMD_REPEAT) shown.repeatMode = when (shown.repeatMode) {
-                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                else -> Player.REPEAT_MODE_OFF
-            }
-            // Likewise only beside the heart: a station's id has no similar songs.
-            if (command.customAction == CMD_RADIO && ownShown?.buttons?.contains(NoriButton.RADIO) == true) shown.currentMediaItem?.key?.let(::radioFrom)
-            // The notification's own extras come with the command; the system's media controls hand them as its args.
-            if (command.customAction == CMD_PLUGIN_BUTTON) {
-                val extras = command.customExtras.takeIf { it.containsKey(ARG_PLUGIN) } ?: args
-                val plugin = extras.getString(ARG_PLUGIN)
-                val action = extras.getString(ARG_ACTION)
-                if (plugin != null && action != null) scope.launch { nori.plugins.notificationPress(plugin, action) }
-            }
-            args.getString(androidx.media3.session.MediaConstants.EXTRA_KEY_MEDIA_ID)?.let { id -> carItemCommand(command.customAction, id) }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
@@ -1202,6 +1212,7 @@ class PlaybackService : MediaLibraryService() {
             }
 
         override fun onSearch(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: LibraryParams?): ListenableFuture<LibraryResult<Void>> {
+            // The search's failure is caught; telling the browser is media3's own.
             scope.launch {
                 val found = withContext(Dispatchers.IO) { runCatching { nori.client.carSearch(query) }.getOrNull() }
                 session.notifySearchResultChanged(browser, query, found?.let { it.folders.size + it.songs.size } ?: 0, params)
@@ -1286,27 +1297,29 @@ class PlaybackService : MediaLibraryService() {
 
     /** The car's long press on row or folder [id]: queue it next or last, heart it, download it. */
     private fun carItemCommand(action: String, id: String) = scope.launch {
-        val song = dev.nori.music.ffi.library.carRow(id)?.song
-        val whole = rowOf(id)
-        val songs: List<Song> = runCatching {
-            when {
-                // A song's row is that song alone; Play, Shuffle or a folder, the whole of it.
-                song != null -> listOfNotNull(withContext(Dispatchers.IO) { nori.library.song(itemKeysOf(listOf(song)).single()) })
-                whole != null -> withContext(Dispatchers.IO) { nori.client.carQueue(whole) }?.songs.orEmpty()
-                else -> listOfNotNull(withContext(Dispatchers.IO) { nori.library.song(itemKeysOf(listOf(id)).single()) })
+        dev.nori.music.logged("car item $action") {
+            val song = dev.nori.music.ffi.library.carRow(id)?.song
+            val whole = rowOf(id)
+            val songs: List<Song> = runCatching {
+                when {
+                    // A song's row is that song alone; Play, Shuffle or a folder, the whole of it.
+                    song != null -> listOfNotNull(withContext(Dispatchers.IO) { nori.library.song(itemKeysOf(listOf(song)).single()) })
+                    whole != null -> withContext(Dispatchers.IO) { nori.client.carQueue(whole) }?.songs.orEmpty()
+                    else -> listOfNotNull(withContext(Dispatchers.IO) { nori.library.song(itemKeysOf(listOf(id)).single()) })
+                }
+            }.getOrDefault(emptyList())
+            if (songs.isEmpty()) return@launch
+            when (action) {
+                CarTree.CMD_ITEM_NEXT, CarTree.CMD_ITEM_QUEUE -> {
+                    val how = if (action == CarTree.CMD_ITEM_NEXT) Hand.NEXT else Hand.LAST
+                    controls.addMediaItems(items(songs).map { it.queued(how) })
+                    if (player.playbackState == Player.STATE_IDLE) controls.prepare()
+                }
+                CarTree.CMD_ITEM_FAVOURITE -> songs.first().let { s ->
+                    runCatching { nori.library.star(StarKind.SONG, s.id, !nori.library.isStarred(StarKind.SONG, s.key, s.starred), s.source) }
+                }
+                CarTree.CMD_ITEM_DOWNLOAD -> nori.downloads.download(songs)
             }
-        }.getOrDefault(emptyList())
-        if (songs.isEmpty()) return@launch
-        when (action) {
-            CarTree.CMD_ITEM_NEXT, CarTree.CMD_ITEM_QUEUE -> {
-                val how = if (action == CarTree.CMD_ITEM_NEXT) Hand.NEXT else Hand.LAST
-                controls.addMediaItems(items(songs).map { it.queued(how) })
-                if (player.playbackState == Player.STATE_IDLE) controls.prepare()
-            }
-            CarTree.CMD_ITEM_FAVOURITE -> songs.first().let { s ->
-                runCatching { nori.library.star(StarKind.SONG, s.id, !nori.library.isStarred(StarKind.SONG, s.key, s.starred), s.source) }
-            }
-            CarTree.CMD_ITEM_DOWNLOAD -> nori.downloads.download(songs)
         }
     }
 
@@ -1314,11 +1327,13 @@ class PlaybackService : MediaLibraryService() {
     private fun radioFrom(from: ItemKey) = scope.launch {
         val songs = runCatching { withContext(Dispatchers.IO) { dev.nori.music.net.lifted { nori.client.radioIn(from.source, from.id) } } }.getOrNull()?.filter { it.key != from }
         if (songs.isNullOrEmpty()) return@launch
-        nori.session.playlistShowShuffle(false)
-        controls.shuffleModeEnabled = false
-        val at = controls.currentMediaItemIndex
-        if (at + 1 < controls.mediaItemCount) controls.removeMediaItems(at + 1, controls.mediaItemCount)
-        controls.addMediaItems(items(songs))
+        dev.nori.music.logged("radio") {
+            nori.session.playlistShowShuffle(false)
+            controls.shuffleModeEnabled = false
+            val at = controls.currentMediaItemIndex
+            if (at + 1 < controls.mediaItemCount) controls.removeMediaItems(at + 1, controls.mediaItemCount)
+            controls.addMediaItems(items(songs))
+        }
     }
 
     private fun offline(): Boolean = getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork == null

@@ -110,7 +110,10 @@ internal object LyricsLine {
             looking?.cancel()
             looking = null
         }
-        if (id != null && now is LyricsNow.Looking && looking == null && on(context)) looking = Widgets.scope.launch { look(context, id) }
+        if (id != null && now is LyricsNow.Looking && looking == null && on(context)) looking = Widgets.scope.launch {
+            // Failed: looked for again at the next draw.
+            dev.nori.music.logged("lyrics widget") { look(context, id) } ?: run { if (song == id) looking = null }
+        }
         return true
     }
 

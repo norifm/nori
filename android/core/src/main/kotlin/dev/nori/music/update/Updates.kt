@@ -149,7 +149,7 @@ class Updates(private val context: Context, private val http: () -> Http, privat
             is State.Failed -> s.update
             else -> null
         } ?: return
-        scope.launch { client().updateSkip(update.version) }
+        scope.launch { dev.nori.music.logged("update skip") { client().updateSkip(update.version) } }
         _state.value = State.Available(update, skipped = true)
     }
 
@@ -186,7 +186,7 @@ class Updates(private val context: Context, private val http: () -> Http, privat
                 _state.value = State.Failed(update, Failure.NotThisApp)
                 return@launch
             }
-            client().updateInstalling(update)
+            dev.nori.music.logged("update installing") { client().updateInstalling(update) }
             if (!canInstall()) {
                 _state.value = State.NeedsPermission(update)
                 allowInstalls()

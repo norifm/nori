@@ -31,3 +31,16 @@ object NoriLog {
         }
     }
 }
+
+/**
+ * [block]'s value, or null when it threw: a core error, a panic in the core (uniffi's `InternalException`),
+ * I/O. What threw is logged as [what]; cancellation goes on through.
+ */
+inline fun <T> logged(what: String, block: () -> T): T? = try {
+    block()
+} catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+} catch (e: Exception) {
+    NoriLog.w(what, e)
+    null
+}

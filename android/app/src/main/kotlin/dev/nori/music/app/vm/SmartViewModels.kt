@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import dev.nori.music.logged
 import kotlinx.coroutines.withContext
 
 // The editor's form is the core's `SmartEdit`: what a new one holds, how a rule changes and how it is
@@ -91,7 +92,7 @@ class HistoryViewModel(app: Application) : NoriViewModel(app) {
 
     /** The server's new plays are asked for once, when they are first shown. */
     fun loadStats(period: StatsPeriod, source: StatsSource) = viewModelScope.launch {
-        if (source == StatsSource.SERVER_ACCOUNT && _server.value == null) _server.value = nori.client.serverHistorySync()
+        if (source == StatsSource.SERVER_ACCOUNT && _server.value == null) _server.value = logged("server history") { nori.client.serverHistorySync() }
         val tzOffset = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
         _stats.value = runCatching { withContext(Dispatchers.IO) { nori.core.statsPage(period, source, tzOffset) } }.getOrNull()
     }

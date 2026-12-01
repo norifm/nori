@@ -78,9 +78,11 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
                 else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
                 val action = intent.action
                 events.execute {
-                    when (action) {
-                        BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_UUID -> plugins().bluetoothConnected(device(d))
-                        BluetoothDevice.ACTION_ACL_DISCONNECTED -> plugins().bluetoothDisconnected(d.address)
+                    dev.nori.music.logged("plugins: bluetooth $action") {
+                        when (action) {
+                            BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_UUID -> plugins().bluetoothConnected(device(d))
+                            BluetoothDevice.ACTION_ACL_DISCONNECTED -> plugins().bluetoothDisconnected(d.address)
+                        }
                     }
                 }
             }
@@ -99,7 +101,9 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
             adapter.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
                 override fun onServiceConnected(p: Int, proxy: BluetoothProfile) {
                     proxies[p] = proxy
-                    events.execute { runCatching { proxy.connectedDevices }.getOrDefault(emptyList()).forEach { plugins().bluetoothConnected(device(it)) } }
+                    events.execute {
+                        dev.nori.music.logged("plugins: bluetooth profile $p") { runCatching { proxy.connectedDevices }.getOrDefault(emptyList()).forEach { plugins().bluetoothConnected(device(it)) } }
+                    }
                 }
                 override fun onServiceDisconnected(p: Int) { proxies.remove(p) }
             }, profile)

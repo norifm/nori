@@ -969,3 +969,12 @@ fun prefetchCovers(context: android.content.Context, urls: List<String?>) {
 private val MENU_BUTTON = 32.dp
 private val MENU_GLYPH = 20.dp
 private val MENU_INSET = Space.gutter - (MENU_BUTTON - MENU_GLYPH) / 2
+
+/** Opens the system's file picker with [input]; a device without one (some TVs) logs it, and nothing opens. */
+fun <I> androidx.activity.result.ActivityResultLauncher<I>.launchPicker(input: I) {
+    try {
+        launch(input)
+    } catch (e: android.content.ActivityNotFoundException) {
+        dev.nori.music.NoriLog.w("no file picker", e)
+    }
+}

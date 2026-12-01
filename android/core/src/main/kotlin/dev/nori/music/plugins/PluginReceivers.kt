@@ -40,7 +40,7 @@ internal object PluginReceivers {
     fun handle(receiver: BroadcastReceiver, context: Context, then: suspend (PluginHost) -> Unit) {
         val pending = receiver.goAsync()
         scope.launch {
-            try { then(Nori.get(context).plugins) } finally { pending.finish() }
+            try { dev.nori.music.logged("plugin wake") { then(Nori.get(context).plugins) } } finally { pending.finish() }
         }
     }
 }

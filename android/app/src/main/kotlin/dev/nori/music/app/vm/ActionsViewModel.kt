@@ -36,6 +36,7 @@ import dev.nori.music.ffi.settings.SwipeAction
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import dev.nori.music.logged
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -73,10 +74,11 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     // What plugins show while they run, said as the app's own messages are.
+    // Only hands the line on: nothing here throws.
     init { viewModelScope.launch { nori.plugins.notices.collect { _messages.trySend(it.line) } } }
 
     // Plugins off at this start (safe mode), said once a process.
-    init { viewModelScope.launch { nori.plugins.takeSafeStart()?.let { (safe, names) -> _messages.trySend(say.pluginsSafe(safe, names)) } } }
+    init { viewModelScope.launch { logged("plugins: safe start") { nori.plugins.takeSafeStart() }?.let { (safe, names) -> _messages.trySend(say.pluginsSafe(safe, names)) } } }
 
     /** The actions plugins add to each kind of item's menu, read before any menu opens. */
     val pluginMenus = nori.plugins.menus
@@ -99,10 +101,19 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     suspend fun pluginSongInfo(song: Song): List<dev.nori.music.ffi.plugins.InfoGroup> = runCatching { nori.plugins.songInfo(song) }.getOrDefault(emptyList())
 
     // Plugins updated from their repos as the app came to the front, said quietly.
+    // Only words what it is handed: nothing here throws.
     init { viewModelScope.launch { nori.plugins.updated.collect { done -> done.forEach { (name, u) -> _messages.trySend(say.pluginUpdated(name, u.to)) } } } }
 
     internal fun attempt(done: String?, block: suspend () -> Unit) = viewModelScope.launch {
-        try { block(); done?.let { _messages.send(it) } } catch (e: Exception) { _messages.send(e.said ?: say.saidFailed) }
+        try {
+            block()
+            done?.let { _messages.send(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("action", e)
+            _messages.send(e.said ?: say.saidFailed)
+        }
     }
 
     // ---- selection mode: long-press a song anywhere, then act on the whole selection ----
@@ -253,6 +264,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Downloads [songs]; all of [playlist]'s, when given, which is then kept downloaded as it changes. */
     fun download(songs: List<Song>, playlist: String? = null) {
+        // [downloadNow] has its failure in its result.
         viewModelScope.launch {
             if (withContext(Dispatchers.IO) { nori.http.metered }) {
                 mobilePlaylist = playlist
@@ -266,6 +278,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         val songs = _mobileDownload.value ?: return
         _mobileDownload.value = null
         val playlist = mobilePlaylist
+        // [downloadNow] has its failure in its result.
         if (yes) viewModelScope.launch { downloadNow(songs, playlist) }
     }
 
@@ -297,8 +310,10 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      * them would push the covers on screen out of memory.
      */
     private fun warmCovers(songs: List<Song>) = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-        val loader = dev.nori.music.data.CoverLoader.get(getApplication<Application>())
-        for (url in nori.core.downloadCoverUrls(songs.mapNotNull { it.coverArt })) loader.warm(url)
+        logged("warming covers") {
+            val loader = dev.nori.music.data.CoverLoader.get(getApplication<Application>())
+            for (url in nori.core.downloadCoverUrls(songs.mapNotNull { it.coverArt })) loader.warm(url)
+        }
     }
 
     private val _removal = MutableStateFlow<List<ItemKey>?>(null)
@@ -350,6 +365,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     val downloadedLibrary: StateFlow<dev.nori.music.ffi.library.DownloadedLibrary?> =
         readOnDownloadChange(nori.downloads.state) { nori.core.downloadedLibrary() }
 
+    // The submission has its failure in its result.
     fun retryDownloads(songs: List<Song>) = viewModelScope.launch {
         tellDownloadSubmission(nori.downloads.download(songs))
     }
@@ -405,7 +421,12 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
             val name = dev.nori.music.ffi.library.savedMixName(title, playlists().map { it.name })
             nori.library.createPlaylist(name, songs)
             _messages.send(say.playlistCreated(name))
-        } catch (e: Exception) { _messages.send(e.said ?: say.saidFailed) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("saving a playlist", e)
+            _messages.send(e.said ?: say.saidFailed)
+        }
     }
     fun addToNewPlaylist(name: String, songs: List<Song>) = attempt(say.playlistCreated(name)) { nori.library.createPlaylist(name, songs) }
 }

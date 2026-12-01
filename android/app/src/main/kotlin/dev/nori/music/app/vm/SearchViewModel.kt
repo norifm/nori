@@ -1,6 +1,5 @@
 package dev.nori.music.app.vm
 
-import dev.nori.music.ffi.model.CoreException
 import android.app.Application
 import androidx.lifecycle.viewModelScope
 import dev.nori.music.ffi.model.SearchResult
@@ -20,6 +19,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import dev.nori.music.logged
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -83,13 +83,15 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
             try {
                 val history = nori.library.searchHistory()
                 _ui.update { it.copy(history = history) }
-            } catch (e: CoreException.Db) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 dev.nori.music.NoriLog.w("search history could not be read", e)
             }
         }
         viewModelScope.launch {
             text.collectLatest { t ->
-                val v = withContext(Dispatchers.Default) { session.typed(t) }
+                val v = logged("search typed") { withContext(Dispatchers.Default) { session.typed(t) } } ?: return@collectLatest
                 _ui.update { it.with(v) }
                 query.value = v.query
             }
@@ -110,7 +112,8 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    session.failed(q, e.said)
+                    dev.nori.music.NoriLog.w("search", e)
+                    logged("search failure") { session.failed(q, e.said) }
                 }
                 if (v != null) _ui.update { it.with(v) }
             }
@@ -129,7 +132,9 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
         // Too short to be a query (the core says): nothing remembered, nothing to show.
         val history = try {
             withContext(Dispatchers.IO) { nori.core.searchRememberRecent(q) }
-        } catch (e: CoreException.Db) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             dev.nori.music.NoriLog.w("search could not be remembered", e)
             return@launch
         } ?: return@launch
@@ -146,7 +151,9 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
         try {
             nori.library.forgetSearches()
             _ui.update { it.copy(history = emptyList()) }
-        } catch (e: CoreException.Db) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             dev.nori.music.NoriLog.w("search history could not be cleared", e)
         }
     }
@@ -155,7 +162,9 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
         try {
             nori.library.forgetSearch(query)
             _ui.update { it.copy(history = it.history - query) }
-        } catch (e: CoreException.Db) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             dev.nori.music.NoriLog.w("search could not be removed from history", e)
         }
     }

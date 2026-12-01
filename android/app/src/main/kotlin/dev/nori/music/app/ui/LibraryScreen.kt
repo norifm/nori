@@ -644,7 +644,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             // A playlist file's songs are looked up in the index, which only a server's library has.
             val imports = LocalRules.current.indexed
             GroupRow(say.newPlaylist, { name = ""; creating = true }, icon = Iconoir.Plus, divider = imports)
-            if (imports) GroupRow(say.importPlaylistFile, { pickM3u.launch(arrayOf("*/*")) }, icon = Iconoir.Download, divider = false)
+            if (imports) GroupRow(say.importPlaylistFile, { pickM3u.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download, divider = false)
         }
     }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { tools() } }) { playlists ->

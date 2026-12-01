@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import dev.nori.music.logged
 import kotlinx.coroutines.withContext
 
 /**
@@ -59,6 +60,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     /** Pairs with the device whose code [link] is; [then] gets the device paired, or why not. */
     fun pair(link: String, then: (Result<dev.nori.music.ffi.PairedDevice>) -> Unit) = viewModelScope.launch {
+        // A refusal or a failure is [then]'s to say.
         val paired = runCatching { remotes.pair(link) }
         if (paired.isSuccess) refresh()
         then(paired)
@@ -87,7 +89,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** The device playing while it is not this phone (Remotes.mirror). */
     val mirror: StateFlow<dev.nori.music.ffi.Mirror?> = remotes.mirror
     /** Where the music plays (the core's `destination`): what the devices list lights. */
-    val destination: StateFlow<dev.nori.music.ffi.Destination> = combine(remotes.mirror, remotes.jam, nori.plugins.cast) { _, _, c -> remotes.destination(c) }
+    val destination: StateFlow<dev.nori.music.ffi.Destination> = combine(remotes.mirror, remotes.jam, nori.plugins.cast) { _, _, c -> logged("destination") { remotes.destination(c) } ?: dev.nori.music.ffi.Destination.Here(false) }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), dev.nori.music.ffi.Destination.Here(false))
 
@@ -113,6 +115,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     init {
         remotes.refresh()
+        // [refresh] asks on the remote's own thread, which catches what fails.
         viewModelScope.launch { remotes.changes.collect { if (watchers > 0) refresh() } }
     }
 

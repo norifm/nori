@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import dev.nori.music.logged
 import kotlinx.coroutines.withContext
 
 /** A repo being added: [looking] for it, then why it wasn't added. */
@@ -66,15 +67,15 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
     val repoShown: StateFlow<String?> = _repoShown
 
     /** The browser's offers: those found, by name. */
-    val found: StateFlow<List<Offer>> = combine(offers, _query, _repoShown) { o, q, r -> offersFound(o.offers, q, r) }
+    val found: StateFlow<List<Offer>> = combine(offers, _query, _repoShown) { o, q, r -> logged("plugin offers found") { offersFound(o.offers, q, r) } ?: emptyList() }
         .flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** Plugins that would add a kind of profile if they were on. */
-    val providerOffers: StateFlow<List<Offer>> = combine(offers, cards, nori.settings.prefs) { o, c, p -> providerOffers(o.offers, c, p.pluginsOff) }
+    val providerOffers: StateFlow<List<Offer>> = combine(offers, cards, nori.settings.prefs) { o, c, p -> logged("provider offers") { providerOffers(o.offers, c, p.pluginsOff) } ?: emptyList() }
         .flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** Updates waiting for plugins not kept at their version. */
-    val updates: StateFlow<List<Offer>> = combine(offers, cards) { o, c -> offersToUpdate(o.offers, c) }
+    val updates: StateFlow<List<Offer>> = combine(offers, cards) { o, c -> logged("plugin updates") { offersToUpdate(o.offers, c) } ?: emptyList() }
         .flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** What the repos hold of plugin [id]: from its own repo when installed. */
@@ -108,6 +109,7 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
         val p = _preview.value ?: return
         _preview.value = null
         _installing.value = p.card.id
+        // [refusing] catches the install's failure.
         viewModelScope.launch {
             if (refusing { host.installPreview(p) } != null && needsBluetooth(p.card) && !bluetoothAllowed()) _askBluetooth.value = true
             _installing.value = null
@@ -131,7 +133,7 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
     /** The connected devices plugins control. */
     val controlled = host.controlled
 
-    fun setNoise(device: String, noise: Noise) = viewModelScope.launch { host.setNoise(device, noise) }
+    fun setNoise(device: String, noise: Noise) = viewModelScope.launch { logged("plugins: setNoise") { host.setNoise(device, noise) } }
 
     private val _askBluetooth = MutableStateFlow(false)
     /** A plugin that [needsBluetooth] was just installed without the permission: it is asked for. */
@@ -145,7 +147,7 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun bluetoothAnswered(granted: Boolean) {
         _askBluetooth.value = false
-        if (granted) viewModelScope.launch { host.bluetoothGranted() }
+        if (granted) viewModelScope.launch { logged("plugins: bluetoothGranted") { host.bluetoothGranted() } }
     }
 
     /** The plugins whose rows show on the devices sheet too. */
@@ -155,16 +157,17 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
     private val writes = Dispatchers.IO.limitedParallelism(1)
 
     init {
-        viewModelScope.launch { host.refresh() }
+        viewModelScope.launch { logged("plugins: refresh") { host.refresh() } }
     }
 
     fun loadOffers() {
         if (asking.value) return
         asking.value = true
-        viewModelScope.launch { host.offers(); asking.value = false }
+        viewModelScope.launch { logged("plugin offers") { host.offers() }; asking.value = false }
     }
 
     /** Copies the picked package to the cache and shows its install sheet from there. */
+    // The copy and [previewing] catch what fails.
     fun previewFile(uri: Uri) = viewModelScope.launch {
         val file = java.io.File(getApplication<Application>().cacheDir, "picked.noriplugin")
         val copied = withContext(Dispatchers.IO) {
@@ -183,8 +186,7 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
             val version = offer.versions.firstOrNull() ?: return false
             refusing { host.installPreview(host.previewVersion(version)) } ?: return false
         }
-        host.turn(offer.id, true)
-        return true
+        return logged("plugins: turning ${offer.id} on") { host.turn(offer.id, true) } != null
     }
 
     /** Shows the install sheet of [offer]'s newest version. */
@@ -194,6 +196,7 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
     fun previewVersion(id: String, version: Version) {
         if (_fetching.value != null || _installing.value != null) return
         _fetching.value = id
+        // [previewing] catches the fetch's failure.
         viewModelScope.launch {
             previewing { host.previewVersion(version) }
             _fetching.value = null
@@ -204,7 +207,7 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
         _preview.value = refusing(read)
     }
 
-    fun hold(id: String, held: Boolean) = viewModelScope.launch { host.hold(id, held) }
+    fun hold(id: String, held: Boolean) = viewModelScope.launch { logged("plugins: hold") { host.hold(id, held) } }
 
     /** [step]'s answer; a refusal is said instead, and null. */
     private suspend fun <T> refusing(step: suspend () -> T): T? {
@@ -214,6 +217,8 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Refusal) {
             _refused.value = refusalWords(e)
             null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             dev.nori.music.NoriLog.w("plugin install: ${e.message}")
             _refused.value = res.getString(R.string.plugins_refused_other)
@@ -231,32 +236,32 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
         is Refusal.OtherKey -> res.getString(R.string.plugins_refused_other_key)
     }
 
-    fun turn(id: String, on: Boolean) = viewModelScope.launch { host.turn(id, on) }
+    fun turn(id: String, on: Boolean) = viewModelScope.launch { logged("plugins: turn") { host.turn(id, on) } }
 
     /** The devices sheet shows (true) or went (false). */
-    fun outputPicker(open: Boolean) { viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { host.outputPicker(open) } }
+    fun outputPicker(open: Boolean) { viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { logged("plugins: outputPicker") { host.outputPicker(open) } } }
 
     /** The switch over every plugin: the setting, then the plugin host told. */
     fun allOff(settings: SettingsViewModel, off: Boolean) {
-        if (settings.set("pluginsOff", off.toString())) viewModelScope.launch { host.switched() }
+        if (settings.set("pluginsOff", off.toString())) viewModelScope.launch { logged("plugins: switched") { host.switched() } }
     }
 
     /** Moves plugin [id] one place [by] (−1 up, 1 down). */
     fun move(id: String, by: Int) {
         val at = cards.value.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return
         val to = (at + by).coerceIn(0, cards.value.lastIndex)
-        if (to != at) viewModelScope.launch { host.place(id, to) }
+        if (to != at) viewModelScope.launch { logged("plugins: place") { host.place(id, to) } }
     }
 
-    fun uninstall(id: String) = viewModelScope.launch { host.uninstall(id) }
+    fun uninstall(id: String) = viewModelScope.launch { logged("plugins: uninstall") { host.uninstall(id) } }
 
-    fun set(id: String, row: String, value: Value) = viewModelScope.launch(writes) { host.set(id, row, value) }
+    fun set(id: String, row: String, value: Value) = viewModelScope.launch(writes) { logged("plugins: set") { host.set(id, row, value) } }
 
-    fun switchFlag(id: String, row: String, at: UInt) = viewModelScope.launch(writes) { host.switchFlag(id, row, at) }
+    fun switchFlag(id: String, row: String, at: UInt) = viewModelScope.launch(writes) { logged("plugins: switchFlag") { host.switchFlag(id, row, at) } }
 
-    fun act(id: String, row: String) = viewModelScope.launch { host.act(id, row) }
+    fun act(id: String, row: String) = viewModelScope.launch { logged("plugins: act") { host.act(id, row) } }
 
-    fun allowMobileAssets(id: String) = viewModelScope.launch { host.allowMobileAssets(id) }
+    fun allowMobileAssets(id: String) = viewModelScope.launch { logged("plugins: allowMobileAssets") { host.allowMobileAssets(id) } }
 
     private val _repoAdding = MutableStateFlow(RepoAdding())
     /** The repo being added: looked for, or why it wasn't. */
@@ -269,13 +274,15 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
     fun addRepo(typed: String, added: () -> Unit) = viewModelScope.launch {
         if (_repoAdding.value.looking) return@launch
         _repoAdding.value = RepoAdding(looking = true)
-        when (val r = host.addRepo(typed)) {
+        when (val r = logged("plugins: addRepo") { host.addRepo(typed) }) {
             is RepoAdd.Added -> { _repoAdding.value = RepoAdding(); added(); loadOffers() }
             is RepoAdd.Failed -> _repoAdding.value = RepoAdding(problem = r.problem)
+            // Failed outright: the sheet asks again.
+            null -> _repoAdding.value = RepoAdding()
         }
     }
 
-    fun renameRepo(url: String, name: String) = viewModelScope.launch { host.renameRepo(url, name) }
+    fun renameRepo(url: String, name: String) = viewModelScope.launch { logged("plugins: renameRepo") { host.renameRepo(url, name) } }
 
-    fun removeRepo(url: String) = viewModelScope.launch { host.removeRepo(url); loadOffers() }
+    fun removeRepo(url: String) = viewModelScope.launch { logged("plugins: removeRepo") { host.removeRepo(url) }; loadOffers() }
 }
