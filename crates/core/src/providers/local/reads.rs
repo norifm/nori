@@ -138,7 +138,7 @@ fn playlists(c: &Connection) -> Result<Vec<(Playlist, Vec<Song>)>> {
             id: nori_local::playlist::id(&f.path),
             name: f.name,
             song_count: listed.len() as u32,
-            duration: listed.iter().map(|s| s.duration).sum(),
+            duration: listed.iter().fold(0, |n, s| s.duration.saturating_add(n)),
             cover_art: listed.iter().find_map(|s| s.cover_art.clone()),
             ..Default::default()
         };

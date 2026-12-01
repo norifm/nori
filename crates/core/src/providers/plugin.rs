@@ -202,7 +202,7 @@ fn page(read: &Read, p: w::Page, cover_sizes: &[u32]) -> Option<Page> {
             let songs: Vec<Song> = a.songs.into_iter().map(song).collect();
             let mut al = album(a.album);
             al.song_count = songs.len() as u32;
-            al.duration = songs.iter().map(|s| s.duration).sum();
+            al.duration = songs.iter().fold(0, |n, s| s.duration.saturating_add(n));
             Page::AlbumPage { v: AlbumDetail::new(al, songs, Vec::new()) }
         }
         (_, w::Page::Artist(a)) => {
@@ -565,6 +565,19 @@ mod tests {
         let top = |id: Option<&str>| request(&Read::TopSongs { name: "Daft Punk".into(), id: id.map(str::to_string) });
         assert!(matches!(top(Some("yt-UC1")), Some(w::Request::Artist(id)) if id == "yt-UC1"), "{:?}", top(Some("yt-UC1")));
         assert!(top(None).is_none(), "no id: nothing to ask");
+    }
+
+    /// A plugin's album lasts as long as its songs together, however long a plugin says they are.
+    #[test]
+    fn an_albums_length_is_its_songs_together() {
+        use nori_plugins::convert::{album_out, song_out};
+        let s = |duration: u32| song_out(&Song { id: "s".into(), duration, ..Default::default() });
+        let length = |durations: &[u32]| match page(&Read::AlbumById { id: "al".into() }, w::Page::Album(t::AlbumPage { album: album_out(&Default::default()), songs: durations.iter().map(|&d| s(d)).collect() }), &[]) {
+            Some(Page::AlbumPage { v }) => v.album.duration,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(length(&[60, 61]), 121);
+        assert_eq!(length(&[u32::MAX, 1]), u32::MAX, "past the type's end it stops there");
     }
 
     #[test]

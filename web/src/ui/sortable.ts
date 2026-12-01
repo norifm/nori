@@ -124,7 +124,9 @@ export function sortable(list: HTMLElement, options: Options) {
         watch.disconnect();
         reset(rows);
       }, LANDING_MS);
-      void opts.moved(Number(rows[at].dataset.at), Number(rows[to].dataset.at));
+      // The rows' places as drawn now: the list may have changed during the drop. A row gone from it (its
+      // song taken out meanwhile) has no place left to move from or to.
+      if (rows[at].isConnected && rows[to].isConnected) void opts.moved(Number(rows[at].dataset.at), Number(rows[to].dataset.at));
     }, reduced() ? 0 : DROP_MS);
   };
 

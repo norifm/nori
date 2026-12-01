@@ -468,7 +468,7 @@ impl ArtistDetail {
             a.subtitle = nori_model::lines::album_subtitle("", a.year);
         }
         let groups = release_groups(&albums);
-        let release_songs = albums.iter().map(|a| (a.song_count > 0).then_some(a.song_count)).sum();
+        let release_songs = albums.iter().try_fold(0u32, |n, a| (a.song_count > 0).then(|| n.saturating_add(a.song_count)));
         let queue = PageQueue::of(OriginKind::Artist, &artist.id);
         ArtistDetail { artist, albums, songs, groups, release_songs, queue }
     }
@@ -554,6 +554,7 @@ mod tests {
         assert_eq!(count(vec![album(10), album(3)]), Some(13));
         assert_eq!(count(vec![album(1), album(0), album(0)]), None, "a merged page of a library's album and a service's");
         assert_eq!(count(Vec::new()), Some(0));
+        assert_eq!(count(vec![album(u32::MAX), album(1)]), Some(u32::MAX), "a service's counts past the type's end stop at it");
     }
 
     #[test]

@@ -23,26 +23,29 @@
   const found = $derived(search.view && search.view.state !== "blank" ? search.view : null);
   let open = $state(false);
   let focused = $state(false);
-  /** The line the arrows are on, by its place in the preview; -1 for none. */
-  let at = $state(-1);
+  /** The line the arrows are on, by its place in the preview it was walked in (`of`); -1 for none. */
+  let walked = $state.raw<{ of: Line[]; at: number }>({ of: [], at: -1 });
   let box = $state<HTMLDivElement>();
   const still = () => document.documentElement.classList.contains("still");
 
   function edited() {
     open = !!query.trim();
-    at = -1;
+    walk(-1);
     if (route.top === "search") searchFor(query);
     void typed(query);
   }
 
   const shown = $derived(open && !!found && route.top !== "search");
   const lines = $derived(found?.preview ?? []);
+  // A newer preview (the server's answer after the index's) has lines of its own: none is walked to yet.
+  const at = $derived(walked.of === lines ? walked.at : -1);
+  const walk = (i: number) => (walked = { of: lines, at: i });
   /** The lines the arrows stop on: all but the groups' heads. */
   const stops = $derived(lines.flatMap((l, i) => (l.line === "head" || l.line === "top" ? [] : [i])));
 
   const close = () => {
     open = false;
-    at = -1;
+    walk(-1);
   };
   /** Line `l` as the item it is, for its menu on a right click: an artist's, album's or playlist's. */
   function lineItem(l: Line) {
@@ -108,8 +111,8 @@
       e.preventDefault();
       const k = stops.indexOf(at);
       const next = e.key === "ArrowDown" ? (k + 1) % stops.length : k <= 0 ? stops.length - 1 : k - 1;
-      at = stops[next];
-      box?.querySelector(`[data-line="${at}"]`)?.scrollIntoView({ block: "nearest" });
+      walk(stops[next]);
+      box?.querySelector(`[data-line="${stops[next]}"]`)?.scrollIntoView({ block: "nearest" });
     }
   }
   function submit(e: SubmitEvent) {
@@ -156,7 +159,7 @@
           <div class="cap" class:first={i === 0}>{heads[l.kind]}</div>
         {:else}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <div class="res" class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => (at = i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
+          <div class="res" class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => walk(i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
             {#if l.line === "artist"}
               {@const a = found.artists[l.at]}
               <span class="art"><Cover src={a.cover} round fallback="user" /></span><span class="words"><span class="clip">{a.name}</span></span>

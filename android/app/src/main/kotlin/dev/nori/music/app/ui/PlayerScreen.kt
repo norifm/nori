@@ -3063,7 +3063,7 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
                 val playlists = LocalRules.current.playlists
                 val offers = remember(order.size, after, playlists, edits) { dev.nori.music.ffi.library.queueActions(order.size.toUInt(), after.toUInt(), playlists, !edits) }
                 if (dev.nori.music.ffi.library.QueueAction.CLEAR in offers) LookTextAction(say.clear, quiet, { undo.took(Removal.Cleared(after), -1, null, 0f); vm.clearUpcoming() })
-                if (dev.nori.music.ffi.library.QueueAction.ADD_TO_PLAYLIST in offers) IconButton({ keeping = order.map { state.queue[it] } }, Modifier.size(44.dp)) {
+                if (dev.nori.music.ffi.library.QueueAction.ADD_TO_PLAYLIST in offers) IconButton({ keeping = order.map { queue[it] } }, Modifier.size(44.dp)) {
                     LookIcon(Iconoir.PlusCircle, say.addToPlaylist, Modifier.size(22.dp)) { look.color(CoverLook.ON_VARIANT) }
                 }
                 if (state.offersReorder) {

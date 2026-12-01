@@ -4220,6 +4220,29 @@ fn several_sources_sign_in_from_a_list() {
     assert!(a.setup.is_some() && a.view == View::Home, "the questions");
 }
 
+/// The first-run questions draw in a terminal too narrow for their bar, Skip kept inside it.
+#[test]
+fn the_first_question_draws_in_a_narrow_terminal() {
+    let mut a = app();
+    a.setup_start();
+    for w in 1..=8 {
+        draw(&mut a, w, 30);
+    }
+}
+
+/// Every view draws in a terminal of any size, however small.
+#[test]
+fn every_view_draws_in_a_tiny_terminal() {
+    use View::*;
+    for view in [Home, Search, Albums, Artists, Songs, Playlists, Genres, Favorites, Downloads, History, Stats, Equalizer, Settings, Support, Login] {
+        let mut a = app();
+        a.view = view;
+        for (w, h) in [(1, 1), (2, 3), (5, 2), (8, 4), (12, 6), (20, 3), (3, 20)] {
+            draw(&mut a, w, h);
+        }
+    }
+}
+
 /// The first run's question: a preview of four albums laid out as the answer chosen plays them, the
 /// answers with the chosen one checked, and Continue once one is; a pick sets its settings by name at once
 /// and stays, Continue goes on to the look, Back shows the pick again.

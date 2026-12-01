@@ -52,11 +52,17 @@ class SmartViewModel(app: Application) : NoriViewModel(app) {
     fun save(draft: SmartEdit, onSaved: (String) -> Unit): String? {
         val ready = smartEditPrepare(draft)
         ready.error?.let { return say.smartProblem(it) }
-        viewModelScope.launch { val id = nori.library.smartSave(ready.id, ready.name.ifEmpty { say.smartPlaylist }, ready.json); refresh(); onSaved(id) }
+        viewModelScope.launch {
+            runCatching { nori.library.smartSave(ready.id, ready.name.ifEmpty { say.smartPlaylist }, ready.json) }
+                .onSuccess { id -> refresh(); onSaved(id) }
+                .onFailure { dev.nori.music.NoriLog.w("smart playlist could not be saved", it) }
+        }
         return null
     }
 
-    fun delete(id: String) = viewModelScope.launch { nori.library.smartDelete(id); refresh() }
+    fun delete(id: String) = viewModelScope.launch {
+        runCatching { nori.library.smartDelete(id) }.onSuccess { refresh() }.onFailure { dev.nori.music.NoriLog.w("smart playlist could not be deleted", it) }
+    }
 
 }
 
@@ -90,5 +96,9 @@ class HistoryViewModel(app: Application) : NoriViewModel(app) {
         _stats.value = runCatching { withContext(Dispatchers.IO) { nori.core.statsPage(period, source, tzOffset) } }.getOrNull()
     }
 
-    fun clear() = viewModelScope.launch { pages.end(); nori.library.clearHistory(); _entries.value = Grown.empty() }
+    fun clear() = viewModelScope.launch {
+        runCatching { nori.library.clearHistory() }
+            .onSuccess { pages.end(); _entries.value = Grown.empty() }
+            .onFailure { dev.nori.music.NoriLog.w("history could not be cleared", it) }
+    }
 }

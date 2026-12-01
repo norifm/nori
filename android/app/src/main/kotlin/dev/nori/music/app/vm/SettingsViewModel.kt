@@ -627,8 +627,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** The account part shows [profile]'s account (null: it left the screen); see `Nori.lookAtAccountOf`. */
     fun accountOf(profile: SavedServer?) = viewModelScope.launch(accountLane) {
-        nori.lookAtAccountOf(profile)
-        if (profile != null) lookAtAccount()
+        runCatching { nori.lookAtAccountOf(profile) }
+            .onSuccess { if (profile != null) lookAtAccount() }
+            .onFailure {
+                _account.value = AccountUi()
+                dev.nori.music.NoriLog.w("the profile's account could not be opened", it)
+            }
     }
 
     fun lookAtAccount() {

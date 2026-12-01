@@ -34,16 +34,19 @@
   // A long list's filter (offered by the core's `filter_offered`), narrowing it by the core's `filter_rows`.
   let filter = $state("");
   let offered = $state(false);
-  let rows = $state.raw<number[] | undefined>(undefined);
+  /** The rows the filter keeps, as places in `of`. */
+  let kept = $state.raw<{ of: Song[]; rows: number[] } | undefined>(undefined);
+  // Places in the songs they were found in only: a newer list (a song removed) waits for its own.
+  const rows = $derived(kept?.of === songs ? kept.rows : undefined);
   $effect(() => {
     void ask<boolean>("filter_offered", songs.length, filter.trim() !== "").then((o) => (offered = o));
   });
   $effect(() => {
     const all = songs;
     const f = filter;
-    if (!f.trim()) return void (rows = undefined);
+    if (!f.trim()) return void (kept = undefined);
     let gone = false;
-    void ask<string>("filter_rows", JSON.stringify(all.map((s) => [s.title, s.artist])), f).then((r) => !gone && (rows = JSON.parse(r) as number[]));
+    void ask<string>("filter_rows", JSON.stringify(all.map((s) => [s.title, s.artist])), f).then((r) => !gone && (kept = { of: all, rows: JSON.parse(r) as number[] }));
     return () => {
       gone = true;
     };

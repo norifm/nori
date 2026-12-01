@@ -2444,7 +2444,8 @@ fn setup(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     put(f, Paragraph::new(Line::from(dots)).alignment(Alignment::Center), row_of(col, 0));
     if !look {
         let skip = crate::text::SETUP_SKIP;
-        let sr = Rect { x: col.x + col.width - skip.width() as u16, width: skip.width() as u16, ..row_of(col, 0) };
+        let width = (skip.width() as u16).min(col.width);
+        let sr = Rect { x: col.x + col.width - width, width, ..row_of(col, 0) };
         put(f, Paragraph::new(Span::styled(skip, t.dim())), sr);
         app.hits.push((sr, Hit::Button(Button::SetupSkip)));
     }

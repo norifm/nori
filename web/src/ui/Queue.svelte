@@ -45,7 +45,8 @@
     const out: { key: string; head?: string; q?: QueueSong; at: number }[] = [];
     rows.forEach((q, at) => {
       if (at === 0 && current > 0) out.push({ key: "history", head: W.history, at });
-      if (at === current + 1) out.push({ key: `next:${out[out.length - 1].key}`, head: W.playingNext, at });
+      // With no song heard (`current` -1) it heads the list.
+      if (at === current + 1) out.push({ key: `next:${out.at(-1)?.key ?? ""}`, head: W.playingNext, at });
       const id = q.id ?? q.title ?? "";
       const copy = copies.get(id) ?? 0;
       copies.set(id, copy + 1);

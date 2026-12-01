@@ -56,18 +56,22 @@
       gone = true;
     };
   });
-  /** In the Artist order: where each artist's shelf starts (the core's `artist_rows`). */
-  let starts = $state.raw<number[]>([]);
+  /** In the Artist order: where each artist's shelf starts in `of` (the core's `artist_rows`). */
+  let grouped = $state.raw<{ of: Album[]; starts: number[] }>({ of: [], starts: [] });
   $effect(() => {
     const all = albums;
-    if (sort !== "artistRows" || !all.length) return void (starts = []);
+    if (sort !== "artistRows" || !all.length) return void (grouped = { of: all, starts: [] });
     let gone = false;
-    void ask<string>("artist_rows", JSON.stringify(all.map((a) => ({ id: a.id, artist: a.artist, artistId: a.artistId })))).then((s) => !gone && (starts = JSON.parse(s)));
+    void ask<string>("artist_rows", JSON.stringify(all.map((a) => ({ id: a.id, artist: a.artist, artistId: a.artistId })))).then((s) => !gone && (grouped = { of: all, starts: JSON.parse(s) }));
     return () => {
       gone = true;
     };
   });
-  const shelves = $derived(starts.map((s, i) => albums.slice(s, starts[i + 1] ?? albums.length)));
+  // The starts cut only the albums they were found in: a newer list waits for its own.
+  const shelves = $derived.by(() => {
+    const { of, starts } = grouped;
+    return starts.map((s, i) => of.slice(s, starts[i + 1] ?? of.length));
+  });
 </script>
 
 <script lang="ts" module>

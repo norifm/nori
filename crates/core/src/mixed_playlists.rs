@@ -29,7 +29,7 @@ impl Core {
             id,
             name,
             song_count: songs.len() as u32,
-            duration: songs.iter().map(|s| s.duration).sum(),
+            duration: songs.iter().fold(0, |n, s| s.duration.saturating_add(n)),
             cover_art: songs.iter().find_map(|s| s.cover_art.clone()),
             mixed: true,
             ..Default::default()
