@@ -680,10 +680,7 @@ final class SearchPage: PageController, UISearchBarDelegate {
     }
 
     private func query(_ text: String) {
-        if token != 0 { Core.shared.forget(token) }
-        Core.shared.read(NORI_PAGE_SEARCH, text, token: token == 0 ? nil : token) { [weak self] a in
-            self?.took(a, appending: false)
-        }
+        read(NORI_PAGE_SEARCH, text)
     }
 
     override func took(_ a: PageAnswer, appending: Bool) {

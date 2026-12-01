@@ -159,6 +159,13 @@ class PageController: TablePage {
         refreshControl?.endRefreshing()
     }
 
+    /// Reads the page under a token of its own, the last one forgotten: the rows' taps find their songs
+    /// by it, and a slower answer to an earlier read no longer replaces a newer one.
+    func read(_ kind: Int32, _ arg: String) {
+        if token != 0 { Core.shared.forget(token) }
+        token = Core.shared.read(kind, arg) { [weak self] a in self?.took(a, appending: false) }
+    }
+
     @objc func reload() {
         if let given {
             return took(PageAnswer(sections: given), appending: false)
@@ -168,8 +175,7 @@ class PageController: TablePage {
             showEmpty(Say.noServer, Say.noServerDetail)
             return
         }
-        if token != 0 { Core.shared.forget(token) }
-        token = Core.shared.read(kind, arg) { [weak self] a in self?.took(a, appending: false) }
+        read(kind, arg)
         if answer == nil && sketch == nil { sketchSoon() }
     }
 
@@ -232,11 +238,13 @@ class PageController: TablePage {
             return
         }
         more = a.raw["more"] as? Bool ?? false
-        if appending, var extra = Optional(a.sections.filter { !$0.items.isEmpty }), !extra.isEmpty, let last = rows.indices.last {
+        if appending {
+            // A next page with nothing in it (the list ended at a page's edge) leaves what is shown.
+            var extra = a.sections.filter { !$0.items.isEmpty }
             // A page can answer twice (cached, then the server's): it replaces what it sent before. Its first
             // section goes on with the last one shown when it is the same (an artist's shelf over a page's edge).
-            let had = rows[last].section
-            if extra[0].key == had.key && extra[0].title == had.title {
+            if let last = rows.indices.last, let first = extra.first, first.key == rows[last].section.key && first.title == rows[last].section.title {
+                let had = rows[last].section
                 let from = rows.count == 1 ? min(a.raw["from"] as? Int ?? had.items.count, had.items.count) : had.items.count
                 rows[last] = (Section(key: had.key, grid: had.grid, items: Array(had.items.prefix(from)) + extra[0].items, title: had.title, raw: had.raw), rows[last].layout)
                 extra.removeFirst()
