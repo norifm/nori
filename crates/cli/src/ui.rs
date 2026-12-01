@@ -2122,7 +2122,7 @@ fn volume_line(f: &mut Frame, r: Rect, app: &mut App, t: &Theme) {
     let w = word.width() as u16 + 1;
     text(f, Rect { width: w, ..r }, word, t.dim());
     let track = Rect { x: r.x + w, width: r.width.saturating_sub(w), ..r };
-    track_bar(f, track, app.volume, t);
+    track_bar(f, track, app.volume, None, t);
     app.volume_rect = track;
     app.hits.push((track, Hit::Volume));
 }
@@ -2235,17 +2235,26 @@ fn seek_line(f: &mut Frame, app: &mut App, t: &Theme, [a, track, b]: [Rect; 3]) 
     app.shown.clock = true;
     text(f, a, &format!("{:>5}", clock(pos)), t.dim());
     text(f, b, &clock(len), t.dim());
-    track_bar(f, track, if len > 0 { pos as f32 / len as f32 } else { 0.0 }, t);
+    let mix = app.now.mix_out.and_then(|m| m.on_bar(len));
+    track_bar(f, track, if len > 0 { pos as f32 / len as f32 } else { 0.0 }, mix, t);
     app.seek_rect = track;
     if app.offers(|c| c.seek) {
         app.hits.push((track, Hit::Seek));
     }
 }
 
-/// A bar of `share` in `r`: heavy in ink up to it, a hairline after.
-fn track_bar(f: &mut Frame, r: Rect, share: f32, t: &Theme) {
-    let filled = ((share.clamp(0.0, 1.0) * r.width as f32).round() as usize).min(r.width as usize);
-    let line = Line::from(vec![Span::styled("━".repeat(filled), Style::default().fg(t.ink)), Span::styled("─".repeat(r.width as usize - filled), Style::default().fg(t.hair))]);
+/// A bar of `share` in `r`: heavy in ink up to it, a hairline after, quiet ink over `mark` (start and end,
+/// 0 to 1).
+fn track_bar(f: &mut Frame, r: Rect, share: f32, mark: Option<(f32, f32)>, t: &Theme) {
+    let cell = |share: f32| ((share.clamp(0.0, 1.0) * r.width as f32).round() as usize).min(r.width as usize);
+    let filled = cell(share);
+    let (from, to) = mark.map_or((filled, filled), |(a, b)| (cell(a).max(filled), cell(b).max(filled)));
+    let line = Line::from(vec![
+        Span::styled("━".repeat(filled), Style::default().fg(t.ink)),
+        Span::styled("─".repeat(from - filled), Style::default().fg(t.hair)),
+        Span::styled("─".repeat(to - from), t.dim()),
+        Span::styled("─".repeat(r.width as usize - to), Style::default().fg(t.hair)),
+    ]);
     put(f, Paragraph::new(line), r);
 }
 

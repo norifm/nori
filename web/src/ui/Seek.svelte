@@ -23,6 +23,7 @@
   /** The position the times show. */
   let at = $state(0);
   const length = $derived(player.anchor.length);
+  const mix = $derived(player.now?.mixOut ?? null);
   const shownMs = $derived(dragging ? dragMs : at);
 
   /** The bar's place for `ms`: shifted left by what is still to play. */
@@ -77,7 +78,10 @@
 <div class="seek" class:inline>
   {#if times && inline}<span class="time">{W.time(shownMs)}</span>{/if}
   <div class="bar">
-    <div class="track"><div class="run" bind:this={run}></div></div>
+    <div class="track">
+      {#if mix}<div class="mix" style:left="{mix[0] * 100}%" style:width="{(mix[1] - mix[0]) * 100}%"></div>{/if}
+      <div class="run" bind:this={run}></div>
+    </div>
     <input
       type="range"
       min="0"
@@ -122,10 +126,19 @@
   }
   /* Clipped at its start only, so the playhead stands out over its edges. */
   .track {
+    position: relative;
     height: 4px;
     border-radius: 2px;
     background: color-mix(in srgb, var(--ink) 22%, transparent);
     clip-path: inset(-8px -8px -8px 0);
+  }
+  /* The mix out of the song, under the run. */
+  .mix {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: color-mix(in srgb, var(--ink) 45%, transparent);
+    border-radius: 2px;
   }
   .run {
     position: relative;

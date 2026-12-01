@@ -1132,12 +1132,13 @@ pub struct Now {
     pub fading_until: Option<Instant>,
     pub speed: f32,
     pub mixing: bool,
+    pub mix_out: Option<nori_engine::MixSpan>,
     pub buffering: bool,
 }
 
 impl Default for Now {
     fn default() -> Self {
-        Now { state: State::Idle, position_ms: 0, at: Instant::now(), fading_until: None, speed: 1.0, mixing: false, buffering: false }
+        Now { state: State::Idle, position_ms: 0, at: Instant::now(), fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false }
     }
 }
 
@@ -2558,6 +2559,7 @@ impl App {
             }
             Event::Title(t) => self.say(format!("On air: {t}"), false),
             Event::Mixing(on) => self.now.mixing = on,
+            Event::MixOut(m) => self.now.mix_out = m,
             // How a jam's host is followed is the core's jam controls' to show.
             Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(_) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
         }

@@ -77,6 +77,8 @@ typedef struct NoriReport {
 #define NORI_SUPPORT_PAGE 3
 /// The monthly payment stopped (index: the months it paid for) or was kept going (index 0).
 #define NORI_SUPPORT_MONTHLY 4
+/// The mix planned out of the song changed: read what plays again.
+#define NORI_REPORT_MIX_OUT 28
 
 typedef void (*NoriReportFn)(const NoriReport *report);
 

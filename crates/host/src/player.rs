@@ -9,7 +9,7 @@ use nori_core::destination::Destination;
 use nori_core::playlist::PlaylistView;
 use nori_core::stage::QueueRows;
 use nori_core::Song;
-use nori_engine::State;
+use nori_engine::{MixSpan, State};
 use nori_time::Instant;
 
 use crate::remote::Elsewhere;
@@ -62,6 +62,8 @@ pub struct Now {
     pub fading_until: Option<Instant>,
     pub pace: f32,
     pub mixing: bool,
+    /// The mix planned out of this device's song, for its seek bar.
+    pub mix_out: Option<MixSpan>,
     pub buffering: bool,
     pub shuffle: bool,
     pub repeat: u8,
@@ -105,6 +107,7 @@ impl Now {
             fading_until: None,
             pace: m.rate as f32,
             mixing: m.playing && m.mixing,
+            mix_out: None,
             buffering: m.playing && m.buffering,
             shuffle: m.shuffle,
             repeat: m.repeat,
@@ -127,6 +130,7 @@ impl Now {
             fading_until: None,
             pace: 1.0,
             mixing: false,
+            mix_out: None,
             buffering: false,
             shuffle: false,
             repeat: 0,
@@ -217,6 +221,7 @@ impl Handle {
                 fading_until: st.fading_until,
                 pace: st.pace,
                 mixing: st.mixing,
+                mix_out: st.mix_out,
                 buffering: st.buffering,
                 shuffle,
                 repeat,

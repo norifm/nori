@@ -152,6 +152,8 @@ pub enum Event {
     Title(String),
     /// A mix became audible (`true`) or ended.
     Mixing(bool),
+    /// The mix planned out of the audible song changed ([`Status::mix_out`]).
+    MixOut(Option<crate::MixSpan>),
     /// A song failed for want of network and the offline bridge is to take over; playback waits paused.
     Bridge { plays: u64 },
     /// A song failed for want of network: the player holds it, playing still, and tries it again
@@ -232,6 +234,8 @@ pub struct Status {
     pub mixing: bool,
     pub mix_from: Option<usize>,
     pub mix_position_ms: i64,
+    /// The mix planned out of the audible song, once the engine has asked for it.
+    pub mix_out: Option<crate::MixSpan>,
     /// Pulls that found the ring short while music was due.
     pub underruns: u64,
     /// Times the output was let go after a long pause.
@@ -270,6 +274,7 @@ impl Default for Status {
 
             mix_from: None,
             mix_position_ms: 0,
+            mix_out: None,
             underruns: 0,
             releases: 0,
             switching: false,
@@ -3066,6 +3071,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
         let mix_from = self.p.mix_from();
         let mix_position_ms = self.p.mix_position_ms().unwrap_or(0);
+        let mix_out = self.p.mix_out(i);
         // The place moves at the speed times the tempo a mix brings the song in at; a song held while it
         // is mixed out of runs on at 1 ms per ms (`Heard::id`).
         let held = self.p.heard().id.is_some();
@@ -3076,7 +3082,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let (speed, underruns, switching) = (self.p.speed().0, self.p.sink.track.underruns(), self.dip.is_some());
         let (chain, meter, compression) = (self.p.sink.chain_in(), self.p.sink.meter_db(), self.p.sink.compression_db());
         let heard = self.state() == State::Playing && !stalled && !switching;
+        let mut mix_out_was = None;
         let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), self.p.placed_at(), |s| {
+            mix_out_was = std::mem::replace(&mut s.mix_out, mix_out);
             s.speed = speed;
             s.pace = if held { 1.0 } else { speed * tempo as f32 };
             s.mixing = mixing;
@@ -3091,6 +3099,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         });
         if stall_changed {
             (self.events)(Event::Buffering(stalled));
+        }
+        if mix_out != mix_out_was {
+            (self.events)(Event::MixOut(mix_out));
         }
         self.say_waits(now, stalled);
         self.say_changes(now, i, ms, other, looped, mixing_was, mixing);
@@ -3138,16 +3149,21 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.p.app.playing();
         }
         let switching = self.dip.is_some();
+        let mut mix_out_was = None;
         let mixing_was = self.write_status(i, self.sought().unwrap_or(ms), Instant::now(), |s| {
             s.speed = 1.0;
             s.pace = 1.0;
             s.mixing = false;
             s.mix_from = None;
+            mix_out_was = s.mix_out.take();
             s.switching = switching;
             s.path = Path::Offloaded;
             s.gain_reduction_db = 0.0;
             s.compression_db = 0.0;
         });
+        if mix_out_was.is_some() {
+            (self.events)(Event::MixOut(None));
+        }
         self.say_changes(now, i, ms, other, looped, mixing_was, false);
     }
 

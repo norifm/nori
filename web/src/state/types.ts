@@ -82,6 +82,8 @@ export type Now = {
   fadingMs: number;
   pace: number;
   mixing: boolean;
+  /** The mix planned out of the song on the seek bar: its start and end, 0 to 1. */
+  mixOut: [number, number] | null;
   buffering: boolean;
   song: Song | null;
   queue: QueueSong[];

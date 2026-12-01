@@ -86,6 +86,8 @@ pub const REPORT_ANALYSIS_OFFER: i32 = 26;
 /// (crates/ios/src/support.rs), `text` the page to open or why not, `index` 1 when a monthly payment runs in
 /// another currency.
 pub const REPORT_SUPPORT: i32 = 27;
+/// The mix planned out of the song changed: read what plays again.
+pub const REPORT_MIX_OUT: i32 = 28;
 
 pub const STATE_IDLE: i32 = 0;
 pub const STATE_PLAYING: i32 = 1;
@@ -365,6 +367,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
         }
         // Listening along paused or played here, or the host did: the jam's controls are read again.
         Event::Following(_) => p.kind = REPORT_REMOTE,
+        Event::MixOut(_) => p.kind = REPORT_MIX_OUT,
         Event::LongPause | Event::Focus(_) => {}
     }
 }

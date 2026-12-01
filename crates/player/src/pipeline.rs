@@ -1295,6 +1295,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.engine.mix_position_us().map(|us| us / 1000)
     }
 
+    /// The mix planned out of the song at queue `index`, as its latest stream has it.
+    pub fn mix_out(&self, index: usize) -> Option<crate::types::MixSpan> {
+        let period = self.periods.iter().rev().find(|p| p.index == index)?;
+        self.engine.mix_out(period.serial)
+    }
+
     /// A mix is audible now.
     pub fn mixing(&self) -> bool {
         self.engine.heard().mixing

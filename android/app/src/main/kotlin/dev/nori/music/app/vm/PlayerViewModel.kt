@@ -30,6 +30,8 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
 
     /** A mix is being heard (see [dev.nori.music.playback.PlayerConnection.mixing]): the seek row says so. */
     val mixing: StateFlow<Boolean> = player.mixing
+    /** The mix planned out of the song, which the seek bar marks. */
+    val mixOut: StateFlow<dev.nori.music.playback.MixOnBar?> = player.mixOut
 
     private val _pluginStatus = kotlinx.coroutines.flow.MutableStateFlow<List<String>>(emptyList())
     /** The lines plugins say under the output row, as last asked. */

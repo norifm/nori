@@ -57,6 +57,7 @@ pub(crate) static CLASS: Class = Class {
         native!(c"shownMs", c"(JI)J", shown_ms),
         native!(c"look", c"(J)V", look),
         native!(c"mixing", c"(J)Z", mixing),
+        native!(c"mixOut", c"(JJ)J", mix_out),
         native!(c"placeRuns", c"(J)Z", place_runs),
         native!(c"waiting", c"(J)Z", waiting),
         native!(c"networkBack", c"(J)V", network_back),
@@ -1358,6 +1359,7 @@ const EVENT_FOLLOWING: i32 = 12;
 const EVENT_WAITING: i32 = 13;
 const EVENT_LONG_PAUSE: i32 = 14;
 const EVENT_FOCUS: i32 = 15;
+const EVENT_MIX_OUT: i32 = 16;
 
 impl Events {
     fn push(&self, e: Event) {
@@ -1406,6 +1408,8 @@ impl Events {
             // A seek or jump landed (Android asks for no periodic positions).
             Event::Position { index, .. } => (EVENT_LANDED, index as i32, String::new()),
             Event::Awake(_) => return,
+            // Kotlin reads it from the status (`mix_out`).
+            Event::MixOut(_) => (EVENT_MIX_OUT, -1, String::new()),
             Event::Waiting(on) => (EVENT_WAITING, on as i32, String::new()),
             // -1: not following; else bit 0 the music plays there, bit 1 held here.
             Event::Following(f) => (EVENT_FOLLOWING, f.map_or(-1, |f| f.playing as i32 | (f.held as i32) << 1), String::new()),
@@ -1712,6 +1716,13 @@ extern "system" fn network_back(h: jlong) {
 
 extern "system" fn mixing(h: jlong) -> jboolean {
     player(h).is_some_and(|p| p.engine.status_with(|s| s.mixing)) as jboolean
+}
+
+/// The mix planned out of the song on a seek bar over `duration_ms`: its start's and end's f32 bits
+/// (0 to 1) in the high and low halves; -1 for none.
+extern "system" fn mix_out(h: jlong, duration_ms: jlong) -> jlong {
+    let span = player(h).and_then(|p| p.engine.status_with(|s| s.mix_out)).and_then(|m| m.on_bar(duration_ms));
+    span.map_or(-1, |(from, to)| (from.to_bits() as jlong) << 32 | to.to_bits() as jlong)
 }
 
 /// The place still moves: playing and heard, or paused while the fade is still heard.

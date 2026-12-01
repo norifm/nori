@@ -1553,7 +1553,7 @@ fn idle() {
     assert_eq!(a.next_wake(now), None, "idle: no timer at all");
     a.now.state = State::Paused;
     assert_eq!(a.next_wake(now), None, "paused: no timer at all");
-    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, buffering: false };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
     let wake = a.next_wake(now).unwrap();
     let ms = wake.duration_since(now).as_millis();
     assert!((690..=710).contains(&ms), "the next whole second of the song: {ms}");
@@ -1585,7 +1585,7 @@ fn idle() {
 fn clock_wakes_only_where_drawn() {
     let mut a = app();
     let now = Instant::now();
-    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, buffering: false };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
     a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 200, ..Default::default() });
     // Home is still read: past the quick-load time its placeholders are drawn, and nothing more wakes for them.
     let later = now + crate::app::QUICK_LOAD + Duration::from_millis(1);
@@ -1763,6 +1763,22 @@ fn devices_panel() {
     click(&mut a, r.x + 2, r.y);
     click(&mut a, r.x + 2, r.y);
     assert_eq!(a.cmds.last(), Some(&Cmd::Pick(Some("pixel".into()))));
+}
+
+#[test]
+fn seek_bar_marks_the_mix_out() {
+    let mut a = app();
+    a.heard(Some(song("s1", "First", 40)));
+    let mix_out = Some(nori_engine::MixSpan { start_ms: 30_000, length_ms: 10_000 });
+    a.now = crate::app::Now { state: State::Playing, position_ms: 10_000, at: Instant::now(), mix_out, ..Default::default() };
+    draw(&mut a, 160, 30);
+    let r = a.seek_rect;
+    let buf = LAST.with(|l| l.borrow().clone()).unwrap();
+    let fg: Vec<_> = (r.x..r.x + r.width).map(|x| buf[(x, r.y)].fg).collect();
+    let quarter = r.width as usize / 4;
+    assert!(fg[..quarter].iter().all(|&c| c == a.look.ink), "played in ink: {fg:?}");
+    assert!(fg[quarter + 1..3 * quarter - 1].iter().all(|&c| c == a.look.hair), "to come on the hairline: {fg:?}");
+    assert!(fg[3 * quarter + 1..].iter().all(|&c| c == a.look.quiet), "the mix in quiet ink: {fg:?}");
 }
 
 #[test]
@@ -2175,7 +2191,7 @@ fn the_main_screens() {
         a.server = "music.example".into();
         a.heard(Some(tracks[1].clone()));
         a.queue = Some(nori_core::playlist::PlaylistView { songs: tracks.clone(), len: 5, list_rev: 1, order: (0..5).collect(), queued: vec![], index: 1, shuffle: false, repeat: 0, bridging: false, rev: 1 });
-        a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: Instant::now(), fading_until: None, speed: 1.0, mixing: false, buffering: false };
+        a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: Instant::now(), fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
         for (name, s) in screens(&mut a, w, h, mode) {
             let want = match name {
                 "home" => "Kind of Blue",

@@ -142,6 +142,8 @@ struct Now {
     var bits = 0
     var stamp = Date()
     var mixing = false
+    /// The mix planned out of the song on the seek bar: its start and end, 0 to 1.
+    var mixOut: (Double, Double)?
     /// Waiting for bytes after a seek or open: the place stands still until sound is heard again.
     var buffering = false
     /// Another device plays, and this is its music: its name and kind (`DeviceKind`).
@@ -440,6 +442,7 @@ final class Core {
         n.fadingMs = d["fadingMs"] as? Int ?? 0
         n.pace = d["pace"] as? Double ?? 1
         n.mixing = d["mixing"] as? Bool ?? false
+        if let m = d["mixOut"] as? [Double], m.count == 2 { n.mixOut = (m[0], m[1]) }
         n.repeatMode = d["repeat"] as? Int ?? 0
         n.shuffle = d["shuffle"] as? Bool ?? false
         n.length = d["len"] as? Int ?? 0
@@ -491,7 +494,7 @@ final class Core {
     private func reported(kind: Int32, id: String, text: String, flag: Int32, count: Int32, ms: Int64) {
         switch kind {
         case NORI_REPORT_STATE, NORI_REPORT_SONG, NORI_REPORT_LOOPED, NORI_REPORT_POSITION, NORI_REPORT_BUFFERING,
-             NORI_REPORT_MIXING, NORI_REPORT_PLACED, NORI_REPORT_STOPPED:
+             NORI_REPORT_MIXING, NORI_REPORT_MIX_OUT, NORI_REPORT_PLACED, NORI_REPORT_STOPPED:
             refresh()
         case NORI_REPORT_REMOTE:
             refresh()

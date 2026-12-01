@@ -5,7 +5,7 @@ use crate::common;
 
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::card::{Card, Pull};
@@ -13,7 +13,7 @@ use common::{Stepper, Virtual};
 use nori_core::settings_store::{APPLY_AUDIO, REPLAN};
 use nori_core::{Core, Song};
 use nori_engine::core::{settings, Analyses, CoreApp, CoreLibrary, CoreQueue};
-use nori_engine::{Body, ByteSource, Config, Engine, Store};
+use nori_engine::{Body, ByteSource, Config, Engine, Event, MixSpan, Store};
 
 /// `secs` of a quiet tone as a WAV file, a different pitch per seed.
 fn tone_wav(secs: usize, seed: u32) -> Vec<u8> {
@@ -39,6 +39,8 @@ struct Rig {
     engine: common::Running,
     core: Arc<Core>,
     time: Stepper<Pull>,
+    /// The mixes out said by [`Event::MixOut`], in order.
+    mix_outs: Arc<Mutex<Vec<Option<MixSpan>>>>,
     _dir: nori_testdir::TempDir,
 }
 
@@ -72,9 +74,16 @@ impl Rig {
         let library = CoreLibrary { client, bytes: net, store: Some(store), analyses: analyses.clone() };
         let card = Card::new();
         let clock = Virtual::default();
-        let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses), CoreQueue(core.session.clone()), Box::new(card.clone()), None, Config { memory_mb: 128, settings: settings(&prefs, Default::default()), ..Config::default() }, clock.clone(), |_| {}));
+        let mix_outs = Arc::new(Mutex::new(Vec::new()));
+        let said = mix_outs.clone();
+        let tell = move |e: Event| {
+            if let Event::MixOut(m) = e {
+                said.lock().unwrap().push(m);
+            }
+        };
+        let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses), CoreQueue(core.session.clone()), Box::new(card.clone()), None, Config { memory_mb: 128, settings: settings(&prefs, Default::default()), ..Config::default() }, clock.clone(), tell));
         engine.queue_changed();
-        Rig { engine, core, time: Stepper::new(clock, card.pull.clone()), _dir: dir }
+        Rig { engine, core, time: Stepper::new(clock, card.pull.clone()), mix_outs, _dir: dir }
     }
 
     fn until(&self, secs: u64, mut done: impl FnMut(&Rig) -> bool) -> bool {
@@ -192,6 +201,34 @@ fn automix_on_before_play_mixes() {
     assert!(rig.until(20, |r| r.engine.status().index == Some(0) && r.engine.status().position_ms > 1_000));
     rig.engine.seek(SECS as i64 * 1000 - 15_000);
     assert!(rig.mixes_into(1), "the first song mixes into the second");
+}
+
+/// The status shows the mix planned out of the audible song through to its end, as the planner made it,
+/// and says it as it comes; none for a gapless ending.
+#[test]
+fn the_status_shows_the_mix_out() {
+    for (one_album, mixes) in [(false, true), (true, false)] {
+        let rig = Rig::new("replan-span", &["h1", "h2"], one_album);
+        rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
+        let mut spans = Vec::new();
+        assert!(rig.until(SECS as u64, |r| {
+            let s = r.engine.status();
+            if s.index == Some(0) {
+                spans.push(s.mix_out);
+            }
+            s.index == Some(1)
+        }), "the second song comes: {:?}", rig.engine.status());
+        let planned = rig.core.session.planner.transition_note(&ItemKey::own("h1")).expect("h1's ending was planned");
+        let last = spans.last().copied().flatten();
+        if mixes {
+            let span = last.expect("the mix out shows until the song is gone");
+            assert_eq!((span.start_ms, span.length_ms), (planned.start_ms, planned.duration_ms), "{spans:?}");
+            assert_eq!(rig.mix_outs.lock().unwrap().first(), Some(&Some(span)), "said as it came");
+        } else {
+            assert!(spans.iter().all(Option::is_none), "{spans:?}");
+            assert!(rig.mix_outs.lock().unwrap().is_empty(), "nothing said");
+        }
+    }
 }
 
 /// A queue handed over in the middle of a mix: the song mixed out of starts where its ending was, and the

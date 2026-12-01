@@ -2738,8 +2738,10 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, see
     // (SeekDrawing), which repaints only them; held, or with a sleep timer counting down between the times,
     // they are drawn here, as they are while anything round them moves (HoldIslands).
     val drawing = remember(pace) { SeekDrawing(pace, vm, stepped) }
+    val mix = vm.mixOut.collectAsStateWithLifecycle()
     drawing.look = look
     drawing.length = length
+    drawing.mix = mix.value
     drawing.rate = if (playing) 1f else 0f
     drawing.glyphs = rememberTimeGlyphs(MaterialTheme.typography.labelSmall)
     drawing.density = androidx.compose.ui.platform.LocalDensity.current
@@ -2861,6 +2863,7 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, see
                         return@drawBehind
                     }
                     drawRoundRect(track, Offset(0f, y), Size(size.width, h), r)
+                    mix.value?.let { drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * it.from, y), Size(size.width * (it.to - it.from), h), r) }
                     drawRoundRect(filled, Offset(0f, y), Size(size.width * f, h), r)
                     // The playhead is the accent: a dot at rest, bigger under the finger.
                     drawCircle(look.color(CoverLook.ACCENT), h * (0.7f + knob.value * 0.5f), Offset(size.width * f, size.height / 2f))
@@ -3473,6 +3476,7 @@ private class SeekDrawing(private val pace: dev.nori.music.look.SeekPace, privat
     var look: Look = FixedLook(IntArray(CoverLook.LEN))
     var length = 0L
     var rate = 0f
+    var mix: dev.nori.music.playback.MixOnBar? = null
     var glyphs: TimeGlyphs? = null
     var density: androidx.compose.ui.unit.Density = androidx.compose.ui.unit.Density(1f)
     var thickness = 0f
@@ -3502,6 +3506,10 @@ private class SeekDrawing(private val pace: dev.nori.music.look.SeekPace, privat
         val f = pace.bar
         paint.color = look.argb(CoverLook.ON_22)
         canvas.drawRoundRect(x, y, x + w, y + h, r, r, paint)
+        mix?.let {
+            paint.color = look.argb(CoverLook.ON_45)
+            canvas.drawRoundRect(x + w * it.from, y, x + w * it.to, y + h, r, r, paint)
+        }
         paint.color = look.argb(CoverLook.ON)
         canvas.drawRoundRect(x, y, x + w * f, y + h, r, r, paint)
         // The playhead is the accent, a dot at rest.

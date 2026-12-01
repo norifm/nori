@@ -322,6 +322,25 @@ pub struct Bend {
     pub end_ms: i64,
 }
 
+/// The part of a song the mix out of it plays over, in the song's own time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MixSpan {
+    pub start_ms: i64,
+    pub length_ms: i64,
+}
+
+impl MixSpan {
+    /// Where it sits on a seek bar over a song of `duration_ms`: its start and end, 0 to 1.
+    pub fn on_bar(&self, duration_ms: i64) -> Option<(f32, f32)> {
+        if duration_ms <= 0 {
+            return None;
+        }
+        let at = |ms: i64| (ms as f32 / duration_ms as f32).clamp(0.0, 1.0);
+        let (from, to) = (at(self.start_ms), at(self.start_ms + self.length_ms));
+        (to > from).then_some((from, to))
+    }
+}
+
 /// A transition between two tracks. "Relative" fields count from the transition's start.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -504,6 +523,24 @@ impl TransitionPlan {
     pub fn unbend(&mut self) {
         if let Some(b) = self.bend.take() {
             self.tempo_ramp_ms = (b.end_ms - b.start_ms).max(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MixSpan;
+
+    #[test]
+    fn mix_span_on_bar() {
+        let cases = [
+            ((30_000, 10_000), 40_000, Some((0.75, 1.0))),
+            ((30_000, 20_000), 40_000, Some((0.75, 1.0))),
+            ((10_000, 5_000), 0, None),
+            ((50_000, 5_000), 40_000, None),
+        ];
+        for ((start_ms, length_ms), duration_ms, bar) in cases {
+            assert_eq!(MixSpan { start_ms, length_ms }.on_bar(duration_ms), bar, "{start_ms}+{length_ms} of {duration_ms}");
         }
     }
 }

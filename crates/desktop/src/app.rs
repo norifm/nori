@@ -5893,6 +5893,8 @@ impl App {
             p.set_buffering(ui.get_buffering());
             p.set_position_ms(ui.get_position_ms());
             p.set_duration_ms(ui.get_duration_ms());
+            p.set_mix_from(ui.get_mix_from());
+            p.set_mix_to(ui.get_mix_to());
             p.set_live(ui.get_live());
             p.set_shuffle(ui.get_shuffle());
             p.set_repeat(ui.get_repeat());
@@ -6990,6 +6992,9 @@ impl App {
         let playing = now.playing;
         ui.set_playing(playing);
         ui.set_mixing(now.mixing && now.state == State::Playing);
+        let (mix_from, mix_to) = now.mix_out.and_then(|m| m.on_bar(ui.get_duration_ms() as i64)).unwrap_or_default();
+        ui.set_mix_from(mix_from);
+        ui.set_mix_to(mix_to);
         if ui.get_view() == View::Page {
             self.hero_shown();
         }

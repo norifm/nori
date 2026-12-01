@@ -24,7 +24,7 @@ final class PlayerCard: UIViewController {
     private let album = label(Fonts.font(14, .regular, .subheadline), Theme.Card.label)
     private let seal = GlyphButton(Glyph.seal, Say.favorite)
     private let more = GlyphButton(Glyph.more, Say.more)
-    private let seek = UISlider()
+    private let seek = SeekSlider()
     private let elapsed = label(Fonts.digits(12), Theme.Card.secondary)
     private let remaining = label(Fonts.digits(12), Theme.Card.secondary)
     private let mixing = label(Fonts.font(11, .regular, .caption2), Theme.Card.secondary)
@@ -217,7 +217,7 @@ final class PlayerCard: UIViewController {
         album.textColor = look.ink.withAlphaComponent(0.45)
         for l in [elapsed, remaining, mixing] { l.textColor = look.quiet }
         seek.minimumTrackTintColor = look.ink
-        seek.maximumTrackTintColor = look.veil(0.22)
+        seek.paint(look)
         seek.setThumbImage(PlayerCard.dot(8, look.accent), for: .normal)
         seek.setThumbImage(PlayerCard.dot(16, look.accent), for: .highlighted)
         for b in [seal, more, lyrics, previous, play, nextButton, queue] { b.look = look }
@@ -327,6 +327,7 @@ final class PlayerCard: UIViewController {
         let total = (now.song?.seconds ?? 0) * 1000
         let at = total > 0 ? min(now.position, total) : now.position
         seek.isEnabled = total > 0
+        seek.mix = now.mixOut
         seek.maximumValue = Float(max(total, 1))
         seek.value = total > 0 ? Float(at) : 0
         elapsed.text = Fmt.clock(ms: at)
@@ -1211,5 +1212,40 @@ final class ReadingLine: UIView {
         a.duration = ReadingLine.delay + walk
         a.repeatCount = ReadingLine.walks
         strip.layer.add(a, forKey: "walk")
+    }
+}
+
+/// The seek bar: a slider over a track of its own, which shows the mix out of the song in a stronger ink.
+final class SeekSlider: UISlider {
+    private let track = UIView()
+    private let mark = UIView()
+    /// The mix out of the song: its start and end, 0 to 1.
+    var mix: (Double, Double)? {
+        didSet { if mix?.0 != oldValue?.0 || mix?.1 != oldValue?.1 { setNeedsLayout() } }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        maximumTrackTintColor = .clear
+        track.isUserInteractionEnabled = false
+        track.clipsToBounds = true
+        track.addSubview(mark)
+        insertSubview(track, at: 0)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func paint(_ look: PageLook) {
+        track.backgroundColor = look.veil(0.22)
+        mark.backgroundColor = look.veil(0.45)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let r = trackRect(forBounds: bounds)
+        track.frame = r
+        track.layer.cornerRadius = r.height / 2
+        let (from, to) = mix ?? (0, 0)
+        mark.frame = CGRect(x: r.width * CGFloat(from), y: 0, width: r.width * CGFloat(to - from), height: r.height)
     }
 }

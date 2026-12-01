@@ -143,6 +143,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             // Back here: the page shows this phone's own player again.
             was != null -> {
                 _mixing.value = false
+                _mixOut.value = null
                 controller?.let { publish(it, queueChanged = true) } ?: run { _state.value = PlayerState() }
                 pendingStation?.let { pendingStation = null; playRadio(it) }
             }
@@ -156,6 +157,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     private fun showMirror(m: Mirror, guest: Boolean, jam: dev.nori.music.ffi.JamControls? = null) {
         _mixing.value = m.playing && m.mixing
+        _mixOut.value = null
         val old = _state.value
         val songs = m.rows.map { it.song }
         val queue = if (songs == old.queue) old.queue else songs
@@ -328,6 +330,10 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     val mixing: StateFlow<Boolean> = _mixing
 
+    private val _mixOut = MutableStateFlow<MixOnBar?>(null)
+    /** The mix planned out of this phone's song, for its seek bar; pushed as [mixing] is. */
+    val mixOut: StateFlow<MixOnBar?> = _mixOut
+
     /** The player's own place, as the controller runs it on: for the test bridge's traces only. */
     val playerPositionMs: Long get() = controller?.currentPosition ?: -1L
 
@@ -488,6 +494,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null,
             sleep = nori.session.sleep(),
         )
+        _mixOut.value = PlaybackService.rustPlayer?.mixOut(_state.value.durationMs)
     }
 
     /**

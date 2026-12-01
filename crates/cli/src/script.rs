@@ -425,6 +425,8 @@ pub fn main(argv: Vec<String>) {
                 Event::Bridge { .. } => println!("stopped: the network is gone"),
                 Event::Waiting(on) => println!("{}", if on { "waiting for the network" } else { "trying again" }),
                 Event::Mixing(on) => println!("{}", if on { "mixing" } else { "mixed" }),
+                Event::MixOut(Some(m)) => println!("  mixes out at {} for {} ms", clock(m.start_ms), m.length_ms),
+                Event::MixOut(None) => {}
                 Event::Placed { index, ms } => println!("  {} at {} (another path)", shown(index), clock(ms)),
                 Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
             }
