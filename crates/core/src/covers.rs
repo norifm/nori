@@ -65,10 +65,6 @@ pub struct CoverRules {
     pub disk_bytes: u64,
     /// Share of that memory kept while the app is not visible.
     pub hidden_share: f64,
-    /// A cover id holding this is an address already (a plugin's), whatever the profile's provider:
-    /// [`CoverRules::size_hole`] in it takes the size.
-    pub address_mark: String,
-    pub size_hole: String,
     /// In a cover id of another source ([`crate::Keyed::of_source`]): what comes before it is the
     /// cover's id, what comes after names the source whose prefix it takes.
     pub source_mark: String,
@@ -91,7 +87,8 @@ pub(crate) fn ready_size(ready: &[u32], size: u32) -> u32 {
     at_least.or_else(|| ready.iter().copied().max()).unwrap_or(size)
 }
 
-/// `cover` with its size filled in, when it is an address already ([`CoverRules::address_mark`]).
+/// `cover` with its size filled in, when it is an address already (a plugin's, whatever the profile's
+/// provider): `{size}` in it takes the size.
 pub(crate) fn own_address(cover: &str, size: u32) -> Option<String> {
     cover.contains(ADDRESS_MARK).then(|| cover.replace(SIZE_HOLE, &size.to_string()))
 }
@@ -116,8 +113,6 @@ pub fn cover_rules() -> CoverRules {
         memory_share: 0.15,
         disk_bytes: 256 * 1024 * 1024,
         hidden_share: 0.25,
-        address_mark: ADDRESS_MARK.into(),
-        size_hole: SIZE_HOLE.into(),
         source_mark: crate::ItemKey::SOURCE_MARK.into(),
     }
 }
@@ -163,15 +158,12 @@ impl Core {
     /// provider's image server keeps ready for `size` ([`ready_size`]), else as the provider of the source
     /// it names ([`crate::Keyed::of_source`]) makes it. None for a source the profile does not have.
     pub fn cover_address(&self, id: String, size: u32) -> Option<String> {
-        let provider = self.provider();
-        if let Some(address) = own_address(&id, ready_size(provider.cover_sizes(), size)) {
-            return Some(address);
-        }
         let key = crate::ItemKey::from_text(&id);
-        match key.source {
-            None => Some(provider.cover_address(self, &key.id, size)),
-            Some(source) => self.source(&source)?.core.cover_address(key.id, size),
+        if let Some(source) = key.source {
+            return self.source(&source)?.core.cover_address(key.id, size);
         }
+        let provider = self.provider();
+        Some(own_address(&key.id, ready_size(provider.cover_sizes(), size)).unwrap_or_else(|| provider.cover_address(self, &key.id, size)))
     }
 
     /// What the cover addresses of each of the profile's sources start with: its own first, then each

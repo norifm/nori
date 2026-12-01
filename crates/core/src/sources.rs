@@ -823,6 +823,18 @@ mod tests {
         assert_eq!(kept.places, [HomePlace::Row { at: 0 }, HomePlace::Feed { at: 0 }], "the feed kept as one shelf");
     }
 
+    /// A service's cover that is an address already (YouTube Music's) shows on a merged profile as it
+    /// does on its own: its address at the sizes its image server keeps ready, without the source's mark.
+    #[test]
+    fn an_address_cover_of_another_source_is_its_address() {
+        let (c, _) = merged();
+        let mut album = crate::Album { id: "f-al".into(), cover_art: Some("https://img.example/a=w{size}-h{size}".into()), ..Default::default() };
+        album.of_source("yt");
+        let at = |px: u32| format!("https://img.example/a=w{px}-h{px}");
+        assert_eq!(c.core.cover_addresses(album.cover_art.as_deref().unwrap(), 160), Some((at(544), Vec::new())));
+        assert_eq!(c.core.download_cover_urls(vec![album.cover_art.unwrap()]), [at(544), at(1200)]);
+    }
+
     /// An artist's page shows the same artist of every source as one: the albums of both, an album both
     /// have once, the library's.
     #[test]

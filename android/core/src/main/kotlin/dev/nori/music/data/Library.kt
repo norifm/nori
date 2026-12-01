@@ -439,13 +439,11 @@ class Library(
      * prefixes once (per server and address) and says how the rest is put together (`cover_rules`); a row
      * only appends its id and size, which is cheaper than any crossing into the core would be. A cover of
      * another source names it after the rules' source mark and takes that source's prefix. A provider
-     * without a prefix has an address of its own for each cover, sized by the core (`cover_address`).
+     * without a prefix, and a cover that is an address already, are sized by the core (`cover_address`).
      * Twin: CoreTwins.kt.
      */
     fun coverUrl(id: String?, size: Int): String? {
         if (id == null) return null
-        // A plugin's cover is its own address on any profile (`CoverRules::address_mark`).
-        if (Covers.rules.addressMark in id) return id.replace(Covers.rules.sizeHole, size.toString())
         val form = coverForm ?: core.let { c ->
             CoverForm(c.coverPrefixes().associate { it.source to it.prefix?.plus(Covers.rules.idParam) })
         }.also { coverForm = it }
