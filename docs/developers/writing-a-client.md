@@ -91,6 +91,10 @@ The core also owns the parts a client is most tempted to write itself:
 - **HTTP.** Implement `Transport` (`crates/net/src/transport.rs`) and the engine's `ByteSource`, or link
   `nori-http`, which is ureq over rustls with webpki roots. `Transport::send` carries a third party's
   headers and body as given, for lyrics services and Apple's catalog.
+- **Time limits.** A request with its own `timeout_ms` gets that long in all. One without waits
+  `net_policy().read_timeout_ms` at most for the answer and for each next part of the body, so a stalled
+  server fails the request instead of holding a page. Audio is never limited in all: the engine's stall
+  watch (`Waits::stall_ms`) fails only a song whose bytes stop coming.
 - **Server headers.** `ServerHosts::policy(url)` says whether a request goes to the music server. Such
   a request carries the profile's headers and its TLS exceptions, and it may be limited to an unmetered
   network. See [The profile's connection options](#the-profiles-connection-options).

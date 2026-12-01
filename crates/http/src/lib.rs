@@ -34,6 +34,14 @@ const MAX_REDIRECTS: usize = 10;
 
 pub struct Http {
     agents: Agents,
+    /// How long a core request waits for its server's next byte, or to take its next, when the request
+    /// sets no timeout of its own: a stalled server fails the request rather than hold a page forever.
+    stall: Duration,
+}
+
+/// [`Http::stall`]: the core's read timeout, as Android's API client has it.
+fn stall() -> Duration {
+    Duration::from_millis(nori_core::transport::net_policy().read_timeout_ms.into())
 }
 
 /// The agents a request goes over: the plain one, and its profile's server's.
@@ -166,11 +174,11 @@ impl Http {
         };
         let hosts = ServerHosts::new(Some(profile.url.clone()), Some(profile.alt_url.clone()), profile.wifi_only);
         let server = Server { hosts, headers: profile.headers.clone(), agent: agent(server_config), identity_error };
-        Arc::new(Http { agents: Agents { plain: agent(proxied()), server: Some(Arc::new(server)) } })
+        Arc::new(Http { agents: Agents { plain: agent(proxied()), server: Some(Arc::new(server)) }, stall: stall() })
     }
 
     fn with_config(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Arc<Http> {
-        Arc::new(Http { agents: Agents { plain: agent(config), server: None } })
+        Arc::new(Http { agents: Agents { plain: agent(config), server: None }, stall: stall() })
     }
 
     /// A GET of `url` with `headers`.
@@ -338,12 +346,12 @@ fn response(r: Result<Response<ureq::Body>, TransportError>) -> Result<Transport
 impl Transport for Http {
     async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
         let agents = self.agents.clone();
-        Call::run(move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }))).await
+        Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }))).await
     }
 
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
         let agents = self.agents.clone();
-        Call::run(move || {
+        Call::run(self.stall, move || {
             let headers: Vec<(&str, &str)> = request.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
             let method = match request.method() {
                 HttpMethod::Get => Method::GET,
@@ -373,7 +381,11 @@ type Answer = Result<TransportResponse, TransportError>;
 
 /// A core request on a thread of its own. Its future waits without blocking the caller; dropped before
 /// the answer, it shuts the request's socket, so a held poll ends at once rather than when it is answered.
-struct Call(Mutex<CallState>);
+struct Call {
+    state: Mutex<CallState>,
+    /// [`Http::stall`].
+    stall: Duration,
+}
 
 enum CallState {
     /// The request runs; `socket` is the one it uses now.
@@ -386,8 +398,8 @@ enum CallState {
 }
 
 impl Call {
-    fn run(request: impl FnOnce() -> Answer + Send + 'static) -> Waiting {
-        let call = Arc::new(Call(Mutex::new(CallState::Running { waker: None, socket: None })));
+    fn run(stall: Duration, request: impl FnOnce() -> Answer + Send + 'static) -> Waiting {
+        let call = Arc::new(Call { state: Mutex::new(CallState::Running { waker: None, socket: None }), stall });
         let on = call.clone();
         let spawned = std::thread::Builder::new().name("nori-http".into()).spawn(move || {
             CALL.with(|c| *c.borrow_mut() = Some(on.clone()));
@@ -410,7 +422,7 @@ impl Call {
     }
 
     fn state(&self) -> MutexGuard<'_, CallState> {
-        lock(&self.0)
+        lock(&self.state)
     }
 
     /// The request goes on over `stream`; Err once it was given up.
@@ -559,9 +571,10 @@ struct Socket {
     write_timeout: Option<Duration>,
 }
 
-/// Sets `timeout` through `set` unless `now` already is it.
+/// Sets `timeout` through `set` unless `now` already is it. A core request that sets none waits its
+/// [`Call::stall`] at most; an engine request has its own stall watch.
 fn set_timeout(now: &mut Option<Duration>, timeout: NextTimeout, set: impl FnOnce(Option<Duration>) -> io::Result<()>) -> io::Result<()> {
-    let wanted = timeout.not_zero().map(|t| *t);
+    let wanted = timeout.not_zero().map(|t| *t).or_else(|| CALL.with(|c| c.borrow().as_ref().map(|c| c.stall)));
     if *now != wanted {
         set(wanted)?;
         *now = wanted;
@@ -721,6 +734,34 @@ mod tests {
         });
         assert_eq!(Http::new().open(&url, 0).err(), Some(OpenError::stream_response()));
         answer.join().unwrap();
+    }
+
+    /// A server that answers a page's head and then stalls: the request fails on its stall wait, as
+    /// Android's read timeout fails it, rather than hold the page forever.
+    #[test]
+    fn a_stalled_answer_times_out() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/rest/getAlbum", server.local_addr().unwrap());
+        let (hung_up, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            for line in BufReader::new(&socket).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{{\"subsonic").unwrap();
+            // Holds the rest until the client hangs up.
+            while socket.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+            let _ = hung_up.send(());
+        });
+        let http = Http { stall: Duration::from_millis(200), ..Arc::into_inner(Http::new()).unwrap() };
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || answered.send(nori_core::transport::block_on(http.get(url, 0))));
+        let answer = answer.recv_timeout(Duration::from_secs(10)).expect("an answer");
+        assert!(matches!(answer, Err(TransportError::Failed { kind: FailureKind::Timeout, .. })), "{answer:?}");
+        heard.recv_timeout(Duration::from_secs(10)).unwrap();
     }
 
     #[test]

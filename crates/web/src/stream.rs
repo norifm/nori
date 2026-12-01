@@ -7,6 +7,8 @@ use std::future::poll_fn;
 use js_sys::Uint8Array;
 use nori_engine::{Filling, Next, OpenError};
 use nori_tasks::{Local, Tasks};
+
+use crate::fetch::within;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortController, ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit, Response, WorkerGlobalScope};
@@ -48,14 +50,14 @@ async fn run(mut fill: Filling, wake: impl Fn()) {
                 }
                 Err(e) => fill.opened(from, Err(e)),
             },
-            Next::Read(from) => {
-                let reader = &body.as_ref().expect("a body is open").reader;
-                match read(reader).await {
+            Next::Read(from) => match &body {
+                Some(open) => match read(&open.reader).await {
                     Ok(Some(bytes)) => fill.took(from, Ok(&bytes)),
                     Ok(None) => fill.took(from, Ok(&[])),
                     Err(e) => fill.took(from, Err(e)),
-                }
-            }
+                },
+                None => fill.took(from, Err("The audio request was let go".into())),
+            },
             Next::Wait | Next::Stop => return,
         };
         if !fill.open() {
@@ -78,7 +80,7 @@ async fn ask(url: &str, from: u64) -> Result<(Open, u64, Option<u64>), OpenError
         let _ = req.headers().set("Range", &format!("bytes={from}-"));
     }
     let scope: WorkerGlobalScope = js_sys::global().unchecked_into();
-    let answer: Response = JsFuture::from(scope.fetch_with_request(&req)).await
+    let answer: Response = within(stall(), JsFuture::from(scope.fetch_with_request(&req))).await.ok_or(OpenError::TimedOut)?
         .map_err(|_| OpenError::Failed("The browser could not reach the audio source".into()))?.unchecked_into();
     let range = answer.headers().get("Content-Range").ok().flatten();
     let (start, len) = match answer.status() {
@@ -103,9 +105,14 @@ fn content_range(range: Option<&str>) -> Option<(u64, Option<u64>)> {
     Some((start, len.parse().ok()))
 }
 
+/// The engine's wait for a song's answer and each next byte ([`nori_engine::Waits`]).
+fn stall() -> std::time::Duration {
+    std::time::Duration::from_millis(nori_engine::Waits::default().stall_ms)
+}
+
 /// The body's next chunk; None at its end.
 async fn read(reader: &ReadableStreamDefaultReader) -> Result<Option<Vec<u8>>, String> {
-    let got: ReadableStreamReadResult = JsFuture::from(reader.read()).await
+    let got: ReadableStreamReadResult = within(stall(), JsFuture::from(reader.read())).await.ok_or("The audio source stopped sending")?
         .map_err(|_| "The browser lost the audio stream".to_string())?.unchecked_into();
     if got.get_done().unwrap_or(false) {
         return Ok(None);

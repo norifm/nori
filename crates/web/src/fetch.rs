@@ -1,10 +1,15 @@
 //! The core's [`Transport`] over the worker's `fetch`.
 
+use std::future::{poll_fn, Future};
+use std::pin::pin;
+use std::task::Poll;
+use std::time::Duration;
+
 use nori_core::transport::{Exchange, FailureKind, HttpHeader, Network, Transport, TransportError, TransportResponse};
-use nori_tasks::OneThread;
+use nori_tasks::{Local, OneThread, Tasks};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Request, RequestInit, Response, WorkerGlobalScope};
+use web_sys::{AbortController, ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit, Response, WorkerGlobalScope};
 
 /// The worker's `fetch`; `W` wakes the worker when a song's pushed bytes arrive (the player's
 /// `ByteSource`), `()` where nothing plays.
@@ -14,16 +19,29 @@ fn failed(kind: FailureKind, detail: &str) -> TransportError {
     TransportError::Failed { kind, detail: Some(detail.into()) }
 }
 
-/// The bytes at `url` as the worker's `fetch` answers them.
+/// `step`'s answer, or None when `wait` passes first.
+pub(crate) async fn within<T>(wait: Duration, step: impl Future<Output = T>) -> Option<T> {
+    let mut step = pin!(step);
+    let mut timer = Local.sleep(wait);
+    poll_fn(|cx| match step.as_mut().poll(cx) {
+        Poll::Ready(v) => Poll::Ready(Some(v)),
+        Poll::Pending => timer.as_mut().poll(cx).map(|_| None),
+    })
+    .await
+}
+
+/// The bytes at `url` as the worker's `fetch` answers them. A request's own timeout limits the whole
+/// call (a held poll answers only when there is news); without one, the answer and each part of its body
+/// come within the core's read timeout, as on Android, so a stalled server fails the request.
 pub async fn fetch(x: Exchange) -> Result<TransportResponse, TransportError> {
+    let abort = AbortController::new().map_err(|_| failed(FailureKind::Other, "The browser could not prepare the request"))?;
     let init = RequestInit::new();
     init.set_method(x.method().name());
+    init.set_signal(Some(&abort.signal()));
     let payload = x.payload();
     if let Some((body, _)) = payload {
         init.set_body(&js_sys::Uint8Array::from(body));
     }
-    let timeout = (x.timeout_ms > 0).then(|| web_sys::AbortSignal::timeout_with_u32(x.timeout_ms));
-    init.set_signal(timeout.as_ref());
     let req = Request::new_with_str_and_init(&x.url, &init).map_err(|_| failed(FailureKind::Other, "The browser could not create the request"))?;
     for (k, v) in &x.headers {
         let _ = req.headers().set(k, v);
@@ -31,20 +49,33 @@ pub async fn fetch(x: Exchange) -> Result<TransportResponse, TransportError> {
     if let Some((_, Some(kind))) = payload {
         let _ = req.headers().set("Content-Type", kind);
     }
-    let scope: WorkerGlobalScope = js_sys::global().unchecked_into();
-    let request_failed = |kind, detail| {
-        if timeout.as_ref().is_some_and(web_sys::AbortSignal::aborted) {
-            failed(FailureKind::Timeout, "The browser stopped waiting for the server")
-        } else {
-            failed(kind, detail)
-        }
+    let deadline_us = (x.timeout_ms > 0).then(|| Local.now_us() + i64::from(x.timeout_ms) * 1000);
+    let stall = Duration::from_millis(nori_core::transport::net_policy().read_timeout_ms.into());
+    let wait = || deadline_us.map_or(stall, |d| Duration::from_micros((d - Local.now_us()).max(0) as u64));
+    let timed_out = || {
+        abort.abort();
+        failed(FailureKind::Timeout, "The browser stopped waiting for the server")
     };
-    let answer = JsFuture::from(scope.fetch_with_request(&req)).await
-        .map_err(|_| request_failed(FailureKind::Connect, "The browser could not reach the server"))?;
+    let scope: WorkerGlobalScope = js_sys::global().unchecked_into();
+    let answer = within(wait(), JsFuture::from(scope.fetch_with_request(&req))).await.ok_or_else(timed_out)?
+        .map_err(|_| failed(FailureKind::Connect, "The browser could not reach the server"))?;
     let answer: Response = answer.unchecked_into();
     let status = answer.status();
-    let body_failed = |_| request_failed(FailureKind::Io, "The browser could not read the server response");
-    let body = JsFuture::from(answer.array_buffer().map_err(body_failed)?).await.map_err(body_failed)?;
+    let body_failed = || failed(FailureKind::Io, "The browser could not read the server response");
+    let mut body = Vec::new();
+    if let Some(stream) = answer.body() {
+        let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+        loop {
+            let got: ReadableStreamReadResult = within(wait(), JsFuture::from(reader.read())).await.ok_or_else(timed_out)?.map_err(|_| body_failed())?.unchecked_into();
+            if got.get_done().unwrap_or(false) {
+                break;
+            }
+            let chunk = js_sys::Uint8Array::new(&got.get_value());
+            let at = body.len();
+            body.resize(at + chunk.length() as usize, 0);
+            chunk.copy_to(&mut body[at..]);
+        }
+    }
     // A browser keeps cookies itself and never shows them to a page, `set-cookie` among the headers.
     let mut headers = Vec::new();
     if let Ok(Some(entries)) = js_sys::try_iter(&answer.headers()) {
@@ -55,7 +86,7 @@ pub async fn fetch(x: Exchange) -> Result<TransportResponse, TransportError> {
             }
         }
     }
-    Ok(TransportResponse { status, body: js_sys::Uint8Array::new(&body).to_vec(), headers })
+    Ok(TransportResponse { status, body, headers })
 }
 
 #[async_trait::async_trait]
