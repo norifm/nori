@@ -56,13 +56,16 @@ def package(binaries, output, version, system, arch):
                 (deb / "DEBIAN").mkdir()
                 shutil.copy2(binary, deb / "usr/bin" / binary.name)
                 if client == "desktop":
+                    packaging = ROOT / "packaging/linux"
                     applications = deb / "usr/share/applications"
                     applications.mkdir(parents=True)
-                    (applications / "dev.nori.music.desktop.desktop").write_text(
-                        "[Desktop Entry]\nType=Application\nName=nori\nExec=nori-desktop\nIcon=/usr/share/pixmaps/nori-desktop.png\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n")
-                    icon = deb / "usr/share/pixmaps"
-                    icon.mkdir(parents=True)
-                    shutil.copy2(ROOT / "android/app/src/main/res/drawable-xxxhdpi/nori_mark.png", icon / "nori-desktop.png")
+                    shutil.copy2(packaging / "com.norifm.nori.desktop", applications / "com.norifm.nori.desktop")
+                    metainfo = deb / "usr/share/metainfo"
+                    metainfo.mkdir(parents=True)
+                    shutil.copy2(packaging / "com.norifm.nori.metainfo.xml", metainfo / "com.norifm.nori.metainfo.xml")
+                    icons = deb / "usr/share/icons/hicolor/512x512/apps"
+                    icons.mkdir(parents=True)
+                    shutil.copy2(packaging / "com.norifm.nori.png", icons / "com.norifm.nori.png")
                 doc = deb / f"usr/share/doc/nori-{client}"
                 doc.mkdir(parents=True)
                 shutil.copy2(ROOT / "LICENSE", doc / "copyright")

@@ -222,6 +222,7 @@ if [ "$GUIDED" = 1 ]; then
       "${EDITOR:-nano}" CHANGELOG.md
       tools/changelog.py --notes "$new" >/dev/null || die "CHANGELOG.md lost its [$new] section"
     fi
+    python3 tools/flatpak.py --sync-metainfo --generate-sources
   fi
   read -erp "publish $new as a (d)raft, (l)ive, or (s)top? [d/l/s] " a
   case "$a" in

@@ -7,6 +7,8 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod pulse;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -106,6 +108,9 @@ const SYSTEM_DEFAULT: &str = "Default Audio Device";
 /// The sound server's default sink: what the music really plays on. Asked as an output opens.
 #[cfg(target_os = "linux")]
 fn system_output() -> Option<nori_engine::Device> {
+    if let Some((name, description)) = pulse::default_sink() {
+        return Some(describe_sink(&name, &description));
+    }
     let pactl = |args: &[&str]| {
         let out = std::process::Command::new("pactl").args(args).output().ok().filter(|o| o.status.success())?;
         String::from_utf8(out.stdout).ok()
@@ -119,6 +124,11 @@ fn system_output() -> Option<nori_engine::Device> {
 fn sink(sinks: &str, name: &str) -> Option<nori_engine::Device> {
     let lines = sinks.lines().map(str::trim);
     let description = lines.skip_while(|l| l.strip_prefix("Name: ") != Some(name)).find_map(|l| l.strip_prefix("Description: "))?;
+    Some(describe_sink(name, description))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn describe_sink(name: &str, description: &str) -> nori_engine::Device {
     let bare = [" Analog ", " Digital ", " Pro"].iter().fold(description, |d, profile| d.split(profile).next().unwrap_or(d));
     let kind = match () {
         _ if name.starts_with("bluez_output.") => OutputKind::Bluetooth,
@@ -126,7 +136,7 @@ fn sink(sinks: &str, name: &str) -> Option<nori_engine::Device> {
         _ if name.contains(".hdmi") => OutputKind::Line,
         _ => OutputKind::Other,
     };
-    Some(nori_engine::Device { kind, name: bare.trim().to_string() })
+    nori_engine::Device { kind, name: bare.trim().to_string() }
 }
 
 impl CpalOutput {

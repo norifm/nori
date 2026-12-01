@@ -1,0 +1,54 @@
+id: com.norifm.nori
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: nori-desktop
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=xdg-music:ro
+  - --system-talk-name=org.bluez
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/nori/cargo
+    RUSTC_WRAPPER: ''
+    CARGO_INCREMENTAL: '0'
+    CARGO_PROFILE_DIST_LTO: thin
+    NORI_SUPPORT_URL: https://support.norifm.com
+    NORI_STRIPE_KEY: pk_live_51Uc5rd6Q64PVftNhhxLm37Rylox6756hhft9w1VGJhBYssnlVSHDM98TRRUvfOB8mAqxVwROsiEawIMdsjIXjBwL003adg13ph
+    SKIA_BINARIES_URL: file:///run/build/nori/skia-binaries-{key}.tar.gz
+modules:
+  - name: nori
+    buildsystem: simple
+    build-commands:
+      - python3 tools/flatpak.py --vendor-git cargo/git cargo/vendor Cargo.lock
+      - cargo build --offline --locked --profile dist -p nori-desktop -p nori-cli
+      - install -Dm755 target/dist/nori-desktop /app/bin/nori-desktop
+      - install -Dm755 target/dist/nori-cli /app/bin/nori-cli
+      - install -Dm644 packaging/linux/com.norifm.nori.desktop /app/share/applications/com.norifm.nori.desktop
+      - install -Dm644 packaging/linux/com.norifm.nori.metainfo.xml /app/share/metainfo/com.norifm.nori.metainfo.xml
+      - install -Dm644 packaging/linux/com.norifm.nori.png /app/share/icons/hicolor/512x512/apps/com.norifm.nori.png
+      - install -Dm644 LICENSE /app/share/licenses/com.norifm.nori/LICENSE
+    sources:
+      - type: git
+        url: https://github.com/norifm/nori.git
+        tag: v1.2.1
+        commit: 9e0c61df9d7c42916a20c10e94ad5ed6e1c38bd0
+      - cargo-sources.json
+      - type: file
+        only-arches:
+          - x86_64
+        url: https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz
+        sha256: 9ebe4c448cc9f789bad241cbd11739cdf759e27db5719c23a7635e096d5807b3
+      - type: file
+        only-arches:
+          - aarch64
+        url: https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-b7f043e0b1e2a850e702-aarch64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz
+        sha256: 82da2256fd0ce9419527f72ca4e9858a13c14d23073da1e618dc596397f65560

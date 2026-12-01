@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.norifm.nori</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+
+  <name>nori</name>
+  <summary>Music player for Navidrome, Subsonic, and local files</summary>
+
+  <developer id="com.norifm">
+    <name>nori</name>
+  </developer>
+
+  <description>
+    <p>
+      nori is a fast, battery-friendly music player for your Navidrome or Subsonic server, local music folders, and plugins such as YouTube Music and SoundCloud.
+    </p>
+    <ul>
+      <li>Gapless album playback, AutoMix beat-matched transitions, and silence skipping</li>
+      <li>Parametric equalizer with AutoEQ headphone curves and per-device sound profiles</li>
+      <li>Synchronized lyrics from your server and online services, including word-by-word timing</li>
+      <li>Remote playback control across devices and shared listening jams</li>
+      <li>Offline downloads, scrobbling to ListenBrainz, Libre.fm, and Last.fm, and seasonal themes</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">com.norifm.nori.desktop</launchable>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#f6f0e6</color>
+    <color type="primary" scheme_preference="dark">#1c1813</color>
+  </branding>
+
+  <url type="homepage">https://norifm.com</url>
+  <url type="bugtracker">https://github.com/norifm/nori/issues</url>
+  <url type="help">https://norifm.com/docs/</url>
+  <url type="donation">https://support.norifm.com</url>
+  <url type="vcs-browser">https://github.com/norifm/nori</url>
+  <url type="contribute">https://github.com/norifm/nori/blob/master/CONTRIBUTING.md</url>
+
+  <provides>
+    <binary>nori-desktop</binary>
+    <binary>nori-cli</binary>
+  </provides>
+
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+
+  <requires>
+    <display_length compare="ge">860</display_length>
+  </requires>
+
+  <content_rating type="oars-1.1" />
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Album page with cover-tinted paper and floating navigation and player pills</caption>
+      <image>https://raw.githubusercontent.com/norifm/nori/v1.2.1/docs/screenshots/desktop-album-page.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Now playing view with album art wash and playback queue</caption>
+      <image>https://raw.githubusercontent.com/norifm/nori/v1.2.1/docs/screenshots/desktop-now-playing.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Parametric equalizer with live response curve and auto pre-amp</caption>
+      <image>https://raw.githubusercontent.com/norifm/nori/v1.2.1/docs/screenshots/desktop-equalizer.png</image>
+    </screenshot>
+  </screenshots>
+
+  <releases>
+    <release version="1.2.1" date="2026-12-01">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.2.1</url>
+      <description>
+        <ul>
+          <li>Spanish and Polish translations across Android, desktop, terminal, web, and iPod (Settings › Appearance › Language, defaulting to System)</li>
+          <li>Copy sign-in links on every client when signing in with a code, scrobbler, or browser page (#194)</li>
+          <li>Android crash on startup and in Profiles settings when launching activity result pickers (#199)</li>
+          <li>Browser sign-in links failing to open on Windows (#194)</li>
+          <li>Read-only and smart playlists from servers no longer appear in Add to playlist or offer edit actions (#196)</li>
+          <li>Clearer, structured error messages across playback, downloads, sign-in, jams, backups, and certificates on all clients</li>
+          <li>Plugin store serialization, LAN pairing race, and plugin worker shutdown deadlocks</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.2.0" date="2026-11-29">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.2.0</url>
+      <description>
+        <ul>
+          <li>Search opens on a top result with kind chips on every client</li>
+          <li>Every item opens its menu on right-click or a long press</li>
+          <li>Desktop gets Genres, History, Downloads, song sort and filter</li>
+          <li>The terminal lists genres and opens a genre's songs</li>
+          <li>Web gets song sort, History, Genres and a playlist filter</li>
+          <li>The terminal filters lists with / and shows listening stats</li>
+          <li>The iPod lists a genre's songs, History and listening stats</li>
+          <li>Listening stats on the desktop and the web, from History</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.1.1" date="2026-11-26">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.1.1</url>
+      <description>
+        <ul>
+          <li>Music library toggles save and work on every client (fixes #176)</li>
+          <li>On the desktop, a plugin device's settings (like Sony headphones') open in a window over the page</li>
+          <li>Plugin sub-pages open as pages with back on every client</li>
+          <li>A plugin setting with several options switches in place as chips on the terminal and web</li>
+          <li>The web dims a turned-off setting or plugin row as Android does</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.1.0" date="2026-11-24">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.1.0</url>
+      <description>
+        <ul>
+          <li>The desktop's headphone noise control is a card of chips</li>
+          <li>The desktop's Home is a centered column with more room</li>
+          <li>The web manages every saved profile and recolors as one</li>
+          <li>The desktop's Home shows recents as tiles and songs as rows</li>
+          <li>Desktop library pages take Home's frame; Favorites gets shelves</li>
+          <li>The desktop's full player and mix cards follow a theme switch</li>
+          <li>The iPod player wears the new theme's colors after a theme change</li>
+          <li>Desktop profile Edit opens, with scrobbling; long text grows rows</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.0.0" date="2026-11-23">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.0.0</url>
+      <description>
+        <ul>
+          <li>Battery-first playback with hardware offload on Android and nothing polling while the screen is off</li>
+          <li>Gapless albums, beat-matched AutoMix (Smooth and DJ), an equalizer with AutoEQ curves, and per-output sound profiles</li>
+          <li>Synced lyrics from your server and online services, timed against the singing</li>
+          <li>Remote control between your devices, shared jams via link or QR code, offline downloads, and scrobbling to ListenBrainz, Libre.fm, and Last.fm</li>
+          <li>Plugins for music sources, headphone controls, extra sounds, and AutoMix tuning, with no account and no analytics</li>
+          <li>First-run setup walks you through picking your music sources (or restoring a backup), AutoMix behavior, mobile data quality, and appearance and season (#171)</li>
+          <li>Support nori voluntarily with a one-time or monthly payment in Settings › Support nori or at support.norifm.com, collecting a seal in your stamp book for each payment. Monthly support can be stopped or resumed in the app or on the site (#166, #168, #169, #172)</li>
+          <li>Get plugins groups plugins into category pages (Services, Devices, Playback, More) (#170)</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.9.5" date="2026-11-19">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v0.9.5</url>
+      <description>
+        <ul>
+          <li>The notification and lock screen show shuffle again</li>
+          <li>A downloaded playlist keeps its provider songs and follows edits</li>
+          <li>Plugins can add, hide and change the notification's buttons</li>
+          <li>Each profile can scrobble to ListenBrainz, Libre.fm and Last.fm (#164)</li>
+          <li>An album page's cover fades into it and scrolls with its title, as the player's does</li>
+          <li>Plugins reach headphones from the terminal client on macOS</li>
+          <li>A plugin of rows alone shows them on the devices sheet</li>
+          <li>Headphones the phone renamed show their battery and controls</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.9.4" date="2026-11-16">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v0.9.4</url>
+      <description>
+        <ul>
+          <li>Plugins' overrides reach everything nori does, remote control too</li>
+          <li>Plugins can tune AutoMix's longest transition, tempo and mix parts</li>
+          <li>Your playlists can be renamed and their songs moved or removed everywhere</li>
+          <li>The desktop and terminal can play when Bluetooth connects</li>
+          <li>A downloaded playlist stays downloaded as it changes</li>
+          <li>A paused phone on mobile data stays listed and answers at once</li>
+          <li>Lyrics follow the music through a pause instead of jumping back</li>
+          <li>A song started part way no longer reads its cover first</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.9.3" date="2026-11-16">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v0.9.3</url>
+      <description>
+        <ul>
+          <li>A service takes a profile for each account</li>
+          <li>A profile whose plugin can't run shows as unavailable</li>
+          <li>YouTube Music and SoundCloud playlists can be made and changed (#158)</li>
+          <li>The queue can be added to a playlist</li>
+          <li>A setting plays the queue when a Bluetooth device connects</li>
+          <li>nori runs on Android TV: a remote's D-pad moves through it, and the player and tabs sit in a dock below the page (refs #160)</li>
+          <li>The desktop and terminal clients come for Windows (refs #160)</li>
+          <li>An APK for 32-bit ARM phones and TV boxes (refs #160)</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.9.2" date="2026-11-15">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v0.9.2</url>
+      <description>
+        <ul>
+          <li>YouTube Music and SoundCloud songs, albums and artists take a favorite kept on this device while</li>
+          <li>An artist's releases go newest first by their release date, and YouTube Music and SoundCloud</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.9.1" date="2026-11-14">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v0.9.1</url>
+      <description>
+        <ul>
+          <li>Desktop, terminal and iPod get channels, renames and progress</li>
+          <li>Desktop and terminal say when a newer nori is out (refs #150)</li>
+          <li>Turning AutoMix on offers to analyze downloads, beats included</li>
+          <li>Desktop profiles drag by the row and remove from their … menu</li>
+          <li>The web client builds again</li>
+          <li>The player's cover fades lower and shows a little under the title</li>
+          <li>Shuffle plays the playlist's songs before what autoplay added</li>
+          <li>The Mac window drags from the top bar's empty space (fixes #151)</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+</component>

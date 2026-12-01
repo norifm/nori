@@ -132,10 +132,20 @@ mod bus {
     }
 
     /// The bus name: one per process, `.instance<pid>` as the spec names a second instance, which is how
-    /// Plasma ties a player to its window.
+    /// Plasma ties a player to its window. Using the app id lets Flatpak grant the name without an
+    /// explicit `--own-name` permission.
+    fn bus_name_for(desktop_entry: &str, flatpak_id: Option<&str>, pid: u32) -> String {
+        let name = Some(desktop_entry)
+            .filter(|s| !s.is_empty())
+            .or_else(|| flatpak_id.filter(|id| !id.is_empty()))
+            .unwrap_or("nori");
+        format!("org.mpris.MediaPlayer2.{name}.instance{pid}")
+    }
+
     #[cfg(target_os = "linux")]
-    fn bus_name() -> String {
-        format!("org.mpris.MediaPlayer2.nori.instance{}", std::process::id())
+    fn bus_name(desktop_entry: &str) -> String {
+        let flatpak_id = std::env::var("FLATPAK_ID").ok();
+        bus_name_for(desktop_entry, flatpak_id.as_deref(), std::process::id())
     }
 
     struct Root {
@@ -320,10 +330,20 @@ mod bus {
 
     const COMMANDS: &str = "/fm/nori/Commands";
 
-    /// Plugins' commands other apps run: `fm.nori.Commands` on the session bus, `Run(plugin, command)`
-    /// at `/fm/nori/Commands`. The name is let go when this is dropped.
+    /// The session bus name for plugin commands: `<FLATPAK_ID>.Commands` inside Flatpak (owned
+    /// automatically by the sandbox), else `fm.nori.Commands`.
+    fn commands_bus_name_for(flatpak_id: Option<&str>) -> String {
+        match flatpak_id.filter(|id| !id.is_empty()) {
+            Some(id) => format!("{id}.Commands"),
+            None => "fm.nori.Commands".into(),
+        }
+    }
+
+    /// Plugins' commands other apps run: `fm.nori.Commands` (or `<FLATPAK_ID>.Commands` in Flatpak) on
+    /// the session bus, `Run(plugin, command)` at `/fm/nori/Commands`. The name is let go when dropped.
     pub struct Commands {
         conn: Connection,
+        name: String,
     }
 
     impl Commands {
@@ -335,17 +355,18 @@ mod bus {
         fn on(builder: Builder<'static>, run: Run, named: bool) -> Result<Commands, String> {
             let builder = builder.internal_executor(false).serve_at(COMMANDS, Runner(run)).map_err(|e| e.to_string())?;
             let conn = running(builder, "nori-commands")?;
+            let name = commands_bus_name_for(std::env::var("FLATPAK_ID").ok().as_deref());
             if named {
-                block_on(conn.request_name("fm.nori.Commands")).map_err(|e| e.to_string())?;
+                block_on(conn.request_name(name.as_str())).map_err(|e| e.to_string())?;
             }
-            Ok(Commands { conn })
+            Ok(Commands { conn, name })
         }
     }
 
     impl Drop for Commands {
         fn drop(&mut self) {
             let _ = block_on(self.conn.object_server().remove::<Runner, _>(COMMANDS));
-            let _ = block_on(self.conn.release_name("fm.nori.Commands"));
+            let _ = block_on(self.conn.release_name(self.name.as_str()));
         }
     }
 
@@ -359,7 +380,7 @@ mod bus {
         #[cfg(target_os = "linux")]
         pub fn start(desktop_entry: &str, controls: Arc<dyn Controls>) -> Result<Served, String> {
             let served = Served::on(session().map_err(|e| e.to_string())?, desktop_entry, controls)?;
-            block_on(served.conn.request_name(bus_name())).map_err(|e| e.to_string())?;
+            block_on(served.conn.request_name(bus_name(desktop_entry))).map_err(|e| e.to_string())?;
             Ok(served)
         }
 
@@ -595,6 +616,31 @@ mod bus {
             }
             let seeked = |us| ("Seeked".to_string(), Some(us));
             assert_eq!(seen, [seeked(30_000_000), ("PropertiesChanged".into(), None), seeked(0)]);
+        }
+
+        #[test]
+        fn bus_name_uses_app_id_for_flatpak_and_desktop() {
+            let cases = [
+                ("com.norifm.nori", None, "org.mpris.MediaPlayer2.com.norifm.nori.instance42"),
+                ("com.norifm.nori", Some("com.example.other"), "org.mpris.MediaPlayer2.com.norifm.nori.instance42"),
+                ("", Some("com.norifm.nori"), "org.mpris.MediaPlayer2.com.norifm.nori.instance42"),
+                ("", Some(""), "org.mpris.MediaPlayer2.nori.instance42"),
+                ("", None, "org.mpris.MediaPlayer2.nori.instance42"),
+            ];
+            for (entry, flatpak, expected) in cases {
+                let got = bus_name_for(entry, flatpak, 42);
+                assert_eq!(got, expected);
+                assert!(BusName::try_from(got.as_str()).is_ok(), "valid D-Bus name: {got}");
+            }
+            for (flatpak, expected) in [
+                (None, "fm.nori.Commands"),
+                (Some(""), "fm.nori.Commands"),
+                (Some("com.norifm.nori"), "com.norifm.nori.Commands"),
+            ] {
+                let got = commands_bus_name_for(flatpak);
+                assert_eq!(got, expected);
+                assert!(BusName::try_from(got.as_str()).is_ok(), "valid D-Bus name: {got}");
+            }
         }
     }
 }

@@ -448,6 +448,38 @@ tools/release.sh --publish --from build/workflow-release --live  # publish witho
 
 The publisher checks every checksum, and requires every selected platform before it tags.
 
+### Flathub Flatpak
+
+Linux desktop metadata lives in `packaging/linux/` (`com.norifm.nori.desktop`, `com.norifm.nori.metainfo.xml`,
+and `com.norifm.nori.png`) and is shared by the `.deb`, AppImage, and Flatpak packages. The Flathub
+offline source-build manifest lives in `packaging/flatpak/`:
+
+- `packaging/flatpak/com.norifm.nori.yml`: builds `nori-desktop` and `nori-cli` offline against
+  `org.gnome.Platform//51` (`org.gnome.Sdk//51` + `org.freedesktop.Sdk.Extension.rust-stable`) with
+  `skia-binaries` tarballs for `x86_64` and `aarch64` supplied through `SKIA_BINARIES_URL`, the public
+  `NORI_SUPPORT_URL` and `NORI_STRIPE_KEY` variables for the Support page, and `--system-talk-name=org.bluez`
+  for Bluetooth headphone plugins.
+- `packaging/flatpak/cargo-sources.json`: generated from `Cargo.lock` for offline Cargo builds.
+- `packaging/flatpak/flathub.json`: restricts Flathub builds to `x86_64` and `aarch64`.
+
+```sh
+python3 tools/flatpak.py --sync-metainfo                  # update metainfo <releases> from CHANGELOG.md
+python3 tools/flatpak.py --generate-sources               # regenerate cargo-sources.json from Cargo.lock
+python3 tools/flatpak.py --stamp v1.2.2 <40-char-commit>  # pin a release tag in the manifest and metainfo
+python3 tools/flatpak.py --lint                           # run desktop-file-validate and flatpak-builder-lint
+python3 tools/flatpak.py --lint --offline                 # same, without fetching unreleased screenshot URLs
+```
+
+To build and verify locally with `flatpak-builder`:
+
+```sh
+flatpak-builder --force-clean --user --install-deps-from=flathub --repo=build/flatpak-repo build/flatpak-dir packaging/flatpak/com.norifm.nori.yml
+flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo build/flatpak-repo
+```
+
+For Flathub domain verification of `com.norifm.nori`, publish the Flathub verification token on
+`norifm.com` via DNS TXT (`_flathub.norifm.com`) or `https://norifm.com/.well-known/org.flathub.VerifiedApps.txt`.
+
 ## CI workflows
 
 The workflows are in `.github/workflows/`:

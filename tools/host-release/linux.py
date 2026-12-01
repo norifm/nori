@@ -10,9 +10,10 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-APP_ID = "dev.nori.desktop"
+APP_ID = "com.norifm.nori"
+PACKAGING = ROOT / "packaging/linux"
 # GNOME's runtime: it carries WebKitGTK, which the sign-in window uses.
-RUNTIME = "50"
+RUNTIME = "51"
 
 
 def run(*args, **kwargs):
@@ -37,15 +38,14 @@ def package(binaries, output, version, arch, parts):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nori-linux-") as temporary:
         work = Path(temporary)
-        icon = work / "nori.png"
-        run("convert", ROOT / "android/app/src/main/res/drawable-xxxhdpi/nori_mark.png", "-resize", "512x512", icon)
-        desktop = work / f"{APP_ID}.desktop"
-        desktop.write_text("[Desktop Entry]\nType=Application\nName=nori\nExec=nori-desktop\nIcon=nori\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n")
+        icon = PACKAGING / f"{APP_ID}.png"
+        desktop = PACKAGING / f"{APP_ID}.desktop"
+        metainfo = PACKAGING / f"{APP_ID}.metainfo.xml"
         made = []
         if "appimage" in parts:
-            made.append(appimage(binaries, output, version, arch, work, icon, desktop))
+            made.append(appimage(binaries, output, version, arch, work, icon, desktop, metainfo))
         if "flatpak" in parts:
-            made.append(flatpak(binaries, output, version, arch, work, icon, desktop))
+            made.append(flatpak(binaries, output, version, arch, work, icon, desktop, metainfo))
         sums = output / f"SHA256SUMS-linux-{arch}"
         existing = sums.read_text() if sums.exists() else ""
         names = {p.name for p in made}
@@ -53,12 +53,15 @@ def package(binaries, output, version, arch, parts):
         sums.write_text(existing + "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in made))
 
 
-def appimage(binaries, output, version, arch, work, icon, desktop):
+def appimage(binaries, output, version, arch, work, icon, desktop, metainfo):
     app = work / "AppDir"
     (app / "usr/bin").mkdir(parents=True)
     shutil.copy2(binaries / "nori-desktop", app / "usr/bin/nori-desktop")
     shutil.copy2(icon, app / "nori.png")
-    shutil.copy2(desktop, app / desktop.name)
+    (app / desktop.name).write_text(desktop.read_text().replace(f"Icon={APP_ID}", "Icon=nori"))
+    metainfo_dir = app / "usr/share/metainfo"
+    metainfo_dir.mkdir(parents=True)
+    shutil.copy2(metainfo, metainfo_dir / metainfo.name)
     licenses = app / "usr/share/licenses/nori"
     licenses.mkdir(parents=True)
     shutil.copy2(ROOT / "LICENSE", licenses / "LICENSE")
@@ -76,7 +79,7 @@ def appimage(binaries, output, version, arch, work, icon, desktop):
     return image
 
 
-def flatpak(binaries, output, version, arch, work, icon, desktop):
+def flatpak(binaries, output, version, arch, work, icon, desktop, metainfo):
     # Another architecture's app runs under binfmt emulation, whose syscalls are this machine's: its sandbox
     # goes without the syscall filter Flatpak makes for the app's architecture.
     if arch != platform.machine():
@@ -91,14 +94,17 @@ def flatpak(binaries, output, version, arch, work, icon, desktop):
         shutil.copy2(binaries / f"nori-{client}", files / "bin" / f"nori-{client}")
     applications = files / "share/applications"
     applications.mkdir(parents=True)
-    (applications / f"{APP_ID}.desktop").write_text(desktop.read_text().replace("Icon=nori", f"Icon={APP_ID}"))
+    shutil.copy2(desktop, applications / desktop.name)
+    metainfo_dir = files / "share/metainfo"
+    metainfo_dir.mkdir(parents=True)
+    shutil.copy2(metainfo, metainfo_dir / metainfo.name)
     icons = files / "share/icons/hicolor/512x512/apps"
     icons.mkdir(parents=True)
-    shutil.copy2(icon, icons / f"{APP_ID}.png")
-    licenses = files / "share/licenses/nori"
+    shutil.copy2(icon, icons / icon.name)
+    licenses = files / f"share/licenses/{APP_ID}"
     licenses.mkdir(parents=True)
     shutil.copy2(ROOT / "LICENSE", licenses / "LICENSE")
-    run("flatpak", "build-finish", "--command=nori-desktop", "--share=network", "--share=ipc", "--socket=wayland", "--socket=fallback-x11", "--socket=pulseaudio", "--device=dri", "--own-name=org.mpris.MediaPlayer2.nori.*", bundle)
+    run("flatpak", "build-finish", "--command=nori-desktop", "--share=network", "--share=ipc", "--socket=wayland", "--socket=fallback-x11", "--socket=pulseaudio", "--device=dri", "--filesystem=xdg-music:ro", "--system-talk-name=org.bluez", bundle)
     repo = work / "repo"
     branch = next((kind for kind in ("beta", "nightly") if f"-{kind}." in version), "stable")
     run("flatpak", "build-export", f"--arch={arch}", repo, bundle, branch)

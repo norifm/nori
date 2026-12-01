@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=nori
+GenericName=Music Player
+Comment=Music player for Navidrome, Subsonic, and local files
+Exec=nori-desktop
+Icon=com.norifm.nori
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;audio;player;navidrome;subsonic;streaming;lyrics;equalizer;
+StartupNotify=true
+StartupWMClass=com.norifm.nori

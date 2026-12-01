@@ -27,9 +27,9 @@ use nori_core::settings::SavedServer;
 
 use nori_desktop_ui::*;
 
-/// The app's id on Linux: its .desktop file's name (tools/host-release/linux.py), its window's class
-/// and Wayland app id, and its media controls' `DesktopEntry`, by which the desktop finds its name and icon.
-const APP_ID: &str = "dev.nori.desktop";
+/// The app's id on Linux: its .desktop file's name (packaging/linux/com.norifm.nori.desktop), its
+/// window's class and Wayland app id, and its media controls' `DesktopEntry` and MPRIS bus name.
+const APP_ID: &str = "com.norifm.nori";
 
 fn main() -> Result<(), String> {
     // The sign-in window, started by the app as a process of its own (app.rs `sign_in_window`).

@@ -102,5 +102,100 @@ class MacCrossBuild(unittest.TestCase):
             self.builder["confirm_cross_tests"](True)
 
 
+class FlatpakPackaging(unittest.TestCase):
+    def setUp(self):
+        self.flatpak = runpy.run_path(str(ROOT / "tools/flatpak.py"))
+
+    def test_generate_sources_handles_registry_and_git_packages(self):
+        with tempfile.TemporaryDirectory(prefix="nori-flatpak-test-") as temporary:
+            root = Path(temporary)
+            lock = root / "Cargo.lock"
+            lock.write_text(
+                'version = 4\n\n'
+                '[[package]]\n'
+                'name = "demo"\n'
+                'version = "1.0.0"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                'checksum = "abc123"\n\n'
+                '[[package]]\n'
+                'name = "uniffi"\n'
+                'version = "0.32.1"\n'
+                'source = "git+https://github.com/mozilla/uniffi-rs?rev=1111222233334444555566667777888899990000#1111222233334444555566667777888899990000"\n'
+            )
+            sources = self.flatpak["cargo_sources_for"](lock)
+            self.assertEqual(sources[0]["type"], "archive")
+            self.assertEqual(sources[0]["url"], "https://static.crates.io/crates/demo/demo-1.0.0.crate")
+            self.assertEqual(sources[0]["sha256"], "abc123")
+            self.assertEqual(sources[1]["dest-filename"], ".cargo-checksum.json")
+            self.assertEqual(sources[2]["type"], "git")
+            self.assertEqual(sources[2]["commit"], "1111222233334444555566667777888899990000")
+            config = sources[-1]
+            self.assertEqual((config["dest"], config["dest-filename"]), ("cargo", "config.toml"))
+            self.assertIn('[source.crates-io]\nreplace-with = "vendored-sources"', config["contents"])
+            self.assertIn('[source."git+https://github.com/mozilla/uniffi-rs?rev=1111222233334444555566667777888899990000"]', config["contents"])
+
+    def test_vendor_git_links_matching_workspace_members(self):
+        with tempfile.TemporaryDirectory(prefix="nori-flatpak-git-") as temporary:
+            root = Path(temporary)
+            lock = root / "Cargo.lock"
+            lock.write_text(
+                '[[package]]\n'
+                'name = "member_a"\n'
+                'version = "0.2.0"\n'
+                'source = "git+https://example.com/repo?rev=deadbeef#deadbeef"\n'
+            )
+            member = root / "git/repo/nested/member_a"
+            member.mkdir(parents=True)
+            (member / "Cargo.toml").write_text('[package]\nname = "member_a"\nversion = "0.2.0"\n')
+            (member / "lib.rs").write_text("pub fn ok() {}\n")
+            vendor = root / "vendor"
+            count = self.flatpak["vendor_git"](root / "git", vendor, lock)
+            self.assertEqual(count, 1)
+            self.assertTrue((vendor / "member_a-0.2.0/Cargo.toml").exists())
+            self.assertEqual((vendor / "member_a-0.2.0/.cargo-checksum.json").read_text(), '{"files": {}, "package": null}')
+
+    def test_sync_metainfo_and_stamp_release(self):
+        with tempfile.TemporaryDirectory(prefix="nori-flatpak-meta-") as temporary:
+            root = Path(temporary)
+            changelog = root / "CHANGELOG.md"
+            changelog.write_text(
+                "# Changelog\n\n## [Unreleased]\n\n## [2.0.0] - 2026-12-10\n\n### Added\n\n"
+                "- Added `Flathub` support with [docs](https://norifm.com/docs/)\n"
+            )
+            metainfo = root / "com.norifm.nori.metainfo.xml"
+            metainfo.write_text(
+                '<component>\n  <screenshots><screenshot><image>https://raw.githubusercontent.com/norifm/nori/v1.0.0/docs/screenshots/desktop-now-playing.png</image></screenshot></screenshots>\n'
+                '  <releases>\n    <release version="1.0.0" date="2026-01-01" />\n  </releases>\n</component>\n'
+            )
+            manifest = root / "com.norifm.nori.yml"
+            manifest.write_text(
+                "sources:\n"
+                "  - type: git\n"
+                "    url: https://github.com/norifm/nori.git\n"
+                "    tag: v1.0.0\n"
+                "    commit: 0000000000000000000000000000000000000000\n"
+            )
+            self.assertFalse(self.flatpak["sync_metainfo"](changelog, metainfo, check=True))
+            self.assertTrue(self.flatpak["sync_metainfo"](changelog, metainfo, check=False))
+            self.assertTrue(self.flatpak["sync_metainfo"](changelog, metainfo, check=True))
+            text = metainfo.read_text()
+            self.assertIn('version="2.0.0" date="2026-12-10"', text)
+            self.assertIn("<li>Added Flathub support with docs</li>", text)
+            commit = "a" * 40
+            self.flatpak["stamp_release"](manifest, metainfo, "v2.0.0", commit)
+            self.assertIn(f"tag: v2.0.0\n    commit: {commit}", manifest.read_text())
+            self.assertIn("/v2.0.0/docs/screenshots/desktop-now-playing.png", metainfo.read_text())
+
+    def test_app_id_and_generated_files_stay_in_sync(self):
+        app_id = self.flatpak["APP_ID"]
+        self.assertIn(f'const APP_ID: &str = "{app_id}";', (ROOT / "crates/desktop/src/main.rs").read_text())
+        self.assertIn(f'APP_ID = "{app_id}"', (ROOT / "tools/host-release/linux.py").read_text())
+        self.assertIn(f"Icon={app_id}", (ROOT / "packaging/linux" / f"{app_id}.desktop").read_text())
+        self.assertIn(f"<id>{app_id}</id>", (ROOT / "packaging/linux" / f"{app_id}.metainfo.xml").read_text())
+        self.assertIn(f"id: {app_id}", (ROOT / "packaging/flatpak" / f"{app_id}.yml").read_text())
+        self.assertTrue(self.flatpak["sync_metainfo"](ROOT / "CHANGELOG.md", ROOT / "packaging/linux" / f"{app_id}.metainfo.xml", check=True))
+        self.assertEqual((ROOT / "packaging/flatpak/cargo-sources.json").read_text(), self.flatpak["render_cargo_sources"](ROOT / "Cargo.lock"))
+
+
 if __name__ == "__main__":
     unittest.main()
