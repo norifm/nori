@@ -95,7 +95,7 @@
     >
       {#snippet by()}{#if pl.comment}<span class="comment">{pl.comment}</span>{/if}{/snippet}
       {#snippet actions()}
-        {#if !remote.jam?.guest}<Seal what="playlist" id={pl.id} source={pl.source} on={!!pl.pinned} />{/if}
+        {#if !remote.jam?.guest}<Seal what="playlist" id={pl.id} source={at.source} mixed={at.mixed} on={!!pl.pinned} />{/if}
         {#if data}<PageTools tools={data.tools} {songs} />{/if}
         {#if data && pl.editable}<button class="glyph" aria-label={W.more} title={W.more} onclick={more}><Icon name="more-horiz" /></button>{/if}
       {/snippet}

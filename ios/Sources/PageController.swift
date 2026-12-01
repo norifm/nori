@@ -364,8 +364,8 @@ class PageController: TablePage {
         }
         guard Core.shared.rules.account else { return [] }
         if kind == "playlist" {
-            // Pinned on this iPod: the server cannot star a playlist.
-            let id = item.id
+            // Pinned on this iPod: the server cannot star a playlist. Named by its ref, which says where it is kept.
+            let id = item.ref
             let on = id.withCString { nori_ios_playlist_pinned($0) } != 0
             let seal = GlyphButton(on ? Glyph.sealedPage : Glyph.sealPage, Say.favorite)
             seal.look = look

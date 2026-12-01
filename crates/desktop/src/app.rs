@@ -2695,7 +2695,7 @@ impl App {
                 self.show_page_rows(&moves);
             }
             Data::Page(PageGot::Playlist(d)) if shown => {
-                ui.set_page_starred(nori_core::browse::playlist_pinned(&self.root.app.settings, &d.playlist.id));
+                ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.playlist_pinned(d.playlist.id.clone(), nori_core::sources::playlist_at(&d.playlist))));
                 ui.set_page_title(d.playlist.name.as_str().into());
                 let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
                 ui.set_page_sub(nori_core::pages::playlist_description(d.playlist.comment.clone(), notes).unwrap_or_default().into());
@@ -4183,10 +4183,10 @@ impl App {
             PageLayout::Album => nori_core::client::Starrable::Album,
             PageLayout::Artist => nori_core::client::Starrable::Artist,
             PageLayout::List => {
-                if ui.get_page_pinnable() {
+                if let (true, Some(Fetch::Playlist(id, at)), Some(s)) = (ui.get_page_pinnable(), &self.page_fetch, &self.session) {
                     let on = !ui.get_page_starred();
                     ui.set_page_starred(on);
-                    nori_core::browse::pin_playlist(&self.root.app.settings, ui.get_page_id().to_string(), on);
+                    s.core.pin_playlist(id.clone(), at.clone(), on);
                 }
                 return;
             }

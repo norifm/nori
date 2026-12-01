@@ -1,6 +1,6 @@
 //! The browsing screens' rules: home shelves, list paging and orders, library sections, the stats page.
 
-use nori_model::{Album, HistoryEntry, ListeningStats, Playlist, Song};
+use nori_model::{Album, HistoryEntry, ItemKey, ListeningStats, Playlist, Song};
 use nori_settings::settings::HomeRow;
 pub use nori_settings::settings::LibrarySection;
 
@@ -96,10 +96,24 @@ pub fn home_rows_shown(rows: Vec<HomeRow>, account: bool) -> Vec<HomeRow> {
     rows.into_iter().filter(|r| account || matches!(shelf(*r), HomeShelf::Albums { follows_stars: false, .. })).collect()
 }
 
-/// The pinned playlists, in the order the server lists them.
+/// What `playlist`, listed in profile `profile` (the one open), is pinned by: the profile that keeps it
+/// and its id there. The profile's own playlists and nori's own are kept in `profile`.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_pinned(playlists: Vec<Playlist>, pins: Vec<String>) -> Vec<Playlist> {
-    playlists.into_iter().filter(|p| pins.contains(&p.id)).collect()
+pub fn playlist_pin(playlist: &Playlist, profile: &str) -> ItemKey {
+    let kept = playlist.source.as_deref().filter(|_| !playlist.mixed).unwrap_or(profile);
+    ItemKey { source: Some(kept.to_string()), id: playlist.id.clone() }
+}
+
+/// Whether `playlist`, listed in profile `profile`, is one of `pins`.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_pinned(pins: &[ItemKey], playlist: &Playlist, profile: &str) -> bool {
+    pins.contains(&playlist_pin(playlist, profile))
+}
+
+/// The pinned playlists of those profile `profile` lists, in its order.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_pinned(playlists: Vec<Playlist>, pins: Vec<ItemKey>, profile: &str) -> Vec<Playlist> {
+    playlists.into_iter().filter(|p| playlist_pinned(&pins, p, profile)).collect()
 }
 
 /// The home rows with the one at `from` moved to `to`; unchanged when either is not a row.
@@ -143,10 +157,11 @@ pub fn library_sections_shown(offered: Vec<LibrarySection>) -> Vec<LibrarySectio
     LibrarySection::LISTED.into_iter().filter(|s| offered.contains(s)).collect()
 }
 
-/// The pinned playlists (kept on the device: the server cannot star one) with `id` pinned or not.
+/// The pinned playlists (kept on the device: the server cannot star one) with `pin` ([`playlist_pin`])
+/// pinned or not.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn pins_toggled(pins: Vec<String>, id: String, on: bool) -> Vec<String> {
-    toggled(pins, id, on)
+pub fn pins_toggled(pins: Vec<ItemKey>, pin: ItemKey, on: bool) -> Vec<ItemKey> {
+    toggled(pins, pin, on)
 }
 
 /// The cached answers a manual refresh drops, so it reaches the server.
@@ -940,6 +955,22 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_is_the_playlist_of_the_profile_that_keeps_it() {
+        let own = Playlist { id: "1".into(), ..Default::default() };
+        let other = Playlist { id: "1".into(), source: Some("b".into()), ..Default::default() };
+        let mixed = Playlist { id: "1".into(), mixed: true, ..Default::default() };
+        let pins = pins_toggled(Vec::new(), playlist_pin(&other, "a"), true);
+        assert!(playlist_pinned(&pins, &other, "a"));
+        assert!(!playlist_pinned(&pins, &own, "a"), "the profile's own playlist of the same id");
+        assert!(playlist_pinned(&pins, &own, "b"), "the same playlist, its profile open alone");
+        assert_eq!(home_pinned(vec![own.clone(), other.clone()], pins.clone(), "a"), vec![other.clone()]);
+        let pins = pins_toggled(pins, playlist_pin(&own, "a"), true);
+        assert!(!playlist_pinned(&pins, &own, "c"), "another profile's playlist of the same id");
+        assert!(playlist_pinned(&pins, &mixed, "a"), "nori's own is kept in the profile open");
+        assert!(!playlist_pinned(&pins_toggled(pins, playlist_pin(&own, "a"), false), &own, "a"));
+    }
+
+    #[test]
     fn shelves_and_rows() {
         let s = home_shelves(vec![HomeRow::Pinned, HomeRow::Starred, HomeRow::Recent, HomeRow::TopSongs, HomeRow::Playlists]);
         assert_eq!(s[0], HomeShelf::Pinned);
@@ -948,7 +979,8 @@ mod tests {
         assert_eq!(s[3], HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: 20 });
         assert_eq!(s[4], HomeShelf::Playlists { take: 20 });
         let p = |id: &str| Playlist { id: id.into(), ..Default::default() };
-        let pinned = home_pinned(vec![p("a"), p("b"), p("c")], vec!["c".into(), "a".into(), "z".into()]);
+        let pin = |id: &str| ItemKey { source: Some("me".into()), id: id.into() };
+        let pinned = home_pinned(vec![p("a"), p("b"), p("c")], vec![pin("c"), pin("a"), pin("z")], "me");
         assert_eq!(pinned.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
 
         // Home rows and pins edit.
@@ -960,8 +992,8 @@ mod tests {
         let shown = [HomeRow::Pinned, HomeRow::Playlists, HomeRow::Recent, HomeRow::Frequent, HomeRow::TopSongs, HomeRow::Random];
         assert_eq!(home_rows_hidden(shown.to_vec()), [HomeRow::Newest, HomeRow::Starred]);
         assert!(!home_rows_hidden(vec![]).contains(&HomeRow::Pinned), "never offered");
-        assert_eq!(pins_toggled(vec!["p".into()], "q".into(), true), ["p", "q"]);
-        assert_eq!(pins_toggled(vec!["p".into(), "q".into()], "p".into(), false), ["q"]);
+        assert_eq!(pins_toggled(vec![pin("p")], pin("q"), true), [pin("p"), pin("q")]);
+        assert_eq!(pins_toggled(vec![pin("p"), pin("q")], pin("p"), false), [pin("q")]);
         assert_eq!(home_rows_moved(rows.clone(), 0, 2), [B, C, A]);
         assert_eq!(home_rows_moved(rows.clone(), 2, 0), [C, A, B]);
         assert_eq!(home_rows_moved(rows.clone(), 1, 3), rows, "out of range: unchanged");

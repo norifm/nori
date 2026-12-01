@@ -512,6 +512,11 @@ fn sections(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
     below(area, 2)
 }
 
+/// Whether `playlist`, as the profile open lists it, is pinned.
+fn pinned(prefs: &nori_core::settings::StoredPrefs, playlist: &nori_core::Playlist) -> bool {
+    nori_core::browse::playlist_pinned(&prefs.pinned_playlists, playlist, &nori_core::settings::server_db_id(&prefs.active_server_id))
+}
+
 fn failed(f: &mut Frame, area: Rect, t: &Theme, e: &str) {
     let text = vec![
         Line::from(Span::styled("Could not load this page", Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD))),
@@ -1085,7 +1090,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let (title, by, caption, star): (String, String, String, Option<bool>) = match p {
         Page::Album { detail: Load::Ready(d), .. } | Page::DownloadedAlbum { detail: Load::Ready(d), .. } => (d.album.name.clone(), d.album.artist.clone(), crate::text::album_caption(d), stars.then(|| marks.stars.starred(Starrable::Album, &d.album.key(), d.album.starred))),
         Page::Artist { detail: Load::Ready(d), .. } => (d.artist.name.clone(), String::new(), crate::text::artist_caption(d), stars.then(|| marks.stars.starred(Starrable::Artist, &d.artist.key(), d.artist.starred))),
-        Page::Playlist { detail: Load::Ready(d), .. } => (d.playlist.name.clone(), d.playlist.owner.clone().unwrap_or_default(), crate::text::playlist_caption(d), account.then(|| prefs.pinned_playlists.contains(&d.playlist.id))),
+        Page::Playlist { detail: Load::Ready(d), .. } => (d.playlist.name.clone(), d.playlist.owner.clone().unwrap_or_default(), crate::text::playlist_caption(d), account.then(|| pinned(prefs, &d.playlist))),
         Page::Row { title, items, .. } => (title.clone(), String::new(), crate::text::count(items.len() as u64, "entry", "entries"), None),
         Page::Mix { detail: Load::Ready(m), .. } => (crate::text::mix_name(m.name).to_string(), String::new(), crate::text::songs_caption(m.songs.len() as u32, m.seconds), None),
         Page::Mix { detail: Load::Failed(e), .. } => return failed(f, area, t, e),
@@ -1098,7 +1103,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         // Until it is read, what the entry that opened it knew.
         Page::Album { known: Some(a), .. } => (a.name.clone(), a.artist.clone(), crate::text::known_caption(a.year, a.song_count, a.duration), stars.then(|| marks.stars.starred(Starrable::Album, &a.key(), a.starred))),
         Page::Artist { known: Some(a), .. } => (a.name.clone(), String::new(), a.album_count.filter(|&n| n > 0).map(|n| crate::text::count(n as u64, "release", "releases")).unwrap_or_default(), stars.then(|| marks.stars.starred(Starrable::Artist, &a.key(), a.starred))),
-        Page::Playlist { known: Some(p), .. } => (p.name.clone(), p.owner.clone().unwrap_or_default(), crate::text::known_caption(0, p.song_count, p.duration), account.then(|| prefs.pinned_playlists.contains(&p.id))),
+        Page::Playlist { known: Some(p), .. } => (p.name.clone(), p.owner.clone().unwrap_or_default(), crate::text::known_caption(0, p.song_count, p.duration), account.then(|| pinned(prefs, p))),
         _ => return sketch(f, area, t, shown, reading, false),
     };
     if area.height < 5 {

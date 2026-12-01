@@ -170,7 +170,7 @@ pub enum Cmd {
     DownloadRemove(Vec<nori_core::ItemKey>),
     Star(Starrable, nori_core::ItemKey, bool),
     /// Pins a playlist on this device, or lets it go.
-    Pin(String, bool),
+    Pin(String, nori_core::sources::PlaylistAt, bool),
     Setting(String, String),
     Level(EqLevel, f32),
     Band(u32, SoundBand),
@@ -5052,10 +5052,11 @@ impl App {
             Some(Page::Album { detail: Load::Ready(d), .. } | Page::DownloadedAlbum { detail: Load::Ready(d), .. }) => (Starrable::Album, nori_core::Keyed::key(&d.album), d.album.starred),
             Some(Page::Artist { detail: Load::Ready(d), .. }) => (Starrable::Artist, nori_core::Keyed::key(&d.artist), d.artist.starred),
             Some(Page::Playlist { detail: Load::Ready(d), .. }) => {
-                let id = d.playlist.id.clone();
-                let on = !self.prefs.pinned_playlists.contains(&id);
-                self.prefs.pinned_playlists = nori_core::browse::pins_toggled(std::mem::take(&mut self.prefs.pinned_playlists), id.clone(), on);
-                self.cmds.push(Cmd::Pin(id, on));
+                let pin = nori_core::browse::playlist_pin(&d.playlist, &nori_core::settings::server_db_id(&self.prefs.active_server_id));
+                let on = !self.prefs.pinned_playlists.contains(&pin);
+                let cmd = Cmd::Pin(d.playlist.id.clone(), nori_core::sources::playlist_at(&d.playlist), on);
+                self.prefs.pinned_playlists = nori_core::browse::pins_toggled(std::mem::take(&mut self.prefs.pinned_playlists), pin, on);
+                self.cmds.push(cmd);
                 return;
             }
             _ => return,

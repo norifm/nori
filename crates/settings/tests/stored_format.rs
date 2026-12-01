@@ -133,7 +133,7 @@ fn sample() -> StoredPrefs {
         swipe_left: SwipeAction::PlayNext,
         skip_explicit: true,
         home_rows: vec![HomeRow::Random, HomeRow::Pinned, HomeRow::Newest],
-        pinned_playlists: vec!["p1".into(), "p2".into()],
+        pinned_playlists: vec![nori_model::ItemKey { source: Some("a1".into()), id: "p1".into() }, nori_model::ItemKey { source: Some("b2".into()), id: "p2".into() }],
         list_prefs: [("albums".to_string(), "grid".to_string())].into(),
         support: nori_settings::settings::Supporter { login: "cus_1.k".into(), paid: vec![1_775_822_400, 1_784_548_800], monthly: false, ends: Some(1_787_227_200) },
     }

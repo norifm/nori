@@ -1268,9 +1268,17 @@ fn a_playlists_seal_pins_it() {
     draw(&mut a, 170, 40);
     let star = hit_rect(&a, Hit::Button(crate::app::Button::Star));
     click(&mut a, star.x + 1, star.y);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Pin("pl-1".into(), true)));
+    let own = nori_core::sources::PlaylistAt::Source { source: None };
+    assert_eq!(a.cmds.last(), Some(&Cmd::Pin("pl-1".into(), own, true)));
     draw(&mut a, 170, 40);
     assert!(seal_filled(&a, crate::app::Button::Star), "shown at once");
+    // Another source's playlist of the same id is not pinned with it.
+    let other = nori_core::Playlist { id: "pl-1".into(), source: Some("b".into()), ..Default::default() };
+    a.open_playlist(&other);
+    let at = nori_core::sources::PlaylistAt::Source { source: Some("b".into()) };
+    a.handle(Msg::Data(Req::Playlist("pl-1".into(), at), Ok(Data::Playlist(Box::new(nori_core::PlaylistDetail::new(other, vec![song("1", "One", 200)])), false))));
+    draw(&mut a, 170, 40);
+    assert!(!seal_filled(&a, crate::app::Button::Star), "another source's playlist of the same id");
 }
 
 /// A playlist filling in says more songs are on the way, and its rows grow in place as they come.

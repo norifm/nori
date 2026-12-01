@@ -2,7 +2,7 @@
 //! then the server's when it differs. Home's shelves come in the core's order (`browse::home_shelves`),
 //! all that is stored at once (`home::home_kept`), then the server's answers.
 
-use nori_core::browse::{favorites_in_order, home_pinned, home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf, LibraryFacets, LibraryFilter};
+use nori_core::browse::{favorites_in_order, home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf, LibraryFacets, LibraryFilter};
 pub use nori_core::home::ShelfItems;
 use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
 use nori_core::cache_policy::{Page, Read};
@@ -281,10 +281,7 @@ impl Handle {
                     Err(e) => Err(PageFailed::Stored(e)),
                 }),
                 Some((_, HomeShelf::Playlists { take })) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(v.into_iter().take(take as usize).collect())) } else { None }),
-                Some((_, HomeShelf::Pinned)) => {
-                    let pins = self.core.session.settings.prefs(|p| p.pinned_playlists.clone());
-                    pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(home_pinned(v, pins.clone()))) } else { None });
-                }
+                Some((_, HomeShelf::Pinned)) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(self.core.pinned_of(v))) } else { None }),
             },
             PageAsk::Mix(id) => each(match block_on(self.client.mix_songs(id.clone())) {
                 Ok(_) => match self.core.mix_page(id) {
@@ -344,13 +341,12 @@ impl Handle {
         if !answered(r) {
             return;
         }
-        let pins = self.core.session.settings.prefs(|p| p.pinned_playlists.clone());
         let rows = if client.library_home() { rows } else { Vec::new() };
         for (at, shelf) in home_shelves(rows).iter().enumerate() {
             let Some(read) = shelf_read(shelf) else { continue };
             let r = block_on(client.read_refreshed(read)).map(|page| {
                 let Some(kept) = home.rows.get_mut(at) else { return };
-                match page.and_then(|p| shelf_items(shelf, p, &pins)) {
+                match page.and_then(|p| shelf_items(shelf, p, &self.core)) {
                     Some(items) => *kept = Some(items),
                     None if kept.is_none() => *kept = Some(ShelfItems::Albums { v: Vec::new() }),
                     None => return,

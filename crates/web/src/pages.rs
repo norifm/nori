@@ -246,7 +246,7 @@ fn decades(core: &nori_core::Core) -> Result<Vec<Value>, JsValue> {
 /// pages after it): `{ albums | playlists, more }`, null past its end. A browser keeps no offline index, so
 /// a row of songs has none.
 pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, offset: u32, user: Option<&str>) -> Result<Value, JsValue> {
-    use nori_core::browse::{home_pinned, home_row_more, home_row_page, shelf_albums_read, HomeShelf};
+    use nori_core::browse::{home_row_more, home_row_page, shelf_albums_read, HomeShelf};
     let Some(shelf) = home_row_page(row, offset) else { return Ok(Value::Null) };
     let read = match &shelf {
         HomeShelf::Albums { sort, size, follows_stars } => shelf_albums_read(*sort, *size, *follows_stars, offset),
@@ -259,7 +259,7 @@ pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, o
     let (count, got) = match (last, &shelf) {
         (Some(Page::Albums { v }), _) => (v.len(), Page::Albums { v }),
         (Some(Page::Playlists { v }), HomeShelf::Playlists { take }) => (0, Page::Playlists { v: v.into_iter().take(*take as usize).collect() }),
-        (Some(Page::Playlists { v }), _) => (0, Page::Playlists { v: home_pinned(v, core.session.settings.prefs(|p| p.pinned_playlists.clone())) }),
+        (Some(Page::Playlists { v }), _) => (0, Page::Playlists { v: core.pinned_of(v) }),
         _ => return Ok(Value::Null),
     };
     let mut v = page(core, got, user);
@@ -466,7 +466,7 @@ pub(crate) fn playlist(core: &Core, p: &nori_core::Playlist, user: Option<&str>)
             m.insert("cover".into(), Value::String(cover(core, art, 300)));
         }
         m.insert("editable".into(), Value::Bool(p.mixed || user.is_some_and(|u| nori_core::menus::playlist_editable(p, u, core.rules_of(&p.source).is_some_and(|r| r.playlists)))));
-        m.insert("pinned".into(), Value::Bool(nori_core::browse::playlist_pinned(&core.session.settings, &p.id)));
+        m.insert("pinned".into(), Value::Bool(core.playlist_pinned(p.id.clone(), nori_core::sources::playlist_at(p))));
         m.insert("remote".into(), Value::Bool(nori_core::is_provider_id(&p.id)));
     }
     v
@@ -497,8 +497,7 @@ fn page(core: &Core, p: Page, user: Option<&str>) -> Value {
         }),
         Page::Songs { v } => json!({ "songs": songs(core, &v) }),
         Page::Playlists { v } => {
-            let pins = core.session.settings.prefs(|p| p.pinned_playlists.clone());
-            let pinned = nori_core::browse::home_pinned(v.clone(), pins);
+            let pinned = core.pinned_of(v.clone());
             json!({
                 "playlists": v.iter().map(|p| playlist(core, p, user)).collect::<Value>(),
                 "pinned": pinned.iter().map(|p| playlist(core, p, user)).collect::<Value>(),

@@ -258,6 +258,11 @@ kept whole, with its source, and is never indexed. They come first in the Playli
 - `Client::playlist_create` keeps a new playlist where `Client::new_playlist_in` says: in the songs' one
   source when it makes playlists, else as nori's own.
 
+A playlist pinned on the device is kept by the profile that keeps it and its id there
+(`browse::playlist_pin`, `Core::pin_playlist`): a source's under that source, the profile's own and nori's
+own under the profile open. A pin stored before pins named their profile pinned that id in every
+profile, and reads as that id pinned in each saved profile.
+
 The picker and playlist actions use `menus::playlist_editable`. The Subsonic provider reads
 `readonly` from both `getPlaylists` and `getPlaylist`. The core keeps read-only playlists available
 for browsing and playback. When a server returns Subsonic error 50 or HTTP 403 for an existing

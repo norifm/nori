@@ -230,9 +230,9 @@ private fun MoreSongsComing(modifier: Modifier) {
     Box(modifier.fillMaxWidth().padding(vertical = 20.dp).semantics { contentDescription = words }, contentAlignment = Alignment.Center) { LoadingDots(dot = 5.dp) }
 }
 
-/** Makes a playlist a favourite on this phone, or not (the core's `pins_toggled`). */
-private fun SettingsViewModel.pin(id: String, on: Boolean) =
-    update { it.copy(pinnedPlaylists = dev.nori.music.ffi.library.pinsToggled(it.pinnedPlaylists, id, on)) }
+/** Makes `playlist` a favourite on this phone, or not (the core's `pins_toggled`), as the profile open lists it. */
+private fun SettingsViewModel.pin(playlist: dev.nori.music.ffi.model.Playlist, on: Boolean) =
+    update { it.copy(pinnedPlaylists = dev.nori.music.ffi.library.pinsToggled(it.pinnedPlaylists, dev.nori.music.ffi.library.playlistPin(playlist, dev.nori.music.ffi.settings.serverDb(it.activeServerId)), on)) }
 
 /** Why a hero page's detail did not come, under the hero. */
 @Composable
@@ -521,9 +521,9 @@ private fun PlaylistPage(
         // Its own queue only: a song it shares with another playlist playing from there leaves it alone.
         queue = rememberPageQueue(from, detail?.queue),
         actions = {
-            val pinned = id in prefs.pinnedPlaylists
+            val pinned = remember(prefs.pinnedPlaylists, prefs.activeServerId, playlist) { dev.nori.music.ffi.library.playlistPinned(prefs.pinnedPlaylists, playlist, dev.nori.music.ffi.settings.serverDb(prefs.activeServerId)) }
             // Kept on this phone (the server cannot star a playlist); the home page's shelf of them is the account's.
-            if (LocalRules.current.account) FavoriteButton(pinned) { settings.pin(id, !pinned) }
+            if (LocalRules.current.account) FavoriteButton(pinned) { settings.pin(playlist, !pinned) }
         },
         headLabel = head,
         headActions = {

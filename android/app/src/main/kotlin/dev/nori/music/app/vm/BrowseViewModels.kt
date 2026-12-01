@@ -218,7 +218,8 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
      * mixes' covers and the queue offered. Only then are the server's answers asked for, each moving only
      * what it changes. Only the rows the user kept are requested at all; a hidden shelf costs no request.
      */
-    val ui: StateFlow<Load<HomeUi>> = nori.settings.prefs.map { Triple(it.homeRows, it.pinnedPlaylists, nori.rules) }.distinctUntilChanged().flatMapLatest { (rows, pins, rules) ->
+    val ui: StateFlow<Load<HomeUi>> = nori.settings.prefs.map { Triple(it.homeRows, it.pinnedPlaylists to dev.nori.music.ffi.settings.serverDb(it.activeServerId), nori.rules) }.distinctUntilChanged().flatMapLatest { (rows, pinsIn, rules) ->
+        val (pins, profile) = pinsIn
         val shown = homeRowsShown(rows, rules.account)
         val shelves = homeShelves(shown)
         flow {
@@ -240,7 +241,7 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
             // them in its first frame rather than fading them in after.
             if (kept != null) dev.nori.music.data.CoverLoader.get(getApplication()).keepFromDevice(firstCovers(tiles, keptShelves, keptPinned, kept.offer), dev.nori.music.data.Covers.rules.card.toInt())
             val pinned = if (HomeShelf.Pinned in shelves && pins.isNotEmpty()) combine(refreshes, nori.library.playlistsVersion) { _, v -> v }.flatMapLatest { nori.library.playlists() }
-                .map { all -> withContext(Dispatchers.Default) { homePinned(all, pins) } }.catch { emit(emptyList()) }.onStart { emit(keptPinned) } else flowOf(emptyList())
+                .map { all -> withContext(Dispatchers.Default) { homePinned(all, pins, profile) } }.catch { emit(emptyList()) }.onStart { emit(keptPinned) } else flowOf(emptyList())
             // Each shelf with whether it is known: kept on the device with something in it, or answered since (its
             // first value is the kept one). The pinned shelf is not read here ([pinned] is).
             val known = keptShelves.mapIndexed { i, k -> !k.isEmpty || shelves[i] == HomeShelf.Pinned }
@@ -400,7 +401,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
                     false
                 }
                 HomeShelf.Pinned -> {
-                    nori.library.playlists().collect { _entries.value = RowEntries.Playlists(homePinned(it, nori.settings.value.pinnedPlaylists)) }
+                    nori.library.playlists().collect { _entries.value = RowEntries.Playlists(nori.settings.value.let { p -> homePinned(it, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(p.activeServerId)) }) }
                     false
                 }
             }

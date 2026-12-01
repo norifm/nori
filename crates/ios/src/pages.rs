@@ -7,7 +7,7 @@ use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nori_core::browse::{album_sort_direction, album_sort_kept, album_sort_saved, album_sorts, artist_rows, favorites_in_order, home_pinned, home_row_more, home_row_page, next_album_page, shelf_albums_read, song_sort_direction, song_sort_kept, song_sort_saved, song_sorts, AlbumSort, HomeShelf, SortDirection};
+use nori_core::browse::{album_sort_direction, album_sort_kept, album_sort_saved, album_sorts, artist_rows, favorites_in_order, home_row_more, home_row_page, next_album_page, shelf_albums_read, song_sort_direction, song_sort_kept, song_sort_saved, song_sorts, AlbumSort, HomeShelf, SortDirection};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::home::HomePlace;
 use nori_core::numbers::{self, POINT};
@@ -708,13 +708,10 @@ fn home_row(token: u64, client: &nori_core::client::Client, core: &nori_core::Co
             Page::Playlists { v } => Some(json!({ "sections": [section(key, true, v.iter().take(take as usize).map(playlist_json).collect())] })),
             _ => None,
         }),
-        HomeShelf::Pinned => {
-            let pins = core.session.settings.prefs(|p| p.pinned_playlists.clone());
-            pages(client, token, Read::PlaylistList, &|p| match p {
-                Page::Playlists { v } => Some(json!({ "sections": [section(key, true, home_pinned(v, pins.clone()).iter().map(playlist_json).collect())] })),
-                _ => None,
-            })
-        }
+        HomeShelf::Pinned => pages(client, token, Read::PlaylistList, &|p| match p {
+            Page::Playlists { v } => Some(json!({ "sections": [section(key, true, core.pinned_of(v).iter().map(playlist_json).collect())] })),
+            _ => None,
+        }),
     }
 }
 
@@ -2078,27 +2075,28 @@ pub extern "C" fn nori_ios_home_row_move(from: i32, to: i32) {
     })
 }
 
-/// Whether playlist `id` is pinned (1) on this iPod.
+/// Whether the playlist `item` names (its `ref`, [`ItemRef::sent`]) is pinned (1) on this iPod.
 ///
 /// # Safety
-/// `id` is NUL-terminated UTF-8.
+/// `item` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_pinned(id: *const c_char) -> i32 {
+pub unsafe extern "C" fn nori_ios_playlist_pinned(item: *const c_char) -> i32 {
     nori_core::door::door(|| {
-        let id = c_text(id);
-        with_session(|s| i32::from(nori_core::browse::playlist_pinned(&s.core.session.settings, &id))).unwrap_or(0)
+        let item = ItemRef::taken(&c_text(item));
+        with_session(|s| i32::from(s.core.playlist_pinned(item.id.clone(), item.at()))).unwrap_or(0)
     })
 }
 
-/// Pins playlist `id` (`on` 1) or lets it go; the home page's shelf of pinned playlists follows.
+/// Pins the playlist `item` names (its `ref`) (`on` 1) or lets it go; the home page's shelf of pinned
+/// playlists follows.
 ///
 /// # Safety
-/// `id` is NUL-terminated UTF-8.
+/// `item` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_pin(id: *const c_char, on: i32) {
+pub unsafe extern "C" fn nori_ios_playlist_pin(item: *const c_char, on: i32) {
     nori_core::door::door(|| {
-        let id = c_text(id);
-        with_session(|s| nori_core::browse::pin_playlist(&s.core.session.settings, id, on != 0));
+        let item = ItemRef::taken(&c_text(item));
+        with_session(|s| s.core.pin_playlist(item.id.clone(), item.at(), on != 0));
     })
 }
 

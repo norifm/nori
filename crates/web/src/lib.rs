@@ -593,9 +593,13 @@ impl Nori {
         client.core().history_clear().map_err(error)
     }
 
-    /// Pins playlist `id` in this browser, or lets it go; Home's shelf of pinned playlists follows.
-    pub fn pin_playlist(&self, id: String, on: bool) {
-        nori_core::browse::pin_playlist(&self.app.settings, id, on);
+    /// Pins playlist `id`, kept in `source` (null: the profile's own) or as nori's own (`mixed`), in this
+    /// browser, or lets it go; Home's shelf of pinned playlists follows.
+    pub fn pin_playlist(&self, id: String, source: Option<String>, mixed: bool, on: bool) -> Result<(), JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let at = if mixed { nori_core::sources::PlaylistAt::Device } else { nori_core::sources::PlaylistAt::Source { source } };
+        client.core().pin_playlist(id, at, on);
+        Ok(())
     }
 
     /// Asks the server for a change to the library (`{ kind, ... }`, see `pages::Change`): playlists made,

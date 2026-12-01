@@ -127,6 +127,8 @@ impl Account {
 
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct Core {
+    /// The saved profile it is the core of, by what its rows are kept under (`settings::server_db_id`).
+    id: String,
     /// Also its session's profile database while this is the newest core.
     db: Arc<Mutex<Connection>>,
     server: RwLock<api::Server>,
@@ -278,6 +280,7 @@ impl Core {
         let board = db::kv_get(&db, mixes::board::STORED)?.map_or_else(Default::default, |s| mixes::board::Board::from_stored(&s));
         let db = Arc::new(Mutex::new(db));
         let core = Arc::new(Core {
+            id: server,
             downloads: Arc::new(transfers::Downloads::load(&db)?),
             db,
             server: RwLock::new(api::Server::default()),

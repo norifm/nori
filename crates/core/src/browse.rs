@@ -538,16 +538,35 @@ fn decades_sql() -> String {
     format!("SELECT (year / 10) * 10 AS d, count(*) FROM items WHERE server=sid() AND kind={} AND year > 0 GROUP BY d ORDER BY d DESC", db::ItemKind::Song as i64)
 }
 
-/// Whether playlist `id` is pinned on this device: the server cannot star a playlist.
-pub fn playlist_pinned(settings: &crate::settings_store::Settings, id: &str) -> bool {
-    settings.prefs(|p| p.pinned_playlists.iter().any(|pin| pin == id))
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Core {
+    /// Whether playlist `id`, kept where `at` says, is pinned on this device: the server cannot star a
+    /// playlist.
+    pub fn playlist_pinned(&self, id: String, at: crate::sources::PlaylistAt) -> bool {
+        self.session.settings.prefs(|p| nori_library::browse::playlist_pinned(&p.pinned_playlists, &kept_playlist(id, at), &self.id))
+    }
+
+    /// Pins playlist `id`, kept where `at` says, on this device, or lets it go; Home's shelf of pinned
+    /// playlists follows.
+    pub fn pin_playlist(&self, id: String, at: crate::sources::PlaylistAt, on: bool) {
+        let settings = &self.session.settings;
+        if let Some(mut prefs) = settings.current() {
+            prefs.pinned_playlists = pins_toggled(prefs.pinned_playlists, nori_library::browse::playlist_pin(&kept_playlist(id, at), &self.id), on);
+            settings.put(prefs);
+        }
+    }
+
+    /// The pinned playlists of `playlists`, as this profile lists them, in their order.
+    pub fn pinned_of(&self, playlists: Vec<crate::Playlist>) -> Vec<crate::Playlist> {
+        self.session.settings.prefs(|p| nori_library::browse::home_pinned(playlists, p.pinned_playlists.clone(), &self.id))
+    }
 }
 
-/// Pins playlist `id` on this device, or lets it go; Home's shelf of pinned playlists follows.
-pub fn pin_playlist(settings: &crate::settings_store::Settings, id: String, on: bool) {
-    if let Some(mut prefs) = settings.current() {
-        prefs.pinned_playlists = pins_toggled(prefs.pinned_playlists, id, on);
-        settings.put(prefs);
+/// Playlist `id` as one kept where `at` says.
+fn kept_playlist(id: String, at: crate::sources::PlaylistAt) -> crate::Playlist {
+    match at {
+        crate::sources::PlaylistAt::Source { source } => crate::Playlist { id, source, ..Default::default() },
+        crate::sources::PlaylistAt::Device => crate::Playlist { id, mixed: true, ..Default::default() },
     }
 }
 
@@ -558,14 +577,20 @@ pub(crate) mod tests {
     use crate::Song;
 
     #[test]
-    fn a_pin_lasts_until_let_go() {
-        let settings = crate::settings_store::Settings::new();
-        settings.open("").unwrap();
-        pin_playlist(&settings, "p".into(), true);
-        pin_playlist(&settings, "q".into(), true);
-        pin_playlist(&settings, "p".into(), false);
-        assert!(!playlist_pinned(&settings, "p"));
-        assert!(playlist_pinned(&settings, "q"));
+    fn a_pin_lasts_until_let_go_and_is_of_the_source_that_keeps_it() {
+        let session: std::sync::Arc<nori_queue::Session> = Default::default();
+        session.settings.open("").unwrap();
+        let core = Core::new(String::new(), "a".into(), session).unwrap();
+        let p = |id: &str, source: Option<&str>| crate::Playlist { id: id.into(), source: source.map(String::from), ..Default::default() };
+        let at = |source: Option<&str>| crate::sources::PlaylistAt::Source { source: source.map(String::from) };
+        core.pin_playlist("p".into(), at(None), true);
+        core.pin_playlist("q".into(), at(Some("b")), true);
+        core.pin_playlist("p".into(), at(None), false);
+        assert!(!core.playlist_pinned("p".into(), at(None)));
+        assert!(core.playlist_pinned("q".into(), at(Some("b"))));
+        assert!(!core.playlist_pinned("q".into(), at(None)), "the profile's own playlist of the same id");
+        assert!(!core.playlist_pinned("q".into(), crate::sources::PlaylistAt::Device), "nori's own of the same id");
+        assert_eq!(core.pinned_of(vec![p("q", None), p("q", Some("b"))]), [p("q", Some("b"))]);
     }
 
     #[test]
