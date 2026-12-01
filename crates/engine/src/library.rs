@@ -33,6 +33,8 @@ pub enum Source {
     Url { url: String, bytes: Arc<dyn ByteSource> },
     /// A URL cached under `key`: read from disk when whole there, else written there as it loads.
     Cached { url: String, bytes: Arc<dyn ByteSource>, store: Arc<Store>, key: String },
+    /// A whole song in the platform's stream cache, with its source for replacing a damaged copy.
+    CachedFiles { url: String, bytes: Arc<dyn ByteSource>, files: Vec<PathBuf> },
     /// Internet radio: never cached or fetched ahead (`Loader::live`).
     Live { url: String, bytes: Arc<dyn ByteSource> },
 }
@@ -189,6 +191,15 @@ impl<L: Library> Sources<L> {
             let file = Box::new(Pieces::open(paths).map_err(open_error)?);
             opened(file, at.hint.clone().or_else(|| paths.first()?.extension().map(|e| e.to_string_lossy().into_owned())))
         };
+        let cached_file = |paths: &[PathBuf], discard: &mut dyn FnMut()| match file(paths) {
+            Ok(d) if !d.cut_short() => Ok(Some(d)),
+            Ok(_) | Err((PlaybackError::Audio, _)) => {
+                discard();
+                Ok(None)
+            }
+            Err((PlaybackError::MissingFile, _)) => Ok(None), // Evicted after it was located.
+            Err(e) => Err(e),
+        };
         let load = |loader: Arc<Loader>, from_ms: i64, duration_ms: Option<i64>, estimated: bool| match packets {
             Some(_) => Demuxed::load_packets(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated),
             None => Demuxed::load(loader, engine.clone(), at.hint.as_deref(), from_ms, duration_ms, estimated, encoding, platform),
@@ -209,21 +220,28 @@ impl<L: Library> Sources<L> {
         match &at.source {
             Source::File(paths) => file(paths),
             Source::Opened(open) => opened(open().map_err(open_error)?, at.hint.clone()),
-            Source::Cached { store, key, .. } if self.loading(id).is_none() && store.cached(key).is_some() => {
-                let d = file(&[store.cached(key).expect("checked")])?;
-                if !d.cut_short() {
+            Source::CachedFiles { url, bytes, files } => {
+                if let Some(d) = cached_file(files, &mut || {
+                    self.loaders.retain(|(held, _)| !held.is(id));
+                    bytes.forget(url);
+                })? {
                     return Ok(d);
                 }
-                // Cut short: fetched anew in place of the cached copy.
-                self.forget(id);
-                self.open_as(id, from_ms, packets)
+                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, || None), from_ms, at.duration_ms, at.estimated))
             }
             // No stream cache to measure it from later: measured as it comes, when fetched from its start.
             Source::Url { url, bytes } => {
                 let taker = (from_ms == 0).then(|| self.taker(id, at.hint.as_deref())).flatten();
                 Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, || taker), from_ms, at.duration_ms, at.estimated))
             }
-            Source::Cached { url, bytes, store, key } => Ok(load(self.loader(id, url, bytes, at.duration_ms, Some((store, key)), budget, || None), from_ms, at.duration_ms, at.estimated)),
+            Source::Cached { url, bytes, store, key } => {
+                if let Some(path) = self.loading(id).is_none().then(|| store.cached(key)).flatten() {
+                    if let Some(d) = cached_file(&[path], &mut || store.drop_cached(std::slice::from_ref(key)))? {
+                        return Ok(d);
+                    }
+                }
+                Ok(load(self.loader(id, url, bytes, at.duration_ms, Some((store, key)), budget, || None), from_ms, at.duration_ms, at.estimated))
+            }
             // A live stream starts where the station is now.
             Source::Live { url, bytes } if packets.is_none() => Ok(load(self.live(id, url, bytes), 0, None, false)),
             Source::Live { .. } => Err((PlaybackError::Audio, "Live streams require software decoding".into())),

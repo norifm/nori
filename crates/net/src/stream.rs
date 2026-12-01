@@ -2,6 +2,13 @@
 
 use nori_model::ItemKey;
 
+/// JSON and XML API responses may carry an error with HTTP status 200.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn is_stream_error_type(content_type: &str) -> bool {
+    let mime = content_type.split(';').next().unwrap_or_default().trim();
+    ["application/json", "text/json", "application/xml", "text/xml"].iter().any(|kind| mime.eq_ignore_ascii_case(kind))
+}
+
 /// A quality setting: `bit_rate` 0 and an empty `format` mean the original file.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]

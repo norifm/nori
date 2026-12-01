@@ -58,6 +58,12 @@ pub enum OpenError {
     TimedOut,
 }
 
+impl OpenError {
+    pub fn stream_response() -> Self {
+        Self::Refused("The server returned an API response in place of audio".into())
+    }
+}
+
 impl From<String> for OpenError {
     fn from(why: String) -> OpenError {
         OpenError::Failed(why)

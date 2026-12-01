@@ -1901,6 +1901,24 @@ fn cached_song_replays_without_network() {
 }
 
 #[test]
+fn cached_server_error_is_replaced_with_audio() {
+    let a = music(8.0, 18);
+    let dir = nori_testdir::TempDir::new("cached-server-error");
+    let store = Store::open(dir.path(), 64 << 20).unwrap();
+    let answer = br#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"data not found"}}}"#;
+    let mut entry = store.writer("a:0").unwrap();
+    assert!(entry.write(0, answer));
+    assert!(entry.finish(answer.len() as u64));
+
+    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), Extra { store: Some(store.clone()), ..Extra::default() });
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(30, Rig::ended), "{:?}", rig.events.lock());
+    assert!(*rig.heard.lock() == a, "the fetched song is heard");
+    assert_eq!(&*rig.server.requests.lock(), &[("a".into(), 0)]);
+    assert!(std::fs::read(store.cached("a:0").unwrap()).unwrap().starts_with(b"RIFF"));
+}
+
+#[test]
 fn idle_release_and_reopen() {
     let a = music(12.0, 19);
     let songs: [(&str, &[i16]); 1] = [("a", &a)];

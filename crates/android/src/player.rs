@@ -110,6 +110,7 @@ struct Java {
     body_icy: JFieldID,
     body_past: JFieldID,
     body_status: JFieldID,
+    body_refused: JFieldID,
     position: JMethodID,
     track: TrackMethods,
     /// Android 10+.
@@ -200,6 +201,7 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
         body_icy: env.get_field_id(&body, "icy", "I")?,
         body_past: env.get_field_id(&body, "past", "Z")?,
         body_status: env.get_field_id(&body, "status", "I")?,
+        body_refused: env.get_field_id(&body, "refused", "Z")?,
         position: env.get_method_id(&buffer, "position", "(I)Ljava/nio/Buffer;")?,
         offload,
         track: TrackMethods {
@@ -962,13 +964,13 @@ impl ByteSource for JavaBytes {
         }
     }
 
-    /// Drops media3's stream cache copy, one cut short; a station has none.
+    /// Drops an unusable copy from media3's stream cache.
     fn forget(&self, _url: &str) -> bool {
         if self.key.is_empty() {
             return false;
         }
         let said = cache_words(&self.bridge, &self.key, |j| j.forget).unwrap_or_else(|| "Kotlin could not be asked".into());
-        log(&format!("{}: the copy is cut short and fetched anew ({said})", self.key));
+        log(&format!("{}: the stream cache copy is fetched anew ({said})", self.key));
         true
     }
 
@@ -1009,6 +1011,9 @@ fn open_java(bridge: &Bridge, url: &str, key: &str, from: u64, end: Option<u64>,
         let status = env.get_field_unchecked(&body, java.body_status, ReturnType::Primitive(Primitive::Int))?.i()?;
         if status > 0 {
             return Ok(Some(Err(OpenError::Status(status.min(u16::MAX as i32) as u16))));
+        }
+        if env.get_field_unchecked(&body, java.body_refused, ReturnType::Primitive(Primitive::Boolean))?.z()? {
+            return Ok(Some(Err(OpenError::stream_response())));
         }
         Ok(Some(Ok((JavaBody::new(env, java, &body)?, length))))
     });
@@ -1277,15 +1282,18 @@ impl Library for AndroidLibrary {
             return Ok(Located { source: Source::File(files), hint: None, duration_ms, estimated: false, from_second: None });
         }
         let hint = if download { None } else { key_format(&target.key).or_else(|| song.map(|s| s.suffix)).filter(|s| !s.is_empty()) };
+        let files = (!download).then(|| cache_files(&self.bridge, &target.key, |j| j.streamed)).flatten();
+        let bytes = resolving(&client, Arc::new(JavaBytes { bridge: self.bridge.clone(), key: target.key.clone(), ahead: self.ahead.clone() }));
         // So is a song already whole in the stream cache (fetched ahead): streamed again, it was read back
         // through JNI into memory.
-        if let Some(files) = (!download).then(|| cache_files(&self.bridge, &target.key, |j| j.streamed)).flatten() {
+        let source = if let Some(files) = files {
             log(&format!("{id} opens from the {} files it was fetched into", files.len()));
-            return Ok(Located { source: Source::File(files), hint, duration_ms, estimated: false, from_second: None });
-        }
-        log(&format!("{id} opens from {} as {}", target.key, hint.as_deref().unwrap_or("whatever it is")));
-        let bytes = resolving(&client, Arc::new(JavaBytes { bridge: self.bridge.clone(), key: target.key, ahead: self.ahead.clone() }));
-        Ok(Located { source: Source::Url { url: target.url, bytes }, hint, duration_ms, estimated: false, from_second: None })
+            Source::CachedFiles { url: target.url, bytes, files }
+        } else {
+            log(&format!("{id} opens from {} as {}", target.key, hint.as_deref().unwrap_or("whatever it is")));
+            Source::Url { url: target.url, bytes }
+        };
+        Ok(Located { source, hint, duration_ms, estimated: false, from_second: None })
     }
 
     fn about(&self, id: &ItemKey) -> WindowSong {

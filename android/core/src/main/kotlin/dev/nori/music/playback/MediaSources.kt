@@ -25,6 +25,7 @@ import dev.nori.music.downloads.DownloadsJni
 import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.net.StreamQuality
+import dev.nori.music.ffi.net.isStreamErrorType
 import dev.nori.music.net.Http
 import dev.nori.music.settings.Settings
 import dev.nori.music.ffi.settings.SavedQuality
@@ -167,8 +168,13 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
 
     val network: DataSource.Factory = OkHttpDataSource.Factory(http.streamFactory)
 
+    private fun audioSource(calls: okhttp3.Call.Factory) =
+        OkHttpDataSource.Factory(calls).setContentTypePredicate { !isStreamErrorType(it.orEmpty()) }
+
+    val audioNetwork: DataSource.Factory = audioSource(http.streamFactory)
+
     /** The rolling cache over the network. */
-    val streamCached: CacheDataSource.Factory = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(network)
+    val streamCached: CacheDataSource.Factory = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(audioNetwork)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
     private val cached: DataSource.Factory = CacheDataSource.Factory()
@@ -221,7 +227,7 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
      * request the Rust player may call off, a few builders and nothing else.
      */
     private fun cancellable(ticket: Ticket, kept: Boolean): DataSource.Factory {
-        val net = OkHttpDataSource.Factory(okhttp3.Call.Factory { http.stream.newCall(it).also(ticket::track) })
+        val net = audioSource(okhttp3.Call.Factory { http.stream.newCall(it).also(ticket::track) })
         if (!kept) return net
         val stream = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(net)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
@@ -243,7 +249,7 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
     internal fun openResolved(url: String, key: String, from: Long, end: Long, t: Ticket?): Pair<DataSource, Long> {
         applyStreamLimit()
         val kept = key.isNotEmpty()
-        val source = (if (t == null) (if (kept) cached else network) else cancellable(t, kept)).createDataSource()
+        val source = (if (t == null) (if (kept) cached else audioNetwork) else cancellable(t, kept)).createDataSource()
         try {
             t?.opening()
             if (t?.cancelled == true) throw java.io.InterruptedIOException("called off")
@@ -270,7 +276,7 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
 
     /** [url]'s whole length as the server says it in a ranged answer for its first byte; -1 when it does not. */
     private fun wholeLength(url: String): Long = runCatching {
-        val source = network.createDataSource()
+        val source = audioNetwork.createDataSource()
         try {
             source.open(DataSpec.Builder().setUri(Uri.parse(url)).setPosition(0).setLength(1).build())
             saidLength(source.responseHeaders)

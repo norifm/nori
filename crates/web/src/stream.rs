@@ -87,6 +87,10 @@ async fn ask(url: &str, from: u64) -> Result<(Open, u64, Option<u64>), OpenError
         416 => return Err(OpenError::PastEnd { len: range.as_deref().and_then(|r| r.strip_prefix("bytes */")).and_then(|n| n.parse().ok()) }),
         status => return Err(OpenError::Status(status)),
     };
+    if answer.headers().get("Content-Type").ok().flatten().as_deref().is_some_and(nori_core::stream::is_stream_error_type) {
+        abort.abort();
+        return Err(OpenError::stream_response());
+    }
     let stream = answer.body().ok_or_else(|| OpenError::Refused("The audio response had no body".into()))?;
     let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
     Ok((Open { reader, abort }, start, len))

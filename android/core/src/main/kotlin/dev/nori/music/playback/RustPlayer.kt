@@ -23,6 +23,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.Cache
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -185,7 +186,8 @@ private const val SEGMENT = 8192
  * [past]: asked for from past the song's end, so there are no bytes, and [length] is the whole song's
  * when the server said it (-1 when not): the Rust side takes it as the song's real end
  * (crates/engine/src/source.rs `OpenError::PastEnd`). [status]: the server answered with this error
- * status instead of bytes; it was reached, so the song's failure is not the network's (`OpenError::Status`).
+ * status instead of bytes (`OpenError::Status`). [refused]: the server sent an API response in place of
+ * audio (`OpenError::Refused`).
  */
 class RustBody internal constructor(
     private val source: DataSource?,
@@ -193,6 +195,7 @@ class RustBody internal constructor(
     @JvmField val icy: Int = 0,
     @JvmField val past: Boolean = false,
     @JvmField val status: Int = 0,
+    @JvmField val refused: Boolean = false,
     private val done: () -> Unit,
 ) {
     /** As large as the loader's reads (crates/engine/src/source.rs CHUNK); none for an answer without bytes. */
@@ -1112,6 +1115,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         } catch (e: Exception) {
             tickets.end(ticket)
             dev.nori.music.NoriLog.w("rust player: $key would not open: $e")
+            if (e is HttpDataSource.InvalidContentTypeException) return RustBody(null, -1, refused = true) {}
             // The server answered, with an error: said as such, since it was reached.
             val status = MediaSources.httpStatus(e)
             return if (status > 0) RustBody(null, -1, status = status) {} else null

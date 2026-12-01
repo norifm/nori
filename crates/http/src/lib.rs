@@ -210,6 +210,9 @@ impl Http {
         if !(200..300).contains(&status) {
             return Err(OpenError::Status(status));
         }
+        if header("content-type").as_deref().is_some_and(nori_core::stream::is_stream_error_type) {
+            return Err(OpenError::stream_response());
+        }
         let (start, len) = match header("content-range").as_deref().and_then(content_range) {
             Some(r) if status == 206 => r,
             _ => (0, header("content-length").and_then(|l| l.parse().ok())),
@@ -699,6 +702,26 @@ impl ByteSource for Http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_success_status_can_carry_a_stream_error() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/rest/stream", server.local_addr().unwrap());
+        let answer = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            for line in BufReader::new(&socket).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let body = br#"{"subsonic-response":{"status":"failed","error":{"code":70}}}"#;
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            socket.write_all(body).unwrap();
+        });
+        assert_eq!(Http::new().open(&url, 0).err(), Some(OpenError::stream_response()));
+        answer.join().unwrap();
+    }
 
     #[test]
     fn parses_content_range() {
