@@ -1480,11 +1480,13 @@ fn server_from(v: &Value) -> Option<SavedServer> {
 }
 
 /// A profile's proxy, `{host, port, user, password}`, the last two only with a login; None without a host
-/// or a port.
+/// or a port, or with one its form would refuse (a connection could not be made through it).
 fn proxy_from(v: &Value) -> Option<SavedProxy> {
     let o = v.as_object()?;
     let login = o.get("user").map(|user| ProxyLogin { user: text(user), password: opt_string(o, "password") });
-    Some(SavedProxy { host: o.get("host")?.as_str()?.to_string(), port: u16::try_from(o.get("port")?.as_u64()?).ok()?, login })
+    let stored = SavedProxy { host: o.get("host")?.as_str()?.to_string(), port: u16::try_from(o.get("port")?.as_u64()?).ok()?, login };
+    let (user, password) = stored.login.clone().map(|l| (l.user, l.password)).unwrap_or_default();
+    crate::proxy::proxy_from_form(crate::proxy::proxy_address(Some(stored)), user, password).ok().flatten()
 }
 
 fn proxy_json(p: &SavedProxy) -> Value {
@@ -3001,6 +3003,8 @@ mod tests {
             assert_eq!(server_from(&server_json(&p)), Some(p));
         }
         assert!(server_json(&SavedServer::default()).get("proxy").is_none());
+        let stored = serde_json::json!({"id": "p", "url": "https://x", "proxy": {"host": "proxy lan", "port": 1080}});
+        assert_eq!(server_from(&stored).unwrap().proxy, None, "a stored proxy the form would refuse is none");
     }
 
     fn with_sources(id: &str, sources: &[&str]) -> SavedServer {
