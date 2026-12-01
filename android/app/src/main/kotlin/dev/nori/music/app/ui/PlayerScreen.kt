@@ -2986,7 +2986,10 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
     }
     val order = remember(rows) { rows.order.map { it.toInt() } }
     val kept = remember(rows) { rows.kept.map { it.toInt() }.toSet() }
-    val keys = remember(state.queue) { queueKeys(state.queue.map { it.id }) }
+    // The queue the rows' places point into, taken with them: the list's content runs again on a newer
+    // `state` while it measures, and an older place read in a shorter queue runs past its end.
+    val queue = state.queue
+    val keys = remember(queue) { queueKeys(queue.map { it.id }) }
     // The song playing is the list's first row as it opens, the way Apple's queue is. The songs already
     // played sit above it, dimmed under "History", and are only seen by scrolling up; "Playing next"
     // heads what comes after it, drawn as the foot of the song playing's own row. An entry is a place in
@@ -3187,7 +3190,7 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
                 return@items
             }
             val i = order[at]
-            val s = state.queue[i]
+            val s = queue[i]
             // Already played: drawn quieter, above the song playing.
             val played = at < now
             val key = keys[i]
