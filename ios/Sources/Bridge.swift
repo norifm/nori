@@ -93,10 +93,13 @@ struct PageAnswer {
     let head: [String: Any]
     let error: Int32?
     let detail: String
+    /// The handle of its songs as kept (`list`), 0 for an answer that keeps none.
+    let list: UInt64
     let raw: [String: Any]
 
     /// Sections in hand, without a read.
     init(sections given: [Section]) {
+        list = 0
         raw = [:]
         head = [:]
         error = nil
@@ -106,6 +109,7 @@ struct PageAnswer {
 
     init(_ d: [String: Any]) {
         raw = d
+        list = (d["list"] as? NSNumber)?.uint64Value ?? 0
         head = d["head"] as? [String: Any] ?? [:]
         error = (d["error"] as? Int).map { Int32($0) }
         detail = d["detail"] as? String ?? ""

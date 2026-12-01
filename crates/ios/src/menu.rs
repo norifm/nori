@@ -122,33 +122,32 @@ fn made(name: &str, songs: Vec<Song>) -> Option<NetResult<()>> {
     with_session(|s| nori_host::session::Handle::clone(s)).map(|h| h.playlist_make(name.trim().to_string(), songs))
 }
 
-/// Keeps the playing song (here, or on the device this one mirrors) as a one-song list under `token`, for
-/// the doors below. 1 when one plays.
+/// Keeps the playing song (here, or on the device this one mirrors) as a one-song list, for the doors
+/// below; its handle, read for `token`. 0 when none plays.
 #[no_mangle]
-pub extern "C" fn nori_ios_keep_now(token: u64) -> i32 {
+pub extern "C" fn nori_ios_keep_now(token: u64) -> u64 {
     nori_core::door::door(|| {
         with_session(|s| {
             let song = match s.elsewhere() {
                 Some(e) => e.song()?.clone(),
                 None => s.core.session.song(&s.engine.status().id?)?,
             };
-            keep_list(token, vec![song], None);
-            Some(1)
+            Some(keep_list(token, vec![song], None))
         })
         .flatten()
         .unwrap_or(0)
     })
 }
 
-/// Song `index` of list `token`'s menu as JSON to free: `{items: [{a, place, more, on?, id?, name?, named?}],
+/// Song `index` of list `list`'s menu as JSON to free: `{items: [{a, place, more, on?, id?, name?, named?}],
 /// details}`. `starred` as shown; `player`: opened from the player (adds the sleep timer).
 #[no_mangle]
-pub extern "C" fn nori_ios_song_menu(token: u64, index: i32, starred: i32, player: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_song_menu(list: u64, index: i32, starred: i32, player: i32) -> *mut c_char {
     nori_core::door::door(|| {
-        let Some(song) = song_at(token, index) else {
+        let Some(song) = song_at(list, index) else {
             return std::ptr::null_mut();
         };
-        let page = if player != 0 { None } else { list_origin(token) };
+        let page = if player != 0 { None } else { list_origin(list) };
         with_session(|s| {
             let excluded = s.core.mix_excluded_songs().is_ok_and(|keys| keys.contains(&song.key()));
             owned(&menu_json(&song, starred != 0, excluded, s.download_state(&song.key()), player != 0, &s.rules(), page))
@@ -157,13 +156,13 @@ pub extern "C" fn nori_ios_song_menu(token: u64, index: i32, starred: i32, playe
     })
 }
 
-/// Does menu line `action` (its `a`) for song `index` of list `token`; `on` for the heart and leaving it out of mixes. Lines the
+/// Does menu line `action` (its `a`) for song `index` of list `list`; `on` for the heart and leaving it out of mixes. Lines the
 /// client draws itself (album, artist, playlist, sleep timer, share, details) do nothing here. Radio
 /// blocks: the songs played, -1 when the server could not be asked. Otherwise 1 done.
 #[no_mangle]
-pub extern "C" fn nori_ios_song_act(token: u64, index: i32, action: i32, on: i32) -> i32 {
+pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32) -> i32 {
     nori_core::door::door(|| {
-        let Some(song) = song_at(token, index) else { return if action == 11 { -1 } else { 0 } };
+        let Some(song) = song_at(list, index) else { return if action == 11 { -1 } else { 0 } };
         if action == 11 {
             return play_radio(song);
         }
@@ -195,12 +194,12 @@ pub extern "C" fn nori_ios_song_act(token: u64, index: i32, action: i32, on: i32
     })
 }
 
-/// A link to song `index` of list `token` from the server, to free; NULL when it could not be made.
+/// A link to song `index` of list `list` from the server, to free; NULL when it could not be made.
 /// Blocks.
 #[no_mangle]
-pub extern "C" fn nori_ios_song_share(token: u64, index: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_song_share(list: u64, index: i32) -> *mut c_char {
     nori_core::door::door(|| {
-        let Some(song) = song_at(token, index) else {
+        let Some(song) = song_at(list, index) else {
             return std::ptr::null_mut();
         };
         let Some((client, _)) = server() else { return std::ptr::null_mut() };
@@ -211,15 +210,15 @@ pub extern "C" fn nori_ios_song_share(token: u64, index: i32) -> *mut c_char {
     })
 }
 
-/// The playlists offered for song `index` of list `token`, or for the queue when `index` is negative.
+/// The playlists offered for song `index` of list `list`, or for the queue when `index` is negative.
 /// Blocks. The action's value is the list of playlist rows.
 #[no_mangle]
-pub extern "C" fn nori_ios_playlist_choices(token: u64, index: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_char {
     nori_core::door::door(|| {
         let songs = if index < 0 {
             queue_songs()
         } else {
-            song_at(token, index).into_iter().collect()
+            song_at(list, index).into_iter().collect()
         };
         let Some((client, core)) = server() else { return std::ptr::null_mut() };
         if songs.is_empty() {
@@ -243,27 +242,27 @@ pub extern "C" fn nori_ios_playlist_choices(token: u64, index: i32) -> *mut c_ch
     })
 }
 
-/// Adds song `index` of list `token` to playlist `playlist` (its item's `ref`). Blocks. The action
+/// Adds song `index` of list `list` to playlist `playlist` (its item's `ref`). Blocks. The action
 /// value is true when taken and false when the playlist takes only its own source's songs.
 ///
 /// # Safety
 /// `playlist` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_add(token: u64, index: i32, playlist: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_add(list: u64, index: i32, playlist: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        let Some(song) = song_at(token, index) else { return std::ptr::null_mut() };
+        let Some(song) = song_at(list, index) else { return std::ptr::null_mut() };
         changed(ItemRef::taken(&c_text(playlist)).playlist(), PlaylistChange::Add { songs: vec![song] })
     })
 }
 
-/// Makes playlist `name` holding song `index` of list `token`. Blocks. The action value is true when done.
+/// Makes playlist `name` holding song `index` of list `list`. Blocks. The action value is true when done.
 ///
 /// # Safety
 /// `name` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playlist_create(token: u64, index: i32, name: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playlist_create(list: u64, index: i32, name: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        let Some(song) = song_at(token, index) else { return std::ptr::null_mut() };
+        let Some(song) = song_at(list, index) else { return std::ptr::null_mut() };
         let name = c_text(name);
         if name.trim().is_empty() {
             return std::ptr::null_mut();
@@ -311,16 +310,16 @@ pub unsafe extern "C" fn nori_ios_queue_playlist_create(name: *const c_char) -> 
     })
 }
 
-/// Saves list `token` (a mix's songs) as a new playlist named after `title`, the mix's name as the app
+/// Saves list `list` (a mix's songs) as a new playlist named after `title`, the mix's name as the app
 /// words it (`menus::saved_mix_name` against the account's playlists). Blocks. The action's value is
 /// the name it took.
 ///
 /// # Safety
 /// `title` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_save_list(token: u64, title: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_save_list(list: u64, title: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        let Some((songs, _)) = crate::pages::list(token) else { return std::ptr::null_mut() };
+        let Some((songs, _)) = crate::pages::list_songs(list) else { return std::ptr::null_mut() };
         let Some((client, _)) = server() else { return std::ptr::null_mut() };
         let mut existing = Vec::new();
         if let Err(error) = nori_host::session::read_pages(&client, Read::PlaylistList, |p| {
@@ -352,23 +351,23 @@ pub extern "C" fn nori_ios_row_swipe(left: i32, starred: i32) -> i32 {
     })
 }
 
-/// What song `index` of list `token` offers to change in its playlist, as `NORI_EDIT_*` bits: none unless
+/// What song `index` of list `list` offers to change in its playlist, as `NORI_EDIT_*` bits: none unless
 /// the list is a playlist the account may change.
 #[no_mangle]
-pub extern "C" fn nori_ios_playlist_edits(token: u64, index: i32) -> i32 {
+pub extern "C" fn nori_ios_playlist_edits(list: u64, index: i32) -> i32 {
     nori_core::door::door(|| {
         let Ok(index) = u32::try_from(index) else { return 0 };
-        list_edits(token, index).iter().map(|e| edit_bit(*e)).fold(0, |all, b| all | b)
+        list_edits(list, index).iter().map(|e| edit_bit(*e)).fold(0, |all, b| all | b)
     })
 }
 
-/// Does edit `edit` (one `NORI_EDIT_*` bit) of song `index` of list `token` in its playlist. Blocks. The action value is true when done.
+/// Does edit `edit` (one `NORI_EDIT_*` bit) of song `index` of list `list` in its playlist. Blocks. The action value is true when done.
 #[no_mangle]
-pub extern "C" fn nori_ios_playlist_edit(token: u64, index: i32, edit: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_playlist_edit(list: u64, index: i32, edit: i32) -> *mut c_char {
     nori_core::door::door(|| {
         let Ok(index) = u32::try_from(index) else { return std::ptr::null_mut() };
         let Some(edit) = [PlaylistEdit::MoveUp, PlaylistEdit::MoveDown, PlaylistEdit::Remove].into_iter().find(|e| edit_bit(*e) == edit) else { return std::ptr::null_mut() };
-        list_edit(token, index, edit).map_or(std::ptr::null_mut(), |(playlist, change)| changed(playlist, change))
+        list_edit(list, index, edit).map_or(std::ptr::null_mut(), |(playlist, change)| changed(playlist, change))
     })
 }
 

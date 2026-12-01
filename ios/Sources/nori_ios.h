@@ -289,6 +289,8 @@ void nori_ios_forget(const char *id);
 #define NORI_ALBUMS_FAVORITES "favorites"
 
 /// A page answer: `json` is valid for the call only. Comes on a library thread, the stored copy first.
+/// An answer with songs carries `list`, the handle of its songs as kept: the list doors take it, so a
+/// tap finds the song of the answer shown, never a later one's. A page past the first adds to its list.
 typedef void (*NoriPageFn)(uint64_t token, const char *json);
 void nori_ios_on_page(NoriPageFn cb);
 void nori_ios_read(uint64_t token, int32_t kind, const char *arg);
@@ -296,31 +298,31 @@ void nori_ios_read(uint64_t token, int32_t kind, const char *arg);
 /// the page callback, unless one is on its way or the last is in. A page that failed is read again.
 void nori_ios_read_more(uint64_t token, int32_t kind, const char *arg);
 
-/// Taps on a page's songs, by the token it was read with.
-void nori_ios_play_list(uint64_t token, int32_t index, int32_t shuffle);
+/// Taps on a page's songs, by the `list` of the answer shown.
+void nori_ios_play_list(uint64_t list, int32_t index, int32_t shuffle);
 /// `index` -1 for the whole list.
-void nori_ios_enqueue_list(uint64_t token, int32_t index, int32_t next);
-void nori_ios_download_list(uint64_t token, int32_t index);
-/// List `token`'s download entries as JSON to free: [{act, n}], act 0 all, 1 the n missing, 2 remove n.
-char *nori_ios_download_entries(uint64_t token);
-/// Runs a download entry on list `token`: the songs downloaded, or removed for act 2.
-int32_t nori_ios_download_act(uint64_t token, int32_t act);
+void nori_ios_enqueue_list(uint64_t list, int32_t index, int32_t next);
+void nori_ios_download_list(uint64_t list, int32_t index);
+/// List `list`'s download entries as JSON to free: [{act, n}], act 0 all, 1 the n missing, 2 remove n.
+char *nori_ios_download_entries(uint64_t list);
+/// Runs a download entry on list `list`: the songs downloaded, or removed for act 2.
+int32_t nori_ios_download_act(uint64_t list, int32_t act);
 /// What page `kind` (NORI_PAGE_*) shows while its first answer comes, JSON to free: {after, pass, ease, parts:
 /// [{p, a}]}, times in ms; p 0 head, 1 shelf, 2 grid, 3 rows; a 0 square, 1 round, 2 number, 3 words alone.
 /// Null for a page with no sketch.
 char *nori_ios_sketch(int32_t kind);
 /// A page's list head (page kind as NORI_PAGE_*; `refreshable` a mix drawn again), JSON to free: [{a, act, n}],
 /// a 0 download (act and n as the entries), 1 everything by the artist, 2 add to queue, 3 new mix, 4 edit.
-char *nori_ios_page_actions(uint64_t token, int32_t kind, int32_t refreshable);
+char *nori_ios_page_actions(uint64_t list, int32_t kind, int32_t refreshable);
 /// Forgets what this iPod played; 1 when it did.
 int32_t nori_ios_history_clear(void);
 /// Draws mix `id` again. Blocks.
 void nori_ios_mix_refresh(const char *id);
 /// Plays the library shuffled: whole random albums (1) or random songs. Blocks; JSON action result to free.
 char *nori_ios_shuffle_library(int32_t albums);
-/// Saves list `token` as a playlist named after `title` (the mix's name); the name it took, to free, or
+/// Saves list `list` as a playlist named after `title` (the mix's name); the name it took, to free, or
 /// NULL. Blocks.
-char *nori_ios_save_list(uint64_t token, const char *title);
+char *nori_ios_save_list(uint64_t list, const char *title);
 /// The queue left on the server to offer on Home, JSON to free: {song, index, count, app}, NULL for none.
 /// Blocks.
 char *nori_ios_queue_offer(void);
@@ -498,33 +500,33 @@ char *nori_ios_autoeq_update(void);
 char *nori_ios_autoeq_apply(const char *name, const char *source, const char *form,
                             const char *target, const char *path);
 
-/// The song menu (crates/ios/src/menu.rs). A song is (list token, index); the playing song is kept as
-/// a one-song list first. Doors marked "blocks" are called off the main thread.
+/// The song menu (crates/ios/src/menu.rs). A song is (list, index); the playing song is kept as
+/// a one-song list first (nori_ios_keep_now: its list, 0 when none plays). Doors marked "blocks" are called off the main thread.
 /// Menu line codes `a`: 0 favorite (`on`), 1 play next, 2 add to queue, 3 add to playlist, 4 remove
 /// download, 5 stop download, 6 download, 7 album (`id`), 8 artist (`id`, `name`, `named`), 9 add to
 /// library, 10 sleep timer, 11 radio, 12 instant mix, 13 exclude from mixes, 14 share, 15 details.
-int32_t nori_ios_keep_now(uint64_t token);
+uint64_t nori_ios_keep_now(uint64_t token);
 /// JSON to free: {items: [{a, more, on?, id?, name?, named?}], details}.
-char *nori_ios_song_menu(uint64_t token, int32_t index, int32_t starred, int32_t player);
+char *nori_ios_song_menu(uint64_t list, int32_t index, int32_t starred, int32_t player);
 /// Radio and instant mix block and answer the songs played (-1 failed); otherwise 1 done.
-int32_t nori_ios_song_act(uint64_t token, int32_t index, int32_t action, int32_t on);
+int32_t nori_ios_song_act(uint64_t list, int32_t index, int32_t action, int32_t on);
 /// The server's link to the song, to free; NULL when none. Blocks.
-char *nori_ios_song_share(uint64_t token, int32_t index);
-/// Picker rows for song `index` of list `token`, or the whole queue if `index` is negative. Blocks.
-char *nori_ios_playlist_choices(uint64_t token, int32_t index);
+char *nori_ios_song_share(uint64_t list, int32_t index);
+/// Picker rows for song `index` of list `list`, or the whole queue if `index` is negative. Blocks.
+char *nori_ios_playlist_choices(uint64_t list, int32_t index);
 /// Playlist edits; a playlist is named by its item's `ref`. Block; JSON action result to free.
-char *nori_ios_playlist_add(uint64_t token, int32_t index, const char *playlist);
-char *nori_ios_playlist_create(uint64_t token, int32_t index, const char *name);
+char *nori_ios_playlist_add(uint64_t list, int32_t index, const char *playlist);
+char *nori_ios_playlist_create(uint64_t list, int32_t index, const char *name);
 char *nori_ios_queue_playlist_add(const char *playlist);
 char *nori_ios_queue_playlist_create(const char *name);
 /// What a song of a playlist list offers to change, as bits (0 unless the account may change it), and one done.
 #define NORI_EDIT_MOVE_UP 1
 #define NORI_EDIT_MOVE_DOWN 2
 #define NORI_EDIT_REMOVE 4
-int32_t nori_ios_playlist_edits(uint64_t token, int32_t index);
-char *nori_ios_playlist_edit(uint64_t token, int32_t index, int32_t edit);
+int32_t nori_ios_playlist_edits(uint64_t list, int32_t index);
+char *nori_ios_playlist_edit(uint64_t list, int32_t index, int32_t edit);
 /// A tap on a song row: plays the list from it, or keeps the playing song going (1: open the player).
-int32_t nori_ios_tap_song(uint64_t token, int32_t index);
+int32_t nori_ios_tap_song(uint64_t list, int32_t index);
 /// A song row's swipe to the left (left 1) or right, by the swipeLeft/swipeRight settings: -1 nothing.
 #define NORI_SWIPE_QUEUE 0
 #define NORI_SWIPE_PLAY_NEXT 1

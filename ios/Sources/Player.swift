@@ -395,9 +395,9 @@ final class PlayerCard: UIViewController {
     /// The song's menu, the core's.
     @objc private func moreTapped() {
         guard let song = Core.shared.now.song else { return }
-        let token = Core.shared.token()
-        guard nori_ios_keep_now(token) == 1 else { return }
-        SongMenu.show(song, token: token, index: 0, from: self, player: true) { [weak self] page in
+        let list = nori_ios_keep_now(Core.shared.token())
+        guard list != 0 else { return }
+        SongMenu.show(song, token: list, index: 0, from: self, player: true) { [weak self] page in
             self?.go(page)
         }
     }

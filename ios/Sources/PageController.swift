@@ -8,6 +8,9 @@ class PageController: TablePage {
     var arg: String
     private let given: [Section]?
     private(set) var token: UInt64 = 0
+    /// The list the rows shown were kept as (`list` of their answer): the rows' taps and menus name their
+    /// songs by it, so an answer that comes later never moves a tap to another song.
+    private(set) var list: UInt64 = 0
     private(set) var answer: PageAnswer?
     /// Each table section: a list, a shelf (one row), or a grid (two prints a row).
     private var rows: [(section: Section, layout: Layout)] = []
@@ -130,7 +133,7 @@ class PageController: TablePage {
               rows[path.section].layout == .list else { return }
         let item = rows[path.section].section.items[path.row]
         guard item.kind == "song" else { return menu(for: item) }
-        SongMenu.show(item, token: token, index: item.index, from: self, edited: { [weak self] in self?.reload() }) { [weak self] page in
+        SongMenu.show(item, token: list, index: item.index, from: self, edited: { [weak self] in self?.reload() }) { [weak self] page in
             self?.navigationController?.pushViewController(page, animated: true)
         }
     }
@@ -159,8 +162,8 @@ class PageController: TablePage {
         refreshControl?.endRefreshing()
     }
 
-    /// Reads the page under a token of its own, the last one forgotten: the rows' taps find their songs
-    /// by it, and a slower answer to an earlier read no longer replaces a newer one.
+    /// Reads the page under a token of its own, the last one forgotten: a slower answer to an earlier read
+    /// no longer replaces a newer one.
     func read(_ kind: Int32, _ arg: String) {
         if token != 0 { Core.shared.forget(token) }
         token = Core.shared.read(kind, arg) { [weak self] a in self?.took(a, appending: false) }
@@ -255,6 +258,7 @@ class PageController: TablePage {
             rows = a.sections.filter { !$0.items.isEmpty }.map { ($0, layout(for: $0)) }
             if !a.head.isEmpty { hero(a) }
         }
+        if a.list != 0 { list = a.list }
         if rows.isEmpty && a.head.isEmpty {
             showEmpty(Say.nothingHere, "")
         } else {
@@ -379,9 +383,9 @@ class PageController: TablePage {
             save.look = look
             let name = heroTitle(head)
             save.addAction { [weak self] in
-                guard let token = self?.token else { return }
+                guard let list = self?.list else { return }
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let result: Result<String, BridgeFailure> = name.withCString { takeAction(nori_ios_save_list(token, $0)) }
+                    let result: Result<String, BridgeFailure> = name.withCString { takeAction(nori_ios_save_list(list, $0)) }
                     DispatchQueue.main.async {
                         switch result {
                         case .success(let name): Toast.show(Say.playlistCreated(name))
@@ -399,8 +403,8 @@ class PageController: TablePage {
     /// new draw.
     private func actionGlyphs(_ head: [String: Any]) -> [UIView] {
         let refreshable: Int32 = head["refreshable"] as? Bool == true ? 1 : 0
-        guard let lines = takenJSON(nori_ios_page_actions(token, kind, refreshable)) as? [[String: Int]] else { return [] }
-        let (kind, arg, token) = (self.kind, self.arg, self.token)
+        guard let lines = takenJSON(nori_ios_page_actions(list, kind, refreshable)) as? [[String: Int]] else { return [] }
+        let (kind, arg, list) = (self.kind, self.arg, self.list)
         return lines.compactMap { line -> UIView? in
             let b: GlyphButton
             switch line["a"] {
@@ -409,7 +413,7 @@ class PageController: TablePage {
                 b = GlyphButton(Glyph.draw(act == 2 ? Iconoir.checkCircle : Iconoir.download, 24), Say.downloadEntry(Int(act), line["n"] ?? 0), quiet: true)
                 b.addAction { [weak self] in
                     guard let self else { return }
-                    PageController.download(act, n: line["n"] ?? 0, from: self) { .success(Int(nori_ios_download_act(token, $0))) }
+                    PageController.download(act, n: line["n"] ?? 0, from: self) { .success(Int(nori_ios_download_act(list, $0))) }
                 }
             case 1:
                 b = GlyphButton(Glyph.draw(Iconoir.download, 24), Say.downloadEverything, quiet: true)
@@ -420,7 +424,7 @@ class PageController: TablePage {
             case 2:
                 b = GlyphButton(Glyph.queue, Say.addToQueue, quiet: true)
                 b.addAction {
-                    if kind == NORI_PAGE_ARTIST { arg.withCString { nori_ios_enqueue_collection(kind, $0, 0) } } else { nori_ios_enqueue_list(token, -1, 0) }
+                    if kind == NORI_PAGE_ARTIST { arg.withCString { nori_ios_enqueue_collection(kind, $0, 0) } } else { nori_ios_enqueue_list(list, -1, 0) }
                 }
             case 3:
                 b = GlyphButton(Glyph.draw(Iconoir.refresh, 24), Say.newMix, quiet: true)
@@ -532,7 +536,7 @@ class PageController: TablePage {
         if kind == NORI_PAGE_ARTIST {
             arg.withCString { nori_ios_play_collection(kind, $0, shuffle ? 1 : 0) }
         } else {
-            nori_ios_play_list(token, 0, shuffle ? 1 : 0)
+            nori_ios_play_list(list, 0, shuffle ? 1 : 0)
         }
     }
 
@@ -660,7 +664,7 @@ class PageController: TablePage {
         let push = { (page: UIViewController) in self.navigationController?.pushViewController(page, animated: true) }
         switch item.kind {
         case "song":
-            if nori_ios_tap_song(token, Int32(item.index)) == 1 {
+            if nori_ios_tap_song(list, Int32(item.index)) == 1 {
                 (view.window?.rootViewController as? ShellController)?.openPlayer()
             }
         case "downloadedAlbum": push(PageController(kind: NORI_PAGE_DOWNLOADED_ALBUM, arg: item.ref, title: item.title))
@@ -695,13 +699,12 @@ class PageController: TablePage {
         guard r.layout == .list else { return none }
         let item = r.section.items[indexPath.row]
         guard item.kind == "song" else { return none }
-        let index = Int32(item.index)
+        let (index, list) = (Int32(item.index), self.list)
         let action: UIContextualAction
-        if left && nori_ios_playlist_edits(token, index) & NORI_EDIT_REMOVE != 0 {
-            let token = self.token
+        if left && nori_ios_playlist_edits(list, index) & NORI_EDIT_REMOVE != 0 {
             action = UIContextualAction(style: .destructive, title: Say.remove) { [weak self] _, _, done in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let result: Result<Bool, BridgeFailure> = takeAction(nori_ios_playlist_edit(token, index, NORI_EDIT_REMOVE))
+                    let result: Result<Bool, BridgeFailure> = takeAction(nori_ios_playlist_edit(list, index, NORI_EDIT_REMOVE))
                     DispatchQueue.main.async {
                         switch result {
                         case .success: done(true); self?.reload()
@@ -726,12 +729,12 @@ class PageController: TablePage {
                 guard let self else { return done(false) }
                 switch code {
                 case NORI_SWIPE_QUEUE, NORI_SWIPE_PLAY_NEXT:
-                    nori_ios_enqueue_list(self.token, index, code == NORI_SWIPE_PLAY_NEXT ? 1 : 0)
+                    nori_ios_enqueue_list(list, index, code == NORI_SWIPE_PLAY_NEXT ? 1 : 0)
                 case NORI_SWIPE_FAVORITE, NORI_SWIPE_UNFAVORITE:
                     Core.shared.favorite(item, code == NORI_SWIPE_FAVORITE)
                     self.tableView.reloadRows(at: [indexPath], with: .none)
                 default:
-                    nori_ios_download_list(self.token, index)
+                    nori_ios_download_list(list, index)
                 }
                 done(true)
             }

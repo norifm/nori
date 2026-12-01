@@ -1169,7 +1169,7 @@ mod tests {
         unsafe { nori_ios_on_cover(None); }
         *COVERS.lock().unwrap() = None;
         let at = mark();
-        nori_ios_tap_song(78, 1);
+        nori_ios_tap_song(album["list"].as_u64().expect("the album's songs are kept"), 1);
         song_of(at, "c", 1);
         expect(at, REPORT_STATE, |r| r.state == STATE_PLAYING);
         expect(at, REPORT_STATE, |r| r.state == super::STATE_ENDED);
@@ -1600,8 +1600,8 @@ mod tests {
             None,
         )
         .unwrap();
-        crate::pages::keep_list(81, vec![song("a")], None);
-        std::thread::spawn(|| unsafe { crate::nori_ios_free(crate::menu::nori_ios_song_share(81, 0)) });
+        let list = crate::pages::keep_list(81, vec![song("a")], None);
+        std::thread::spawn(move || unsafe { crate::nori_ios_free(crate::menu::nori_ios_song_share(list, 0)) });
         share_asked.recv_timeout(Duration::from_secs(10)).expect("the share request reached the server");
         let (now, got_now) = channel();
         std::thread::spawn(move || {
