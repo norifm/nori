@@ -456,7 +456,7 @@ private fun waveform(n: Int, steps: Int): List<Float> = List(n) { i ->
 private fun LookStep(vm: SettingsViewModel) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val facts by vm.settingsFacts.collectAsStateWithLifecycle()
-    val res = LocalContext.current.resources
+    val res = androidx.compose.ui.platform.LocalResources.current
     // Settings' own appearance and season rows, as its Appearance page draws them.
     val sections = remember(prefs, facts, res) {
         vm.settingsPage("look", prefs, facts, res)?.sections.orEmpty()

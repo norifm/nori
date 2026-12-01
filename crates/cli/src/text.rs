@@ -190,9 +190,10 @@ pub fn provider_about(kind: &ServerKind) -> Option<&'static str> {
         ServerKind::Plugin { .. } => None,
     }
 }
+#[cfg(test)]
 pub const WELCOME_TITLE: &str = "Welcome to nori";
-pub const WELCOME_WHERE: &str = "Where's your music?";
 pub const WELCOME_KEYS: &str = "↑ ↓ choose · enter pick · c continue · r restore · q quit";
+#[cfg(test)]
 pub const WELCOME_SIGN_IN: &str = "Sign in";
 pub const WELCOME_CONNECT: &str = "Connect";
 pub const WELCOME_SIGN_IN_KEYS: &str = "↑ ↓ choose · enter connect · c continue · esc back";
@@ -330,6 +331,7 @@ pub fn plugins_updated(updated: &[(String, String)]) -> String {
 }
 #[cfg(test)]
 pub const BACK_UP: &str = "Back up";
+#[cfg(test)]
 pub const RESTORE: &str = "Restore a backup";
 pub const BACKUP_SAVED: &str = "Backup saved";
 pub const BACKUP_PASSWORD: &str = "The backup's password";

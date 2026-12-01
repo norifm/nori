@@ -57,8 +57,8 @@ internal fun kindIcon(kind: DeviceKind): ImageVector = when (kind) {
 
 @Composable
 internal fun words(id: Int, vararg args: Any): String {
-    val r = LocalContext.current.resources
-    return remember(id, *args) { r.getString(id, *args) }
+    val r = androidx.compose.ui.platform.LocalResources.current
+    return remember(r, id, *args) { r.getString(id, *args) }
 }
 
 @Composable
@@ -258,7 +258,7 @@ private val SHEET_ROOM = 48.dp
 internal fun PairingRequest(vm: RemoteViewModel = viewModel()) {
     val request by vm.pairRequest.collectAsStateWithLifecycle()
     val tell = LocalMessages.current
-    val r = LocalContext.current.resources
+    val r = androidx.compose.ui.platform.LocalResources.current
     NoriDialog(request, vm::dismissPairing) { link ->
         val name = remember(link) { dev.nori.music.ffi.pairingName(link) }
         AlertCard(

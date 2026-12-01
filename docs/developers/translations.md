@@ -47,7 +47,8 @@ Generated artifacts:
    `Language::resolve`, and add its CLDR plural rule in `plural_category` if needed.
 2. Add the native-name choice label in each client's settings map (`strings.xml`, `SettingsPages.kt`,
    `crates/desktop/src/settings.rs`, `crates/cli/src/settings_view.rs`, `web/src/words.ts`,
-   `ios/Sources/Say.swift`) and add the locale loader entry in `web/src/state/i18n.svelte.ts`.
+   `ios/Sources/Say.swift`), add the locale tag to `androidResources.localeFilters` in
+   `android/app/build.gradle.kts`, and add the locale loader entry in `web/src/state/i18n.svelte.ts`.
 3. Add `REQUIRED_PLURALS` for the language in `tools/i18n.py`, create `i18n/<lang>.json`, and run:
    ```sh
    python3 tools/i18n.py generate

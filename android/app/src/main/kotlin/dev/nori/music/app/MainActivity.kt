@@ -83,8 +83,10 @@ class MainActivity : ComponentActivity() {
                     dev.nori.music.net.Failures.use(it.resources)
                 }
             }
+            // Keep LocalContext as MainActivity so Activity/ActivityResultRegistryOwner lookups never break;
+            // override only LocalResources and LocalConfiguration for live locale switching.
             androidx.compose.runtime.CompositionLocalProvider(
-                androidx.compose.ui.platform.LocalContext provides localized,
+                androidx.compose.ui.platform.LocalResources provides localized.resources,
                 androidx.compose.ui.platform.LocalConfiguration provides localized.resources.configuration,
                 dev.nori.music.app.ui.LocalIslands provides islands,
                 dev.nori.music.app.ui.LocalFirstFrame provides first,

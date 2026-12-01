@@ -2,9 +2,9 @@
   import { W } from "../words";
 
   /** A source's glyph and words, by its kind's id. */
-  export const sourceWords: Record<string, { icon: string; name: string; about: string }> = {
-    subsonic: { icon: "server", name: W.subsonic, about: W.subsonicAbout },
-    local: { icon: "folder", name: W.local, about: W.localAbout },
+  export const sourceWords: Record<string, { icon: string; readonly name: string; readonly about: string }> = {
+    subsonic: { icon: "server", get name() { return W.subsonic; }, get about() { return W.subsonicAbout; } },
+    local: { icon: "folder", get name() { return W.local; }, get about() { return W.localAbout; } },
   };
 </script>
 

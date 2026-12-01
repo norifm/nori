@@ -55,7 +55,7 @@ fun UpdateBanner(vm: SettingsViewModel, modifier: Modifier = Modifier) {
 
 @Composable
 private fun BannerCard(vm: SettingsViewModel, s: Updates.State) {
-    val res = LocalContext.current.resources
+    val res = androidx.compose.ui.platform.LocalResources.current
     val installs = vm.installsUpdates
     val update = when (s) {
         is Updates.State.Available -> s.update
@@ -124,7 +124,7 @@ private fun BannerCard(vm: SettingsViewModel, s: Updates.State) {
 @Composable
 fun ChangelogDialog(vm: SettingsViewModel) {
     val notes by vm.changelog.collectAsStateWithLifecycle()
-    val res = LocalContext.current.resources
+    val res = androidx.compose.ui.platform.LocalResources.current
     NoriDialog(notes, vm::changelogSeen) { text ->
         AlertCard(
             title = { Text(res.getString(R.string.update_changelog_title, BuildConfig.VERSION_NAME)) },

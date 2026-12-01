@@ -2328,9 +2328,9 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let refused: Vec<String> = flow.refused.iter().map(|id| words(&WelcomeSource::Offered { plugin: id.clone() }).0).collect();
     let rows = (lines.len() as u16).min(area.height.saturating_sub(14));
     let col = centred(area, 64, 12 + rows);
-    text(f, row_of(col, 0), if signing { crate::text::WELCOME_SIGN_IN } else { crate::text::WELCOME_TITLE }, bold().fg(t.ink));
+    text(f, row_of(col, 0), if signing { crate::i18n_gen::tr("Sign in") } else { crate::i18n_gen::tr("Welcome to nori") }, bold().fg(t.ink));
     if !signing {
-        text(f, row_of(col, 2), &crate::text::WELCOME_WHERE.to_uppercase(), t.dim());
+        text(f, row_of(col, 2), &crate::i18n_gen::tr("Where's your music?").to_uppercase(), t.dim());
     }
     let card = Rect { y: col.y + if signing { 2 } else { 3 }, height: rows + 2, ..col };
     put(f, card_block(t), card);
@@ -2358,7 +2358,7 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     }
     y += 1;
     if !signing {
-        let restore = format!(" {} ", crate::text::RESTORE);
+        let restore = format!(" {} ", crate::i18n_gen::tr("Restore a backup"));
         let rr = Rect { x: col.x + 1, y, width: restore.width() as u16, height: 1 };
         put(f, Paragraph::new(Span::styled(restore, t.dim())), rr);
         app.hits.push((rr, Hit::Button(Button::WelcomeRestore)));

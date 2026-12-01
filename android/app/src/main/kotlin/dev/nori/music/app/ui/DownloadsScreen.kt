@@ -244,7 +244,7 @@ private fun DownloadsSummary(s: DownloadSections?) {
     val beat by androidx.compose.runtime.produceState(0, running, seen) {
         while (running && seen) { kotlinx.coroutines.delay(1_000); value++ }
     }
-    val res = LocalContext.current.resources
+    val res = androidx.compose.ui.platform.LocalResources.current
     val summary = s?.let { beat.let { _ -> DownloadLines.summary(res, it.active.size, it.queued.size, it.failed.size) } }.orEmpty()
     AnimatedContent(
         summary, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = 6.dp),
@@ -364,7 +364,7 @@ private fun activeSub(song: Song): String {
     val all = LocalDownloadMarks.current
     val progress = all?.marks?.value?.get(song.key)
         ?.takeIf { it.phase == DownloadPhase.DOWNLOADING }?.progress?.collectAsStateWithLifecycle()?.value
-    return progress.let { _ -> DownloadLines.row(LocalContext.current.resources, song.key) }
+    return progress.let { _ -> DownloadLines.row(androidx.compose.ui.platform.LocalResources.current, song.key) }
 }
 
 /** A song on the downloads screen: the same proportions as a row in any song list. */

@@ -119,9 +119,8 @@ android {
 
     buildFeatures { compose = true; buildConfig = true }
 
-    // nori's words are English only; the libraries' translations (Stripe's sheet ships some 160) would only
-    // add weight, and a page half in another language.
-    androidResources { localeFilters += listOf("en") }
+    // Keep only nori's shipped locales; third-party libraries (Stripe's sheet ships some 160) would only add weight.
+    androidResources { localeFilters += listOf("en", "es", "pl") }
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"

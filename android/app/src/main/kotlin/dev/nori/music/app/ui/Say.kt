@@ -1560,17 +1560,23 @@ class Say(private val r: Resources) {
         @Volatile private var res: Resources? = null
         @Volatile private var made: Say? = null
 
-        /** Context wrapped with the resolved UI locale so both `Say` and `stringResource` update live. */
+        /** Context wrapping [base] with the resolved UI locale's resources so Activity lookups stay intact. */
         fun localizedContext(base: android.content.Context, language: dev.nori.music.ffi.settings.Language): android.content.Context {
-            val tag = dev.nori.music.ffi.settings.resolveLanguage(language, java.util.Locale.getDefault().toLanguageTag())
+            val sys = base.resources.configuration.locales.takeIf { !it.isEmpty }?.get(0)?.toLanguageTag()
+                ?: java.util.Locale.getDefault().toLanguageTag()
+            val tag = dev.nori.music.ffi.settings.resolveLanguage(language, sys)
             val locale = java.util.Locale.forLanguageTag(tag)
             val cfg = android.content.res.Configuration(base.resources.configuration)
             cfg.setLocale(locale)
-            return base.createConfigurationContext(cfg)
+            val localized = base.createConfigurationContext(cfg)
+            return object : android.content.ContextWrapper(base) {
+                override fun getResources(): Resources = localized.resources
+            }
         }
 
         /** The app's resources, once at start and again when the locale changes: the words are read anew. */
         fun use(r: Resources) {
+            if (res === r) return
             res = r
             made = null
             revision.intValue++

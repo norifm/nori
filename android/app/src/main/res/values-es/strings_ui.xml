@@ -756,8 +756,8 @@
     <string name="channel_right">Derecha</string>
     <string name="preset_bass_boost">Refuerzo de graves</string>
     <string name="preset_bass_cut">Corte de bastas</string>
-    <string name="preset_treble_boost">Treble impulso</string>
-    <string name="preset_treble_cut">Corto tremendo</string>
+    <string name="preset_treble_boost">Refuerzo de agudos</string>
+    <string name="preset_treble_cut">Reducción de agudos</string>
     <string name="preset_vocal_boost">Incremento Vocal</string>
     <string name="preset_loudness">Sonoridad</string>
     <string name="preset_small_speakers">Pequeños oradores</string>

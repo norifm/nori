@@ -312,7 +312,7 @@ private fun ActionRowSetting(row: SettingRow.Action, divider: Boolean, onClick: 
 fun SettingsScreen(vm: SettingsViewModel) {
     val nav = LocalNav.current
     var query by remember { mutableStateOf("") }
-    val res = LocalContext.current.resources
+    val res = androidx.compose.ui.platform.LocalResources.current
     val config = LocalConfiguration.current
     // Titles first, then anything whose explanation mentions it, asked once per change of the query (or
     // of the language).
@@ -373,7 +373,7 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
     LaunchedEffect(id) { if (id == "data") vm.refreshStorage() }
     if (id == "sound") LifecycleStartEffect(vm) { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.SOUND, true); onStopOrDispose { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.SOUND, false) } }
     LaunchedEffect(id, p.activeServerId) { if (id == "servers") vm.loadMusicFolders() }
-    val res = LocalContext.current.resources
+    val res = androidx.compose.ui.platform.LocalResources.current
     val config = LocalConfiguration.current
     // Built once for the whole page, again only when the settings, its facts or the language change.
     val page = remember(id, p, facts, config) { vm.settingsPage(id, p, facts, res) } ?: return
