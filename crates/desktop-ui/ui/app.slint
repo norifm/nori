@@ -8904,7 +8904,7 @@ export component AppWindow inherits Window {
     in property <string> downloads-line;
     in property <[string]> failed-downloads;
     in property <[Card]> downloaded-albums;
-    callback open-downloaded-album(string);
+    callback open-downloaded-album(string, string);
     callback clear-history();
     // The listening stats (view stats, opened from History): the chips of whose plays and how far back with the
     // one chosen, whether the page is read, the plays and the words under them, the numbers on plates, the
@@ -11359,7 +11359,7 @@ export component AppWindow inherits Window {
                                     side: kept-albums.side;
                                     card: self.c;
                                     picture: root.art(self.c.art, 0, root.covers-rev);
-                                    open => { root.open-downloaded-album(self.c.id); }
+                                    open => { root.open-downloaded-album(self.c.id, self.c.source); }
                                     play => { root.play-album(self.c.id, self.c.source); }
                                 }
                             }

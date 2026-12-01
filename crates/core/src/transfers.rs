@@ -34,12 +34,12 @@ impl Core {
         Ok(crate::library::downloaded_library(self.downloads(true)?))
     }
 
-    /// The downloaded tracks of one album, in disc and track order.
-    pub fn downloaded_album(&self, id: String) -> crate::Result<Option<crate::AlbumDetail>> {
+    /// The downloaded tracks of album `id` of `source` (None: the profile's own), in disc and track order.
+    pub fn downloaded_album(&self, id: String, source: Option<String>) -> crate::Result<Option<crate::AlbumDetail>> {
         let songs = {
             let c = self.db.lock();
-            let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", crate::db::in_profile!(), " AND done=1 AND album_id=?1 ORDER BY ts DESC"), crate::db::items::SONG))?;
-            let rows = st.query_map([id], |r| crate::db::items::song(r, 0))?;
+            let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", crate::db::in_profile!(), " AND done=1 AND album_id=?1 AND nullif(server, sid()) IS ?2 ORDER BY ts DESC"), crate::db::items::SONG))?;
+            let rows = st.query_map(rusqlite::params![id, source], |r| crate::db::items::song(r, 0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         Ok(crate::library::downloaded_album(songs))
@@ -367,10 +367,10 @@ mod tests {
         }).to_vec();
         c.download_queue(songs).unwrap();
         c.download_settle(vec![ItemKey::own("one"), ItemKey::own("other")], vec![true, true]).unwrap();
-        let album = c.downloaded_album("a".into()).unwrap().unwrap();
+        let album = c.downloaded_album("a".into(), None).unwrap().unwrap();
         assert_eq!(album.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["one"]);
         assert_eq!(album.album.song_count, 1);
-        assert!(c.downloaded_album("missing".into()).unwrap().is_none());
+        assert!(c.downloaded_album("missing".into(), None).unwrap().is_none());
     }
 
     #[test]

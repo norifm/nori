@@ -125,7 +125,7 @@ internal class CarTree(private val context: Context) {
             if (s.explicitStatus == ExplicitStatus.EXPLICIT) putLong(MediaConstants.EXTRAS_KEY_IS_EXPLICIT, 1L)
             group?.let { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, context.getString(groupName(it))) }
         }
-        return made.buildUpon().setMediaId(dev.nori.music.ffi.library.carSongRow(parent, s.id)).setMediaMetadata(
+        return made.buildUpon().setMediaId(dev.nori.music.ffi.library.carSongRow(parent, made.mediaId)).setMediaMetadata(
             made.mediaMetadata.buildUpon().setArtworkUri(s.coverArt?.let { CarArt.cover(context, it) })
                 .setExtras(extras).setSupportedCommands(SONG_COMMANDS).build(),
         ).build()

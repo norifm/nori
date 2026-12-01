@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use crate::cache_policy::{Page, Read};
 use crate::client::Client;
 use crate::mixes::board::{MixLookup, FAVOURITES_MIX};
-use crate::Song;
+use crate::{ItemKey, Keyed, Song};
 
 pub use nori_library::car::*;
 
@@ -104,15 +104,11 @@ impl Client {
     /// when nothing matches or the server cannot be asked.
     pub async fn car_voice(&self, ask: VoiceAsk) -> CarQueue {
         let term = voice_term(&ask);
-        let queue = |songs: Vec<Song>, kind: Option<nori_model::OriginKind>, id: String, shuffle: bool| CarQueue {
-            songs: library_songs(songs),
-            index: 0,
-            origin: kind.map(|kind| nori_model::PageOrigin { kind, id }),
-            shuffle,
-        };
+        // Folder `folder`'s songs, as its page's queue.
+        let queue = |folder: Option<&str>, songs: Vec<Song>, shuffle: bool| CarQueue { songs: library_songs(songs), index: 0, origin: folder.and_then(origin_of), shuffle };
         if ask.focus == VoiceFocus::Genre {
-            let songs = self.songs(Read::SongsByGenre { genre: term.clone(), count: 100, offset: 0 }).await.unwrap_or_default();
-            return queue(songs, None, term, true);
+            let songs = self.songs(Read::SongsByGenre { genre: term, count: 100, offset: 0 }).await.unwrap_or_default();
+            return queue(None, songs, true);
         }
         let sizes = crate::browse::library_sizes();
         let found = match self.read_now(Read::Search { query: term, songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists }).await {
@@ -126,13 +122,21 @@ impl Client {
             },
             _ => Vec::new(),
         };
-        use nori_model::OriginKind as K;
         match voice_pick(&ask, &found, &playlists) {
-            VoicePick::Artist(id) => queue(self.artist_songs_of(id.clone()).await.unwrap_or_default(), Some(K::Artist), id, true),
-            VoicePick::Album(id) => queue(self.folder_songs(&format!("album:{id}")).await.unwrap_or_default(), Some(K::Album), id, false),
-            VoicePick::Playlist(id) => queue(self.folder_songs(&format!("playlist:{id}")).await.unwrap_or_default(), Some(K::Playlist), id, false),
-            VoicePick::Genre(g) => queue(self.songs(Read::SongsByGenre { genre: g.clone(), count: 100, offset: 0 }).await.unwrap_or_default(), None, g, true),
-            VoicePick::Songs(songs) => queue(songs, None, String::new(), false),
+            VoicePick::Artist(f) => {
+                let key = ItemKey::from_text(f.split_once(':').map_or("", |(_, k)| k));
+                let songs = match &key.source {
+                    None => self.artist_songs_of(key.id).await.unwrap_or_default(),
+                    Some(source) => match self.core.source(source) {
+                        Some(c) => crate::sources::songs_of_source(c.artist_songs_of(key.id).await.unwrap_or_default(), &key.source),
+                        None => Vec::new(),
+                    },
+                };
+                queue(Some(&f), songs, true)
+            }
+            VoicePick::Album(f) | VoicePick::Playlist(f) => queue(Some(&f), self.folder_songs(&f).await.unwrap_or_default(), false),
+            VoicePick::Genre(g) => queue(None, self.songs(Read::SongsByGenre { genre: g, count: 100, offset: 0 }).await.unwrap_or_default(), true),
+            VoicePick::Songs(songs) => queue(None, songs, false),
             VoicePick::Nothing => CarQueue::default(),
         }
     }
@@ -191,8 +195,8 @@ impl Client {
                 Some((list, part)) => self.a_to_z(list, part).await,
                 None => BrowsePage::default(),
             },
-            "artist" => match self.cached_or_fetched(Read::ArtistById { id: arg.into() }).await {
-                Ok(Some(Page::ArtistPage { v })) => BrowsePage { folders: album_folders(&v.albums, None, usize::MAX), actions: whole(), ..Default::default() },
+            "artist" => match self.read_in(ItemKey::from_text(arg), |id| Read::ArtistById { id }).await {
+                Some(Page::ArtistPage { v }) => BrowsePage { folders: album_folders(&v.albums, None, usize::MAX), actions: whole(), ..Default::default() },
                 _ => failed(),
             },
             "playlists" => match self.cached_or_fetched(Read::PlaylistList).await {
@@ -224,7 +228,7 @@ impl Client {
                     let mut p = self.songs_page(library.songs, false);
                     p.folders = library.albums.iter().map(|g| {
                         let mut f = album_folder(g, None);
-                        f.id = format!("downloaded:{}", g.id);
+                        f.id = format!("downloaded:{}", g.key().text());
                         f
                     }).collect();
                     if !p.folders.is_empty() || !p.songs.is_empty() {
@@ -237,7 +241,7 @@ impl Client {
             "search" => self.search_page(arg).await,
             _ => match self.folder_songs(parent).await {
                 Some(songs) => self.songs_page(songs, kind != "random"),
-                None if matches!(kind, "album" | "playlist" | "mix" | "random" | "downloaded") => failed(),
+                None if matches!(kind, "album" | "playlist" | "mixed" | "mix" | "random" | "downloaded") => failed(),
                 None => BrowsePage::default(),
             },
         };
@@ -345,8 +349,9 @@ impl Client {
     async fn folder_songs(&self, parent: &str) -> Option<Vec<Song>> {
         let (kind, arg) = parent.split_once(':').unwrap_or((parent, ""));
         let songs = match kind {
-            "album" => self.cached_or_fetched(Read::AlbumById { id: arg.into() }).await.ok()??.songs(),
-            "playlist" => self.cached_or_fetched(Read::PlaylistById { id: arg.into() }).await.ok()??.songs(),
+            "album" => self.read_in(ItemKey::from_text(arg), |id| Read::AlbumById { id }).await?.songs(),
+            "playlist" => self.read_in(ItemKey::from_text(arg), |id| Read::PlaylistById { id }).await?.songs(),
+            "mixed" => self.core.mixed_playlist(arg.into()).ok()??.songs,
             "mix" => {
                 if arg != FAVOURITES_MIX {
                     self.mix_ensure(arg.into(), false).await;
@@ -359,7 +364,10 @@ impl Client {
             "starred" => self.cached_or_fetched(Read::StarredItems).await.ok()??.songs(),
             "random" => self.songs(Read::RandomSongs { size: 50, genre: None }).await.ok()?,
             "downloads" => self.core.downloads(true).ok()?,
-            "downloaded" => self.core.downloaded_album(arg.into()).ok()??.songs,
+            "downloaded" => {
+                let key = ItemKey::from_text(arg);
+                self.core.downloaded_album(key.id, key.source).ok()??.songs
+            }
             "search" => {
                 let sizes = crate::browse::library_sizes();
                 match self.read_now(Read::Search { query: arg.into(), songs: sizes.search_songs, albums: 0, artists: 0 }).await.ok()? {
@@ -370,6 +378,15 @@ impl Client {
             _ => return None,
         };
         Some(library_songs(songs))
+    }
+
+    /// `read` of item `key` (its id handed to `read`), as stored or asked of the item's source; the page's
+    /// items say that source. None when it cannot be read, or the profile no longer has the source.
+    async fn read_in(&self, key: ItemKey, read: impl FnOnce(String) -> Read) -> Option<Page> {
+        match key.source {
+            None => self.cached_or_fetched(read(key.id)).await.ok()?,
+            Some(source) => self.core.source(&source)?.cached_or_fetched(read(key.id)).await.ok()?.map(|p| crate::sources::stamped(p, &source)),
+        }
     }
 
     /// `songs` as a folder's rows, each marked downloaded or not, with Play and Shuffle above them when

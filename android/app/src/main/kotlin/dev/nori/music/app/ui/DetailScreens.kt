@@ -253,8 +253,7 @@ private fun LoadFailed(message: String) = Text(
  */
 
 @Composable
-fun AlbumScreen(id: String, actions: ActionsViewModel, vm: AlbumViewModel = viewModel()) {
-    val source = LocalNav.current.sourceOf("album/${android.net.Uri.encode(id)}")
+fun AlbumScreen(id: String, actions: ActionsViewModel, vm: AlbumViewModel = viewModel(), source: String? = LocalNav.current.sourceOf("album/${android.net.Uri.encode(id)}")) {
     LaunchedEffect(id) { vm.open(id, source) }
     val load by vm.ui.collectAsStateWithLifecycle()
     val hint = LocalNav.current.albumHint(id)

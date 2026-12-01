@@ -37,16 +37,18 @@ pub fn downloaded_album(songs: Vec<Song>) -> Option<crate::pages::AlbumDetail> {
 fn group_downloads(songs: Vec<Song>) -> (Vec<DownloadedAlbum>, Vec<Song>) {
     let mut groups: Vec<DownloadedAlbum> = Vec::new();
     let mut loose = Vec::new();
-    let mut albums = std::collections::HashMap::<String, usize>::new();
+    // By the album's key: two sources may number different albums alike.
+    let mut albums = std::collections::HashMap::<ItemKey, usize>::new();
     for song in songs {
         let Some(id) = song.album_id.as_ref().filter(|id| !id.is_empty()) else {
             loose.push(song);
             continue;
         };
-        let at = *albums.entry(id.clone()).or_insert_with(|| {
+        let key = ItemKey { source: song.source.clone(), id: id.clone() };
+        let at = *albums.entry(key).or_insert_with(|| {
             groups.push(DownloadedAlbum {
                 album: Album {
-                    id: id.clone(), name: song.album.clone(), artist: song.artist.clone(),
+                    id: id.clone(), source: song.source.clone(), name: song.album.clone(), artist: song.artist.clone(),
                     artist_id: song.artist_id.clone(), cover_art: song.cover_art.clone(), year: song.year,
                     subtitle: nori_model::lines::album_subtitle(&song.artist, song.year),
                     ..Default::default()

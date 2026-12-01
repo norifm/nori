@@ -259,7 +259,7 @@ pub fn derive(image: &Image) -> CoverColours {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fetch {
     Album(String, Option<String>),
-    DownloadedAlbum(String),
+    DownloadedAlbum(String, Option<String>),
     Playlist(String, PlaylistAt),
     Artist(String, Option<String>),
     /// The radio of a song.
@@ -277,7 +277,7 @@ impl Fetch {
     pub fn origin(&self) -> PageOrigin {
         match self {
             Fetch::Album(id, _) => PageOrigin::new(OriginKind::Album, id.as_str()),
-            Fetch::DownloadedAlbum(id) => PageOrigin::new(OriginKind::Downloads, id.as_str()),
+            Fetch::DownloadedAlbum(id, _) => PageOrigin::new(OriginKind::Downloads, id.as_str()),
             Fetch::Playlist(id, _) => PageOrigin::new(OriginKind::Playlist, id.as_str()),
             Fetch::Artist(id, _) => PageOrigin::new(OriginKind::Artist, id.as_str()),
             Fetch::Radio(id, _) => PageOrigin::new(OriginKind::Songs, id.as_str()),
@@ -290,7 +290,7 @@ impl Fetch {
     /// The collection's songs, from the source it comes from.
     pub async fn songs(self, client: &Arc<Client>) -> Result<Vec<Song>, NetError> {
         Ok(match self {
-            Fetch::DownloadedAlbum(id) => client.core().downloaded_album(id)?.map(|a| a.songs).unwrap_or_default(),
+            Fetch::DownloadedAlbum(id, source) => client.core().downloaded_album(id, source)?.map(|a| a.songs).unwrap_or_default(),
             Fetch::Album(id, source) => client.clone().album_songs_in(source, id).await?,
             Fetch::Playlist(id, at) => client.clone().playlist_songs_at(id, at).await?,
             Fetch::Artist(id, source) => client.clone().artist_songs_in(source, id).await?,

@@ -313,7 +313,8 @@ class Library(
     /** [offer] was taken or turned down: the same queue is not offered again. */
     fun queueOfferDone(offer: dev.nori.music.ffi.library.QueueOffer) = client.queueOfferDone(offer)
 
-    suspend fun song(id: String): Song? = call(Read.SongById(id)) { (it as Page.OneSong).v }
+    /** Song [key], asked of its source. */
+    suspend fun song(key: ItemKey): Song? = withContext(Dispatchers.IO) { (lifted { client.readNowIn(key.source, Read.SongById(key.id)) } as Page.OneSong).v }
 
     // ---- writes: the core sends them, keeps them while offline and drops the reads they make stale ----
 

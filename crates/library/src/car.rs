@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use nori_model::{Album, Artist, Genre, OriginKind, PageOrigin, Playlist, SearchResult, Song};
+use nori_model::{Album, Artist, Genre, ItemKey, Keyed, OriginKind, PageOrigin, Playlist, SearchResult, Song};
 
 use crate::mixes::board::{MixName, MixTile};
 
@@ -205,7 +205,7 @@ pub fn library() -> Vec<BrowseFolder> {
 
 pub fn album_folder(a: &Album, group: Option<CarGroup>) -> BrowseFolder {
     BrowseFolder {
-        id: format!("album:{}", a.id),
+        id: album_folder_id(a),
         kind: None,
         media: CarMedia::Album,
         mix: None,
@@ -222,7 +222,7 @@ pub fn album_folder(a: &Album, group: Option<CarGroup>) -> BrowseFolder {
 
 pub fn artist_folder(a: &Artist, group: Option<CarGroup>) -> BrowseFolder {
     BrowseFolder {
-        id: format!("artist:{}", a.id),
+        id: artist_folder_id(a),
         kind: None,
         media: CarMedia::Artist,
         mix: None,
@@ -237,9 +237,24 @@ pub fn artist_folder(a: &Artist, group: Option<CarGroup>) -> BrowseFolder {
     }
 }
 
+/// The folder of album `a`, in its source.
+fn album_folder_id(a: &Album) -> String {
+    format!("album:{}", a.key().text())
+}
+
+/// The folder of artist `a`, in its source.
+fn artist_folder_id(a: &Artist) -> String {
+    format!("artist:{}", a.key().text())
+}
+
+/// The folder of playlist `p`: nori's own (`mixed`, kept on this device) or its source's.
+fn playlist_folder_id(p: &Playlist) -> String {
+    if p.mixed { format!("mixed:{}", p.id) } else { format!("playlist:{}", p.key().text()) }
+}
+
 pub fn playlist_folder(p: &Playlist) -> BrowseFolder {
     BrowseFolder {
-        id: format!("playlist:{}", p.id),
+        id: playlist_folder_id(p),
         kind: None,
         media: CarMedia::Playlist,
         mix: None,
@@ -467,12 +482,13 @@ pub fn origin_of(parent: &str) -> Option<PageOrigin> {
         "album" => OriginKind::Album,
         "downloaded" => OriginKind::Downloads,
         "artist" => OriginKind::Artist,
-        "playlist" => OriginKind::Playlist,
+        "playlist" | "mixed" => OriginKind::Playlist,
         "mix" => OriginKind::Mix,
         "genre" => OriginKind::Genre,
         _ => return None,
     };
-    Some(PageOrigin { kind, id: id.into() })
+    // A page names its item by its id alone, whatever its source.
+    Some(PageOrigin { kind, id: ItemKey::from_text(id).id })
 }
 
 /// Whether folder `id`, picked as it is listed, plays whole: an album, an artist, a playlist, a mix, a genre.
@@ -486,11 +502,13 @@ pub fn car_plays_whole(id: String) -> bool {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct CarRow {
     pub parent: String,
+    /// The song's key as text ([`ItemKey::text`]).
     pub song: Option<String>,
     pub action: Option<CarAction>,
 }
 
-/// The id of song `song` listed in folder `parent`: picked, it plays the folder from there, not the song alone.
+/// The id of song `song` (its key's text, [`ItemKey::text`]) listed in folder `parent`: picked, it plays
+/// the folder from there, not the song alone.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn car_song_row(parent: String, song: String) -> String {
     format!("in|{parent}|{song}")
@@ -519,9 +537,10 @@ pub fn car_row(id: String) -> Option<CarRow> {
 }
 
 /// The queue a picked `row` plays out of `songs`, the folder's: from the song picked, the first of its
-/// id from song `from` on, or from the start, shuffled for Shuffle.
+/// key from song `from` on, or from the start, shuffled for Shuffle.
 pub fn queue_for(row: &CarRow, songs: Vec<Song>, from: usize) -> CarQueue {
-    let index = row.song.as_ref().and_then(|id| songs.iter().skip(from).position(|s| &s.id == id)).map_or(0, |i| from + i) as u32;
+    let picked = row.song.as_deref().map(ItemKey::from_text);
+    let index = picked.and_then(|key| songs.iter().skip(from).position(|s| s.is(&key))).map_or(0, |i| from + i) as u32;
     CarQueue { songs, index, origin: origin_of(&row.parent), shuffle: row.action == Some(CarAction::Shuffle) }
 }
 
@@ -578,9 +597,11 @@ pub struct VoiceAsk {
 /// What a spoken request plays.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VoicePick {
-    /// All of an artist's songs, shuffled.
+    /// All of an artist's songs, shuffled; the artist's folder.
     Artist(String),
+    /// The album's folder.
     Album(String),
+    /// The playlist's folder.
     Playlist(String),
     /// Songs of a genre, shuffled.
     Genre(String),
@@ -619,21 +640,21 @@ pub fn voice_pick(ask: &VoiceAsk, found: &SearchResult, playlists: &[Playlist]) 
     let artists: Vec<&Artist> = found.artists.iter().filter(|a| !a.is_external).collect();
     let albums: Vec<&Album> = found.albums.iter().filter(|a| !a.is_external).collect();
     let songs = library_songs(found.songs.clone());
-    let artist_named = || artists.iter().find(|a| same(&a.name, &term)).map(|a| a.id.clone());
+    let artist_named = || artists.iter().find(|a| same(&a.name, &term)).map(|a| artist_folder_id(a));
     let album_named = || {
-        albums.iter().find(|a| same(&a.name, &term) && ask.artist.as_ref().is_none_or(|ar| same(&a.artist, ar))).map(|a| a.id.clone())
+        albums.iter().find(|a| same(&a.name, &term) && ask.artist.as_ref().is_none_or(|ar| same(&a.artist, ar))).map(|a| album_folder_id(a))
     };
-    let playlist_named = || playlists.iter().find(|p| same(&p.name, &term)).map(|p| p.id.clone());
+    let playlist_named = || playlists.iter().find(|p| same(&p.name, &term)).map(playlist_folder_id);
     let playlist_like = || {
         let t = term.trim().to_lowercase();
-        playlists.iter().find(|p| !t.is_empty() && p.name.to_lowercase().contains(&t)).map(|p| p.id.clone())
+        playlists.iter().find(|p| !t.is_empty() && p.name.to_lowercase().contains(&t)).map(playlist_folder_id)
     };
     let songs_found = |songs: Vec<Song>| if songs.is_empty() { VoicePick::Nothing } else { VoicePick::Songs(songs) };
     match ask.focus {
         VoiceFocus::Genre => VoicePick::Genre(term),
         VoiceFocus::Playlist => playlist_named().or_else(playlist_like).map(VoicePick::Playlist).unwrap_or_else(|| songs_found(songs)),
-        VoiceFocus::Artist => artist_named().or_else(|| artists.first().map(|a| a.id.clone())).map(VoicePick::Artist).unwrap_or(VoicePick::Nothing),
-        VoiceFocus::Album => album_named().or_else(|| albums.first().map(|a| a.id.clone())).map(VoicePick::Album).unwrap_or(VoicePick::Nothing),
+        VoiceFocus::Artist => artist_named().or_else(|| artists.first().map(|a| artist_folder_id(a))).map(VoicePick::Artist).unwrap_or(VoicePick::Nothing),
+        VoiceFocus::Album => album_named().or_else(|| albums.first().map(|a| album_folder_id(a))).map(VoicePick::Album).unwrap_or(VoicePick::Nothing),
         VoiceFocus::Song => {
             // The song named exactly first, the others found after it.
             let (named, rest): (Vec<Song>, Vec<Song>) = songs.into_iter().partition(|s| same(&s.title, &term));
@@ -649,9 +670,9 @@ pub fn voice_pick(ask: &VoiceAsk, found: &SearchResult, playlists: &[Playlist]) 
             } else if !songs.is_empty() {
                 VoicePick::Songs(songs)
             } else if let Some(a) = artists.first() {
-                VoicePick::Artist(a.id.clone())
+                VoicePick::Artist(artist_folder_id(a))
             } else if let Some(a) = albums.first() {
-                VoicePick::Album(a.id.clone())
+                VoicePick::Album(album_folder_id(a))
             } else {
                 VoicePick::Nothing
             }
@@ -724,17 +745,24 @@ mod tests {
         let twice = [songs.clone(), songs].concat();
         assert_eq!(queue_for(&car_row("in|album:x|b".into()).unwrap(), twice, 3).index, 4, "a song listed twice plays from where it was picked");
         assert!(car_plays_whole("album:x".into()) && car_plays_whole("genre:Jazz".into()));
+        // One id in two sources is two songs: the row picked plays its own.
+        let theirs = Song { source: Some("acct2".into()), ..song("a", "Theirs") };
+        let both = vec![song("a", "Mine"), theirs.clone()];
+        let row = car_row(car_song_row("search:a".into(), theirs.key().text().into_owned())).unwrap();
+        assert_eq!(queue_for(&row, both, 0).index, 1);
+        assert_eq!(album_folder(&Album { id: "al".into(), source: Some("acct2".into()), ..Default::default() }, None).id, "album:al\u{1f}acct2");
+        assert_eq!(origin_of("album:al\u{1f}acct2"), Some(PageOrigin { kind: OriginKind::Album, id: "al".into() }), "the page's origin names the album by its id");
         assert!(!car_plays_whole("albums:newest".into()) && !car_plays_whole("starred".into()), "a list of folders is not played whole");
 
         // A spoken request plays what it names best.
         let ask = |query: &str, focus: VoiceFocus| VoiceAsk { query: query.into(), focus, ..Default::default() };
         let lists = [Playlist { id: "p1".into(), name: "Road trip".into(), ..Default::default() }];
-        assert_eq!(voice_pick(&ask("future", VoiceFocus::Any), &found(), &lists), VoicePick::Artist("ar1".into()), "an artist named exactly");
-        assert_eq!(voice_pick(&ask("road trip", VoiceFocus::Any), &found(), &lists), VoicePick::Playlist("p1".into()));
-        assert_eq!(voice_pick(&ask("the monster", VoiceFocus::Any), &found(), &lists), VoicePick::Album("al1".into()), "a leading 'the' does not count");
+        assert_eq!(voice_pick(&ask("future", VoiceFocus::Any), &found(), &lists), VoicePick::Artist("artist:ar1".into()), "an artist named exactly");
+        assert_eq!(voice_pick(&ask("road trip", VoiceFocus::Any), &found(), &lists), VoicePick::Playlist("playlist:p1".into()));
+        assert_eq!(voice_pick(&ask("the monster", VoiceFocus::Any), &found(), &lists), VoicePick::Album("album:al1".into()), "a leading 'the' does not count");
         assert!(matches!(voice_pick(&ask("after", VoiceFocus::Any), &found(), &lists), VoicePick::Songs(s) if s.len() == 2));
-        assert_eq!(voice_pick(&ask("future", VoiceFocus::Album), &found(), &lists), VoicePick::Album("al2".into()), "with a focus, that kind");
-        assert_eq!(voice_pick(&ask("road", VoiceFocus::Playlist), &found(), &lists), VoicePick::Playlist("p1".into()), "a playlist by part of its name");
+        assert_eq!(voice_pick(&ask("future", VoiceFocus::Album), &found(), &lists), VoicePick::Album("album:al2".into()), "with a focus, that kind");
+        assert_eq!(voice_pick(&ask("road", VoiceFocus::Playlist), &found(), &lists), VoicePick::Playlist("playlist:p1".into()), "a playlist by part of its name");
         assert_eq!(voice_pick(&ask("jazz", VoiceFocus::Genre), &found(), &lists), VoicePick::Genre("jazz".into()));
         let named = voice_pick(&VoiceAsk { query: "monster by future".into(), focus: VoiceFocus::Song, title: Some("Monster".into()), ..Default::default() }, &found(), &lists);
         assert!(matches!(named, VoicePick::Songs(s) if s[0].id == "s2"), "the song named exactly first");

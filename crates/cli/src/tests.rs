@@ -128,9 +128,9 @@ fn downloads_open_saved_album_tracks() {
     assert!(screen.contains("Saved album") && !screen.contains("Saved one"), "{screen}");
     a.downloads_sel.at = a.downloads.ready().unwrap().rows().iter().position(|r| matches!(r, crate::app::DownloadRow::Album(_))).unwrap();
     key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::DownloadedAlbum("saved-album".into()))));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::DownloadedAlbum("saved-album".into(), None))));
     let detail = nori_core::library::downloaded_album(tracks).unwrap();
-    a.handle(Msg::Data(Req::DownloadedAlbum("saved-album".into()), Ok(Data::Album(Box::new(detail)))));
+    a.handle(Msg::Data(Req::DownloadedAlbum("saved-album".into(), None), Ok(Data::Album(Box::new(detail)))));
     let screen = draw(&mut a, 120, 30);
     assert!(screen.contains("Saved one") && screen.contains("Saved two"), "{screen}");
     key(&mut a, KeyCode::Enter);

@@ -216,7 +216,7 @@ pub enum Req {
     DownloadsSize,
     /// An album or artist by id, in its source (None: the profile's own).
     Album(String, Option<String>),
-    DownloadedAlbum(String),
+    DownloadedAlbum(String, Option<String>),
     Artist(String, Option<String>),
     /// An artist page's about part, read after its page.
     ArtistAbout(String, Option<String>),
@@ -366,7 +366,7 @@ impl Session {
             Req::Artists => Some(PageAsk::Artists),
             Req::Playlists => Some(PageAsk::Playlists),
             Req::Album(id, source) => Some(PageAsk::Album(id, source)),
-            Req::DownloadedAlbum(id) => Some(PageAsk::DownloadedAlbum(id)),
+            Req::DownloadedAlbum(id, source) => Some(PageAsk::DownloadedAlbum(id, source)),
             Req::Artist(id, source) => Some(PageAsk::Artist(id, source)),
             Req::ArtistAbout(id, source) => Some(PageAsk::ArtistAbout(id, source)),
             Req::Playlist(id, at) => Some(PageAsk::Playlist(id, at)),

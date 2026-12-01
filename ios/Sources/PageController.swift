@@ -655,7 +655,7 @@ class PageController: TablePage {
             if nori_ios_tap_song(token, Int32(item.index)) == 1 {
                 (view.window?.rootViewController as? ShellController)?.openPlayer()
             }
-        case "downloadedAlbum": push(PageController(kind: NORI_PAGE_DOWNLOADED_ALBUM, arg: item.id, title: item.title))
+        case "downloadedAlbum": push(PageController(kind: NORI_PAGE_DOWNLOADED_ALBUM, arg: item.ref, title: item.title))
         case "album": push(PageController(kind: NORI_PAGE_ALBUM, arg: item.ref, title: item.title))
         case "artist": push(PageController(kind: NORI_PAGE_ARTIST, arg: item.ref, title: item.title))
         case "playlist": push(PageController(kind: NORI_PAGE_PLAYLIST, arg: item.ref, title: item.title))

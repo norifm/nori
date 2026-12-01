@@ -404,7 +404,7 @@ internal class SelfTest(private val app: Application, private val recorder: Reco
             // Not in the index (never synced): the songs on the phone asked for by id, a few.
             if (out.values.count { it.first.local } < 6) {
                 for (id in wanted.filter { it !in out && !it.startsWith("ext-") }.take(12)) {
-                    runCatching { nori.library.song(id) }.getOrNull()?.let { out[it.id] = cand(it) }
+                    runCatching { nori.library.song(dev.nori.music.ffi.model.ItemKey(null, id)) }.getOrNull()?.let { out[it.id] = cand(it) }
                 }
             }
             if (out.values.count { playable(it.first) } < 6) {

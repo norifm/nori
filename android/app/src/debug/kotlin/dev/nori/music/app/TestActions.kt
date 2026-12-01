@@ -242,7 +242,7 @@ object TestActions {
      */
     private suspend fun songsOf(nori: Nori, ref: TestRef): List<Song> = when (ref) {
         is TestRef.Album -> nori.library.album(ref.id).first().songs.filterNot { it.id.startsWith("ext-") }
-        is TestRef.Song -> listOfNotNull(nori.library.song(ref.id)).filterNot { it.id.startsWith("ext-") }
+        is TestRef.Song -> listOfNotNull(nori.library.song(dev.nori.music.ffi.model.ItemKey(null, ref.id))).filterNot { it.id.startsWith("ext-") }
         is TestRef.Search -> nori.library.search(ref.text).songs.filterNot { it.id.startsWith("ext-") }.take(1)
         // Straight from what is already on the device: the only way to start playback with the
         // network off, and therefore the only honest test of offline playback. Read from the core's table,

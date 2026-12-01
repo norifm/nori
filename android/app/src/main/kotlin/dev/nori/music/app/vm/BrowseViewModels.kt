@@ -586,7 +586,7 @@ open class AlbumViewModel(app: Application) : DetailViewModel<AlbumDetail>(app) 
 class DownloadedAlbumViewModel(app: Application) : AlbumViewModel(app) {
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun load(id: String, source: String?) = nori.downloads.state
-        .map { withContext(Dispatchers.IO) { nori.core.downloadedAlbum(id) } }
+        .map { withContext(Dispatchers.IO) { nori.core.downloadedAlbum(id, source) } }
         .distinctUntilChanged()
         .flatMapLatest { saved -> saved?.let { flowOf(it) } ?: super.load(id, source) }
 }

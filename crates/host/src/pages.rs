@@ -55,7 +55,7 @@ pub enum PageAsk {
     Downloads,
     /// An album or artist by id, in the source it comes from (its `source`).
     Album(String, Option<String>),
-    DownloadedAlbum(String),
+    DownloadedAlbum(String, Option<String>),
     Artist(String, Option<String>),
     /// An artist page's about part (`pages::ArtistAbout`), read after its page: a provider answers both
     /// from one read of the artist.
@@ -78,7 +78,7 @@ impl PageAsk {
             PageAsk::Playlists => Reading::Playlists,
             PageAsk::Favorites => Reading::Favorites,
             PageAsk::Genres => Reading::Genres,
-            PageAsk::Album(..) | PageAsk::DownloadedAlbum(_) => Reading::Album,
+            PageAsk::Album(..) | PageAsk::DownloadedAlbum(..) => Reading::Album,
             PageAsk::Artist(..) => Reading::Artist,
             PageAsk::Playlist(..) => Reading::Playlist,
             PageAsk::Mix(_) => Reading::Mix,
@@ -225,7 +225,7 @@ impl Handle {
                 &mut |got| block_on(self.client.clone().read_each_playlist(id.clone(), at.clone(), got)),
                 &|p| if let Page::PlaylistPage { v } = p { Some(PageGot::Playlist(Box::new(v))) } else { None },
             ),
-            PageAsk::DownloadedAlbum(id) => each(match self.core.downloaded_album(id) {
+            PageAsk::DownloadedAlbum(id, source) => each(match self.core.downloaded_album(id, source) {
                 Ok(Some(a)) => Ok(PageGot::Album(Box::new(a))),
                 Ok(None) => Err(PageFailed::NotDownloaded),
                 Err(e) => Err(PageFailed::Stored(e)),

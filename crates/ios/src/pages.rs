@@ -1083,17 +1083,20 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             let work = with_session(|s| s.progress()).flatten();
             send(token, &json!({ "running": !active.is_empty() || work.is_some(), "work": work.as_ref().map(work_json), "sections": out }));
         }
-        PAGE_DOWNLOADED_ALBUM => match core.downloaded_album(arg.clone()) {
-            Ok(Some(v)) => {
-                keep_list(token, v.songs.clone(), Some(v.queue.origin()));
-                let mut value = album_page(&v);
-                value["head"]["k"] = json!("downloadedAlbum");
-                send(token, &value);
+        PAGE_DOWNLOADED_ALBUM => {
+            let it = ItemRef::taken(&arg);
+            match core.downloaded_album(it.id.clone(), it.source.clone()) {
+                Ok(Some(v)) => {
+                    keep_list(token, v.songs.clone(), Some(v.queue.origin()));
+                    let mut value = album_page(&v);
+                    value["head"]["k"] = json!("downloadedAlbum");
+                    send(token, &value);
+                }
+                // None left: the album's own page, so removing them leaves it open.
+                Ok(None) => album(&client, token, it),
+                Err(e) => send_error(token, &e.into()),
             }
-            // None left: the album's own page, so removing them leaves it open.
-            Ok(None) => album(&client, token, ItemRef::taken(&arg)),
-            Err(e) => send_error(token, &e.into()),
-        },
+        }
         PAGE_ALBUM => album(&client, token, ItemRef::taken(&arg)),
         PAGE_ARTIST => {
             let it = ItemRef::taken(&arg);
@@ -1410,7 +1413,8 @@ fn act_on(s: &nori_host::session::Session, songs: Vec<Song>, act: i32, playlist:
 /// The stored copy stands when the source is offline.
 fn collection(core: &nori_core::Core, client: &Arc<nori_core::client::Client>, kind: i32, id: String) -> NetResult<(Vec<Song>, Option<Playlist>)> {
     if kind == PAGE_DOWNLOADED_ALBUM {
-        return Ok((core.downloaded_album(id)?.map(|a| a.songs).unwrap_or_default(), None));
+        let it = ItemRef::taken(&id);
+        return Ok((core.downloaded_album(it.id, it.source)?.map(|a| a.songs).unwrap_or_default(), None));
     }
     if let PAGE_ARTIST = kind {
         let it = ItemRef::taken(&id);
@@ -1605,11 +1609,9 @@ pub unsafe extern "C" fn nori_ios_collection_download_act(kind: i32, id: *const 
 
 /// What album, artist or playlist `id` (its item's `ref`) plays, `kind` as in [`nori_ios_read`].
 fn fetch(kind: i32, id: String) -> Option<Fetch> {
-    if kind == PAGE_DOWNLOADED_ALBUM {
-        return Some(Fetch::DownloadedAlbum(id));
-    }
     let it = ItemRef::taken(&id);
     match kind {
+        PAGE_DOWNLOADED_ALBUM => Some(Fetch::DownloadedAlbum(it.id, it.source)),
         PAGE_ALBUM => Some(Fetch::Album(it.id, it.source)),
         PAGE_ARTIST => Some(Fetch::Artist(it.id, it.source)),
         PAGE_PLAYLIST => Some(Fetch::Playlist(it.id.clone(), it.at())),

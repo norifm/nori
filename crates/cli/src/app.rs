@@ -478,7 +478,7 @@ impl<T> Load<T> {
 pub enum Page {
     /// `known`: what the entry that opened it knew, its head until it is read.
     Album { id: String, source: Option<String>, known: Option<Box<nori_core::Album>>, detail: Load<Box<AlbumDetail>>, sel: Sel },
-    DownloadedAlbum { id: String, detail: Load<Box<AlbumDetail>>, sel: Sel },
+    DownloadedAlbum { id: String, source: Option<String>, detail: Load<Box<AlbumDetail>>, sel: Sel },
     /// `about`: its about part once read, and whether its biography shows whole.
     Artist { id: String, source: Option<String>, known: Option<Box<nori_core::Artist>>, detail: Load<Box<ArtistDetail>>, about: Option<Box<ArtistAbout>>, whole: bool, sel: Sel },
     /// A playlist where it is kept; `editable` once its page says the profile may change it.
@@ -499,7 +499,7 @@ impl Page {
     pub fn req(&self) -> Option<Req> {
         Some(match self {
             Page::Album { id, source, .. } => Req::Album(id.clone(), source.clone()),
-            Page::DownloadedAlbum { id, .. } => Req::DownloadedAlbum(id.clone()),
+            Page::DownloadedAlbum { id, source, .. } => Req::DownloadedAlbum(id.clone(), source.clone()),
             Page::Artist { id, source, .. } => Req::Artist(id.clone(), source.clone()),
             Page::Playlist { id, at, .. } => Req::Playlist(id.clone(), at.clone()),
             Page::Mix { id, .. } => Req::Mix(id.clone()),
@@ -4560,7 +4560,7 @@ impl App {
         match (a, item) {
             (Action::Open, Item::Song(songs, i)) => self.tap(songs, i),
             (Action::Open, item @ Item::Album(_)) => self.open_known(item),
-            (Action::Open, Item::DownloadedAlbum(a)) => self.open_page(Page::DownloadedAlbum { id: a.id, detail: Load::Loading, sel: Sel::default() }),
+            (Action::Open, Item::DownloadedAlbum(a)) => self.open_page(Page::DownloadedAlbum { id: a.id, source: a.source, detail: Load::Loading, sel: Sel::default() }),
             (Action::Open, item @ (Item::Artist(_) | Item::Playlist(_))) => self.open_known(item),
             (Action::Open, Item::Mix(m)) => self.open_page(Page::Mix { id: m.id, detail: Load::Loading, sel: Sel::default() }),
             (Action::Open, Item::Genre(g)) => self.open_page(Page::Genre { name: g.name, songs: Load::Loading, sel: Sel::default() }),
@@ -4569,7 +4569,7 @@ impl App {
                 match item {
                     Item::Song(songs, i) => self.cmds.push(Cmd::Enqueue(vec![songs[i].clone()], next)),
                     Item::Album(al) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Album(al.id, al.source), next)),
-                    Item::DownloadedAlbum(a) => self.cmds.push(Cmd::EnqueueFetch(Fetch::DownloadedAlbum(a.id), next)),
+                    Item::DownloadedAlbum(a) => self.cmds.push(Cmd::EnqueueFetch(Fetch::DownloadedAlbum(a.id, a.source), next)),
                     Item::Artist(ar) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Artist(ar.id, ar.source), next)),
                     Item::Playlist(p) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), next)),
                     Item::Mix(m) => self.cmds.push(Cmd::EnqueueFetch(Fetch::Mix(m.id), next)),
@@ -4935,7 +4935,7 @@ impl App {
         }
         match item {
             Some(Item::Album(a)) => self.cmds.push(Cmd::PlayFetch(Fetch::Album(a.id, a.source), shuffle)),
-            Some(Item::DownloadedAlbum(a)) => self.cmds.push(Cmd::PlayFetch(Fetch::DownloadedAlbum(a.id), shuffle)),
+            Some(Item::DownloadedAlbum(a)) => self.cmds.push(Cmd::PlayFetch(Fetch::DownloadedAlbum(a.id, a.source), shuffle)),
             Some(Item::Artist(a)) => self.cmds.push(Cmd::PlayFetch(Fetch::Artist(a.id, a.source), shuffle)),
             Some(Item::Playlist(p)) => self.cmds.push(Cmd::PlayFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), shuffle)),
             Some(Item::Mix(m)) => self.cmds.push(Cmd::PlayFetch(Fetch::Mix(m.id), shuffle)),
@@ -5003,7 +5003,7 @@ impl App {
         let songs = page.songs().map(<[Song]>::to_vec).unwrap_or_default();
         let fetch = match page {
             Page::Album { id, source, .. } => Some(Fetch::Album(id.clone(), source.clone())),
-            Page::DownloadedAlbum { id, .. } => Some(Fetch::DownloadedAlbum(id.clone())),
+            Page::DownloadedAlbum { id, source, .. } => Some(Fetch::DownloadedAlbum(id.clone(), source.clone())),
             Page::Artist { id, source, .. } => Some(Fetch::Artist(id.clone(), source.clone())),
             Page::Playlist { id, at, .. } => Some(Fetch::Playlist(id.clone(), at.clone())),
             Page::Mix { id, .. } => Some(Fetch::Mix(id.clone())),
@@ -5314,7 +5314,7 @@ impl App {
         let play = match item {
             Some(Item::Song(songs, i)) => Some(Cmd::Play { songs, start: i, shuffle: false, from: self.origin_here() }),
             Some(Item::Album(a)) => Some(Cmd::PlayFetch(Fetch::Album(a.id, a.source), false)),
-            Some(Item::DownloadedAlbum(a)) => Some(Cmd::PlayFetch(Fetch::DownloadedAlbum(a.id), false)),
+            Some(Item::DownloadedAlbum(a)) => Some(Cmd::PlayFetch(Fetch::DownloadedAlbum(a.id, a.source), false)),
             Some(Item::Artist(a)) => Some(Cmd::PlayFetch(Fetch::Artist(a.id, a.source), false)),
             Some(Item::Playlist(p)) => Some(Cmd::PlayFetch(Fetch::Playlist(p.id.clone(), nori_core::sources::playlist_at(&p)), false)),
             Some(Item::Mix(m)) => Some(Cmd::PlayFetch(Fetch::Mix(m.id), false)),

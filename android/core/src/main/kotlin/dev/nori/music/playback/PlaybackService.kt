@@ -36,6 +36,7 @@ import dev.nori.music.settings.loggedIn
 import dev.nori.music.data.StarKind
 import dev.nori.music.ffi.model.NoriButton
 import dev.nori.music.ffi.model.ItemKey
+import dev.nori.music.ffi.model.itemKeysOf
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.ffi.plugins.ButtonPress
 import dev.nori.music.ffi.plugins.Glyph
@@ -1160,9 +1161,9 @@ class PlaybackService : MediaLibraryService() {
             if (items.all { it.mediaMetadata.title != null }) return Futures.immediateFuture(items.map { it.playable() }.toMutableList())
             return scope.future {
                 items.mapNotNull { i ->
-                    // A row of the car's tree carries its folder with the song's id (crates/library/src/car.rs).
+                    // A row of the car's tree carries its folder with the song's key (crates/library/src/car.rs).
                     val id = dev.nori.music.ffi.library.carRow(i.mediaId)?.song ?: i.mediaId
-                    served.get(id) ?: withContext(Dispatchers.IO) { runCatching { nori.library.song(id) }.getOrNull() }?.let(::item)
+                    served.get(id) ?: withContext(Dispatchers.IO) { runCatching { nori.library.song(itemKeysOf(listOf(id)).single()) }.getOrNull() }?.let(::item)
                 }.toMutableList()
             }
         }
@@ -1240,7 +1241,7 @@ class PlaybackService : MediaLibraryService() {
     /** A page of folder [parent], [found], as the car's rows; the songs kept for a later pick by bare id. */
     private fun listed(parent: String, found: dev.nori.music.ffi.library.BrowsePage, params: LibraryParams?): LibraryResult<ImmutableList<MediaItem>> {
         val made = items(found.songs)
-        found.songs.forEachIndexed { i, s -> served.put(s.id, made[i]) }
+        made.forEach { served.put(it.mediaId, it) }
         return LibraryResult.ofItemList(car.items(parent, found, made), params)
     }
 
@@ -1290,9 +1291,9 @@ class PlaybackService : MediaLibraryService() {
         val songs: List<Song> = runCatching {
             when {
                 // A song's row is that song alone; Play, Shuffle or a folder, the whole of it.
-                song != null -> listOfNotNull(withContext(Dispatchers.IO) { nori.library.song(song) })
+                song != null -> listOfNotNull(withContext(Dispatchers.IO) { nori.library.song(itemKeysOf(listOf(song)).single()) })
                 whole != null -> withContext(Dispatchers.IO) { nori.client.carQueue(whole) }?.songs.orEmpty()
-                else -> listOfNotNull(withContext(Dispatchers.IO) { nori.library.song(id) })
+                else -> listOfNotNull(withContext(Dispatchers.IO) { nori.library.song(itemKeysOf(listOf(id)).single()) })
             }
         }.getOrDefault(emptyList())
         if (songs.isEmpty()) return@launch

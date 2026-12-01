@@ -1687,7 +1687,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_genre, h, |a, name| a.open_page(PageAsk::Genre(name.into())));
     on!(ui.on_play_genre, h, |a, name| a.play_fetch(Fetch::Genre(name.into())));
     on!(ui.on_open_decade, h, |a, start| a.open_page(PageAsk::Decade(start as u32)));
-    on!(ui.on_open_downloaded_album, h, |a, id| a.open_page(PageAsk::DownloadedAlbum(id.into())));
+    on!(ui.on_open_downloaded_album, h, |a, id, source| a.open_page(PageAsk::DownloadedAlbum(id.into(), source_of(&source))));
     on!(ui.on_clear_history, h, |a| a.clear_history());
     on!(ui.on_open_stats, h, |a| a.go(View::Stats));
     on!(ui.on_stats_source_chosen, h, |a, at| {
@@ -2325,21 +2325,21 @@ impl App {
             PageAsk::Mix(id) => (Fetch::Mix(id.clone()), PageShown::Mix(None)),
             PageAsk::Genre(name) => (Fetch::Genre(name.clone()), PageShown::Songs),
             PageAsk::Decade(start) => (Fetch::Decade(*start), PageShown::Songs),
-            PageAsk::DownloadedAlbum(id) => (Fetch::DownloadedAlbum(id.clone()), PageShown::Album),
+            PageAsk::DownloadedAlbum(id, source) => (Fetch::DownloadedAlbum(id.clone(), source.clone()), PageShown::Album),
             _ => return,
         };
         (self.page_fetch, self.page) = (Some(fetch), Some(page));
         self.want.clear();
         ui.set_page_id(match &ask {
-            PageAsk::Album(id, _) | PageAsk::Artist(id, _) | PageAsk::Playlist(id, _) | PageAsk::Mix(id) | PageAsk::Genre(id) | PageAsk::DownloadedAlbum(id) => id.as_str().into(),
+            PageAsk::Album(id, _) | PageAsk::Artist(id, _) | PageAsk::Playlist(id, _) | PageAsk::Mix(id) | PageAsk::Genre(id) | PageAsk::DownloadedAlbum(id, _) => id.as_str().into(),
             _ => "".into(),
         });
         ui.set_page_source(match &ask {
-            PageAsk::Album(_, source) | PageAsk::Artist(_, source) | PageAsk::Playlist(_, PlaylistAt::Source { source }) => card_source(source),
+            PageAsk::Album(_, source) | PageAsk::DownloadedAlbum(_, source) | PageAsk::Artist(_, source) | PageAsk::Playlist(_, PlaylistAt::Source { source }) => card_source(source),
             _ => SharedString::default(),
         });
         ui.set_page_kind(match &ask {
-            PageAsk::Album(..) | PageAsk::DownloadedAlbum(_) => PageLayout::Album,
+            PageAsk::Album(..) | PageAsk::DownloadedAlbum(..) => PageLayout::Album,
             PageAsk::Artist(..) => PageLayout::Artist,
             _ => PageLayout::List,
         });
@@ -11627,7 +11627,7 @@ pub(crate) mod tests {
         let seen = did.clone();
         ui.on_open_genre(move |g| seen.borrow_mut().push(format!("genre {g}")));
         let seen = did.clone();
-        ui.on_open_downloaded_album(move |id| seen.borrow_mut().push(format!("album {id}")));
+        ui.on_open_downloaded_album(move |id, _| seen.borrow_mut().push(format!("album {id}")));
         let seen = did.clone();
         ui.on_clear_history(move || seen.borrow_mut().push("clear".into()));
         ui.show().unwrap();

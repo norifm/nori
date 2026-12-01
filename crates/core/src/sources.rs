@@ -1244,6 +1244,39 @@ mod tests {
         assert_eq!(home.core.download_ids(false).unwrap(), [own.key()], "the own one still on its way");
     }
 
+    /// Two accounts' albums `a1`, a track of each downloaded: two downloaded albums, each opening on its
+    /// own account's track.
+    #[test]
+    fn one_album_id_in_two_accounts_is_two_downloaded_albums() {
+        let (_dir, home, _, second, _) = two_accounts();
+        second.core.set_rules(crate::browse::ProfileRules { downloads: true, ..second.core.rules() });
+        let (own, theirs) = both();
+        let own = crate::Song { album_id: Some("a1".into()), album: "Ours".into(), ..own };
+        let theirs = crate::Song { album_id: Some("a1".into()), album: "Yours".into(), ..theirs };
+        home.core.download_queue(vec![own.clone(), theirs.clone()]).unwrap();
+        home.core.download_settle(vec![own.key(), theirs.key()], vec![true, true]).unwrap();
+        let mut albums: Vec<(String, Option<String>)> = home.core.downloaded_library().unwrap().albums.into_iter().map(|a| (a.name, a.source)).collect();
+        albums.sort();
+        assert_eq!(albums, [("Ours".to_string(), None), ("Yours".to_string(), Some("acct2".to_string()))]);
+        let opened = |source: Option<&str>| home.core.downloaded_album("a1".into(), source.map(String::from)).unwrap().unwrap().songs.into_iter().map(|s| s.title).collect::<Vec<_>>();
+        assert_eq!((opened(None), opened(Some("acct2"))), (vec!["Mine".to_string()], vec!["Theirs".to_string()]));
+    }
+
+    /// The car opens an album of another source, and its downloaded albums, in that source.
+    #[test]
+    fn the_car_opens_another_sources_album_there() {
+        let (c, wire) = merged();
+        let yt = c.core.source("yt").unwrap();
+        let album = block(yt.read_now(Read::AlbumById { id: "f-al".into() })).unwrap();
+        let mut theirs = album.songs();
+        theirs.iter_mut().for_each(|s| s.of_source("yt"));
+        assert!(!theirs.is_empty());
+        let folder = crate::car::album_folder(&crate::Album { id: "f-al".into(), source: Some("yt".into()), ..Default::default() }, None);
+        let page = block(c.browse_children(folder.id, 0, 100));
+        assert_eq!(ids(&page.songs), ids(&theirs));
+        assert!(wire.asked().is_empty(), "the server is not asked for the service's album: {:?}", wire.asked());
+    }
+
     /// A play is told to the song's own source: the server hears of its own songs, never of a service's.
     #[test]
     fn a_play_is_told_to_its_songs_source() {
