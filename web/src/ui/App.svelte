@@ -11,6 +11,7 @@
   import { drawn } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { refreshTheme } from "../state/theme.svelte";
+  import { ui } from "../state/ui.svelte";
   import { remote } from "../state/remote.svelte";
   import { W } from "../words";
   import Setup from "./Setup.svelte";
@@ -70,8 +71,16 @@
     return true;
   }
 
+  /** What repairing the damaged databases did as they opened (JSON), said once the pages show. */
+  let repaired: string | null = null;
+
   function enter() {
     phase = "in";
+    if (repaired) {
+      ui.say(W.repaired(JSON.parse(repaired)), 12000);
+      void ask("repair_said");
+      repaired = null;
+    }
     void folder.opened();
     // The player module once the first page shows, so Play never waits for it.
     void drawn.then(playerSoon);
@@ -155,6 +164,7 @@
     }
     void refreshTheme();
     void refreshLanguage();
+    repaired = await ask<string | null>("repair");
     await configReady;
     if (await ask<boolean>("resume")) enter();
     else {

@@ -74,6 +74,28 @@ function jamFailed(error: unknown, joining: boolean): string {
   }
 }
 
+/** What a repair couldn't read back whole, by the core's `UserData` name. */
+function lostWords(data: string): string {
+  switch (data) {
+    case "Settings": return t("settings");
+    case "SoundProfiles": return t("sound profiles");
+    case "Favorites": return t("favorites");
+    case "Playlists": return t("playlists");
+    case "Searches": return t("recent searches");
+    case "History": return t("play history");
+    case "MixExclusions": return t("songs excluded from mixes");
+    case "Unsent": return t("changes not yet sent");
+    case "Downloads": return t("downloads");
+    default: return t("the queue");
+  }
+}
+
+/** What repairing the damaged databases did as they opened (the core's `Repair`). */
+function repaired(repair: { lost: string[]; saved: boolean }): string {
+  const done = repair.saved ? t("nori found its data damaged and repaired it.") : t("nori can’t save its data in this browser; changes last until the page closes.");
+  return repair.lost.length ? tf("%1$s Some of it was lost: %2$s.", done, repair.lost.map(lostWords).join(", ")) : done;
+}
+
 export const W = localized({
   appName: "nori",
   server: "Server",
@@ -83,6 +105,7 @@ export const W = localized({
   signingIn: "Signing In",
   signInFailed: (error: unknown) => `Couldn’t sign in. ${serverProblem(error, true) ?? "Try again."}`,
   startupFailed: "Couldn’t start nori. Reload the page to try again.",
+  repaired,
   pageFailed: (error: unknown) => `Couldn’t load this page. ${serverProblem(error) ?? "Try again."}`,
   playbackFailed,
   signOut: "Sign out",

@@ -1369,6 +1369,28 @@ class Say(private val r: Resources) {
     fun jamAsked(title: String): String = r.getString(R.string.jam_asked, title)
     val homeClosedToGuests: String get() = r.getString(R.string.home_closed_to_guests)
     val searchIsTheWayIn: String get() = r.getString(R.string.search_is_the_way_in)
+    /** What repairing the app's damaged data did, said once. */
+    fun repaired(repair: dev.nori.music.ffi.db.Repair): String {
+        val done = r.getString(if (repair.saved) R.string.repair_done else R.string.repair_unsaved)
+        if (repair.lost.isEmpty()) return done
+        val lost = repair.lost.joinToString(", ") {
+            r.getString(
+                when (it) {
+                    dev.nori.music.ffi.db.UserData.SETTINGS -> R.string.repair_lost_settings
+                    dev.nori.music.ffi.db.UserData.SOUND_PROFILES -> R.string.repair_lost_sound_profiles
+                    dev.nori.music.ffi.db.UserData.FAVORITES -> R.string.repair_lost_favorites
+                    dev.nori.music.ffi.db.UserData.PLAYLISTS -> R.string.repair_lost_playlists
+                    dev.nori.music.ffi.db.UserData.SEARCHES -> R.string.repair_lost_searches
+                    dev.nori.music.ffi.db.UserData.HISTORY -> R.string.repair_lost_history
+                    dev.nori.music.ffi.db.UserData.MIX_EXCLUSIONS -> R.string.repair_lost_mix_exclusions
+                    dev.nori.music.ffi.db.UserData.UNSENT -> R.string.repair_lost_unsent
+                    dev.nori.music.ffi.db.UserData.DOWNLOADS -> R.string.repair_lost_downloads
+                    dev.nori.music.ffi.db.UserData.QUEUE -> R.string.repair_lost_queue
+                },
+            )
+        }
+        return r.getString(R.string.repair_lost, done, lost)
+    }
     fun jamEnded(host: String?): String = host?.let { r.getString(R.string.jam_ended_by, it) } ?: r.getString(R.string.jam_ended)
     val backInMixes: String get() = r.getString(R.string.said_back_in_mixes)
     val excludedFromMixes: String get() = r.getString(R.string.said_excluded_from_mixes)

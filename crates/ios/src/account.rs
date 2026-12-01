@@ -524,6 +524,37 @@ pub unsafe extern "C" fn nori_ios_active(data_dir: *const c_char) -> *mut c_char
     })
 }
 
+/// What repairing the damaged app database did as it opened, as JSON to free: `{lost, saved}`, `lost`
+/// the `UserData` names; NULL when nothing was repaired or the path is unreadable.
+///
+/// # Safety
+/// `data_dir` is NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_repair(data_dir: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| {
+        let dir = text(data_dir);
+        match opened(Path::new(&dir)).ok().filter(|_| !dir.is_empty()).and_then(|(settings, _)| settings.repair()) {
+            Some(repair) => owned(&serde_json::to_string(&repair).expect("plain data")).into_raw(),
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
+/// The app has said what `nori_ios_repair` answered: it is not said again.
+///
+/// # Safety
+/// `data_dir` is NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_repair_said(data_dir: *const c_char) {
+    nori_core::door::door(|| {
+        let dir = text(data_dir);
+        if let Some((settings, _)) = opened(Path::new(&dir)).ok().filter(|_| !dir.is_empty()) {
+            settings.repair_said();
+            settings.writer.flush();
+        }
+    })
+}
+
 /// Checks the address and saves the profile as the active server. Does not open playback.
 /// Returns a [`LOGIN_OK`] code. `detail`, when not NULL, receives a string to free, or NULL.
 ///

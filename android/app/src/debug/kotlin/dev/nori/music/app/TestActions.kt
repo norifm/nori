@@ -60,7 +60,7 @@ object TestActions {
                     SpecKind.BYPASS -> DeviceSound.Choice.Bypass
                     SpecKind.QUIET -> DeviceSound.Choice.Quiet
                     SpecKind.PROFILE -> DeviceSound.Choice.Profile(spec.arg)
-                    SpecKind.CURVE -> withContext(Dispatchers.IO) { nori.core.autoeqSearch(spec.arg, 1u) }.firstOrNull()?.let { DeviceSound.Choice.Curve(it) } ?: return@launch
+                    SpecKind.CURVE -> withContext(Dispatchers.IO) { runCatching { nori.core.autoeqSearch(spec.arg, 1u) }.getOrNull() }?.firstOrNull()?.let { DeviceSound.Choice.Curve(it) } ?: return@launch
                     SpecKind.AUTOMATIC -> DeviceSound.Choice.Automatic
                 }
                 settings.assignDevice(spec.output, choice)

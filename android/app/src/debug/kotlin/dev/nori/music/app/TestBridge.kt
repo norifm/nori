@@ -129,7 +129,7 @@ class TestBridge : BroadcastReceiver() {
                 // Whether the sign-in WebView, the app's only one, holds any cookie; no name or value leaves.
                 "webcookies" -> "cookies " + if (android.webkit.CookieManager.getInstance().hasCookies()) 1 else 0
                 // Whether the core holds a saved queue a play button can resume (MediaButtons).
-                "queuesaved" -> dev.nori.music.Nori.get(context).core.queueSaved().toString()
+                "queuesaved" -> runCatching { dev.nori.music.Nori.get(context).core.queueSaved().toString() }.getOrElse { "failed: ${it.message}" }
                 else -> "unknown command $cmd"
             }
             answer(reply)

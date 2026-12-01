@@ -263,6 +263,11 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     if app.view != View::Login {
         app.go(View::Home);
     }
+    // The app's data was found damaged as it opened: said once, long enough to read.
+    if let Some(repair) = r.root.app.settings.repair() {
+        app.say_repair(&repair);
+        r.root.app.settings.repair_said();
+    }
     let result = r.run(&mut app, &mut terminal, rx);
     if let Some(s) = r.session.take() {
         eprintln!("nori: output underruns this run: {}", s.engine.status().underruns);

@@ -56,6 +56,34 @@ pub fn provider_of(kinds: &nori_core::providers::Kinds, kind: &ServerKind) -> Pr
 }
 
 /// A scrobbling account's service.
+/// What repairing the app's damaged data did, said once as the app starts.
+pub fn repaired(repair: &nori_core::db::repair::Repair) -> String {
+    use nori_core::db::repair::UserData;
+    let done = tr(if repair.saved { "nori found its data damaged and repaired it." } else { "nori can't save its data on this device; changes last until it closes." });
+    if repair.lost.is_empty() {
+        return done.into();
+    }
+    let lost: Vec<&str> = repair
+        .lost
+        .iter()
+        .map(|d| {
+            tr(match d {
+                UserData::Settings => "settings",
+                UserData::SoundProfiles => "sound profiles",
+                UserData::Favorites => "favorites",
+                UserData::Playlists => "playlists",
+                UserData::Searches => "recent searches",
+                UserData::History => "play history",
+                UserData::MixExclusions => "songs excluded from mixes",
+                UserData::Unsent => "changes not yet sent",
+                UserData::Downloads => "downloads",
+                UserData::Queue => "the queue",
+            })
+        })
+        .collect();
+    message(tr("{done} Some of it was lost: {lost}."), &[("done", done.into()), ("lost", lost.join(", "))])
+}
+
 pub fn scrobbler(kind: nori_core::settings::ScrobblerKind) -> &'static str {
     match kind {
         nori_core::settings::ScrobblerKind::ListenBrainz => "ListenBrainz",

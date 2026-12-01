@@ -202,6 +202,23 @@ fn window_layout() {
     dump("empty-80x24", &draw(&mut a, 80, 24));
 }
 
+/// The note that the app's data was repaired names what was lost, and stays up past a usual note.
+#[test]
+fn a_repair_note_stays_up_to_be_read() {
+    use nori_core::db::repair::{Repair, UserData};
+    let mut a = app();
+    a.go(View::Home);
+    a.say_repair(&Repair { lost: vec![UserData::History, UserData::Queue], saved: true });
+    let s = draw(&mut a, 120, 30);
+    dump("repair-note", &s);
+    assert!(s.contains("nori found its data damaged and repaired it. Some of it was lost: play history, the queue."), "{s}");
+    let now = Instant::now();
+    a.tick(now + crate::app::NOTE_FOR * 2);
+    assert!(draw(&mut a, 120, 30).contains("repaired it"), "still up after a usual note");
+    a.tick(now + Duration::from_secs(13));
+    assert!(!draw(&mut a, 120, 30).contains("repaired it"), "then gone");
+}
+
 #[test]
 fn small_terminals() {
     let mut a = app();

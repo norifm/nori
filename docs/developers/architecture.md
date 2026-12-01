@@ -64,6 +64,53 @@ blocks.
 `nori-tasks` says where async work runs: one thread per executor natively, the event loop in a
 browser. `nori-time` is the one clock every crate reads, and tests move it by hand.
 
+### The app database
+
+Every client keeps its data in one SQLite file, `nori.db` (`nori-db`): the settings, every profile's
+rows, and the library index with its search. Each profile's `Core` opens it for its own rows, and so
+do the sources of a merged profile.
+
+The settings open the file first (`Settings::open`), and `nori_db::repair::ready` checks it as they
+do. The check reads the schema, runs `PRAGMA quick_check` on the tables read at open (`settings`,
+`app_kv`, `profiles`, `favorites_here`, `kv` and `downloads`), and looks for a file shorter than its
+header says. It adds about 0.4 ms to opening a 56 MB database on a Mac (`open_check_perf` in
+`crates/db/tests/perf.rs`). Damage that a later read meets reaches SQLite's error log. The log marks
+the file (`nori.db-check`), and the next start checks every page.
+
+A damaged file is repaired before anything else opens it (`crates/db/src/repair.rs`):
+
+1. `salvage.rs` reads the file's pages itself, as SQLite's file format lays them out, with the newest
+   committed pages of its `-wal` over them. A page that doesn't read loses only its own rows. When
+   neither the header nor the `-wal` gives the page size, the salvage uses the smallest size at which
+   the schema reads and finds the most tables. The browser's SQLite writes 8192-byte pages; the
+   others write 4096-byte pages.
+2. The rows of the user's tables go into a new file, in the tables' own schema. The app's migrations
+   bring it up to date as it opens. The tables that refill start empty: the library index and its
+   search, cached reads, song analysis, the server's play history and the AutoEQ list.
+3. The damaged file, with its `-wal` and `-shm`, is set aside as `nori.db.damaged-<ms>`. The new file
+   takes its place. Natively the copy is never deleted; the user can reach it and remove it. On the
+   web nobody can reach it, so a repair deletes the copies set aside before it.
+
+A profile's `Core` that meets damage as it opens (its migrations, its saved mix board) has it repaired
+then (`Settings::repair_now`, `nori_db::repair::now`). The settings close their connection, the whole
+file is checked and rebuilt, and the settings open again on the new file with this run's values. A
+file is moved only while no connection holds it: a connection keeps writing to the file it opened,
+and the last one to close deletes the `-wal` by its name. `nori-db` counts each file's connections
+for this. While another connection holds it, as an older profile's core can during a switch, the core
+opens an in-memory copy of what reads, and the next start repairs the file. A read that meets damage
+later fails as any database error does, and the next start repairs the file.
+
+Where no file can be written, on a full disk or in a read-only folder, what reads is kept in an
+in-memory database for the run. `Settings::database` gives the cores its name. Nothing lasts past the
+run.
+
+What happened waits in `app_kv` as a `Repair`: the user's data that couldn't all be read back
+(`UserData`), and whether it was saved. Each client says it once in its own words, then calls
+`Settings::repair_said`. The web keeps its files in the origin's private file system
+(`crates/web/src/opfs.rs`). That storage holds a fixed number of files, so the web reserves room for
+a repair's files when it opens. Its SQLite starts before nori can take its error log, so there damage
+is found only as the file opens.
+
 ### The engine and the player
 
 `nori-engine` (`crates/engine`) is the whole player on its own thread. It opens sources, fetches bytes,

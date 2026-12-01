@@ -577,6 +577,11 @@ char *nori_ios_facts(void);
 /// call it by its kind), and its kind as the settings store it. {} when none are saved. NULL for an
 /// unreadable path. Free with `nori_ios_free`.
 char *nori_ios_active(const char *data_dir);
+/// What repairing the damaged app database did as it opened, as JSON to free: {lost, saved}, lost the
+/// core's UserData names. NULL when nothing was repaired.
+char *nori_ios_repair(const char *data_dir);
+/// The repair has been said: nori_ios_repair answers NULL from now on.
+void nori_ios_repair_said(const char *data_dir);
 /// The kinds of profile the login page offers, as JSON to free: [{kind}].
 char *nori_ios_providers(void);
 /// The fields the login form shows for `form` as typed (nori_ios_login's JSON), in order, as JSON to

@@ -840,6 +840,26 @@ enum Say {
     }
     static var leaveJam: String { L("Leave") }
     static var jamLeft: String { L("You left the jam") }
+    /// What repairing the app's damaged data did (`nori_ios_repair`), said once.
+    static func repaired(saved: Bool, lost: [String]) -> String {
+        let done = saved ? L("nori found its data damaged and repaired it.") : L("nori can't save its data on this device; changes last until it closes.")
+        if lost.isEmpty { return done }
+        let words = lost.map { (data: String) -> String in
+            switch data {
+            case "Settings": return L("settings")
+            case "SoundProfiles": return L("sound profiles")
+            case "Favorites": return L("favorites")
+            case "Playlists": return L("playlists")
+            case "Searches": return L("recent searches")
+            case "History": return L("play history")
+            case "MixExclusions": return L("songs excluded from mixes")
+            case "Unsent": return L("changes not yet sent")
+            case "Downloads": return L("downloads")
+            default: return L("the queue")
+            }
+        }
+        return LF("%1$@ Some of it was lost: %2$@.", done, words.joined(separator: ", "))
+    }
     static var curveOffered: String { L("Tune the sound for these headphones?") }
     static var curveApplied: String { L("Sound tuned for these headphones") }
     static var curveApply: String { L("Apply") }

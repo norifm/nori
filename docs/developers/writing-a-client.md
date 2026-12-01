@@ -256,6 +256,10 @@ Three more parts are off unless the client gives them:
 
 ### Disk
 
+The client opens the settings with `Settings::open` before anything else touches `nori.db`. A damaged
+file is repaired as they open ([The app database](architecture.md#the-app-database)). The client then
+says `Settings::repair` once, in its own words, and calls `Settings::repair_said`.
+
 The client gives `nori_engine::Store` a directory for the stream cache and downloads. The core holds
 the stream cache to the `cache_mb` setting, in its own eviction order. A browser keeps no files
 (`keeps_music: false`).

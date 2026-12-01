@@ -80,11 +80,11 @@ class Ui {
     if (history.state?.full) history.back();
   }
 
-  /** A line of news for a few seconds. */
-  say(text: string) {
+  /** A line of news for a few seconds (`ms`). */
+  say(text: string, ms = 4000) {
     this.toast = text;
     clearTimeout(this.toastTimer);
-    if (text) this.toastTimer = setTimeout(() => (this.toast = ""), 4000);
+    if (text) this.toastTimer = setTimeout(() => (this.toast = ""), ms);
   }
 
   /** Offers the undo of song `id` taken out of the queue (null: a clear), saying `text`, for `ms`, the

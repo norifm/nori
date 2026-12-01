@@ -33,6 +33,12 @@ pub const CACHE_LIMIT: u32 = 32;
 /// The open settings and the database they are kept in.
 struct SettingsStore {
     db: Arc<Mutex<Connection>>,
+    /// The database's path as asked for, and where it is: the in-memory database holding it for the
+    /// run when it can't be written ([`db::repair`]).
+    asked: String,
+    at: String,
+    /// Where the database's files are kept, for a repair while the app runs.
+    files: Arc<dyn db::repair::Files>,
     /// The settings' [`Settings::writer`].
     writer: Writer,
     prefs: StoredPrefs,
@@ -139,9 +145,14 @@ fn effects(a: &StoredPrefs, b: &StoredPrefs) -> u32 {
 }
 
 impl SettingsStore {
-    /// The settings in the app database at `db_path`; the defaults are written the first time.
+    #[cfg(test)]
     fn open(db_path: &str, writer: Writer) -> nori_model::Result<Self> {
-        let mut c = db::open_app(db_path)?;
+        Self::over(db::open_app(db_path)?, db_path, db_path.into(), Arc::new(db::repair::Disk::default()), writer)
+    }
+
+    /// The settings in the app database `c`, asked for at `asked` and opened at `at` in `files`; the
+    /// defaults are written the first time.
+    fn over(mut c: Connection, asked: &str, at: String, files: Arc<dyn db::repair::Files>, writer: Writer) -> nori_model::Result<Self> {
         let raw = read(&c)?;
         let mut prefs = load(&raw);
         // Stored before the equalizer had a graphic mode: a saved profile with a parametric curve keeps
@@ -157,7 +168,7 @@ impl SettingsStore {
         if legacy {
             migrate_profiles(&c)?;
         }
-        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
+        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
     }
 
     /// Replaces the settings with what `make` makes of them and queues the write. Returns the effect
@@ -302,12 +313,21 @@ impl Settings {
         Arc::default()
     }
 
-    /// Opens the settings kept in the app database at `db_path` and makes them the live ones.
+    /// Opens the settings kept in the app database at `db_path` and makes them the live ones. A damaged
+    /// database is repaired first, and one that can't be written is kept in memory for the run:
+    /// [`Settings::repair`] says so.
     pub fn open(&self, db_path: &str) -> nori_model::Result<StoredPrefs> {
-        let store = SettingsStore::open(db_path, self.writer.clone())?;
-        let prefs = store.prefs.clone();
-        self.write(|k| *k = Some(store));
-        Ok(prefs)
+        self.open_in(db_path, Arc::new(db::repair::Disk::default()))
+    }
+
+    /// What the app database's repair did, until [`Settings::repair_said`]; None when it needed none.
+    pub fn repair(&self) -> Option<db::repair::Repair> {
+        serde_json::from_str(&self.app_value(db::repair::REPAIR_KEY)?).ok()
+    }
+
+    /// The client has said what [`Settings::repair`] did.
+    pub fn repair_said(&self) {
+        self.forget_app_value(db::repair::REPAIR_KEY);
     }
 
     /// The transitions as the planner plans them: the settings in effect, with AutoMix's limits
@@ -342,6 +362,75 @@ impl Settings {
 }
 
 impl Settings {
+    /// [`Settings::open`] over `files`, where the platform keeps them.
+    pub fn open_in(&self, db_path: &str, files: Arc<dyn db::repair::Files>) -> nori_model::Result<StoredPrefs> {
+        let ready = db::repair::ready(db_path, &*files)?;
+        let store = match SettingsStore::over(ready.connection, db_path, ready.path, files.clone(), self.writer.clone()) {
+            Ok(store) => store,
+            Err(e) => {
+                alog::info(&format!("settings: cannot open, kept in memory: {e}"));
+                let ready = db::repair::unsaved(db_path, &*files)?;
+                SettingsStore::over(ready.connection, db_path, ready.path, files, self.writer.clone())?
+            }
+        };
+        let prefs = store.prefs.clone();
+        self.write(|k| *k = Some(store));
+        Ok(prefs)
+    }
+
+    /// A profile's core met damage in the app database asked for at `db_path` as it opened it: repaired
+    /// now ([`db::repair::now`]), the settings' own connection closing for it and opening again on the
+    /// repaired file, the settings of this run kept. Where another connection holds the file, what of it
+    /// reads is copied into memory for the core instead, held open until the core has opened it, and the
+    /// next start repairs the file.
+    pub fn repair_now(&self, db_path: &str) -> nori_model::Result<Option<db::repair::Ready>> {
+        // The writes queued hold the connection.
+        self.writer.flush();
+        self.write(|kept| {
+            let files = kept.as_ref().filter(|s| s.asked == db_path).map_or_else(|| Arc::new(db::repair::Disk::default()) as Arc<dyn db::repair::Files>, |s| s.files.clone());
+            // Closed: a repair moves no file a connection holds.
+            let ours = kept.take_if(|s| s.at == db_path).map(|SettingsStore { db, asked, writer, prefs, writes, written, .. }| {
+                drop(db);
+                (asked, writer, prefs, writes, written)
+            });
+            let moved = db::repair::now(db_path, &*files);
+            if let Some((asked, writer, prefs, writes, written)) = ours {
+                let opened = match &moved {
+                    Ok(Some(ready)) => db::open_app(&ready.path).map(|c| (c, ready.path.clone())),
+                    _ => db::open_app(db_path).map(|c| (c, db_path.to_string())),
+                };
+                let (mut c, at) = match opened {
+                    Ok(opened) => opened,
+                    Err(e) => {
+                        alog::info(&format!("settings: cannot open again, kept in memory: {e}"));
+                        let ready = db::repair::unsaved(db_path, &*files)?;
+                        (ready.connection, ready.path)
+                    }
+                };
+                if matches!(moved, Ok(Some(_))) {
+                    // This run's settings, whatever of them the repair could not read back.
+                    match write(&mut c, &prefs) {
+                        Ok(()) => *written.lock() = prefs.clone(),
+                        Err(e) => alog::info(&format!("settings: could not write: {e}")),
+                    }
+                }
+                *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), asked, at, files: files.clone(), writer, prefs, writes, written });
+            }
+            Ok(match moved? {
+                Some(_) => None,
+                None => Some(db::repair::unsaved(db_path, &*files)?),
+            })
+        })
+    }
+
+    /// Where the app database asked for at `db_path` is open: there, or in memory for the run.
+    pub fn database(&self, db_path: &str) -> String {
+        match self.kept.read().as_ref() {
+            Some(s) if s.asked == db_path => s.at.clone(),
+            _ => db_path.into(),
+        }
+    }
+
     /// `f` over the open settings, the beat model's file following AutoMix under the same lock, so
     /// concurrent edits reach it in the order they were kept.
     fn write<R>(&self, f: impl FnOnce(&mut Option<SettingsStore>) -> R) -> R {
@@ -811,6 +900,54 @@ mod tests {
         let s = open(&dir);
         assert_eq!(s.prefs.eq_mode, EqMode::Graphic);
         assert!(read(&s.db.lock()).unwrap().contains_key(EQ_MODE_KEY), "a new install writes the mode");
+    }
+
+    /// A database whose header is overwritten opens with the settings kept in it, says it was repaired
+    /// until the client has said so, then never again.
+    #[test]
+    fn a_damaged_database_opens_repaired_and_says_so_once() {
+        use std::io::{Seek, Write};
+        let dir = nori_testdir::TempDir::new("settings-repaired");
+        let path = dir.join("nori.db").display().to_string();
+        let s = Settings::new();
+        s.open(&path).unwrap();
+        s.edit_by_name("remoteControl", "false").unwrap();
+        s.writer.flush();
+        drop(s);
+        let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(std::io::SeekFrom::Start(0)).unwrap();
+        f.write_all(&[0xa5; 100]).unwrap();
+        let s = Settings::new();
+        assert!(!s.open(&path).unwrap().remote_control, "the setting is back");
+        assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: true }));
+        assert_eq!(s.database(&path), path);
+        s.repair_said();
+        s.writer.flush();
+        assert_eq!(s.repair(), None);
+        let again = Settings::new();
+        again.open(&path).unwrap();
+        assert_eq!(again.repair(), None);
+    }
+
+    /// Where the app database can't be made at all, the settings still open, in memory, and say so; the
+    /// profiles' cores open the same database.
+    #[cfg(unix)]
+    #[test]
+    fn settings_that_cannot_be_written_open_in_memory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = nori_testdir::TempDir::new("settings-unwritable");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let path = dir.join("nori.db").display().to_string();
+        let s = Settings::new();
+        let opened = s.open(&path);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        opened.unwrap();
+        assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: false }));
+        let at = s.database(&path);
+        assert_ne!(at, path);
+        db::open(&at, "s").unwrap().execute("INSERT INTO kv VALUES('s', 'k', 'v')", []).unwrap();
+        let kept: String = s.app_db().unwrap().lock().query_row("SELECT value FROM kv", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, "v");
     }
 
     #[test]

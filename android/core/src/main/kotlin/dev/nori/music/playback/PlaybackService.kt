@@ -1187,7 +1187,9 @@ class PlaybackService : MediaLibraryService() {
                     return@future MediaSession.MediaItemsWithStartPosition(listOf(current), 0, player.currentPosition.coerceAtLeast(0))
                 }
             }
-            val q = withContext(Dispatchers.IO) { nori.core.loadQueue() }
+            // A saved queue that can't be read resumes nothing.
+            val q = withContext(Dispatchers.IO) { runCatching { nori.core.loadQueue() }.onFailure { dev.nori.music.NoriLog.w("session: the saved queue can't be read: ${it.message}") }.getOrNull() }
+                ?: return@future MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
             dev.nori.music.NoriLog.i("session: ${controller.packageName} asks what resumes${if (isForPlayback) ", to play it" else ""}: saved song ${q.index} (${q.songs.getOrNull(q.index.toInt())?.id}) of ${q.songs.size}")
             // Asked only to show what would play (the system's media controls), the player is left as it is.
             val items = if (isForPlayback) resumed(q) else startedFrom(held(q.songs), q.origin)

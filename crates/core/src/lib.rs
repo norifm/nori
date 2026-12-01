@@ -272,12 +272,20 @@ impl Core {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// Opens the database at `db_path` (empty: in memory) for server profile `server`, over the app's
-    /// queue `session`.
+    /// queue `session`. Damage met there is repaired at once ([`settings::Settings::repair_now`]).
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(db_path: String, server: String, session: Arc<nori_queue::Session>) -> Result<Arc<Self>> {
-        let db = db::open(&db_path, &server)?;
+        let opened = match open_profile(&session.settings.database(&db_path), &server) {
+            Err(e) if db::repair::damaged(&e) => {
+                alog::info(&format!("core: the database is damaged: {e}"));
+                // A copy in memory is held open until the core has opened it.
+                let copy = session.settings.repair_now(&db_path)?;
+                open_profile(&copy.as_ref().map_or_else(|| session.settings.database(&db_path), |c| c.path.clone()), &server)
+            }
+            opened => opened,
+        };
+        let (db, board) = opened?;
         session.settings.model.set_home(&db_path);
-        let board = db::kv_get(&db, mixes::board::STORED)?.map_or_else(Default::default, |s| mixes::board::Board::from_stored(&s));
         let db = Arc::new(Mutex::new(db));
         let core = Arc::new(Core {
             id: server,
@@ -551,6 +559,13 @@ impl Core {
     pub fn database_bytes(&self) -> i64 {
         self.db.lock().query_row("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()", [], |r| r.get(0)).unwrap_or(0)
     }
+}
+
+/// Profile `server`'s connection to the database at `path`, and its mix board.
+fn open_profile(path: &str, server: &str) -> rusqlite::Result<(Connection, mixes::board::Board)> {
+    let c = db::open(path, server)?;
+    let board = db::kv_get(&c, mixes::board::STORED)?.map_or_else(Default::default, |s| mixes::board::Board::from_stored(&s));
+    Ok((c, board))
 }
 
 #[cfg(test)]

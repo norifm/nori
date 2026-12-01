@@ -594,6 +594,34 @@ pub fn plugin_refused(r: &nori_plugins::Refusal) -> String {
 
 pub const UNSIGNED: &str = "Unsigned";
 
+/// What repairing the app's damaged data did, said once as the app starts.
+pub fn repaired(repair: &nori_core::db::repair::Repair) -> String {
+    use nori_core::db::repair::UserData;
+    let done = tr(if repair.saved { "nori found its data damaged and repaired it." } else { "nori can't save its data on this device; changes last until it closes." });
+    if repair.lost.is_empty() {
+        return done.into();
+    }
+    let lost: Vec<&str> = repair
+        .lost
+        .iter()
+        .map(|d| {
+            tr(match d {
+                UserData::Settings => "settings",
+                UserData::SoundProfiles => "sound profiles",
+                UserData::Favorites => "favorites",
+                UserData::Playlists => "playlists",
+                UserData::Searches => "recent searches",
+                UserData::History => "play history",
+                UserData::MixExclusions => "songs excluded from mixes",
+                UserData::Unsent => "changes not yet sent",
+                UserData::Downloads => "downloads",
+                UserData::Queue => "the queue",
+            })
+        })
+        .collect();
+    tr("{done} Some of it was lost: {lost}.").replace("{done}", done).replace("{lost}", &lost.join(", "))
+}
+
 /// Why plugins are off at this start: the `names` of those nori stopped in, or none for a start that
 /// didn't finish.
 pub fn plugins_safe(safe: &nori_plugins::SafeStart, names: &[String]) -> String {

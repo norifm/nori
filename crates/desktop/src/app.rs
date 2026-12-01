@@ -1291,6 +1291,11 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
                 a.update_plugins();
             }
         }
+        // The app's data was found damaged as it opened: said once, long enough to read.
+        if let Some(repair) = a.root.app.settings.repair() {
+            a.note_for(&words::repaired(&repair), !repair.saved, "", Duration::from_secs(12));
+            a.root.app.settings.repair_said();
+        }
     });
     app
 }

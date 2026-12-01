@@ -2,6 +2,8 @@
 //! app-wide tables. Background writes go through background.rs.
 
 pub mod background;
+pub mod repair;
+mod salvage;
 mod upgrade;
 pub mod items;
 pub mod favorites;
@@ -113,7 +115,7 @@ pub fn key_of(r: &rusqlite::Row, at: usize) -> rusqlite::Result<nori_model::Item
 pub const IN_MIXES: &str = in_mixes!();
 
 /// The app-wide tables.
-const APP_SCHEMA: &str = "
+pub(crate) const APP_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS app_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, outputs TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
@@ -158,8 +160,9 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
 }
 
 /// The database at `path` (in memory for an empty one), set up.
-fn connect(path: &str) -> rusqlite::Result<Connection> {
-    let mut c = if path.is_empty() { Connection::open_in_memory()? } else { Connection::open(path)? };
+pub(crate) fn connect(path: &str) -> rusqlite::Result<Connection> {
+    repair::watch::start();
+    let mut c = if path.is_empty() { Connection::open_in_memory()? } else { repair::held::open_counted(path)? };
     c.execute_batch(PRAGMAS)?;
     // Several connections write the one file: a transaction takes the write lock as it begins, so one
     // that reads before it writes waits its turn (busy_timeout) instead of failing on a write meanwhile.
@@ -304,10 +307,15 @@ fn update_analysis_columns(c: &Connection) -> rusqlite::Result<()> {
 /// Opens the database for app-wide tables only (settings, app_kv, sound profiles).
 pub fn open_app(path: &str) -> rusqlite::Result<Connection> {
     let c = connect(path)?;
+    app_tables(&c)?;
+    Ok(c)
+}
+
+/// Makes the app-wide tables where they are missing.
+pub(crate) fn app_tables(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(APP_SCHEMA)?;
     // A backup and a removed profile's rows reach it here.
-    c.execute_batch(favorites::TABLE)?;
-    Ok(c)
+    c.execute_batch(favorites::TABLE)
 }
 
 /// The profile's database in use, for the planner and the queue, and the connections of its other

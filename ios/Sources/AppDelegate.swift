@@ -32,6 +32,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         nori_ios_keep_log(dir, Int32(TimeZone.current.secondsFromGMT() / 60))
         DispatchQueue.global(qos: .userInitiated).async {
             let failed = dir.withCString { d in taken(nori_ios_open(d, nil)) }
+            self.sayRepair(dir)
             guard failed == nil else {
                 // No profile yet: the first run's welcome.
                 guard (dir.withCString { takenJSON(nori_ios_active($0)) } as? [String: Any])?.isEmpty == true else { return }
@@ -47,6 +48,21 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             }
         }
         return true
+    }
+
+    /// The app's data was found damaged as it opened and repaired, or kept in memory: said once, over
+    /// whatever shows.
+    private func sayRepair(_ dir: String) {
+        guard let repair = dir.withCString({ takenJSON(nori_ios_repair($0)) }) as? [String: Any] else { return }
+        let text = Say.repaired(saved: repair["saved"] as? Bool ?? true, lost: repair["lost"] as? [String] ?? [])
+        DispatchQueue.main.async {
+            var top = self.window?.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            let said = UIAlertController(title: nil, message: text, preferredStyle: .alert)
+            said.addAction(UIAlertAction(title: Say.ok, style: .default))
+            top?.present(said, animated: true)
+            DispatchQueue.global(qos: .utility).async { dir.withCString { nori_ios_repair_said($0) } }
+        }
     }
 
     /// The date may have moved the season (nothing else ticks): the colours are read again.

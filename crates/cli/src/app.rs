@@ -1931,7 +1931,16 @@ impl App {
     }
 
     pub fn say(&mut self, text: impl Into<String>, error: bool) {
-        self.note = Some((text.into(), error, Instant::now()));
+        self.say_for(text, error, NOTE_FOR);
+    }
+
+    /// What repairing the app's damaged data did, up long enough to read.
+    pub fn say_repair(&mut self, repair: &nori_core::db::repair::Repair) {
+        self.say_for(crate::text::repaired(repair), !repair.saved, REPAIR_NOTE_FOR);
+    }
+
+    fn say_for(&mut self, text: impl Into<String>, error: bool, up: Duration) {
+        self.note = Some((text.into(), error, Instant::now() + up));
         self.dirty = true;
     }
 
@@ -2840,8 +2849,8 @@ impl App {
         if let Some(t) = self.sketch_from.map(|from| from + QUICK_LOAD).filter(|&t| t > now) {
             sooner(t);
         }
-        if let Some((_, _, since)) = &self.note {
-            sooner(*since + NOTE_FOR);
+        if let Some((_, _, until)) = &self.note {
+            sooner(*until);
         }
         if let Some(t) = self.downloads_at.filter(|_| self.in_sight) {
             sooner(t);
@@ -2868,7 +2877,7 @@ impl App {
             self.search.ask_at = None;
             self.cmds.push(Cmd::SearchServer(self.search.text.trim().to_string()));
         }
-        if self.note.as_ref().is_some_and(|(_, _, since)| *since + NOTE_FOR <= now) {
+        if self.note.as_ref().is_some_and(|(_, _, until)| *until <= now) {
             self.note = None;
         }
         if self.flash.is_some_and(|(_, since)| since + FLASH <= now) {
@@ -5796,6 +5805,8 @@ pub enum DownloadRow<'a> {
 
 /// How long a status note shows.
 pub const NOTE_FOR: Duration = Duration::from_secs(4);
+/// How long the note that the app's data was repaired shows.
+const REPAIR_NOTE_FOR: Duration = Duration::from_secs(12);
 /// How often the line along the bottom reads what the downloads are doing, while they do something.
 const WORK_EVERY: Duration = Duration::from_secs(1);
 

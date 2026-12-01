@@ -69,3 +69,37 @@ fn index_perf() {
     let half: HashSet<i64> = kept.iter().copied().step_by(2).collect();
     step("prune half", || nori_db::prune(&mut c, &half).unwrap());
 }
+
+/// What the damage check adds to opening the app database: a library, cached pages, a long history and
+/// downloads, against opening it with no check.
+#[test]
+#[ignore]
+fn open_check_perf() {
+    let dir = nori_testdir::TempDir::new("db-check-perf");
+    let path = dir.join("perf.db").to_string_lossy().into_owned();
+    {
+        let mut c = nori_db::open(&path, "s").unwrap();
+        let (artists, albums, songs) = library(None);
+        nori_db::index(&mut c, &artists, &albums, &songs).unwrap();
+        let tx = c.transaction().unwrap();
+        for k in 0..3000i64 {
+            tx.execute("INSERT INTO cache VALUES('s', ?1, ?2, 0)", rusqlite::params![format!("k{k}"), vec![7u8; 10_000]]).unwrap();
+        }
+        for k in 0..20_000i64 {
+            tx.execute("INSERT INTO plays(server, song_id, started_ms, heard_ms, duration_ms, completed, skipped, hour, day) VALUES('s', ?1, ?2, 1, 1, 1, 0, 1, 1)", rusqlite::params![format!("so{}", k % SONGS as i64), k]).unwrap();
+        }
+        for k in 0..2000i64 {
+            tx.execute("INSERT INTO downloads(server, id, ts, done, title) VALUES('s', ?1, ?2, 1, 'a title')", rusqlite::params![format!("so{k}"), k]).unwrap();
+        }
+        tx.commit().unwrap();
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    }
+    println!("perf: database {:5} MB", std::fs::metadata(&path).unwrap().len() / 1_000_000);
+    let files = nori_db::repair::Disk::default();
+    for _ in 0..3 {
+        step("open", || drop(nori_db::open_app(&path).unwrap()));
+        step("open checked", || drop(nori_db::repair::ready(&path, &files).unwrap()));
+    }
+    std::fs::File::create(format!("{path}-check")).unwrap();
+    step("open, whole check", || drop(nori_db::repair::ready(&path, &files).unwrap()));
+}

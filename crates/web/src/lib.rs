@@ -9,6 +9,7 @@
 mod eq;
 mod fetch;
 mod files;
+mod opfs;
 mod pages;
 #[cfg(feature = "engine")]
 mod later;
@@ -123,12 +124,23 @@ impl Nori {
     /// the session's reports as JSON; `wake` schedules the engine's next turn.
     pub async fn open(tell: js_sys::Function, wake: js_sys::Function) -> Result<Nori, JsValue> {
         let kept = sqlite_wasm_vfs::sahpool::install::<sqlite_wasm_rs::WasmOsCallback>(&Default::default(), true).await;
+        if let Ok(pool) = &kept {
+            // The pool holds a fixed number of files: room for a repair's new file and journal, the
+            // damaged file and log set aside, beside SQLite's own.
+            if let Err(e) = pool.reserve_minimum_capacity(pool.list().len() as u32 + 6).await {
+                web_sys::console::warn_1(&format!("no room to repair the databases: {e}").into());
+            }
+        }
         if let Err(e) = &kept {
             web_sys::console::warn_1(&format!("the databases stay in memory: {e}").into());
         }
         let settings = Settings::new();
-        let path = if kept.is_ok() { db() } else { String::new() };
-        settings.open(&path).map_err(error)?;
+        let stored = kept.is_ok();
+        match kept {
+            Ok(pool) => settings.open_in(&db(), Arc::new(opfs::Opfs::new(pool))),
+            Err(_) => settings.open(""),
+        }
+        .map_err(error)?;
         let app = Arc::new(nori_core::queue::Session::new(settings));
         #[cfg(not(feature = "engine"))]
         let _ = (tell, wake);
@@ -136,7 +148,7 @@ impl Nori {
             #[cfg(feature = "engine")]
             live: play::Live::new(tell, wake),
             app,
-            stored: kept.is_ok(),
+            stored,
             search: nori_core::search::SearchSession::new(),
             files: Arc::default(),
             #[cfg(not(feature = "engine"))]
@@ -150,6 +162,17 @@ impl Nori {
     #[wasm_bindgen(getter)]
     pub fn stored(&self) -> bool {
         self.stored
+    }
+
+    /// What repairing the damaged databases did as they opened, as JSON `{ lost, saved }` (`lost`: the
+    /// `UserData` names), until `repair_said`; null when nothing was repaired.
+    pub fn repair(&self) -> Option<String> {
+        self.app.settings.repair().map(|r| serde_json::to_string(&r).expect("plain data"))
+    }
+
+    /// The page has said what `repair` did.
+    pub fn repair_said(&self) {
+        self.app.settings.repair_said();
     }
 
     /// The kinds of profile a browser opens: a server's, and the files of a folder picked.

@@ -1038,6 +1038,17 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    /** What repairing the app's damaged data did, until it has been on screen; null when nothing was repaired. */
+    private val _repair = MutableStateFlow<dev.nori.music.ffi.db.Repair?>(null)
+    val repair: StateFlow<dev.nori.music.ffi.db.Repair?> = _repair
+    init { viewModelScope.launch(Dispatchers.IO) { _repair.value = nori.settings.core.repair() } }
+
+    /** The repair has been said: it is not said again. */
+    fun repairShown() {
+        _repair.value = null
+        viewModelScope.launch(Dispatchers.IO) { nori.settings.core.repairSaid() }
+    }
+
     /** What to say about the device that just connected; only while it is still the one playing. */
     val eqNotice: StateFlow<EqNotice?> = combine(devices.notice, currentOutput) { n, current ->
         // Only about the device still playing; the words are Say's.

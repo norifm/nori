@@ -12152,35 +12152,6 @@ export component AppWindow inherits Window {
                     text <=> root.find-text;
                     edited(t) => { root.find-edited(t); }
                 }
-                // A note for a few seconds, over the page's top.
-                Glass {
-                    x: (parent.width - self.width) / 2;
-                    y: root.note != "" ? Chrome.top-room : -50px;
-                    animate y { duration: Motion.reduced ? 0ms : 260ms; enabled: !Motion.reduced; easing: ease-out; }
-                    width: min(parent.width - 40px, toast.preferred-width + 32px);
-                    height: 32px;
-                    radius: 16px;
-                    toast := HorizontalLayout {
-                        alignment: center;
-                        spacing: 14px;
-                        Text {
-                            text: root.note;
-                            color: root.note-error ? Theme.danger : Theme.text;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        if root.note-action != "": Text {
-                            text: root.note-action;
-                            color: Theme.accent;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.note-act(); }
-                            }
-                        }
-                    }
-                }
             }
 
             // What the downloads are doing, over the page's foot at the player pill's start: the song in flight
@@ -12495,6 +12466,36 @@ export component AppWindow inherits Window {
                 }
             }
 
+        }
+
+        // A note for a few seconds, over the page's top, the welcome's and the sign-in's too.
+        Glass {
+            x: (parent.width - self.width) / 2;
+            y: root.note != "" ? Chrome.top-room : -50px;
+            animate y { duration: Motion.reduced ? 0ms : 260ms; enabled: !Motion.reduced; easing: ease-out; }
+            width: min(parent.width - 40px, toast.preferred-width + 32px);
+            height: 32px;
+            radius: 16px;
+            toast := HorizontalLayout {
+                alignment: center;
+                spacing: 14px;
+                Text {
+                    text: root.note;
+                    color: root.note-error ? Theme.danger : Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.note-action != "": Text {
+                    text: root.note-action;
+                    color: Theme.accent;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.note-act(); }
+                    }
+                }
+            }
         }
 
         // The song playing's menu, a song row's and a card's, where they were asked for; and the sleep

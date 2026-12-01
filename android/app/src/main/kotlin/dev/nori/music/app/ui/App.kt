@@ -389,6 +389,13 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             settings.eqNoticeShown(n)
             if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) settings.eqNoticeAction(n)
         }
+        // nori's data was found damaged at start and repaired (or kept in memory): said once.
+        val repair by settings.repair.collectAsStateWithLifecycle()
+        LaunchedEffect(repair) {
+            val r = repair ?: return@LaunchedEffect
+            snackbar.showSnackbar(say.repaired(r), withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Indefinite)
+            settings.repairShown()
+        }
         val context = LocalContext.current
         LaunchedEffect(Unit) {
             actions.shares.collect { url ->

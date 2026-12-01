@@ -500,6 +500,21 @@
     <string name="no_licence_text">No license text to reproduce.</string>
     <string name="licence_unreadable">The license text could not be read.</string>
 
+    <!-- Said once after nori repaired its damaged data at start (crates/db repair.rs). -->
+    <string name="repair_done">nori found its data damaged and repaired it.</string>
+    <string name="repair_unsaved">nori can\'t save its data on this device; changes last until it closes.</string>
+    <string name="repair_lost">%1$s Some of it was lost: %2$s.</string>
+    <string name="repair_lost_settings">settings</string>
+    <string name="repair_lost_sound_profiles">sound profiles</string>
+    <string name="repair_lost_favorites">favorites</string>
+    <string name="repair_lost_playlists">playlists</string>
+    <string name="repair_lost_searches">recent searches</string>
+    <string name="repair_lost_history">play history</string>
+    <string name="repair_lost_mix_exclusions">songs excluded from mixes</string>
+    <string name="repair_lost_unsent">changes not yet sent</string>
+    <string name="repair_lost_downloads">downloads</string>
+    <string name="repair_lost_queue">the queue</string>
+
     <!-- Confirmations after an action. -->
     <string name="said_playing_next">Playing next</string>
     <string name="said_added_to_queue">Added to queue</string>
