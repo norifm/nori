@@ -194,36 +194,42 @@ pub(crate) fn page(env: &JNIEnv, pixels: &[u32], w: usize, h: usize, amoled: boo
 
 /// `dress::mix` of two looks at `t`, per cross-fade frame; no allocation.
 extern "system" fn mix(env: JNIEnv, _: JClass, from: JIntArray, to: JIntArray, t: jfloat, out: JIntArray) {
-    let (mut a, mut b) = ([0i32; dress::LEN], [0i32; dress::LEN]);
-    if env.get_int_array_region(&from, 0, &mut a).is_err() || env.get_int_array_region(&to, 0, &mut b).is_err() {
-        return;
-    }
-    let mut mixed = [0u32; dress::LEN];
-    dress::mix(&a.map(|v| v as u32), &b.map(|v| v as u32), t, &mut mixed);
-    let _ = env.set_int_array_region(&out, 0, &mixed.map(|v| v as i32));
+    nori_core::door::door(|| {
+        let (mut a, mut b) = ([0i32; dress::LEN], [0i32; dress::LEN]);
+        if env.get_int_array_region(&from, 0, &mut a).is_err() || env.get_int_array_region(&to, 0, &mut b).is_err() {
+            return;
+        }
+        let mut mixed = [0u32; dress::LEN];
+        dress::mix(&a.map(|v| v as u32), &b.map(|v| v as u32), t, &mut mixed);
+        let _ = env.set_int_array_region(&out, 0, &mixed.map(|v| v as i32));
+    })
 }
 
 /// `dress::plain`: `roles` is the 10 `dress::Scheme` colours in field order.
 extern "system" fn plain(env: JNIEnv, _: JClass, roles: JIntArray, out: JIntArray) {
-    let mut r = [0i32; 10];
-    if env.get_int_array_region(&roles, 0, &mut r).is_err() {
-        return;
-    }
-    let r = r.map(|v| v as u32);
-    let s = dress::Scheme {
-        background: r[0], on: r[1], on_variant: r[2], primary: r[3], on_primary: r[4], surface_variant: r[5],
-        surface_container: r[6], surface_container_high: r[7], secondary_container: r[8], outline_variant: r[9],
-    };
-    let _ = env.set_int_array_region(&out, 0, &dress::plain(&s).map(|v| v as i32));
+    nori_core::door::door(|| {
+        let mut r = [0i32; 10];
+        if env.get_int_array_region(&roles, 0, &mut r).is_err() {
+            return;
+        }
+        let r = r.map(|v| v as u32);
+        let s = dress::Scheme {
+            background: r[0], on: r[1], on_variant: r[2], primary: r[3], on_primary: r[4], surface_variant: r[5],
+            surface_container: r[6], surface_container_high: r[7], secondary_container: r[8], outline_variant: r[9],
+        };
+        let _ = env.set_int_array_region(&out, 0, &dress::plain(&s).map(|v| v as i32));
+    })
 }
 
 /// `dress::accented`: `table`'s look with the theme's accent, `light` or `dark`, into `out`.
 extern "system" fn accented(env: JNIEnv, _: JClass, table: JIntArray, light: jint, dark: jint, out: JIntArray) {
-    let mut t = [0i32; dress::LEN];
-    if env.get_int_array_region(&table, 0, &mut t).is_err() {
-        return;
-    }
-    let _ = env.set_int_array_region(&out, 0, &dress::accented(&t.map(|v| v as u32), light as u32, dark as u32).map(|v| v as i32));
+    nori_core::door::door(|| {
+        let mut t = [0i32; dress::LEN];
+        if env.get_int_array_region(&table, 0, &mut t).is_err() {
+            return;
+        }
+        let _ = env.set_int_array_region(&out, 0, &dress::accented(&t.map(|v| v as u32), light as u32, dark as u32).map(|v| v as i32));
+    })
 }
 
 /// `dress::dyed`: `table`'s cover page on the season's paper dyed with its edge, into `out`. `palettes`
@@ -231,73 +237,85 @@ extern "system" fn accented(env: JNIEnv, _: JClass, table: JIntArray, light: jin
 /// `wash`, when not null, is a mutable ARGB_8888 copy of the cover's wash, dyed in place. Returns 0
 /// nothing written, 1 the look, 2 the look and the wash.
 extern "system" fn dyed(env: JNIEnv, _: JClass, table: JIntArray, palettes: JIntArray, dark: jboolean, out: JIntArray, wash: JObject) -> jint {
-    let (mut t, mut p) = ([0i32; dress::LEN], [0i32; 10]);
-    if env.get_int_array_region(&table, 0, &mut t).is_err() || env.get_int_array_region(&palettes, 0, &mut p).is_err() {
-        return 0;
-    }
-    let (t, p) = (t.map(|v| v as u32), p.map(|v| v as u32));
-    let palette = |c: &[u32]| Palette { page: c[0], surface: c[1], ink: c[2], accent: c[3], on: c[4] };
-    let dye = Dye::new(t[dress::EDGE], palette(&p[..5]), palette(&p[5..]), dark != 0);
-    if env.set_int_array_region(&out, 0, &dress::dyed(&t, &dye).map(|v| v as i32)).is_err() {
-        return 0;
-    }
-    #[cfg(target_os = "android")]
-    {
-        let Some(mut w) = bitmap::Locked::new(&env, &wash) else { return 1 };
-        if (w.width, w.height) != (nori_look::cover::WASH_OUT, nori_look::cover::WASH_OUT) {
-            return 1;
+    nori_core::door::door(|| {
+        let (mut t, mut p) = ([0i32; dress::LEN], [0i32; 10]);
+        if env.get_int_array_region(&table, 0, &mut t).is_err() || env.get_int_array_region(&palettes, 0, &mut p).is_err() {
+            return 0;
         }
-        // The wash is opaque, so its premultiplied channels are its colour.
-        let mut argb = Vec::with_capacity(w.width * w.height);
-        for y in 0..w.height {
-            argb.extend(w.row_mut(y).chunks_exact(4).map(|px| u32::from(px[3]) << 24 | u32::from(px[0]) << 16 | u32::from(px[1]) << 8 | u32::from(px[2])));
+        let (t, p) = (t.map(|v| v as u32), p.map(|v| v as u32));
+        let palette = |c: &[u32]| Palette { page: c[0], surface: c[1], ink: c[2], accent: c[3], on: c[4] };
+        let dye = Dye::new(t[dress::EDGE], palette(&p[..5]), palette(&p[5..]), dark != 0);
+        if env.set_int_array_region(&out, 0, &dress::dyed(&t, &dye).map(|v| v as i32)).is_err() {
+            return 0;
         }
-        dye.dye_wash(&mut argb);
-        for (y, row) in argb.chunks_exact(w.width).enumerate() {
-            for (px, &c) in w.row_mut(y).chunks_exact_mut(4).zip(row) {
-                premultiplied(c, px);
+        #[cfg(target_os = "android")]
+        {
+            let Some(mut w) = bitmap::Locked::new(&env, &wash) else { return 1 };
+            if (w.width, w.height) != (nori_look::cover::WASH_OUT, nori_look::cover::WASH_OUT) {
+                return 1;
             }
+            // The wash is opaque, so its premultiplied channels are its colour.
+            let mut argb = Vec::with_capacity(w.width * w.height);
+            for y in 0..w.height {
+                argb.extend(w.row_mut(y).chunks_exact(4).map(|px| u32::from(px[3]) << 24 | u32::from(px[0]) << 16 | u32::from(px[1]) << 8 | u32::from(px[2])));
+            }
+            dye.dye_wash(&mut argb);
+            for (y, row) in argb.chunks_exact(w.width).enumerate() {
+                for (px, &c) in w.row_mut(y).chunks_exact_mut(4).zip(row) {
+                    premultiplied(c, px);
+                }
+            }
+            2
         }
-        2
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = wash;
-        1
-    }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = wash;
+            1
+        }
+    })
 }
 
 /// [`nori_core::stage::seek_times`] per scrub frame, packed `at_s << 32 | left_s`.
 extern "system" fn seek_times(dragging: jboolean, drag: jfloat, held_ms: jlong, position_ms: jlong, duration_ms: jlong) -> jlong {
-    let t = nori_core::stage::seek_times(dragging != 0, drag, held_ms, position_ms, duration_ms);
-    ((t.at_s.clamp(0, u32::MAX as i64)) << 32) | t.left_s.clamp(0, u32::MAX as i64)
+    nori_core::door::door(|| {
+        let t = nori_core::stage::seek_times(dragging != 0, drag, held_ms, position_ms, duration_ms);
+        ((t.at_s.clamp(0, u32::MAX as i64)) << 32) | t.left_s.clamp(0, u32::MAX as i64)
+    })
 }
 
 /// [`nori_look::eink::EinkSeek`], packed `blocks << 56 | filled << 48 | minutes << 32 | next_ms`.
 extern "system" fn eink_seek(position_ms: jlong, duration_ms: jlong) -> jlong {
-    let s = nori_look::eink::EinkSeek::at(position_ms, duration_ms);
-    ((s.blocks as i64) << 56) | ((s.filled as i64) << 48) | ((s.minutes.min(0xFFFF) as i64) << 32) | s.next_ms.clamp(0, u32::MAX as i64)
+    nori_core::door::door(|| {
+        let s = nori_look::eink::EinkSeek::at(position_ms, duration_ms);
+        ((s.blocks as i64) << 56) | ((s.filled as i64) << 48) | ((s.minutes.min(0xFFFF) as i64) << 32) | s.next_ms.clamp(0, u32::MAX as i64)
+    })
 }
 
 /// `stage::transport_glyph` as its `TransportGlyph` ordinal.
 extern "system" fn transport_glyph(playing: jboolean, buffering: jboolean, waited: jboolean) -> jint {
-    use nori_core::stage::TransportGlyph;
-    match nori_core::stage::transport_glyph(playing != 0, buffering != 0, waited != 0) {
-        TransportGlyph::Play => 0,
-        TransportGlyph::Pause => 1,
-        TransportGlyph::Spinner => 2,
-    }
+    nori_core::door::door(|| {
+        use nori_core::stage::TransportGlyph;
+        match nori_core::stage::transport_glyph(playing != 0, buffering != 0, waited != 0) {
+            TransportGlyph::Play => 0,
+            TransportGlyph::Pause => 1,
+            TransportGlyph::Spinner => 2,
+        }
+    })
 }
 
 /// `pages::hero_buttons`, packed by `HeroButtons::pack`.
 extern "system" fn hero_buttons(here: jboolean, shuffle: jboolean, playing: jboolean, buffering: jboolean, can_play: jboolean, can_shuffle: jboolean) -> jint {
-    nori_core::pages::hero_buttons(here != 0, shuffle != 0, playing != 0, buffering != 0, can_play != 0, can_shuffle != 0).pack()
+    nori_core::door::door(|| {
+        nori_core::pages::hero_buttons(here != 0, shuffle != 0, playing != 0, buffering != 0, can_play != 0, can_shuffle != 0).pack()
+    })
 }
 
 /// `nori_look::motion::seek_step`, packed `bar bits << 32 | wait`.
 extern "system" fn seek_step(bar: jfloat, target: jfloat, dt_s: jfloat, width_px: jfloat, speed: jfloat) -> jlong {
-    let (b, wait) = nori_look::motion::seek_step(bar, target, dt_s, width_px, speed);
-    ((b.to_bits() as i64) << 32) | (wait as u32 as i64)
+    nori_core::door::door(|| {
+        let (b, wait) = nori_look::motion::seek_step(bar, target, dt_s, width_px, speed);
+        ((b.to_bits() as i64) << 32) | (wait as u32 as i64)
+    })
 }
 
 // ---- `nori_look::motion::SeekPace`, one per seek bar ----
@@ -338,37 +356,47 @@ fn pack_times((at, left): (i64, i64)) -> jlong {
 
 /// A pace showing into `view` (a `NativeView` address of 24 bytes); `reduced` for reduced motion.
 extern "system" fn seek_pace_new(view: jlong, reduced: jboolean) -> jlong {
-    let p = Pace { pace: if reduced != 0 { SeekPace::reduced() } else { SeekPace::new() }, view };
-    p.show();
-    Box::into_raw(Box::new(p)) as jlong
+    nori_core::door::door(|| {
+        let p = Pace { pace: if reduced != 0 { SeekPace::reduced() } else { SeekPace::new() }, view };
+        p.show();
+        Box::into_raw(Box::new(p)) as jlong
+    })
 }
 
 extern "system" fn seek_pace_free(h: jlong) {
-    if h != 0 {
-        // SAFETY: made by `seek_pace_new`, freed once (Kotlin zeroes its handle).
-        drop(unsafe { Box::from_raw(h as *mut Pace) });
-    }
+    nori_core::door::door(|| {
+        if h != 0 {
+            // SAFETY: made by `seek_pace_new`, freed once (Kotlin zeroes its handle).
+            drop(unsafe { Box::from_raw(h as *mut Pace) });
+        }
+    })
 }
 
 extern "system" fn seek_pace_sync(h: jlong, position_ms: jlong, duration_ms: jlong) {
-    if let Some(p) = pace(h) {
-        p.pace.sync(position_ms, duration_ms);
-        p.show();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = pace(h) {
+            p.pace.sync(position_ms, duration_ms);
+            p.show();
+        }
+    })
 }
 
 extern "system" fn seek_pace_hold(h: jlong, bar: jfloat, position_ms: jlong, duration_ms: jlong) {
-    if let Some(p) = pace(h) {
-        p.pace.hold(bar, position_ms, duration_ms);
-        p.show();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = pace(h) {
+            p.pace.hold(bar, position_ms, duration_ms);
+            p.show();
+        }
+    })
 }
 
 extern "system" fn seek_pace_step(h: jlong, position_ms: jlong, duration_ms: jlong, dt_s: jfloat, width_px: jfloat, rate: jfloat) -> jint {
-    pace(h).map_or(-1, |p| {
-        let wait = p.pace.step(position_ms, duration_ms, dt_s, width_px, rate);
-        p.show();
-        wait
+    nori_core::door::door_or(-1, || {
+        pace(h).map_or(-1, |p| {
+            let wait = p.pace.step(position_ms, duration_ms, dt_s, width_px, rate);
+            p.show();
+            wait
+        })
     })
 }
 
@@ -381,30 +409,38 @@ fn clock<'a>(h: jlong) -> Option<&'a LyricClock> {
 
 /// `nori_look::lyrics::line_strength`.
 extern "system" fn lyrics_strength(synced: jboolean, line: jint, active: jint) -> jfloat {
-    nori_look::lyrics::line_strength(synced != 0, line, active)
+    nori_core::door::door(|| {
+        nori_look::lyrics::line_strength(synced != 0, line, active)
+    })
 }
 
 /// `nori_look::lyrics::matching_line`; both lyrics as their line start times.
 extern "system" fn lyrics_matching_line(env: JNIEnv, _: JClass, old: JLongArray, at: jint, next: JLongArray, timed: jboolean) -> jint {
-    let read = |a: &JLongArray| -> Vec<i64> {
-        let n = env.get_array_length(a).unwrap_or(0).max(0) as usize;
-        let mut v = vec![0i64; n];
-        if env.get_long_array_region(a, 0, &mut v).is_err() {
-            v.clear();
-        }
-        v
-    };
-    nori_look::lyrics::matching_line(&read(&old), at, &read(&next), timed != 0)
+    nori_core::door::door(|| {
+        let read = |a: &JLongArray| -> Vec<i64> {
+            let n = env.get_array_length(a).unwrap_or(0).max(0) as usize;
+            let mut v = vec![0i64; n];
+            if env.get_long_array_region(a, 0, &mut v).is_err() {
+                v.clear();
+            }
+            v
+        };
+        nori_look::lyrics::matching_line(&read(&old), at, &read(&next), timed != 0)
+    })
 }
 
 extern "system" fn lyrics_destroy(h: jlong) {
-    // SAFETY: `h` came from `lyrics_clock`; Kotlin destroys it once.
-    unsafe { nori_core::look::free_clock(h) }
+    nori_core::door::door(|| {
+        // SAFETY: `h` came from `lyrics_clock`; Kotlin destroys it once.
+        unsafe { nori_core::look::free_clock(h) }
+    })
 }
 
 /// Whether the lyrics have word timing.
 extern "system" fn lyrics_sweeps(h: jlong) -> jboolean {
-    clock(h).is_some_and(|c| c.timing().sweeps()) as jboolean
+    nori_core::door::door(|| {
+        clock(h).is_some_and(|c| c.timing().sweeps()) as jboolean
+    })
 }
 
 /// `LyricClock::advance`, packed by `Step::pack`; 0 for a null handle.
@@ -418,39 +454,51 @@ struct LyricsShown {
 
 /// Also leaves [`LyricsShown`] in `view` (a `NativeView` address of 16 bytes).
 extern "system" fn lyrics_at(h: jlong, position_ms: jlong, sweep: jboolean, lively: jboolean, force: jboolean, view: jlong) -> jlong {
-    clock(h).map_or(0, |c| {
-        let step = c.advance(position_ms, sweep != 0, lively != 0, force != 0).pack();
-        // SAFETY: `view` is LyricsClock.kt's buffer, kept with the clock and written only here, on its thread.
-        unsafe { crate::view::put(view, LyricsShown { ms: c.shown_ms(), backing_sung: c.backing_sung() }) };
-        step
+    nori_core::door::door(|| {
+        clock(h).map_or(0, |c| {
+            let step = c.advance(position_ms, sweep != 0, lively != 0, force != 0).pack();
+            // SAFETY: `view` is LyricsClock.kt's buffer, kept with the clock and written only here, on its thread.
+            unsafe { crate::view::put(view, LyricsShown { ms: c.shown_ms(), backing_sung: c.backing_sung() }) };
+            step
+        })
     })
 }
 
 /// The displayed time, for Kotlin's word animations.
 extern "system" fn lyrics_shown_ms(h: jlong) -> jlong {
-    clock(h).map_or(0, |c| c.shown_ms())
+    nori_core::door::door(|| {
+        clock(h).map_or(0, |c| c.shown_ms())
+    })
 }
 
 /// The displayed frame, packed by `Frame::pack`.
 extern "system" fn lyrics_shown(h: jlong) -> jlong {
-    clock(h).map_or(0, |c| c.shown().pack())
+    nori_core::door::door(|| {
+        clock(h).map_or(0, |c| c.shown().pack())
+    })
 }
 
 /// A tap on `line`: shows it; returns the position to seek to.
 extern "system" fn lyrics_tap(h: jlong, line: jint) -> jlong {
-    clock(h).map_or(0, |c| c.tap(line.max(0) as usize))
+    nori_core::door::door(|| {
+        clock(h).map_or(0, |c| c.tap(line.max(0) as usize))
+    })
 }
 
 /// `LyricClock::land`: replacement lyrics start on `line`.
 extern "system" fn lyrics_land(h: jlong, line: jint) {
-    if let (Some(c), Ok(line)) = (clock(h), usize::try_from(line)) {
-        c.land(line);
-    }
+    nori_core::door::door(|| {
+        if let (Some(c), Ok(line)) = (clock(h), usize::try_from(line)) {
+            c.land(line);
+        }
+    })
 }
 
 /// Timing nudge: sooner (> 0), later (< 0) or reset (0); returns the nudge in ms.
 extern "system" fn lyrics_nudge(h: jlong, dir: jint) -> jlong {
-    clock(h).map_or(0, |c| c.nudge(dir))
+    nori_core::door::door(|| {
+        clock(h).map_or(0, |c| c.nudge(dir))
+    })
 }
 
 #[cfg(test)]

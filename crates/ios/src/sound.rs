@@ -140,7 +140,9 @@ unsafe fn entry_of(
 /// `port` as the Sound page codes it; `name` the device's own, when it gave one.
 #[no_mangle]
 pub extern "C" fn nori_ios_output_look() -> *mut c_char {
-    owned(&output_look_json(&route_key()))
+    nori_core::door::door(|| {
+        owned(&output_look_json(&route_key()))
+    })
 }
 
 fn output_look_json(output: &str) -> Value {
@@ -159,9 +161,11 @@ fn output_look_json(output: &str) -> Value {
 /// `{current, rows: [{output, port, name, current, choice, profile}]}`.
 #[no_mangle]
 pub extern "C" fn nori_ios_devices() -> *mut c_char {
-    let current = route_key();
-    with_session(|s| owned(&json!({ "current": current, "rows": devices_json(&s.core, &current) })))
-        .unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        let current = route_key();
+        with_session(|s| owned(&json!({ "current": current, "rows": devices_json(&s.core, &current) })))
+            .unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// `output`'s choices, as JSON to free: `{port, profiles, forget, curves}`.
@@ -170,9 +174,11 @@ pub extern "C" fn nori_ios_devices() -> *mut c_char {
 /// `output` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_device_sheet(output: *const c_char) -> *mut c_char {
-    let output = c_text(output);
-    let current = route_key();
-    with_session(|s| owned(&sheet_json(&s.core, &output, &current))).unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        let output = c_text(output);
+        let current = route_key();
+        with_session(|s| owned(&sheet_json(&s.core, &output, &current))).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Gives `output` choice `choice` (`profile` names a saved profile for choice 3); loaded at once when it
@@ -186,17 +192,19 @@ pub unsafe extern "C" fn nori_ios_device_assign(
     choice: i32,
     profile: *const c_char,
 ) -> i32 {
-    let Some(choice) = choice_of(choice) else { return 0 };
-    let (output, profile) = (c_text(output), c_text(profile));
-    let live = output == route_key();
-    with_session(|s| match s.core.device_assign(output.clone(), choice, profile, live) {
-        Ok(effect) => {
-            s.device_effect(&output, effect);
-            1
-        }
-        Err(_) => 0,
+    nori_core::door::door(|| {
+        let Some(choice) = choice_of(choice) else { return 0 };
+        let (output, profile) = (c_text(output), c_text(profile));
+        let live = output == route_key();
+        with_session(|s| match s.core.device_assign(output.clone(), choice, profile, live) {
+            Ok(effect) => {
+                s.device_effect(&output, effect);
+                1
+            }
+            Err(_) => 0,
+        })
+        .unwrap_or(0)
     })
-    .unwrap_or(0)
 }
 
 /// Fetches AutoEQ curve (name, source, form, target, path) and saves it as `output`'s own sound,
@@ -214,16 +222,18 @@ pub unsafe extern "C" fn nori_ios_device_adopt(
     target: *const c_char,
     path: *const c_char,
 ) -> *mut c_char {
-    let output = c_text(output);
-    let entry = unsafe { entry_of(name, source, form, target, path) };
-    let live = output == route_key();
-    let Some((client, _)) = server() else { return std::ptr::null_mut() };
-    let name = entry.name.clone();
-    fetched(block_on(client.autoeq_curve(entry)), |text| {
-        with_session(|s| {
-            let effect = s.core.device_adopt(output.clone(), name, text, live)?;
-            s.device_effect(&output, effect);
-            Ok(())
+    nori_core::door::door(|| {
+        let output = c_text(output);
+        let entry = unsafe { entry_of(name, source, form, target, path) };
+        let live = output == route_key();
+        let Some((client, _)) = server() else { return std::ptr::null_mut() };
+        let name = entry.name.clone();
+        fetched(block_on(client.autoeq_curve(entry)), |text| {
+            with_session(|s| {
+                let effect = s.core.device_adopt(output.clone(), name, text, live)?;
+                s.device_effect(&output, effect);
+                Ok(())
+            })
         })
     })
 }
@@ -234,25 +244,31 @@ pub unsafe extern "C" fn nori_ios_device_adopt(
 /// `output` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_device_forget(output: *const c_char) {
-    let output = c_text(output);
-    with_session(|s| {
-        let effect = s.core.device_forget(output.clone());
-        s.device_effect(&output, effect);
-    });
+    nori_core::door::door(|| {
+        let output = c_text(output);
+        with_session(|s| {
+            let effect = s.core.device_forget(output.clone());
+            s.device_effect(&output, effect);
+        });
+    })
 }
 
 /// The answer to the last [`crate::session::REPORT_CURVE`]: the curve offered applied, or the one applied
 /// undone. Fetching runs on a thread of its own.
 #[no_mangle]
 pub extern "C" fn nori_ios_curve_answer() {
-    with_session(|s| s.curve_answer());
+    nori_core::door::door(|| {
+        with_session(|s| s.curve_answer());
+    })
 }
 
 /// The yes to the last [`crate::session::REPORT_ANALYSIS_OFFER`]: the downloads are read back, under the
 /// Downloads page's progress.
 #[no_mangle]
 pub extern "C" fn nori_ios_analyse_downloads() {
-    with_session(|s| s.analyse_downloads());
+    nori_core::door::door(|| {
+        with_session(|s| s.analyse_downloads());
+    })
 }
 
 /// The AutoEQ list's hits for `query`, as JSON to free: `{short, count, hits}`.
@@ -261,19 +277,23 @@ pub extern "C" fn nori_ios_analyse_downloads() {
 /// `query` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_autoeq_browse(query: *const c_char) -> *mut c_char {
-    let query = c_text(query);
-    with_session(|s| owned(&browse_json(&s.core, query))).unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        let query = c_text(query);
+        with_session(|s| owned(&browse_json(&s.core, query))).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Downloads the AutoEQ list now. Blocks on the network. The action's value is the count kept.
 #[no_mangle]
 pub extern "C" fn nori_ios_autoeq_update() -> *mut c_char {
-    let Some((client, core)) = server() else { return std::ptr::null_mut() };
-    action(block_on(client.autoeq_update(true, false)).and_then(|count| match count {
-        Some(n) => Ok(n),
-        // An update is already running.
-        None => core.autoeq_count().map_err(Into::into),
-    }))
+    nori_core::door::door(|| {
+        let Some((client, core)) = server() else { return std::ptr::null_mut() };
+        action(block_on(client.autoeq_update(true, false)).and_then(|count| match count {
+            Some(n) => Ok(n),
+            // An update is already running.
+            None => core.autoeq_count().map_err(Into::into),
+        }))
+    })
 }
 
 /// Fetches an AutoEQ curve and applies it to the current sound. Blocks on the network.
@@ -289,14 +309,16 @@ pub unsafe extern "C" fn nori_ios_autoeq_apply(
     target: *const c_char,
     path: *const c_char,
 ) -> *mut c_char {
-    let entry = unsafe { entry_of(name, source, form, target, path) };
-    let Some((client, _)) = server() else { return std::ptr::null_mut() };
-    fetched(block_on(client.autoeq_curve(entry)), |text| {
-        with_session(|s| {
-            if let Some(change) = s.core.session.settings.sound_tool(SoundTool::Import { text })? {
-                s.applied(change.effect);
-            }
-            Ok(())
+    nori_core::door::door(|| {
+        let entry = unsafe { entry_of(name, source, form, target, path) };
+        let Some((client, _)) = server() else { return std::ptr::null_mut() };
+        fetched(block_on(client.autoeq_curve(entry)), |text| {
+            with_session(|s| {
+                if let Some(change) = s.core.session.settings.sound_tool(SoundTool::Import { text })? {
+                    s.applied(change.effect);
+                }
+                Ok(())
+            })
         })
     })
 }

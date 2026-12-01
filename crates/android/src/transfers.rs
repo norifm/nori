@@ -48,117 +48,145 @@ fn with<R>(h: jlong, f: impl FnOnce(&mut Tracker) -> R) -> Option<R> {
 
 /// The downloads of `core` (a `Core.uniffiCloneHandle()`, taken over) as a handle for the doors below.
 extern "system" fn attach(_: JNIEnv, _: JClass, core: jlong) -> jlong {
-    // SAFETY: Kotlin passes `Core.uniffiCloneHandle()`, once.
-    let core: Arc<Core> = unsafe { crate::uniffi_object(core) };
-    ATTACHED.add(core.transfers_arc())
+    nori_core::door::door(|| {
+        // SAFETY: Kotlin passes `Core.uniffiCloneHandle()`, once.
+        let core: Arc<Core> = unsafe { crate::uniffi_object(core) };
+        ATTACHED.add(core.transfers_arc())
+    })
 }
 
 /// Lets the downloads behind `h` go; whoever waits for their marks to move is woken.
 extern "system" fn release(_: JNIEnv, _: JClass, h: jlong) {
-    if let Some(d) = ATTACHED.remove(h) {
-        d.let_go();
-    }
+    nori_core::door::door(|| {
+        if let Some(d) = ATTACHED.remove(h) {
+            d.let_go();
+        }
+    })
 }
 
 /// 0 not downloaded, 1 queued or failed, 2 finished. Called per list row.
 extern "system" fn held(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jint {
-    let Some(d) = ATTACHED.get(h) else { return 0 };
-    with_key(&env, &source, &id, |id| d.held().state(id).code()).unwrap_or(0)
+    nori_core::door::door(|| {
+        let Some(d) = ATTACHED.get(h) else { return 0 };
+        with_key(&env, &source, &id, |id| d.held().state(id).code()).unwrap_or(0)
+    })
 }
 
 /// media3 reported `id` in `state`; returns `Tracker::followed`'s flags.
 extern "system" fn followed(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString, state: jint, now: jlong) -> jint {
-    with_key(&env, &source, &id, |id| with(h, |t| t.followed(id, state, now))).flatten().unwrap_or(0)
+    nori_core::door::door(|| {
+        with_key(&env, &source, &id, |id| with(h, |t| t.followed(id, state, now))).flatten().unwrap_or(0)
+    })
 }
 
 extern "system" fn removed(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jint {
-    with_key(&env, &source, &id, |id| with(h, |t| t.removed(id))).flatten().unwrap_or(0)
+    nori_core::door::door(|| {
+        with_key(&env, &source, &id, |id| with(h, |t| t.removed(id))).flatten().unwrap_or(0)
+    })
 }
 
 extern "system" fn unmark(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jint {
-    with_key(&env, &source, &id, |id| with(h, |t| t.forget(id))).flatten().unwrap_or(0)
+    nori_core::door::door(|| {
+        with_key(&env, &source, &id, |id| with(h, |t| t.forget(id))).flatten().unwrap_or(0)
+    })
 }
 
 extern "system" fn start_fraction(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jfloat {
-    with_key(&env, &source, &id, |id| with(h, |t| t.start_fraction(id))).flatten().unwrap_or(-1.0)
+    nori_core::door::door(|| {
+        with_key(&env, &source, &id, |id| with(h, |t| t.start_fraction(id))).flatten().unwrap_or(-1.0)
+    })
 }
 
 extern "system" fn open(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString, now: jlong) -> jint {
-    with_key(&env, &source, &id, |id| with(h, |t| t.open(id, now))).flatten().unwrap_or(-1)
+    nori_core::door::door(|| {
+        with_key(&env, &source, &id, |id| with(h, |t| t.open(id, now))).flatten().unwrap_or(-1)
+    })
 }
 
 /// A chunk arrived on `slot`.
 extern "system" fn note(h: jlong, slot: jint, length: jlong, bytes: jlong, now: jlong) -> jfloat {
-    with(h, |t| t.note(slot, length, bytes, now)).unwrap_or(f32::NAN)
+    nori_core::door::door(|| {
+        with(h, |t| t.note(slot, length, bytes, now)).unwrap_or(f32::NAN)
+    })
 }
 
 extern "system" fn notice(h: jlong, listed: jint, waiting: jint, now: jlong) -> jint {
-    with(h, |t| t.notice(listed, waiting != 0, now)).unwrap_or(NoticeChange::BatchOver) as jint
+    nori_core::door::door(|| {
+        with(h, |t| t.notice(listed, waiting != 0, now)).unwrap_or(NoticeChange::BatchOver) as jint
+    })
 }
 
 /// The notification's facts: `out` gets `[kind, position, total, permille, speed_bps, eta_s]` (kind: the
 /// `NoticeKind` ordinal); returns "title\nalbum\nartist\ncover id".
 extern "system" fn notice_facts(env: JNIEnv, _: JClass, h: jlong, out: JLongArray) -> jstring {
-    // Copied out first: JNI calls under the tracker's lock can stall a collection that waits on `note`.
-    let words = |n: &Notice| {
-        let kind = match n.kind {
-            NoticeKind::Waiting => 0,
-            NoticeKind::OneNamed => 1,
-            NoticeKind::One => 2,
-            NoticeKind::Many => 3,
+    nori_core::door::door(|| {
+        // Copied out first: JNI calls under the tracker's lock can stall a collection that waits on `note`.
+        let words = |n: &Notice| {
+            let kind = match n.kind {
+                NoticeKind::Waiting => 0,
+                NoticeKind::OneNamed => 1,
+                NoticeKind::One => 2,
+                NoticeKind::Many => 3,
+            };
+            let facts = [kind, n.position as jlong, n.total as jlong, n.permille as jlong, n.speed_bps, n.eta_s];
+            (facts, format!("{}\n{}\n{}\n{}", n.current, n.label, n.artist, n.cover))
         };
-        let facts = [kind, n.position as jlong, n.total as jlong, n.permille as jlong, n.speed_bps, n.eta_s];
-        (facts, format!("{}\n{}\n{}\n{}", n.current, n.label, n.artist, n.cover))
-    };
-    let (facts, names) = with(h, |t| words(t.notice_facts())).unwrap_or_else(|| words(&Notice::default()));
-    if env.set_long_array_region(&out, 0, &facts).is_err() {
-        return std::ptr::null_mut();
-    }
-    java_string(&env, &names)
+        let (facts, names) = with(h, |t| words(t.notice_facts())).unwrap_or_else(|| words(&Notice::default()));
+        if env.set_long_array_region(&out, 0, &facts).is_err() {
+            return std::ptr::null_mut();
+        }
+        java_string(&env, &names)
+    })
 }
 
 /// The finished batch: `out` gets `[title, text, done, failed]` (`SummaryTitle`/`SummaryText` ordinals);
 /// returns the album, or null when there is no summary.
 extern "system" fn summary(env: JNIEnv, _: JClass, h: jlong, out: JIntArray) -> jstring {
-    let Some(s) = with(h, |t| t.summary()).flatten() else { return std::ptr::null_mut() };
-    let title = match s.title {
-        SummaryTitle::Failed => 0,
-        SummaryTitle::Album => 1,
-        SummaryTitle::Downloaded => 2,
-    };
-    let text = match s.text {
-        SummaryText::None => 0,
-        SummaryText::SomeFailed => 1,
-        SummaryText::TryAgain => 2,
-    };
-    if env.set_int_array_region(&out, 0, &[title, text, s.done, s.failed]).is_err() {
-        return std::ptr::null_mut();
-    }
-    java_string(&env, &s.label)
+    nori_core::door::door(|| {
+        let Some(s) = with(h, |t| t.summary()).flatten() else { return std::ptr::null_mut() };
+        let title = match s.title {
+            SummaryTitle::Failed => 0,
+            SummaryTitle::Album => 1,
+            SummaryTitle::Downloaded => 2,
+        };
+        let text = match s.text {
+            SummaryText::None => 0,
+            SummaryText::SomeFailed => 1,
+            SummaryText::TryAgain => 2,
+        };
+        if env.set_int_array_region(&out, 0, &[title, text, s.done, s.failed]).is_err() {
+            return std::ptr::null_mut();
+        }
+        java_string(&env, &s.label)
+    })
 }
 
 /// A song's row: returns its artist; `out` gets `[running, percent, speed_bps, eta_s]`.
 extern "system" fn row(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString, out: JLongArray) -> jstring {
-    // Copied out first, as in `notice_facts`.
-    let row = |id: &nori_core::ItemKey| {
-        with(h, |t| {
-            let (artist, facts) = t.row(id);
-            (facts, artist.to_string())
-        })
-        .unwrap_or_default()
-    };
-    let Some((facts, artist)) = with_key(&env, &source, &id, row) else {
-        return std::ptr::null_mut();
-    };
-    let f = facts.map_or([0, 0, 0, 0], |f| [1, f.percent as jlong, f.speed_bps, f.eta_s]);
-    if env.set_long_array_region(&out, 0, &f).is_err() {
-        return std::ptr::null_mut();
-    }
-    java_string(&env, &artist)
+    nori_core::door::door(|| {
+        // Copied out first, as in `notice_facts`.
+        let row = |id: &nori_core::ItemKey| {
+            with(h, |t| {
+                let (artist, facts) = t.row(id);
+                (facts, artist.to_string())
+            })
+            .unwrap_or_default()
+        };
+        let Some((facts, artist)) = with_key(&env, &source, &id, row) else {
+            return std::ptr::null_mut();
+        };
+        let f = facts.map_or([0, 0, 0, 0], |f| [1, f.percent as jlong, f.speed_bps, f.eta_s]);
+        if env.set_long_array_region(&out, 0, &f).is_err() {
+            return std::ptr::null_mut();
+        }
+        java_string(&env, &artist)
+    })
 }
 
 /// The batch's speed (bytes/s) and seconds left, into `out`.
 extern "system" fn speed_eta(env: JNIEnv, _: JClass, h: jlong, out: JLongArray) {
-    let (speed, eta) = with(h, Tracker::speed_eta).unwrap_or((0, -1));
-    let _ = env.set_long_array_region(&out, 0, &[speed, eta]);
+    nori_core::door::door(|| {
+        let (speed, eta) = with(h, Tracker::speed_eta).unwrap_or((0, -1));
+        let _ = env.set_long_array_region(&out, 0, &[speed, eta]);
+    })
 }

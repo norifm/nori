@@ -59,13 +59,15 @@ fn rules_json(r: &ProfileRules) -> Value {
 /// to free ([`rules_json`]); NULL with no session.
 #[no_mangle]
 pub extern "C" fn nori_ios_rules() -> *mut c_char {
-    with_session(|s|  {
-        let mut rules = s.rules();
-        if let Some(c) = s.remote().and_then(|r| r.jam_controls()) {
-            rules.asks = c.asks;
-        }
-        owned(&rules_json(&rules))
-    }).unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        with_session(|s|  {
+            let mut rules = s.rules();
+            if let Some(c) = s.remote().and_then(|r| r.jam_controls()) {
+                rules.asks = c.asks;
+            }
+            owned(&rules_json(&rules))
+        }).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 fn listening_code(l: Listening) -> u8 {
@@ -108,9 +110,11 @@ fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
 /// The jam this iPod is a guest in, as JSON to free ([`jam_json`]); NULL in none.
 #[no_mangle]
 pub extern "C" fn nori_ios_jam() -> *mut c_char {
-    with_session(|s| s.remote().filter(|_| s.guest).and_then(|r| r.jam_view().map(|v| owned(&jam_json(&v, r.jam_controls())))))
-        .flatten()
-        .unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        with_session(|s| s.remote().filter(|_| s.guest).and_then(|r| r.jam_view().map(|v| owned(&jam_json(&v, r.jam_controls())))))
+            .flatten()
+            .unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Joins the jam invite `link` is to, its guest profile named `name`, on a thread of its own: a
@@ -120,39 +124,43 @@ pub extern "C" fn nori_ios_jam() -> *mut c_char {
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_jam_join(link: *const c_char, name: *const c_char) -> i32 {
-    let (link, name) = (c_text(link).trim().to_string(), c_text(name));
-    if !nori_core::remote::is_invite(&link) {
-        return JOIN_NOT_AN_INVITE;
-    }
-    let Some((app, remote, transport)) = with_session(|s| (s.core.session.clone(), s.remote(), s.client.transport())) else { return JOIN_CLOSED };
-    match nori_core::remote::own_invite(app.settings.clone(), remote.clone(), link.clone()) {
-        Some(nori_core::remote::JamJoin::Own) => return JOIN_OWN,
-        Some(_) => return JOIN_ENDED,
-        None => {}
-    }
-    nori_host::spawn("nori-ios-jam-join", move || match nori_host::jam_join(transport, &app.settings, link, DEVICE_NAME, remote) {
-        Ok(pass) => {
-            nori_host::jam_joined(&app.settings, pass, &name);
-            report(REPORT_JAM_JOINED, JAM_JOINED, 0, "");
+    nori_core::door::door(|| {
+        let (link, name) = (c_text(link).trim().to_string(), c_text(name));
+        if !nori_core::remote::is_invite(&link) {
+            return JOIN_NOT_AN_INVITE;
         }
-        Err(nori_host::JoinError::Own) => report(REPORT_JAM_JOINED, JAM_OWN, 0, ""),
-        Err(nori_host::JoinError::Ended) => report(REPORT_JAM_JOINED, JAM_ENDED, 0, ""),
-        Err(nori_host::JoinError::Failed(e)) => {
-            let (kind, code, detail) = join_failure(e);
-            report(REPORT_JAM_JOINED, kind, code, &detail.unwrap_or_default());
+        let Some((app, remote, transport)) = with_session(|s| (s.core.session.clone(), s.remote(), s.client.transport())) else { return JOIN_CLOSED };
+        match nori_core::remote::own_invite(app.settings.clone(), remote.clone(), link.clone()) {
+            Some(nori_core::remote::JamJoin::Own) => return JOIN_OWN,
+            Some(_) => return JOIN_ENDED,
+            None => {}
         }
-    });
-    JOIN_STARTED
+        nori_host::spawn("nori-ios-jam-join", move || match nori_host::jam_join(transport, &app.settings, link, DEVICE_NAME, remote) {
+            Ok(pass) => {
+                nori_host::jam_joined(&app.settings, pass, &name);
+                report(REPORT_JAM_JOINED, JAM_JOINED, 0, "");
+            }
+            Err(nori_host::JoinError::Own) => report(REPORT_JAM_JOINED, JAM_OWN, 0, ""),
+            Err(nori_host::JoinError::Ended) => report(REPORT_JAM_JOINED, JAM_ENDED, 0, ""),
+            Err(nori_host::JoinError::Failed(e)) => {
+                let (kind, code, detail) = join_failure(e);
+                report(REPORT_JAM_JOINED, kind, code, &detail.unwrap_or_default());
+            }
+        });
+        JOIN_STARTED
+    })
 }
 
 /// Leaves the jam this guest is in, at once (the relay is told on the way); a `REPORT_JAM_LEFT`.
 #[no_mangle]
 pub extern "C" fn nori_ios_jam_leave() {
-    let Some(remote) = with_session(|s| s.remote()) else { return };
-    if let Some(r) = remote {
-        r.jam_leave();
-    }
-    left(None);
+    nori_core::door::door(|| {
+        let Some(remote) = with_session(|s| s.remote()) else { return };
+        if let Some(r) = remote {
+            r.jam_leave();
+        }
+        left(None);
+    })
 }
 
 /// Drops the guest profile, and reports `REPORT_JAM_LEFT`: flag 1 when there is a profile to open, index
@@ -167,9 +175,11 @@ pub(crate) fn left(ended: Option<Option<String>>) {
 /// Listens along (`on` 1: the host's music plays here, in step), or only shows the jam.
 #[no_mangle]
 pub extern "C" fn nori_ios_jam_listen(on: i32) {
-    if let Some(r) = with_session(|s| s.remote()).flatten() {
-        r.listen(on != 0);
-    }
+    nori_core::door::door(|| {
+        if let Some(r) = with_session(|s| s.remote()).flatten() {
+            r.listen(on != 0);
+        }
+    })
 }
 
 #[cfg(test)]

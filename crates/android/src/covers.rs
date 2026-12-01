@@ -358,31 +358,37 @@ const POWERVR_VULKAN: &str = "/vendor/lib64/hw/vulkan.powervr.so";
 
 /// `nori_covers::hardware_bitmaps` on this device's GPU; `platform`: Android 9 or later.
 extern "system" fn hardware_bitmaps(platform: jboolean) -> jboolean {
-    let gpu = if std::path::Path::new(POWERVR_VULKAN).exists() { nori_covers::Gpu::PowerVr } else { nori_covers::Gpu::Other };
-    nori_covers::hardware_bitmaps(platform != 0, gpu) as jboolean
+    nori_core::door::door(|| {
+        let gpu = if std::path::Path::new(POWERVR_VULKAN).exists() { nori_covers::Gpu::PowerVr } else { nori_covers::Gpu::Other };
+        nori_covers::hardware_bitmaps(platform != 0, gpu) as jboolean
+    })
 }
 
 /// A loader fetching through `net` (a `CoverNet` handle from `uniffiCloneHandle()`, taken over) with a
 /// disk cache in `dir` of at most `disk_bytes`, its covers hardware Bitmaps with `hardware`
 /// ([`hardware_bitmaps`]). Cheap: nothing is read until the first request. 0 when the Java side is missing.
 extern "system" fn open(env: JNIEnv, _: JClass, net: jlong, dir: JString, disk_bytes: jlong, hardware: jboolean, rgb565: jboolean) -> jlong {
-    // SAFETY: Kotlin passes `CoverNet.uniffiCloneHandle()`, once.
-    let net = unsafe { crate::uniffi_object::<CoverNet>(net) };
-    if JAVA.get().is_none() {
-        return 0;
-    }
-    let Some(dir) = with_str(&env, &dir, |d| PathBuf::from(d)) else { return 0 };
-    let config = Config { disk_bytes: disk_bytes.max(0) as u64, memory_bytes: 0, ..Config::new(dir) };
-    let paint = Bitmaps { hardware: hardware != 0, rgb565: rgb565 != 0, idle: Mutex::new(Vec::new()), colours: Mutex::new(Vec::new()) };
-    Box::into_raw(Box::new(Loader::with_paint(config, net, paint))) as jlong
+    nori_core::door::door(|| {
+        // SAFETY: Kotlin passes `CoverNet.uniffiCloneHandle()`, once.
+        let net = unsafe { crate::uniffi_object::<CoverNet>(net) };
+        if JAVA.get().is_none() {
+            return 0;
+        }
+        let Some(dir) = with_str(&env, &dir, |d| PathBuf::from(d)) else { return 0 };
+        let config = Config { disk_bytes: disk_bytes.max(0) as u64, memory_bytes: 0, ..Config::new(dir) };
+        let paint = Bitmaps { hardware: hardware != 0, rgb565: rgb565 != 0, idle: Mutex::new(Vec::new()), colours: Mutex::new(Vec::new()) };
+        Box::into_raw(Box::new(Loader::with_paint(config, net, paint))) as jlong
+    })
 }
 
 /// Stops the loader after current work; pending waiters get `CLOSED`.
 extern "system" fn close(_: JNIEnv, _: JClass, h: jlong) {
-    if h != 0 {
-        // SAFETY: `h` came from `open` and Kotlin closes it once.
-        drop(unsafe { Box::from_raw(h as *mut Covers) });
-    }
+    nori_core::door::door(|| {
+        if h != 0 {
+            // SAFETY: `h` came from `open` and Kotlin closes it once.
+            drop(unsafe { Box::from_raw(h as *mut Covers) });
+        }
+    })
 }
 
 /// Requests the cover at `url` filling `width` x `height` (0 x 0: natural size, at most 2048 a side), with
@@ -393,18 +399,20 @@ extern "system" fn close(_: JNIEnv, _: JClass, h: jlong) {
 /// 0 when there is no loader.
 #[allow(clippy::too_many_arguments)]
 extern "system" fn request(mut env: JNIEnv, _: JClass, h: jlong, url: JString, stand_ins: JObjectArray, width: jint, height: jint, kept: jboolean, waiter: JObject) -> jlong {
-    let Some(loader) = loader(h) else { return 0 };
-    let Ok(waiter) = env.new_global_ref(&waiter) else { return 0 };
-    let (w, h) = (width.max(0) as u32, height.max(0) as u32);
-    let stand_ins = strings(&mut env, &stand_ins);
-    let ticket = with_str(&env, &url, |url| {
-        if kept != 0 {
-            loader.request_kept(url, w, h, move |r| deliver(&waiter, r, Shown::Own))
-        } else {
-            loader.request_standing_in(url, &stand_ins, w, h, move |r, shown| deliver(&waiter, r, shown))
-        }
-    });
-    ticket.map_or(0, |t| Box::into_raw(Box::new(t)) as jlong)
+    nori_core::door::door(|| {
+        let Some(loader) = loader(h) else { return 0 };
+        let Ok(waiter) = env.new_global_ref(&waiter) else { return 0 };
+        let (w, h) = (width.max(0) as u32, height.max(0) as u32);
+        let stand_ins = strings(&mut env, &stand_ins);
+        let ticket = with_str(&env, &url, |url| {
+            if kept != 0 {
+                loader.request_kept(url, w, h, move |r| deliver(&waiter, r, Shown::Own))
+            } else {
+                loader.request_standing_in(url, &stand_ins, w, h, move |r, shown| deliver(&waiter, r, shown))
+            }
+        });
+        ticket.map_or(0, |t| Box::into_raw(Box::new(t)) as jlong)
+    })
 }
 
 /// The strings of `array`, none for null.
@@ -427,65 +435,81 @@ fn strings(env: &mut JNIEnv, array: &JObjectArray) -> Vec<String> {
 /// pixels kept of address `i` (the cover's own first), 0 for none ([`nori_covers::stand_in`]); -1 for
 /// none. `@FastNative`: reads the array and returns.
 extern "system" fn stand_in(env: JNIEnv, _: JClass, kept: JLongArray) -> jint {
-    let n = env.get_array_length(&kept).unwrap_or(0).max(0) as usize;
-    let mut areas = vec![0i64; n];
-    if env.get_long_array_region(&kept, 0, &mut areas).is_err() {
-        return -1;
-    }
-    let areas: Vec<u64> = areas.into_iter().map(|a| a.max(0) as u64).collect();
-    nori_covers::stand_in(&areas).map_or(-1, |i| i as jint)
+    nori_core::door::door(|| {
+        let n = env.get_array_length(&kept).unwrap_or(0).max(0) as usize;
+        let mut areas = vec![0i64; n];
+        if env.get_long_array_region(&kept, 0, &mut areas).is_err() {
+            return -1;
+        }
+        let areas: Vec<u64> = areas.into_iter().map(|a| a.max(0) as u64).collect();
+        nori_covers::stand_in(&areas).map_or(-1, |i| i as jint)
+    })
 }
 
 /// Releases a request's ticket. A callback already in flight may still arrive; Kotlin ignores it
 /// (`CoverLoader.Request`). `@FastNative`: never waits.
 extern "system" fn cancel(_: JNIEnv, _: JClass, ticket: jlong) {
-    if ticket != 0 {
-        // SAFETY: `ticket` came from `request` and Kotlin hands each back once.
-        drop(unsafe { Box::from_raw(ticket as *mut Ticket) });
-    }
+    nori_core::door::door(|| {
+        if ticket != 0 {
+            // SAFETY: `ticket` came from `request` and Kotlin hands each back once.
+            drop(unsafe { Box::from_raw(ticket as *mut Ticket) });
+        }
+    })
 }
 
 /// `covers::is_provider_cover`, per list row: `@FastNative`, copies the string once.
 extern "system" fn is_provider(env: JNIEnv, _: JClass, url: JString) -> jboolean {
-    with_str(&env, &url, nori_core::covers::is_provider_cover).unwrap_or(false) as jboolean
+    nori_core::door::door(|| {
+        with_str(&env, &url, nori_core::covers::is_provider_cover).unwrap_or(false) as jboolean
+    })
 }
 
 /// Fetches `url` to disk without decoding (a download's covers).
 extern "system" fn warm(env: JNIEnv, _: JClass, h: jlong, url: JString) {
-    if let Some(loader) = loader(h) {
-        with_str(&env, &url, |url| loader.warm(url));
-    }
+    nori_core::door::door(|| {
+        if let Some(loader) = loader(h) {
+            with_str(&env, &url, |url| loader.warm(url));
+        }
+    })
 }
 
 /// The first eight bytes of `Loader::key`: one cover through any address or token, for the app's memory
 /// caches. `@FastNative`; without a loader, the key of the URL as it is.
 extern "system" fn key(env: JNIEnv, _: JClass, h: jlong, url: JString) -> jlong {
-    let key = with_str(&env, &url, |url| match loader(h) {
-        Some(loader) => loader.key(url),
-        None => nori_covers::Key::of(&nori_core::covers::CoverNet::default(), url),
-    });
-    key.map_or(0, |k| i64::from_be_bytes(k.0[..8].try_into().expect("16 bytes")))
+    nori_core::door::door(|| {
+        let key = with_str(&env, &url, |url| match loader(h) {
+            Some(loader) => loader.key(url),
+            None => nori_covers::Key::of(&nori_core::covers::CoverNet::default(), url),
+        });
+        key.map_or(0, |k| i64::from_be_bytes(k.0[..8].try_into().expect("16 bytes")))
+    })
 }
 
 /// `Loader::trim`: idle threads end, and reused Bitmaps, buffers and provider files are freed (low memory).
 extern "system" fn rest(_: JNIEnv, _: JClass, h: jlong) {
-    if let Some(loader) = loader(h) {
-        loader.trim();
-    }
+    nori_core::door::door(|| {
+        if let Some(loader) = loader(h) {
+            loader.trim();
+        }
+    })
 }
 
 /// `Loader::show`: whether any app screen is visible; hidden, the loader rests.
 extern "system" fn show(_: JNIEnv, _: JClass, h: jlong, shown: jboolean) {
-    if let Some(loader) = loader(h) {
-        loader.show(shown != 0);
-    }
+    nori_core::door::door(|| {
+        if let Some(loader) = loader(h) {
+            loader.show(shown != 0);
+        }
+    })
 }
 
 /// Deletes the disk cache. Off the main thread.
 extern "system" fn clear(_: JNIEnv, _: JClass, h: jlong) {
-    if let Some(d) = loader(h).and_then(Loader::disk) {
-        d.clear();
-    }
+    nori_core::door::door(|| {
+        if let Some(d) = loader(h).and_then(Loader::disk) {
+            d.clear();
+        }
+    })
 }
 
 /// Reusable buffers for [`colours`].
@@ -508,47 +532,49 @@ const BLACK: jint = 4;
 /// Returns the bits written; 0 for no cover. May hit the network without `kept`: off the main thread.
 #[allow(clippy::too_many_arguments)]
 extern "system" fn colours(env: JNIEnv, _: JClass, h: jlong, url: JString, side: jint, kept: jboolean, out: JIntArray, wash: JObject, black: JIntArray) -> jint {
-    let Some(loader) = loader(h) else { return 0 };
-    let mut c = loader.paint().colours.lock().pop().unwrap_or_default();
-    // Unwinding out of a JNI native aborts the app.
-    let answer = panic::catch_unwind(AssertUnwindSafe(|| {
-        let read = with_str(&env, &url, |url| if kept != 0 { loader.kept(url, &mut c.bytes) } else { loader.read(url, &mut c.bytes).is_ok() });
-        if read != Some(true) {
-            return 0;
+    nori_core::door::door(|| {
+        let Some(loader) = loader(h) else { return 0 };
+        let mut c = loader.paint().colours.lock().pop().unwrap_or_default();
+        // Unwinding out of a JNI native aborts the app.
+        let answer = panic::catch_unwind(AssertUnwindSafe(|| {
+            let read = with_str(&env, &url, |url| if kept != 0 { loader.kept(url, &mut c.bytes) } else { loader.read(url, &mut c.bytes).is_ok() });
+            if read != Some(true) {
+                return 0;
+            }
+            let Ok(head) = nori_covers::header(&c.bytes) else { return 0 };
+            let k = (side.max(1) as f64 / head.width.max(head.height) as f64).min(1.0);
+            let (w, h) = (((head.width as f64 * k).round() as usize).max(1), ((head.height as f64 * k).round() as usize).max(1));
+            c.rgba.reserve_exact((w * h * 4).saturating_sub(c.rgba.len()));
+            c.rgba.resize(w * h * 4, 0);
+            if c.decoder.decode_into(&c.bytes, Target { px: &mut c.rgba, width: w, height: h, stride: w * 4 }, Alpha::Straight).is_err() {
+                return 0;
+            }
+            c.argb.clear();
+            c.argb.reserve_exact(w * h);
+            c.argb.extend(c.rgba.as_chunks::<4>().0.iter().map(|p| u32::from(p[3]) << 24 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])));
+            let mut answer = 0;
+            if !out.is_null() {
+                answer |= match crate::look::page(&env, &c.argb, w, h, false, &out, &wash) {
+                    0 => 0,
+                    1 => PLAIN,
+                    _ => PLAIN | WASH,
+                };
+            }
+            if !black.is_null() && crate::look::page(&env, &c.argb, w, h, true, &black, &JObject::null()) != 0 {
+                answer |= BLACK;
+            }
+            answer
+        }))
+        .unwrap_or_else(|_| {
+            c = Colours::default();
+            0
+        });
+        if c.bytes.capacity() > KEEP_BYTES {
+            c.bytes = Vec::new();
         }
-        let Ok(head) = nori_covers::header(&c.bytes) else { return 0 };
-        let k = (side.max(1) as f64 / head.width.max(head.height) as f64).min(1.0);
-        let (w, h) = (((head.width as f64 * k).round() as usize).max(1), ((head.height as f64 * k).round() as usize).max(1));
-        c.rgba.reserve_exact((w * h * 4).saturating_sub(c.rgba.len()));
-        c.rgba.resize(w * h * 4, 0);
-        if c.decoder.decode_into(&c.bytes, Target { px: &mut c.rgba, width: w, height: h, stride: w * 4 }, Alpha::Straight).is_err() {
-            return 0;
-        }
-        c.argb.clear();
-        c.argb.reserve_exact(w * h);
-        c.argb.extend(c.rgba.as_chunks::<4>().0.iter().map(|p| u32::from(p[3]) << 24 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])));
-        let mut answer = 0;
-        if !out.is_null() {
-            answer |= match crate::look::page(&env, &c.argb, w, h, false, &out, &wash) {
-                0 => 0,
-                1 => PLAIN,
-                _ => PLAIN | WASH,
-            };
-        }
-        if !black.is_null() && crate::look::page(&env, &c.argb, w, h, true, &black, &JObject::null()) != 0 {
-            answer |= BLACK;
-        }
+        loader.paint().colours.lock().push(c);
         answer
-    }))
-    .unwrap_or_else(|_| {
-        c = Colours::default();
-        0
-    });
-    if c.bytes.capacity() > KEEP_BYTES {
-        c.bytes = Vec::new();
-    }
-    loader.paint().colours.lock().push(c);
-    answer
+    })
 }
 
 /// Decoder state reused by [`decode_file`].
@@ -566,9 +592,11 @@ thread_local! {
 /// Decodes the file at `path` into `bitmap` (mutable software ARGB_8888/RGB_565), for the debug build's
 /// `coverbench`. Not on the main thread.
 extern "system" fn decode_file(mut env: JNIEnv, _: JClass, path: JString, bitmap: JObject, idct: jboolean) -> jint {
-    panic::catch_unwind(AssertUnwindSafe(|| decode_kept(&mut env, &path, &bitmap, idct))).unwrap_or_else(|_| {
-        KEPT.replace(Kept { decoder: Decoder::new(), rgba: Vec::new(), bytes: Vec::new() });
-        BROKEN
+    nori_core::door::door(|| {
+        panic::catch_unwind(AssertUnwindSafe(|| decode_kept(&mut env, &path, &bitmap, idct))).unwrap_or_else(|_| {
+            KEPT.replace(Kept { decoder: Decoder::new(), rgba: Vec::new(), bytes: Vec::new() });
+            BROKEN
+        })
     })
 }
 

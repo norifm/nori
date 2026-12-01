@@ -1499,95 +1499,111 @@ fn player(h: jlong) -> Option<Arc<Player>> {
 /// Everything the engine asks of the platform goes to `bridge`, the player's own. `sdk`: API level;
 /// `float`: high quality output; `memory_mb`: the app's memory class. 0 when the Java side is missing.
 extern "system" fn create(env: JNIEnv, _: JClass, bridge: JObject, current: jlong, analyses: jlong, sdk: jint, float: jboolean, memory_mb: jint) -> jlong {
-    // SAFETY: Kotlin passes `CurrentClient.uniffiCloneHandle()`, once.
-    let current: Arc<CurrentClient> = unsafe { crate::uniffi_object(current) };
-    let Some(measuring) = crate::measure::measuring(analyses) else { return 0 };
-    let (analyses, queue) = (measuring.analyses.clone(), measuring.session.clone());
-    if JAVA.get().is_none() {
-        return 0;
-    }
-    let Ok(bridge) = env.new_global_ref(&bridge).map(Bridge::new) else { return 0 };
-    let shared = Arc::new(Shared::default());
-    let quiet = Arc::new(Quiet::new());
-    let output = TrackOutput::new(Box::new(JavaOpener { bridge: bridge.clone(), quiet: quiet.clone(), sdk }), float != 0, shared.clone());
-    let stations = Arc::new(Mutex::new(Vec::new()));
-    let ahead = Ahead::new();
-    let library = AndroidLibrary { bridge: bridge.clone(), queue: queue.clone(), current: current.clone(), analyses: analyses.clone(), stations: stations.clone(), ahead: ahead.clone() };
-    let sound = queue.settings.current().map(|p| settings(&p, queue.settings.layer())).unwrap_or_default();
-    let watch = Some(nori_engine::watch::Watcher(Arc::new(PerfWatch { current: current.clone(), bridge: bridge.clone() })));
-    let config = Config { memory_mb: memory_mb.max(16) as u32, settings: sound, watch, platform: nori_player::decode::Platform { aac: crate::mediacodec::platform_aac(), later: None }, ..Config::default() };
-    let events = Arc::new(Events { bridge: bridge.clone(), queue: Mutex::default(), signalled: AtomicBool::new(false), text: Mutex::default(), jumps: AtomicI64::new(0) });
-    let tell = events.clone();
-    let offload = Arc::new(OffloadEvents::default());
-    let can_offload = JAVA.get().is_some_and(|j| j.offload.is_some()) && sdk >= 29;
-    let offloaded: Option<Box<dyn OffloadOutput>> = can_offload.then(|| Box::new(JavaOffload::new(bridge.clone(), offload.clone(), quiet.clone())) as Box<dyn OffloadOutput>);
-    log(&format!("the engine starts: API {sdk}, {} output, {} MB of memory, offload {}", if float != 0 { "float" } else { "16-bit" }, config.memory_mb, if can_offload { "possible" } else { "not on this Android" }));
-    let app = CoreApp::new(queue.clone(), analyses.clone()).bridging();
-    let engine = Engine::start(library, app, CoreQueue(queue.clone()), Box::new(output), offloaded, config, move |e| tell.push(e));
-    engine.ask_focus_of(Box::new(PlatformFocus(bridge.clone())));
-    PLAYERS.add(Arc::new(Player { engine, bridge, shared, events, offload, stations, jumped: Mutex::new(None), looked_ms: AtomicI64::new(i64::MIN / 2), quiet, ahead, analyses, queue, current, sdk, float: float != 0 }))
+    nori_core::door::door(|| {
+        // SAFETY: Kotlin passes `CurrentClient.uniffiCloneHandle()`, once.
+        let current: Arc<CurrentClient> = unsafe { crate::uniffi_object(current) };
+        let Some(measuring) = crate::measure::measuring(analyses) else { return 0 };
+        let (analyses, queue) = (measuring.analyses.clone(), measuring.session.clone());
+        if JAVA.get().is_none() {
+            return 0;
+        }
+        let Ok(bridge) = env.new_global_ref(&bridge).map(Bridge::new) else { return 0 };
+        let shared = Arc::new(Shared::default());
+        let quiet = Arc::new(Quiet::new());
+        let output = TrackOutput::new(Box::new(JavaOpener { bridge: bridge.clone(), quiet: quiet.clone(), sdk }), float != 0, shared.clone());
+        let stations = Arc::new(Mutex::new(Vec::new()));
+        let ahead = Ahead::new();
+        let library = AndroidLibrary { bridge: bridge.clone(), queue: queue.clone(), current: current.clone(), analyses: analyses.clone(), stations: stations.clone(), ahead: ahead.clone() };
+        let sound = queue.settings.current().map(|p| settings(&p, queue.settings.layer())).unwrap_or_default();
+        let watch = Some(nori_engine::watch::Watcher(Arc::new(PerfWatch { current: current.clone(), bridge: bridge.clone() })));
+        let config = Config { memory_mb: memory_mb.max(16) as u32, settings: sound, watch, platform: nori_player::decode::Platform { aac: crate::mediacodec::platform_aac(), later: None }, ..Config::default() };
+        let events = Arc::new(Events { bridge: bridge.clone(), queue: Mutex::default(), signalled: AtomicBool::new(false), text: Mutex::default(), jumps: AtomicI64::new(0) });
+        let tell = events.clone();
+        let offload = Arc::new(OffloadEvents::default());
+        let can_offload = JAVA.get().is_some_and(|j| j.offload.is_some()) && sdk >= 29;
+        let offloaded: Option<Box<dyn OffloadOutput>> = can_offload.then(|| Box::new(JavaOffload::new(bridge.clone(), offload.clone(), quiet.clone())) as Box<dyn OffloadOutput>);
+        log(&format!("the engine starts: API {sdk}, {} output, {} MB of memory, offload {}", if float != 0 { "float" } else { "16-bit" }, config.memory_mb, if can_offload { "possible" } else { "not on this Android" }));
+        let app = CoreApp::new(queue.clone(), analyses.clone()).bridging();
+        let engine = Engine::start(library, app, CoreQueue(queue.clone()), Box::new(output), offloaded, config, move |e| tell.push(e));
+        engine.ask_focus_of(Box::new(PlatformFocus(bridge.clone())));
+        PLAYERS.add(Arc::new(Player { engine, bridge, shared, events, offload, stations, jumped: Mutex::new(None), looked_ms: AtomicI64::new(i64::MIN / 2), quiet, ahead, analyses, queue, current, sdk, float: float != 0 }))
+    })
 }
 
 /// Unregisters the player and stops it on a thread of its own (stopping joins engine threads, and media3
 /// calls this on the main thread).
 extern "system" fn destroy(_: JNIEnv, _: JClass, h: jlong) {
-    if let Some(p) = PLAYERS.remove(h) {
-        // Stop this player's own fetch-ahead (a newer player keeps its own).
-        p.ahead.ask(Arc::new(Media3Cache(p.bridge.clone())), Arc::new(AheadBytes(p.bridge.clone())), Vec::new(), None);
-        // If the thread fails to start, the closure drops `p` here instead.
-        let _ = std::thread::Builder::new().name("nori-release".into()).spawn(move || drop(p));
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = PLAYERS.remove(h) {
+            // Stop this player's own fetch-ahead (a newer player keeps its own).
+            p.ahead.ask(Arc::new(Media3Cache(p.bridge.clone())), Arc::new(AheadBytes(p.bridge.clone())), Vec::new(), None);
+            // If the thread fails to start, the closure drops `p` here instead.
+            let _ = std::thread::Builder::new().name("nori-release".into()).spawn(move || drop(p));
+        }
+    })
 }
 
 /// A seek, skip or tap (`Engine::go_to`). Returns the jump number song events carry ([`event_jumps`]);
 /// 0 when nothing was sent.
 extern "system" fn go_to(h: jlong, index: jint, ms: jlong, skip: jboolean) -> jlong {
-    let (Some(p), Ok(i)) = (player(h), usize::try_from(index)) else { return 0 };
-    log(&format!("to song {i} at {} ms, playing or not as it was", ms.max(0)));
-    *p.jumped.lock() = Some((ms.max(0), Instant::now()));
-    let jump = if skip != 0 { p.engine.skip_to(i, ms.max(0)) } else { p.engine.go_to(i, ms.max(0)) };
-    jump as jlong
+    nori_core::door::door(|| {
+        let (Some(p), Ok(i)) = (player(h), usize::try_from(index)) else { return 0 };
+        log(&format!("to song {i} at {} ms, playing or not as it was", ms.max(0)));
+        *p.jumped.lock() = Some((ms.max(0), Instant::now()));
+        let jump = if skip != 0 { p.engine.skip_to(i, ms.max(0)) } else { p.engine.go_to(i, ms.max(0)) };
+        jump as jlong
+    })
 }
 
 /// Sleep timer's "end of song".
 extern "system" fn pause_at_end(h: jlong, on: jboolean) {
-    if let Some(p) = player(h) {
-        p.engine.pause_at_end(on != 0);
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.pause_at_end(on != 0);
+        }
+    })
 }
 
 extern "system" fn play(h: jlong) {
-    if let Some(p) = player(h) {
-        p.engine.play();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.play();
+        }
+    })
 }
 
 extern "system" fn pause(h: jlong) {
-    if let Some(p) = player(h) {
-        p.engine.pause();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.pause();
+        }
+    })
 }
 
 /// Audio becoming noisy (headphones unplugged): pause without a fade.
 extern "system" fn pause_now(h: jlong) {
-    if let Some(p) = player(h) {
-        log("headphones gone: pause at once");
-        p.engine.pause_now();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            log("headphones gone: pause at once");
+            p.engine.pause_now();
+        }
+    })
 }
 
 /// The system's audio focus changed: 0 lost, 1 lost for a while, 2 another sound over it, 3 gained.
 extern "system" fn focus(h: jlong, change: jint) {
-    let change = match change {
-        0 => Focus::Lost,
-        1 => Focus::LostTransient,
-        2 => Focus::Duck,
-        3 => Focus::Gained,
-        _ => return,
-    };
-    if let Some(p) = player(h) {
-        p.engine.focus(change);
-    }
+    nori_core::door::door(|| {
+        let change = match change {
+            0 => Focus::Lost,
+            1 => Focus::LostTransient,
+            2 => Focus::Duck,
+            3 => Focus::Gained,
+            _ => return,
+        };
+        if let Some(p) = player(h) {
+            p.engine.focus(change);
+        }
+    })
 }
 
 /// `RustBridge.focus`: the player's AudioManager focus, asked for (true; whether granted) or given back.
@@ -1612,86 +1628,108 @@ impl nori_engine::FocusRequest for PlatformFocus {
 
 /// The music moved to another device: the output goes now.
 extern "system" fn release_now(h: jlong) {
-    if let Some(p) = player(h) {
-        p.engine.release_now();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.release_now();
+        }
+    })
 }
 
 extern "system" fn queue_changed(h: jlong) {
-    if let Some(p) = player(h) {
-        p.engine.queue_changed();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.queue_changed();
+        }
+    })
 }
 
 extern "system" fn set_repeat(h: jlong, mode: jint) {
-    if let Some(p) = player(h) {
-        p.engine.set_repeat(mode.clamp(0, 2) as u8);
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.set_repeat(mode.clamp(0, 2) as u8);
+        }
+    })
 }
 
 extern "system" fn replan(h: jlong) {
-    if let Some(p) = player(h) {
-        p.engine.replan();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.replan();
+        }
+    })
 }
 
 extern "system" fn gain_changed(h: jlong) {
-    if let Some(p) = player(h) {
-        p.engine.gain_changed();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.gain_changed();
+        }
+    })
 }
 
 /// A sound page is being tuned (`rules::sound_tuning`) or no longer: the track is kept shallow while it is.
 extern "system" fn set_shallow(h: jlong, on: jboolean) {
-    if let Some(p) = player(h) {
-        p.engine.set_shallow(on != 0);
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.set_shallow(on != 0);
+        }
+    })
 }
 
 /// Whether a plugin's sound stage reads the volume now: the platform tells it then ([`set_volume`]).
 extern "system" fn apply_settings(h: jlong) -> jboolean {
-    let Some(p) = player(h) else { return 0 };
-    let Some(prefs) = p.queue.settings.current() else { return 0 };
-    let s = settings(&prefs, p.queue.settings.layer());
-    let reads = !s.stages.is_empty();
-    p.engine.set_settings(s);
-    reads as jboolean
+    nori_core::door::door(|| {
+        let Some(p) = player(h) else { return 0 };
+        let Some(prefs) = p.queue.settings.current() else { return 0 };
+        let s = settings(&prefs, p.queue.settings.layer());
+        let reads = !s.stages.is_empty();
+        p.engine.set_settings(s);
+        reads as jboolean
+    })
 }
 
 /// The media volume, 0 to 1, for plugins' sound stages.
 extern "system" fn set_volume(h: jlong, level: jfloat) {
-    if let Some(p) = player(h) {
-        p.engine.set_volume(level);
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.set_volume(level);
+        }
+    })
 }
 
 /// Current playback position: the engine's reading extrapolated, or a pending jump's target.
 extern "system" fn position_ms(h: jlong) -> jlong {
-    let Some(p) = player(h) else { return 0 };
-    // Read in place: called every frame, and a status copy clones the song id.
-    let (at, switching, now) = p.engine.status_with(|s| (s.at, s.switching, s.position_now()));
-    p.shown_place(at, switching, now)
+    nori_core::door::door(|| {
+        let Some(p) = player(h) else { return 0 };
+        // Read in place: called every frame, and a status copy clones the song id.
+        let (at, switching, now) = p.engine.status_with(|s| (s.at, s.switching, s.position_now()));
+        p.shown_place(at, switching, now)
+    })
 }
 
 /// [`position_ms`] for the seek bar of queue index `index`; -1 when the engine is on another song. Asks
 /// the engine to re-read its output when the reading is stale (`Status::screen_now`).
 pub(crate) extern "system" fn shown_ms(h: jlong, index: jint) -> jlong {
-    let Some(p) = player(h) else { return -1 };
-    let (song, at, switching, (now, stale)) = p.engine.status_with(|s| (s.index, s.at, s.switching, s.screen_now()));
-    if song.is_none_or(|i| i as jint != index) {
-        return -1;
-    }
-    if stale {
-        look_now(&p);
-    }
-    p.shown_place(at, switching, now)
+    nori_core::door::door_or(-1, || {
+        let Some(p) = player(h) else { return -1 };
+        let (song, at, switching, (now, stale)) = p.engine.status_with(|s| (s.index, s.at, s.switching, s.screen_now()));
+        if song.is_none_or(|i| i as jint != index) {
+            return -1;
+        }
+        if stale {
+            look_now(&p);
+        }
+        p.shown_place(at, switching, now)
+    })
 }
 
 /// Screen coming back: re-read the output once.
 extern "system" fn look(h: jlong) {
-    if let Some(p) = player(h) {
-        look_now(&p);
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            look_now(&p);
+        }
+    })
 }
 
 /// [`Engine::look`], at most once per `nori_player::heard::LOOK_AFTER_MS`.
@@ -1704,59 +1742,77 @@ fn look_now(p: &Player) {
 }
 
 extern "system" fn waiting(h: jlong) -> jboolean {
-    player(h).is_some_and(|p| p.engine.status_with(|s| s.waiting)) as jboolean
+    nori_core::door::door(|| {
+        player(h).is_some_and(|p| p.engine.status_with(|s| s.waiting)) as jboolean
+    })
 }
 
 /// The device is on a network again: a song waiting for it is tried now.
 extern "system" fn network_back(h: jlong) {
-    if let Some(p) = player(h) {
-        p.engine.network_back();
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.network_back();
+        }
+    })
 }
 
 extern "system" fn mixing(h: jlong) -> jboolean {
-    player(h).is_some_and(|p| p.engine.status_with(|s| s.mixing)) as jboolean
+    nori_core::door::door(|| {
+        player(h).is_some_and(|p| p.engine.status_with(|s| s.mixing)) as jboolean
+    })
 }
 
 /// The mix planned out of the song on a seek bar over `duration_ms`: its start's and end's f32 bits
 /// (0 to 1) in the high and low halves; -1 for none.
 extern "system" fn mix_out(h: jlong, duration_ms: jlong) -> jlong {
-    let span = player(h).and_then(|p| p.engine.status_with(|s| s.mix_out)).and_then(|m| m.on_bar(duration_ms));
-    span.map_or(-1, |(from, to)| (from.to_bits() as jlong) << 32 | to.to_bits() as jlong)
+    nori_core::door::door_or(-1, || {
+        let span = player(h).and_then(|p| p.engine.status_with(|s| s.mix_out)).and_then(|m| m.on_bar(duration_ms));
+        span.map_or(-1, |(from, to)| (from.to_bits() as jlong) << 32 | to.to_bits() as jlong)
+    })
 }
 
 /// The place still moves: playing and heard, or paused while the fade is still heard.
 extern "system" fn place_runs(h: jlong) -> jboolean {
-    player(h).is_some_and(|p| p.engine.status_with(|s| s.runs_now())) as jboolean
+    nori_core::door::door(|| {
+        player(h).is_some_and(|p| p.engine.status_with(|s| s.runs_now())) as jboolean
+    })
 }
 
 /// Tells `remote` (a `Remote.uniffiCloneHandle()`, taken over) where the engine is now, at the media
 /// volume `volume` (0 to 100; -1 where it cannot be set). A plain JNI call, not `@CriticalNative`: the
 /// remote calls back into Kotlin (its `RemoteShown`), which a critical native must never do.
 extern "system" fn remote_played(_: JNIEnv, _: JClass, h: jlong, remote: jlong, volume: jint) {
-    // SAFETY: Kotlin passes `Remote.uniffiCloneHandle()`, once.
-    let remote: Arc<nori_core::remote::Remote> = unsafe { crate::uniffi_object(remote) };
-    let Some(p) = player(h) else { return };
-    let playing = p.engine.status_with(|s| nori_engine::core::playing(s, u8::try_from(volume).ok()));
-    remote.played(playing);
+    nori_core::door::door(|| {
+        // SAFETY: Kotlin passes `Remote.uniffiCloneHandle()`, once.
+        let remote: Arc<nori_core::remote::Remote> = unsafe { crate::uniffi_object(remote) };
+        let Some(p) = player(h) else { return };
+        let playing = p.engine.status_with(|s| nori_engine::core::playing(s, u8::try_from(volume).ok()));
+        remote.played(playing);
+    })
 }
 /// Whether the sound chain processes the samples.
 extern "system" fn chain_in(h: jlong) -> jboolean {
-    player(h).is_some_and(|p| p.engine.status_with(|s| s.chain())) as jboolean
+    nori_core::door::door(|| {
+        player(h).is_some_and(|p| p.engine.status_with(|s| s.chain())) as jboolean
+    })
 }
 
 /// `Status::pace`: song ms per real ms.
 extern "system" fn pace(h: jlong) -> f32 {
-    player(h).map_or(1.0, |p| p.engine.status_with(|s| s.pace))
+    nori_core::door::door(|| {
+        player(h).map_or(1.0, |p| p.engine.status_with(|s| s.pace))
+    })
 }
 
 /// Plays along with the jam whose guest `remote` is (a `Remote.uniffiCloneHandle()`, taken over) while
 /// it listens along.
 extern "system" fn follow(h: jlong, remote: jlong) {
-    // SAFETY: Kotlin passes `Remote.uniffiCloneHandle()`, once.
-    let remote: Arc<nori_core::remote::Remote> = unsafe { crate::uniffi_object(remote) };
-    let Some(p) = player(h) else { return };
-    remote.follow_with(Some(Arc::new(Along(Arc::downgrade(&p)))));
+    nori_core::door::door(|| {
+        // SAFETY: Kotlin passes `Remote.uniffiCloneHandle()`, once.
+        let remote: Arc<nori_core::remote::Remote> = unsafe { crate::uniffi_object(remote) };
+        let Some(p) = player(h) else { return };
+        remote.follow_with(Some(Arc::new(Along(Arc::downgrade(&p)))));
+    })
 }
 
 /// A plugin's cast takes the engine's audio while it runs (`plugins`, a `Plugins.uniffiCloneHandle()`,
@@ -1764,29 +1820,31 @@ extern "system" fn follow(h: jlong, remote: jlong) {
 /// device plays the songs itself. A deep sink's covers come from the app's loader (`covers`, its
 /// handle, open for as long as the app runs).
 extern "system" fn cast_to(h: jlong, plugins: jlong, covers: jlong) {
-    // SAFETY: Kotlin passes `Plugins.uniffiCloneHandle()`, once.
-    let plugins: Arc<nori_plugins::Plugins> = unsafe { crate::uniffi_object(plugins) };
-    let Some(p) = player(h) else { return };
-    let player = Arc::downgrade(&p);
-    plugins.set_cards(Box::new(move |to| {
-        let Some(p) = player.upgrade() else { return };
-        match to {
-            nori_plugins::Card::Sink(sink) => {
-                let current = p.current.clone();
-                let cover: nori_engine::core::CoverFile = Box::new(move |art, size| {
-                    let address = current.get()?.core().cover_address(art.to_string(), nori_core::covers::cover_rendition(size))?;
-                    let mut file = Vec::new();
-                    crate::covers::kept(covers, &address, &mut file).then_some(file)
-                });
-                let shows = Arc::new(nori_engine::core::QueueShows { queue: p.queue.clone(), cover: Some(cover) });
-                let (out, offload) = nori_engine::cast::card(sink, Some(shows));
-                p.engine.set_card(out, offload, true)
+    nori_core::door::door(|| {
+        // SAFETY: Kotlin passes `Plugins.uniffiCloneHandle()`, once.
+        let plugins: Arc<nori_plugins::Plugins> = unsafe { crate::uniffi_object(plugins) };
+        let Some(p) = player(h) else { return };
+        let player = Arc::downgrade(&p);
+        plugins.set_cards(Box::new(move |to| {
+            let Some(p) = player.upgrade() else { return };
+            match to {
+                nori_plugins::Card::Sink(sink) => {
+                    let current = p.current.clone();
+                    let cover: nori_engine::core::CoverFile = Box::new(move |art, size| {
+                        let address = current.get()?.core().cover_address(art.to_string(), nori_core::covers::cover_rendition(size))?;
+                        let mut file = Vec::new();
+                        crate::covers::kept(covers, &address, &mut file).then_some(file)
+                    });
+                    let shows = Arc::new(nori_engine::core::QueueShows { queue: p.queue.clone(), cover: Some(cover) });
+                    let (out, offload) = nori_engine::cast::card(sink, Some(shows));
+                    p.engine.set_card(out, offload, true)
+                }
+                nori_plugins::Card::Here => p.engine.set_card(Box::new(TrackOutput::new(Box::new(JavaOpener { bridge: p.bridge.clone(), quiet: p.quiet.clone(), sdk: p.sdk }), p.float, p.shared.clone())), None, false),
+                nori_plugins::Card::Elsewhere { playing, position_ms } => p.engine.play_elsewhere(playing, position_ms.map(|ms| ms as i64)),
+                nori_plugins::Card::Back => p.engine.come_back(),
             }
-            nori_plugins::Card::Here => p.engine.set_card(Box::new(TrackOutput::new(Box::new(JavaOpener { bridge: p.bridge.clone(), quiet: p.quiet.clone(), sdk: p.sdk }), p.float, p.shared.clone())), None, false),
-            nori_plugins::Card::Elsewhere { playing, position_ms } => p.engine.play_elsewhere(playing, position_ms.map(|ms| ms as i64)),
-            nori_plugins::Card::Back => p.engine.come_back(),
-        }
-    }));
+        }));
+    })
 }
 
 /// A player playing along with a jam's host, while it is there.
@@ -1802,148 +1860,180 @@ impl nori_core::remote::Follower for Along {
 
 /// `Status::on_cpu`.
 extern "system" fn on_cpu(h: jlong) -> jboolean {
-    player(h).is_some_and(|p| p.engine.status_with(|s| s.on_cpu())) as jboolean
+    nori_core::door::door(|| {
+        player(h).is_some_and(|p| p.engine.status_with(|s| s.on_cpu())) as jboolean
+    })
 }
 
 /// Limiter gain reduction on the last buffer, dB.
 extern "system" fn gain_reduction_db(h: jlong) -> jfloat {
-    player(h).map_or(0.0, |p| p.engine.status_with(|s| s.gain_reduction_db))
+    nori_core::door::door(|| {
+        player(h).map_or(0.0, |p| p.engine.status_with(|s| s.gain_reduction_db))
+    })
 }
 
 /// Compressor gain reduction on the last buffer, dB.
 extern "system" fn compression_db(h: jlong) -> jfloat {
-    player(h).map_or(0.0, |p| p.engine.status_with(|s| s.compression_db))
+    nori_core::door::door(|| {
+        player(h).map_or(0.0, |p| p.engine.status_with(|s| s.compression_db))
+    })
 }
 
 /// The outputs play at `level` (0 to 1) of their own volume from their next volume or open on.
 extern "system" fn set_quiet(h: jlong, level: jfloat) {
-    if let Some(p) = player(h) {
-        p.quiet.0.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.quiet.0.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        }
+    })
 }
 
 extern "system" fn bytes_written(h: jlong) -> jlong {
-    player(h).map_or(0, |p| p.shared.bytes.load(Ordering::Relaxed) as jlong)
+    nori_core::door::door(|| {
+        player(h).map_or(0, |p| p.shared.bytes.load(Ordering::Relaxed) as jlong)
+    })
 }
 
 /// Next event as `kind << 32 | index` (state events: the state code), its text kept for [`event_text`];
 /// -1 when empty, after which the next event signals Kotlin again.
 extern "system" fn event(h: jlong) -> jlong {
-    let Some(p) = player(h) else { return -1 };
-    let mut q = p.events.queue.lock();
-    // Drop stops from before a play Kotlin has since asked for (`Engine::superseded`): Kotlin would show
-    // paused over music playing.
-    while let Some(&(kind, _, _, _, plays)) = q.front() {
-        let stop = match kind {
-            EVENT_STOPPED => Event::Stopped { plays },
-            EVENT_BRIDGE => Event::Bridge { plays },
-            _ => break,
-        };
-        if !p.engine.superseded(&stop) {
-            break;
-        }
-        log(&format!("{stop:?} is from before the last play asked for: passed over"));
-        q.pop_front();
-    }
-    match q.pop_front() {
-        Some((kind, index, seq, text, jumps)) => {
-            // Kotlin's queue is the core's as it is now: a song is where its entry is now (-1: gone).
-            let index = match seq {
-                Some(s) => p.queue.playlist(|q| q.index_of(s)).map_or(-1, |i| i as i32),
-                None => index,
+    nori_core::door::door_or(-1, || {
+        let Some(p) = player(h) else { return -1 };
+        let mut q = p.events.queue.lock();
+        // Drop stops from before a play Kotlin has since asked for (`Engine::superseded`): Kotlin would show
+        // paused over music playing.
+        while let Some(&(kind, _, _, _, plays)) = q.front() {
+            let stop = match kind {
+                EVENT_STOPPED => Event::Stopped { plays },
+                EVENT_BRIDGE => Event::Bridge { plays },
+                _ => break,
             };
-            *p.events.text.lock() = text;
-            p.events.jumps.store(jumps as i64, Ordering::Relaxed);
-            ((kind as i64) << 32) | (index as u32 as i64)
+            if !p.engine.superseded(&stop) {
+                break;
+            }
+            log(&format!("{stop:?} is from before the last play asked for: passed over"));
+            q.pop_front();
         }
-        None => {
-            p.events.signalled.store(false, Ordering::Release);
-            -1
+        match q.pop_front() {
+            Some((kind, index, seq, text, jumps)) => {
+                // Kotlin's queue is the core's as it is now: a song is where its entry is now (-1: gone).
+                let index = match seq {
+                    Some(s) => p.queue.playlist(|q| q.index_of(s)).map_or(-1, |i| i as i32),
+                    None => index,
+                };
+                *p.events.text.lock() = text;
+                p.events.jumps.store(jumps as i64, Ordering::Relaxed);
+                ((kind as i64) << 32) | (index as u32 as i64)
+            }
+            None => {
+                p.events.signalled.store(false, Ordering::Release);
+                -1
+            }
         }
-    }
+    })
 }
 
 /// Text of the last [`event`] (song id, error, output name). `@FastNative`: only the main thread takes
 /// this lock, and no Java is called.
 extern "system" fn event_text(env: JNIEnv, _: JClass, h: jlong) -> jstring {
-    let Some(p) = player(h) else { return std::ptr::null_mut() };
-    let text = std::mem::take(&mut *p.events.text.lock());
-    java_string(&env, &text)
+    nori_core::door::door(|| {
+        let Some(p) = player(h) else { return std::ptr::null_mut() };
+        let text = std::mem::take(&mut *p.events.text.lock());
+        java_string(&env, &text)
+    })
 }
 
 /// Jump count of the last [`event`], so Kotlin can drop song events from before its latest jump.
 extern "system" fn event_jumps(h: jlong) -> jlong {
-    player(h).map_or(0, |p| p.events.jumps.load(Ordering::Relaxed))
+    nori_core::door::door(|| {
+        player(h).map_or(0, |p| p.events.jumps.load(Ordering::Relaxed))
+    })
 }
 
 /// USB device attached (no offload) and bit-perfect DAC output.
 extern "system" fn set_output(h: jlong, usb: jboolean, bit_perfect: jboolean) {
-    if let Some(p) = player(h) {
-        p.engine.set_output(OutputFacts { usb: usb != 0, bit_perfect: bit_perfect != 0 });
-    }
+    nori_core::door::door(|| {
+        if let Some(p) = player(h) {
+            p.engine.set_output(OutputFacts { usb: usb != 0, bit_perfect: bit_perfect != 0 });
+        }
+    })
 }
 
 /// The offloaded track's `StreamEventCallback`: `kind` 0 `onDataRequest`, 1 `onPresentationEnded`,
 /// 2 `onTearDown`. Wakes the engine thread.
 extern "system" fn offload_event(h: jlong, kind: jint) {
-    let Some(p) = player(h) else { return };
-    match kind {
-        0 => {
-            p.offload.wants.store(true, Ordering::Release);
-            nori_perf::perf_log::count_data_request();
+    nori_core::door::door(|| {
+        let Some(p) = player(h) else { return };
+        match kind {
+            0 => {
+                p.offload.wants.store(true, Ordering::Release);
+                nori_perf::perf_log::count_data_request();
+            }
+            1 => p.offload.ended.store(true, Ordering::Release),
+            2 => {
+                log("the offloaded track was torn down");
+                p.offload.torn.store(true, Ordering::Release);
+            }
+            _ => {}
         }
-        1 => p.offload.ended.store(true, Ordering::Release),
-        2 => {
-            log("the offloaded track was torn down");
-            p.offload.torn.store(true, Ordering::Release);
-        }
-        _ => {}
-    }
-    p.offload.wake();
+        p.offload.wake();
+    })
 }
 
 extern "system" fn offloaded(h: jlong) -> jboolean {
-    player(h).is_some_and(|p| p.engine.status_with(|s| s.offloaded())) as jboolean
+    nori_core::door::door(|| {
+        player(h).is_some_and(|p| p.engine.status_with(|s| s.offloaded())) as jboolean
+    })
 }
 
 /// Whether settings and output allow offload.
 extern "system" fn offload_wanted(h: jlong) -> jboolean {
-    player(h).is_some_and(|p| p.engine.status_with(|s| s.offload_wanted)) as jboolean
+    nori_core::door::door(|| {
+        player(h).is_some_and(|p| p.engine.status_with(|s| s.offload_wanted)) as jboolean
+    })
 }
 
 /// `Status::pcm_why`: why playback is not offloaded; null while offloaded.
 extern "system" fn pcm_why(env: JNIEnv, _: JClass, h: jlong) -> jstring {
-    match player(h).and_then(|p| p.engine.status_with(|s| s.pcm_why.clone())) {
-        Some(why) => java_string(&env, &why),
-        None => std::ptr::null_mut(),
-    }
+    nori_core::door::door(|| {
+        match player(h).and_then(|p| p.engine.status_with(|s| s.pcm_why.clone())) {
+            Some(why) => java_string(&env, &why),
+            None => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Registers the stream `url` of the radio station queued as `id`.
 extern "system" fn radio(env: JNIEnv, _: JClass, h: jlong, id: JString, url: JString) {
-    let Some(p) = player(h) else { return };
-    let (Some(id), Some(url)) = (crate::key_of_text(&env, &id), crate::string(&env, &url)) else { return };
-    let mut s = p.stations.lock();
-    s.retain(|(i, _)| *i != id);
-    s.push((id, url));
+    nori_core::door::door(|| {
+        let Some(p) = player(h) else { return };
+        let (Some(id), Some(url)) = (crate::key_of_text(&env, &id), crate::string(&env, &url)) else { return };
+        let mut s = p.stations.lock();
+        s.retain(|(i, _)| *i != id);
+        s.push((id, url));
+    })
 }
 
 /// Route changed: `kind` is `AudioDeviceInfo.TYPE_*`, `name` the product name.
 extern "system" fn device(env: JNIEnv, _: JClass, h: jlong, kind: jint, name: JString) {
-    let Some(p) = player(h) else { return };
-    let name = crate::string(&env, &name).unwrap_or_default();
-    let watch = p.shared.watch.lock();
-    if let Some(watch) = &*watch {
-        watch(Device { kind: nori_core::outputs::kind(kind), name });
-    }
+    nori_core::door::door(|| {
+        let Some(p) = player(h) else { return };
+        let name = crate::string(&env, &name).unwrap_or_default();
+        let watch = p.shared.watch.lock();
+        if let Some(watch) = &*watch {
+            watch(Device { kind: nori_core::outputs::kind(kind), name });
+        }
+    })
 }
 
 /// What the engine holds in memory, for the perf report: `out` gets `[song loaders, their KB, those read
 /// from the disk, the beat model's KB]`.
 extern "system" fn memory(env: JNIEnv, _: JClass, h: jlong, out: JLongArray) {
-    let Some(p) = player(h) else { return };
-    let songs = p.engine.held();
-    let _ = env.set_long_array_region(&out, 0, &[songs.songs as jlong, (songs.bytes / 1024) as jlong, songs.on_disk as jlong, (p.analyses.model_bytes() / 1024) as jlong]);
+    nori_core::door::door(|| {
+        let Some(p) = player(h) else { return };
+        let songs = p.engine.held();
+        let _ = env.set_long_array_region(&out, 0, &[songs.songs as jlong, (songs.bytes / 1024) as jlong, songs.on_disk as jlong, (p.analyses.model_bytes() / 1024) as jlong]);
+    })
 }
 
 #[cfg(test)]

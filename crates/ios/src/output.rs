@@ -136,13 +136,15 @@ static INTERRUPT: AtomicU8 = AtomicU8::new(0);
 /// `out` is `frames` × the channel count set at open, interleaved float, for this call only.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_render(frames: u32, out: *mut f32, ahead_us: u64) {
-    if out.is_null() || frames == 0 {
-        return;
-    }
-    let render = device_render();
-    // SAFETY: the caller's promise above.
-    let buf = unsafe { std::slice::from_raw_parts_mut(out, frames as usize * render.channels()) };
-    render.paint(buf, HostClock.now_us(), ahead_us);
+    nori_core::door::door(|| {
+        if out.is_null() || frames == 0 {
+            return;
+        }
+        let render = device_render();
+        // SAFETY: the caller's promise above.
+        let buf = unsafe { std::slice::from_raw_parts_mut(out, frames as usize * render.channels()) };
+        render.paint(buf, HostClock.now_us(), ahead_us);
+    })
 }
 
 /// The shim's route notification. `unavailable`: headphones pulled, or a Bluetooth device gone.
@@ -156,27 +158,29 @@ pub unsafe extern "C" fn nori_ios_route(
     latency_us: u64,
     unavailable: i32,
 ) {
-    let render = device_render();
-    render.latency_us.store(latency_us, Ordering::Relaxed);
-    render.port.store(port, Ordering::Relaxed);
-    if unavailable != 0 {
-        LOST.store(true, Ordering::Release);
-    }
-    let name = if name.is_null() {
-        String::new()
-    } else {
-        unsafe { CStr::from_ptr(name) }
-            .to_string_lossy()
-            .into_owned()
-    };
-    if let Some(w) = WATCH.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-        w(Device {
-            kind: kind_of(port),
-            name,
-        });
-    }
-    #[cfg(target_os = "ios")]
-    crate::session::audio_changed();
+    nori_core::door::door(|| {
+        let render = device_render();
+        render.latency_us.store(latency_us, Ordering::Relaxed);
+        render.port.store(port, Ordering::Relaxed);
+        if unavailable != 0 {
+            LOST.store(true, Ordering::Release);
+        }
+        let name = if name.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(name) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        if let Some(w) = WATCH.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            w(Device {
+                kind: kind_of(port),
+                name,
+            });
+        }
+        #[cfg(target_os = "ios")]
+        crate::session::audio_changed();
+    })
 }
 
 /// A line from the shim for the core's log (the audio unit's builds and the hardware's rate).
@@ -185,39 +189,45 @@ pub unsafe extern "C" fn nori_ios_route(
 /// `line` is a NUL-terminated UTF-8 string, or null.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_audio_log(line: *const c_char) {
-    if !line.is_null() {
-        nori_core::alog::info(&unsafe { CStr::from_ptr(line) }.to_string_lossy());
-    }
+    nori_core::door::door(|| {
+        if !line.is_null() {
+            nori_core::alog::info(&unsafe { CStr::from_ptr(line) }.to_string_lossy());
+        }
+    })
 }
 
 /// The shim's media-services reset. The engine reopens on its next turn ([`AudioOutput::failed`]).
 #[no_mangle]
 pub extern "C" fn nori_ios_media_reset() {
-    RESET.store(true, Ordering::Release);
-    if let Some(engine) = &*device_render().engine.lock().unwrap_or_else(|p| p.into_inner()) {
-        engine.unpark();
-    }
+    nori_core::door::door(|| {
+        RESET.store(true, Ordering::Release);
+        if let Some(engine) = &*device_render().engine.lock().unwrap_or_else(|p| p.into_inner()) {
+            engine.unpark();
+        }
+    })
 }
 
 /// The shim's interruption. `began` non-zero starts it; `resume` is the session's should-resume.
 #[no_mangle]
 pub extern "C" fn nori_ios_interruption(began: i32, resume: i32) {
-    let now = if began != 0 {
-        Interrupt::Began
-    } else {
-        Interrupt::Ended { resume: resume != 0 }
-    };
-    let mut was = INTERRUPT.load(Ordering::Acquire);
-    while let Err(seen) = INTERRUPT.compare_exchange_weak(
-        was,
-        Interrupt::after(Interrupt::from_code(was), now).code(),
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    ) {
-        was = seen;
-    }
-    #[cfg(target_os = "ios")]
-    crate::session::audio_changed();
+    nori_core::door::door(|| {
+        let now = if began != 0 {
+            Interrupt::Began
+        } else {
+            Interrupt::Ended { resume: resume != 0 }
+        };
+        let mut was = INTERRUPT.load(Ordering::Acquire);
+        while let Err(seen) = INTERRUPT.compare_exchange_weak(
+            was,
+            Interrupt::after(Interrupt::from_code(was), now).code(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            was = seen;
+        }
+        #[cfg(target_os = "ios")]
+        crate::session::audio_changed();
+    })
 }
 
 /// An audio interruption, as the session reported it since last asked.

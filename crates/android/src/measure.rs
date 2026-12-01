@@ -60,9 +60,11 @@ pub(crate) fn measuring<'a>(h: jlong) -> Option<&'a Measuring> {
 /// queue session `session` (`crate::kept`), for the player, the measurer and the downloads; Kotlin holds
 /// the handle for the process's life.
 extern "system" fn create_analyses(_: JNIEnv, _: JClass, current: jlong, session: jlong) -> jlong {
-    // SAFETY: Kotlin passes `CurrentClient.uniffiCloneHandle()`, once.
-    let current: Arc<CurrentClient> = unsafe { crate::uniffi_object(current) };
-    Box::into_raw(Box::new(Measuring { analyses: Analyses::new(move || current.get()), session: crate::kept(session) })) as jlong
+    nori_core::door::door(|| {
+        // SAFETY: Kotlin passes `CurrentClient.uniffiCloneHandle()`, once.
+        let current: Arc<CurrentClient> = unsafe { crate::uniffi_object(current) };
+        Box::into_raw(Box::new(Measuring { analyses: Analyses::new(move || current.get()), session: crate::kept(session) })) as jlong
+    })
 }
 
 fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
@@ -160,32 +162,40 @@ fn bridge_of(env: &mut JNIEnv, bridge: &JObject) -> Option<GlobalRef> {
 /// Playback service started: the (idle) measurer over `analyses`, asking `bridge` (its `AutoMixPrefetch`'s),
 /// as a handle [`stop`] takes back; 0 when the Java side is missing.
 extern "system" fn start(mut env: JNIEnv, _: JClass, bridge: JObject, analyses: jlong) -> jlong {
-    let Some(m) = measuring(analyses) else { return 0 };
-    let Some(bridge) = bridge_of(&mut env, &bridge) else { return 0 };
-    let told = bridge.clone();
-    let measurer = Measurer::on_shelf(m.analyses.clone(), Box::new(Media3 { session: m.session.clone(), bridge }), Some(Box::new(move || notify_measured(&told))));
-    MEASURERS.add(Arc::new(Running { measurer, session: m.session.clone() }))
+    nori_core::door::door(|| {
+        let Some(m) = measuring(analyses) else { return 0 };
+        let Some(bridge) = bridge_of(&mut env, &bridge) else { return 0 };
+        let told = bridge.clone();
+        let measurer = Measurer::on_shelf(m.analyses.clone(), Box::new(Media3 { session: m.session.clone(), bridge }), Some(Box::new(move || notify_measured(&told))));
+        MEASURERS.add(Arc::new(Running { measurer, session: m.session.clone() }))
+    })
 }
 
 /// The upcoming songs may have changed: asks for the queue's `measure` (empty when the profile measures nothing).
 extern "system" fn update(h: jlong) {
-    if let Some(r) = MEASURERS.get(h) {
-        r.measurer.ask(r.session.measure());
-    }
+    nori_core::door::door(|| {
+        if let Some(r) = MEASURERS.get(h) {
+            r.measurer.ask(r.session.measure());
+        }
+    })
 }
 
 /// A song became complete in one of the caches.
 extern "system" fn arrived(h: jlong) {
-    if let Some(r) = MEASURERS.get(h) {
-        r.measurer.arrived();
-    }
+    nori_core::door::door(|| {
+        if let Some(r) = MEASURERS.get(h) {
+            r.measurer.arrived();
+        }
+    })
 }
 
 /// Playback service stopped: abandons the current song and drops the measurer.
 extern "system" fn stop(h: jlong) {
-    if let Some(r) = MEASURERS.remove(h) {
-        r.measurer.ask(Vec::new());
-    }
+    nori_core::door::door(|| {
+        if let Some(r) = MEASURERS.remove(h) {
+            r.measurer.ask(Vec::new());
+        }
+    })
 }
 
 // ---- downloads measured as they are written ----
@@ -193,14 +203,16 @@ extern "system" fn stop(h: jlong) {
 /// Starts measuring a download from its bytes as media3 writes them (Kotlin's `MeasuringSink`;
 /// `measure_download_as_it_comes`). Returns a handle, 0 when nothing is to be measured.
 extern "system" fn download_open(env: JNIEnv, _: JClass, analyses: jlong, key: JString) -> jlong {
-    let Some(m) = measuring(analyses) else { return 0 };
-    let Some(key) = crate::string(&env, &key) else { return 0 };
-    let Some(id) = key.strip_prefix("dl:").map(ItemKey::from_text) else { return 0 };
-    let hint = m.session.song(&id).map(|s| s.suffix).filter(|s| !s.is_empty());
-    match m.analyses.measure_download_as_it_comes(&id, hint.as_deref()) {
-        Some(listening) => Box::into_raw(Box::new(Taking { listening, buf: Vec::new() })) as jlong,
-        None => 0,
-    }
+    nori_core::door::door(|| {
+        let Some(m) = measuring(analyses) else { return 0 };
+        let Some(key) = crate::string(&env, &key) else { return 0 };
+        let Some(id) = key.strip_prefix("dl:").map(ItemKey::from_text) else { return 0 };
+        let hint = m.session.song(&id).map(|s| s.suffix).filter(|s| !s.is_empty());
+        match m.analyses.measure_download_as_it_comes(&id, hint.as_deref()) {
+            Some(listening) => Box::into_raw(Box::new(Taking { listening, buf: Vec::new() })) as jlong,
+            None => 0,
+        }
+    })
 }
 
 /// One download being measured; `buf` is reused across calls.
@@ -211,39 +223,45 @@ struct Taking {
 
 /// The download's next `len` bytes.
 extern "system" fn download_take(mut env: JNIEnv, _: JClass, h: jlong, bytes: JByteArray, len: jint) {
-    if h == 0 || len <= 0 {
-        return;
-    }
-    // SAFETY: a handle download_open made and download_end has not taken back.
-    let taking = unsafe { &mut *(h as *mut Taking) };
-    taking.buf.resize(len as usize, 0);
-    // SAFETY: i8 and u8 have the same size and alignment.
-    let into = unsafe { std::slice::from_raw_parts_mut(taking.buf.as_mut_ptr() as *mut i8, taking.buf.len()) };
-    if env.get_byte_array_region(&bytes, 0, into).is_ok() {
-        taking.listening.take(&taking.buf);
-    } else {
-        cleared(&mut env);
-    }
+    nori_core::door::door(|| {
+        if h == 0 || len <= 0 {
+            return;
+        }
+        // SAFETY: a handle download_open made and download_end has not taken back.
+        let taking = unsafe { &mut *(h as *mut Taking) };
+        taking.buf.resize(len as usize, 0);
+        // SAFETY: i8 and u8 have the same size and alignment.
+        let into = unsafe { std::slice::from_raw_parts_mut(taking.buf.as_mut_ptr() as *mut i8, taking.buf.len()) };
+        if env.get_byte_array_region(&bytes, 0, into).is_ok() {
+            taking.listening.take(&taking.buf);
+        } else {
+            cleared(&mut env);
+        }
+    })
 }
 
 /// The download ended (`whole`: complete and kept). Frees the handle.
 extern "system" fn download_end(_: JNIEnv, _: JClass, h: jlong, whole: jboolean) {
-    if h == 0 {
-        return;
-    }
-    // SAFETY: a handle download_open made, taken back once.
-    let taking = unsafe { Box::from_raw(h as *mut Taking) };
-    taking.listening.end(whole != 0);
+    nori_core::door::door(|| {
+        if h == 0 {
+            return;
+        }
+        // SAFETY: a handle download_open made, taken back once.
+        let taking = unsafe { Box::from_raw(h as *mut Taking) };
+        taking.listening.end(whole != 0);
+    })
 }
 
 // ---- post-download processing (nori-engine's `processing`) ----
 
 /// Installs the download cache reader for processing, asking `bridge` (works without the playback service).
 extern "system" fn process_start(mut env: JNIEnv, _: JClass, bridge: JObject, analyses: jlong) {
-    let Some(m) = measuring(analyses) else { return };
-    if let Some(bridge) = bridge_of(&mut env, &bridge) {
-        m.analyses.install(Box::new(Media3 { session: m.session.clone(), bridge }));
-    }
+    nori_core::door::door(|| {
+        let Some(m) = measuring(analyses) else { return };
+        if let Some(bridge) = bridge_of(&mut env, &bridge) {
+            m.analyses.install(Box::new(Media3 { session: m.session.clone(), bridge }));
+        }
+    })
 }
 
 /// The keys of the downloads Kotlin names by their ids ([`ItemKey::text`]).
@@ -264,14 +282,18 @@ fn ids(env: &mut JNIEnv, array: &JObjectArray) -> Vec<ItemKey> {
 
 /// Newly saved downloads: queues the processing each needs. Off the main thread.
 extern "system" fn process_saved(mut env: JNIEnv, _: JClass, analyses: jlong, array: JObjectArray) {
-    let ids = ids(&mut env, &array);
-    if let Some(m) = measuring(analyses) {
-        m.analyses.saved(ids);
-    }
+    nori_core::door::door(|| {
+        let ids = ids(&mut env, &array);
+        if let Some(m) = measuring(analyses) {
+            m.analyses.saved(ids);
+        }
+    })
 }
 
 /// "Analyse downloaded songs": queues `ids`, returns how many were queued.
 extern "system" fn process_analyse(mut env: JNIEnv, _: JClass, analyses: jlong, array: JObjectArray) -> jint {
-    let ids = ids(&mut env, &array);
-    measuring(analyses).map_or(0, |m| m.analyses.analyse(ids) as jint)
+    nori_core::door::door(|| {
+        let ids = ids(&mut env, &array);
+        measuring(analyses).map_or(0, |m| m.analyses.analyse(ids) as jint)
+    })
 }

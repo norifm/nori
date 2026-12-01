@@ -442,16 +442,18 @@ pub(crate) fn audio_changed() {
 /// 4 previous. What it does is the session's (`Handle::media_key`, a plugin's word on a toggle or skip).
 #[no_mangle]
 pub extern "C" fn nori_ios_media_key(key: i32) {
-    use nori_host::player::MediaKey;
-    let key = match key {
-        0 => MediaKey::Play,
-        1 => MediaKey::Pause,
-        2 => MediaKey::Toggle,
-        3 => MediaKey::Next,
-        4 => MediaKey::Previous,
-        _ => return,
-    };
-    with_session(|s| s.media_key(key));
+    nori_core::door::door(|| {
+        use nori_host::player::MediaKey;
+        let key = match key {
+            0 => MediaKey::Play,
+            1 => MediaKey::Pause,
+            2 => MediaKey::Toggle,
+            3 => MediaKey::Next,
+            4 => MediaKey::Previous,
+            _ => return,
+        };
+        with_session(|s| s.media_key(key));
+    })
 }
 
 /// The system's volume, which the app follows. A process-wide slot: the system tells it before a
@@ -466,15 +468,19 @@ fn level() -> &'static Arc<Level> {
 /// Sets the volume (0 to 1) of the device playing: another device's while the music plays there.
 #[no_mangle]
 pub extern "C" fn nori_ios_set_volume(fraction: f32) {
-    with_session(|s| s.set_volume(fraction));
+    nori_core::door::door(|| {
+        with_session(|s| s.set_volume(fraction));
+    })
 }
 
 /// The system volume moved (0 to 1): the account's other devices see it.
 #[no_mangle]
 pub extern "C" fn nori_ios_volume(fraction: f32) {
-    if with_session(|s| s.volume_followed(fraction)).is_none() {
-        level().set(fraction);
-    }
+    nori_core::door::door(|| {
+        if with_session(|s| s.volume_followed(fraction)).is_none() {
+            level().set(fraction);
+        }
+    })
 }
 
 fn saved(prefs: &StoredPrefs, id: &str) -> Option<SavedServer> {
@@ -653,7 +659,9 @@ fn closing(how: impl FnOnce(&Session)) {
 /// `cb`, when set, is a function the process keeps for as long as it stays set.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_on_report(cb: Option<ReportFn>) {
-    *HOOK.lock().unwrap_or_else(|e| e.into_inner()) = cb;
+    nori_core::door::door(|| {
+        *HOOK.lock().unwrap_or_else(|e| e.into_inner()) = cb;
+    })
 }
 
 /// Opens the saved server `server_id` (empty: the active one) under `data_dir` and starts playback's
@@ -667,14 +675,16 @@ pub unsafe extern "C" fn nori_ios_open(
     data_dir: *const c_char,
     server_id: *const c_char,
 ) -> *mut c_char {
-    let Some(dir) = text(data_dir).filter(|d| !d.is_empty()) else {
-        return err_ptr("unreadable path");
-    };
-    let id = text(server_id).unwrap_or_default();
-    match open_saved(Path::new(&dir), &id) {
-        Ok(()) => std::ptr::null_mut(),
-        Err(e) => err_ptr(&e),
-    }
+    nori_core::door::door(|| {
+        let Some(dir) = text(data_dir).filter(|d| !d.is_empty()) else {
+            return err_ptr("unreadable path");
+        };
+        let id = text(server_id).unwrap_or_default();
+        match open_saved(Path::new(&dir), &id) {
+            Ok(()) => std::ptr::null_mut(),
+            Err(e) => err_ptr(&e),
+        }
+    })
 }
 
 /// Keeps the core's log in `dir/nori.log` (`alog_persist`), local times at `utc_offset_min`.
@@ -683,9 +693,11 @@ pub unsafe extern "C" fn nori_ios_open(
 /// `dir` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_keep_log(dir: *const c_char, utc_offset_min: i32) {
-    if let Some(dir) = text(dir).filter(|d| !d.is_empty()) {
-        nori_core::alog::alog_persist(dir, utc_offset_min);
-    }
+    nori_core::door::door(|| {
+        if let Some(dir) = text(dir).filter(|d| !d.is_empty()) {
+            nori_core::alog::alog_persist(dir, utc_offset_min);
+        }
+    })
 }
 
 /// Closes the open session, if any, and opens the active saved server in its place. As
@@ -695,147 +707,185 @@ pub unsafe extern "C" fn nori_ios_keep_log(dir: *const c_char, utc_offset_min: i
 /// `data_dir` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_reopen(data_dir: *const c_char) -> *mut c_char {
-    let Some(dir) = text(data_dir).filter(|d| !d.is_empty()) else {
-        return err_ptr("unreadable path");
-    };
-    // The saved list may have been changed through another handle on the database.
-    with_session(|s| s.core.session.settings.writer.flush());
-    let next = crate::account::opened(Path::new(&dir)).ok().and_then(|(_, p)| p.active_server().cloned());
-    closing(|s| s.close_for(next.as_ref()));
-    crate::pages::forget_lists();
-    match open_saved(Path::new(&dir), "") {
-        Ok(()) => std::ptr::null_mut(),
-        Err(e) => err_ptr(&e),
-    }
+    nori_core::door::door(|| {
+        let Some(dir) = text(data_dir).filter(|d| !d.is_empty()) else {
+            return err_ptr("unreadable path");
+        };
+        // The saved list may have been changed through another handle on the database.
+        with_session(|s| s.core.session.settings.writer.flush());
+        let next = crate::account::opened(Path::new(&dir)).ok().and_then(|(_, p)| p.active_server().cloned());
+        closing(|s| s.close_for(next.as_ref()));
+        crate::pages::forget_lists();
+        match open_saved(Path::new(&dir), "") {
+            Ok(()) => std::ptr::null_mut(),
+            Err(e) => err_ptr(&e),
+        }
+    })
 }
 
 /// Plays queue index `index` from `ms`, on the device playing. Returns the jump number, or 0 when
 /// nothing is open or another device plays.
 #[no_mangle]
 pub extern "C" fn nori_ios_play_at(index: i32, ms: i64) -> u64 {
-    let index = index.max(0) as usize;
-    // A jam guest's queue is its host's, which it plays nothing of.
-    with_session(|s| {
-        if s.elsewhere().is_some() || s.guest {
-            s.jump(index);
-            0
-        } else {
-            s.engine.play_at(index, ms)
-        }
+    nori_core::door::door(|| {
+        let index = index.max(0) as usize;
+        // A jam guest's queue is its host's, which it plays nothing of.
+        with_session(|s| {
+            if s.elsewhere().is_some() || s.guest {
+                s.jump(index);
+                0
+            } else {
+                s.engine.play_at(index, ms)
+            }
+        })
+        .unwrap_or(0)
     })
-    .unwrap_or(0)
 }
 
 /// The controls act on the device playing: this one, or the other device it mirrors.
 #[no_mangle]
 pub extern "C" fn nori_ios_toggle() {
-    with_session(|s| s.toggle());
+    nori_core::door::door(|| {
+        with_session(|s| s.toggle());
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn nori_ios_next() {
-    with_session(|s| s.next());
+    nori_core::door::door(|| {
+        with_session(|s| s.next());
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn nori_ios_previous() {
-    with_session(|s| s.previous());
+    nori_core::door::door(|| {
+        with_session(|s| s.previous());
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn nori_ios_seek(ms: i64) {
-    with_session(|s| s.seek(ms));
+    nori_core::door::door(|| {
+        with_session(|s| s.seek(ms));
+    })
 }
 
 /// The next repeat mode after the one shown: off, all, one.
 #[no_mangle]
 pub extern "C" fn nori_ios_cycle_repeat() {
-    with_session(|s| s.cycle_repeat());
+    nori_core::door::door(|| {
+        with_session(|s| s.cycle_repeat());
+    })
 }
 
 /// `on` is 0 or 1.
 #[no_mangle]
 pub extern "C" fn nori_ios_shuffle(on: i32) {
-    with_session(|s| s.shuffle(on != 0));
+    nori_core::door::door(|| {
+        with_session(|s| s.shuffle(on != 0));
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn nori_ios_remove(index: i32) {
-    if index >= 0 {
-        with_session(|s| s.remove(index as usize));
-    }
+    nori_core::door::door(|| {
+        if index >= 0 {
+            with_session(|s| s.remove(index as usize));
+        }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn nori_ios_clear_upcoming() {
-    with_session(|s| s.clear_upcoming());
+    nori_core::door::door(|| {
+        with_session(|s| s.clear_upcoming());
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn nori_ios_put_back_cleared() {
-    with_session(|s| s.put_back_cleared());
+    nori_core::door::door(|| {
+        with_session(|s| s.put_back_cleared());
+    })
 }
 
 /// # Safety
 /// `id` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_put_back(id: *const c_char) {
-    let Some(id) = text(id).filter(|s| !s.is_empty()) else {
-        return;
-    };
-    with_session(|s| s.put_back(&nori_core::ItemKey::from_text(&id)));
+    nori_core::door::door(|| {
+        let Some(id) = text(id).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        with_session(|s| s.put_back(&nori_core::ItemKey::from_text(&id)));
+    })
 }
 
 /// How long the undo of a song taken out of the queue is offered, ms (`nori_queue::undo::UNDO_MS`).
 #[no_mangle]
 pub extern "C" fn nori_ios_undo_ms() -> i64 {
-    nori_core::undo::UNDO_MS
+    nori_core::door::door(|| {
+        nori_core::undo::UNDO_MS
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn nori_ios_move(from: i32, to: i32) {
-    if from >= 0 && to >= 0 {
-        with_session(|s| s.move_song(from as usize, to as usize));
-    }
+    nori_core::door::door(|| {
+        if from >= 0 && to >= 0 {
+            with_session(|s| s.move_song(from as usize, to as usize));
+        }
+    })
 }
 
 /// Saves the queue now, as the app leaves the foreground. Does not push it to the server.
 #[no_mangle]
 pub extern "C" fn nori_ios_background() {
-    BACKGROUND.store(true, Ordering::Relaxed);
-    with_session(|s| {
-        s.keep(QueueMoment::Closing);
-        s.in_sight(false);
-    });
+    nori_core::door::door(|| {
+        BACKGROUND.store(true, Ordering::Relaxed);
+        with_session(|s| {
+            s.keep(QueueMoment::Closing);
+            s.in_sight(false);
+        });
+    })
 }
 
 /// Restores foreground discovery and the mirrored player clock.
 #[no_mangle]
 pub extern "C" fn nori_ios_foreground() {
-    BACKGROUND.store(false, Ordering::Relaxed);
-    with_session(|s| s.in_sight(true));
+    nori_core::door::door(|| {
+        BACKGROUND.store(false, Ordering::Relaxed);
+        with_session(|s| s.in_sight(true));
+    })
 }
 
 /// Drops decoded covers.
 #[no_mangle]
 pub extern "C" fn nori_ios_memory_warning() {
-    with_session(|s| {
-        if let Some(covers) = &s.covers {
-            covers.trim();
-        }
-    });
+    nori_core::door::door(|| {
+        with_session(|s| {
+            if let Some(covers) = &s.covers {
+                covers.trim();
+            }
+        });
+    })
 }
 
 /// 1 when a playback session is open.
 #[no_mangle]
 pub extern "C" fn nori_ios_is_open() -> i32 {
-    i32::from(held().is_some())
+    nori_core::door::door(|| {
+        i32::from(held().is_some())
+    })
 }
 
 /// How long the search waits after a keystroke before asking the server, ms.
 #[no_mangle]
 pub extern "C" fn nori_ios_search_delay_ms() -> i32 {
-    nori_core::search::LIVE_SEARCH_DELAY_MS as i32
+    nori_core::door::door(|| {
+        nori_core::search::LIVE_SEARCH_DELAY_MS as i32
+    })
 }
 
 #[cfg(test)]

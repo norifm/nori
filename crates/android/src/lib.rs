@@ -79,24 +79,26 @@ static CLASSES: [&Class; 16] = [
 /// logged and skipped.
 #[no_mangle]
 pub extern "system" fn JNI_OnLoad(vm: jni::JavaVM, _: *mut c_void) -> jint {
-    let Ok(mut env) = vm.get_env() else { return JNI_ERR };
-    // SAFETY: the live JavaVM and this thread's JNIEnv; both jni-sys versions describe the same C structs.
-    unsafe {
-        uniffi_bindgen_kotlin_jni_scaffolding::uniffi_on_load(vm.get_java_vm_pointer().cast(), std::ptr::null_mut());
-        // Rust-started threads can't `FindClass` app classes; keep this thread's class loader for them.
-        if !uniffi_bindgen_kotlin_jni_runtime::remember_class_loader(env.get_raw().cast(), c"uniffi/UniffiKt") {
-            nori_core::alog::info("jni: no uniffi/UniffiKt; callbacks from the core's own threads will fail");
+    nori_core::door::door_or(JNI_ERR, || {
+        let Ok(mut env) = vm.get_env() else { return JNI_ERR };
+        // SAFETY: the live JavaVM and this thread's JNIEnv; both jni-sys versions describe the same C structs.
+        unsafe {
+            uniffi_bindgen_kotlin_jni_scaffolding::uniffi_on_load(vm.get_java_vm_pointer().cast(), std::ptr::null_mut());
+            // Rust-started threads can't `FindClass` app classes; keep this thread's class loader for them.
+            if !uniffi_bindgen_kotlin_jni_runtime::remember_class_loader(env.get_raw().cast(), c"uniffi/UniffiKt") {
+                nori_core::alog::info("jni: no uniffi/UniffiKt; callbacks from the core's own threads will fail");
+            }
         }
-    }
-    for class in CLASSES {
-        register(&mut env, class);
-    }
-    player::remember_java(&mut env);
-    covers::remember_java(&mut env);
-    measure::remember_java(&mut env);
-    log_panics();
-    nori_core::heap::Counting::installed();
-    JNI_VERSION_1_6
+        for class in CLASSES {
+            register(&mut env, class);
+        }
+        player::remember_java(&mut env);
+        covers::remember_java(&mut env);
+        measure::remember_java(&mut env);
+        log_panics();
+        nori_core::heap::Counting::installed();
+        JNI_VERSION_1_6
+    })
 }
 
 /// Logs every panic with thread, location and backtrace, and reports it to the perf watch: Android

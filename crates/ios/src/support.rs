@@ -47,7 +47,9 @@ fn choice_of(currency: *const c_char, monthly: i32, pick: i32, other: *const c_c
 /// 1 when this build has a support service, so a Support page.
 #[no_mangle]
 pub extern "C" fn nori_ios_support_offered() -> i32 {
-    support_service().is_some() as i32
+    nori_core::door::door(|| {
+        support_service().is_some() as i32
+    })
 }
 
 /// The Support page as JSON to free, `null` for a build without a support service: the seals (each its
@@ -60,25 +62,27 @@ pub extern "C" fn nori_ios_support_offered() -> i32 {
 /// `zone` and `region` are NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_support(unix_s: i64, offset_min: i32, zone: *const c_char, dark: i32, region: *const c_char) -> *mut c_char {
-    if support_service().is_none() {
-        return owned(&Value::Null);
-    }
-    let (month, day, southern) = crate::theme::local_date(unix_s, offset_min, &c_text(zone));
-    let paid = crate::session::with_session(|s| s.core.session.settings.current().unwrap_or_default().support).unwrap_or_default();
-    let seals: Vec<Value> = support_stamps(paid.paid, southern)
-        .iter()
-        .map(|s| json!({ "season": s.season as u8, "tilt": s.tilt, "accent": s.season.palette(dark != 0).accent }))
-        .collect();
-    owned(&json!({
-        "seals": seals,
-        "next": nori_look::theme::season_now(month, day, southern).season as u8,
-        "running": paid.monthly,
-        "ends": paid.ends,
-        // Stopping is Spring's rose in every season.
-        "stop": nori_look::theme::Season::Spring.palette(dark != 0).accent,
-        "currencies": support_currencies().iter().map(|c| json!({ "code": c.code, "name": currency_name(&c.code) })).collect::<Vec<_>>(),
-        "first": chosen(&support_first_choice(c_text(region))),
-    }))
+    nori_core::door::door(|| {
+        if support_service().is_none() {
+            return owned(&Value::Null);
+        }
+        let (month, day, southern) = crate::theme::local_date(unix_s, offset_min, &c_text(zone));
+        let paid = crate::session::with_session(|s| s.core.session.settings.current().unwrap_or_default().support).unwrap_or_default();
+        let seals: Vec<Value> = support_stamps(paid.paid, southern)
+            .iter()
+            .map(|s| json!({ "season": s.season as u8, "tilt": s.tilt, "accent": s.season.palette(dark != 0).accent }))
+            .collect();
+        owned(&json!({
+            "seals": seals,
+            "next": nori_look::theme::season_now(month, day, southern).season as u8,
+            "running": paid.monthly,
+            "ends": paid.ends,
+            // Stopping is Spring's rose in every season.
+            "stop": nori_look::theme::Season::Spring.palette(dark != 0).accent,
+            "currencies": support_currencies().iter().map(|c| json!({ "code": c.code, "name": currency_name(&c.code) })).collect::<Vec<_>>(),
+            "first": chosen(&support_first_choice(c_text(region))),
+        }))
+    })
 }
 
 /// `pick` (-1: Other) among `currency`'s amounts, `monthly` or once, `other` typed for Other: JSON to free.
@@ -87,7 +91,9 @@ pub unsafe extern "C" fn nori_ios_support(unix_s: i64, offset_min: i32, zone: *c
 /// `currency` and `other` are NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_support_choice(currency: *const c_char, monthly: i32, pick: i32, other: *const c_char) -> *mut c_char {
-    owned(&chosen(&choice_of(currency, monthly, pick, other)))
+    nori_core::door::door(|| {
+        owned(&chosen(&choice_of(currency, monthly, pick, other)))
+    })
 }
 
 /// Starts paying what the choice comes to on Stripe's checkout page, stamped in the season of the local
@@ -98,51 +104,59 @@ pub unsafe extern "C" fn nori_ios_support_choice(currency: *const c_char, monthl
 /// `currency`, `other` and `zone` are NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_support_give(currency: *const c_char, monthly: i32, pick: i32, other: *const c_char, unix_s: i64, offset_min: i32, zone: *const c_char) {
-    let choice = choice_of(currency, monthly, pick, other);
-    let (_, _, southern) = crate::theme::local_date(unix_s, offset_min, &c_text(zone));
-    let Some((client, _)) = server() else { return };
-    nori_host::spawn("nori-support-give", move || match nori_host::support::checkout(&client, &choice, southern) {
-        Ok(Some(url)) => report(REPORT_SUPPORT, SUPPORT_GIVEN, 0, &url),
-        Ok(None) => {}
-        Err(e) => failed(e),
-    });
+    nori_core::door::door(|| {
+        let choice = choice_of(currency, monthly, pick, other);
+        let (_, _, southern) = crate::theme::local_date(unix_s, offset_min, &c_text(zone));
+        let Some((client, _)) = server() else { return };
+        nori_host::spawn("nori-support-give", move || match nori_host::support::checkout(&client, &choice, southern) {
+            Ok(Some(url)) => report(REPORT_SUPPORT, SUPPORT_GIVEN, 0, &url),
+            Ok(None) => {}
+            Err(e) => failed(e),
+        });
+    })
 }
 
 /// Asks the support service what this app has paid; the settings keep it, and a `REPORT_SUPPORT`
 /// (`SUPPORT_REFRESHED`) says so. Not reached, nothing is said.
 #[no_mangle]
 pub extern "C" fn nori_ios_support_refresh() {
-    let Some((client, _)) = server() else { return };
-    nori_host::spawn("nori-support-refresh", move || {
-        if nori_core::transport::block_on(client.support_refresh()).is_ok() {
-            report(REPORT_SUPPORT, SUPPORT_REFRESHED, 0, "");
-        }
-    });
+    nori_core::door::door(|| {
+        let Some((client, _)) = server() else { return };
+        nori_host::spawn("nori-support-refresh", move || {
+            if nori_core::transport::block_on(client.support_refresh()).is_ok() {
+                report(REPORT_SUPPORT, SUPPORT_REFRESHED, 0, "");
+            }
+        });
+    })
 }
 
 /// Stripe's page for the monthly payment's card and receipts: a `REPORT_SUPPORT` with its address
 /// (`SUPPORT_PAGE`), or why not.
 #[no_mangle]
 pub extern "C" fn nori_ios_support_manage() {
-    let Some((client, _)) = server() else { return };
-    nori_host::spawn("nori-support-manage", move || match nori_core::transport::block_on(client.support_manage()) {
-        Ok(url) => report(REPORT_SUPPORT, SUPPORT_PAGE, 0, &url),
-        Err(e) => failed(e),
-    });
+    nori_core::door::door(|| {
+        let Some((client, _)) = server() else { return };
+        nori_host::spawn("nori-support-manage", move || match nori_core::transport::block_on(client.support_manage()) {
+            Ok(url) => report(REPORT_SUPPORT, SUPPORT_PAGE, 0, &url),
+            Err(e) => failed(e),
+        });
+    })
 }
 
 /// Stops the monthly payment (`stop` 1) at the end of the month paid for, or keeps one set to stop going: a
 /// `REPORT_SUPPORT` (`SUPPORT_MONTHLY`, index the months a stopped one paid for), or why not.
 #[no_mangle]
 pub extern "C" fn nori_ios_support_monthly(stop: i32) {
-    let Some((client, _)) = server() else { return };
-    nori_host::spawn("nori-support-monthly", move || {
-        let done = if stop != 0 { nori_core::transport::block_on(client.support_stop()).map(|s| s.months) } else { nori_core::transport::block_on(client.support_keep()).map(|_| 0) };
-        match done {
-            Ok(months) => report(REPORT_SUPPORT, SUPPORT_MONTHLY, months as i32, ""),
-            Err(e) => failed(e),
-        }
-    });
+    nori_core::door::door(|| {
+        let Some((client, _)) = server() else { return };
+        nori_host::spawn("nori-support-monthly", move || {
+            let done = if stop != 0 { nori_core::transport::block_on(client.support_stop()).map(|s| s.months) } else { nori_core::transport::block_on(client.support_keep()).map(|_| 0) };
+            match done {
+                Ok(months) => report(REPORT_SUPPORT, SUPPORT_MONTHLY, months as i32, ""),
+                Err(e) => failed(e),
+            }
+        });
+    })
 }
 
 fn failed(e: nori_core::transport::NetError) {
@@ -157,5 +171,7 @@ fn failed(e: nori_core::transport::NetError) {
 /// `text` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_qr(text: *const c_char) -> *mut c_char {
-    owned(&nori_core::remote::qr_code(c_text(text)).map_or(Value::Null, |q| json!({ "size": q.size, "dark": q.dark.iter().map(|&d| if d { '1' } else { '0' }).collect::<String>() })))
+    nori_core::door::door(|| {
+        owned(&nori_core::remote::qr_code(c_text(text)).map_or(Value::Null, |q| json!({ "size": q.size, "dark": q.dark.iter().map(|&d| if d { '1' } else { '0' }).collect::<String>() })))
+    })
 }

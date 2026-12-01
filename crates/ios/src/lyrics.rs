@@ -35,7 +35,9 @@ pub struct LyricStep {
 /// `song` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_lyric_clock(song: *const c_char, position_ms: i64) -> *mut LyricClock {
-    clock_on(held_lyrics(&nori_core::ItemKey::from_text(&c_text(song))).as_ref(), position_ms)
+    nori_core::door::door(|| {
+        clock_on(held_lyrics(&nori_core::ItemKey::from_text(&c_text(song))).as_ref(), position_ms)
+    })
 }
 
 fn clock_on(lyrics: Option<&Lyrics>, position_ms: i64) -> *mut LyricClock {
@@ -55,7 +57,9 @@ unsafe fn clock<'a>(clock: *mut LyricClock) -> Option<&'a LyricClock> {
 /// As [`clock`].
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_lyric_sweeps(c: *mut LyricClock) -> i32 {
-    unsafe { clock(c) }.is_some_and(|c| c.timing().sweeps()).into()
+    nori_core::door::door(|| {
+        unsafe { clock(c) }.is_some_and(|c| c.timing().sweeps()).into()
+    })
 }
 
 /// The frame at `position_ms` into `out`. `sweep`: fill word by word where the lyrics allow; `force`:
@@ -71,18 +75,20 @@ pub unsafe extern "C" fn nori_ios_lyric_advance(
     force: i32,
     out: *mut LyricStep,
 ) {
-    let (Some(c), Some(out)) = (unsafe { clock(c) }, unsafe { out.as_mut() }) else { return };
-    // Word animations (rise, glow) are off: only the fill moves, drawn from the frame.
-    let s = c.advance(position_ms, sweep != 0, false, force != 0);
-    *out = LyricStep {
-        active: s.frame.active,
-        sung: s.frame.sung,
-        backing_sung: c.backing_sung(),
-        glide_ms: s.frame.glide_ms,
-        wait: s.wait,
-        still: s.still.into(),
-        redraw: s.redraw.into(),
-    };
+    nori_core::door::door(|| {
+        let (Some(c), Some(out)) = (unsafe { clock(c) }, unsafe { out.as_mut() }) else { return };
+        // Word animations (rise, glow) are off: only the fill moves, drawn from the frame.
+        let s = c.advance(position_ms, sweep != 0, false, force != 0);
+        *out = LyricStep {
+            active: s.frame.active,
+            sung: s.frame.sung,
+            backing_sung: c.backing_sung(),
+            glide_ms: s.frame.glide_ms,
+            wait: s.wait,
+            still: s.still.into(),
+            redraw: s.redraw.into(),
+        };
+    })
 }
 
 /// A tap on `line`: lit at once; the position to seek to.
@@ -91,29 +97,37 @@ pub unsafe extern "C" fn nori_ios_lyric_advance(
 /// As [`clock`].
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_lyric_tap(c: *mut LyricClock, line: i32) -> i64 {
-    unsafe { clock(c) }.map_or(0, |c| c.tap(line.max(0) as usize))
+    nori_core::door::door(|| {
+        unsafe { clock(c) }.map_or(0, |c| c.tap(line.max(0) as usize))
+    })
 }
 
 /// # Safety
 /// `c` is NULL or a live handle, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_lyric_free(c: *mut LyricClock) {
-    if !c.is_null() {
-        // SAFETY: made by `Box::into_raw` in `nori_ios_lyric_clock`, freed once (the caller's promise).
-        drop(unsafe { Box::from_raw(c) });
-    }
+    nori_core::door::door(|| {
+        if !c.is_null() {
+            // SAFETY: made by `Box::into_raw` in `nori_ios_lyric_clock`, freed once (the caller's promise).
+            drop(unsafe { Box::from_raw(c) });
+        }
+    })
 }
 
 /// How strongly `line` is drawn with `active` lit; unsynced lyrics are fully lit.
 #[no_mangle]
 pub extern "C" fn nori_ios_lyric_strength(synced: i32, line: i32, active: i32) -> f32 {
-    line_strength(synced != 0, line, active)
+    nori_core::door::door(|| {
+        line_strength(synced != 0, line, active)
+    })
 }
 
 /// The strength of the lit line's words not yet sung.
 #[no_mangle]
 pub extern "C" fn nori_ios_lyric_unsung() -> f32 {
-    UNSUNG
+    nori_core::door::door(|| {
+        UNSUNG
+    })
 }
 
 #[cfg(test)]

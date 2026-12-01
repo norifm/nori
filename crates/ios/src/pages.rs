@@ -96,10 +96,12 @@ fn hand<T: Send + 'static>(token: u64, width: u32, height: u32, keep: T, pixels:
 /// `owner` came with a cover callback and is released once.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_cover_release(owner: *mut std::ffi::c_void) {
-    if !owner.is_null() {
-        // SAFETY: made by `Box::into_raw` in `hand` (the caller's promise).
-        drop(unsafe { Box::from_raw(owner.cast::<Keep>()) });
-    }
+    nori_core::door::door(|| {
+        if !owner.is_null() {
+            // SAFETY: made by `Box::into_raw` in `hand` (the caller's promise).
+            drop(unsafe { Box::from_raw(owner.cast::<Keep>()) });
+        }
+    })
 }
 
 // ABI tests share callbacks and retained lists.
@@ -1272,7 +1274,9 @@ pub(crate) fn owned(v: &Value) -> *mut c_char {
 /// `cb`, when set, stays valid while set.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_on_page(cb: Option<PageFn>) {
-    *lock(&PAGE_HOOK) = cb;
+    nori_core::door::door(|| {
+        *lock(&PAGE_HOOK) = cb;
+    })
 }
 
 /// Reads page `kind` (an id, a genre name, a query or an offset in `arg`) on a thread of its own.
@@ -1282,61 +1286,73 @@ pub unsafe extern "C" fn nori_ios_on_page(cb: Option<PageFn>) {
 /// `arg` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_read(token: u64, kind: i32, arg: *const c_char) {
-    let arg = c_text(arg);
-    nori_host::spawn("nori-ios-page", move || read(token, kind, arg));
+    nori_core::door::door(|| {
+        let arg = c_text(arg);
+        nori_host::spawn("nori-ios-page", move || read(token, kind, arg));
+    })
 }
 
 /// Plays the song list page `token` showed from `index` (with `shuffle`, from wherever it starts).
 #[no_mangle]
 pub extern "C" fn nori_ios_play_list(token: u64, index: i32, shuffle: i32) {
-    let Some((songs, origin)) = list(token) else { return };
-    with_session(|s| s.play(songs, index.max(0) as usize, shuffle != 0, origin));
+    nori_core::door::door(|| {
+        let Some((songs, origin)) = list(token) else { return };
+        with_session(|s| s.play(songs, index.max(0) as usize, shuffle != 0, origin));
+    })
 }
 
 /// A tap on song `index` of list `token`: the list plays from it, or, when it is the song playing, becomes
 /// the queue around it and the song goes on. 1 when it went on (the app opens the player).
 #[no_mangle]
 pub extern "C" fn nori_ios_tap_song(token: u64, index: i32) -> i32 {
-    let Some((mut songs, origin)) = list(token) else { return 0 };
-    let mut index = index.max(0) as usize;
-    // A search's song plays alone: its results are not an album, and queueing the rest would have a
-    // provider fetch every one of them.
-    if origin.as_ref().is_some_and(|o| o.kind == OriginKind::Search) {
-        let Some(one) = songs.get(index).cloned() else { return 0 };
-        (songs, index) = (vec![one], 0);
-    }
-    with_session(|s| s.keep_playing(songs, index, origin) as i32).unwrap_or(0)
+    nori_core::door::door(|| {
+        let Some((mut songs, origin)) = list(token) else { return 0 };
+        let mut index = index.max(0) as usize;
+        // A search's song plays alone: its results are not an album, and queueing the rest would have a
+        // provider fetch every one of them.
+        if origin.as_ref().is_some_and(|o| o.kind == OriginKind::Search) {
+            let Some(one) = songs.get(index).cloned() else { return 0 };
+            (songs, index) = (vec![one], 0);
+        }
+        with_session(|s| s.keep_playing(songs, index, origin) as i32).unwrap_or(0)
+    })
 }
 
 /// The search's kind chip picked: -1 All, 0 songs, 1 albums, 2 artists, 3 playlists. The page reads the
 /// search again to show it.
 #[no_mangle]
 pub extern "C" fn nori_ios_search_pick(kind: i32) {
-    use nori_core::search::SearchKind;
-    let kind = usize::try_from(kind).ok().and_then(|k| [SearchKind::Songs, SearchKind::Albums, SearchKind::Artists, SearchKind::Playlists].get(k).copied());
-    with_session(|s| s.search_pick(kind));
+    nori_core::door::door(|| {
+        use nori_core::search::SearchKind;
+        let kind = usize::try_from(kind).ok().and_then(|k| [SearchKind::Songs, SearchKind::Albums, SearchKind::Artists, SearchKind::Playlists].get(k).copied());
+        with_session(|s| s.search_pick(kind));
+    })
 }
 
 /// Adds song `index` of list `token` (or all of them for -1) next or at the end.
 #[no_mangle]
 pub extern "C" fn nori_ios_enqueue_list(token: u64, index: i32, next: i32) {
-    let songs = match usize::try_from(index) {
-        Ok(i) => list_song(token, i).map(|s| vec![s]),
-        Err(_) => list(token).map(|l| l.0),
-    };
-    let Some(songs) = songs else { return };
-    with_session(|s| s.enqueue(songs, next != 0));
+    nori_core::door::door(|| {
+        let songs = match usize::try_from(index) {
+            Ok(i) => list_song(token, i).map(|s| vec![s]),
+            Err(_) => list(token).map(|l| l.0),
+        };
+        let Some(songs) = songs else { return };
+        with_session(|s| s.enqueue(songs, next != 0));
+    })
 }
 
 /// Downloads song `index` of list `token`, or all of them for -1.
 #[no_mangle]
 pub extern "C" fn nori_ios_download_list(token: u64, index: i32) {
-    let songs = match usize::try_from(index) {
-        Ok(i) => list_song(token, i).map(|s| vec![s]),
-        Err(_) => list(token).map(|l| l.0),
-    };
-    let Some(songs) = songs else { return };
-    with_session(|s| s.download(songs));
+    nori_core::door::door(|| {
+        let songs = match usize::try_from(index) {
+            Ok(i) => list_song(token, i).map(|s| vec![s]),
+            Err(_) => list(token).map(|l| l.0),
+        };
+        let Some(songs) = songs else { return };
+        with_session(|s| s.download(songs));
+    })
 }
 
 fn act_code(a: DownloadAct) -> i32 {
@@ -1439,14 +1455,18 @@ fn collection(core: &nori_core::Core, client: &Arc<nori_core::client::Client>, k
 /// List `token`'s download entries ([`entries_of`]) as JSON to free.
 #[no_mangle]
 pub extern "C" fn nori_ios_download_entries(token: u64) -> *mut c_char {
-    let Some((songs, _)) = list(token) else { return std::ptr::null_mut() };
-    with_session(|s| owned(&entries_of(s, &songs))).unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        let Some((songs, _)) = list(token) else { return std::ptr::null_mut() };
+        with_session(|s| owned(&entries_of(s, &songs))).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Forgets what this iPod played (`Core::history_clear`); 1 when it did.
 #[no_mangle]
 pub extern "C" fn nori_ios_history_clear() -> i32 {
-    server().is_some_and(|(_, core)| core.history_clear().is_ok()) as i32
+    nori_core::door::door(|| {
+        server().is_some_and(|(_, core)| core.history_clear().is_ok()) as i32
+    })
 }
 
 /// What page `kind` (as in [`nori_ios_read`]) stands in place of its first answer (`sketch::sketch`, with
@@ -1455,42 +1475,44 @@ pub extern "C" fn nori_ios_history_clear() -> i32 {
 /// picture, 2 a song's number, 3 words alone. Null for a page with no sketch.
 #[no_mangle]
 pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
-    use nori_core::sketch::{sketch, Art, Reading, Sketch};
-    let reading = match kind {
-        PAGE_HOME => Reading::Home,
-        PAGE_ALBUMS | PAGE_HOME_ROW => Reading::Albums,
-        PAGE_ARTISTS => Reading::Artists,
-        PAGE_PLAYLISTS | PAGE_SMARTS => Reading::Playlists,
-        PAGE_SONGS => Reading::Songs,
-        PAGE_GENRES => Reading::Genres,
-        PAGE_STARRED => Reading::Favorites,
-        PAGE_SEARCH => Reading::Search,
-        PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM => Reading::Album,
-        PAGE_ARTIST => Reading::Artist,
-        PAGE_PLAYLIST => Reading::Playlist,
-        PAGE_MIX | PAGE_SMART | PAGE_GENRE => Reading::Mix,
-        _ => return std::ptr::null_mut(),
-    };
-    let part = |s: Sketch| {
-        let (p, art) = match s {
-            Sketch::Head { art } => (0, art),
-            Sketch::Shelf { art } => (1, art),
-            Sketch::Grid { art } => (2, art),
-            Sketch::Rows { art } => (3, art),
+    nori_core::door::door(|| {
+        use nori_core::sketch::{sketch, Art, Reading, Sketch};
+        let reading = match kind {
+            PAGE_HOME => Reading::Home,
+            PAGE_ALBUMS | PAGE_HOME_ROW => Reading::Albums,
+            PAGE_ARTISTS => Reading::Artists,
+            PAGE_PLAYLISTS | PAGE_SMARTS => Reading::Playlists,
+            PAGE_SONGS => Reading::Songs,
+            PAGE_GENRES => Reading::Genres,
+            PAGE_STARRED => Reading::Favorites,
+            PAGE_SEARCH => Reading::Search,
+            PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM => Reading::Album,
+            PAGE_ARTIST => Reading::Artist,
+            PAGE_PLAYLIST => Reading::Playlist,
+            PAGE_MIX | PAGE_SMART | PAGE_GENRE => Reading::Mix,
+            _ => return std::ptr::null_mut(),
         };
-        let a = match art {
-            Art::Square => 0,
-            Art::Round => 1,
-            Art::Number => 2,
-            Art::Bare => 3,
+        let part = |s: Sketch| {
+            let (p, art) = match s {
+                Sketch::Head { art } => (0, art),
+                Sketch::Shelf { art } => (1, art),
+                Sketch::Grid { art } => (2, art),
+                Sketch::Rows { art } => (3, art),
+            };
+            let a = match art {
+                Art::Square => 0,
+                Art::Round => 1,
+                Art::Number => 2,
+                Art::Bare => 3,
+            };
+            json!({ "p": p, "a": a })
         };
-        json!({ "p": p, "a": a })
-    };
-    let stage = nori_core::stage::stage();
-    owned(&json!({
-        "after": stage.quick_load_ms, "pass": stage.sheen_ms, "ease": stage.fade_ms,
-        "parts": sketch(reading, false).into_iter().map(part).collect::<Vec<_>>(),
-    }))
+        let stage = nori_core::stage::stage();
+        owned(&json!({
+            "after": stage.quick_load_ms, "pass": stage.sheen_ms, "ease": stage.fade_ms,
+            "parts": sketch(reading, false).into_iter().map(part).collect::<Vec<_>>(),
+        }))
+    })
 }
 
 /// What a page's list head offers for list `token` (`menus::page_actions`), as JSON to free: `[{a, act, n}]`,
@@ -1499,23 +1521,25 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
 /// `refreshable`: a mix that can be drawn again.
 #[no_mangle]
 pub extern "C" fn nori_ios_page_actions(token: u64, kind: i32, refreshable: i32) -> *mut c_char {
-    let kind = match kind {
-        // A genre's songs offer what an album's do, as Android's genre page.
-        PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_GENRE => PageKind::Album,
-        PAGE_ARTIST => PageKind::Artist,
-        PAGE_PLAYLIST => PageKind::Playlist,
-        PAGE_MIX => PageKind::Mix { refreshable: refreshable != 0 },
-        PAGE_SMART => PageKind::Smart,
-        _ => return std::ptr::null_mut(),
-    };
-    let songs = list(token).map(|(songs, _)| songs).unwrap_or_default();
-    with_session(|s| {
-        let states = download_states(s, &songs);
-        let missing = states.iter().filter(|(here, _)| !here).count();
-        let done = states.iter().filter(|(_, done)| *done).count();
-        owned(&Value::from(head_actions(kind, songs.len(), missing, done, s.rules().downloads)))
+    nori_core::door::door(|| {
+        let kind = match kind {
+            // A genre's songs offer what an album's do, as Android's genre page.
+            PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_GENRE => PageKind::Album,
+            PAGE_ARTIST => PageKind::Artist,
+            PAGE_PLAYLIST => PageKind::Playlist,
+            PAGE_MIX => PageKind::Mix { refreshable: refreshable != 0 },
+            PAGE_SMART => PageKind::Smart,
+            _ => return std::ptr::null_mut(),
+        };
+        let songs = list(token).map(|(songs, _)| songs).unwrap_or_default();
+        with_session(|s| {
+            let states = download_states(s, &songs);
+            let missing = states.iter().filter(|(here, _)| !here).count();
+            let done = states.iter().filter(|(_, done)| *done).count();
+            owned(&Value::from(head_actions(kind, songs.len(), missing, done, s.rules().downloads)))
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// [`nori_ios_page_actions`]' lines for `songs` songs, `missing` not downloaded and `done` downloaded.
@@ -1545,32 +1569,38 @@ fn head_actions(kind: PageKind, songs: usize, missing: usize, done: usize, downl
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_mix_refresh(id: *const c_char) {
-    let id = c_text(id);
-    let Some((client, _)) = server() else { return };
-    nori_core::transport::block_on(client.mix_ensure(id, true));
+    nori_core::door::door(|| {
+        let id = c_text(id);
+        let Some((client, _)) = server() else { return };
+        nori_core::transport::block_on(client.mix_ensure(id, true));
+    })
 }
 
 /// Plays a random album (`albums` 1), or random songs. Blocks. The action's value is true when it
 /// plays, false when the request succeeded with no songs.
 #[no_mangle]
 pub extern "C" fn nori_ios_shuffle_library(albums: i32) -> *mut c_char {
-    let Some((client, _)) = server() else { return std::ptr::null_mut() };
-    match nori_core::transport::block_on(client.shuffle_library(albums != 0)) {
-        Ok((songs, _)) if songs.is_empty() => action(Ok(false)),
-        Ok((songs, from)) => with_session(|s| {
-            s.play(songs, 0, false, Some(from));
-            action(Ok(true))
-        }).unwrap_or(std::ptr::null_mut()),
-        Err(error) => action(Err::<bool, _>(error)),
-    }
+    nori_core::door::door(|| {
+        let Some((client, _)) = server() else { return std::ptr::null_mut() };
+        match nori_core::transport::block_on(client.shuffle_library(albums != 0)) {
+            Ok((songs, _)) if songs.is_empty() => action(Ok(false)),
+            Ok((songs, from)) => with_session(|s| {
+                s.play(songs, 0, false, Some(from));
+                action(Ok(true))
+            }).unwrap_or(std::ptr::null_mut()),
+            Err(error) => action(Err::<bool, _>(error)),
+        }
+    })
 }
 
 /// Runs download entry `act` on list `token` ([`act_on`]).
 #[no_mangle]
 pub extern "C" fn nori_ios_download_act(token: u64, act: i32) -> i32 {
-    let Some((songs, origin)) = list(token) else { return 0 };
-    let playlist = origin.filter(|o| o.kind == OriginKind::Playlist).map(|o| o.id);
-    with_session(|s| act_on(s, songs, act, playlist)).unwrap_or(0)
+    nori_core::door::door(|| {
+        let Some((songs, origin)) = list(token) else { return 0 };
+        let playlist = origin.filter(|o| o.kind == OriginKind::Playlist).map(|o| o.id);
+        with_session(|s| act_on(s, songs, act, playlist)).unwrap_or(0)
+    })
 }
 
 /// A collection card's download entries and playlist editability, as an action's JSON value. Blocks.
@@ -1579,15 +1609,17 @@ pub extern "C" fn nori_ios_download_act(token: u64, act: i32) -> i32 {
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_collection_menu(kind: i32, id: *const c_char) -> *mut c_char {
-    let id = c_text(id);
-    let Some((client, core)) = server() else { return std::ptr::null_mut() };
-    match collection(&core, &client, kind, id) {
-        Ok((songs, playlist)) => {
-            let editable = playlist.as_ref().is_some_and(|p| playlist_editable(&client, p));
-            with_session(|s| action(Ok(json!({ "downloads": entries_of(s, &songs), "editable": editable })))).unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        let id = c_text(id);
+        let Some((client, core)) = server() else { return std::ptr::null_mut() };
+        match collection(&core, &client, kind, id) {
+            Ok((songs, playlist)) => {
+                let editable = playlist.as_ref().is_some_and(|p| playlist_editable(&client, p));
+                with_session(|s| action(Ok(json!({ "downloads": entries_of(s, &songs), "editable": editable })))).unwrap_or(std::ptr::null_mut())
+            }
+            Err(error) => action(Err::<Value, _>(error)),
         }
-        Err(error) => action(Err::<Value, _>(error)),
-    }
+    })
 }
 
 /// Runs a collection's download entry, returning the song count as an action's JSON value. Blocks.
@@ -1596,15 +1628,17 @@ pub unsafe extern "C" fn nori_ios_collection_menu(kind: i32, id: *const c_char) 
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_collection_download_act(kind: i32, id: *const c_char, act: i32) -> *mut c_char {
-    let id = c_text(id);
-    let Some((client, core)) = server() else { return std::ptr::null_mut() };
-    let songs = match collection(&core, &client, kind, id.clone()) {
-        Ok((songs, _)) => songs,
-        Err(error) => return action(Err::<i32, _>(error)),
-    };
-    // A playlist of the profile's own source is kept downloaded as it changes.
-    let kept = Some(ItemRef::taken(&id)).filter(|it| kind == PAGE_PLAYLIST && it.at() == nori_core::sources::PlaylistAt::Source { source: None }).map(|it| it.id);
-    with_session(|s| action(Ok(act_on(s, songs, act, kept)))).unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        let id = c_text(id);
+        let Some((client, core)) = server() else { return std::ptr::null_mut() };
+        let songs = match collection(&core, &client, kind, id.clone()) {
+            Ok((songs, _)) => songs,
+            Err(error) => return action(Err::<i32, _>(error)),
+        };
+        // A playlist of the profile's own source is kept downloaded as it changes.
+        let kept = Some(ItemRef::taken(&id)).filter(|it| kind == PAGE_PLAYLIST && it.at() == nori_core::sources::PlaylistAt::Source { source: None }).map(|it| it.id);
+        with_session(|s| action(Ok(act_on(s, songs, act, kept)))).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// What album, artist or playlist `id` (its item's `ref`) plays, `kind` as in [`nori_ios_read`].
@@ -1625,8 +1659,10 @@ fn fetch(kind: i32, id: String) -> Option<Fetch> {
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_play_collection(kind: i32, id: *const c_char, shuffle: i32) {
-    let Some(what) = fetch(kind, c_text(id)) else { return };
-    with_session(|s| s.play_later(what, shuffle != 0));
+    nori_core::door::door(|| {
+        let Some(what) = fetch(kind, c_text(id)) else { return };
+        with_session(|s| s.play_later(what, shuffle != 0));
+    })
 }
 
 /// Enqueues an album, artist or playlist next (`next` 1) or last.
@@ -1635,8 +1671,10 @@ pub unsafe extern "C" fn nori_ios_play_collection(kind: i32, id: *const c_char, 
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_enqueue_collection(kind: i32, id: *const c_char, next: i32) {
-    let Some(what) = fetch(kind, c_text(id)) else { return };
-    with_session(|s| s.enqueue_later(what, next != 0));
+    nori_core::door::door(|| {
+        let Some(what) = fetch(kind, c_text(id)) else { return };
+        with_session(|s| s.enqueue_later(what, next != 0));
+    })
 }
 
 /// A song (1), album (2) or artist (3) by its code.
@@ -1655,12 +1693,14 @@ fn starrable(kind: i32) -> Option<Starrable> {
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_star(kind: i32, id: *const c_char, on: i32) {
-    let Some(kind) = starrable(kind) else { return };
-    let it = ItemRef::taken(&c_text(id));
-    with_session(|s| match kind {
-        Starrable::Song => s.star_song(nori_core::ItemKey { source: it.source, id: it.id }, on != 0, s.elsewhere().as_ref()),
-        _ => s.star(it.source, kind, it.id, on != 0),
-    });
+    nori_core::door::door(|| {
+        let Some(kind) = starrable(kind) else { return };
+        let it = ItemRef::taken(&c_text(id));
+        with_session(|s| match kind {
+            Starrable::Song => s.star_song(nori_core::ItemKey { source: it.source, id: it.id }, on != 0, s.elsewhere().as_ref()),
+            _ => s.star(it.source, kind, it.id, on != 0),
+        });
+    })
 }
 
 /// Whether a song (1), album (2) or artist (3) shows starred (1), its record saying `listed`: a song as
@@ -1671,18 +1711,22 @@ pub unsafe extern "C" fn nori_ios_star(kind: i32, id: *const c_char, on: i32) {
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_starred(kind: i32, id: *const c_char, listed: i32) -> i32 {
-    let (Some(kind), it, listed) = (starrable(kind), ItemRef::taken(&c_text(id)), listed != 0) else { return listed };
-    let shown = with_session(|s| match kind {
-        Starrable::Song => s.song_starred(&nori_core::ItemKey { source: it.source.clone(), id: it.id.clone() }, listed),
-        _ => s.core.starred_in(it.source.clone(), kind, &it.id, listed),
-    });
-    i32::from(shown.unwrap_or(listed))
+    nori_core::door::door(|| {
+        let (Some(kind), it, listed) = (starrable(kind), ItemRef::taken(&c_text(id)), listed != 0) else { return listed };
+        let shown = with_session(|s| match kind {
+            Starrable::Song => s.song_starred(&nori_core::ItemKey { source: it.source.clone(), id: it.id.clone() }, listed),
+            _ => s.core.starred_in(it.source.clone(), kind, &it.id, listed),
+        });
+        i32::from(shown.unwrap_or(listed))
+    })
 }
 
 /// What plays now, as JSON to free with `nori_ios_free`; NULL when nothing is open.
 #[no_mangle]
 pub extern "C" fn nori_ios_now() -> *mut c_char {
-    with_session(|s| owned(&now_json(s))).unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        with_session(|s| owned(&now_json(s))).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// Where decoded covers go: `(token, width, height, rgba, len)`, the pixels valid for the call only.
@@ -1691,7 +1735,9 @@ pub extern "C" fn nori_ios_now() -> *mut c_char {
 /// `cb`, when set, stays valid while set.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_on_cover(cb: Option<CoverFn>) {
-    *lock(&COVER_HOOK) = cb;
+    nori_core::door::door(|| {
+        *lock(&COVER_HOOK) = cb;
+    })
 }
 
 /// Asks for cover `id` at `px` square; the answer comes to the cover callback with `token`, from the
@@ -1703,12 +1749,14 @@ pub unsafe extern "C" fn nori_ios_on_cover(cb: Option<CoverFn>) {
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_cover(token: u64, id: *const c_char, px: u32) {
-    // The decoded image's own buffer, shared with the loader's memory cache.
-    let stand_in = move |image: Arc<nori_covers::Image>| hand(token, image.width, image.height, image, |i| &i.pixels, true);
-    request(token, c_text(id), px, stand_in, move |image| match image {
-        Some(image) => hand(token, image.width, image.height, image, |i| &i.pixels, false),
-        None => hand_none(token),
-    });
+    nori_core::door::door(|| {
+        // The decoded image's own buffer, shared with the loader's memory cache.
+        let stand_in = move |image: Arc<nori_covers::Image>| hand(token, image.width, image.height, image, |i| &i.pixels, true);
+        request(token, c_text(id), px, stand_in, move |image| match image {
+            Some(image) => hand(token, image.width, image.height, image, |i| &i.pixels, false),
+            None => hand_none(token),
+        });
+    })
 }
 
 /// Tells the cover callback the picture for `token` will not come.
@@ -1721,21 +1769,25 @@ fn hand_none(token: u64) {
 /// How many covers the first run's AutoMix question plays (`setup::setup_covers`).
 #[no_mangle]
 pub extern "C" fn nori_ios_setup_covers() -> u32 {
-    setup_covers().len() as u32
+    nori_core::door::door(|| {
+        setup_covers().len() as u32
+    })
 }
 
 /// Cover `index` of those, decoded `px` square off the caller's thread and handed to the cover callback with
 /// `token`; none for an index past them.
 #[no_mangle]
 pub extern "C" fn nori_ios_setup_cover(token: u64, index: u32, px: u32) {
-    nori_host::spawn("nori-ios-setup-cover", move || {
-        let side = px as usize;
-        let decoded = setup_covers().get(index as usize).and_then(|bytes| nori_covers::Decoder::new().decode(bytes, side, side, nori_covers::Alpha::Straight).ok());
-        match decoded {
-            Some(pixels) => hand(token, px, px, pixels, Vec::as_slice, false),
-            None => hand_none(token),
-        }
-    });
+    nori_core::door::door(|| {
+        nori_host::spawn("nori-ios-setup-cover", move || {
+            let side = px as usize;
+            let decoded = setup_covers().get(index as usize).and_then(|bytes| nori_covers::Decoder::new().decode(bytes, side, side, nori_covers::Alpha::Straight).ok());
+            match decoded {
+                Some(pixels) => hand(token, px, px, pixels, Vec::as_slice, false),
+                None => hand_none(token),
+            }
+        });
+    })
 }
 
 /// Asks for cover `id` at `px`, kept under `token` until it comes or is let go; `stand_in` gets what stands
@@ -1802,12 +1854,14 @@ fn hero(origin: Option<&PageOrigin>, page: &PageOrigin, shuffled: bool, playing:
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_hero(kind: i32, id: *const c_char, playing: i32, buffering: i32) -> i32 {
-    let Some(page) = page_origin(kind, &c_text(id)) else { return 0 };
-    with_session(|s| {
-        let shuffled = s.core.session.playlist(|p| p.lit());
-        hero(s.core.session.origin().as_ref(), &page, shuffled, playing != 0, buffering != 0)
+    nori_core::door::door(|| {
+        let Some(page) = page_origin(kind, &c_text(id)) else { return 0 };
+        with_session(|s| {
+            let shuffled = s.core.session.playlist(|p| p.lit());
+            hero(s.core.session.origin().as_ref(), &page, shuffled, playing != 0, buffering != 0)
+        })
+        .unwrap_or(0)
     })
-    .unwrap_or(0)
 }
 
 /// Queue songs either side of the current one whose covers are fetched ahead.
@@ -1831,13 +1885,15 @@ pub(crate) fn warm_around(s: &nori_host::session::Session, index: usize) {
 /// Lets go of cover request `token`: a cell scrolled away.
 #[no_mangle]
 pub extern "C" fn nori_ios_cover_cancel(token: u64) {
-    let gone: Vec<(u64, Ticket)> = {
-        let mut t = lock(&TICKETS);
-        let (gone, kept) = t.drain(..).partition(|(k, _)| *k == token);
-        *t = kept;
-        gone
-    };
-    drop(gone);
+    nori_core::door::door(|| {
+        let gone: Vec<(u64, Ticket)> = {
+            let mut t = lock(&TICKETS);
+            let (gone, kept) = t.drain(..).partition(|(k, _)| *k == token);
+            *t = kept;
+            gone
+        };
+        drop(gone);
+    })
 }
 
 /// The words the session's lyrics view shows for `song`, if they are its.
@@ -1851,20 +1907,24 @@ pub(crate) fn held_lyrics(song: &nori_core::ItemKey) -> Option<Lyrics> {
 /// `song` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_lyrics(song: *const c_char) {
-    let song = c_text(song);
-    if song.is_empty() {
-        return;
-    }
-    with_session(|s| {
-        s.lyrics_heard(Some(nori_core::ItemKey::from_text(&song)));
-        s.lyrics_view(true);
-    });
+    nori_core::door::door(|| {
+        let song = c_text(song);
+        if song.is_empty() {
+            return;
+        }
+        with_session(|s| {
+            s.lyrics_heard(Some(nori_core::ItemKey::from_text(&song)));
+            s.lyrics_view(true);
+        });
+    })
 }
 
 /// The lyrics view closed.
 #[no_mangle]
 pub extern "C" fn nori_ios_lyrics_closed() {
-    with_session(|s| s.lyrics_view(false));
+    nori_core::door::door(|| {
+        with_session(|s| s.lyrics_view(false));
+    })
 }
 
 /// What the lyrics view shows for `song`, as JSON to free. `failed` marks a lookup error. NULL while
@@ -1874,21 +1934,23 @@ pub extern "C" fn nori_ios_lyrics_closed() {
 /// `song` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_lyrics_page(song: *const c_char) -> *mut c_char {
-    let song = nori_core::ItemKey::from_text(&c_text(song));
-    let Some(now) = with_session(|s| s.lyrics_now()).filter(|n| n.song() == Some(&song)) else {
-        return std::ptr::null_mut();
-    };
-    let l = match &now {
-        LyricsNow::Shown { pick, .. } => &pick.lyrics,
-        LyricsNow::Failed { .. } => return owned(&json!({ "id": song.text(), "failed": true })),
-        LyricsNow::NoSong | LyricsNow::Looking { .. } => return std::ptr::null_mut(),
-    };
-    let lines: Vec<Value> = l
-        .lines
-        .iter()
-        .map(|line| json!({ "s": line.start_ms, "e": line.end_ms, "t": line.text, "b": line.backing }))
-        .collect();
-    owned(&json!({ "id": song.text(), "synced": l.synced, "offset": l.timing.offset_ms(), "lines": lines }))
+    nori_core::door::door(|| {
+        let song = nori_core::ItemKey::from_text(&c_text(song));
+        let Some(now) = with_session(|s| s.lyrics_now()).filter(|n| n.song() == Some(&song)) else {
+            return std::ptr::null_mut();
+        };
+        let l = match &now {
+            LyricsNow::Shown { pick, .. } => &pick.lyrics,
+            LyricsNow::Failed { .. } => return owned(&json!({ "id": song.text(), "failed": true })),
+            LyricsNow::NoSong | LyricsNow::Looking { .. } => return std::ptr::null_mut(),
+        };
+        let lines: Vec<Value> = l
+            .lines
+            .iter()
+            .map(|line| json!({ "s": line.start_ms, "e": line.end_ms, "t": line.text, "b": line.backing }))
+            .collect();
+        owned(&json!({ "id": song.text(), "synced": l.synced, "offset": l.timing.offset_ms(), "lines": lines }))
+    })
 }
 
 /// A long list's orders as JSON to free: `now` the one it is in, `all` every one in the menu's order
@@ -1896,26 +1958,28 @@ pub unsafe extern "C" fn nori_ios_lyrics_page(song: *const c_char) -> *mut c_cha
 /// which way each runs (1 up, -1 down, 0 shuffled). Null for a page without orders.
 #[no_mangle]
 pub extern "C" fn nori_ios_sorts(kind: i32) -> *mut c_char {
-    let way = |d| match d {
-        SortDirection::Ascending => 1,
-        SortDirection::Descending => -1,
-        SortDirection::Shuffled => 0,
-    };
-    let prefs = list_prefs();
-    let v = match kind {
-        PAGE_ALBUMS => json!({
-            "now": album_sort_saved(prefs).name(),
-            "all": album_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>(),
-            "ways": album_sorts().into_iter().map(|s| way(album_sort_direction(s))).collect::<Vec<_>>(),
-        }),
-        PAGE_SONGS => json!({
-            "now": song_sort_saved(prefs),
-            "all": song_sorts().into_iter().map(|s| s.name).collect::<Vec<_>>(),
-            "ways": song_sorts().into_iter().map(|s| way(song_sort_direction(s.name))).collect::<Vec<_>>(),
-        }),
-        _ => return std::ptr::null_mut(),
-    };
-    owned(&v)
+    nori_core::door::door(|| {
+        let way = |d| match d {
+            SortDirection::Ascending => 1,
+            SortDirection::Descending => -1,
+            SortDirection::Shuffled => 0,
+        };
+        let prefs = list_prefs();
+        let v = match kind {
+            PAGE_ALBUMS => json!({
+                "now": album_sort_saved(prefs).name(),
+                "all": album_sorts().into_iter().map(|s| s.name()).collect::<Vec<_>>(),
+                "ways": album_sorts().into_iter().map(|s| way(album_sort_direction(s))).collect::<Vec<_>>(),
+            }),
+            PAGE_SONGS => json!({
+                "now": song_sort_saved(prefs),
+                "all": song_sorts().into_iter().map(|s| s.name).collect::<Vec<_>>(),
+                "ways": song_sorts().into_iter().map(|s| way(song_sort_direction(s.name))).collect::<Vec<_>>(),
+            }),
+            _ => return std::ptr::null_mut(),
+        };
+        owned(&v)
+    })
 }
 
 /// Keeps `name` (one of [`nori_ios_sorts`]' `all`) as the order of list `kind`; the page reads again.
@@ -1924,33 +1988,37 @@ pub extern "C" fn nori_ios_sorts(kind: i32) -> *mut c_char {
 /// `name` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_sort(kind: i32, name: *const c_char) {
-    let name = c_text(name);
-    let kept = match kind {
-        PAGE_ALBUMS => match album_sorts().into_iter().find(|s| s.name() == name) {
-            Some(s) => album_sort_kept(s),
-            None => return,
-        },
-        PAGE_SONGS if song_sorts().iter().any(|s| s.name == name) => song_sort_kept(name),
-        _ => return,
-    };
-    with_session(|s| {
-        let settings = &s.core.session.settings;
-        if let Some(mut prefs) = settings.current() {
-            prefs.list_prefs.insert(kept.key, kept.value);
-            settings.put(prefs);
-        }
-    });
+    nori_core::door::door(|| {
+        let name = c_text(name);
+        let kept = match kind {
+            PAGE_ALBUMS => match album_sorts().into_iter().find(|s| s.name() == name) {
+                Some(s) => album_sort_kept(s),
+                None => return,
+            },
+            PAGE_SONGS if song_sorts().iter().any(|s| s.name == name) => song_sort_kept(name),
+            _ => return,
+        };
+        with_session(|s| {
+            let settings = &s.core.session.settings;
+            if let Some(mut prefs) = settings.current() {
+                prefs.list_prefs.insert(kept.key, kept.value);
+                settings.put(prefs);
+            }
+        });
+    })
 }
 
 /// Home's rows as JSON to free: `{shown, hidden}`, each the rows' names, `shown` in their order.
 #[no_mangle]
 pub extern "C" fn nori_ios_home_rows() -> *mut c_char {
-    with_session(|s| {
-        let rows = s.core.session.settings.prefs(|p| p.home_rows.clone());
-        let names = |rows: &[HomeRow]| rows.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>();
-        owned(&json!({ "shown": names(&rows), "hidden": names(&nori_core::browse::home_rows_hidden(rows.clone())) }))
+    nori_core::door::door(|| {
+        with_session(|s| {
+            let rows = s.core.session.settings.prefs(|p| p.home_rows.clone());
+            let names = |rows: &[HomeRow]| rows.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>();
+            owned(&json!({ "shown": names(&rows), "hidden": names(&nori_core::browse::home_rows_hidden(rows.clone())) }))
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// The kept Home rows changed by `change`.
@@ -1970,16 +2038,20 @@ fn change_home_rows(change: impl FnOnce(Vec<HomeRow>) -> Vec<HomeRow>) {
 /// `name` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_home_row_set(name: *const c_char, on: i32) {
-    let name = c_text(name);
-    let Some(row) = HomeRow::every().iter().copied().find(|r| format!("{r:?}") == name) else { return };
-    change_home_rows(|rows| nori_core::browse::home_rows_toggled(rows, row, on != 0));
+    nori_core::door::door(|| {
+        let name = c_text(name);
+        let Some(row) = HomeRow::every().iter().copied().find(|r| format!("{r:?}") == name) else { return };
+        change_home_rows(|rows| nori_core::browse::home_rows_toggled(rows, row, on != 0));
+    })
 }
 
 /// Moves the Home row shown at `from` to `to`.
 #[no_mangle]
 pub extern "C" fn nori_ios_home_row_move(from: i32, to: i32) {
-    let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) else { return };
-    change_home_rows(|rows| nori_core::browse::home_rows_moved(rows, from, to));
+    nori_core::door::door(|| {
+        let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) else { return };
+        change_home_rows(|rows| nori_core::browse::home_rows_moved(rows, from, to));
+    })
 }
 
 /// Whether playlist `id` is pinned (1) on this iPod.
@@ -1988,8 +2060,10 @@ pub extern "C" fn nori_ios_home_row_move(from: i32, to: i32) {
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_playlist_pinned(id: *const c_char) -> i32 {
-    let id = c_text(id);
-    with_session(|s| i32::from(nori_core::browse::playlist_pinned(&s.core.session.settings, &id))).unwrap_or(0)
+    nori_core::door::door(|| {
+        let id = c_text(id);
+        with_session(|s| i32::from(nori_core::browse::playlist_pinned(&s.core.session.settings, &id))).unwrap_or(0)
+    })
 }
 
 /// Pins playlist `id` (`on` 1) or lets it go; the home page's shelf of pinned playlists follows.
@@ -1998,8 +2072,10 @@ pub unsafe extern "C" fn nori_ios_playlist_pinned(id: *const c_char) -> i32 {
 /// `id` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_playlist_pin(id: *const c_char, on: i32) {
-    let id = c_text(id);
-    with_session(|s| nori_core::browse::pin_playlist(&s.core.session.settings, id, on != 0));
+    nori_core::door::door(|| {
+        let id = c_text(id);
+        with_session(|s| nori_core::browse::pin_playlist(&s.core.session.settings, id, on != 0));
+    })
 }
 
 /// The credits page's lists as JSON to free: `{core, data}`, each `[{name, what, copyright, licence,
@@ -2007,41 +2083,45 @@ pub unsafe extern "C" fn nori_ios_playlist_pin(id: *const c_char, on: i32) {
 /// draws with too: Inter, Literata, the seal's and the seasons' Shippori Mincho, and Iconoir.
 #[no_mangle]
 pub extern "C" fn nori_ios_credits() -> *mut c_char {
-    let list = |c: Vec<nori_core::credits::Credit>| -> Vec<Value> {
-        c.into_iter()
-            .map(|c| json!({ "name": c.name, "what": c.what, "copyright": c.copyright, "licence": c.licence, "file": c.file }))
-            .collect()
-    };
-    owned(&json!({
-        "core": list(nori_core::credits::core_credits(nori_core::credits::CreditClient::Ipod)),
-        "data": list(nori_core::credits::data_credits(nori_core::credits::CreditClient::Ipod)),
-    }))
+    nori_core::door::door(|| {
+        let list = |c: Vec<nori_core::credits::Credit>| -> Vec<Value> {
+            c.into_iter()
+                .map(|c| json!({ "name": c.name, "what": c.what, "copyright": c.copyright, "licence": c.licence, "file": c.file }))
+                .collect()
+        };
+        owned(&json!({
+            "core": list(nori_core::credits::core_credits(nori_core::credits::CreditClient::Ipod)),
+            "data": list(nori_core::credits::data_credits(nori_core::credits::CreditClient::Ipod)),
+        }))
+    })
 }
 
 /// The settings this client shows, with their kinds, options and values, as JSON to free.
 #[no_mangle]
 pub extern "C" fn nori_ios_settings() -> *mut c_char {
-    with_session(|s| {
-        let prefs = s.core.session.settings.current().unwrap_or_default();
-        let rows: Vec<Value> = nori_core::settings_model::specs()
-            .into_iter()
-            .filter_map(|spec| {
-                let value = nori_core::settings_model::value_of(&prefs, &spec.name)?;
-                let kind = match spec.kind {
-                    nori_core::settings_model::SettingKind::Switch => "switch",
-                    nori_core::settings_model::SettingKind::Choice => "choice",
-                    nori_core::settings_model::SettingKind::Level => "level",
-                    _ => return None,
-                };
-                Some(json!({
-                    "name": spec.name, "kind": kind, "options": spec.options, "min": spec.min,
-                    "max": spec.max, "value": value,
-                }))
-            })
-            .collect();
-        owned(&json!(rows))
+    nori_core::door::door(|| {
+        with_session(|s| {
+            let prefs = s.core.session.settings.current().unwrap_or_default();
+            let rows: Vec<Value> = nori_core::settings_model::specs()
+                .into_iter()
+                .filter_map(|spec| {
+                    let value = nori_core::settings_model::value_of(&prefs, &spec.name)?;
+                    let kind = match spec.kind {
+                        nori_core::settings_model::SettingKind::Switch => "switch",
+                        nori_core::settings_model::SettingKind::Choice => "choice",
+                        nori_core::settings_model::SettingKind::Level => "level",
+                        _ => return None,
+                    };
+                    Some(json!({
+                        "name": spec.name, "kind": kind, "options": spec.options, "min": spec.min,
+                        "max": spec.max, "value": value,
+                    }))
+                })
+                .collect();
+            owned(&json!(rows))
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Sets setting `name` to `value` and applies it. 1 when it changed.
@@ -2050,8 +2130,10 @@ pub extern "C" fn nori_ios_settings() -> *mut c_char {
 /// Both are NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_set(name: *const c_char, value: *const c_char) -> i32 {
-    let (name, value) = (c_text(name), c_text(value));
-    with_session(|s| i32::from(s.setting(&name, &value).is_some())).unwrap_or(0)
+    nori_core::door::door(|| {
+        let (name, value) = (c_text(name), c_text(value));
+        with_session(|s| i32::from(s.setting(&name, &value).is_some())).unwrap_or(0)
+    })
 }
 
 /// Resolves the stored `language` setting against `system_locale` (`"en"`, `"es"`, `"pl"`). Free with `nori_ios_free`.
@@ -2060,9 +2142,11 @@ pub unsafe extern "C" fn nori_ios_set(name: *const c_char, value: *const c_char)
 /// `system_locale` is NULL or NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_language(system_locale: *const c_char) -> *mut c_char {
-    let sys = c_text(system_locale);
-    let lang = with_session(|s| s.core.session.settings.current().unwrap_or_default().language).unwrap_or_default();
-    CString::new(lang.resolve(&sys)).map_or(std::ptr::null_mut(), CString::into_raw)
+    nori_core::door::door(|| {
+        let sys = c_text(system_locale);
+        let lang = with_session(|s| s.core.session.settings.current().unwrap_or_default().language).unwrap_or_default();
+        CString::new(lang.resolve(&sys)).map_or(std::ptr::null_mut(), CString::into_raw)
+    })
 }
 
 /// The active server's music libraries as `{id, name, on, tapped}` rows, when it has more than one;
@@ -2083,19 +2167,21 @@ fn music_folder_rows(shown: Vec<String>, folders: Vec<nori_core::MusicFolder>) -
 /// server has one or fewer, cannot be reached, or this profile does not change server options.
 #[no_mangle]
 pub extern "C" fn nori_ios_music_folders() -> *mut c_char {
-    let rows = with_session(|s| {
-        if !s.rules().settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions) {
-            return Vec::new();
-        }
-        let folders = match nori_core::transport::block_on(s.client.read_now(Read::MusicFolders)) {
-            Ok(Page::Folders { v }) => v,
-            _ => return Vec::new(),
-        };
-        let shown = s.core.session.settings.prefs(|p| p.active_server().map(|sv| sv.music_folder_ids.clone()).unwrap_or_default());
-        music_folder_rows(shown, folders)
+    nori_core::door::door(|| {
+        let rows = with_session(|s| {
+            if !s.rules().settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions) {
+                return Vec::new();
+            }
+            let folders = match nori_core::transport::block_on(s.client.read_now(Read::MusicFolders)) {
+                Ok(Page::Folders { v }) => v,
+                _ => return Vec::new(),
+            };
+            let shown = s.core.session.settings.prefs(|p| p.active_server().map(|sv| sv.music_folder_ids.clone()).unwrap_or_default());
+            music_folder_rows(shown, folders)
+        })
+        .unwrap_or_default();
+        owned(&json!(rows))
     })
-    .unwrap_or_default();
-    owned(&json!(rows))
 }
 
 /// The first run's questions: the iPod touch has no mobile data, so none about it.
@@ -2107,23 +2193,27 @@ fn setup_steps() -> Vec<SetupStep> {
 /// (`Listening`, `Look`; `Albums`, `Blended`, ...).
 #[no_mangle]
 pub extern "C" fn nori_ios_setup() -> *mut c_char {
-    let named = |a: &SetupAnswer| format!("{a:?}");
-    let steps: Vec<Value> = setup_steps().into_iter().map(|s| json!({ "step": format!("{s:?}"), "answers": setup_answers(s).iter().map(named).collect::<Vec<_>>() })).collect();
-    owned(&json!(steps))
+    nori_core::door::door(|| {
+        let named = |a: &SetupAnswer| format!("{a:?}");
+        let steps: Vec<Value> = setup_steps().into_iter().map(|s| json!({ "step": format!("{s:?}"), "answers": setup_answers(s).iter().map(named).collect::<Vec<_>>() })).collect();
+        owned(&json!(steps))
+    })
 }
 
 /// Answer `answer` of question `step` (`nori_ios_setup`'s indices) given: the settings it stands for set as
 /// `nori_ios_set` sets one. 0 for no such answer or no open session.
 #[no_mangle]
 pub extern "C" fn nori_ios_setup_answer(step: u32, answer: u32) -> i32 {
-    let Some(answer) = setup_steps().get(step as usize).and_then(|s| setup_answers(*s).get(answer as usize).copied()) else { return 0 };
-    with_session(|s| {
-        for pick in setup_settings(answer) {
-            s.setting(&pick.name, &pick.value);
-        }
-        1
+    nori_core::door::door(|| {
+        let Some(answer) = setup_steps().get(step as usize).and_then(|s| setup_answers(*s).get(answer as usize).copied()) else { return 0 };
+        with_session(|s| {
+            for pick in setup_settings(answer) {
+                s.setting(&pick.name, &pick.value);
+            }
+            1
+        })
+        .unwrap_or(0)
     })
-    .unwrap_or(0)
 }
 
 /// Points across the drawn curve.
@@ -2136,78 +2226,88 @@ const CURVE_SAMPLES: u32 = 97;
 /// and channel ordinals for the client to word.
 #[no_mangle]
 pub extern "C" fn nori_ios_equalizer() -> *mut c_char {
-    with_session(|s| {
-        let p = s.core.session.settings.current().unwrap_or_default();
-        let drawing = nori_core::dsp::eq_drawing(&p, CURVE_SAMPLES);
-        let graphic = p.eq_mode == nori_core::settings::EqMode::Graphic;
-        let bands: Vec<serde_json::Value> = if graphic {
-            let centres = nori_core::dsp::graphic_bands(p.eq_graphic.len() as u32);
-            p.eq_graphic.iter().zip(&centres).map(|(g, c)| json!({ "label": numbers::iso_band(c.label_hz, POINT), "gain": g, "value": numbers::signed_db(*g, POINT) })).collect()
-        } else {
-            p.eq_bands
-                .iter()
-                .map(|b| {
-                    json!({ "label": numbers::hz(b.freq, POINT), "gain": b.gain_db, "value": numbers::signed_db(b.gain_db, POINT), "q": b.q,
-                            "width": numbers::fixed(b.q as f64, 2, false, POINT), "kind": b.kind as i32, "channel": b.channel as i32, "usesGain": b.kind.uses_gain() })
-                })
-                .collect()
-        };
-        let marks: Vec<_> = [100.0f32, 1000.0, 10_000.0].iter().map(|&hz| json!({ "label": numbers::hz(hz, POINT), "x": nori_core::dsp::band_position(hz) })).collect();
-        owned(&json!({
-            "on": p.eq_enabled,
-            "graphic": graphic,
-            "reach": nori_core::dsp::CURVE_DB,
-            "curve": drawing.curve,
-            "each": drawing.each,
-            "points": drawing.points.iter().map(|pt| json!({ "x": pt.x, "db": pt.db })).collect::<Vec<_>>(),
-            "marks": marks,
-            "bands": bands,
-        }))
+    nori_core::door::door(|| {
+        with_session(|s| {
+            let p = s.core.session.settings.current().unwrap_or_default();
+            let drawing = nori_core::dsp::eq_drawing(&p, CURVE_SAMPLES);
+            let graphic = p.eq_mode == nori_core::settings::EqMode::Graphic;
+            let bands: Vec<serde_json::Value> = if graphic {
+                let centres = nori_core::dsp::graphic_bands(p.eq_graphic.len() as u32);
+                p.eq_graphic.iter().zip(&centres).map(|(g, c)| json!({ "label": numbers::iso_band(c.label_hz, POINT), "gain": g, "value": numbers::signed_db(*g, POINT) })).collect()
+            } else {
+                p.eq_bands
+                    .iter()
+                    .map(|b| {
+                        json!({ "label": numbers::hz(b.freq, POINT), "gain": b.gain_db, "value": numbers::signed_db(b.gain_db, POINT), "q": b.q,
+                                "width": numbers::fixed(b.q as f64, 2, false, POINT), "kind": b.kind as i32, "channel": b.channel as i32, "usesGain": b.kind.uses_gain() })
+                    })
+                    .collect()
+            };
+            let marks: Vec<_> = [100.0f32, 1000.0, 10_000.0].iter().map(|&hz| json!({ "label": numbers::hz(hz, POINT), "x": nori_core::dsp::band_position(hz) })).collect();
+            owned(&json!({
+                "on": p.eq_enabled,
+                "graphic": graphic,
+                "reach": nori_core::dsp::CURVE_DB,
+                "curve": drawing.curve,
+                "each": drawing.each,
+                "points": drawing.points.iter().map(|pt| json!({ "x": pt.x, "db": pt.db })).collect::<Vec<_>>(),
+                "marks": marks,
+                "bands": bands,
+            }))
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Band `index` as the curve or its editor left it ([`nori_core::settings_store::BandPoint`]): `pos`
 /// across the curve, its gain, Q, and kind and channel ordinals. 1 when the sound changed.
 #[no_mangle]
 pub extern "C" fn nori_ios_eq_point(index: u32, pos: f32, gain_db: f32, q: f32, kind: i32, channel: i32) -> i32 {
-    with_session(|s| match s.core.session.settings.edit_point(index, nori_core::settings_store::BandPoint { pos, gain_db, q, kind, channel }) {
-        Some(effect) => {
-            s.applied(effect);
-            1
-        }
-        None => 0,
+    nori_core::door::door(|| {
+        with_session(|s| match s.core.session.settings.edit_point(index, nori_core::settings_store::BandPoint { pos, gain_db, q, kind, channel }) {
+            Some(effect) => {
+                s.applied(effect);
+                1
+            }
+            None => 0,
+        })
+        .unwrap_or(0)
     })
-    .unwrap_or(0)
 }
 
 /// A parametric band added at `pos` across the curve and `gain_db`, or band `index` removed (`pos`
 /// below 0). 1 when the sound changed.
 #[no_mangle]
 pub extern "C" fn nori_ios_eq_band(index: u32, pos: f32, gain_db: f32) -> i32 {
-    use nori_core::settings_store::SoundTool;
-    let tool = if pos < 0.0 { SoundTool::RemoveBand { index } } else { SoundTool::AddBand { freq: nori_core::dsp::band_freq_at(pos), gain_db } };
-    sound_tool(tool)
+    nori_core::door::door(|| {
+        use nori_core::settings_store::SoundTool;
+        let tool = if pos < 0.0 { SoundTool::RemoveBand { index } } else { SoundTool::AddBand { freq: nori_core::dsp::band_freq_at(pos), gain_db } };
+        sound_tool(tool)
+    })
 }
 
 /// The built-in equalizer curves, in menu order, by their `PresetKind` code for the client to word: a
 /// JSON array to free.
 #[no_mangle]
 pub extern "C" fn nori_ios_presets() -> *mut c_char {
-    owned(&json!(nori_core::dsp::eq_presets()
-        .iter()
-        .map(|p| p.kind as u8)
-        .collect::<Vec<_>>()))
+    nori_core::door::door(|| {
+        owned(&json!(nori_core::dsp::eq_presets()
+            .iter()
+            .map(|p| p.kind as u8)
+            .collect::<Vec<_>>()))
+    })
 }
 
 /// Applies curve `index` of [`nori_ios_presets`]: the equalizer on, its sliders following the curve.
 /// 1 when the sound changed.
 #[no_mangle]
 pub extern "C" fn nori_ios_preset(index: u32) -> i32 {
-    let Some(preset) = nori_core::dsp::eq_presets().into_iter().nth(index as usize) else {
-        return 0;
-    };
-    sound_tool(nori_core::settings_store::SoundTool::Preset { preset })
+    nori_core::door::door(|| {
+        let Some(preset) = nori_core::dsp::eq_presets().into_iter().nth(index as usize) else {
+            return 0;
+        };
+        sound_tool(nori_core::settings_store::SoundTool::Preset { preset })
+    })
 }
 
 /// 1 when `tool` changed the sound, which the engine then hears.
@@ -2226,13 +2326,15 @@ fn sound_tool(tool: nori_core::settings_store::SoundTool) -> i32 {
 /// 1) or left it; a change made on one is then heard at once (`nori_core::tuning`).
 #[no_mangle]
 pub extern "C" fn nori_ios_sound_page(page: i32, shown: i32) {
-    use nori_core::tuning::SoundPage;
-    let page = match page {
-        0 => SoundPage::Equalizer,
-        1 => SoundPage::AutoEq,
-        _ => SoundPage::Sound,
-    };
-    with_session(|s| s.sound_page(page, shown != 0));
+    nori_core::door::door(|| {
+        use nori_core::tuning::SoundPage;
+        let page = match page {
+            0 => SoundPage::Equalizer,
+            1 => SoundPage::AutoEq,
+            _ => SoundPage::Sound,
+        };
+        with_session(|s| s.sound_page(page, shown != 0));
+    })
 }
 
 /// Keeps `query` in the recent searches: the user picked a result or pressed search.
@@ -2241,34 +2343,40 @@ pub extern "C" fn nori_ios_sound_page(page: i32, shown: i32) {
 /// `query` is NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_remember(query: *const c_char) {
-    let query = c_text(query);
-    with_session(|s| {
-        let _ = s.core.search_remember_recent(query.trim().to_string());
-    });
+    nori_core::door::door(|| {
+        let query = c_text(query);
+        with_session(|s| {
+            let _ = s.core.search_remember_recent(query.trim().to_string());
+        });
+    })
 }
 
 /// Fills the offline index from the server again.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync() {
-    with_session(|s| s.action(Chore::SyncLibrary));
+    nori_core::door::door(|| {
+        with_session(|s| s.action(Chore::SyncLibrary));
+    })
 }
 
 /// The index and storage in numbers, as JSON to free.
 #[no_mangle]
 pub extern "C" fn nori_ios_facts() -> *mut c_char {
-    with_session(|s| {
-        let index = s.core.index_size().unwrap_or_default();
-        let counts = s.core.download_counts();
-        owned(&json!({
-            "songs": index.songs, "albums": index.albums, "artists": index.artists,
-            "downloaded": counts.done, "pending": counts.pending,
-            "stream": s.store.as_ref().map_or(0, |st| st.cache_bytes()),
-            // This profile's: the store holds every profile's downloads.
-            "downloadBytes": s.store.as_ref().map_or(0, |st| st.download_bytes_of(&s.core.download_ids(true).unwrap_or_default())),
-            "db": std::fs::metadata(&s.db).map(|m| m.len()).unwrap_or(0),
-        }))
+    nori_core::door::door(|| {
+        with_session(|s| {
+            let index = s.core.index_size().unwrap_or_default();
+            let counts = s.core.download_counts();
+            owned(&json!({
+                "songs": index.songs, "albums": index.albums, "artists": index.artists,
+                "downloaded": counts.done, "pending": counts.pending,
+                "stream": s.store.as_ref().map_or(0, |st| st.cache_bytes()),
+                // This profile's: the store holds every profile's downloads.
+                "downloadBytes": s.store.as_ref().map_or(0, |st| st.download_bytes_of(&s.core.download_ids(true).unwrap_or_default())),
+                "db": std::fs::metadata(&s.db).map(|m| m.len()).unwrap_or(0),
+            }))
+        })
+        .unwrap_or(std::ptr::null_mut())
     })
-    .unwrap_or(std::ptr::null_mut())
 }
 
 #[cfg(test)]

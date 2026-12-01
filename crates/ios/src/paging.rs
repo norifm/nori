@@ -79,13 +79,15 @@ pub(crate) fn failed(token: u64, from: From) {
 /// `arg` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_read_more(token: u64, kind: i32, arg: *const c_char) {
-    let Some(from) = with(token, Paged::ask).flatten() else { return };
-    let arg = c_text(arg);
-    let arg = match kind {
-        crate::pages::PAGE_HOME_ROW => format!("{arg}\n{}", from.arg()),
-        _ => from.arg(),
-    };
-    nori_host::spawn("nori-ios-page", move || crate::pages::read(token, kind, arg));
+    nori_core::door::door(|| {
+        let Some(from) = with(token, Paged::ask).flatten() else { return };
+        let arg = c_text(arg);
+        let arg = match kind {
+            crate::pages::PAGE_HOME_ROW => format!("{arg}\n{}", from.arg()),
+            _ => from.arg(),
+        };
+        nori_host::spawn("nori-ios-page", move || crate::pages::read(token, kind, arg));
+    })
 }
 
 #[cfg(test)]

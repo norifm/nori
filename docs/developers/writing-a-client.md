@@ -455,6 +455,11 @@ Calls are coarse: one response or one page per call. Each client crosses the bou
   calls answer JSON. Per-buffer work is the render callback.
 - **The web client** calls wasm-bindgen exports that answer JSON.
 
+A panic must not unwind out of a raw JNI door or a C ABI function: Rust then aborts the app. Each one's
+body runs in `nori_core::door::door` (or `door_or` where zero means something), which answers zero, false
+or null instead; the panic hook has logged it. `crates/testdir/tests/doors.rs` checks every door does.
+uniffi calls catch panics themselves and throw `uniffi.InternalException` in Kotlin.
+
 ## What stays in the client
 
 Work that a crossing would make slower stays in the client. Moving it needs a measurement that shows the

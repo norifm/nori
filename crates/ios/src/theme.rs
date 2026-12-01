@@ -100,10 +100,12 @@ pub unsafe extern "C" fn nori_ios_look(
     zone: *const c_char,
     out: *mut NoriLook,
 ) {
-    let p = prefs(&c_text(season), &c_text(theme));
-    let date = local_date(unix_s, offset_min, &c_text(zone));
-    // SAFETY: the caller's.
-    unsafe { out.write(look(&p, system_dark != 0, date)) };
+    nori_core::door::door(|| {
+        let p = prefs(&c_text(season), &c_text(theme));
+        let date = local_date(unix_s, offset_min, &c_text(zone));
+        // SAFETY: the caller's.
+        unsafe { out.write(look(&p, system_dark != 0, date)) };
+    })
 }
 
 /// The season the calendar is in and the next one with its start date, for the same date.
@@ -112,12 +114,14 @@ pub unsafe extern "C" fn nori_ios_look(
 /// `zone` is NUL-terminated UTF-8; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_season_now(unix_s: i64, offset_min: i32, zone: *const c_char, out: *mut NoriSeasonNow) {
-    // SAFETY: the caller's.
-    let zone = unsafe { CStr::from_ptr(zone).to_string_lossy() };
-    let (month, day, south) = local_date(unix_s, offset_min, &zone);
-    let now = season_now(month, day, south);
-    // SAFETY: the caller's.
-    unsafe { out.write(NoriSeasonNow { season: now.season as i32, next: now.next as i32, next_month: now.next_month, next_day: now.next_day }) };
+    nori_core::door::door(|| {
+        // SAFETY: the caller's.
+        let zone = unsafe { CStr::from_ptr(zone).to_string_lossy() };
+        let (month, day, south) = local_date(unix_s, offset_min, &zone);
+        let now = season_now(month, day, south);
+        // SAFETY: the caller's.
+        unsafe { out.write(NoriSeasonNow { season: now.season as i32, next: now.next as i32, next_month: now.next_month, next_day: now.next_day }) };
+    })
 }
 
 /// A mix card's colors on Home (`mixes::mix_card_colours`): the season's paper, `light` and `dark` as
@@ -127,11 +131,13 @@ pub unsafe extern "C" fn nori_ios_season_now(unix_s: i64, offset_min: i32, zone:
 /// `id` is NUL-terminated UTF-8; `light` and `dark` are readable and `out` writable.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_mix_card(id: *const c_char, light: *const NoriPalette, dark: *const NoriPalette, dark_theme: i32, out: *mut NoriPalette) {
-    // SAFETY: the caller's.
-    let (light, dark) = unsafe { (&*light, &*dark) };
-    let p = nori_core::mixes::board::mix_card_colours(c_text(id), light.into(), dark.into(), dark_theme != 0);
-    // SAFETY: the caller's.
-    unsafe { out.write(p.into()) };
+    nori_core::door::door(|| {
+        // SAFETY: the caller's.
+        let (light, dark) = unsafe { (&*light, &*dark) };
+        let p = nori_core::mixes::board::mix_card_colours(c_text(id), light.into(), dark.into(), dark_theme != 0);
+        // SAFETY: the caller's.
+        unsafe { out.write(p.into()) };
+    })
 }
 
 /// The colors of a cover's page from its RGBA pixels: the season's paper dyed with the cover (as Android's
@@ -154,20 +160,22 @@ const MEASURED_PX: u32 = 128;
 /// `id` is NUL-terminated UTF-8; `light` and `dark` are readable.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_cover_look(token: u64, id: *const c_char, light: *const NoriPalette, dark: *const NoriPalette, dark_theme: i32) {
-    // SAFETY: the caller's.
-    let (light, dark) = unsafe { (Palette::from(&*light), Palette::from(&*dark)) };
-    crate::pages::request(token, c_text(id), MEASURED_PX, |_| {}, move |image| {
-        let Some(image) = image else { return };
-        let t = cover_page(&image.pixels, image.width as usize, image.height as usize, light, dark, dark_theme != 0);
-        crate::pages::send(
-            token,
-            &json!({
-                "page": t[dress::BACKGROUND], "surface": t[dress::SURFACE_CONTAINER], "ink": t[dress::ON],
-                "quiet": t[dress::ON_VARIANT], "accent": t[dress::ACCENT], "hairline": t[dress::OUTLINE_VARIANT],
-                "edge": t[dress::HERO_EDGE], "mid": t[dress::HERO_MID], "stops": HERO_STOPS,
-            }),
-        );
-    });
+    nori_core::door::door(|| {
+        // SAFETY: the caller's.
+        let (light, dark) = unsafe { (Palette::from(&*light), Palette::from(&*dark)) };
+        crate::pages::request(token, c_text(id), MEASURED_PX, |_| {}, move |image| {
+            let Some(image) = image else { return };
+            let t = cover_page(&image.pixels, image.width as usize, image.height as usize, light, dark, dark_theme != 0);
+            crate::pages::send(
+                token,
+                &json!({
+                    "page": t[dress::BACKGROUND], "surface": t[dress::SURFACE_CONTAINER], "ink": t[dress::ON],
+                    "quiet": t[dress::ON_VARIANT], "accent": t[dress::ACCENT], "hairline": t[dress::OUTLINE_VARIANT],
+                    "edge": t[dress::HERO_EDGE], "mid": t[dress::HERO_MID], "stops": HERO_STOPS,
+                }),
+            );
+        });
+    })
 }
 
 #[cfg(test)]

@@ -31,13 +31,17 @@ fn shown() -> (Option<nori_core::ItemKey>, bool) {
 /// name of the app that left it, null for nori), or null for none. Blocks.
 #[no_mangle]
 pub extern "C" fn nori_ios_queue_offer() -> *mut c_char {
-    with_session(|s| s.queue_offer()).map_or(std::ptr::null_mut(), offered)
+    nori_core::door::door(|| {
+        with_session(|s| s.queue_offer()).map_or(std::ptr::null_mut(), offered)
+    })
 }
 
 /// [`nori_ios_queue_offer`] as the server last answered, without asking it: at once.
 #[no_mangle]
 pub extern "C" fn nori_ios_queue_offer_kept() -> *mut c_char {
-    with_session(|s| s.queue_offer_kept()).map_or(std::ptr::null_mut(), offered)
+    nori_core::door::door(|| {
+        with_session(|s| s.queue_offer_kept()).map_or(std::ptr::null_mut(), offered)
+    })
 }
 
 /// `found` kept as the offer, as JSON to free, or null when it does not stand.
@@ -58,14 +62,18 @@ fn offered(found: Option<nori_core::library::QueueOffer>) -> *mut c_char {
 /// Whether the offer kept still stands against what the player shows (1); one that does not is let go.
 #[no_mangle]
 pub extern "C" fn nori_ios_queue_offer_stands() -> i32 {
-    let (here, playing) = shown();
-    i32::from(offer().still(here, playing))
+    nori_core::door::door(|| {
+        let (here, playing) = shown();
+        i32::from(offer().still(here, playing))
+    })
 }
 
 /// The offer was taken (`take` 1: its queue plays where it was left) or turned down; it is not offered
 /// again.
 #[no_mangle]
 pub extern "C" fn nori_ios_queue_offer_done(take: i32) {
-    let Some(o) = offer().close() else { return };
-    with_session(|s| s.queue_offer_closed(o, take != 0));
+    nori_core::door::door(|| {
+        let Some(o) = offer().close() else { return };
+        with_session(|s| s.queue_offer_closed(o, take != 0));
+    })
 }

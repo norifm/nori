@@ -308,8 +308,10 @@ fn field_key(what: FormField) -> &'static str {
 /// it.
 #[no_mangle]
 pub extern "C" fn nori_ios_providers() -> *mut c_char {
-    let rows: Vec<serde_json::Value> = crate::kinds().providers().into_iter().map(|p| serde_json::json!({ "kind": p.kind.id() })).collect();
-    owned(&serde_json::Value::from(rows).to_string()).into_raw()
+    nori_core::door::door(|| {
+        let rows: Vec<serde_json::Value> = crate::kinds().providers().into_iter().map(|p| serde_json::json!({ "kind": p.kind.id() })).collect();
+        owned(&serde_json::Value::from(rows).to_string()).into_raw()
+    })
 }
 
 /// The fields the login form shows for `form` as typed (the login JSON), in order, as JSON to free:
@@ -321,17 +323,21 @@ pub extern "C" fn nori_ios_providers() -> *mut c_char {
 /// `form` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_form_fields(form: *const c_char) -> *mut c_char {
-    let form = Form::parse(&text(form));
-    let typed = typed(&form).unwrap_or_else(|_| SavedServer { kind: form.kind.clone(), api_key: form.key.trim().to_string(), ..SavedServer::default() });
-    let fields = info(&form).map(|i| form_fields(&i, Platform::Ipod, &typed, true)).unwrap_or_default();
-    let rows: Vec<serde_json::Value> = fields.iter().map(|f| serde_json::json!({ "what": field_key(f.what), "advanced": f.advanced })).collect();
-    owned(&serde_json::Value::from(rows).to_string()).into_raw()
+    nori_core::door::door(|| {
+        let form = Form::parse(&text(form));
+        let typed = typed(&form).unwrap_or_else(|_| SavedServer { kind: form.kind.clone(), api_key: form.key.trim().to_string(), ..SavedServer::default() });
+        let fields = info(&form).map(|i| form_fields(&i, Platform::Ipod, &typed, true)).unwrap_or_default();
+        let rows: Vec<serde_json::Value> = fields.iter().map(|f| serde_json::json!({ "what": field_key(f.what), "advanced": f.advanced })).collect();
+        owned(&serde_json::Value::from(rows).to_string()).into_raw()
+    })
 }
 
 /// A fresh profile id, for a login page's form, to free.
 #[no_mangle]
 pub extern "C" fn nori_ios_new_id() -> *mut c_char {
-    owned(&nori_core::settings::new_server_id()).into_raw()
+    nori_core::door::door(|| {
+        owned(&nori_core::settings::new_server_id()).into_raw()
+    })
 }
 
 /// Why `nori_ios_import_cert` took no certificate.
@@ -349,25 +355,27 @@ pub const CERT_WRITE_FILE: i32 = 5;
 /// The strings are NUL-terminated UTF-8, or NULL. `error` is NULL or a pointer this function writes.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_import_cert(data_dir: *const c_char, id: *const c_char, path: *const c_char, password: *const c_char, error: *mut i32) -> *mut c_char {
-    let profile = SavedServer { id: text(id), ..SavedServer::default() };
-    match nori_core::cert::import_client_cert_file(Path::new(&text(data_dir)), profile, Path::new(&text(path)), text(password)) {
-        Ok(p) => owned(&p.client_cert).into_raw(),
-        Err(e) => {
-            if !error.is_null() {
-                use nori_core::cert::CertError;
-                unsafe {
-                    *error = match e {
-                        CertError::ReadFile | CertError::ReadIdentity => CERT_FILE,
-                        CertError::WriteFile => CERT_WRITE_FILE,
-                        CertError::Password => CERT_PASSWORD,
-                        CertError::NotPkcs12 => CERT_NOT_PKCS12,
-                        CertError::Unsupported => CERT_UNSUPPORTED,
-                    }
-                };
+    nori_core::door::door(|| {
+        let profile = SavedServer { id: text(id), ..SavedServer::default() };
+        match nori_core::cert::import_client_cert_file(Path::new(&text(data_dir)), profile, Path::new(&text(path)), text(password)) {
+            Ok(p) => owned(&p.client_cert).into_raw(),
+            Err(e) => {
+                if !error.is_null() {
+                    use nori_core::cert::CertError;
+                    unsafe {
+                        *error = match e {
+                            CertError::ReadFile | CertError::ReadIdentity => CERT_FILE,
+                            CertError::WriteFile => CERT_WRITE_FILE,
+                            CertError::Password => CERT_PASSWORD,
+                            CertError::NotPkcs12 => CERT_NOT_PKCS12,
+                            CertError::Unsupported => CERT_UNSUPPORTED,
+                        }
+                    };
+                }
+                std::ptr::null_mut()
             }
-            std::ptr::null_mut()
         }
-    }
+    })
 }
 
 /// [`nori_ios_welcome_on`]'s events: a kind picked or dropped, Continue, a profile of a kind added, and back
@@ -383,15 +391,19 @@ pub const WELCOME_QUESTIONS: i32 = 1;
 /// A new first-run welcome (`WelcomeFlow`), the app's to hold and give to [`nori_ios_welcome_free`].
 #[no_mangle]
 pub extern "C" fn nori_ios_welcome_new() -> *mut WelcomeFlow {
-    Box::into_raw(Box::default())
+    nori_core::door::door(|| {
+        Box::into_raw(Box::default())
+    })
 }
 
 /// # Safety
 /// `flow` came from [`nori_ios_welcome_new`] and is not used after.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_welcome_free(flow: *mut WelcomeFlow) {
-    // SAFETY: the caller's.
-    drop(unsafe { Box::from_raw(flow) });
+    nori_core::door::door(|| {
+        // SAFETY: the caller's.
+        drop(unsafe { Box::from_raw(flow) });
+    })
 }
 
 /// The welcome takes `event` (`WELCOME_*`; `kind` the kind toggled or added, as the settings store it) and
@@ -401,20 +413,22 @@ pub unsafe extern "C" fn nori_ios_welcome_free(flow: *mut WelcomeFlow) {
 /// `flow` came from [`nori_ios_welcome_new`]; `kind` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_welcome_on(flow: *mut WelcomeFlow, event: i32, kind: *const c_char) -> i32 {
-    // SAFETY: the caller's.
-    let flow = unsafe { &mut *flow };
-    let kind = || ServerKind::from_id(&text(kind));
-    let event = match event {
-        WELCOME_TOGGLED => kind().map(|kind| WelcomeEvent::Toggled { source: WelcomeSource::Kind { kind } }),
-        WELCOME_CONTINUE => Some(WelcomeEvent::Continue),
-        WELCOME_ADDED => kind().map(|kind| WelcomeEvent::Added { kind }),
-        WELCOME_BACK => Some(WelcomeEvent::Back),
-        _ => None,
-    };
-    match event.map(|e| flow.on(e)) {
-        Some(WelcomeDo::Questions) => WELCOME_QUESTIONS,
-        _ => WELCOME_NOTHING,
-    }
+    nori_core::door::door(|| {
+        // SAFETY: the caller's.
+        let flow = unsafe { &mut *flow };
+        let kind = || ServerKind::from_id(&text(kind));
+        let event = match event {
+            WELCOME_TOGGLED => kind().map(|kind| WelcomeEvent::Toggled { source: WelcomeSource::Kind { kind } }),
+            WELCOME_CONTINUE => Some(WelcomeEvent::Continue),
+            WELCOME_ADDED => kind().map(|kind| WelcomeEvent::Added { kind }),
+            WELCOME_BACK => Some(WelcomeEvent::Back),
+            _ => None,
+        };
+        match event.map(|e| flow.on(e)) {
+            Some(WelcomeDo::Questions) => WELCOME_QUESTIONS,
+            _ => WELCOME_NOTHING,
+        }
+    })
 }
 
 /// The welcome as JSON to free: `{picked: [kind], one}`, the kinds picked as the settings store them, and
@@ -424,10 +438,12 @@ pub unsafe extern "C" fn nori_ios_welcome_on(flow: *mut WelcomeFlow, event: i32,
 /// `flow` came from [`nori_ios_welcome_new`].
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_welcome(flow: *const WelcomeFlow) -> *mut c_char {
-    // SAFETY: the caller's.
-    let flow = unsafe { &*flow };
-    let picked: Vec<String> = flow.picked.iter().filter_map(|s| if let WelcomeSource::Kind { kind } = s { Some(kind.id().to_string()) } else { None }).collect();
-    owned(&serde_json::json!({ "picked": picked, "one": flow.one().map(|k| k.id().to_string()) }).to_string()).into_raw()
+    nori_core::door::door(|| {
+        // SAFETY: the caller's.
+        let flow = unsafe { &*flow };
+        let picked: Vec<String> = flow.picked.iter().filter_map(|s| if let WelcomeSource::Kind { kind } = s { Some(kind.id().to_string()) } else { None }).collect();
+        owned(&serde_json::json!({ "picked": picked, "one": flow.one().map(|k| k.id().to_string()) }).to_string()).into_raw()
+    })
 }
 
 /// Why the proxy's sheet's fields are not a proxy, for `nori_ios_proxy`.
@@ -444,15 +460,17 @@ pub const PROXY_LOGIN: i32 = 4;
 /// The strings are NUL-terminated UTF-8, or NULL. `error` is NULL or a pointer this function writes.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_proxy(address: *const c_char, user: *const c_char, password: *const c_char, error: *mut i32) -> *mut c_char {
-    match proxy_from_form(text(address), text(user), text(password)) {
-        Ok(proxy) => owned(&proxy_address(proxy)).into_raw(),
-        Err(e) => {
-            if !error.is_null() {
-                unsafe { *error = proxy_error(e) };
+    nori_core::door::door(|| {
+        match proxy_from_form(text(address), text(user), text(password)) {
+            Ok(proxy) => owned(&proxy_address(proxy)).into_raw(),
+            Err(e) => {
+                if !error.is_null() {
+                    unsafe { *error = proxy_error(e) };
+                }
+                std::ptr::null_mut()
             }
-            std::ptr::null_mut()
         }
-    }
+    })
 }
 
 fn proxy_error(e: ProxyError) -> i32 {
@@ -491,17 +509,19 @@ pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
 /// `data_dir` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_active(data_dir: *const c_char) -> *mut c_char {
-    let dir = text(data_dir);
-    if dir.is_empty() {
-        return std::ptr::null_mut();
-    }
-    match active(Path::new(&dir)) {
-        Ok(found) => {
-            let row = found.map_or(serde_json::json!({}), |(label, kind)| serde_json::json!({ "label": label, "kind": kind.id() }));
-            owned(&row.to_string()).into_raw()
+    nori_core::door::door(|| {
+        let dir = text(data_dir);
+        if dir.is_empty() {
+            return std::ptr::null_mut();
         }
-        Err(_) => std::ptr::null_mut(),
-    }
+        match active(Path::new(&dir)) {
+            Ok(found) => {
+                let row = found.map_or(serde_json::json!({}), |(label, kind)| serde_json::json!({ "label": label, "kind": kind.id() }));
+                owned(&row.to_string()).into_raw()
+            }
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Checks the address and saves the profile as the active server. Does not open playback.
@@ -515,21 +535,23 @@ pub unsafe extern "C" fn nori_ios_login(
     form: *const c_char,
     detail: *mut *mut c_char,
 ) -> i32 {
-    if !detail.is_null() {
-        unsafe { *detail = std::ptr::null_mut() };
-    }
-    let dir = text(data_dir);
-    if dir.is_empty() {
-        return LOGIN_DATABASE;
-    }
-    let form = Form::parse(&text(form));
-    let (code, extra) = login(Path::new(&dir), &form);
-    if !detail.is_null() {
-        if let Some(extra) = extra.filter(|s| !s.is_empty()) {
-            unsafe { *detail = owned(&extra).into_raw() };
+    nori_core::door::door(|| {
+        if !detail.is_null() {
+            unsafe { *detail = std::ptr::null_mut() };
         }
-    }
-    code
+        let dir = text(data_dir);
+        if dir.is_empty() {
+            return LOGIN_DATABASE;
+        }
+        let form = Form::parse(&text(form));
+        let (code, extra) = login(Path::new(&dir), &form);
+        if !detail.is_null() {
+            if let Some(extra) = extra.filter(|s| !s.is_empty()) {
+                unsafe { *detail = owned(&extra).into_raw() };
+            }
+        }
+        code
+    })
 }
 
 /// The saved servers as JSON to free: `[{id, label, name, url, active, kind, waits, icon, letter}]`. NULL for an
@@ -539,11 +561,13 @@ pub unsafe extern "C" fn nori_ios_login(
 /// `data_dir` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_servers(data_dir: *const c_char) -> *mut c_char {
-    let dir = text(data_dir);
-    let Ok(rows) = servers(Path::new(&dir)) else {
-        return std::ptr::null_mut();
-    };
-    owned(&serde_json::Value::from(rows).to_string()).into_raw()
+    nori_core::door::door(|| {
+        let dir = text(data_dir);
+        let Ok(rows) = servers(Path::new(&dir)) else {
+            return std::ptr::null_mut();
+        };
+        owned(&serde_json::Value::from(rows).to_string()).into_raw()
+    })
 }
 
 /// Makes saved server `id` active (1) or finds none with that id (0). The open session keeps playing
@@ -553,7 +577,9 @@ pub unsafe extern "C" fn nori_ios_servers(data_dir: *const c_char) -> *mut c_cha
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_pick_server(data_dir: *const c_char, id: *const c_char) -> i32 {
-    i32::from(pick(Path::new(&text(data_dir)), &text(id)).unwrap_or(false))
+    nori_core::door::door(|| {
+        i32::from(pick(Path::new(&text(data_dir)), &text(id)).unwrap_or(false))
+    })
 }
 
 /// Saved server `id`'s circle shows `icon`, one of `nori_ios_profile_icons`' ids; an unknown icon changes
@@ -563,9 +589,11 @@ pub unsafe extern "C" fn nori_ios_pick_server(data_dir: *const c_char, id: *cons
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_set_server_icon(data_dir: *const c_char, id: *const c_char, icon: *const c_char) {
-    if let Some(icon) = ProfileIcon::from_id(&text(icon)) {
-        let _ = set_icon(Path::new(&text(data_dir)), &text(id), icon);
-    }
+    nori_core::door::door(|| {
+        if let Some(icon) = ProfileIcon::from_id(&text(icon)) {
+            let _ = set_icon(Path::new(&text(data_dir)), &text(id), icon);
+        }
+    })
 }
 
 /// Renames saved server `id`; blank, it is called after its provider again.
@@ -574,14 +602,18 @@ pub unsafe extern "C" fn nori_ios_set_server_icon(data_dir: *const c_char, id: *
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_rename_server(data_dir: *const c_char, id: *const c_char, name: *const c_char) {
-    let _ = rename(Path::new(&text(data_dir)), &text(id), &text(name));
+    nori_core::door::door(|| {
+        let _ = rename(Path::new(&text(data_dir)), &text(id), &text(name));
+    })
 }
 
 /// The icons a profile's circle can show, in the picker's order, as JSON to free: `["letter", ...]`.
 #[no_mangle]
 pub extern "C" fn nori_ios_profile_icons() -> *mut c_char {
-    let ids: Vec<&str> = profile_icons().into_iter().map(ProfileIcon::id).collect();
-    owned(&serde_json::Value::from(ids).to_string()).into_raw()
+    nori_core::door::door(|| {
+        let ids: Vec<&str> = profile_icons().into_iter().map(ProfileIcon::id).collect();
+        owned(&serde_json::Value::from(ids).to_string()).into_raw()
+    })
 }
 
 /// Forgets saved server `id`. Its downloads and index stay in the database.
@@ -590,7 +622,9 @@ pub extern "C" fn nori_ios_profile_icons() -> *mut c_char {
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_remove_server(data_dir: *const c_char, id: *const c_char) {
-    let _ = remove(Path::new(&text(data_dir)), &text(id));
+    nori_core::door::door(|| {
+        let _ = remove(Path::new(&text(data_dir)), &text(id));
+    })
 }
 
 /// Saved server `id`'s scrobbling accounts as JSON to free: `[{id, kind, user, host, on}]`, `kind` as the
@@ -600,14 +634,16 @@ pub unsafe extern "C" fn nori_ios_remove_server(data_dir: *const c_char, id: *co
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const c_char) -> *mut c_char {
-    let Ok(settings) = live_settings(Path::new(&text(data_dir))) else { return std::ptr::null_mut() };
-    let id = text(id);
-    let accounts = settings.prefs(|p| p.servers.iter().find(|s| s.id == id).map(|s| s.scrobblers.clone()).unwrap_or_default());
-    let rows: Vec<serde_json::Value> = accounts
-        .iter()
-        .map(|a| serde_json::json!({ "id": a.id, "kind": a.kind.id(), "user": a.user, "host": nori_core::settings::label("", &a.url), "on": a.on }))
-        .collect();
-    owned(&serde_json::Value::from(rows).to_string()).into_raw()
+    nori_core::door::door(|| {
+        let Ok(settings) = live_settings(Path::new(&text(data_dir))) else { return std::ptr::null_mut() };
+        let id = text(id);
+        let accounts = settings.prefs(|p| p.servers.iter().find(|s| s.id == id).map(|s| s.scrobblers.clone()).unwrap_or_default());
+        let rows: Vec<serde_json::Value> = accounts
+            .iter()
+            .map(|a| serde_json::json!({ "id": a.id, "kind": a.kind.id(), "user": a.user, "host": nori_core::settings::label("", &a.url), "on": a.on }))
+            .collect();
+        owned(&serde_json::Value::from(rows).to_string()).into_raw()
+    })
 }
 
 /// Whether saved server `id` is told what plays itself, first in its scrobbling list: 1 on, 0 off, -1
@@ -617,14 +653,16 @@ pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_scrobble_itself(data_dir: *const c_char, id: *const c_char) -> i32 {
-    let Ok(settings) = live_settings(Path::new(&text(data_dir))) else { return -1 };
-    let (prefs, id) = (settings.current().unwrap_or_default(), text(id));
-    let Some(profile) = prefs.servers.iter().find(|s| s.id == id) else { return -1 };
-    let open = (prefs.active_server_id == id).then(|| crate::session::with_session(|s| s.rules().scrobbles)).flatten();
-    match open.unwrap_or_else(|| crate::kinds().rules_of(profile.clone(), false).scrobbles) {
-        true => i32::from(!profile.scrobble_off),
-        false => -1,
-    }
+    nori_core::door::door(|| {
+        let Ok(settings) = live_settings(Path::new(&text(data_dir))) else { return -1 };
+        let (prefs, id) = (settings.current().unwrap_or_default(), text(id));
+        let Some(profile) = prefs.servers.iter().find(|s| s.id == id) else { return -1 };
+        let open = (prefs.active_server_id == id).then(|| crate::session::with_session(|s| s.rules().scrobbles)).flatten();
+        match open.unwrap_or_else(|| crate::kinds().rules_of(profile.clone(), false).scrobbles) {
+            true => i32::from(!profile.scrobble_off),
+            false => -1,
+        }
+    })
 }
 
 /// Saved server `id` told what plays itself (non-zero), or not.
@@ -633,10 +671,12 @@ pub unsafe extern "C" fn nori_ios_scrobble_itself(data_dir: *const c_char, id: *
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_switch_scrobble_itself(data_dir: *const c_char, id: *const c_char, on: i32) {
-    if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
-        nori_host::server_scrobble_switched(&settings, &text(id), on != 0);
-        settings.writer.flush();
-    }
+    nori_core::door::door(|| {
+        if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
+            nori_host::server_scrobble_switched(&settings, &text(id), on != 0);
+            settings.writer.flush();
+        }
+    })
 }
 
 /// Saved server `id`'s scrobbling account `account` turned on (non-zero) or off.
@@ -645,10 +685,12 @@ pub unsafe extern "C" fn nori_ios_switch_scrobble_itself(data_dir: *const c_char
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_switch_scrobbler(data_dir: *const c_char, id: *const c_char, account: *const c_char, on: i32) {
-    if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
-        nori_host::scrobbler_switched(&settings, &text(id), &text(account), on != 0);
-        settings.writer.flush();
-    }
+    nori_core::door::door(|| {
+        if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
+            nori_host::scrobbler_switched(&settings, &text(id), &text(account), on != 0);
+            settings.writer.flush();
+        }
+    })
 }
 
 /// Saved server `id` without its scrobbling account `account`.
@@ -657,17 +699,21 @@ pub unsafe extern "C" fn nori_ios_switch_scrobbler(data_dir: *const c_char, id: 
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_remove_scrobbler(data_dir: *const c_char, id: *const c_char, account: *const c_char) {
-    if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
-        nori_host::scrobbler_removed(&settings, &text(id), &text(account));
-        settings.writer.flush();
-    }
+    nori_core::door::door(|| {
+        if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
+            nori_host::scrobbler_removed(&settings, &text(id), &text(account));
+            settings.writer.flush();
+        }
+    })
 }
 
 /// The kinds of scrobbling account a profile can add, with the fields each asks, as JSON to free
 /// (`nori_core::scrobblers::scrobbler_kinds_json`).
 #[no_mangle]
 pub extern "C" fn nori_ios_scrobbler_kinds() -> *mut c_char {
-    owned(&nori_core::scrobblers::scrobbler_kinds_json()).into_raw()
+    nori_core::door::door(|| {
+        owned(&nori_core::scrobblers::scrobbler_kinds_json()).into_raw()
+    })
 }
 
 /// A token to allow on the scrobbling service's page for the account `form` describes (JSON as
@@ -678,25 +724,27 @@ pub extern "C" fn nori_ios_scrobbler_kinds() -> *mut c_char {
 /// `form` is NUL-terminated UTF-8, or NULL. `code` and `detail` are NULL or pointers this function writes.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_scrobbler_approval(form: *const c_char, code: *mut i32, detail: *mut *mut c_char) -> *mut c_char {
-    if !detail.is_null() {
-        unsafe { *detail = std::ptr::null_mut() };
-    }
-    let v: serde_json::Value = serde_json::from_str(&text(form)).unwrap_or_default();
-    let found = nori_core::scrobblers::ScrobblerForm::from_json(v["kind"].as_str().unwrap_or_default(), &v["fields"], "")
-        .ok_or((LOGIN_INCOMPLETE, None))
-        .and_then(|form| crate::session::server().map(|(client, _)| (client, form)).ok_or((LOGIN_DATABASE, None)))
-        .and_then(|(client, form)| block_on(client.scrobbler_approval(form)).map_err(fail));
-    let (failed, extra) = match found {
-        Ok(a) => return owned(&serde_json::json!({ "token": a.token, "page": a.page }).to_string()).into_raw(),
-        Err(f) => f,
-    };
-    if !code.is_null() {
-        unsafe { *code = failed };
-    }
-    if let (false, Some(extra)) = (detail.is_null(), extra.filter(|s| !s.is_empty())) {
-        unsafe { *detail = owned(&extra).into_raw() };
-    }
-    std::ptr::null_mut()
+    nori_core::door::door(|| {
+        if !detail.is_null() {
+            unsafe { *detail = std::ptr::null_mut() };
+        }
+        let v: serde_json::Value = serde_json::from_str(&text(form)).unwrap_or_default();
+        let found = nori_core::scrobblers::ScrobblerForm::from_json(v["kind"].as_str().unwrap_or_default(), &v["fields"], "")
+            .ok_or((LOGIN_INCOMPLETE, None))
+            .and_then(|form| crate::session::server().map(|(client, _)| (client, form)).ok_or((LOGIN_DATABASE, None)))
+            .and_then(|(client, form)| block_on(client.scrobbler_approval(form)).map_err(fail));
+        let (failed, extra) = match found {
+            Ok(a) => return owned(&serde_json::json!({ "token": a.token, "page": a.page }).to_string()).into_raw(),
+            Err(f) => f,
+        };
+        if !code.is_null() {
+            unsafe { *code = failed };
+        }
+        if let (false, Some(extra)) = (detail.is_null(), extra.filter(|s| !s.is_empty())) {
+            unsafe { *detail = owned(&extra).into_raw() };
+        }
+        std::ptr::null_mut()
+    })
 }
 
 /// Signs in to the scrobbling account `form` describes, JSON `{kind, fields: {id: typed}, approved}` by the ids
@@ -708,26 +756,28 @@ pub unsafe extern "C" fn nori_ios_scrobbler_approval(form: *const c_char, code: 
 /// The strings are NUL-terminated UTF-8, or NULL. `detail` is NULL or a pointer this function writes.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_add_scrobbler(data_dir: *const c_char, id: *const c_char, form: *const c_char, detail: *mut *mut c_char) -> i32 {
-    if !detail.is_null() {
-        unsafe { *detail = std::ptr::null_mut() };
-    }
-    let v: serde_json::Value = serde_json::from_str(&text(form)).unwrap_or_default();
-    let Some(form) = nori_core::scrobblers::ScrobblerForm::from_json(v["kind"].as_str().unwrap_or_default(), &v["fields"], v["approved"].as_str().unwrap_or_default()) else {
-        return LOGIN_INCOMPLETE;
-    };
-    let (Ok(settings), Some(client)) = (live_settings(Path::new(&text(data_dir))), crate::session::server().map(|(client, _)| client)) else { return LOGIN_DATABASE };
-    let (code, extra) = match block_on(client.sign_in_scrobbler(form)) {
-        Ok(account) => {
-            nori_host::scrobbler_kept(&settings, &text(id), account);
-            settings.writer.flush();
-            (LOGIN_OK, None)
+    nori_core::door::door(|| {
+        if !detail.is_null() {
+            unsafe { *detail = std::ptr::null_mut() };
         }
-        Err(e) => fail(e),
-    };
-    if let (false, Some(extra)) = (detail.is_null(), extra.filter(|s| !s.is_empty())) {
-        unsafe { *detail = owned(&extra).into_raw() };
-    }
-    code
+        let v: serde_json::Value = serde_json::from_str(&text(form)).unwrap_or_default();
+        let Some(form) = nori_core::scrobblers::ScrobblerForm::from_json(v["kind"].as_str().unwrap_or_default(), &v["fields"], v["approved"].as_str().unwrap_or_default()) else {
+            return LOGIN_INCOMPLETE;
+        };
+        let (Ok(settings), Some(client)) = (live_settings(Path::new(&text(data_dir))), crate::session::server().map(|(client, _)| client)) else { return LOGIN_DATABASE };
+        let (code, extra) = match block_on(client.sign_in_scrobbler(form)) {
+            Ok(account) => {
+                nori_host::scrobbler_kept(&settings, &text(id), account);
+                settings.writer.flush();
+                (LOGIN_OK, None)
+            }
+            Err(e) => fail(e),
+        };
+        if let (false, Some(extra)) = (detail.is_null(), extra.filter(|s| !s.is_empty())) {
+            unsafe { *detail = owned(&extra).into_raw() };
+        }
+        code
+    })
 }
 
 #[cfg(test)]

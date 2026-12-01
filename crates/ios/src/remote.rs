@@ -31,7 +31,9 @@ fn hooks() -> Option<(AnnounceFn, BrowseFn)> {
 /// Both, when set, are functions the process keeps while they stay set.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_on_bonjour(announce: Option<AnnounceFn>, browse: Option<BrowseFn>) {
-    *HOOKS.lock().unwrap_or_else(|e| e.into_inner()) = announce.zip(browse);
+    nori_core::door::door(|| {
+        *HOOKS.lock().unwrap_or_else(|e| e.into_inner()) = announce.zip(browse);
+    })
 }
 
 fn c(s: &str) -> CString {
@@ -75,12 +77,14 @@ fn remote() -> Option<Arc<Remote>> {
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_lan_found(service: *const c_char, hosts: *const c_char, port: u16, txt: *const c_char) {
-    let txt: Map<String, Value> = serde_json::from_str(&c_text(txt)).unwrap_or_default();
-    let txt = txt.into_iter().filter_map(|(key, v)| v.as_str().map(|v| Param { key, value: v.into() })).collect();
-    let hosts: Vec<String> = serde_json::from_str(&c_text(hosts)).unwrap_or_default();
-    if let Some(r) = remote() {
-        r.lan_found(c_text(service), hosts, port, txt);
-    }
+    nori_core::door::door(|| {
+        let txt: Map<String, Value> = serde_json::from_str(&c_text(txt)).unwrap_or_default();
+        let txt = txt.into_iter().filter_map(|(key, v)| v.as_str().map(|v| Param { key, value: v.into() })).collect();
+        let hosts: Vec<String> = serde_json::from_str(&c_text(hosts)).unwrap_or_default();
+        if let Some(r) = remote() {
+            r.lan_found(c_text(service), hosts, port, txt);
+        }
+    })
 }
 
 /// A door Bonjour saw go.
@@ -89,17 +93,21 @@ pub unsafe extern "C" fn nori_ios_lan_found(service: *const c_char, hosts: *cons
 /// `service` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_lan_lost(service: *const c_char) {
-    if let Some(r) = remote() {
-        r.lan_lost(c_text(service));
-    }
+    nori_core::door::door(|| {
+        if let Some(r) = remote() {
+            r.lan_lost(c_text(service));
+        }
+    })
 }
 
 /// The devices list is in sight (`on` 1): the other devices are followed meanwhile.
 #[no_mangle]
 pub extern "C" fn nori_ios_remote_watch(on: i32) {
-    if let Some(r) = remote() {
-        r.watch(on != 0);
-    }
+    nori_core::door::door(|| {
+        if let Some(r) = remote() {
+            r.watch(on != 0);
+        }
+    })
 }
 
 /// A refusal as the app words it: 0 none, 1 the queue changed there, 2 not allowed, 3 gone, 4 too many,
@@ -130,15 +138,17 @@ fn device_json(d: &RemoteDevice, active: bool) -> Value {
 /// "devices": [{"id", "name", "kind", "active", "playing", "title", "artist", "refused"}]}`, `kind` a `DeviceKind`.
 #[no_mangle]
 pub extern "C" fn nori_ios_remote_devices() -> *mut c_char {
-    with_session(|s| {
-        let r = s.remote()?;
-        let active = s.elsewhere().map(|e| e.mirror.id);
-        let devices: Vec<Value> = r.devices().iter().map(|d| device_json(d, active.as_ref() == Some(&d.id))).collect();
-        let here = matches!(s.destination(), nori_core::destination::Destination::Here { .. });
-        Some(owned(&json!({ "here": here, "devices": devices })))
+    nori_core::door::door(|| {
+        with_session(|s| {
+            let r = s.remote()?;
+            let active = s.elsewhere().map(|e| e.mirror.id);
+            let devices: Vec<Value> = r.devices().iter().map(|d| device_json(d, active.as_ref() == Some(&d.id))).collect();
+            let here = matches!(s.destination(), nori_core::destination::Destination::Here { .. });
+            Some(owned(&json!({ "here": here, "devices": devices })))
+        })
+        .flatten()
+        .unwrap_or(std::ptr::null_mut())
     })
-    .flatten()
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Moves the music to device `id`, or to this iPod (empty or NULL).
@@ -147,16 +157,20 @@ pub extern "C" fn nori_ios_remote_devices() -> *mut c_char {
 /// `id` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_remote_pick(id: *const c_char) {
-    let id = c_text(id);
-    if let Some(r) = remote() {
-        r.pick((!id.is_empty()).then_some(id));
-    }
+    nori_core::door::door(|| {
+        let id = c_text(id);
+        if let Some(r) = remote() {
+            r.pick((!id.is_empty()).then_some(id));
+        }
+    })
 }
 
 /// The current profile's device pairing code; NULL where pairing is unavailable.
 #[no_mangle]
 pub extern "C" fn nori_ios_pairing() -> *mut c_char {
-    remote().and_then(|r| r.pairing_link()).map(|link| c(&link).into_raw()).unwrap_or(std::ptr::null_mut())
+    nori_core::door::door(|| {
+        remote().and_then(|r| r.pairing_link()).map(|link| c(&link).into_raw()).unwrap_or(std::ptr::null_mut())
+    })
 }
 
 /// The devices paired with this iPod, as JSON to free; NULL where pairing is unavailable:
@@ -164,9 +178,11 @@ pub extern "C" fn nori_ios_pairing() -> *mut c_char {
 /// 1 found, not answering, 2 not found), `active` it plays or is followed, `days` whole days since it was last nearby.
 #[no_mangle]
 pub extern "C" fn nori_ios_paired() -> *mut c_char {
-    let Some(r) = remote().filter(|r| r.pairing_link().is_some()) else { return std::ptr::null_mut() };
-    let paired: Vec<Value> = r.paired().iter().map(|d| json!({ "id": d.id, "name": d.name, "kind": d.kind as u8, "reach": d.reach as u8, "active": d.active, "days": d.seen_days })).collect();
-    owned(&Value::Array(paired))
+    nori_core::door::door(|| {
+        let Some(r) = remote().filter(|r| r.pairing_link().is_some()) else { return std::ptr::null_mut() };
+        let paired: Vec<Value> = r.paired().iter().map(|d| json!({ "id": d.id, "name": d.name, "kind": d.kind as u8, "reach": d.reach as u8, "active": d.active, "days": d.seen_days })).collect();
+        owned(&Value::Array(paired))
+    })
 }
 
 /// [`nori_ios_pair`]: pairing started; its answer is a `REPORT_PAIRED`.
@@ -197,19 +213,21 @@ fn pair_error_code(e: PairError) -> i32 {
 /// `link` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_pair(link: *const c_char) -> i32 {
-    let link = c_text(link).trim().to_string();
-    if !nori_core::remote::pairing_valid(link.clone()) {
-        return PAIR_NOT_A_CODE;
-    }
-    let Some(r) = remote() else { return PAIR_CLOSED };
-    nori_host::spawn("nori-ios-pair", move || {
-        let name = nori_core::remote::pairing_name(link.clone()).unwrap_or_default();
-        match nori_core::transport::block_on(r.pair(link)) {
-            Ok(device) => report(REPORT_PAIRED, 1, 0, &device.name),
-            Err(e) => report(REPORT_PAIRED, 0, pair_error_code(e), &name),
+    nori_core::door::door(|| {
+        let link = c_text(link).trim().to_string();
+        if !nori_core::remote::pairing_valid(link.clone()) {
+            return PAIR_NOT_A_CODE;
         }
-    });
-    PAIR_STARTED
+        let Some(r) = remote() else { return PAIR_CLOSED };
+        nori_host::spawn("nori-ios-pair", move || {
+            let name = nori_core::remote::pairing_name(link.clone()).unwrap_or_default();
+            match nori_core::transport::block_on(r.pair(link)) {
+                Ok(device) => report(REPORT_PAIRED, 1, 0, &device.name),
+                Err(e) => report(REPORT_PAIRED, 0, pair_error_code(e), &name),
+            }
+        });
+        PAIR_STARTED
+    })
 }
 
 /// Forgets paired device `id`: neither controls the other any more.
@@ -218,8 +236,10 @@ pub unsafe extern "C" fn nori_ios_pair(link: *const c_char) -> i32 {
 /// `id` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_forget(id: *const c_char) {
-    let id = c_text(id);
-    if let Some(r) = remote() {
-        r.forget(id);
-    }
+    nori_core::door::door(|| {
+        let id = c_text(id);
+        if let Some(r) = remote() {
+            r.forget(id);
+        }
+    })
 }
