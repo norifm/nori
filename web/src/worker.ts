@@ -10,6 +10,8 @@ type Module = {
 };
 
 const scope = self as unknown as Worker;
+/** The Web Lock a worker holds over the databases' files for its life. */
+const FILES = "nori-files";
 /** Interleaved frames pulled per message to the worklet. */
 const CHUNK = 4096;
 
@@ -54,6 +56,13 @@ const ready = (async () => {
   const given = player ? await handed : undefined;
   const m = (await import(/* @vite-ignore */ pkg(given?.file ?? "core"))) as Module;
   await m.default(given && { module_or_path: given.module });
+  // The databases' files are this worker's while it lives. A worker started after another (the player's
+  // after the core's, one after a crash, another tab's) waits here until the browser has let the old one
+  // go, which closes its handles on the files: opened sooner, they would be busy.
+  await new Promise<void>((got) => void navigator.locks.request(FILES, () => {
+    got();
+    return new Promise<void>(() => {});
+  }));
   nori = await m.Nori.open(tell, wake);
   scope.postMessage({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player, codecs } });
 })();

@@ -268,11 +268,13 @@ export function onMovedAway(f: () => void) {
   movedAway.push(f);
 }
 
-/** Holds the databases for this tab until another asks for them (`take`). */
-function hold(): Promise<void> {
+/** Holds the databases for this tab until another asks for them (`take`); false, at once, when another
+ * tab holds them. Asked and taken in one step, so two tabs opening together never both think them free. */
+function hold(): Promise<boolean> {
   return new Promise((held) => {
-    void navigator.locks.request(LOCK, () => {
-      held();
+    void navigator.locks.request(LOCK, { ifAvailable: true }, (lock) => {
+      held(lock !== null);
+      if (lock === null) return;
       return new Promise<void>((r) => (release = r));
     });
   });
@@ -294,12 +296,10 @@ tabs.onmessage = async (e: MessageEvent) => {
 
 /** Starts nori in this tab: false when another tab has it (then nothing starts). */
 export async function boot(): Promise<boolean> {
-  const free = await navigator.locks.query().then((s) => !(s.held ?? []).some((l) => l.name === LOCK));
-  if (!free) {
+  if (!(await hold())) {
     enter("lockedOut");
     return false;
   }
-  await hold();
   await start({ kind: "core" });
   enter("core");
   return true;
