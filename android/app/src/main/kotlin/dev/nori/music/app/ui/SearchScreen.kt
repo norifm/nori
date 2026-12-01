@@ -88,7 +88,10 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         // A first answer on its way: its results' places, the answer fading in over them.
         val reading = ui.answer is dev.nori.music.ffi.library.SearchShown.Asking && ui.answer.results == null
         LoadBox(if (reading) dev.nori.music.app.vm.Load.Loading else dev.nori.music.app.vm.Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SEARCH) }) {
+        // Taken together, outside the lazy lists: their content runs again on a newer `ui` while it measures,
+        // and a newer layout's places read in an older answer run past its end.
         val r = ui.answer.results
+        val layout = ui.layout
         if (r == null) {
             // Before a search: the recent searches, then ways in that need no words, the library's biggest
             // genres and its decades.
@@ -145,7 +148,6 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                 items(r.songs, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
                 return@LazyColumn
             }
-            val layout = ui.layout
             fun items(kind: dev.nori.music.ffi.library.SearchKind) = layout.sections.firstOrNull { it.kind == kind }?.items.orEmpty().map { it.toInt() }
             layout.top?.let { t -> item(key = "top") { SectionTitle(say.topResult); TopResultCard(t, r, vm, actions, play) } }
             val songs = items(dev.nori.music.ffi.library.SearchKind.SONGS)
