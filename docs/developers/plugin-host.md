@@ -80,7 +80,8 @@ and its failure goes to the log.
 `runtime::engine` makes one wasmtime engine per process, at the first plugin it compiles or loads, with
 fuel counting and Cranelift's speed level. A plugin is compiled once and kept as `compiled.cwasm`.
 `compiled.key` holds the engine's compatibility hash. A load whose key differs (a newer nori) compiles
-again from `plugin.wasm`. nori never downloads native code. In the `dist` profile, Cranelift is built
+again from `plugin.wasm`. Each file is written beside its name and moved over it, never written
+into: a loaded component maps `compiled.cwasm` and runs its code from there. nori never downloads native code. In the `dist` profile, Cranelift is built
 for size, since it runs only at install, and wasmtime's calls into plugins for speed.
 
 ## How a call runs

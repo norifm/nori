@@ -62,9 +62,21 @@ pub(crate) fn component(dir: &Path) -> Result<Component, Refusal> {
     }
     let wasm = std::fs::read(dir.join("plugin.wasm")).map_err(|e| Refusal::Unreadable(format!("Could not read the plugin component: {e}")))?;
     let bytes = engine().precompile_component(&wasm).map_err(|e| Refusal::Unreadable(format!("Could not compile the WebAssembly component: {e}")))?;
-    let _ = std::fs::write(&compiled, &bytes).and_then(|_| std::fs::write(&key_file, &key));
+    let _ = written_over(&compiled, &bytes).and_then(|_| written_over(&key_file, key.as_bytes()));
     // SAFETY: just made by this engine.
     unsafe { Component::deserialize(engine(), &bytes) }.map_err(|e| Refusal::Unreadable(format!("Could not load the compiled plugin component: {e}")))
+}
+
+/// `bytes` written to a file of their own and moved to `path`. A component loaded from `path` maps it,
+/// and runs its code from there: writing into it would change or cut that code under the running instance.
+fn written_over(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{}-{n}.part", std::process::id()));
+    std::fs::write(&part, bytes).and_then(|_| std::fs::rename(&part, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })
 }
 
 struct HashInto<'a>(&'a mut Sha256);
@@ -263,4 +275,22 @@ pub(crate) fn linker(component: &Component) -> Result<Linker<Host>, Refusal> {
     nori::plugin::parts::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     wasi(&mut l, component).map_err(err)?;
     Ok(l)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A component loaded from the kept compiled code maps that file: compiling again (another engine's
+    /// key) must leave the file it maps as it was.
+    #[test]
+    fn compiling_again_leaves_the_loaded_code_as_it_was() {
+        let dir = crate::testing::fixture("");
+        let made = component(&dir).unwrap().serialize().unwrap();
+        let loaded = component(&dir).unwrap();
+        std::fs::copy(crate::testing::fixture("second").join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
+        std::fs::write(dir.join("compiled.key"), "another engine's").unwrap();
+        component(&dir).unwrap();
+        assert!(loaded.serialize().unwrap() == made, "the loaded component still holds its own code");
+    }
 }
