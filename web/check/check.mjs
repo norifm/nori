@@ -256,7 +256,7 @@ if (!only || only.includes("profile")) {
   expect(drawn.filter((d) => d.on).map((d) => d.icon).join() === first.icon, "the icon picker checks the icon shown");
   expect(drawn.every((d) => d.icon === "Letter" || d.glyph), "every face and the server's mark has its glyph in the sprite");
   expect(kept.icon === other && report.profile.back === first.icon, "a picked icon is kept, and the one before comes back");
-  expect(entries.join() === "Rename,Edit,Remove", "a profile's menu is Rename, Edit, Remove");
+  expect(entries.join() === "Rename,Edit,Merge with…,Remove", "a profile's menu is Rename, Edit, Merge with…, Remove");
   expect(form.url === address && form.user === "admin", "Edit's form is filled from the profile");
   expect(firstKept === true, "scrobbling switched on one profile leaves another's");
   expect(services.length === 3, "Add scrobbler offers the services");
@@ -539,6 +539,7 @@ if (!only || only.includes("queue")) {
   await page.click(`${later} button[aria-label='Remove']`);
   await page.waitForFunction(async (n) => JSON.parse(await window.ask("now")).queue.length === n, { timeout: 10000, polling: 100 }, before.length - 1).catch(() => {});
   const after = (await now()).queue;
+  await noPane();
   report.queue = { from, bars, line, heardHasNone, lines, title, before: before.length, after: after.length };
   expect(from === "From Second Wind", "the queue says the album what plays next comes from");
   expect(bars.length === 1 && bars[0], "the playing bars are over the song heard's cover alone");
