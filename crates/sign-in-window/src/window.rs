@@ -16,9 +16,22 @@ use tao::window::WindowBuilder;
 use wry::{NewWindowResponse, PageLoadEvent, ProxyConfig, ProxyEndpoint, WebViewBuilder};
 
 pub(crate) const READY: &str = "ready";
+/// Written instead of [`READY`] where the web view has no TLS: every https page would be its error.
+pub(crate) const NO_TLS: &str = "no-tls";
 
 /// Runs the window for `title`, starting at `start`, through `proxy`, until it is closed or the app ends it.
 pub(crate) fn run(title: String, start: String, proxy: Option<SavedProxy>) -> ! {
+    // WebKitGTK gets TLS from GIO's glib-networking module; without it (not installed, or GIO_MODULE_DIR
+    // pointing elsewhere) a page shows only "TLS support is not available".
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    {
+        use gio::prelude::TlsBackendExt;
+        if !gio::TlsBackend::default().supports_tls() {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{NO_TLS}").and_then(|_| out.flush());
+            fail("no TLS backend");
+        }
+    }
     let event_loop = EventLoopBuilder::<String>::with_user_event().build();
     let window = match WindowBuilder::new().with_title(title).with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0)).build(&event_loop) {
         Ok(w) => w,

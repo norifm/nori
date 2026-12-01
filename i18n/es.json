@@ -1888,6 +1888,7 @@
     "The service sent an unexpected sign-in response. Check the service address.": "El servicio envió una respuesta inesperada de entrada. Comprueba la dirección del servicio.",
     "The settings couldn't be read or saved": "La configuración no se podía leer ni guardar",
     "The sign-in window could not open here. Paste cookies from a browser instead.": "No se pudo abrir la ventana de inicio de sesión. Pega las cookies de un navegador.",
+    "The sign-in window can’t open secure pages here: install glib-networking. Paste cookies from a browser instead.": "La ventana de inicio de sesión no puede abrir páginas seguras aquí: instala glib-networking. Pega las cookies de un navegador.",
     "The sign-in window couldn't open here. Paste cookies from a browser instead.": "No se pudo abrir la ventana de inicio de sesión. Pega las cookies de un navegador.",
     "The signing key differs from the installed plugin's key. Get a package signed by the original author.": "La clave de firma difiere de la clave del complemento instalado. Obtenga un paquete firmado por el autor original.",
     "The song file is missing.": "El archivo de canciones está desaparecido.",

@@ -5480,6 +5480,7 @@ dependencies = [
 name = "nori-sign-in-window"
 version = "1.2.1"
 dependencies = [
+ "gio",
  "nori-core",
  "tao",
  "wry",

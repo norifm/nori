@@ -13,3 +13,7 @@ nori-core = { path = "../core", default-features = false }
 # The system's web view (WebKit, WebView2, WebKitGTK) and its window.
 wry = "0.57"
 tao = "0.37"
+
+# WebKitGTK's TLS comes from a GIO module (glib-networking) the window checks for.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+gio = "0.18"

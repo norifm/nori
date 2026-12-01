@@ -1884,6 +1884,7 @@
     "The service sent an unexpected sign-in response. Check the service address.": "The service sent an unexpected sign-in response. Check the service address.",
     "The settings couldn't be read or saved": "The settings couldn't be read or saved",
     "The sign-in window could not open here. Paste cookies from a browser instead.": "The sign-in window could not open here. Paste cookies from a browser instead.",
+    "The sign-in window can’t open secure pages here: install glib-networking. Paste cookies from a browser instead.": "The sign-in window can’t open secure pages here: install glib-networking. Paste cookies from a browser instead.",
     "The sign-in window couldn't open here. Paste cookies from a browser instead.": "The sign-in window couldn't open here. Paste cookies from a browser instead.",
     "The signing key differs from the installed plugin's key. Get a package signed by the original author.": "The signing key differs from the installed plugin's key. Get a package signed by the original author.",
     "The song file is missing.": "The song file is missing.",

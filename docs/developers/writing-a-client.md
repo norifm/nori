@@ -197,6 +197,10 @@ The clients apply the rule as follows:
 - WKWebView takes a proxy only from macOS 14, and the desktop app runs from macOS 11. So on macOS, a
   profile with a proxy opens no sign-in window: `SignInWindow::open` returns
   `NoWindow::ProxyUnsupported`, and the client says that the account signs in by pasting.
+- WebKitGTK takes TLS from GIO's glib-networking module. Where GIO can't find it (not installed, or
+  `GIO_MODULE_DIR` pointing elsewhere), every https page shows only "TLS support is not available".
+  The window checks before it opens and the client gets `NoWindow::NoTls`, saying what to install,
+  with pasting below.
 - What reaches the web outside a session goes over the active profile's connections too: a jam joined
   (`Root::http` on the desktop and terminal apps, the session's `Client::transport` on the iPod), and
   plugins' requests before a session opens.

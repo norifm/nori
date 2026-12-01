@@ -41,6 +41,8 @@ pub enum NoWindow {
     Unavailable,
     /// The profile has a proxy and this system's web view takes none: it signs in by pasting.
     ProxyUnsupported,
+    /// The system's web view has no TLS (WebKitGTK without glib-networking): no https page would open.
+    NoTls,
 }
 
 /// Whether a window through a proxy (`proxied`) is refused here: WKWebView takes a proxy from macOS 14
@@ -101,8 +103,10 @@ impl SignInWindow {
 
 fn read_window(out: impl BufRead, signed_in: impl Fn(&str, &str) -> bool) -> Result<Option<String>, NoWindow> {
     let mut lines = out.lines().map_while(Result::ok);
-    if lines.next().as_deref() != Some(window::READY) {
-        return Err(NoWindow::Unavailable);
+    match lines.next().as_deref() {
+        Some(window::READY) => {}
+        Some(window::NO_TLS) => return Err(NoWindow::NoTls),
+        _ => return Err(NoWindow::Unavailable),
     }
     for line in lines {
         let Some((address, cookies)) = line.split_once('\t') else { continue };
@@ -128,6 +132,7 @@ mod tests {
     fn a_child_that_exits_before_the_web_view_is_ready_reports_failure() {
         let signed_in = |_: &str, cookies: &str| cookies == "SID=abc";
         assert_eq!(read_window(&b""[..], signed_in), Err(NoWindow::Unavailable));
+        assert_eq!(read_window(&b"no-tls\n"[..], signed_in), Err(NoWindow::NoTls));
         assert_eq!(read_window(&b"ready\n"[..], signed_in), Ok(None));
         assert_eq!(read_window(&b"ready\nhttps://a.example\tSID=abc\n"[..], signed_in), Ok(Some("SID=abc".into())));
     }
