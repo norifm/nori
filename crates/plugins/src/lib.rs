@@ -46,7 +46,7 @@ mod worker;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use app::{open, open_plugins, Client};
 pub use bluetooth::{Bluetooth, BtDevice, BtFailure};
@@ -208,6 +208,12 @@ pub struct Plugins {
     buttons: notification::Decided,
 }
 
+/// `lock` taken, for a lock held while a plugin is compiled or started (the workers, the stages, the
+/// preparation): a panic there comes before the value is set, so a poisoned lock's value is whole.
+pub(crate) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Plugins {
     /// The plugins installed under `dir`, as its index lists them. One the last run stopped in a call
     /// of is turned off; a last start that never finished with none marked starts this one with every
@@ -327,8 +333,8 @@ impl Plugins {
 
     /// The sound stages and the preparation are made again at their next need: the plugins changed.
     fn forget_made(&self) {
-        *self.stages.lock().expect("not poisoned") = None;
-        *self.preparation.lock().expect("not poisoned") = None;
+        *held(&self.stages) = None;
+        *held(&self.preparation) = None;
     }
 
     /// The enabled plugins exporting `preparation` or `automix`, hearing songs as they are read;
@@ -338,7 +344,7 @@ impl Plugins {
         if hearing.is_empty() {
             return None;
         }
-        let mut made = self.preparation.lock().expect("not poisoned");
+        let mut made = held(&self.preparation);
         if made.is_none() {
             let hearers = hearing
                 .iter()
@@ -432,7 +438,7 @@ impl Plugins {
         let on = list.iter().any(|i| i.manifest.id == manifest.id && i.enabled);
         drop(list);
         self.forget_made();
-        self.workers.lock().expect("not poisoned").remove(&manifest.id);
+        held(&self.workers).remove(&manifest.id);
         self.lan.forget(&manifest.id);
         assets::prune(&self.folder(&manifest.id), &manifest.assets);
         if on {
@@ -491,7 +497,7 @@ impl Plugins {
     /// Running plugin `id`'s own instance.
     pub fn worker(&self, id: &str) -> Option<Worker> {
         let i = self.running().into_iter().find(|i| i.manifest.id == id)?;
-        let mut workers = self.workers.lock().expect("not poisoned");
+        let mut workers = held(&self.workers);
         if let Some(w) = workers.get(id) {
             return Some(w.clone());
         }
@@ -536,7 +542,7 @@ impl Plugins {
         if wanted.is_empty() {
             return Vec::new();
         }
-        let mut made = self.stages.lock().expect("not poisoned");
+        let mut made = held(&self.stages);
         let makers = made.get_or_insert_with(|| {
             wanted
                 .iter()
@@ -599,7 +605,7 @@ impl Plugins {
         self.keep(&list);
         drop(list);
         if !on {
-            self.workers.lock().expect("not poisoned").remove(id);
+            held(&self.workers).remove(id);
             self.lan.forget(id);
         }
         self.forget_made();
@@ -666,7 +672,7 @@ impl Plugins {
         list.retain(|i| i.manifest.id != id);
         self.keep(&list);
         drop(list);
-        self.workers.lock().expect("not poisoned").remove(id);
+        held(&self.workers).remove(id);
         self.lan.forget(id);
         let folder = self.folder(id);
         if let Ok(_lock) = store::Store::new(&folder).lock() {

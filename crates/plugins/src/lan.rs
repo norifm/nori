@@ -246,7 +246,7 @@ impl Lan {
     }
 
     pub(crate) fn worker(&self, id: &str) -> Option<Worker> {
-        self.workers.upgrade()?.lock().expect("not poisoned").get(id).cloned()
+        self.workers.upgrade().and_then(|all| crate::held(&all).get(id).cloned())
     }
 
     pub(crate) fn multicast(self: &Arc<Self>) -> Multicast {

@@ -416,7 +416,7 @@ impl Plugins {
     }
 
     fn live_worker(&self, id: &str) -> Option<Worker> {
-        self.workers.lock().expect("not poisoned").get(id).cloned()
+        crate::held(&self.workers).get(id).cloned()
     }
 
     /// Tells the hook plugins reaching `device` it came or went; one not running is started only for a
@@ -477,7 +477,7 @@ impl Plugins {
         let Some((wait, schedule)) = self.controls.schedule_retry(&device.id) else {
             let idle = |id: &String| self.controls.of_plugin(id).is_empty() && self.installed().iter().any(|i| i.manifest.id == *id && only_for_devices(&i.manifest));
             let ids = self.reaching(&device, "device-control");
-            self.workers.lock().expect("not poisoned").retain(|id, _| !(ids.contains(id) && idle(id)));
+            crate::held(&self.workers).retain(|id, _| !(ids.contains(id) && idle(id)));
             return;
         };
         let (tasks, controls, me) = (self.tasks(), self.controls.clone(), self.me.clone());
@@ -663,7 +663,7 @@ impl Plugins {
             let keeps = self.controls.lock().iter().any(|o| o.plugin == plugin);
             let only = self.installed().iter().any(|i| i.manifest.id == plugin && only_for_devices(&i.manifest));
             if !keeps && only {
-                self.workers.lock().expect("not poisoned").remove(&plugin);
+                crate::held(&self.workers).remove(&plugin);
             }
         }
     }

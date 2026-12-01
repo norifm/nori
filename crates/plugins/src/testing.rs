@@ -123,3 +123,13 @@ pub fn repo_offering(index: &str, version: &str) -> Vec<(String, Vec<u8>)> {
     let listed = format!(r#"{{"plugins": [{{"id": "{FIXTURE}", "name": "Test", "versions": [{{"version": "{version}", "api": {}, "url": "t.noriplugin", "sha256": "{sha}"}}]}}]}}"#, crate::API);
     vec![(index.to_string(), listed.into_bytes()), (nori_plugin_index::resolved(index, "t.noriplugin"), pkg)]
 }
+
+/// Poisons `plugins`' map of instances, as a panic while starting one does.
+pub fn poison_workers(plugins: &crate::Plugins) {
+    let workers = plugins.workers.clone();
+    let _ = std::thread::spawn(move || {
+        let _held = workers.lock();
+        panic!("a worker's start panicked");
+    })
+    .join();
+}

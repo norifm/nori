@@ -182,6 +182,17 @@ fn provider_info_returns_after_a_host_panic() {
 }
 
 #[test]
+fn a_panic_while_a_worker_started_leaves_the_others_reachable() {
+    let dir = nori_testdir::TempDir::new("plugins-workers-poisoned");
+    let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default()));
+    plugins.install(&fixture("")).unwrap();
+    nori_plugins::testing::poison_workers(&plugins);
+    assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), Some(1));
+    plugins.turn(ID.into(), false);
+    assert!(plugins.worker(ID).is_none());
+}
+
+#[test]
 fn a_stage_runs_and_its_state_is_kept() {
     let dir = nori_testdir::TempDir::new("plugins-stage");
     let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default()));

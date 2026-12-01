@@ -131,7 +131,7 @@ impl Plugins {
                 },
             };
             if now.is_some() {
-                self.workers.lock().expect("not poisoned").remove(&k.id);
+                crate::held(&self.workers).remove(&k.id);
                 self.lan.forget(&k.id);
                 store::Store::new(&self.folder(&k.id)).replace(&k.store);
             }
