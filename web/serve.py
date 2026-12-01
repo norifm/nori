@@ -168,6 +168,8 @@ def main():
     parser.add_argument("--files-kbps", type=int, default=0)
     a = parser.parse_args()
     print(f"http://localhost:{a.port} (API from {a.server})", flush=True)
+    # Home asks for its covers all at once; Python's default listen queue of 5 drops some.
+    http.server.ThreadingHTTPServer.request_queue_size = 256
     http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler(a.server.rstrip("/"), a.log, a.kbps, a.files_kbps)).serve_forever()
 
 
