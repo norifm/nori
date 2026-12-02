@@ -4,7 +4,8 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use nori_db::repair::{now, ready, Disk, Files, Repair, UserData};
 use rusqlite::Connection;
@@ -218,43 +219,56 @@ fn a_repair_that_cannot_be_written_is_kept_in_memory() {
     assert!(aside(&dir).is_empty(), "nothing moved");
 }
 
-/// The files as the browser's private storage keeps them, where the user can't reach them.
-struct Unreachable(Disk);
+/// The disk as a test needs it: counting the bytes read, and where the user can't reach the files, as
+/// the browser's private storage keeps them.
+struct Storage {
+    disk: Disk,
+    reachable: bool,
+    read: AtomicU64,
+}
 
-impl Files for Unreachable {
+impl Storage {
+    fn new(reachable: bool) -> Storage {
+        Storage { disk: Disk::default(), reachable, read: AtomicU64::new(0) }
+    }
+}
+
+impl Files for Storage {
     fn read_at(&self, name: &str, at: u64, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.read_at(name, at, buf)
+        let read = self.disk.read_at(name, at, buf)?;
+        self.read.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
     }
     fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
-        self.0.rename(from, to)
+        self.disk.rename(from, to)
     }
     fn remove(&self, name: &str) -> std::io::Result<()> {
-        self.0.remove(name)
+        self.disk.remove(name)
     }
     fn exists(&self, name: &str) -> bool {
-        self.0.exists(name)
+        self.disk.exists(name)
     }
     fn beside(&self, name: &str) -> std::io::Result<Vec<String>> {
-        self.0.beside(name)
+        self.disk.beside(name)
     }
     fn reachable(&self) -> bool {
-        false
+        self.reachable
     }
     fn release(&self) {
-        self.0.release()
+        self.disk.release()
     }
 }
 
 #[test]
 fn only_the_newest_damaged_copy_stays_where_the_user_cannot_reach_them() {
-    for (files, copies) in [(Box::new(Disk::default()) as Box<dyn Files>, 2), (Box::new(Unreachable(Disk::default())), 1)] {
+    for (files, copies) in [(Storage::new(true), 2), (Storage::new(false), 1)] {
         let dir = nori_testdir::TempDir::new("repair-copies");
         let path = fixture(&dir);
         scribble(&path, 0, 100);
-        drop(ready(&path, &*files).unwrap());
+        drop(ready(&path, &files).unwrap());
         let first = aside(&dir);
         scribble(&path, 0, 100);
-        drop(ready(&path, &*files).unwrap());
+        drop(ready(&path, &files).unwrap());
         let left = aside(&dir);
         assert_eq!(left.len(), copies, "{left:?}");
         assert!(left.iter().any(|n| !first.contains(n)), "the newest stays: {left:?}");
@@ -276,3 +290,53 @@ fn a_file_held_open_is_repaired_once_closed() {
     assert_eq!(aside(&dir).len(), 1);
 }
 
+
+/// A record that says it is far larger than the file, its overflow pages a loop: read no further than
+/// the loop, and left out, the rows beside it kept.
+#[test]
+fn a_record_whose_overflow_pages_loop_is_left_out() {
+    const PAGE: u64 = 512;
+    let dir = nori_testdir::TempDir::new("repair-loop");
+    let path = dir.join("nori.db").to_string_lossy().into_owned();
+    drop(nori_db::open_app("").unwrap());
+    Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA page_size={PAGE}; VACUUM;")).unwrap();
+    let (root, over) = {
+        let c = nori_db::open(&path, "s").unwrap();
+        for (endpoint, params) in [("before", "[]".to_string()), ("looping", "x".repeat(20_000)), ("after", "[]".to_string())] {
+            c.execute("INSERT INTO pending(server, endpoint, params) VALUES('s', ?1, ?2)", [endpoint, &params]).unwrap();
+        }
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        let root: i64 = c.query_row("SELECT rootpage FROM sqlite_master WHERE name='pending'", [], |r| r.get(0)).unwrap();
+        let over: i64 = c.query_row("SELECT pageno FROM dbstat WHERE name='pending' AND pagetype='overflow' ORDER BY path LIMIT 1", [], |r| r.get(0)).unwrap();
+        (root as u64, over as u64)
+    };
+    let mut file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    let mut page = [0u8; PAGE as usize];
+    file.seek(SeekFrom::Start((root - 1) * PAGE)).unwrap();
+    file.read_exact(&mut page).unwrap();
+    assert_eq!(page[0], 13, "the three rows are on one leaf");
+    // The one cell whose size takes three bytes, 21 bits: the same bytes on its page, 4000 overflow
+    // pages more.
+    let cells = u16::from_be_bytes([page[3], page[4]]) as usize;
+    let large: Vec<usize> = (0..cells).map(|i| u16::from_be_bytes([page[8 + 2 * i], page[9 + 2 * i]]) as usize).filter(|&cell| page[cell] & 0x80 != 0 && page[cell + 1] & 0x80 != 0).collect();
+    assert_eq!(large.len(), 1);
+    let size = &mut page[large[0]..large[0] + 3];
+    let real = ((size[0] & 0x7f) as u64) << 14 | ((size[1] & 0x7f) as u64) << 7 | size[2] as u64;
+    let says = real + (PAGE - 4) * 4000;
+    size.copy_from_slice(&[0x80 | (says >> 14) as u8, 0x80 | (says >> 7) as u8, says as u8 & 0x7f]);
+    file.seek(SeekFrom::Start((root - 1) * PAGE)).unwrap();
+    file.write_all(&page).unwrap();
+    // Its first overflow page names itself as the next.
+    file.seek(SeekFrom::Start((over - 1) * PAGE)).unwrap();
+    file.write_all(&(over as u32).to_be_bytes()).unwrap();
+    let length = file.metadata().unwrap().len();
+    assert!(says > 20 * length, "the record says {says} bytes in a file of {length}");
+    drop(file);
+
+    let files = Storage::new(true);
+    let repaired = now(&path, &files).unwrap().unwrap();
+    assert_eq!(said(&repaired.connection), Some(Repair { lost: vec![UserData::Unsent], saved: true }));
+    assert_eq!(texts(&repaired.connection, "SELECT endpoint FROM pending"), ["after".to_string(), "before".to_string()].into());
+    let read = files.read.load(Ordering::Relaxed);
+    assert!(read < 2 * length, "{read} bytes read of a file of {length}");
+}

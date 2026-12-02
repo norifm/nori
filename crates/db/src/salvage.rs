@@ -321,11 +321,11 @@ fn payload(pages: &Pages, page: &[u8], start: usize, size: u64, table: bool) -> 
     let local = if k <= most { k } else { least };
     let mut out = page.get(start..start + local)?.to_vec();
     let mut over = u32::from_be_bytes(page.get(start + local..start + local + 4)?.try_into().ok()?);
-    // Each overflow page carries `u - 4` bytes: a chain longer than the payload needs loops.
-    let mut left = (size - local).div_ceil(u - 4);
+    // A page met twice is a chain that loops: its bytes would fill whatever size the record says. Without
+    // one, the payload grows by pages the file has, however large it says it is.
+    let mut chain = HashSet::new();
     while out.len() < size {
-        left = left.checked_sub(1)?;
-        let next = pages.page(over).filter(|_| over > 0)?;
+        let next = pages.page(over).filter(|_| over > 0 && chain.insert(over))?;
         let take = (u - 4).min(size - out.len());
         out.extend_from_slice(next.get(4..4 + take)?);
         over = u32::from_be_bytes(next[..4].try_into().ok()?);
