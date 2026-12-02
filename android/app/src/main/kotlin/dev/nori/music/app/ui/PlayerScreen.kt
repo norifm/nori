@@ -138,7 +138,6 @@ enum class Panel { ART, QUEUE, LYRICS }
 fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val seal by vm.seal.collectAsStateWithLifecycle()
-    val marks = LocalStarMarks.current
     val sheet = LocalPlayerSheet.current
     val menu = LocalSongMenu.current
     val playerMenu = LocalPlayerMenu.current
@@ -714,7 +713,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         }
                     }
                     state.current?.let { s ->
-                        val starred = marks.effectiveStar(dev.nori.music.data.StarKind.SONG, s.key, seal.of(s))
+                        val starred = seal.of(s)
                         // Out by the glyph's inset in its hit box, so the last glyph ends where the seek bar does.
                         Row(Modifier.offset(x = 8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
                             // The seal, as on an album, an artist and a playlist. A song being "starred" while

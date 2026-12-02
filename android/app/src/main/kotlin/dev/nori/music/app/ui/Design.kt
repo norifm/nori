@@ -89,7 +89,6 @@ import dev.nori.music.app.R
 import dev.nori.music.look.CoverLook
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import dev.nori.music.data.of
 
 /**
  * The look of the app in one file: radii, spacing, type and the handful of shapes every screen is
@@ -214,17 +213,6 @@ class PagePalette(val look: IntArray, val wash: androidx.compose.ui.graphics.Ima
 }
 
 val LocalPalette = staticCompositionLocalOf<PagePalette?> { null }
-
-/** Star changes made this session, per kind, each item by its key (see Library.starMarks). */
-val LocalStarMarks = staticCompositionLocalOf { dev.nori.music.ffi.library.StarMarks(emptyMap(), emptyMap(), emptyMap()) }
-
-/**
- * Star state as the screen should show it: this session's change wins over the snapshot the list was
- * painted with. Every toggle must also act on this, not on the snapshot, or the second tap undoes
- * the first one's server call instead of flipping what is on screen.
- */
-fun dev.nori.music.ffi.library.StarMarks.effectiveStar(kind: dev.nori.music.data.StarKind, key: dev.nori.music.ffi.model.ItemKey, snapshot: Boolean): Boolean =
-    of(kind, key) ?: snapshot
 
 /**
  * The player's page, aligned to its sleeve. The cover is drawn at the sleeve's own scale behind it, so

@@ -97,10 +97,9 @@ fun SongMenu(
         Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom)) {
             // What the menu offers, in what order and where, is the core's (`menus::song_menu`); the words are
             // this app's (`Say.songAction`), made once when the menu opens.
-            // The marks are collected here rather than taken from LocalStarMarks because the sheet is put up
-            // outside the provider, at the top of the app, so that it outlives the row or the player that asked for it.
-            val marks by actions.starMarks.collectAsState()
-            val starred = marks.effectiveStar(dev.nori.music.data.StarKind.SONG, song.key, song.starred)
+            // The player's song as the player's seal shows it (its record is the queue's); any other as the core has it.
+            val asked = rememberSeal(dev.nori.music.data.StarKind.SONG, song.key, song.starred, actions)
+            val starred = player?.let { p -> val seal by p.seal.collectAsState(); seal?.takeIf { it.song == song.key }?.sealed } ?: asked
             val download = when (song.key) {
                 in downloads.doneIds -> dev.nori.music.ffi.library.SongDownload.DONE
                 in downloads.pendingIds -> dev.nori.music.ffi.library.SongDownload.PENDING

@@ -402,14 +402,15 @@ These rules hold behind the answers:
   on All. A client draws the layout and keeps no order of its own.
 - **An undo lasts `UNDO_MS`.** A client that offers the undo shows it for that long. After that,
   `playlist_restore` refuses.
-- **A favorite marks at once.** `Client::star_in` hands the client the profile's marks before it asks
-  the item's source, and puts the old mark back if the source refuses. A client looks a seal up by the
-  item's key (`StarMarks::starred`). Where the account cannot keep favorites, the core keeps them on this
-  device ([Providers](providers.md)).
+- **A favorite marks at once.** `Client::star_in` marks the item and tells the client
+  (`StarsShown::moved`) before it asks the item's source, and puts the old mark back if the source
+  refuses. A client keeps no marks: it asks the core for a seal (`Core::starred_in`, or `Core::seals`
+  for a list) and asks again whenever it is told the marks moved. Where the account cannot keep
+  favorites, the core keeps them on this device ([Providers](providers.md)).
 - **A restored queue is sealed as its sources list it now.** After restoring the queue, a client calls
   `Client::queue_favourites`; the host does. It corrects the queued records of the songs sealed or
-  unsealed elsewhere since they were queued, then hands the marks over. The client reads its seals
-  again, and the player's from the queue's record, not from a copy it kept.
+  unsealed elsewhere since they were queued, then tells the client the marks moved. The client asks
+  its seals again, and the player's from the queue's record, not from a copy it kept.
 - **Only the device that plays looks lyrics up.** It hears the song to time them against. A device that
   shows another device's playback shows the lyrics that device sends.
 - **Keeping a playlist deletes only what keeping brought.** A song that no kept playlist holds, and that

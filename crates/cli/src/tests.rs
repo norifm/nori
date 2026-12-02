@@ -16,10 +16,58 @@ use crate::app::{App, Button, Cmd, Focus, Hit, Item, ListRef, LoginLine, Overlay
 use crate::backend::{block_on, Data, Msg, Req};
 use crate::settings_view::{Facts, Line, Row, SettingsView, Switch, GROUPS};
 
+/// An app with a profile's core open, which answers its seals.
 fn app() -> App {
     let mut a = App::new(StoredPrefs::default());
     a.server = "music.example".into();
+    let core = nori_core::Core::new(String::new(), "t".into(), a.shared.clone()).unwrap();
+    core.configure(nori_core::ServerConfig { url: "http://music.example".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+    a.seals = crate::app::Seals(Some(core));
     a
+}
+
+/// A server that answers every request with this.
+struct Answers(&'static str);
+
+const AGREED: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
+
+#[async_trait::async_trait]
+impl nori_core::transport::Transport for Answers {
+    async fn get(&self, _: String, _: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+        Ok(nori_core::transport::TransportResponse { status: 200, body: self.0.as_bytes().to_vec(), headers: Vec::new() })
+    }
+    async fn send(&self, request: nori_core::transport::Exchange) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+        self.get(request.url, request.timeout_ms).await
+    }
+    fn address_changed(&self) {}
+    fn network(&self) -> nori_core::transport::Network {
+        nori_core::transport::Network::Unmetered
+    }
+}
+
+/// The client of the app's core, over a server answering `answer`.
+fn client(a: &App, answer: &'static str) -> std::sync::Arc<nori_core::client::Client> {
+    nori_core::client::Client::new(a.seals.0.clone().expect("a profile open"), std::sync::Arc::new(Answers(answer)), Default::default())
+}
+
+struct Unshown;
+
+impl nori_core::library::StarsShown for Unshown {
+    fn moved(&self) {}
+}
+
+/// Stars or unstars `key` in the app's core, as the session does for a press here or on another device,
+/// and tells the app the marks moved.
+fn star(a: &mut App, kind: nori_core::client::Starrable, key: ItemKey, on: bool) {
+    let client = client(a, AGREED);
+    block_on(client.star_in(key.source, kind, key.id, on, std::sync::Arc::new(Unshown))).unwrap();
+    a.handle(Msg::Starred);
+}
+
+/// Runs the star the app asked for last.
+fn star_asked(a: &mut App) {
+    let Some(Cmd::Star(kind, key, on)) = a.cmds.last().cloned() else { panic!("no star asked: {:?}", a.cmds.last()) };
+    star(a, kind, key, on);
 }
 
 #[test]
@@ -1267,13 +1315,26 @@ fn star_marks_from_the_core_redraw_the_seals() {
     assert!(!seal_filled(&a, crate::app::Button::StarSong), "the player's seal is quiet:\n{s}");
     // Another device stars the song playing and unstars the other; the second account's song 1 is not
     // the song playing.
-    let mut marks = nori_core::stars::StarMarks::default();
-    marks.mark(nori_core::client::Starrable::Song, nori_core::ItemKey::own("1"), true);
-    marks.mark(nori_core::client::Starrable::Song, nori_core::ItemKey::own("2"), false);
-    a.handle(Msg::Starred(marks));
+    star(&mut a, nori_core::client::Starrable::Song, nori_core::ItemKey::own("1"), true);
+    star(&mut a, nori_core::client::Starrable::Song, nori_core::ItemKey::own("2"), false);
     let s = draw(&mut a, 170, 40);
     assert!(line(&s, "One").contains('好') && !line(&s, "Two").contains('好') && !line(&s, "Theirs").contains('好'), "the row:\n{s}");
     assert!(seal_filled(&a, crate::app::Button::StarSong), "and the player's seal, filled:\n{s}");
+}
+
+/// A row's seal is the core's answer, not its record's flag: a song its source lists among the
+/// favourites shows sealed though the list it was read with says otherwise.
+#[test]
+fn a_row_shows_the_seal_its_source_lists() {
+    let mut a = app();
+    a.go(View::Songs);
+    a.handle(Msg::Data(songs_req(), Ok(Data::Songs(vec![song("1", "One", 200), song("2", "Two", 200)], false))));
+    let favourites = r#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"2","title":"Two"}]}}}"#;
+    block_on(client(&a, favourites).read_now(nori_core::cache_policy::Read::StarredItems)).unwrap();
+    a.handle(Msg::Starred);
+    let s = draw(&mut a, 170, 40);
+    let line = |name: &str| s.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name} missing:\n{s}")).to_string();
+    assert!(!line("One").contains('好') && line("Two").contains('好'), "{s}");
 }
 
 #[test]
@@ -1368,8 +1429,9 @@ fn buttons() {
     let star = hit_rect(&a, Hit::Button(crate::app::Button::Star));
     click(&mut a, star.x + 1, star.y);
     assert_eq!(a.cmds.last(), Some(&Cmd::Star(nori_core::client::Starrable::Album, ItemKey::own("al-3"), true)));
+    star_asked(&mut a);
     draw(&mut a, 170, 40);
-    assert!(seal_filled(&a, crate::app::Button::Star), "shown at once");
+    assert!(seal_filled(&a, crate::app::Button::Star), "shown once the core marked it");
     let down = hit_rect(&a, Hit::Button(crate::app::Button::Page(nori_core::menus::PageAction::Download { act: nori_core::menus::DownloadAct::All })));
     click(&mut a, down.x + 1, down.y);
     assert!(matches!(a.cmds.last(), Some(Cmd::DownloadFetch(crate::backend::Fetch::Album(id, _))) if id == "al-3"));
@@ -1377,8 +1439,9 @@ fn buttons() {
     let seal = hit_rect(&a, Hit::Button(crate::app::Button::StarSong));
     click(&mut a, seal.x, seal.y);
     assert_eq!(a.cmds.last(), Some(&Cmd::Star(nori_core::client::Starrable::Song, ItemKey::own("1"), true)));
+    star_asked(&mut a);
     draw(&mut a, 170, 40);
-    assert!(seal_filled(&a, crate::app::Button::Star) && seal_filled(&a, crate::app::Button::StarSong), "the album's and the player's seal fill at once");
+    assert!(seal_filled(&a, crate::app::Button::Star) && seal_filled(&a, crate::app::Button::StarSong), "the album's and the player's seal are filled");
 
     // Play button follows state.
     let mut t = Terminal::new(TestBackend::new(100, 20)).unwrap();
@@ -1815,7 +1878,7 @@ fn another_device_playing_shows_in_the_player_bar() {
     a.now = crate::app::Now { state: State::Playing, position_ms: 61_000, at: Instant::now(), ..Default::default() };
     a.volume = 0.4;
     // The device shows the song unstarred, though this session marked it.
-    a.marks.mark(nori_core::client::Starrable::Song, nori_core::ItemKey::own("s1"), true);
+    star(&mut a, nori_core::client::Starrable::Song, nori_core::ItemKey::own("s1"), true);
     a.devices.hearts.insert(nori_core::ItemKey::own("s1"), false);
     let s = draw(&mut a, 160, 30);
     dump("playing-on", &s);
@@ -2045,7 +2108,7 @@ fn a_guest_browses_the_hosts_library_and_asks_for_songs() {
     a.go(View::Songs);
     assert!(!a.cmds.contains(&Cmd::Load(Req::Playlists)), "the host's playlists are not the guest's");
     let songs = vec![song("1", "One", 200), song("2", "Two", 200), song("3", "Three", 200)];
-    a.marks.mark(nori_core::client::Starrable::Song, nori_core::ItemKey::own("3"), true);
+    star(&mut a, nori_core::client::Starrable::Song, nori_core::ItemKey::own("3"), true);
     a.handle(Msg::Data(songs_req(), Ok(Data::Songs(songs.clone(), true))));
     let s = draw(&mut a, 160, 30);
     dump("guest-songs", &s);

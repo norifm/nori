@@ -135,7 +135,8 @@ class PlaybackService : MediaLibraryService() {
          * (media3 masks the change), so the state it published then still carried the last queue's origin;
          * when the player then reports nothing the controller has not already shown (the song sounding on
          * without a buffering state between), no further event came to correct it, and the page the queue
-         * now came from kept Play instead of Pause until the next pause or skip. Set by PlayerConnection.
+         * now came from kept Play instead of Pause until the next pause or skip. Also told once a restored
+         * queue's records were corrected (`queue_favourites`). Set by PlayerConnection.
          */
         @Volatile var onQueueSet: (() -> Unit)? = null
         /**
@@ -539,7 +540,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** As the player's seal has it: the core's over the queue's record of the song, or as another device playing shows it. */
     private fun currentStarred(item: MediaItem): Boolean = item.key.let { key ->
-        if (shown === elsewhere) nori.library.isStarred(StarKind.SONG, key, elsewhere.currentStarred)
+        if (shown === elsewhere) elsewhere.currentStarred
         else nori.library.songStarred(key, nori.session.queueStarred(key))
     }
 
@@ -998,6 +999,8 @@ class PlaybackService : MediaLibraryService() {
         // inside the queue it hands back.
         dev.nori.music.logged("queue restore") { controls.setMediaItems(resumed(q), q.index.toInt(), q.positionMs.toLong()) }
         dev.nori.music.logged("queue favourites") { nori.library.queueFavourites() }
+        // The records it corrected are the ones the page's queue copied: read again where the core's revision moved.
+        onQueueSet?.invoke()
     }
 
     /**
@@ -1323,7 +1326,7 @@ class PlaybackService : MediaLibraryService() {
                     if (player.playbackState == Player.STATE_IDLE) controls.prepare()
                 }
                 CarTree.CMD_ITEM_FAVOURITE -> songs.first().let { s ->
-                    runCatching { nori.library.star(StarKind.SONG, s.id, !nori.library.isStarred(StarKind.SONG, s.key, s.starred), s.source) }
+                    runCatching { nori.library.star(StarKind.SONG, s.id, !withContext(Dispatchers.IO) { nori.library.songStarred(s.key, s.starred) }, s.source) }
                 }
                 CarTree.CMD_ITEM_DOWNLOAD -> nori.downloads.download(songs)
             }

@@ -142,17 +142,18 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         val picked = ui.kind
         if (picked != null && picked != dev.nori.music.ffi.library.SearchKind.SONGS) return@LoadBox WholeKind(picked, r, vm)
         val list = rememberLazyListState()
+        val found = rememberSealed(r.songs, actions)
         androidx.compose.runtime.LaunchedEffect(ui.query, ui.scope, ui.kind) { list.requestScrollToItem(0) }
         LazyColumn(Modifier.pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current)) {
             if (picked == dev.nori.music.ffi.library.SearchKind.SONGS) {
-                items(r.songs, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
+                items(found, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
                 return@LazyColumn
             }
             fun items(kind: dev.nori.music.ffi.library.SearchKind) = layout.sections.firstOrNull { it.kind == kind }?.items.orEmpty().map { it.toInt() }
             layout.top?.let { t -> item(key = "top") { SectionTitle(say.topResult); TopResultCard(t, r, vm, actions, play) } }
             val songs = items(dev.nori.music.ffi.library.SearchKind.SONGS)
             if (songs.isNotEmpty()) item(key = "songs") { SectionTitle(say.songs) }
-            items(songs.map { r.songs[it] }, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
+            items(songs.map { found[it] }, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
             val albums = items(dev.nori.music.ffi.library.SearchKind.ALBUMS).map { r.albums[it] }
             if (albums.isNotEmpty()) item(key = "albums") {
                 SectionTitle(say.albums)

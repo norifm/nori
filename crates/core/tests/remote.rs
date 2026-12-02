@@ -714,7 +714,7 @@ impl Discovery for Announced {
 struct NoMarks;
 
 impl StarsShown for NoMarks {
-    fn marks(&self, _: nori_core::stars::StarMarks) {}
+    fn moved(&self) {}
 }
 
 /// The ops a device's player was told to carry out.
@@ -1003,13 +1003,13 @@ fn a_like_where_the_music_plays_shows_on_every_page() {
     phone.remote.clone().watch(true);
     phone.remote.clone().discover_active(true);
     phone.until("the desk followed", |r| r.active());
-    let marked = |d: &Device, id: &str| d.remote.star_marks().songs.get(&nori_core::ItemKey::own(id)).copied();
+    let sealed = |d: &Device, id: &str| d.core.starred(Starrable::Song, id, false);
     // Liked from the phone's player, starred on the desk: the phone's pages show it as well.
     assert!(phone.remote.clone().star_where_playing(nori_core::ItemKey::own("a"), true));
-    assert_eq!(marked(&phone, "a"), Some(true));
+    assert!(sealed(&phone, "a"));
     // Liked on the desk: the phone hears it in the desk's queue.
     relay.sim.run("a request", desk.client.star(Starrable::Song, "b".into(), true, Arc::new(NoMarks))).unwrap();
-    phone.until("the desk's like", |r| r.star_marks().songs.get(&nori_core::ItemKey::own("b")).copied().filter(|on| *on));
+    phone.until("the desk's like", |_| sealed(&phone, "b").then_some(()));
     relay.close();
 }
 

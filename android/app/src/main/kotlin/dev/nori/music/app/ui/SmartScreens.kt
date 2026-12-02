@@ -187,6 +187,7 @@ fun MixScreen(id: String, actions: ActionsViewModel, vm: MixViewModel = viewMode
     val list = rememberSongListState(actions)
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.MIX) }) { m ->
         val whole = rememberPageWhole(m.songs, list.downloaded)
+        val sealed = rememberSealed(m.songs, actions)
         val cardMenu = LocalCardMenu.current
         HeroPage(
             coverUrl = null,
@@ -213,7 +214,7 @@ fun MixScreen(id: String, actions: ActionsViewModel, vm: MixViewModel = viewMode
             if (m.songs.isEmpty()) item(key = "empty") {
                 EmptyNote(if (m.favourites) Note.NO_FAVOURITE_SONGS else Note.NOTHING_TO_MIX)
             }
-            songRows(m.songs, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, animated = true, from = m.origin, pageWhole = whole)
+            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, animated = true, from = m.origin, pageWhole = whole)
         }
     }
 }
@@ -255,6 +256,7 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
     val from = remember(id) { dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SMART, id) }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.MIX) }) { page ->
         val whole = rememberPageWhole(page.songs, list.downloaded)
+        val sealed = rememberSealed(page.songs, actions)
         val any = page.songs.isNotEmpty()
         HeroPage(
             coverUrl = null,
@@ -270,7 +272,7 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
                 )
             },
         ) {
-            songRows(page.songs, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
+            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
         }
     }
 }
@@ -354,7 +356,7 @@ fun HistoryList(actions: ActionsViewModel, vm: HistoryViewModel = viewModel()) {
     val rows = rememberSongListState(actions)
     val list = rememberLazyListState()
     LaunchedEffect(list, entries.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= entries.size - 30 }.collect { if (it) vm.loadMore() } }
-    val songs = remember(entries) { entries.map { it.song } }
+    val songs = rememberSealed(remember(entries) { entries.map { it.song } }, actions)
     LazyColumn(Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
         item { Row(Modifier.padding(horizontal = 8.dp)) { TextAction(say.listeningStats, nav::stats); TextAction(say.clearHistory, vm::clear) } }
         if (entries.isEmpty()) item { Text(noteText(Note.NO_HISTORY), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }

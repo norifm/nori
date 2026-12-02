@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import dev.nori.music.ffi.model.Album
@@ -55,8 +56,22 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** One-line confirmations and failures, for a snackbar or whatever the UI uses. */
     val messages = _messages.receiveAsFlow()
     fun tell(words: String) { _messages.trySend(words) }
-    /** This session's star changes, so every heart on screen can prefer them over its snapshot. */
-    val starMarks: StateFlow<dev.nori.music.ffi.library.StarMarks> = nori.library.starMarks
+    /**
+     * [songs] with each seal as the core has it ([dev.nori.music.data.Library.seals]), one call for the whole
+     * list off the UI thread, asked again whenever a star moves. A list shows this, not the records it was
+     * read with; [songs] itself where they agree.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun sealed(songs: List<Song>): Flow<List<Song>> = if (songs.isEmpty()) kotlinx.coroutines.flow.flowOf(songs) else nori.library.starsVersion.mapLatest {
+        val seals = nori.library.seals(StarKind.SONG, songs.map { dev.nori.music.ffi.library.SealAsk(it.key, it.starred) })
+        if (songs.indices.all { songs[it].starred == seals[it] }) songs
+        else songs.mapIndexed { i, s -> if (s.starred == seals[i]) s else s.copy(starred = seals[i]) }
+    }.flowOn(Dispatchers.IO)
+
+    /** Whether item [key] of [kind], its record saying [record], shows sealed as the core has it; asked again whenever a star moves. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun sealed(kind: StarKind, key: ItemKey, record: Boolean): Flow<Boolean> =
+        nori.library.starsVersion.mapLatest { nori.library.seals(kind, listOf(dev.nori.music.ffi.library.SealAsk(key, record))).first() }.flowOn(Dispatchers.IO)
     val downloads: StateFlow<DownloadState> = nori.downloads.state
 
     // A process started in the background could not restart the download service; with a screen up it can.

@@ -24,7 +24,6 @@ use nori_core::remote::{Controls, JamControls, JamStart, JamView, Listening, Rea
 use nori_core::search::SearchView;
 use nori_core::settings::{EqLevel, SavedServer, ServerKind, SoundBand, StoredPrefs, TapAction};
 use nori_core::settings_store::SoundTool;
-use nori_core::stars::StarMarks;
 use nori_core::{Album, AlbumDetail, Artist, ArtistDetail, OriginKind, PageOrigin, Playlist, PlaylistDetail, Song};
 use nori_core::sources::PlaylistAt;
 use nori_engine::{Event, State};
@@ -1792,6 +1791,18 @@ pub enum Drag {
     Band(usize),
 }
 
+/// What answers whether an item shows starred: the open profile's core. None while no profile is open,
+/// when nothing does.
+#[derive(Default)]
+pub struct Seals(pub Option<std::sync::Arc<nori_core::Core>>);
+
+impl Seals {
+    /// Whether item `key` of `kind` shows starred, its record saying `listed` ([`nori_core::Core::starred_in`]).
+    pub fn starred(&self, kind: Starrable, key: &nori_core::ItemKey, listed: bool) -> bool {
+        self.0.as_ref().is_some_and(|c| c.starred_in(key.source.clone(), kind, &key.id, listed))
+    }
+}
+
 #[derive(Default)]
 pub struct App {
     /// The queue session over the settings, which the screens read.
@@ -1842,8 +1853,7 @@ pub struct App {
     pub song: Option<Song>,
     /// Songs' download states as last read, by id.
     pub downloaded: HashMap<nori_core::ItemKey, SongDownload>,
-    /// This session's star marks, drawn over the records' flags.
-    pub marks: StarMarks,
+    pub seals: Seals,
     pub devices: Devices,
     /// What the plugins add to the screens.
     pub slots: Slots,
@@ -2425,7 +2435,8 @@ impl App {
             // Another device playing shows its own volume.
             Msg::Volume(v) if self.devices.active.is_none() => self.volume = v,
             Msg::Volume(_) => self.dirty = false,
-            Msg::Starred(marks) => self.marks = marks,
+            // The seals are read again as the page is drawn.
+            Msg::Starred => {}
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);
                 self.overlay = Some(Overlay::Confirm { link: None, title, lines, yes: crate::text::ANALYZE.into(), cmd: Box::new(Cmd::AnalyseDownloads) });
@@ -4163,7 +4174,7 @@ impl App {
 
     /// The session closed: nothing plays any more, and signing in is what is left.
     pub fn session_ended(&mut self) {
-        (self.now, self.lyrics_wake, self.setup) = (Now::default(), None, None);
+        (self.now, self.lyrics_wake, self.setup, self.seals) = (Now::default(), None, None, Seals::default());
         self.go(View::Login);
         self.choose_provider();
     }
@@ -4961,27 +4972,26 @@ impl App {
         }
     }
 
-    /// Flips an item's heart (`listed`: its record's flag), marked at once; the core's marks follow
-    /// ([`Msg::Starred`]).
+    /// Flips an item's heart (`listed`: its record's flag): the core marks it at once and says so
+    /// ([`Msg::Starred`]); a song in the queue of another device playing shows here at once.
     fn star(&mut self, kind: Starrable, key: nori_core::ItemKey, listed: bool) {
         let on = !self.starred(kind, &key, listed);
         // A like is stamped on the playing song's seal.
         if on && kind == Starrable::Song && self.song.as_ref().is_some_and(|s| nori_core::Keyed::is(s, &key)) {
             self.pressed(Button::StarSong);
         }
-        match self.devices.hearts.get_mut(&key).filter(|_| kind == Starrable::Song) {
-            Some(heart) => *heart = on,
-            None => self.marks.mark(kind, key.clone(), on),
+        if let Some(heart) = self.devices.hearts.get_mut(&key).filter(|_| kind == Starrable::Song) {
+            *heart = on;
         }
         self.cmds.push(Cmd::Star(kind, key, on));
     }
 
     /// Whether item `key` shows starred (`listed`: its record's flag): a song in the queue of another
-    /// device playing as that device shows it, else as this session marked it in its source.
+    /// device playing as that device shows it, else as the core has it.
     pub fn starred(&self, kind: Starrable, key: &nori_core::ItemKey, listed: bool) -> bool {
         match self.devices.hearts.get(key).filter(|_| kind == Starrable::Song) {
             Some(on) => *on,
-            None => self.marks.starred(kind, key, listed),
+            None => self.seals.starred(kind, key, listed),
         }
     }
 

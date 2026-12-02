@@ -52,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -468,7 +469,7 @@ internal fun SwipeBackdrop(
 /** A swipe's strip: plain, and once far enough to act; its words and icon the same. Read in the draw phase. */
 internal class SwipeColours(val fill: () -> Color, val armedFill: () -> Color, val ink: () -> Color, val armedInk: () -> Color)
 
-/** One track. Numbered rows (an album) carry no artwork; everywhere else the cover leads. */
+/** One track. Numbered rows (an album) carry no artwork; everywhere else the cover leads. Its seal is [song]'s: a list hands it songs [rememberSealed]. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongRow(
@@ -517,7 +518,7 @@ fun SongRow(
             // No row has its time: a song's info says how long it is.
             // A jam guest's seals would be the host's: none are shown.
             val rules = LocalRules.current
-            val sealed = rules.stars && LocalStarMarks.current.effectiveStar(dev.nori.music.data.StarKind.SONG, song.key, song.starred)
+            val sealed = rules.stars && song.starred
             // As wide as its mark, which grows in and shrinks away by itself; nothing when there is none.
             Box(Modifier.padding(start = 4.dp), Alignment.Center) { DownloadSlot(song.key, downloaded, tint, pageWhole) }
             if (sealed) Icon(Kanji.Sealed, say.favourite, Modifier.padding(start = MARK_GAP).size(MARK), LocalLook.current.color(CoverLook.ACCENT))
@@ -637,6 +638,44 @@ fun rememberSongListState(actions: ActionsViewModel): SongListState {
     return remember(playing, done, selected, menu, rowMenu) { SongListState(playing, done, selected, menu, rowMenu) }
 }
 
+/** A list of songs as it was asked ([asked]) and as the core sealed it ([songs]). */
+private class Sealed(val asked: List<Song>, val songs: List<Song>) {
+    /** [newer] with the seals answered here: what a list that changed shows until its own are answered. */
+    fun over(newer: List<Song>): List<Song> {
+        val seals = songs.associate { it.key to it.starred }
+        return newer.map { s -> seals[s.key]?.takeIf { it != s.starred }?.let { s.copy(starred = it) } ?: s }
+    }
+}
+
+/**
+ * [songs] with each seal as the core has it ([ActionsViewModel.sealed]), asked again whenever a star moves:
+ * what a list of songs shows. Always [songs]' own rows: until the core answers for them they carry the
+ * seals it answered for the list before (a page grown, a newer answer), and their records before any.
+ */
+@Composable
+fun rememberSealed(songs: List<Song>, actions: ActionsViewModel): List<Song> {
+    var answer by remember(actions) { mutableStateOf<Sealed?>(null) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(songs, actions, lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { actions.sealed(songs).collect { answer = Sealed(songs, it) } }
+    }
+    return remember(songs, answer) { answer?.let { if (it.asked === songs) it.songs else it.over(songs) } ?: songs }
+}
+
+/**
+ * Whether item [key] of [kind] shows sealed as the core has it ([ActionsViewModel.sealed]), asked again
+ * whenever a star moves; its [record] until the core answers for it.
+ */
+@Composable
+fun rememberSeal(kind: dev.nori.music.data.StarKind, key: ItemKey, record: Boolean, actions: ActionsViewModel): Boolean {
+    var seal by remember(kind, key, actions) { mutableStateOf(record) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(kind, key, record, actions, lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { actions.sealed(kind, key, record).collect { seal = it } }
+    }
+    return seal
+}
+
 /**
  * A song list wired to the configured tap, swipe and selection behaviour; every screen that lists songs uses
  * this. Each row is an item of its own, so only the rows on screen are composed, however long the list:
@@ -722,7 +761,7 @@ fun rememberPageWhole(songs: List<Song>, done: Set<ItemKey>): Boolean {
 /** The icon and words a swipe setting uncovers under [song]'s row, and the action; null when that side does nothing. */
 @Composable
 internal fun rowSwipe(action: SwipeAction, song: Song, actions: ActionsViewModel): RowSwipe? {
-    val starred = action == SwipeAction.FAVOURITE && LocalStarMarks.current.effectiveStar(dev.nori.music.data.StarKind.SONG, song.key, song.starred)
+    val starred = action == SwipeAction.FAVOURITE && song.starred
     // What it does is nori-core's (`row_swipe`); there are twenty answers in all, so each is asked once.
     // What it says is one of Say's words, read once per locale: a row allocates no text.
     val rules = LocalRules.current

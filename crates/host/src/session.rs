@@ -53,9 +53,8 @@ pub enum Said {
     /// The AutoEQ curve of the device music moved to was offered or applied; the client says so, and
     /// answers through [`Handle::curve_answer`].
     Curve(CurveNotice),
-    /// A heart changed (pressed here, or by another device): hearts are read again ([`Handle::starred`]), or drawn from the core's marks
-    /// carried here.
-    Starred(nori_core::stars::StarMarks),
+    /// A heart changed (pressed here, or by another device): hearts are read again ([`Handle::starred`]).
+    Starred,
     /// Downloads or the work on saved songs started: the client follows [`Handle::progress`] until it is None.
     Working,
     /// The profile in use keeps another picture of its account: its marks are drawn again.
@@ -246,9 +245,9 @@ struct Hearts {
 }
 
 impl StarsShown for Hearts {
-    fn marks(&self, marks: nori_core::stars::StarMarks) {
+    fn moved(&self) {
         self.remotes.played(&self.engine);
-        (self.out)(Said::Starred(marks));
+        (self.out)(Said::Starred);
     }
 }
 
@@ -2396,7 +2395,7 @@ mod tests {
         let (said, starred) = std::sync::mpsc::channel();
         let said = parking_lot::Mutex::new(said);
         let s = open(false, Arc::new(move |e| {
-            if matches!(e, Said::Starred(_)) {
+            if matches!(e, Said::Starred) {
                 let _ = said.lock().send(());
             }
         }));

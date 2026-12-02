@@ -1792,11 +1792,6 @@ impl Remote {
         Remote::with_tasks(client, me, player, shown, discovery, tasks)
     }
 
-    /// The profile's marks ([`Core::star_marks`]), with changes received from nearby devices.
-    pub fn star_marks(&self) -> crate::stars::StarMarks {
-        self.client.core.star_marks()
-    }
-
     /// Whether the server relays remote control and jams; the screens offer jams and far devices only then.
     pub fn relay(&self) -> RelaySupport {
         self.inner.lock().relay

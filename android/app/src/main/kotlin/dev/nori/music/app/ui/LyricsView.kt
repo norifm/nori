@@ -561,7 +561,6 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
 @Composable
 private fun LyricsHeader(vm: PlayerViewModel, actions: ActionsViewModel, song: dev.nori.music.ffi.model.Song?, close: () -> Unit) {
     val menu = LocalPlayerMenu.current
-    val marks = LocalStarMarks.current
     val seal by vm.seal.collectAsStateWithLifecycle()
     Row(
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
@@ -602,7 +601,7 @@ private fun LyricsHeader(vm: PlayerViewModel, actions: ActionsViewModel, song: d
             }
         }
         song?.let { s ->
-            val starred = marks.effectiveStar(dev.nori.music.data.StarKind.SONG, s.key, seal.of(s))
+            val starred = seal.of(s)
             // A jam guest's seal would be the host's.
             val tap = LocalSealTap.current
             NoiseTitleButton(vm)

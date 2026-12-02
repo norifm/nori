@@ -426,8 +426,9 @@ private fun RowFull(key: String, actions: ActionsViewModel, vm: dev.nori.music.a
                 LaunchedEffect(list, e.songs.size) {
                     androidx.compose.runtime.snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= e.songs.size - 20 }.collect { if (it) vm.loadMore() }
                 }
+                val sealed = rememberSealed(e.songs, actions)
                 LazyColumn(Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                    songRows(e.songs, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = e.origin)
+                    songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = e.origin)
                 }
             }
         }

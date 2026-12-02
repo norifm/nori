@@ -157,7 +157,7 @@ pub(crate) fn now(t: &mut Transcript, c: &Client, read: Read) {
 pub(crate) struct Marked;
 
 impl crate::library::StarsShown for Marked {
-    fn marks(&self, _: crate::stars::StarMarks) {}
+    fn moved(&self) {}
 }
 
 /// A Subsonic server answering by endpoint (or by endpoint and parameters, first), recording what was

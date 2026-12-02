@@ -12,7 +12,6 @@ use std::task::{Context, Poll, Waker};
 
 use nori_core::client::{login_check, Client, NetProfile, Starrable, Write};
 use nori_core::library::StarsShown;
-use nori_core::stars::StarMarks;
 use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
 use nori_core::{Core, ServerConfig};
 use parking_lot::Mutex;
@@ -181,7 +180,7 @@ fn block<F: Future>(f: F) -> F::Output {
 struct Unseen;
 
 impl StarsShown for Unseen {
-    fn marks(&self, _: StarMarks) {}
+    fn moved(&self) {}
 }
 
 fn logged_in(server: &Arc<Server>) -> (Arc<Core>, Arc<Client>) {

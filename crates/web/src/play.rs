@@ -903,7 +903,7 @@ fn told(s: &Said) -> Option<Value> {
         Said::JamEnded { host } => json!({ "kind": "jamEnded", "host": host }),
         Said::Volume(v) => json!({ "kind": "volume", "volume": v }),
         Said::Curve(_) => return None,
-        Said::Starred(_) => json!({ "kind": "starred" }),
+        Said::Starred => json!({ "kind": "starred" }),
         // The page keeps no downloads and no account pictures, and the server it comes from updates it.
         Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::Overridden => return None,
     })

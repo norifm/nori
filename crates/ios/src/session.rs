@@ -264,7 +264,7 @@ fn pack(said: Said) -> Packed {
             p.kind = REPORT_VOLUME;
             p.ms = (v * 1000.0).round() as i64;
         }
-        Said::Starred(_) => p.kind = REPORT_STARRED,
+        Said::Starred => p.kind = REPORT_STARRED,
         // Dropped before (deliver_one).
         Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden => {}
         Said::AnalysisOffer(o) => {

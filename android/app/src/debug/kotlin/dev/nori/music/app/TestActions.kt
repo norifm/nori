@@ -206,7 +206,7 @@ object TestActions {
             "undownload" -> actions.removeDownloads(songs.map { it.key })
             // Everything not yet downloaded is dropped; finished downloads stay.
             "canceldownloads" -> actions.cancelAllDownloads()
-            "star" -> songs.firstOrNull()?.let { actions.star(it, !nori.library.isStarred(dev.nori.music.data.StarKind.SONG, it.key, it.starred)) }
+            "star" -> songs.firstOrNull()?.let { actions.star(it, !kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { nori.library.songStarred(it.key, it.starred) }) }
             // "notification favourite" / "notification shuffle" / "notification plugin": the session command the
             // notification's button sends, the seal's as it shows now (filled: unfavourite), a plugin's first.
             "notification" -> nori.player.pressSessionButton(

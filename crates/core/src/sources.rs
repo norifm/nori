@@ -95,13 +95,6 @@ impl Core {
         };
         (!self.is_group() && empty(self)) || self.others().into_iter().any(|(_, c)| empty(&c.core))
     }
-
-    /// This session's marks in each of the profile's sources, each item by its key: what a client shows
-    /// a seal by.
-    pub(crate) fn star_marks(&self) -> crate::stars::StarMarks {
-        let own = crate::stars::StarMarks::default().with(None, &self.stars.lock());
-        self.others().into_iter().fold(own, |marks, (id, c)| marks.with(Some(&id), &c.core.stars.lock()))
-    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -118,6 +111,12 @@ impl Core {
             None => self.starred(kind, id, listed),
             Some(source) => self.source(&source).map_or(listed, |c| c.core.starred(kind, id, listed)),
         }
+    }
+
+    /// [`Core::starred_in`] for each of `items` of `kind`, at once: a list a client shows asks again
+    /// whenever a star moves.
+    pub fn seals(&self, kind: Starrable, items: Vec<crate::stars::SealAsk>) -> Vec<bool> {
+        items.into_iter().map(|i| self.starred_in(i.key.source, kind, &i.key.id, i.record)).collect()
     }
 }
 
@@ -686,10 +685,10 @@ impl Client {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// Stars or unstars an item of `source` in that source ([`Client::star_marked`]); `marked` is handed
-    /// the profile's marks ([`Core::star_marks`]) each time they move.
+    /// Stars or unstars an item of `source` in that source ([`Client::star_marked`]); `marked` is told
+    /// each time its marks move.
     pub async fn star_in(self: Arc<Self>, source: Option<String>, kind: Starrable, id: String, on: bool, marked: Arc<dyn crate::library::StarsShown>) -> NetResult<()> {
-        let sent = self.in_source(&source)?.star_marked(kind, id.clone(), on, || marked.marks(self.core.star_marks())).await;
+        let sent = self.in_source(&source)?.star_marked(kind, id.clone(), on, || marked.moved()).await;
         self.mark_synced(kind, ItemKey { source, id });
         sent
     }
@@ -1003,12 +1002,12 @@ mod tests {
         assert!(heard(&home).is_empty() && heard(&yt.core).is_empty(), "the profile's history is cleared whole");
     }
 
-    /// Counts the marks handed over.
+    /// Counts the times it was told the marks moved.
     #[derive(Default)]
     struct Counted(parking_lot::Mutex<u32>);
 
     impl crate::library::StarsShown for Counted {
-        fn marks(&self, _: crate::stars::StarMarks) {
+        fn moved(&self) {
             *self.0.lock() += 1;
         }
     }
@@ -1041,7 +1040,8 @@ mod tests {
             })
             .collect();
         assert_eq!(seals, [("nd-1", false, false), ("nd-2", true, true), ("nd-3", true, false), ("f-1", true, true), ("f-2", true, true)]);
-        assert_eq!(c.core.star_marks().songs.len(), 1, "no mark but the one this session made");
+        let marked: Vec<(&str, bool)> = queued.iter().filter_map(|s| Some((s.id.as_str(), c.in_source(&s.source).unwrap().core.stars.lock().get(Starrable::Song, &s.id)?))).collect();
+        assert_eq!(marked, [("nd-3", false)], "no mark but the one this session made");
         assert_eq!(*shown.0.lock(), 1, "the clients read their seals again");
     }
 
@@ -1060,6 +1060,33 @@ mod tests {
         assert!(song.starred);
     }
 
+    /// A list's seals are asked at once, each as [`Core::starred_in`] has it: this session's mark in the
+    /// item's source over its record, the favourites its source listed and those kept here; an item of a
+    /// source the profile lost shows its record.
+    #[test]
+    fn a_lists_seals_are_its_sources() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        c.core.source_added("yt".into(), crate::providers::fake::source(String::new(), "yt")).unwrap();
+        wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"listed","title":"listed"}]}}}"#);
+        block(c.read_now(Read::StarredItems)).unwrap();
+        c.core.stars.lock().insert(Starrable::Song, "pressed".into(), true);
+        c.core.stars.lock().insert(Starrable::Song, "unsealed".into(), false);
+        c.core.source("yt").unwrap().core.stars.lock().insert(Starrable::Song, "pressed".into(), false);
+        let ask = |source: Option<&str>, id: &str, record: bool| crate::stars::SealAsk { key: ItemKey { source: source.map(String::from), id: id.into() }, record };
+        let asked = [
+            (ask(None, "plain", false), false),
+            (ask(None, "plain", true), true),
+            (ask(None, "listed", false), true),
+            (ask(None, "pressed", false), true),
+            (ask(None, "unsealed", true), false),
+            (ask(Some("yt"), "pressed", true), false),
+            (ask(Some("yt"), "listed", false), false),
+            (ask(Some("gone"), "pressed", true), true),
+        ];
+        let seals = c.core.seals(Starrable::Song, asked.iter().map(|(a, _)| a.clone()).collect());
+        assert_eq!(seals, asked.iter().map(|(_, on)| *on).collect::<Vec<_>>());
+    }
+
     /// A seal shown by the list the session before kept is read again once the source lists its
     /// favourites anew, though no mark moved.
     #[test]
@@ -1073,7 +1100,8 @@ mod tests {
         wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{}}}"#);
         let shown = Arc::new(Counted::default());
         block(c.clone().queue_favourites(shown.clone()));
-        assert!(!c.core.starred_in(None, Starrable::Song, "nd-1", false) && c.core.star_marks().songs.is_empty());
+        let seal = |record: bool| c.core.starred_in(None, Starrable::Song, "nd-1", record);
+        assert_eq!((seal(false), seal(true)), (false, true), "unlisted, and no mark over its record");
         assert_eq!(*shown.0.lock(), 1, "the clients read their seals again");
     }
 
@@ -1086,7 +1114,8 @@ mod tests {
         wire.fail(crate::transport::FailureKind::Connect);
         let shown = Arc::new(Counted::default());
         block(c.clone().queue_favourites(shown.clone()));
-        assert!(c.core.starred_in(None, Starrable::Song, "nd-1", true) && c.core.star_marks().songs.is_empty());
+        let seal = |record: bool| c.core.starred_in(None, Starrable::Song, "nd-1", record);
+        assert_eq!((seal(true), seal(false)), (true, false), "as its record says, no mark over it");
         assert_eq!(*shown.0.lock(), 0);
     }
 
@@ -1276,7 +1305,7 @@ mod tests {
     struct Unseen;
 
     impl crate::library::StarsShown for Unseen {
-        fn marks(&self, _: crate::stars::StarMarks) {}
+        fn moved(&self) {}
     }
 
     /// Song `1` of the profile's own account and song `1` of its second account.
@@ -1336,12 +1365,13 @@ mod tests {
         drop(second);
     }
 
-    /// The marks handed to a screen, each with how many requests its account had seen by then.
-    struct Handed(parking_lot::Mutex<Vec<(crate::stars::StarMarks, usize)>>, Arc<Fake>);
+    /// The seals a screen reads each time it is told the marks moved, each with how many requests its
+    /// account had seen by then.
+    struct Handed<F>(parking_lot::Mutex<Vec<((bool, bool), usize)>>, F, Arc<Fake>);
 
-    impl crate::library::StarsShown for Handed {
-        fn marks(&self, marks: crate::stars::StarMarks) {
-            self.0.lock().push((marks, self.1.asked().len()));
+    impl<F: Fn() -> (bool, bool) + Send + Sync> crate::library::StarsShown for Handed<F> {
+        fn moved(&self) {
+            self.0.lock().push(((self.1)(), self.2.asked().len()));
         }
     }
 
@@ -1362,33 +1392,34 @@ mod tests {
         };
         let (own, theirs) = (page(None), page(Some("acct2")));
         assert_eq!((own.starred, theirs.starred, theirs.key()), (true, false, ItemKey { source: Some("acct2".into()), id: "1".into() }));
-        let shown = |marks: &crate::stars::StarMarks| (marks.starred(Starrable::Song, &own.key(), own.starred), marks.starred(Starrable::Song, &theirs.key(), theirs.starred));
-        let seals = || (home.core.starred_in(own.source.clone(), Starrable::Song, "1", own.starred), home.core.starred_in(theirs.source.clone(), Starrable::Song, "1", theirs.starred));
+        let seals = {
+            let (core, own, theirs) = (home.core.clone(), own.clone(), theirs.clone());
+            move || (core.starred_in(own.source.clone(), Starrable::Song, "1", own.starred), core.starred_in(theirs.source.clone(), Starrable::Song, "1", theirs.starred))
+        };
         let stars = |wire: &Fake| wire.asked().into_iter().filter(|u| u.contains("/rest/star?") || u.contains("/rest/unstar?")).collect::<Vec<_>>();
 
         // A press on the second account's copy: marked at once, before its account is asked, and sent
         // there alone.
         their_wire.answer(crate::client::tests::OK);
-        let handed = Arc::new(Handed(Default::default(), their_wire.clone()));
+        let handed = Arc::new(Handed(Default::default(), seals.clone(), their_wire.clone()));
         let before = their_wire.asked().len();
         block(home.clone().star_in(theirs.source.clone(), Starrable::Song, "1".into(), true, handed.clone())).unwrap();
-        let first = handed.0.lock()[0].clone();
-        assert_eq!((shown(&first.0), first.1), ((true, true), before), "marked before the account was asked");
+        assert_eq!(handed.0.lock()[0], ((true, true), before), "marked before the account was asked");
         assert_eq!(seals(), (true, true));
         assert_eq!((stars(&own_wire).len(), stars(&their_wire).len()), (0, 1), "starred in the second account alone");
 
         // Unfavoriting the profile's own copy leaves the second account's.
         own_wire.answer(crate::client::tests::OK);
         block(home.clone().star_in(None, Starrable::Song, "1".into(), false, handed.clone())).unwrap();
-        assert_eq!(shown(&handed.0.lock().last().unwrap().0), (false, true));
+        assert_eq!(handed.0.lock().last().unwrap().0, (false, true));
         assert_eq!(seals(), (false, true));
         assert!(stars(&own_wire)[0].contains("/rest/unstar?") && stars(&their_wire).len() == 1, "unstarred in the profile's own account alone");
 
         // The second account refuses an unfavorite: its mark comes back, the own one stays.
         their_wire.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#);
         assert!(block(home.clone().star_in(theirs.source.clone(), Starrable::Song, "1".into(), false, handed.clone())).is_err());
-        let restored = handed.0.lock().last().unwrap().0.clone();
-        assert_eq!((shown(&restored), seals()), ((false, true), (false, true)));
+        let restored = handed.0.lock().last().unwrap().0;
+        assert_eq!((restored, seals()), ((false, true), (false, true)));
 
         // Offline, each account's kept page shows its own account's mark.
         own_wire.fail(crate::transport::FailureKind::Connect);

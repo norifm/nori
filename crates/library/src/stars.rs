@@ -1,6 +1,6 @@
 //! This session's star changes, laid over favourites the server sent earlier: an unstarred item leaves at
 //! once; a newly starred one arrives with the next answer (the old one lacks its details). Each source's
-//! core keeps its own ([`Marks`]); a profile shows them all by key ([`StarMarks`]).
+//! core keeps its own ([`Marks`]); a client asks for an item's seal by its key ([`SealAsk`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -85,49 +85,12 @@ impl Marks {
     }
 }
 
-/// The marks a profile shows: this session's marks in each of its sources, each item by its key, so one
-/// id in two sources is two marks. A client keeps the last it was handed and looks items up in it.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// An item a client shows a seal on: its key and what its record says.
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct StarMarks {
-    pub songs: HashMap<ItemKey, bool>,
-    pub albums: HashMap<ItemKey, bool>,
-    pub artists: HashMap<ItemKey, bool>,
-}
-
-impl StarMarks {
-    fn of_mut(&mut self, kind: Starrable) -> &mut HashMap<ItemKey, bool> {
-        match kind {
-            Starrable::Song => &mut self.songs,
-            Starrable::Album => &mut self.albums,
-            Starrable::Artist => &mut self.artists,
-        }
-    }
-
-    /// These and `marks`, the marks of `source` (None: the profile's own).
-    pub fn with(mut self, source: Option<&str>, marks: &Marks) -> StarMarks {
-        for kind in [Starrable::Song, Starrable::Album, Starrable::Artist] {
-            let key = |id: &String| ItemKey { source: source.map(String::from), id: id.clone() };
-            self.of_mut(kind).extend(marks.of(kind).iter().map(|(id, on)| (key(id), *on)));
-        }
-        self
-    }
-
-    /// Item `key` of `kind` marked at once, as a press shows it before the core's marks come.
-    pub fn mark(&mut self, kind: Starrable, key: ItemKey, on: bool) {
-        self.of_mut(kind).insert(key, on);
-    }
-
-    /// Whether item `key` of `kind` shows starred: this session's mark in its source, else what its
-    /// record says (`listed`).
-    pub fn starred(&self, kind: Starrable, key: &ItemKey, listed: bool) -> bool {
-        let marks = match kind {
-            Starrable::Song => &self.songs,
-            Starrable::Album => &self.albums,
-            Starrable::Artist => &self.artists,
-        };
-        marks.get(key).copied().unwrap_or(listed)
-    }
+pub struct SealAsk {
+    pub key: ItemKey,
+    pub record: bool,
 }
 
 /// Items by kind, each set of ids apart: the favourites a source listed last (an item among them shows
@@ -260,33 +223,6 @@ mod tests {
         // A heart shows the mark over the record, either way.
         let shown = (m.starred(Starrable::Song, "1", false), m.starred(Starrable::Album, "2", true), m.starred(Starrable::Song, "7", true));
         assert_eq!(shown, (true, false, true));
-    }
-
-    /// A profile shows each source's marks on that source's items alone: one id in two sources is two
-    /// marks, and an item with no mark shows its record.
-    #[test]
-    fn a_profile_shows_each_sources_marks_on_its_items() {
-        let (mut own, mut other) = (Marks::default(), Marks::default());
-        own.insert(Starrable::Song, "1".into(), true);
-        other.insert(Starrable::Song, "1".into(), false);
-        other.insert(Starrable::Album, "2".into(), true);
-        let shown = StarMarks::default().with(None, &own).with(Some("acct2"), &other);
-        let key = |source: Option<&str>, id: &str| ItemKey { source: source.map(String::from), id: id.into() };
-        for (kind, item, listed, starred) in [
-            (Starrable::Song, key(None, "1"), false, true),
-            (Starrable::Song, key(Some("acct2"), "1"), true, false),
-            (Starrable::Album, key(Some("acct2"), "2"), false, true),
-            (Starrable::Album, key(None, "2"), false, false),
-            (Starrable::Song, key(Some("acct3"), "1"), true, true),
-        ] {
-            assert_eq!(shown.starred(kind, &item, listed), starred, "{kind:?} {item}");
-        }
-        // A press marks its item alone.
-        let mut pressed = shown.clone();
-        pressed.mark(Starrable::Song, key(Some("acct2"), "1"), true);
-        assert_eq!((pressed.starred(Starrable::Song, &key(Some("acct2"), "1"), false), pressed.starred(Starrable::Song, &key(None, "1"), false)), (true, true));
-        pressed.mark(Starrable::Song, key(None, "1"), false);
-        assert_eq!((pressed.starred(Starrable::Song, &key(Some("acct2"), "1"), false), pressed.starred(Starrable::Song, &key(None, "1"), true)), (true, false));
     }
 
 }

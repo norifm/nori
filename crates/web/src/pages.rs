@@ -135,7 +135,7 @@ pub enum Change {
 struct Unshown;
 
 impl nori_core::library::StarsShown for Unshown {
-    fn marks(&self, _: nori_core::stars::StarMarks) {}
+    fn moved(&self) {}
 }
 
 /// Makes `change` where its item is kept; a server's kept for later when offline.

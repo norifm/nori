@@ -279,6 +279,8 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
     val queue = rememberPageQueue(from, detail?.queue)
     val whole = rememberPageWhole(detail?.songs.orEmpty(), list.downloaded)
     val keys = rememberRowKeys(detail?.songs.orEmpty())
+    val sealed = rememberSealed(detail?.songs.orEmpty(), actions)
+    val albumStarred = rememberSeal(dev.nori.music.data.StarKind.ALBUM, album.key, album.starred, actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
         coverUrl = vm.cover(album.coverArt, CoverSize.FULL),
@@ -297,10 +299,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
         onShuffle = detail?.let { d -> { actions.shuffle(d.songs, from) } },
         queue = queue,
         actions = {
-            if (stars) {
-                val albumStarred = LocalStarMarks.current.effectiveStar(dev.nori.music.data.StarKind.ALBUM, album.key, album.starred)
-                FavoriteButton(albumStarred) { actions.starAlbum(album, !albumStarred) }
-            }
+            if (stars) FavoriteButton(albumStarred) { actions.starAlbum(album, !albumStarred) }
         },
         headLabel = head,
         headActions = { PageActionGlyphs(PageKind.Album, detail?.songs.orEmpty(), list.downloaded, actions) },
@@ -314,7 +313,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
                     // Only an album of several discs heads them (the core leaves the one disc's empty).
                     if (disc.headed) item(key = "disc-$n", contentType = "disc") { SectionTitle(remember(disc) { say.discHeading(disc) }, Modifier.arriving(arrival), compact = true) }
                     songRows(
-                        detail.songs, actions, list,
+                        sealed, actions, list,
                         numbered = true, rows = disc.songs, lines = disc.lines, arrival = arrival, from = from, pageWhole = whole, keys = keys,
                     )
                 }
@@ -386,6 +385,9 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
         ).joinToString(" · ").ifEmpty { ui.detail.songs.size.takeIf { it > 0 }?.let(say::songs).orEmpty() }
         else artist.albumCount?.takeIf { it > 0u }?.let { say.releases(it.toInt()) }.orEmpty()
     }
+    val songs = rememberSealed(ui?.detail?.songs.orEmpty(), actions)
+    val top = rememberSealed(ui?.top.orEmpty(), actions)
+    val artistStarred = rememberSeal(dev.nori.music.data.StarKind.ARTIST, artist.key, artist.starred, actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
         coverUrl = vm.cover(artist.coverArt, CoverSize.FULL),
@@ -400,10 +402,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
         // Only a queue this page's Play or Shuffle started (all the artist's songs), not any song by them.
         queue = rememberPageQueue(rememberOrigin(OriginKind.ARTIST, artist.id), ui?.detail?.queue),
         actions = {
-            if (stars) {
-                val artistStarred = LocalStarMarks.current.effectiveStar(dev.nori.music.data.StarKind.ARTIST, artist.key, artist.starred)
-                FavoriteButton(artistStarred) { actions.starArtist(artist, !artistStarred) }
-            }
+            if (stars) FavoriteButton(artistStarred) { actions.starArtist(artist, !artistStarred) }
         },
         headLabel = head,
         headActions = { if (ui != null) PageActionGlyphs(PageKind.Artist, emptyList(), list.downloaded, actions, artist = artist) },
@@ -435,7 +434,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
                     val shown = dev.nori.music.ffi.library.songsShown(total, allSongs)
                     item(key = "songs", contentType = "title") { SectionTitle(say.songs, late(arrival)) }
                     songRows(
-                        ui.detail.songs, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "songs", appear = true,
+                        songs, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "songs", appear = true,
                         lines = ui.detail.songs.map(::albumYear), arrival = arrival, from = topFrom, rows = if (shown < total) (0u until shown).toList() else null,
                     )
                     if (shown < total) item(key = "songs-all", contentType = "more") {
@@ -446,7 +445,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
                     item(key = "top", contentType = "title") { SectionTitle(say.topSongs, late(arrival)) }
                     // The top songs are a list of their own: played from a row they are not the page's Play.
                     songRows(
-                        ui.top, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "top", appear = true,
+                        top, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "top", appear = true,
                         lines = ui.top.map(::albumYear), arrival = arrival, from = topFrom,
                     )
                 }
@@ -507,6 +506,7 @@ private fun PlaylistPage(
     val from = rememberOrigin(OriginKind.PLAYLIST, id)
     val whole = rememberPageWhole(detail?.songs.orEmpty(), list.downloaded)
     val keys = rememberRowKeys(detail?.songs.orEmpty())
+    val sealed = rememberSealed(detail?.songs.orEmpty(), actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
         coverUrl = vm.cover(playlist.coverArt, CoverSize.FULL),
@@ -536,7 +536,7 @@ private fun PlaylistPage(
                 item(key = "filter", contentType = "filter") { Box(Modifier.arriving(arrival)) { FilterField(detail.songs.size, filter, onFilter) } }
                 // A row each: a playlist of a thousand songs composes the dozen on screen, not all of them.
                 songRows(
-                    detail.songs, actions, list,
+                    sealed, actions, list,
                     cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = shown, arrival = arrival, from = from,
                     pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, at) }, keys = keys,
                 )
@@ -556,13 +556,14 @@ fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = vi
     val from = rememberOrigin(OriginKind.GENRE, name)
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.MIX) }) { page ->
         val whole = rememberPageWhole(page.songs, list.downloaded)
+        val sealed = rememberSealed(page.songs, actions)
         SongListPage(
             name, page.songs, list.downloaded, from, actions,
             coverUrl = vm.cover(page.coverArt, CoverSize.FULL), coverStandIns = vm.coverStandIns(page.coverArt, CoverSize.FULL),
             // As a mix's page has it: keep the genre's songs on the account as a playlist.
             afterPlay = { if (LocalRules.current.playlists && page.songs.isNotEmpty()) GlyphButton(Iconoir.PlusCircle, say.saveAsPlaylist) { actions.saveAsPlaylist(name, page.songs) } },
         ) {
-            songRows(page.songs, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
+            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
         }
     }
 }

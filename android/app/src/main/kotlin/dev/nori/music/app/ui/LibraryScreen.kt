@@ -586,12 +586,13 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
             onMetaRemove = { vm.setFilter(removeFilterField(filter, it)) },
         )
         FilterSheet(filterOpen, albums = false, facets = facets, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false })
+        val sealed = rememberSealed(songs, actions)
         LoadBox(if (read) Load.Ready(Unit) else Load.Loading, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) {
             LazyColumn(Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 if (songs.isEmpty() && indexed) item(key = "none") {
                     if (filtered) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
                 }
-                songRows(songs, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = LIBRARY_SONGS)
+                songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = LIBRARY_SONGS)
             }
         }
     }
@@ -673,6 +674,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
     val list = rememberSongListState(actions)
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.FAVORITES, Modifier.pageToEdges(), pagePadding(0.dp)) }) { s ->
         val scroll = rememberLazyListState()
+        val sealed = rememberSealed(s.songs, actions)
         LazyColumn(Modifier.pageToEdges().fadesUnderTitle(scroll), scroll, contentPadding = pagePadding(LocalChromeInset.current)) {
             // The songs as one list to play, the page the "Favourites" tile on Home opens too.
             item(key = "all") {
@@ -694,7 +696,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
                     leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 44.dp, radius = 22.dp, mark = marked(a.sourceMarked, a.source)) },
                 )
             }
-            songRows(s.songs, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) })
+            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) })
         }
     }
 }
@@ -758,6 +760,7 @@ private fun Downloads(actions: ActionsViewModel) {
     val counts by actions.downloadQueueCounts.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     val scroll = rememberLazyListState()
+    val sealed = rememberSealed(done?.songs.orEmpty(), actions)
     LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
         // The way to the queue, always there: what is on its way now, or where it went.
         item(key = "queue") {
@@ -781,6 +784,6 @@ private fun Downloads(actions: ActionsViewModel) {
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
-        songRows(library?.songs.orEmpty(), actions, list, cover = { actions.cover(it.coverArt, CoverSize.ROW) }, from = DOWNLOADED_SONGS)
+        songRows(sealed, actions, list, cover = { actions.cover(it.coverArt, CoverSize.ROW) }, from = DOWNLOADED_SONGS)
     }
 }

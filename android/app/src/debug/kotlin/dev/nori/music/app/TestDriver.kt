@@ -7,7 +7,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import dev.nori.music.app.ui.Nav
 import dev.nori.music.app.ui.PlayerSheet
-import dev.nori.music.app.ui.effectiveStar
 import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.PlayerViewModel
 import dev.nori.music.app.vm.of
@@ -129,9 +128,9 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                     """"lyricsSong":"${st.current?.id.orEmpty()}","lyricLines":${f.lyrics.lines.size},"lyricsSynced":${f.lyrics.synced},""" +
                         """"lyricsWordTimed":${f.lyrics.wordTimed},"lyricsWordLines":${f.lyrics.lines.count { it.words.isNotEmpty() }},"lyricsSource":"${sourceName(f.source)}","""
                 }.orEmpty() +
-                // The player's seal as the screen shows it, mark included - not the snapshot the queue was
-                // painted with, which a favourite toggled this session or elsewhere no longer agrees with.
-                """"starred":${st.current?.let { actions.starMarks.value.effectiveStar(dev.nori.music.data.StarKind.SONG, it.key, player2.seal.value.of(it)) } ?: false},""" +
+                // The player's seal as the screen shows it (the core's) - not the record the queue was painted
+                // with, which a favourite toggled this session or elsewhere no longer agrees with.
+                """"starred":${st.current?.let { player2.seal.value.of(it) } ?: false},""" +
                 """"notification":"${dev.nori.music.Nori.get(context).player.sessionButtons}",""" +
                 // The app's own update: the state's kind ("Available", "UpToDate", ...) and its line in About.
                 settings.update.value.let { u ->

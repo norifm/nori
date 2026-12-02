@@ -28,9 +28,10 @@ impl Client {
         self.read_each(read, |p| shown.show(p)).await
     }
 
-    /// [`Client::star_marked`] of an item of this client's own source, its marks handed to `marked`.
+    /// [`Client::star_marked`] of an item of this client's own source; `marked` is told each time its
+    /// marks move.
     pub async fn star(&self, kind: Starrable, id: String, on: bool, marked: Arc<dyn StarsShown>) -> NetResult<()> {
-        let sent = self.star_marked(kind, id.clone(), on, || marked.marks(self.core.star_marks())).await;
+        let sent = self.star_marked(kind, id.clone(), on, || marked.moved()).await;
         self.mark_synced(kind, crate::ItemKey::own(id));
         sent
     }
@@ -40,9 +41,8 @@ impl Client {
     /// otherwise than its record ([`Core::correct_queued`]): a queue restored at start holds its songs as
     /// they were when queued, sealed or unsealed elsewhere since, which a list kept by the session before
     /// may not show yet. A source whose list is not known to be whole
-    /// ([`crate::providers::Provider::lists_all_favorites`]) only seals. `marked` is handed the profile's
-    /// marks once a source answered: the seals read again. A source that can't be reached leaves its
-    /// songs as queued.
+    /// ([`crate::providers::Provider::lists_all_favorites`]) only seals. `marked` is told once a source
+    /// answered: the seals read again. A source that can't be reached leaves its songs as queued.
     pub async fn queue_favourites(self: Arc<Self>, marked: Arc<dyn StarsShown>) {
         let own = (!self.core.is_group()).then(|| (None, self.clone()));
         let sources = own.into_iter().chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
@@ -57,7 +57,7 @@ impl Client {
             }
         }
         if listed {
-            marked.marks(self.core.star_marks());
+            marked.moved();
         }
     }
 
@@ -294,11 +294,11 @@ fn listed_origin(read: &Read) -> Option<crate::PageOrigin> {
     }
 }
 
-/// Receives the session's star marks whenever [`Client::star`] changes them, and once
-/// [`Client::queue_favourites`] corrected the queue: the client reads its seals again.
+/// Told whenever this session's star marks move ([`Client::star`], [`Client::star_in`]), and once
+/// [`Client::queue_favourites`] corrected the queue: the client asks its seals again.
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
 pub trait StarsShown: Send + Sync {
-    fn marks(&self, marks: crate::stars::StarMarks);
+    fn moved(&self);
 }
 
 impl Client {
@@ -462,12 +462,14 @@ pub(crate) mod tests {
         assert!(artist_top_songs(artist, true).is_none(), "a provider's page lists them");
     }
 
-    /// Each mark shown, and whether the stars were free to read then.
-    struct Marks(parking_lot::Mutex<Vec<(Option<bool>, bool)>>, Arc<crate::Core>);
+    /// The seal the core answers for the song each time its marks move; None where the marks were not
+    /// free to read then.
+    struct Marks(parking_lot::Mutex<Vec<Option<bool>>>, Arc<crate::Core>);
 
     impl StarsShown for Marks {
-        fn marks(&self, m: crate::stars::StarMarks) {
-            self.0.lock().push((m.songs.get(&ItemKey::own("lib-refused")).copied(), self.1.stars.try_lock().is_some()));
+        fn moved(&self) {
+            let free = self.1.stars.try_lock().is_some();
+            self.0.lock().push(free.then(|| self.1.starred(Starrable::Song, "lib-refused", false)));
         }
     }
 
@@ -540,7 +542,7 @@ pub(crate) mod tests {
         assert!(block(c.star(Starrable::Song, "lib-refused".into(), true, seen.clone())).is_ok());
         fake.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#);
         assert!(block(c.star(Starrable::Song, "lib-refused".into(), false, seen.clone())).is_err());
-        assert_eq!(*seen.0.lock(), [(Some(true), true), (Some(false), true), (Some(true), true)]);
+        assert_eq!(*seen.0.lock(), [Some(true), Some(false), Some(true)]);
         assert_eq!(c.core.stars.lock().get(Starrable::Song, "lib-refused"), Some(true));
     }
 

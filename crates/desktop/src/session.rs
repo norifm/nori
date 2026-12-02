@@ -378,7 +378,7 @@ fn worded(s: Said) -> Msg {
         Said::Remote => Msg::Remote,
         Said::JamEnded { host } => Msg::JamEnded(host),
         Said::Volume(v) => Msg::Volume(v),
-        Said::Starred(_) => Msg::Starred,
+        Said::Starred => Msg::Starred,
         Said::Working => Msg::Working,
         Said::Pictured => Msg::Pictured,
         Said::Overridden => Msg::Overridden,

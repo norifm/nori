@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use nori_core::client::Starrable;
-use nori_core::stars::StarMarks;
+use crate::app::Seals;
 use nori_core::search::SearchShown;
 use nori_core::sketch::{Art as Pictured, Reading, Sketch};
 use nori_core::{Keyed, Song};
@@ -208,9 +208,9 @@ fn table_head(f: &mut Frame, area: Rect, t: &Theme, album: bool) -> Rect {
 }
 
 /// What a song row marks after its title: that a jam guest asked for the song, else its seal where the
-/// profile has favorites, as the session's star marks show it, else that it is a provider's.
+/// profile has favorites, as the core has it, else that it is a provider's.
 struct Marks<'a> {
-    stars: &'a StarMarks,
+    stars: &'a Seals,
     hearts: bool,
     asked: HashSet<&'a str>,
     tags: Tags<'a>,
@@ -232,7 +232,7 @@ impl Tags<'_> {
 }
 
 impl<'a> Marks<'a> {
-    fn of(stars: &'a StarMarks, rules: &nori_core::browse::ProfileRules, devices: &'a crate::app::Devices, tags: Tags<'a>) -> Marks<'a> {
+    fn of(stars: &'a Seals, rules: &nori_core::browse::ProfileRules, devices: &'a crate::app::Devices, tags: Tags<'a>) -> Marks<'a> {
         Marks { stars, hearts: rules.stars, asked: devices.asked(), tags }
     }
 
@@ -584,7 +584,7 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         return;
     }
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let App { home, hits, marks, rules, prefs, settings, .. } = app;
+    let App { home, hits, seals, rules, prefs, settings, .. } = app;
     let tags = Tags { prefs, kinds: &settings.own.kinds };
     let h = &*home;
     let row = |i: usize, w: usize| match lines[i] {
@@ -596,7 +596,7 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         }
         HomeLine::Entry(at, n) => {
             let Some(item) = h.shelf(at).and_then(|(_, v)| v.into_iter().nth(n)) else { return Line::from("") };
-            let mut line = item_line(&item, w.saturating_sub(2), t, starred(&item, marks, rules.stars), is_playing(&item, playing.as_ref()), tags);
+            let mut line = item_line(&item, w.saturating_sub(2), t, starred(&item, seals, rules.stars), is_playing(&item, playing.as_ref()), tags);
             line.spans.insert(0, Span::raw("  "));
             line
         }
@@ -625,13 +625,13 @@ fn offer_line(offer: Option<&nori_core::library::QueueOffer>, w: usize, t: &Them
     spread(left, Span::raw(" ".repeat(room)), w)
 }
 
-/// Whether `item` shows its seal: an album or artist starred, as this session marked it.
-fn starred(item: &Item, marks: &StarMarks, stars: bool) -> bool {
+/// Whether `item` shows its seal: starred, as the core has it.
+fn starred(item: &Item, seals: &Seals, stars: bool) -> bool {
     stars
         && match item {
-            Item::Album(a) | Item::DownloadedAlbum(a) => marks.starred(Starrable::Album, &a.key(), a.starred),
-            Item::Artist(a) => marks.starred(Starrable::Artist, &a.key(), a.starred),
-            Item::Song(songs, at) => marks.starred(Starrable::Song, &songs[*at].key(), songs[*at].starred),
+            Item::Album(a) | Item::DownloadedAlbum(a) => seals.starred(Starrable::Album, &a.key(), a.starred),
+            Item::Artist(a) => seals.starred(Starrable::Artist, &a.key(), a.starred),
+            Item::Song(songs, at) => seals.starred(Starrable::Song, &songs[*at].key(), songs[*at].starred),
             Item::Playlist(_) | Item::Mix(_) | Item::Genre(_) => false,
         }
 }
@@ -655,11 +655,10 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     let view = app.view;
     let lines = app.library_lines();
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let App { library: l, hits, marks, rules, devices, prefs, settings, shown, .. } = app;
+    let App { library: l, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
     let tags = Tags { prefs, kinds: &settings.own.kinds };
     let stars = rules.stars;
-    let seals = &*marks;
-    let marks = Marks::of(marks, rules, devices, tags);
+    let marks = Marks::of(seals, rules, devices, tags);
     let reading = match view {
         View::Albums => Reading::Albums,
         View::Artists => Reading::Artists,
@@ -755,9 +754,9 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
 /// What this device played, newest first.
 fn history(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let App { library: l, hits, marks, rules, devices, prefs, settings, .. } = app;
+    let App { library: l, hits, seals, rules, devices, prefs, settings, .. } = app;
     let tags = Tags { prefs, kinds: &settings.own.kinds };
-    let marks = Marks::of(marks, rules, devices, tags);
+    let marks = Marks::of(seals, rules, devices, tags);
     let body = heading(f, area, View::History.name(), "", t);
     let words = [(Span::styled(crate::text::LISTENING_STATS, Style::default().fg(t.ink)), Button::Stats), (Span::styled(crate::text::CLEAR_HISTORY, t.dim()), Button::ClearHistory)];
     let w: u16 = words.iter().map(|(s, _)| s.width() as u16 + 3).sum::<u16>() - 3;
@@ -920,9 +919,9 @@ fn top_list(title: &str, rows: &[(String, String, u32)], w: usize, t: &Theme) ->
 
 fn favorites(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let App { library: l, hits, marks, rules, devices, prefs, settings, shown, .. } = app;
+    let App { library: l, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
     let tags = Tags { prefs, kinds: &settings.own.kinds };
-    let marks = Marks::of(marks, rules, devices, tags);
+    let marks = Marks::of(seals, rules, devices, tags);
     let caption = l.favorites.ready().map_or(String::new(), |v| crate::text::count(v.len() as u64, "song", "songs"));
     let body = heading(f, area, View::Favorites.name(), &caption, t);
     match &l.favorites {
@@ -978,11 +977,10 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     put(f, Paragraph::new(Line::from(line)), row_of(area, 1));
     let body = below(area, 3);
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
-    let App { search: s, hits, marks, rules, devices, prefs, settings, .. } = app;
+    let App { search: s, hits, seals, rules, devices, prefs, settings, .. } = app;
     let tags = Tags { prefs, kinds: &settings.own.kinds };
     let stars = rules.stars;
-    let seals = &*marks;
-    let marks = Marks::of(marks, rules, devices, tags);
+    let marks = Marks::of(seals, rules, devices, tags);
     let lit = focused && !s.editing;
     let mut sel = s.sel;
     let rows = s.rows();
@@ -1073,10 +1071,9 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let stars = app.rules.stars;
     let actions = app.page_actions();
     let missing = app.page_missing();
-    let App { pages, hits, marks, rules, devices, prefs, settings, shown, .. } = app;
+    let App { pages, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
     let tags = Tags { prefs, kinds: &settings.own.kinds };
-    let seals = &*marks;
-    let marks = Marks::of(marks, rules, devices, tags);
+    let marks = Marks::of(seals, rules, devices, tags);
     let Some(p) = pages.last_mut() else { return };
     let reading = match p {
         Page::Album { .. } | Page::DownloadedAlbum { .. } => Reading::Album,

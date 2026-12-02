@@ -27,7 +27,7 @@ import dev.nori.music.ffi.model.ServerInfo
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.ffi.model.Starrable
 import dev.nori.music.ffi.library.Starred
-import dev.nori.music.ffi.library.StarMarks
+import dev.nori.music.ffi.library.SealAsk
 import dev.nori.music.ffi.library.AlbumSort
 import dev.nori.music.ffi.library.librarySizes
 import dev.nori.music.ffi.net.Write
@@ -46,13 +46,6 @@ import kotlinx.coroutines.withContext
 /** What can be starred. The marks are kept per kind by the core (`stars.rs`), each item by its key. */
 enum class StarKind(internal val target: Starrable) {
     SONG(Starrable.SONG), ALBUM(Starrable.ALBUM), ARTIST(Starrable.ARTIST),
-}
-
-/** The mark of item [key] of [kind], if this session changed it in its source. */
-fun StarMarks.of(kind: StarKind, key: ItemKey): Boolean? = when (kind) {
-    StarKind.SONG -> songs[key]
-    StarKind.ALBUM -> albums[key]
-    StarKind.ARTIST -> artists[key]
 }
 
 /** How the app sizes, names and keeps artwork (the core's `cover_rules`), read once. */
@@ -87,22 +80,10 @@ class Library(
     /** How much each read asks for (the core's `library_sizes`). */
     private val sizes by lazy { librarySizes() }
 
-    /**
-     * Star changes made this session, one map per kind, as the core keeps them (`stars.rs`, which also
-     * lays them over the lists it is asked to). Reads that paint once (a cached list, a queue snapshot)
-     * would otherwise sit stale until the screen is reopened; the UI prefers these over the snapshot.
-     * Bumped alongside [starsVersion].
-     */
-    private val _starMarks = MutableStateFlow(StarMarks(emptyMap(), emptyMap(), emptyMap()))
-    val starMarks: StateFlow<StarMarks> = _starMarks.asStateFlow()
-    /** Star state as it should be shown: this session's change wins over the [snapshot] a list or queue item was built with. */
-    /** Applies the core's favorite marks to the visible library. */
-    fun applyMarks(marks: StarMarks) {
-        _starMarks.value = marks
+    /** The core's marks moved, or what its seals read did ([starsVersion]): the seals shown are asked again. */
+    fun marksMoved() {
         _starsVersion.update { it + 1 }
     }
-
-    fun isStarred(kind: StarKind, key: ItemKey, snapshot: Boolean): Boolean = _starMarks.value.of(kind, key) ?: snapshot
 
     /**
      * Whether song [key] shows sealed as the core has it (`starred_in`): this session's mark, else its
@@ -111,17 +92,23 @@ class Library(
     fun songStarred(key: ItemKey, record: Boolean): Boolean = core.starredIn(key.source, Starrable.SONG, key.id, record)
 
     /**
+     * Whether each of [items] of [kind] shows sealed, as the core has it (`Core::seals`): a whole list in
+     * one call, asked again whenever [starsVersion] moves. It takes locks in the core, no I/O.
+     */
+    suspend fun seals(kind: StarKind, items: List<SealAsk>): List<Boolean> = withContext(Dispatchers.IO) { core.seals(kind.target, items) }
+
+    /**
      * A queue restored from the session before holds its songs' seals as they were when queued: the core
      * asks each source for its favourites and corrects the records of the songs sealed or unsealed elsewhere
-     * since (`Client::queue_favourites`), handing the marks over once read, for the seals to be read again.
+     * since (`Client::queue_favourites`); once they are read, the seals are asked again.
      */
     suspend fun queueFavourites() {
         val shown = object : StarsShown {
-            override fun marks(marks: StarMarks) = applyMarks(marks)
+            override fun moved() = marksMoved()
         }
         withContext(Dispatchers.IO) { client.queueFavourites(shown) }
     }
-    /** Bumped on every star change, so one-shot reads (the favourites list) can re-query. */
+    /** Bumped on every star change, so the seals shown and one-shot reads (the favourites list) are asked again. */
     private val _starsVersion = MutableStateFlow(0)
     val starsVersion: StateFlow<Int> = _starsVersion.asStateFlow()
 
@@ -345,9 +332,9 @@ class Library(
     suspend fun star(kind: StarKind, id: String, on: Boolean, source: String?) {
         // The core puts the mark up before it asks the server, so the heart fills under the finger, and
         // puts the one from before back if the server refuses (offline is not refusing: the core keeps
-        // those and replays them), handing the profile's marks over each time (`Client::star_in`).
+        // those and replays them), telling each time the marks move (`Client::star_in`).
         val shown = object : StarsShown {
-            override fun marks(marks: StarMarks) = applyMarks(marks)
+            override fun moved() = marksMoved()
         }
         withContext(Dispatchers.IO) { lifted { client.starIn(source, kind.target, id, on, shown) } }
         // Now the server has it, so the lists that come from it can be asked again.
@@ -475,15 +462,12 @@ class Library(
     /** The signed prefix changes with the server, the credentials or the address in use. */
     fun onServerChanged() { coverForm = null }
 
-    /** Another profile is active: its core keeps its own star marks, and this one's are not its hearts. */
-    fun onProfileChanged() {
-        _starMarks.value = StarMarks(emptyMap(), emptyMap(), emptyMap())
-    }
+    /** Another profile is active: the seals shown are its core's to answer. */
+    fun onProfileChanged() = marksMoved()
 
     /** The account acts as another (the core dropped what it kept of the one before): hearts and lists are read again. */
     fun onAccountChanged() {
-        onProfileChanged()
-        _starsVersion.update { it + 1 }
+        marksMoved()
         _playlistsVersion.update { it + 1 }
     }
 }

@@ -341,15 +341,16 @@ queue's covers, the car's art, a download's notice. The profile's own covers kee
 
 ### Favorite marks
 
-Each source's core keeps this session's marks of its own items (`stars::Marks`). A client is handed the
-profile's marks whole, each item by its key (`stars::StarMarks`, made by `Core::star_marks`), and looks a
-seal up there with `StarMarks::starred`. So one id in two sources is two marks.
+Each source's core keeps this session's marks of its own items (`stars::Marks`). A client keeps none. It
+asks the core: `Core::starred_in` for one item, `Core::seals` for a list. It asks again whenever
+`StarsShown::moved` tells it the marks moved. So one id in two sources is two marks.
 
-- `Client::star_in` marks the item in its source's core and hands the client the profile's marks at
-  once. If the source refuses, the mark from before comes back, and the client is handed the marks again.
+- `Client::star_in` marks the item in its source's core and tells the client at once. If the source
+  refuses, the mark from before comes back, and the client is told again.
 - A source's pages are laid over with that source's marks alone. A page kept for offline shows them too.
-- `Core::starred_in` answers for one item. The desktop app and the iPod app ask it for each row, and
-  every client asks it for the player's seal.
+- `Core::starred_in` answers for one item. The desktop, terminal, web and iPod apps ask it for each row,
+  and every client asks it for the player's seal. Android asks `Core::seals` for a whole list at once, off
+  the UI thread, and again whenever it is told the marks moved.
 - A queue restored at start holds each song's seal as it was when queued.
   `Client::queue_favourites` asks each source for its favorites and corrects the queued records of the
   songs sealed or unsealed elsewhere since (`Core::correct_queued`), then bumps the queue's revision so

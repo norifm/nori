@@ -61,8 +61,8 @@ pub enum Msg {
     Volume(f32),
     /// Downloaded songs to offer an analysis (`Said::AnalysisOffer`).
     AnalysisOffer(nori_core::automix::AnalysisOffer),
-    /// The core's star marks moved (a heart pressed here or on another device).
-    Starred(nori_core::stars::StarMarks),
+    /// The core's star marks moved (a heart pressed here or on another device), or what its seals read did.
+    Starred,
     /// The other devices, the one playing or the jam changed: read them again.
     Remote,
     /// What plugins override of the settings changed: the settings are read again.
@@ -154,7 +154,7 @@ impl Msg {
             Msg::Reachable(r) => format!("reachable: {}", r.is_ok()),
             Msg::Volume(v) => format!("volume {v}"),
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
-            Msg::Starred(_) => "star marks".into(),
+            Msg::Starred => "star marks".into(),
             Msg::Remote => "remote".into(),
             Msg::SupportGiven(r) => format!("support given: {}", r.is_ok()),
             Msg::SupportCard(r) => format!("support card: {}", r.is_ok()),
@@ -523,7 +523,7 @@ fn worded(s: Said) -> Option<Msg> {
     Some(match s {
         Said::Remote => Msg::Remote,
         Said::JamEnded { host } => Msg::Left(crate::text::jam_ended(host.as_deref())),
-        Said::Starred(marks) => Msg::Starred(marks),
+        Said::Starred => Msg::Starred,
         Said::Working => Msg::Reload(Req::Work),
         Said::Overridden => Msg::Overridden,
         // The terminal draws no account pictures.

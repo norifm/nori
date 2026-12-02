@@ -155,9 +155,7 @@ pub(crate) struct Shown {
 
 impl RemoteShown for Shown {
     fn marks_changed(&self) {
-        if let Some(remote) = self.remotes.get() {
-            (self.out)(Said::Starred(remote.star_marks()));
-        }
+        (self.out)(Said::Starred);
     }
 
     fn changed(&self) {

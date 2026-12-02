@@ -183,7 +183,7 @@ fn lookup_read(kind: ItemKind, id: String) -> Read {
 struct Unshown;
 
 impl crate::library::StarsShown for Unshown {
-    fn marks(&self, _: crate::stars::StarMarks) {}
+    fn moved(&self) {}
 }
 
 /// The last synced lyrics a lookup showed.

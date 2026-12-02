@@ -136,11 +136,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     private val shown = object : RemoteShown {
         override fun marksChanged() {
-            work {
-                val r = remote ?: return@work
-                val marks = r.starMarks()
-                main.post { if (remote === r) nori.library.applyMarks(marks) }
-            }
+            main.post { nori.library.marksMoved() }
         }
 
         override fun changed() {

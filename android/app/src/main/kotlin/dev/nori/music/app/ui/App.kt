@@ -476,8 +476,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             val onTab = route?.takeIf { r -> tabs.any { it.route == r } }
             LaunchedEffect(onTab) { if (onTab != null) lastTab = onTab }
             val tabRoute = onTab ?: lastTab
-            // This session's star changes, so every heart prefers them over the snapshot it painted with.
-            val marks by actions.starMarks.collectAsStateWithLifecycle()
             // The chrome floats over the page rather than ending it: the page fills the window, its colour
             // reaches the bottom edge, and the list scrolls under the mini player the way Apple's does.
             // Screens keep the last row reachable by adding LocalChromeInset to their content padding.
@@ -585,7 +583,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                   Box(strip.width(pageStart).align(Alignment.CenterStart))
                   Box(strip.width(pageEnd).align(Alignment.CenterEnd))
               }
-              CompositionLocalProvider(LocalStarMarks provides marks, LocalChromeInset provides chromeHeight) {
+              CompositionLocalProvider(LocalChromeInset provides chromeHeight) {
               // The pages span the whole width and keep their content off the strips themselves (Page): the stack
               // clips to its own bounds while some of its changes run, and a page's colour and rows run on under the strips.
               Box(
@@ -657,11 +655,11 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                   // The now playing bar has a heart now, and it reads the stars the user has just
                   // changed from here like every other one. Outside this, it saw only the server's
                   // answer, so a tap on it changed nothing until the song came round again.
-                  CompositionLocalProvider(LocalStarMarks provides marks, LocalBackdrop provides backdrop, LocalGlyphTurn provides { turn.value }) {
+                  CompositionLocalProvider(LocalBackdrop provides backdrop, LocalGlyphTurn provides { turn.value }) {
                       BottomChrome(player, actions, nav::player, tabRoute, tabs, nav::tab, chromeLook, below = !side)
                   }
               }
-              if (side) CompositionLocalProvider(LocalStarMarks provides marks, LocalGlyphTurn provides { turn.value }) {
+              if (side) CompositionLocalProvider(LocalGlyphTurn provides { turn.value }) {
                   SideChrome(
                       player, actions, nav::player, tabRoute, tabs, nav::tab, chromeLook, chromeLeft,
                       Modifier.align(if (chromeLeft) Alignment.CenterStart else Alignment.CenterEnd).coversPage()
@@ -672,7 +670,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               }
               }
               }
-              PlayerLayer(sheet) { CompositionLocalProvider(LocalStarMarks provides marks, LocalDrifting provides protecting) { PlayerScreen(player, actions) } }
+              PlayerLayer(sheet) { CompositionLocalProvider(LocalDrifting provides protecting) { PlayerScreen(player, actions) } }
               }
               // Top: less in the way of the now-playing bar; swipe or the X dismisses.
               SnackbarHost(

@@ -321,6 +321,7 @@ impl Runner {
                 (app.mouse, app.images, app.volume, app.protocol, app.offline, app.server, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome) = keep;
                 prefs_changed(app);
                 app.rules = self.session.as_ref().map(|s| s.rules()).unwrap_or_default();
+                app.seals = crate::app::Seals(self.session.as_ref().map(|s| s.core.clone()));
                 app.output = match self.o.output.clone() {
                     Some(Output::Card(name)) => name,
                     Some(Output::Silent) => None,
