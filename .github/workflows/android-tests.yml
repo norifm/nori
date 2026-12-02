@@ -37,6 +37,8 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
+            # Apps draw through Vulkan, as tools/emulator.sh sets: the emulator's GL path dies under the app's drawing.
+            adb shell setprop debug.hwui.renderer skiavk
             adb install android/app/build/outputs/apk/debug/app-debug.apk
             tools/android-startup.sh
             tools/feature-e2e.sh --only search
