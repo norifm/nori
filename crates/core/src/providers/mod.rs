@@ -893,7 +893,7 @@ impl Core {
     pub(crate) fn install_kind(&self, kind: ServerKind) -> nori_model::Result<Arc<dyn Provider>> {
         let installed = self.provider.read().kind == kind && self.lan_jam.read().is_none();
         if !installed {
-            let p = self.kinds.read().provider(&kind).ok_or_else(|| crate::CoreError::Api { code: 0, reason: format!("no provider here for {}", kind.id()) })?;
+            let p = self.kinds.read().provider(&kind).ok_or_else(|| crate::CoreError::NoProvider { kind: kind.id().to_string() })?;
             self.install(kind, p);
         }
         Ok(self.provider())

@@ -3,6 +3,7 @@ package dev.nori.music.app
 import dev.nori.music.data.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import dev.nori.music.app.ui.Nav
@@ -67,6 +68,9 @@ fun TestLogin(settings: SettingsViewModel) {
 fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, settings: SettingsViewModel, actions: ActionsViewModel, player: PlayerViewModel, devices: () -> Unit) {
     val context = LocalContext.current
     val player2 = player
+    // On its side or upright, from the configuration the app lays itself out by (App's LocalWide).
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val wide by androidx.compose.runtime.rememberUpdatedState(dev.nori.music.app.ui.isWide(config.screenWidthDp, config.screenHeightDp))
     DisposableEffect(controller) {
         // "queue" is the player on its queue (where a jam's header is), "lyrics" on its lyrics, "devices" the devices sheet.
         val open = { route: String ->
@@ -79,15 +83,13 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                 else -> nav.go(route)
             }
         }
-        TestHooks.open = open
-        TestHooks.set = { name, value -> TestActions.setByName(context, settings, name, value) }
-        TestHooks.play = { what -> TestActions.playByRef(context, actions, what) }
-        TestHooks.act = { what -> TestActions.act(context, actions, what, player2, settings) }
-        TestHooks.state = {
+        val state = {
             val st = player2.state.value
             val p = settings.prefs.value
-            """{"route":"${if (sheet.isOpen) "player" else controller.currentBackStackEntry?.destination?.route}",""" +
-                """"playing":${st.playing},"advancing":${st.advancing},"displayMixing":${player2.mixing.value},"title":"${st.current?.title.orEmpty().replace("\"", "'")}","artist":"${st.current?.artist.orEmpty().replace("\"", "'")}",""" +
+            // Asked on the main thread: nothing while the profile is not open.
+            val speedEta = dev.nori.music.Nori.get(context).coreNow?.let { c -> runCatching { c.downloadSpeedEta() }.getOrNull() }.orEmpty()
+            """{"route":"${if (sheet.isOpen) "player" else controller.currentBackStackEntry?.destination?.route}","wide":$wide,""" +
+                """"playing":${st.playing},"advancing":${st.advancing},"buffering":${st.buffering},"displayMixing":${player2.mixing.value},"title":"${st.current?.title.orEmpty().replace("\"", "'")}","artist":"${st.current?.artist.orEmpty().replace("\"", "'")}",""" +
                 """"positionMs":${player2.positionMs},"durationMs":${st.durationMs},"queue":${st.queue.size},"index":${st.index},"playingOn":"${st.playingOn.orEmpty()}",""" +
                 // The next songs in the order they will play, and which of them were added by hand.
                 st.order.drop(st.order.indexOf(st.index) + 1).take(8).let { up ->
@@ -105,7 +107,7 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                 dev.nori.music.playback.PlaybackService.rustPlayer.let { r ->
                     """"engine":"rust","mixing":${r?.mixing ?: false},"offloaded":${r?.offloaded ?: false},"""
                 } +
-                """"downloaded":${actions.downloads.value.doneCount},"downloading":${actions.downloads.value.pendingCount},"dlActive":${actions.downloadMarks.value.values.count { it.phase == dev.nori.music.downloads.DownloadPhase.DOWNLOADING }},"dlProgress":"${actions.downloadMarks.value.values.filter { it.phase == dev.nori.music.downloads.DownloadPhase.DOWNLOADING }.joinToString(" ") { "%.2f".format(it.progress.value) }}","dlSpeed":${dev.nori.music.Nori.get(context).core.downloadSpeedEta()[0]},"dlEta":${dev.nori.music.Nori.get(context).core.downloadSpeedEta()[1]},""" +
+                """"downloaded":${actions.downloads.value.doneCount},"downloading":${actions.downloads.value.pendingCount},"dlActive":${actions.downloadMarks.value.values.count { it.phase == dev.nori.music.downloads.DownloadPhase.DOWNLOADING }},"dlProgress":"${actions.downloadMarks.value.values.filter { it.phase == dev.nori.music.downloads.DownloadPhase.DOWNLOADING }.joinToString(" ") { "%.2f".format(it.progress.value) }}","dlSpeed":${speedEta.getOrElse(0) { 0L }},"dlEta":${speedEta.getOrElse(1) { 0L }},""" +
                 """"sinkBytes":${dev.nori.music.playback.PlaybackService.rustPlayer?.bytesWritten ?: 0},""" +
                 // A plugin's sleeve: how many loop players exist (nought without a loop on screen) and the artwork asked for this song.
                 """"motionPlayers":${dev.nori.music.playback.MotionPlayer.live},"motionAt":${player2.motionAtMs},"artwork":"${player2.artwork.value?.artwork?.url.orEmpty()}","artworkLoops":${player2.artwork.value?.artwork?.looping ?: false},""" +
@@ -141,14 +143,17 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                 """"user":"${p.server?.user.orEmpty()}","members":${p.server?.members?.size ?: 0},""" +
                 """"loggedIn":${p.loggedIn},"server":"${p.server?.url.orEmpty()}","kind":"${p.server?.kind?.let { dev.nori.music.app.ui.kindTag(it) }.orEmpty()}","signInOffer":${settings.account.value.flow.shown is dev.nori.music.ffi.SignInShown.Offered},"signInPage":${settings.account.value.flow.shown is dev.nori.music.ffi.SignInShown.Page},"signInCode":"${(settings.account.value.flow.shown as? dev.nori.music.ffi.SignInShown.Code)?.code?.code.orEmpty()}","loginError":"${(settings.add.value.send as? dev.nori.music.ffi.AddSend.Failed)?.why?.let(dev.nori.music.app.ui.say::addFailure).orEmpty().replace("\"", "'")}"}"""
         }
-        // An app crossfading out (a jam joined or left) goes after the one coming in took the hooks over.
-        onDispose {
-            if (TestHooks.open !== open) return@onDispose
-            TestHooks.open = null
-            TestHooks.state = null
-            TestHooks.set = null
-            TestHooks.play = null
-        }
+        val handles = TestHooks.Handles(
+            open = open,
+            state = state,
+            set = { name, value -> TestActions.setByName(context, settings, name, value) },
+            play = { what -> TestActions.playByRef(context, actions, what) },
+            act = { what -> TestActions.act(context, actions, what, player2, settings) },
+        )
+        TestHooks.install(handles)
+        // An app crossfading out (a profile switched, a jam joined or left) takes only its own handles: the
+        // newest content still alive keeps them, whichever of the two the crossfade kept.
+        onDispose { TestHooks.remove(handles) }
     }
 }
 

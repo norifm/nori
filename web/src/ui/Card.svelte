@@ -4,15 +4,15 @@
   // Delete for a playlist the account may change, `editable`). A provider's (`remote`, not in the library
   // yet) has the cloud before its line, as Android's. Opened, it tells `onopen`.
   import { itemMark } from "../state/menus";
-  import type { Kept, Whole } from "../state/types";
+  import type { Kept, Profile, Whole } from "../state/types";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
 
-  let { href, kind, id, cover, title, sub = "", round = false, fallback = "music-note", editable = false, remote = false, kept, onopen }: { href: string; kind: Whole; id: string; cover?: string; title: string; sub?: string; round?: boolean; fallback?: string; editable?: boolean; remote?: boolean; kept: Kept; onopen?: () => void } = $props();
+  let { href, kind, id, cover, title, sub = "", round = false, fallback = "music-note", editable = false, remote = false, kept, mark, profile = null, onopen }: { href: string; kind: Whole; id: string; cover?: string; title: string; sub?: string; round?: boolean; fallback?: string; editable?: boolean; remote?: boolean; kept: Kept; /** The profile it comes from, where the core marks it. */ mark?: Profile; /** The profile it was read of (`reading`'s), which its changes are for. */ profile?: string | null; onopen?: () => void } = $props();
 </script>
 
-<a class="card" class:round {href} onclick={onopen} {...itemMark(kind, id, { title, line: sub, cover }, kept, editable)}>
-  <Cover src={cover} {round} radius="var(--r-card)" {fallback} />
+<a class="card" class:round {href} onclick={onopen} {...itemMark(kind, id, { title, line: sub, cover }, kept, editable, profile)}>
+  <Cover src={cover} {round} radius="var(--r-card)" {fallback} {mark} />
   <span class="title" class:clip={!round}>{title}</span>
   {#if sub || remote}<span class="sub clip">{#if remote}<Icon name="cloud-download" />{/if}{sub}</span>{/if}
 </a>

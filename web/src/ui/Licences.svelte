@@ -8,7 +8,7 @@
   import Page from "./Page.svelte";
 
   type Credit = { name: string; what: string; copyright: string; licence: string; file: string | null };
-  const page = reading("settings", async () => JSON.parse(await ask<string>("about")) as { credits: { group: string; list: Credit[] }[] });
+  const page = reading("settings", () => "licences", async () => JSON.parse(await ask<string>("about")) as { credits: { group: string; list: Credit[] }[] });
 
   const texts = import.meta.glob<string>("../../../android/app/src/main/assets/licences/*.txt", { query: "?raw", import: "default" });
   const textOf = async (file: string) => (await texts[`../../../android/app/src/main/assets/licences/${file}.txt`]?.())?.trim() ?? null;

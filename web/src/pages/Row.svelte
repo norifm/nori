@@ -13,7 +13,7 @@
   type RowPage = { albums?: Album[]; playlists?: Playlist[]; more: boolean } | null;
   const name = $derived(route.arg);
   const page = (offset: number) => ask<string>("home_row_page", route.arg, offset).then((p) => JSON.parse(p) as RowPage);
-  const first = reading("row", () => page(0));
+  const first = reading("row", () => name, () => page(0));
   /** The pages after the first. */
   let rest = $state.raw<Album[]>([]);
   $effect(() => {
@@ -39,7 +39,7 @@
 </script>
 
 <Page title={W.homeRows[name] ?? name} back sketch="Albums" ready={!!first.data || first.data === null} error={first.error}>
-  {#if first.data?.playlists}<Cards playlists={first.data.playlists} />
+  {#if first.data?.playlists}<Cards playlists={first.data.playlists} profile={first.profile} />
   {:else if albums.length}<Cards {albums} />
   {:else if first.data !== undefined}<p class="empty"><Icon name="compact-disc" />{W.noAlbums}</p>{/if}
 </Page>

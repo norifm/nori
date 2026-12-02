@@ -222,6 +222,10 @@ pub enum Cmd {
     Member { profile: String, change: MemberChange },
     /// Makes a group of this name.
     NewGroup(String),
+    /// Removes saved profile or group `0`.
+    RemoveProfile(String),
+    /// Saved profile or group `0`'s mark shows icon `1`.
+    ProfileIcon(String, nori_core::settings::ProfileIcon),
     /// The account acts as its identity at this place from now on.
     ChooseIdentity(u32),
     /// Moves the music to this device, or here (None).
@@ -244,6 +248,8 @@ pub enum Cmd {
     SignOut,
     /// No reminder at start until the account is signed in, and its session ends, again.
     StopReminding,
+    /// The user closed the repair notice (`Settings::repair_said`).
+    RepairSaid,
     Pair(String),
     /// Forgets the paired device with this id.
     Forget(String),
@@ -357,6 +363,7 @@ impl Cmd {
             Cmd::SignIn(_) => "sign in with pasted cookies".into(),
             Cmd::SignOut => "sign out".into(),
             Cmd::StopReminding => "stop the sign-in reminder".into(),
+            Cmd::RepairSaid => "repair said".into(),
             Cmd::Pair(_) => "pair a device".into(),
             Cmd::Forget(_) => "forget a paired device".into(),
             Cmd::LeaveJam => "leave the jam".into(),
@@ -1539,6 +1546,8 @@ pub enum Target {
     Scrobbling(String),
     /// A line of group `0`'s members ([`crate::settings_view::SettingsView::members_menu`]).
     Members(String),
+    /// Saved profile or group `0`'s icon, by its place in `ProfileIcon::ALL`.
+    ProfileIcon(String),
     /// The kind of scrobbling account to add to saved profile `0`.
     ScrobblerKind(String),
     /// The next field of a scrobbling account being added to `profile`: `step` of
@@ -1596,6 +1605,7 @@ impl Target {
             }
             Target::Sleep(choices) => value.parse().ok().and_then(|i: usize| choices.get(i).copied()).map(Cmd::Sleep),
             Target::ProfileName(id) => Some(Cmd::RenameProfile(id, value)),
+            Target::ProfileIcon(id) => value.parse().ok().and_then(|at: usize| nori_core::settings::ProfileIcon::ALL.get(at).copied()).map(|icon| Cmd::ProfileIcon(id, icon)),
             Target::Scrobbling(profile) => {
                 let (what, id) = value.split_once(':')?;
                 let change = match what {
@@ -1772,6 +1782,8 @@ pub enum Button {
     /// The listening stats' choices: whose plays, how far back (by index into their `ALL`).
     StatsSource(u8),
     StatsPeriod(u8),
+    /// Closes the repair notice.
+    CloseRepair,
 }
 
 /// Layout facts from the last frame: the full player's panel width, and whether a clock shows.
@@ -1911,12 +1923,13 @@ pub struct App {
     pub section: View,
     /// Image protocol name, for the settings page.
     pub protocol: &'static str,
-    pub server: String,
     /// The output this computer plays through, as the engine last named it; empty for the default.
     pub output: String,
     pub offline: bool,
     pub unreachable: Option<String>,
     pub note: Option<(String, bool, Instant)>,
+    /// What repairing the app's damaged data did: over every screen until the user closes it.
+    pub repair: Option<nori_core::db::repair::Repair>,
     pub hits: Vec<(Rect, Hit)>,
     pub cmds: Vec<Cmd>,
     pub dirty: bool,
@@ -1935,21 +1948,18 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(prefs: StoredPrefs) -> App {
-        App {
-            paint: true,
-            effective: prefs.clone(),
-            prefs,
-            volume: 1.0,
-            mouse: true,
-            images: true,
-            section: View::Albums,
-            protocol: "none",
-            dirty: true,
-            in_sight: true,
-            ..App::default()
-        }
-        .themed()
+    /// The screens over the app's queue session, whose settings they show and read again on each change.
+    pub fn new(shared: std::sync::Arc<nori_core::queue::Session>) -> App {
+        let prefs = shared.settings.current().unwrap_or_default();
+        let effective = shared.settings.effective().unwrap_or_else(|| prefs.clone());
+        let mut app = App { paint: true, effective, prefs, volume: 1.0, mouse: true, images: true, section: View::Albums, protocol: "none", dirty: true, in_sight: true, shared: shared.clone(), ..App::default() };
+        app.settings.own.shared = shared;
+        app.themed()
+    }
+
+    /// What the profile in use is called, on the top line, as the settings have it now.
+    pub fn profile_name(&self) -> String {
+        self.prefs.active_server().map(|sv| crate::text::profile_label(sv, &self.settings.own.kinds)).unwrap_or_default()
     }
 
     /// Takes the color settings (what the terminal shows, whether to paint) and dresses the screens.
@@ -1964,17 +1974,14 @@ impl App {
     }
 
     pub fn say(&mut self, text: impl Into<String>, error: bool) {
-        self.say_for(text, error, NOTE_FOR);
-    }
-
-    /// What repairing the app's damaged data did, up long enough to read.
-    pub fn say_repair(&mut self, repair: &nori_core::db::repair::Repair) {
-        self.say_for(crate::text::repaired(repair), !repair.saved, REPAIR_NOTE_FOR);
-    }
-
-    fn say_for(&mut self, text: impl Into<String>, error: bool, up: Duration) {
-        self.note = Some((text.into(), error, Instant::now() + up));
+        self.note = Some((text.into(), error, Instant::now() + NOTE_FOR));
         self.dirty = true;
+    }
+
+    /// Takes the repair notice down; the runner marks it said.
+    fn close_repair(&mut self) {
+        self.repair = None;
+        self.cmds.push(Cmd::RepairSaid);
     }
 
     /// Takes the stored settings and those in effect, and updates what depends on them.
@@ -2991,6 +2998,10 @@ impl App {
         if self.overlay.is_some() {
             self.overlay_key(k);
             return;
+        }
+        // Over the screen, the repair notice takes Esc first.
+        if k.code == KeyCode::Esc && self.repair.is_some() {
+            return self.close_repair();
         }
         if self.setup.is_some() {
             self.setup_key(k);
@@ -4173,7 +4184,7 @@ impl App {
                     None => self.dirty = false,
                 }
             }
-            Action::Remove if self.focus == Focus::Main && self.view == View::Settings => match self.settings.plugin_key() {
+            Action::Remove if self.focus == Focus::Main && self.view == View::Settings => match self.settings.remove_key() {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
@@ -4201,10 +4212,13 @@ impl App {
                 _ => self.dirty = false,
             },
             Action::Remove => self.dirty = false,
-            Action::Jam => {
-                let item = if self.focus == Focus::Main { self.selected() } else { None };
-                self.jam_with(item);
-            }
+            Action::Jam => match self.on_settings().then(|| self.settings.icon_menu()).flatten() {
+                Some(o) => self.overlay = Some(o),
+                None => {
+                    let item = if self.focus == Focus::Main { self.selected() } else { None };
+                    self.jam_with(item);
+                }
+            },
             Action::Menu if self.on_settings() => match self.settings.plugin_menu().or_else(|| self.settings.scrobbling_menu()) {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
@@ -5810,6 +5824,7 @@ impl App {
             Button::SetupStart => self.setup = None,
             Button::Resume => self.take_offer(true),
             Button::Dismiss => self.take_offer(false),
+            Button::CloseRepair => self.close_repair(),
         }
     }
 
@@ -5915,8 +5930,6 @@ pub enum DownloadRow<'a> {
 
 /// How long a status note shows.
 pub const NOTE_FOR: Duration = Duration::from_secs(4);
-/// How long the note that the app's data was repaired shows.
-const REPAIR_NOTE_FOR: Duration = Duration::from_secs(12);
 /// How often the line along the bottom reads what the downloads are doing, while they do something.
 const WORK_EVERY: Duration = Duration::from_secs(1);
 

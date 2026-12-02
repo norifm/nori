@@ -73,6 +73,8 @@
     <string name="error_http_unavailable">El servidor no está disponible temporalmente (HTTP %1$d).</string>
     <string name="error_no_route">La red no pudo llegar al servidor.</string>
     <string name="error_storage">No se pudo acceder a la base de datos local.</string>
+    <string name="error_repairing">Se están reparando los datos de nori. Inténtalo de nuevo en un momento.</string>
+    <string name="error_no_provider">El complemento de este perfil no está instalado aquí.</string>
     <string name="error_local_scan">No pude escanear la carpeta de música local.</string>
     <string name="error_request_failed">La solicitud no puede completarse.</string>
     <string name="error_wrong_login">Nombre de usuario incorrecto o contraseña.</string>

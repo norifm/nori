@@ -16,14 +16,27 @@ use crate::app::{App, Button, Cmd, Focus, Hit, Item, ListRef, LoginLine, Overlay
 use crate::backend::{block_on, Data, Msg, Req};
 use crate::settings_view::{Facts, Line, Row, SettingsView, Switch, GROUPS};
 
+/// An app over settings holding `prefs`, as the terminal opens them.
+fn app_over(prefs: StoredPrefs) -> App {
+    let settings = nori_core::settings_store::Settings::new();
+    settings.open("").unwrap();
+    settings.put(prefs);
+    App::new(std::sync::Arc::new(nori_core::queue::Session::new(settings)))
+}
+
 /// An app with a profile's core open, which answers its seals.
 fn app() -> App {
-    let mut a = App::new(StoredPrefs::default());
-    a.server = "music.example".into();
+    let mut a = App::new(Default::default());
     let core = nori_core::Core::new(String::new(), "t".into(), a.shared.clone()).unwrap();
     core.configure(nori_core::ServerConfig { url: "http://music.example".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
     a.seals = crate::app::Seals(Some(core));
     a
+}
+
+/// A profile on the server at `host` saved and in use.
+fn in_use(a: &mut App, host: &str) {
+    a.prefs.servers = vec![nori_core::settings::SavedServer { id: "in-use".into(), url: format!("http://{host}"), ..Default::default() }];
+    a.prefs.active_server_id = "in-use".into();
 }
 
 /// A server that answers every request with this.
@@ -81,7 +94,7 @@ fn a_providers_radio_uses_the_playing_song() {
     assert!(matches!(a.cmds.last(), Some(Cmd::PlayFetch(crate::backend::Fetch::Radio(id, _), false)) if id == "yt-song"));
 }
 
-fn draw(a: &mut App, w: u16, h: u16) -> String {
+pub(crate) fn draw(a: &mut App, w: u16, h: u16) -> String {
     draw_with(a, w, h, None)
 }
 
@@ -111,7 +124,7 @@ thread_local! {
 }
 
 /// Writes a drawn screen to $NORI_TUI_DUMP, if set: as text, and as an HTML page with its colors.
-fn dump(name: &str, text: &str) {
+pub(crate) fn dump(name: &str, text: &str) {
     if let Some(dir) = std::env::var_os("NORI_TUI_DUMP") {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{name}.txt")), text);
@@ -151,7 +164,7 @@ fn html(buf: &ratatui::buffer::Buffer) -> String {
     out
 }
 
-fn key(a: &mut App, code: KeyCode) {
+pub(crate) fn key(a: &mut App, code: KeyCode) {
     a.handle(Msg::Key(KeyEvent::new(code, KeyModifiers::NONE)));
 }
 
@@ -236,6 +249,7 @@ fn playlists(a: &mut App, names: &[&str]) {
 #[test]
 fn window_layout() {
     let mut a = app();
+    in_use(&mut a, "music.example");
     a.go(View::Home);
     playlists(&mut a, &["Morning", "Late night"]);
     let s = draw(&mut a, 120, 36);
@@ -250,21 +264,48 @@ fn window_layout() {
     dump("empty-80x24", &draw(&mut a, 80, 24));
 }
 
-/// The note that the app's data was repaired names what was lost, and stays up past a usual note.
+/// The words of the rows above the repair notice's hairline, without its key, as one line.
+fn notice_words(screen: &str) -> String {
+    let rows = screen.lines().take_while(|l| !l.starts_with('─'));
+    rows.map(|l| l.replace("esc close", "").trim().to_string()).collect::<Vec<_>>().join(" ")
+}
+
+/// The repair notice names what was lost, whole, over the first screen and the app; passing notes show
+/// beside it and go, and it stays until Esc or a click closes it, which only closes it.
 #[test]
-fn a_repair_note_stays_up_to_be_read() {
+fn the_repair_notice_stands_until_closed() {
     use nori_core::db::repair::{Repair, UserData};
+    let said = "nori found its data damaged and repaired it. Some of it was lost: play history, the queue.";
     let mut a = app();
+    a.repair = Some(Repair { lost: vec![UserData::History, UserData::Queue], saved: true });
+    a.session_ended();
+    let s = draw(&mut a, 60, 30);
+    dump("repair-notice-welcome", &s);
+    assert_eq!(notice_words(&s), said, "wrapped whole over the first screen:\n{s}");
     a.go(View::Home);
-    a.say_repair(&Repair { lost: vec![UserData::History, UserData::Queue], saved: true });
+    a.say("Offline index ready", false);
     let s = draw(&mut a, 120, 30);
-    dump("repair-note", &s);
-    assert!(s.contains("nori found its data damaged and repaired it. Some of it was lost: play history, the queue."), "{s}");
-    let now = Instant::now();
-    a.tick(now + crate::app::NOTE_FOR * 2);
-    assert!(draw(&mut a, 120, 30).contains("repaired it"), "still up after a usual note");
-    a.tick(now + Duration::from_secs(13));
-    assert!(!draw(&mut a, 120, 30).contains("repaired it"), "then gone");
+    dump("repair-notice", &s);
+    assert!(s.contains(said) && s.contains("Offline index ready"), "a passing note shows beside it:\n{s}");
+    a.tick(Instant::now() + crate::app::NOTE_FOR * 2);
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains(said) && !s.contains("Offline index ready"), "the note goes, the notice stays:\n{s}");
+    for (w, h) in [(1, 1), (20, 6), (200, 3)] {
+        draw(&mut a, w, h);
+    }
+    // On the first screen Esc quits; with the notice up it closes the notice instead.
+    a.session_ended();
+    a.cmds.clear();
+    key(&mut a, KeyCode::Esc);
+    assert!(!a.quit && a.repair.is_none() && a.cmds == [Cmd::RepairSaid], "{:?}", a.cmds);
+    assert!(!draw(&mut a, 120, 30).contains("repaired it"), "closed");
+    a.repair = Some(Repair { lost: Vec::new(), saved: true });
+    a.go(View::Home);
+    draw(&mut a, 120, 30);
+    let r = hit_rect(&a, Hit::Button(Button::CloseRepair));
+    a.cmds.clear();
+    click(&mut a, r.x, r.y);
+    assert!(a.repair.is_none() && a.cmds == [Cmd::RepairSaid] && a.view == View::Home, "{:?}", a.cmds);
 }
 
 #[test]
@@ -762,7 +803,7 @@ fn mouse() {
 #[test]
 fn the_seasons_show_their_kanji_in_their_accent() {
     use nori_look::theme::Season;
-    let mut a = App::new(StoredPrefs { theme: nori_core::settings::ThemeMode::Dark, season: nori_core::settings::ThemeSeason::Winter, ..StoredPrefs::default() });
+    let mut a = app_over(StoredPrefs { theme: nori_core::settings::ThemeMode::Dark, season: nori_core::settings::ThemeSeason::Winter, ..StoredPrefs::default() });
     a.go(View::Settings);
     draw(&mut a, 100, 30);
     let look = GROUPS.iter().position(|g| g.id == crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Look)).expect("the look");
@@ -2275,8 +2316,8 @@ fn the_main_screens() {
     };
     let modes = [("dark", nori_core::settings::ThemeMode::Dark), ("light", nori_core::settings::ThemeMode::Light)];
     for ((w, h), (mode, theme)) in [(80, 24), (160, 48)].into_iter().flat_map(|size| modes.map(|m| (size, m))) {
-        let mut a = App::new(StoredPrefs { theme, season: nori_core::settings::ThemeSeason::Autumn, ..StoredPrefs::default() });
-        a.server = "music.example".into();
+        let mut a = app_over(StoredPrefs { theme, season: nori_core::settings::ThemeSeason::Autumn, ..StoredPrefs::default() });
+        in_use(&mut a, "music.example");
         a.heard(Some(tracks[1].clone()));
         a.queue = Some(nori_core::playlist::PlaylistView { songs: tracks.clone(), len: 5, list_rev: 1, order: (0..5).collect(), queued: vec![], index: 1, shuffle: false, repeat: 0, bridging: false, rev: 1 });
         a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: Instant::now(), fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
@@ -3873,7 +3914,7 @@ fn a_backup_asks_for_its_file_then_its_password() {
 #[test]
 fn a_profile_moves_with_k_and_j() {
     let sv = |id: &str| nori_core::settings::SavedServer { id: id.into(), name: id.to_uppercase(), url: format!("http://{id}"), ..Default::default() };
-    let mut a = App::new(StoredPrefs { servers: vec![sv("a"), sv("b"), sv("c")], active_server_id: "b".into(), ..StoredPrefs::default() });
+    let mut a = app_over(StoredPrefs { servers: vec![sv("a"), sv("b"), sv("c")], active_server_id: "b".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
@@ -3900,12 +3941,71 @@ fn a_profile_moves_with_k_and_j() {
     assert!(!draw(&mut a, 140, 40).contains("K J move"));
 }
 
+/// d on a profile or a group asks first, as Android does, then removes it; a jam guest's profiles stay.
+#[test]
+fn a_profile_or_group_is_removed_after_asking() {
+    let sv = |id: &str| nori_core::settings::SavedServer { id: id.into(), name: id.to_uppercase(), url: format!("http://{id}"), ..Default::default() };
+    let group = nori_core::settings::SavedServer { id: "g".into(), name: "Home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["a".into()], ..Default::default() };
+    let mut a = app_over(StoredPrefs { servers: vec![sv("a"), group], active_server_id: "a".into(), ..StoredPrefs::default() });
+    a.go(View::Settings);
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    for (id, name) in [("a", "A"), ("g", "Home")] {
+        select_row(&mut a, |r| matches!(r, Row::Server { id: at, .. } if at == id));
+        assert!(draw(&mut a, 140, 40).contains("d remove"), "the row's keys at the foot");
+        key(&mut a, KeyCode::Char('d'));
+        let s = draw(&mut a, 140, 40);
+        dump(&format!("profile-remove-{id}"), &s);
+        assert!(matches!(&a.overlay, Some(Overlay::Confirm { title, .. }) if *title == format!("Remove {name}?")) && s.contains("goes with it"), "asked first:\n{s}");
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.cmds.pop(), Some(Cmd::RemoveProfile(id.into())));
+    }
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(true), ..Default::default() });
+    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('d'));
+    assert!(a.overlay.is_none() && a.cmds.is_empty(), "{:?}", a.cmds);
+}
+
+/// i on a profile or a group offers the icons the core has, as Android names them, the one it shows picked;
+/// picking one sets it. A jam guest's profiles keep theirs.
+#[test]
+fn a_profile_or_group_picks_its_icon() {
+    use nori_core::settings::ProfileIcon;
+    let sv = nori_core::settings::SavedServer { id: "a".into(), name: "Ann".into(), url: "http://a".into(), icon: ProfileIcon::Sing, ..Default::default() };
+    let group = nori_core::settings::SavedServer { id: "g".into(), name: "Home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["a".into()], ..Default::default() };
+    let mut a = app_over(StoredPrefs { servers: vec![sv, group], active_server_id: "a".into(), ..StoredPrefs::default() });
+    a.go(View::Settings);
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    for (id, shown, pick) in [("a", "Singing", ProfileIcon::Think), ("g", "Letter · H", ProfileIcon::Talking)] {
+        select_row(&mut a, |r| matches!(r, Row::Server { id: at, .. } if at == id));
+        assert!(draw(&mut a, 140, 40).contains("i icon"), "the row's keys at the foot");
+        key(&mut a, KeyCode::Char('i'));
+        let s = draw(&mut a, 140, 40);
+        dump(&format!("profile-icon-{id}"), &s);
+        let Some(Overlay::Picker { title, options, sel, .. }) = &a.overlay else { panic!("no picker:\n{s}") };
+        assert_eq!(title, "Icon");
+        assert_eq!(options.len(), ProfileIcon::ALL.len());
+        assert_eq!(options[sel.at].0, shown, "the one it shows picked:\n{s}");
+        assert!(s.contains("Thinking") && s.contains("Looking up"), "{s}");
+        let (from, to) = (sel.at, ProfileIcon::ALL.iter().position(|&i| i == pick).unwrap());
+        for _ in from..to {
+            key(&mut a, KeyCode::Down);
+        }
+        key(&mut a, KeyCode::Enter);
+        assert_eq!(a.cmds.pop(), Some(Cmd::ProfileIcon(id.into(), pick)));
+    }
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(true), ..Default::default() });
+    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
+    key(&mut a, KeyCode::Char('i'));
+    assert!(!matches!(a.overlay, Some(Overlay::Picker { .. })), "no picker for a jam guest");
+}
+
 /// A group of two accounts on one server lists them by account, on its line and in its members' menu.
 #[test]
 fn a_groups_members_are_called_by_their_accounts() {
     let account = |id: &str, user: &str| nori_core::settings::SavedServer { id: id.into(), url: "http://10.0.2.2:4533".into(), user: user.into(), ..Default::default() };
     let group = nori_core::settings::SavedServer { id: "g".into(), name: "Home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["a".into(), "b".into()], ..Default::default() };
-    let mut a = App::new(StoredPrefs { servers: vec![group, account("a", "admin"), account("b", "bob")], active_server_id: "g".into(), ..StoredPrefs::default() });
+    let mut a = app_over(StoredPrefs { servers: vec![group, account("a", "admin"), account("b", "bob")], active_server_id: "g".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
@@ -3927,7 +4027,7 @@ fn a_groups_members_are_added_moved_and_removed() {
     use crate::app::MemberChange;
     let sv = |id: &str, name: &str| nori_core::settings::SavedServer { id: id.into(), name: name.into(), url: format!("http://{id}"), ..Default::default() };
     let group = nori_core::settings::SavedServer { id: "home".into(), name: "Home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["s1".into(), "s2".into()], ..Default::default() };
-    let mut a = App::new(StoredPrefs { servers: vec![group, sv("s1", "One"), sv("s2", "Two"), sv("extra", "Extra")], active_server_id: "home".into(), ..StoredPrefs::default() });
+    let mut a = app_over(StoredPrefs { servers: vec![group, sv("s1", "One"), sv("s2", "Two"), sv("extra", "Extra")], active_server_id: "home".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
     // A profile: no members.
@@ -3991,7 +4091,7 @@ fn a_profiles_scrobbling_accounts_are_switched_removed_and_added() {
     use nori_core::settings::{SavedScrobbler, ScrobblerKind};
     let lb = SavedScrobbler { id: "x".into(), kind: ScrobblerKind::ListenBrainz, on: true, user: "lee".into(), ..Default::default() };
     let sv = nori_core::settings::SavedServer { id: "a".into(), url: "http://a".into(), scrobblers: vec![lb], ..Default::default() };
-    let mut a = App::new(StoredPrefs { servers: vec![sv], active_server_id: "a".into(), ..StoredPrefs::default() });
+    let mut a = app_over(StoredPrefs { servers: vec![sv], active_server_id: "a".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));

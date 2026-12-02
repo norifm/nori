@@ -189,7 +189,7 @@ impl Live {
 impl Nori {
     pub(crate) fn enter(&self, profile: SavedServer) -> Result<(), JsValue> {
         self.leave_for(Some(&profile));
-        self.files.opened(&profile.id);
+        self.opening(&profile);
         let live = &self.live;
         let (said, wake) = (live.said.clone(), live.wake.clone());
         let out: nori_host::session::Out = Arc::new(move |s| {
@@ -200,7 +200,8 @@ impl Nori {
             queue: self.app.clone(),
             data: Path::new(""),
             http: Arc::new(Fetch(live.wake.clone())),
-            profile,
+            member_net: Arc::new(|_: &str| None),
+            profile: profile.clone(),
             kinds: self.kinds(),
             output: Box::new(Output(live.card.clone())),
             volume: {
@@ -222,7 +223,7 @@ impl Nori {
             out,
         };
         let wake = live.wake.clone();
-        let (host, driven) = Session::open_driven(open, move || wake.call()).map_err(error)?;
+        let (host, driven) = Session::open_driven(open, move || wake.call()).map_err(|e| crate::unopened(&profile, e.unopened(), e))?;
         host.check();
         if live.hidden.get() {
             host.in_sight(false);

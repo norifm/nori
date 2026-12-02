@@ -13,7 +13,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use nori_model::alog;
 use parking_lot::Mutex;
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, ErrorCode, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::salvage::{self, Salvage};
@@ -50,7 +51,9 @@ impl UserData {
         match self {
             Self::Settings => &["settings", "app_kv"],
             Self::SoundProfiles => &["profiles"],
-            Self::Favorites => &["favorites_here", "local_sealed"],
+            // A local profile's seals, in the index (`items`) in a file from before `local_sealed`; they
+            // name its songs by their rows in `local_files`, and are only its seals with those rows.
+            Self::Favorites => &["favorites_here", "local_sealed", "items", "local_files"],
             Self::Playlists => &["smart_playlists", "mixed_playlists", "mixed_playlist_songs"],
             Self::Searches => &["searches"],
             Self::History => &["plays", "song_stats", "autofill_picks"],
@@ -75,6 +78,10 @@ pub struct Repair {
 /// The `app_kv` key a [`Repair`] waits under until said.
 pub const REPAIR_KEY: &str = "repair";
 
+/// The `app_kv` key, in a repair's new file until it takes the damaged file's place, of the name the
+/// damaged file and its log are set aside under: one name, however many starts the moves take.
+const ASIDE_KEY: &str = "repair.aside";
+
 /// Tables a sync, a scan or playing fills again: the library index and its search, cached reads, song
 /// analysis, the server's play history and the AutoEQ list.
 const REFILLS: [&str; 7] = ["items", "cache", "track_analysis", "vocal_curve", "server_plays", "autoeq", "autoeq_missing"];
@@ -82,8 +89,11 @@ const REFILLS: [&str; 7] = ["items", "cache", "track_analysis", "vocal_curve", "
 /// The tables read as the app opens: damage in them would stop it opening.
 const READ_AT_OPEN: [&str; 6] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "downloads"];
 
-fn salvaged(table: &str) -> bool {
-    !REFILLS.contains(&table) && table != "fts" && !table.starts_with("fts_") && !table.starts_with("sqlite_")
+/// Whether `table`, among the `named` tables of its file, is read back. The index is, in a file from
+/// before `local_sealed` (1.2.1), for the local profiles' seals it alone keeps there ([`write`]).
+fn salvaged(table: &str, named: &[String]) -> bool {
+    let legacy_seals = table == "items" && !named.iter().any(|n| n == "local_sealed");
+    legacy_seals || !REFILLS.contains(&table) && table != "fts" && !table.starts_with("fts_") && !table.starts_with("sqlite_")
 }
 
 /// Where a database's files are kept: the file system natively, the browser's private storage on the web.
@@ -173,7 +183,8 @@ pub struct Ready {
 }
 
 /// Opens the app database at `path` (empty: in memory), repairing it first if it is damaged. While a
-/// connection holds it, it opens as that connection has it, and is repaired once none does.
+/// connection holds it, it opens as that connection has it, and is repaired once none does. While another
+/// process repairs it, it fails for the moment (busy, the repair under way), after a short wait.
 pub fn ready(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
     if path.is_empty() {
         return Ok(Ready { connection: crate::open_app("")?, path: String::new() });
@@ -187,6 +198,8 @@ pub fn ready(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
     }
     match crate::open_app(path) {
         Ok(connection) => Ok(Ready { connection, path: path.into() }),
+        // Another process is repairing it: there in a moment, and no copy of it is the settings meanwhile.
+        Err(e) if held::repairing(&e) => Err(e),
         Err(e) => {
             alog::info(&format!("db: cannot open: {e}"));
             unsaved(path, files)
@@ -205,15 +218,35 @@ pub fn now(path: &str, files: &dyn Files) -> rusqlite::Result<Option<Ready>> {
 }
 
 /// Opens the database at `path` once checked (`whole`: every page), repaired if it is damaged, while no
-/// connection holds it: a file moved from under a connection would keep that connection's writes, and
-/// the last connection to close deletes the log by its name, by then the new file's. None while one
-/// holds it.
+/// connection holds it, in this process or another (the desktop and the terminal share a folder): a file
+/// moved from under a connection would keep that connection's writes, and the last connection to close
+/// deletes the log by its name, by then the new file's. None while one holds it.
 fn unheld(path: &str, files: &dyn Files, whole: bool) -> rusqlite::Result<Option<Ready>> {
-    let _moving = held::moving();
-    if held::open(path) {
-        return Ok(None);
+    {
+        let _moving = held::moving();
+        if held::open(path) {
+            return Ok(None);
+        }
+        let Some(_claim) = held::claim(path) else { return Ok(None) };
+        let ready = settle(path, files, whole)?;
+        if ready.path != path {
+            // In memory: no file to hand over.
+            return Ok(Some(ready));
+        }
+        // Closed before the claim ends: no connection of this process is open on the file while
+        // another process could take it.
+        drop(ready);
     }
-    settle(path, files, whole).map(Some)
+    // Opened again under the lease, shared.
+    match crate::open_app(path) {
+        Ok(connection) => Ok(Some(Ready { connection, path: path.into() })),
+        // Another process took the file between the two locks: there in a moment, as it is.
+        Err(e) if held::repairing(&e) => Err(e),
+        Err(e) => {
+            alog::info(&format!("db: checked, but can't be opened again: {e}"));
+            Ok(None)
+        }
+    }
 }
 
 /// Opens the database at `path` once checked (`whole`: every page), repaired if it is damaged. A repair
@@ -275,12 +308,19 @@ pub fn damaged(e: &rusqlite::Error) -> bool {
 /// check sound.
 fn check(path: &str, files: &dyn Files, whole: bool) -> Result<Connection, Found> {
     let truncated = salvage::truncated(files, path);
+    // SQLite deletes the log beside a file without a header (an empty one) as it reads it: the log may
+    // hold the only copy of the newest rows, so such a file is never opened.
+    let headless = files.exists(&format!("{path}-wal")) && !salvage::headed(files, path);
     files.release();
-    if truncated {
-        alog::info("db: the file is cut short");
+    if truncated || headless {
+        alog::info(if truncated { "db: the file is cut short" } else { "db: a log without its file" });
         return Err(Found::Damaged);
     }
-    let c = crate::connect(path)?;
+    let c = crate::opened(path)?;
+    // Damage found closes the connection, and the last one to close would fold the log into the
+    // damaged file and delete it: the log goes aside with its file instead, as it is.
+    c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    let c = crate::set_up(c)?;
     let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type='table'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     let checks: Vec<String> = match whole {
         true => vec!["PRAGMA quick_check".into()],
@@ -293,6 +333,7 @@ fn check(path: &str, files: &dyn Files, whole: bool) -> Result<Connection, Found
             return Err(Found::Damaged);
         }
     }
+    c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
     crate::app_tables(&c)?;
     Ok(c)
 }
@@ -305,7 +346,8 @@ fn rebuild(path: &str, fresh: &str, files: &dyn Files) -> rusqlite::Result<Ready
         for leftover in [fresh.to_string(), format!("{fresh}-journal")] {
             files.remove(&leftover)?;
         }
-        let repair = write(&Connection::open(fresh).map_err(io::Error::other)?, &salvage, true).map_err(io::Error::other)?;
+        let aside = format!("{path}.damaged-{}", crate::now_ms());
+        let repair = write(&Connection::open(fresh).map_err(io::Error::other)?, &salvage, Some(&aside)).map_err(io::Error::other)?;
         replace(path, fresh, files)?;
         Ok(repair)
     })();
@@ -327,16 +369,21 @@ fn written_whole(fresh: &str, files: &dyn Files) -> bool {
     files.exists(fresh) && Connection::open(fresh).and_then(|c| c.query_row("SELECT 1 FROM app_kv WHERE key=?1", [REPAIR_KEY], |_| Ok(()))).is_ok()
 }
 
-/// Sets the damaged database at `path` aside, as `<path>.damaged-<ms>`, and puts `fresh` in its place.
-/// Stopped after any step, doing them again finishes it.
+/// Sets the damaged database at `path` aside, under the name `fresh` keeps, and puts `fresh` in its
+/// place. Stopped after any step, doing them again finishes it.
 fn replace(path: &str, fresh: &str, files: &dyn Files) -> io::Result<()> {
-    let aside = format!("{path}.damaged-{}", crate::now_ms());
+    let kept: Option<String> = Connection::open(fresh).and_then(|c| c.query_row("SELECT value FROM app_kv WHERE key=?1", [ASIDE_KEY], |r| r.get(0)).optional()).map_err(io::Error::other)?;
+    // A file a build before the name was kept wrote.
+    let aside = kept.unwrap_or_else(|| format!("{path}.damaged-{}", crate::now_ms()));
     // Its log first: a log left beside the new file would be laid over it.
     for end in ["-wal", "-shm", ""] {
         if files.exists(&format!("{path}{end}")) {
             files.rename(&format!("{path}{end}"), &format!("{aside}{end}"))?;
         }
     }
+    // Nothing is left to set aside: the name goes before the file is the app's, which then starts with
+    // no log of its own.
+    Connection::open(fresh).and_then(|c| c.execute("DELETE FROM app_kv WHERE key=?1", [ASIDE_KEY])).map_err(io::Error::other)?;
     files.rename(fresh, path)?;
     if !files.reachable() {
         forget_older(path, files);
@@ -383,15 +430,16 @@ fn in_memory(path: &str, salvage: &Salvage) -> rusqlite::Result<Ready> {
     // Held by an earlier open of this run.
     let held: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master)", [], |r| r.get(0))?;
     if !held {
-        write(&connection, salvage, false)?;
+        write(&connection, salvage, None)?;
     }
     crate::app_tables(&connection)?;
     Ok(Ready { connection, path: uri })
 }
 
 /// Writes the tables `salvage` read into the empty database `c`, in their own schema (the app's
-/// migrations bring it up to date as it opens), with the [`Repair`] to say.
-fn write(c: &Connection, salvage: &Salvage, saved: bool) -> rusqlite::Result<Repair> {
+/// migrations bring it up to date as it opens), with the [`Repair`] to say; for a file, the name the
+/// damaged file goes `aside` under (None: in memory, nothing saved).
+fn write(c: &Connection, salvage: &Salvage, aside: Option<&str>) -> rusqlite::Result<Repair> {
     let tx = c.unchecked_transaction()?;
     // The tables not made again, or without some row read of them.
     let mut short = Vec::new();
@@ -407,7 +455,15 @@ fn write(c: &Connection, salvage: &Salvage, saved: bool) -> rusqlite::Result<Rep
             short.push(t.name.as_str());
         }
     }
-    for sql in &salvage.indexes {
+    // The index of a file from before `local_sealed` (1.2.1) keeps a local profile's seals: they are
+    // kept apart as the app keeps them now, and the index goes, to be filled again.
+    let legacy_index = crate::has_table(&tx, "items")?;
+    if legacy_index {
+        tx.execute_batch(crate::SCHEMA)?;
+        crate::keep_local_seals(&tx)?;
+        tx.execute_batch("DROP TABLE items")?;
+    }
+    for (_, sql) in salvage.indexes.iter().filter(|(table, _)| !(legacy_index && table == "items")) {
         if let Err(e) = tx.execute_batch(sql) {
             alog::info(&format!("db: an index could not be made again: {e}"));
         }
@@ -421,8 +477,11 @@ fn write(c: &Connection, salvage: &Salvage, saved: bool) -> rusqlite::Result<Rep
             })
         })
         .collect();
-    let repair = Repair { lost, saved };
+    let repair = Repair { lost, saved: aside.is_some() };
     tx.execute_batch(crate::APP_SCHEMA)?;
+    if let Some(aside) = aside {
+        tx.execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", [ASIDE_KEY, aside])?;
+    }
     tx.execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", [REPAIR_KEY, &serde_json::to_string(&repair).expect("plain data")])?;
     tx.commit()?;
     Ok(repair)
@@ -458,40 +517,139 @@ fn put_rows(c: &Connection, t: &salvage::Table) -> rusqlite::Result<usize> {
         }
         let names: Vec<String> = placed.iter().map(|p| quoted(&columns[p.0].0)).collect();
         let sql = format!("INSERT OR IGNORE INTO {}({}) VALUES({})", quoted(&t.name), names.join(", "), vec!["?"; names.len()].join(", "));
-        c.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(placed.iter().map(|p| &p.1)))?;
+        // A row the table refuses (a NULL where it allows none, a key it has) is ignored, or fails a
+        // check: either way it is left out.
+        if !matches!(c.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(placed.iter().map(|p| &p.1))), Ok(1)) {
+            left_out += 1;
+        }
     }
     Ok(left_out)
 }
 
 /// The connections open on each database file, so a repair moves no file one holds. Process-wide:
-/// connections open all over the app, with no handle in common.
+/// connections open all over the app, with no handle in common. Across processes, each one holding a
+/// file holds a shared lock on its lease (`<file>-lease`) and a repair takes it exclusively. No lock
+/// here is waited for: the process's own is held for moments, and the leases are only tried.
 pub(crate) mod held {
     use std::cell::RefCell;
-    use std::path::PathBuf;
+    use std::fs::{File, TryLockError};
+    use std::path::{Path, PathBuf};
 
+    use nori_model::alog;
     use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
     use rusqlite::functions::FunctionFlags;
     use rusqlite::Connection;
 
-    /// Each file and its connections open. Reentrant: a repair holds it while it opens its own.
-    static OPEN: ReentrantMutex<RefCell<Vec<(PathBuf, usize)>>> = parking_lot::const_reentrant_mutex(RefCell::new(Vec::new()));
+    /// A file and its connections open in this process, and its lease while it has one.
+    struct Held {
+        key: PathBuf,
+        count: usize,
+        /// Held for its lock, shared, until the last connection closes.
+        _lease: Option<File>,
+    }
 
+    pub(crate) struct Open {
+        files: Vec<Held>,
+        /// The file this process repairs, its lease taken exclusively: its connections meanwhile take
+        /// no lease of their own.
+        claimed: Option<PathBuf>,
+    }
+
+    /// Reentrant: a repair holds it while it opens its own.
+    static OPEN: ReentrantMutex<RefCell<Open>> = parking_lot::const_reentrant_mutex(RefCell::new(Open { files: Vec::new(), claimed: None }));
+
+    /// The one name of the database at `path`, whether the file is there, set aside or a link: its folder
+    /// as the file system resolves it, and its own name. Its lease is beside it, `<name>-lease`.
     fn key(path: &str) -> PathBuf {
-        std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
+        let p = Path::new(path);
+        let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        match (std::fs::canonicalize(dir), p.file_name()) {
+            (Ok(dir), Some(name)) => dir.join(name),
+            _ => path.into(),
+        }
+    }
+
+    /// The lease file of the database named `key`; None for an in-memory database's name, in a browser
+    /// (one tab holds its files at a time), or where it can't be made or read: a folder that takes no
+    /// file, where a repair can't write its own either.
+    fn lease_file(key: &Path) -> Option<File> {
+        if cfg!(target_arch = "wasm32") || key.to_string_lossy().starts_with("file:") {
+            return None;
+        }
+        let mut name = key.as_os_str().to_owned();
+        name.push("-lease");
+        // Its locks need it open, not written: one this user can't write (left by another user) still
+        // locks, read only.
+        let made = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&name);
+        match made.or_else(|_| File::open(&name)) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                alog::info(&format!("db: no lease, other processes aren't kept out: {e}"));
+                None
+            }
+        }
+    }
+
+    /// How long an open waits for another process's repair before it says one is under way ([`repairing`]):
+    /// a repair is mostly done by then, and a client starting waits no longer than a start may.
+    const REPAIR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// What an open says while another process repairs the file: a moment's failure, not damage.
+    const REPAIRING: &str = nori_model::REPAIRING;
+
+    /// Whether `e` says another process was repairing the file: it will be there in a moment, as it is.
+    pub(crate) fn repairing(e: &rusqlite::Error) -> bool {
+        matches!(e, rusqlite::Error::SqliteFailure(_, Some(said)) if said == REPAIRING)
+    }
+
+    /// `lease`, shared once another process's repair lets go of it, if that is within [`REPAIR_WAIT`].
+    /// Waited for on a thread of its own, so the wait has an end; a lock it gets later goes with it.
+    fn shared_soon(lease: File) -> Option<File> {
+        let (got, shared) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if lease.lock_shared().is_ok() {
+                let _ = got.send(lease);
+            }
+        });
+        shared.recv_timeout(REPAIR_WAIT).ok()
     }
 
     /// Opens the database at `path`, counted while it is open; no other thread opens one while
-    /// [`moving`] is held.
+    /// [`moving`] is held. The process's first connection to it shares the lease; while another process
+    /// repairs the file it waits [`REPAIR_WAIT`] at most, then fails, [`repairing`].
     pub(crate) fn open_counted(path: &str) -> rusqlite::Result<Connection> {
         let open = OPEN.lock();
-        let c = Connection::open(path)?;
         let key = key(path);
-        let mut files = open.borrow_mut();
-        match files.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, n)) => *n += 1,
-            None => files.push((key.clone(), 1)),
+        let known = open.borrow().files.iter().any(|h| h.key == key);
+        if !known {
+            let claimed = open.borrow().claimed.as_ref() == Some(&key);
+            let lease = if claimed { None } else { lease_file(&key) };
+            let lease = match lease.as_ref().map(File::try_lock_shared) {
+                None | Some(Ok(())) => lease,
+                Some(Err(TryLockError::WouldBlock)) => match lease.and_then(shared_soon) {
+                    Some(lease) => Some(lease),
+                    None => {
+                        alog::info("db: another process repairs it: not opened, for now");
+                        return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), Some(REPAIRING.into())));
+                    }
+                },
+                Some(Err(TryLockError::Error(e))) => {
+                    alog::info(&format!("db: the lease can't be shared, opened without it: {e}"));
+                    None
+                }
+            };
+            open.borrow_mut().files.push(Held { key: key.clone(), count: 0, _lease: lease });
         }
-        drop(files);
+        let c = Connection::open(path);
+        let mut o = open.borrow_mut();
+        let at = o.files.iter().position(|h| h.key == key).expect("pushed above");
+        match c {
+            Ok(_) => o.files[at].count += 1,
+            Err(_) if o.files[at].count == 0 => drop(o.files.swap_remove(at)),
+            Err(_) => {}
+        }
+        drop(o);
+        let c = c?;
         let counted = Counted(key);
         // SQLite drops a connection's functions as it closes, and the count with them.
         c.create_scalar_function("nori_counted", 0, FunctionFlags::SQLITE_UTF8, move |_| Ok(counted.0.as_os_str().len() as i64))?;
@@ -504,24 +662,66 @@ pub(crate) mod held {
         fn drop(&mut self) {
             let open = OPEN.lock();
             let mut open = open.borrow_mut();
-            if let Some(at) = open.iter().position(|(k, _)| *k == self.0) {
-                open[at].1 -= 1;
-                if open[at].1 == 0 {
-                    open.swap_remove(at);
+            if let Some(at) = open.files.iter().position(|h| h.key == self.0) {
+                open.files[at].count -= 1;
+                if open.files[at].count == 0 {
+                    // Its lease goes with it.
+                    open.files.swap_remove(at);
                 }
             }
         }
     }
 
-    /// Whether a connection holds the file at `path`.
+    /// Whether a connection of this process holds the file at `path`.
     pub(crate) fn open(path: &str) -> bool {
         let key = key(path);
-        OPEN.lock().borrow().iter().any(|(k, _)| *k == key)
+        OPEN.lock().borrow().files.iter().any(|h| h.key == key)
     }
 
     /// Held while a file moves: other threads open none meanwhile.
-    pub(crate) fn moving() -> ReentrantMutexGuard<'static, RefCell<Vec<(PathBuf, usize)>>> {
+    pub(crate) fn moving() -> ReentrantMutexGuard<'static, RefCell<Open>> {
         OPEN.lock()
+    }
+
+    /// The file at `path` taken for a repair while it lasts, its lease held exclusively until it is
+    /// dropped; None while another process holds it.
+    pub(crate) struct Claim {
+        _lease: Option<File>,
+    }
+
+    /// Claims the file at `path`, which no connection of this process holds, for a repair. Where the
+    /// lease can't be made or locked, no other process can be known of: it is repaired, since running on
+    /// a damaged file is sure harm and a second nori process on such a file system rare, and the log
+    /// says so.
+    pub(crate) fn claim(path: &str) -> Option<Claim> {
+        let key = key(path);
+        let lease = lease_file(&key);
+        let lease = match lease.as_ref().map(File::try_lock) {
+            // A browser's tab holds its files alone.
+            None if cfg!(target_arch = "wasm32") => None,
+            None => {
+                alog::info("db: repaired without knowing whether another process holds it");
+                None
+            }
+            Some(Ok(())) => lease,
+            Some(Err(TryLockError::WouldBlock)) => {
+                alog::info("db: another process holds it: checked and repaired at a later start");
+                return None;
+            }
+            Some(Err(TryLockError::Error(e))) => {
+                alog::info(&format!("db: repaired without knowing whether another process holds it: {e}"));
+                None
+            }
+        };
+        OPEN.lock().borrow_mut().claimed = Some(key);
+        Some(Claim { _lease: lease })
+    }
+
+    impl Drop for Claim {
+        /// Its lease goes with it, after the process's mark.
+        fn drop(&mut self) {
+            OPEN.lock().borrow_mut().claimed = None;
+        }
     }
 }
 

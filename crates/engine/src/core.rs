@@ -247,7 +247,7 @@ impl Library for CoreLibrary {
         let song = self.client.session().song(id);
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
         // A download may be transcoded: the file says what it is.
-        let kept = self.store.as_ref().filter(|_| self.client.core().transfers().held().state(id) == transfers::HeldState::Done).and_then(|s| s.downloaded(id));
+        let kept = self.store.as_ref().filter(|_| self.client.core().transfers().held().state(id) == transfers::HeldState::Done).and_then(|s| s.downloaded(&self.client.core().download_name(id)));
         if let Some(path) = kept {
             return Ok(Located { source: Source::File(vec![path]), hint: None, duration_ms, estimated: false, from_second: None });
         }
@@ -539,9 +539,24 @@ struct Work {
 const DOWNLOAD_TRIES: u32 = 3;
 const DOWNLOAD_CHUNK: usize = 64 * 1024;
 
+/// Settles how `core`'s downloads from before 1.3 are named (`Core::download_names_settled`), by the names
+/// `store` holds: a group saved its members' songs under other names than each member did.
+fn settle_names(core: &Core, store: &Store) {
+    let names = core.download_names_unsettled();
+    if names.is_empty() {
+        return;
+    }
+    let saved = store.saved_downloads();
+    let present = names.into_iter().filter(|n| saved.has(&n.name, n.whole)).collect();
+    if let Err(e) = core.download_names_settled(present) {
+        nori_core::alog::info(&format!("downloads: their names are not settled: {e}"));
+    }
+}
+
 impl Downloader {
     /// Downloads for `client`'s core; saved songs are read back through `analyses` from `store`.
     pub fn new(client: Arc<Client>, bytes: Arc<dyn ByteSource>, store: Arc<Store>, analyses: Arc<Analyses>) -> Arc<Downloader> {
+        settle_names(client.core(), &store);
         analyses.install(Box::new(StoreShelf { analyses: Arc::downgrade(&analyses), store: store.clone() }));
         Arc::new(Downloader { client, bytes, store, analyses, work: Mutex::new(Work::default()) })
     }
@@ -610,7 +625,9 @@ impl Downloader {
     fn run(&self) {
         while let Some(id) = self.take() {
             let core = self.core();
-            let result = self.fetch(&id).and_then(|()| {
+            // The writer's lock is held until the row says the song finished: a writer waiting for it then
+            // finds the row done.
+            let result = self.fetch(&id).and_then(|_writing| {
                 core.download_settle(vec![id.clone()], vec![true]).map_err(|e| (transfers::DownloadFailure::Storage, e.to_string()))
             });
             let now = nori_core::db::now_ms();
@@ -629,10 +646,11 @@ impl Downloader {
         }
     }
 
-    /// Fetches `id` whole into the store at the download quality. A broken connection is taken up at
-    /// once where it broke, until [`DOWNLOAD_TRIES`] in a row bring nothing; a refused one fails the
-    /// download until the next [`Downloader::start`].
-    fn fetch(&self, id: &ItemKey) -> Result<(), (transfers::DownloadFailure, String)> {
+    /// Fetches `id` whole into the store at the download quality, as its one writer: the writer's lock
+    /// ([`Store::download_writing`]) is returned, for the caller to hold until the row is settled. A broken
+    /// connection is taken up at once where it broke, until [`DOWNLOAD_TRIES`] in a row bring nothing; a
+    /// refused one fails the download until the next [`Downloader::start`].
+    fn fetch(&self, id: &ItemKey) -> Result<std::fs::File, (transfers::DownloadFailure, String)> {
         use transfers::DownloadFailure as Failure;
         let storage = |e: std::io::Error| (Failure::Storage, format!("Could not save the download: {e}"));
         let now = nori_core::db::now_ms();
@@ -642,7 +660,15 @@ impl Downloader {
             t.open(id, now)
         });
         let quality = core.session.settings.in_effect(|p| nori_core::stream::StreamQuality { bit_rate: p.download.bit_rate.max(0) as u32, format: p.download.format.clone() });
-        let part = self.store.download_part(id, &format!("{}{}", quality.bit_rate, quality.format));
+        let name = core.download_name(id);
+        // A session closed for another (a group opened over this profile) lets its downloads run on: the
+        // song is written by one of them, and the other takes it as done once its row says it finished.
+        // Only the row says so: a file of the same name may be another account's song.
+        let writing = self.store.download_writing(&name).map_err(storage)?;
+        if core.download_finished(id).map_err(|e| (Failure::Storage, e.to_string()))? {
+            return Ok(writing);
+        }
+        let part = self.store.download_part(&name, &format!("{}{}", quality.bit_rate, quality.format));
         let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
         let size = || match std::fs::metadata(&part) {
@@ -659,7 +685,7 @@ impl Downloader {
             let body = match self.bytes.open(&url, have) {
                 Ok(b) => b,
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
-                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return std::fs::rename(&part, self.store.download_path(id)).map_err(storage),
+                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return std::fs::rename(&part, self.store.download_path(&name)).map(|()| writing).map_err(storage),
                 Err(e) => {
                     let reason = match e {
                         OpenError::Status(401 | 407) => Failure::Authentication,
@@ -699,11 +725,11 @@ impl Downloader {
                 file.flush().map_err(storage)?;
                 #[allow(clippy::drop_non_drop, reason = "closes the file before the rename; wasm's File has no Drop")]
                 drop(file);
-                let kept = std::fs::rename(&part, self.store.download_path(id)).map_err(storage);
+                let kept = std::fs::rename(&part, self.store.download_path(&name)).map_err(storage);
                 if let Some(t) = taker.take() {
                     t.end(kept.is_ok());
                 }
-                return kept;
+                return kept.map(|()| writing);
             }
             // Progress is past what was on disk: a connection that starts over must get further.
             idle = if at > have { 0 } else { idle + 1 };
@@ -742,7 +768,7 @@ impl Shelf for StoreShelf {
     fn whole(&self, id: &ItemKey) -> Option<Whole> {
         let client = self.analyses.upgrade()?.client()?;
         if client.core().transfers().held().state(id) == transfers::HeldState::Done {
-            if let Some(p) = self.store.downloaded(id) {
+            if let Some(p) = self.store.downloaded(&client.core().download_name(id)) {
                 return Some(Whole { files: vec![p], hint: None });
             }
         }
@@ -1154,7 +1180,8 @@ impl Analyses {
         self.steps.as_ref()?.turn()
     }
 
-    pub(crate) fn client(&self) -> Option<Arc<Client>> {
+    /// The client the analyses work through now, if any.
+    pub fn client(&self) -> Option<Arc<Client>> {
         (self.client)()
     }
 

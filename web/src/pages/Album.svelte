@@ -4,7 +4,7 @@
   // opened it knew (`known`).
   import { ask, read } from "../rpc";
   import { known } from "../state/known";
-  import { reading } from "../state/library.svelte";
+  import { reading, sealed } from "../state/library.svelte";
   import { addToPlaylist, itemMark } from "../state/menus";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
@@ -21,14 +21,19 @@
 
   let { id, source }: { id: string; source?: string } = $props();
   type Disc = { disc: number; headed: boolean; title: string; songs: number[]; lines: string[] };
-  const page = reading("album", async () => {
-    const d = await read<{ album: Album; songs: Song[]; seconds: number; discs: Disc[]; quality: string | null }>({ kind: "album", id, source });
-    return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Album", d.songs.length)) as string[] };
-  });
-  // The answer while it is this page's: the page stays mounted when another album opens over it.
-  const data = $derived(page.data?.album.id === id ? page.data : undefined);
+  const page = reading(
+    "album",
+    () => ({ kind: "album", id, source }),
+    async (asked) => {
+      const d = await read<{ album: Album; songs: Song[]; seconds: number; discs: Disc[]; quality: string | null }>(asked);
+      return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Album", d.songs.length)) as string[] };
+    },
+  );
+  const data = $derived(page.data);
   // Until the album is read, what the card that opened it knew.
-  const a = $derived(data?.album ?? known("album", id));
+  const a = $derived(data?.album ?? known("album", id, { source }));
+  // Its seal, asked again once the marks move elsewhere.
+  const albumSeal = sealed("album", () => (data ? [data.album] : []));
   const songs = $derived(data?.songs ?? []);
   const label = $derived(
     data
@@ -41,10 +46,10 @@
 
 <Page back narrow sketch="Album" ready={!!a} error={page.error}>
   {#if a}
-    <Hero cover={a.cover} title={a.name} {label} item={itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, { source: a.source ?? source })} playable={!!data} onplay={(shuffle) => void player.play(songs, 0, shuffle, "Album", a.id)}>
-      {#snippet by()}{#if a.artistId}<a href={itemHref("artist", a.artistId, { source: a.source ?? source })}>{a.artist}</a>{:else}{a.artist}{/if}{/snippet}
+    <Hero cover={a.cover} title={a.name} {label} item={itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a)} playable={!!data} onplay={(shuffle) => void player.play(songs, 0, shuffle, "Album", a.id)}>
+      {#snippet by()}{#if a.artistId}<a href={itemHref("artist", a.artistId, a)}>{a.artist}</a>{:else}{a.artist}{/if}{/snippet}
       {#snippet actions()}
-        {#if !remote.jam?.guest}<Seal what="album" id={a.id} source={a.source ?? source} on={!!a.starred} />{/if}
+        {#if !remote.jam?.guest}<Seal what="album" id={a.id} source={a.source} on={albumSeal(a)} />{/if}
         {#if data}
           <PageTools tools={data.tools} {songs} />
           <button class="glyph" aria-label={W.more} title={W.more} onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>

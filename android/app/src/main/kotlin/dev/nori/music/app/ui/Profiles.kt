@@ -169,14 +169,14 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
     }
 }
 
-/** A profile in a list: its mark, what it is called and who signs in (a group's members, none when they are its name),
- * a check in the accent while it is in use. */
+/** A profile in a list: its mark, what it is called ([called]: by another name there, a group's member's) and who
+ * signs in (a group's members, none when they are its name), a check in the accent while it is in use. */
 @Composable
 fun ProfileLine(
     vm: SettingsViewModel, profile: SavedServer, active: Boolean, divider: Boolean, modifier: Modifier = Modifier,
-    detail: String? = null, onMark: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}, onClick: (() -> Unit)?,
+    called: String? = null, detail: String? = null, onMark: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}, onClick: (() -> Unit)?,
 ) {
-    val label = profileLabel(vm, profile)
+    val label = called ?: profileLabel(vm, profile)
     // A profile whose plugin doesn't run here is dimmed and says so.
     val waits by vm.profileWaits.collectAsStateWithLifecycle()
     val wait = waits[profile.id]

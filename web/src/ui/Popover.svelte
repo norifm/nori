@@ -30,6 +30,16 @@
     place = `left:${x}px;top:${y}px`;
   });
   $effect(() => menu?.querySelector<HTMLElement>("button:not(:disabled)")?.focus({ preventScroll: true }));
+  // Opened from a modal dialog: drawn inside it, the only part of the page that takes input then, and
+  // Escape closes the menu alone.
+  $effect(() => {
+    const dialog = m.at.within;
+    if (!menu || !dialog) return;
+    dialog.append(menu);
+    const kept = (e: Event) => e.preventDefault();
+    dialog.addEventListener("cancel", kept);
+    return () => dialog.removeEventListener("cancel", kept);
+  });
   const close = () => (ui.open = null);
   // The seal just pressed on: it is stamped down.
   let stamped = $state<Item>();

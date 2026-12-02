@@ -16,7 +16,7 @@
   import { route, href } from "../state/route.svelte";
   import { refreshTheme, worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
-  import type { GroupMembers, MusicFolderSwitch, Profile, ProfileIcon, Profiles, SettingRow, SettingsSection } from "../state/types";
+  import type { GroupMembers, Member, MusicFolderSwitch, Profile, ProfileIcon, Profiles, SettingRow, SettingsSection } from "../state/types";
   import { W } from "../words";
   import About from "../ui/About.svelte";
   import AddProfile from "../ui/AddProfile.svelte";
@@ -32,7 +32,7 @@
 
   const glyphs: Record<string, string> = { Playing: "play", Sound: "control-slider", Look: "palette", Lyrics: "quote-message", Library: "album-list", Data: "cloud-download", Servers: "server", Plugins: "view-grid", About: "info-circle" };
   let rev = $state(0);
-  const page = reading("settings", async () => {
+  const page = reading("settings", () => "settings", async () => {
     void rev;
     void ui.profilesRev;
     const names = JSON.parse(await ask<string>("settings_pages")) as string[];
@@ -83,7 +83,7 @@
     if (group && !group.adding) membersDialog?.showModal();
   });
 
-  const memberDetail = (p: Profile) => p.user || (p.kind === "local" ? W.local : p.host || W.subsonic);
+  const memberDetail = (m: Member) => m.under ?? (m.noUser ? W.noUser(m.kind) : "");
 
   /** Opens group `id`'s members (`adding`: its picker of profiles to add). */
   async function openGroup(id: string, adding = false) {
@@ -93,7 +93,8 @@
 
   /** A change to group `id`'s members (`call`, the worker's): the group reads again, open where it was. */
   async function memberChange(id: string, call: string, ...args: unknown[]) {
-    await ask(call, id, ...args);
+    // The group in use opens again with its members as they are now; one that does not shows why.
+    if (!(await ui.opening(() => ask(call, id, ...args)))) return;
     opened();
     await openGroup(id);
   }
@@ -114,14 +115,16 @@
     void folder.opened();
   }
   async function open(p: Profile) {
-    await ask("profile_open", p.id);
-    opened();
+    if (await ui.opening(() => ask("profile_open", p.id))) opened();
   }
   async function remove(p: Profile) {
     if (!(await ui.confirm(W.removeProfileTitle(named(p)), W.removeProfileLine, W.remove))) return;
-    // None left: the next start signs in.
-    if (!(await ask<boolean>("profile_remove", p.id))) return signedOut();
-    if (p.on) opened();
+    // None left: the next start signs in. A profile opened by the removal (the next one, or the group
+    // open without the member removed) is another library.
+    let left = "";
+    if (!(await ui.opening(async () => (left = await ask<string>("profile_remove", p.id))))) return;
+    if (left === "None") return signedOut();
+    if (left === "Opened") opened();
     else ui.profilesRev++;
   }
   const menu = (e: MouseEvent, p: Profile) =>
@@ -264,7 +267,7 @@
           {#each g.data.members as s, i (s.id)}
             <div class="group-row" data-member={s.id}>
               <ProfileMark icon={s.icon} letter={s.letter} kind={s.kind} />
-              <span class="words"><span>{named(s)}</span><span class="sub">{memberDetail(s)}</span></span>
+              <span class="words"><span>{s.called || named(s)}</span>{#if memberDetail(s)}<span class="sub">{memberDetail(s)}</span>{/if}</span>
               <button
                 class="glyph"
                 aria-label={W.more}

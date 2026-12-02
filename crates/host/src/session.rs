@@ -27,7 +27,7 @@ use nori_core::{Core, CoreError, IngestStats, ItemKey, Keyed, PageOrigin, Song};
 use nori_covers::loader::{Config as CoverConfig, Loader, Shown, Ticket};
 use nori_covers::memory::Image;
 use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, Measurer};
-use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, OpenError, State, Store};
+use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store};
 use nori_look::cover::CoverColours;
 
 use nori_core::remote::{Press, Reach};
@@ -158,6 +158,10 @@ pub trait Net: Transport + ByteSource {}
 
 impl<T: Transport + ByteSource> Net for T {}
 
+/// A group member's own door to the network, by the member's id, where the platform's HTTP keeps one for
+/// each (nori-http: its proxy, headers and TLS); None: the member goes out as the group does.
+pub type MemberNet = Arc<dyn Fn(&str) -> Option<Arc<dyn Transport>> + Send + Sync>;
+
 /// Audio bytes over HTTP: refused when offline, requests counted.
 pub struct Audio {
     http: Arc<dyn Net>,
@@ -172,11 +176,11 @@ impl Audio {
 }
 
 impl ByteSource for Audio {
-    fn open(&self, url: &str, from: u64) -> Result<Body, OpenError> {
+    fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
         self.open_cancellable(url, None, from, &Cancel::new())
     }
 
-    fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
+    fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, nori_engine::OpenError> {
         if self.offline {
             return Err("offline".into());
         }
@@ -184,7 +188,7 @@ impl ByteSource for Audio {
         self.http.open_cancellable(url, key, from, cancel)
     }
 
-    fn open_part(&self, url: &str, key: Option<&str>, from: u64, end: u64, cancel: &Cancel) -> Result<Body, OpenError> {
+    fn open_part(&self, url: &str, key: Option<&str>, from: u64, end: u64, cancel: &Cancel) -> Result<Body, nori_engine::OpenError> {
         if self.offline {
             return Err("offline".into());
         }
@@ -256,6 +260,8 @@ pub struct Open<'a> {
     pub queue: Arc<nori_core::queue::Session>,
     pub data: &'a Path,
     pub http: Arc<dyn Net>,
+    /// Each member's own door, for a group ([`MemberNet`]).
+    pub member_net: MemberNet,
     pub profile: SavedServer,
     /// The sound card. The client built it and owns its device volume.
     pub output: Box<dyn AudioOutput>,
@@ -385,16 +391,58 @@ fn forget_guest_rows(db: String, profile: &str) {
     }
 }
 
+/// Why a session did not open: its profile's rows could not be opened (the database), its profile could
+/// not be set up (the server), or something else. Each says what went wrong in English, for a log or a
+/// client that shows it as it is; [`OpenError::unopened`] is what a client words.
+#[derive(Debug)]
+pub enum OpenError {
+    Database(nori_core::CoreError),
+    Server(nori_core::CoreError),
+    Other(String),
+}
+
+impl OpenError {
+    /// Why the profile did not open, as far as the core can name it.
+    pub fn unopened(&self) -> nori_core::Unopened {
+        match self {
+            OpenError::Database(e) | OpenError::Server(e) => e.unopened(),
+            OpenError::Other(_) => nori_core::Unopened::Other,
+        }
+    }
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            OpenError::Database(e) => write!(f, "the database: {e}"),
+            OpenError::Server(e) => write!(f, "the server: {e}"),
+            OpenError::Other(said) => f.write_str(said),
+        }
+    }
+}
+
+impl From<String> for OpenError {
+    fn from(said: String) -> OpenError {
+        OpenError::Other(said)
+    }
+}
+
+impl From<OpenError> for String {
+    fn from(e: OpenError) -> String {
+        e.to_string()
+    }
+}
+
 impl Session {
     /// Opens the profile without touching the network, so an unreachable server still opens with what
     /// is stored; [`Handle::check`] reports reachability.
-    pub fn open(o: Open) -> Result<Session, String> {
+    pub fn open(o: Open) -> Result<Session, OpenError> {
         Self::open_with(o, false, |library, app, queue, output, config, events| Engine::start(library, app, queue, output, None, config, events))
     }
 
     /// [`Session::open`] with the engine on the caller's thread, for a platform without threads (the web):
     /// the caller turns the [`Driven`] whenever `wake` is called and once the time it asks for has passed.
-    pub fn open_driven(o: Open, wake: impl Fn() + Send + Sync + Clone + 'static) -> Result<(Session, Driven), String> {
+    pub fn open_driven(o: Open, wake: impl Fn() + Send + Sync + Clone + 'static) -> Result<(Session, Driven), OpenError> {
         let mut driven = None;
         let s = Self::open_with(o, true, |library, app, queue, output, config, events| {
             let analyses = library.analyses.clone();
@@ -408,24 +456,25 @@ impl Session {
     }
 
     #[cfg(test)]
-    fn open_on<C: nori_engine::Clock + Sync>(o: Open, clock: C) -> Result<Session, String> {
+    fn open_on<C: nori_engine::Clock + Sync>(o: Open, clock: C) -> Result<Session, OpenError> {
         Self::open_with(o, false, |library, app, queue, output, config, events| Engine::start_on(library, app, queue, output, None, config, clock, events))
     }
 
     /// `turns`: the caller drives the engine, so songs are measured on its turns, not threads.
-    fn open_with(o: Open, turns: bool, start: impl FnOnce(CoreLibrary, CoreApp, CoreQueue, Box<dyn AudioOutput>, Config, Events) -> Engine) -> Result<Session, String> {
+    fn open_with(o: Open, turns: bool, start: impl FnOnce(CoreLibrary, CoreApp, CoreQueue, Box<dyn AudioOutput>, Config, Events) -> Engine) -> Result<Session, OpenError> {
         let db = db_path(o.data);
         forget_left_guests(&o.queue.settings, &o.profile.id, &db);
-        let core = Core::new(db.clone(), nori_core::settings::server_db_id(&o.profile.id), o.queue.clone()).map_err(|e| format!("the database: {e}"))?;
+        let core = Core::new(db.clone(), nori_core::settings::server_db_id(&o.profile.id), o.queue.clone()).map_err(OpenError::Database)?;
         core.use_kinds(o.kinds.clone());
         let transport: Arc<dyn Transport> = if o.offline { Arc::new(Offline) } else { o.http.clone() };
         o.kinds.set_transport(transport.clone());
-        core.configure_profile(o.profile.clone()).map_err(|e| format!("the server: {e}"))?;
+        core.configure_profile(o.profile.clone()).map_err(OpenError::Server)?;
         let cover_net = CoverNet::over(o.http.clone());
         // A source that can't open here (its plugin off) is left out until the profile opens again.
         let servers = o.queue.settings.prefs(|p| p.servers.clone());
         for source in nori_core::settings::group_members(servers, o.profile.clone()) {
-            if let Err(e) = core.open_source(db.clone(), source, transport.clone(), cover_net.clone()) {
+            let own = (o.member_net)(&source.id).filter(|_| !o.offline).unwrap_or_else(|| transport.clone());
+            if let Err(e) = core.open_source(db.clone(), source, own, cover_net.clone()) {
                 nori_core::alog::info(&format!("a source of the profile did not open: {e}"));
             }
         }
@@ -618,8 +667,9 @@ impl Handle {
         }
     }
 
-    /// Pings the server in the background, fills an empty offline index and flushes pending writes; a
-    /// library read from files is read again, offline too.
+    /// Pings the server in the background, fills an empty offline index, flushes pending writes and asks
+    /// again for the favourites the restored queue's seals still wait for; a library read from files is
+    /// read again, offline too.
     pub fn check(&self) {
         let rescans = self.core.any_rescans();
         if rescans {
@@ -638,6 +688,9 @@ impl Handle {
                 me.sync();
             }
             let _ = me.client.flush_pending().await;
+            if ok {
+                me.client.clone().queue_favourites_missed(me.hearts()).await;
+            }
         });
     }
 
@@ -912,7 +965,7 @@ impl Handle {
         #[cfg(feature = "desktop")]
         self.player_shown(seen);
         if !seen {
-            self.core.session.settings.checkpoint();
+            self.core.session.settings.clone().checkpoint();
         }
         if seen {
             self.sync_kept(nori_core::transfers::KeptCheck::Shown);
@@ -1183,9 +1236,11 @@ impl Handle {
 
     /// Deletes a download from disk.
     pub fn download_remove(&self, id: &ItemKey) {
+        // Its row names the file: read before the row goes.
+        let name = self.core.download_name(id);
         let _ = self.core.download_remove(id.clone());
         if let Some(store) = &self.store {
-            let _ = std::fs::remove_file(store.download_path(id));
+            let _ = std::fs::remove_file(store.download_path(&name));
         }
     }
 
@@ -1371,8 +1426,12 @@ impl Handle {
         }))
     }
 
-    /// Searches the offline index for the typed text.
+    /// Searches the offline index for the typed text; working offline, that is the whole answer
+    /// ([`Handle::search_server`] asks no server).
     pub fn search_typed(&self, text: &str) -> SearchView {
+        if self.offline {
+            return self.search.typed_offline(self.core.clone(), text.to_string());
+        }
         self.search.typed_with_index(self.core.clone(), text.to_string())
     }
 
@@ -2017,6 +2076,7 @@ pub(crate) fn test_open<'a>(queue: Arc<nori_core::queue::Session>, data: &'a Pat
         queue,
         data,
         http: nori_http::Http::new(),
+        member_net: Arc::new(|_: &str| None),
         profile,
         kinds: nori_core::providers::Kinds::builtin(),
         output,
@@ -2115,6 +2175,17 @@ mod tests {
         assert_eq!(alone("hidden.db"), 1);
     }
 
+    /// Working offline no server is asked, so the index's answer ends the search.
+    #[test]
+    fn an_offline_search_ends_with_the_indexs_answer() {
+        use nori_core::search::SearchShown;
+        let dir = nori_testdir::TempDir::new("host-offline-search");
+        let queue = Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
+        let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
+        let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        assert!(matches!(s.search_typed("orchard").answer, SearchShown::NothingFound), "not asking a server it never asks");
+    }
+
     #[test]
     fn a_page_shuffle_starts_a_fresh_shuffled_queue() {
         let dir = nori_testdir::TempDir::new("host-page-shuffle");
@@ -2149,13 +2220,11 @@ mod tests {
         s.close();
     }
 
-    /// A group opens with the members it lists that are saved; its queue stays its own, each song in it
-    /// saying which member it comes from.
-    #[test]
-    fn a_group_opens_with_its_members() {
-        let dir = nori_testdir::TempDir::new("host-sources");
+    /// Saved under `data`: the group "home" of nd1 (at http://own), nd2 (at http://other) and a member
+    /// not saved, in use; the queue session over them, and the group.
+    fn saved_group(data: &Path) -> (Arc<nori_core::queue::Session>, SavedServer) {
         let settings = nori_core::settings_store::Settings::new();
-        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        let mut prefs = settings.open(&db_path(data)).unwrap();
         prefs.remote_control = false;
         let home = SavedServer { id: "home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["nd1".into(), "nd2".into(), "missing".into()], ..Default::default() };
         let own = SavedServer { id: "nd1".into(), url: "http://own".into(), user: "ann".into(), ..Default::default() };
@@ -2163,7 +2232,15 @@ mod tests {
         prefs.servers = vec![home.clone(), own, other];
         prefs.active_server_id = "home".into();
         settings.put(prefs);
-        let queue = Arc::new(nori_core::queue::Session::new(settings));
+        (Arc::new(nori_core::queue::Session::new(settings)), home)
+    }
+
+    /// A group opens with the members it lists that are saved; its queue stays its own, each song in it
+    /// saying which member it comes from.
+    #[test]
+    fn a_group_opens_with_its_members() {
+        let dir = nori_testdir::TempDir::new("host-sources");
+        let (queue, home) = saved_group(dir.path());
         let open = || Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), home.clone(), Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
         let s = open();
         assert!(s.client.in_source(&Some("nd2".into())).is_ok());
@@ -2177,6 +2254,61 @@ mod tests {
         let (a, b) = (ItemKey { source: Some("nd1".into()), id: "a".into() }, ItemKey { source: Some("nd2".into()), id: "b".into() });
         assert_eq!(s.core.session.playlist(|p| p.ids().to_vec()), [a, b.clone()], "kept with the group's queue");
         assert!(s.core.session.song(&b).is_some() && s.core.session.song(&ItemKey::own("b")).is_none(), "b is nd2's");
+        s.close();
+    }
+
+    /// The URLs asked of it; every request answered with an empty page, every song refused.
+    #[derive(Default)]
+    struct Asked(parking_lot::Mutex<Vec<String>>);
+
+    impl Asked {
+        /// How many of the URLs asked start with `prefix`.
+        fn of(&self, prefix: &str) -> usize {
+            self.0.lock().iter().filter(|url| url.starts_with(prefix)).count()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for Asked {
+        async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+            self.0.lock().push(url);
+            Ok(TransportResponse { status: 200, body: br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#.to_vec(), headers: Vec::new() })
+        }
+
+        async fn send(&self, e: Exchange) -> Result<TransportResponse, TransportError> {
+            self.get(e.url, e.timeout_ms).await
+        }
+
+        fn address_changed(&self) {}
+
+        fn network(&self) -> nori_core::transport::Network {
+            nori_core::transport::Network::Unmetered
+        }
+    }
+
+    impl ByteSource for Asked {
+        fn open(&self, url: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
+            self.0.lock().push(url.into());
+            Err("refused".into())
+        }
+    }
+
+    /// A group's member reads through its own door where the platform keeps one, and through the group's
+    /// where it keeps none.
+    #[test]
+    fn a_groups_members_read_through_their_own_doors() {
+        let dir = nori_testdir::TempDir::new("host-member-doors");
+        let (queue, home) = saved_group(dir.path());
+        let (group, door) = (Arc::new(Asked::default()), Arc::new(Asked::default()));
+        let doors = door.clone();
+        let member_net: MemberNet = Arc::new(move |id: &str| (id == "nd1").then(|| doors.clone() as Arc<dyn Transport>));
+        let s = Session::open(Open { http: group.clone(), member_net, ..test_open(queue, dir.path(), home, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        for member in ["nd1", "nd2"] {
+            let _ = block_on(s.client.in_source(&Some(member.into())).unwrap().read_now(Read::GenreList));
+        }
+        let genres = |at: &str| format!("http://{at}/rest/getGenres");
+        assert_eq!((door.of(&genres("own")), group.of(&genres("own"))), (1, 0), "nd1's through its door");
+        assert_eq!((door.of(&genres("other")), group.of(&genres("other"))), (0, 1), "nd2's through the group's");
         s.close();
     }
 

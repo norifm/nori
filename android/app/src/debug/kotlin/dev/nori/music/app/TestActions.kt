@@ -98,7 +98,7 @@ object TestActions {
         }
         val r = testRef(ref)
         val songs = songsOf(nori, r)
-        val from = (r as? TestRef.Album)?.let { dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.ALBUM, it.id) }
+        val from = (r as? TestRef.Album)?.let { dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.ALBUM, it.id.substringBefore('@')) }
         if (songs.isNotEmpty()) nori.player.play(songs, 0, from = from)
     }
 
@@ -121,9 +121,23 @@ object TestActions {
                 settings.groupUi(id)?.group?.takeIf { it.id != settings.prefs.value.activeServerId }?.let(settings::switchServer)
                 return@attempt
             }
+            // "signin <url>|<user>|<password>|<name>: <value>": the bridge's login with that header in the profile's
+            // headers, sent with every request to its server (as a reverse proxy asking for a token wants).
+            "signin" -> {
+                val (url, user, password, header) = ref.split('|')
+                settings.add.first { it.send !is dev.nori.music.ffi.AddSend.Sending }
+                settings.login(settings.newProfile().copy(url = url, user = user, password = password, headers = mapOf(header.substringBefore(':').trim() to header.substringAfter(':').trim())))
+                return@attempt
+            }
             // "forget <name or user>": every saved profile so named or signed in as that user goes, as its Remove does.
             "forget" -> {
                 settings.prefs.value.servers.filter { it.name == ref || it.user == ref }.forEach { settings.removeServer(it.id) }
+                return@attempt
+            }
+            // "use <name or user>": the saved profile so named or signed in as that user in use, as its row in the
+            // profile switcher puts it, without asking the server as a login does.
+            "use" -> {
+                settings.prefs.value.servers.firstOrNull { it.name == ref || it.user == ref }?.let(settings::switchServer)
                 return@attempt
             }
             "widgetalbums" -> {
@@ -253,10 +267,10 @@ object TestActions {
     /**
      * What a test reference plays. Never a provider song: asking the server for an `ext-` item makes
      * octo-fiesta fetch it, so the test tools pass over them, even inside an album that mixes them in.
-     * "song:<id>@<user>" is the song of the group member signed in as <user>.
+     * "song:<id>@<user>" and "album:<id>@<user>" are of the group member signed in as <user>.
      */
     private suspend fun songsOf(nori: Nori, ref: TestRef): List<Song> = when (ref) {
-        is TestRef.Album -> nori.library.album(ref.id, null).first().songs.filterNot { it.id.startsWith("ext-") }
+        is TestRef.Album -> nori.library.album(ref.id.substringBefore('@'), memberSignedInAs(nori, ref.id.substringAfter('@', ""))).first().songs.filterNot { it.id.startsWith("ext-") }
         is TestRef.Song -> listOfNotNull(nori.library.song(dev.nori.music.ffi.model.ItemKey(memberSignedInAs(nori, ref.id.substringAfter('@', "")), ref.id.substringBefore('@')))).filterNot { it.id.startsWith("ext-") }
         is TestRef.Search -> nori.library.search(ref.text).songs.filterNot { it.id.startsWith("ext-") }.take(1)
         // Straight from what is already on the device: the only way to start playback with the

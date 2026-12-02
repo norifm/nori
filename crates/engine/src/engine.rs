@@ -1587,11 +1587,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.p.sink.track.release();
     }
 
-    /// After the output was let go, opens the song again where it was.
-    fn reopen(&mut self) {
-        if let Some(p) = self.parked.take_if(|p| !p.is_chosen()) {
-            self.jump(p.at, p.ms);
-        }
+    /// After the output was let go, opens the song again where it was; false when it was not let go.
+    fn reopen(&mut self) -> bool {
+        let Some(p) = self.parked.take_if(|p| !p.is_chosen()) else { return false };
+        self.jump(p.at, p.ms);
+        true
     }
 
     /// A turn panicked: reported, and the song opened again from scratch ([`Worker::start_again`]);
@@ -2481,14 +2481,16 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.jump(p.at, p.ms);
             return self.resume();
         }
-        self.reopen();
+        let reopened = self.reopen();
         if self.offloading() {
             if self.state() == State::Ended {
                 self.jump(self.p.queue.read(|q| q.current()).unwrap_or(0), 0);
             }
         } else if let Some(i) = self.p.stopped_at() {
-            // Stopped at a failing song: try it again.
-            self.jump(i, 0);
+            // Stopped at a failing song: try it again, unless opening the place again just did.
+            if !reopened {
+                self.jump(i, 0);
+            }
         } else if self.p.current().is_none() || self.state() == State::Ended {
             if self.p.queue.read(|q| q.is_empty()) {
                 return;

@@ -9,6 +9,7 @@
   import { itemMark, songMenu } from "../state/menus";
   import { go, goItem, route, searchFor } from "../state/route.svelte";
   import { pointer } from "../state/ui.svelte";
+  import { sources } from "../state/sources.svelte";
   import { player } from "../state/player.svelte";
   import { remember, search, typed, type Kind, type Line } from "../state/search.svelte";
   import { W } from "../words";
@@ -62,7 +63,7 @@
       }
       case "playlist": {
         const p = f.playlists[l.at];
-        return itemMark("playlist", p.id, { title: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover }, p, !!p.editable);
+        return itemMark("playlist", p.id, { title: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover }, p, !!p.editable, search.profile);
       }
       default:
         return {};
@@ -73,7 +74,7 @@
   function lineMenu(e: MouseEvent, l: Line) {
     if (l.line !== "song" || !found) return;
     e.preventDefault();
-    void songMenu(found.songs[l.at], pointer(e), { play: () => choose(l) });
+    void songMenu(found.songs[l.at], pointer(e), { play: () => choose(l), searched: true });
   }
 
   function choose(l: Line) {
@@ -162,16 +163,16 @@
           <div class="res" class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => walk(i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
             {#if l.line === "artist"}
               {@const a = found.artists[l.at]}
-              <span class="art"><Cover src={a.cover} round fallback="user" /></span><span class="words"><span class="clip">{a.name}</span></span>
+              <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span></span>
             {:else if l.line === "album"}
               {@const a = found.albums[l.at]}
-              <span class="art"><Cover src={a.cover} radius="var(--inner-art)" fallback="compact-disc" /></span><span class="words"><span class="clip">{a.name}</span><span class="sub clip">{a.artist}</span></span>
+              <span class="art"><Cover src={a.cover} radius="var(--inner-art)" fallback="compact-disc" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span><span class="sub clip">{a.artist}</span></span>
             {:else if l.line === "playlist"}
               {@const p = found.playlists[l.at]}
-              <span class="art"><Cover src={p.cover} radius="var(--inner-art)" fallback="playlist" /></span><span class="words"><span class="clip">{p.name}</span><span class="sub clip">{p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}</span></span>
+              <span class="art"><Cover src={p.cover} radius="var(--inner-art)" fallback="playlist" mark={sources.mark(p)} /></span><span class="words"><span class="clip">{p.name}</span><span class="sub clip">{p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}</span></span>
             {:else if l.line === "song"}
               {@const s = found.songs[l.at]}
-              <span class="art"><Cover src={s.cover} radius="var(--inner-art)" /></span><span class="words"><span class="clip">{s.title}</span><span class="sub clip">{s.artist}</span></span>
+              <span class="art"><Cover src={s.cover} radius="var(--inner-art)" mark={sources.mark(s)} /></span><span class="words"><span class="clip">{s.title}</span><span class="sub clip">{s.artist}</span></span>
               <Icon name="play-solid" />
             {:else}
               <span class="words"><span class="clip">{W.moreResults}</span></span><Icon name="nav-arrow-right" />

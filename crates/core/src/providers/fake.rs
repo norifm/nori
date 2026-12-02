@@ -88,7 +88,7 @@ impl Provider for Fake {
         kind == Starrable::Song
     }
 
-    async fn read(&self, _: &Client, read: Read) -> NetResult<Option<Answer>> {
+    async fn read(&self, c: &Client, read: Read) -> NetResult<Option<Answer>> {
         if *self.offline.lock() {
             return Err(crate::transport::NetError::Transport { kind: crate::transport::FailureKind::Connect, detail: None });
         }
@@ -123,6 +123,13 @@ impl Provider for Fake {
             Read::AlbumList { size, offset, .. } => {
                 let album = |id: &str, name: &str| crate::Album { id: id.into(), name: name.into(), artist: "Fay".into(), ..Default::default() };
                 Some(Page::Albums { v: [album("f-b", "Bravo"), album("f-al", "Fakes")].into_iter().skip(offset.max(0) as usize).take(size.max(0) as usize).collect() })
+            }
+            // Its one genre, Fakery: its album's songs, a page at a time.
+            Read::SongsByGenre { genre, count, offset } if genre == "Fakery" => Some(Page::Songs { v: album_songs().into_iter().skip(offset.max(0) as usize).take(count.max(0) as usize).collect() }),
+            // Wide: more songs than one page of a hundred, each account's its own, a page at a time.
+            Read::SongsByGenre { genre, count, offset } if genre == "Wide" => {
+                let song = |n: usize| crate::Song { id: format!("w-{n}"), title: format!("{} {n}", c.core.id), artist: "Fay".into(), genre: Some("Wide".into()), duration: 100, ..Default::default() };
+                Some(Page::Songs { v: (0..WIDE).map(song).skip(offset.max(0) as usize).take(count.max(0) as usize).collect() })
             }
             // Its own playlist names no owner; one it follows names who made it.
             Read::PlaylistList => {
@@ -243,6 +250,9 @@ impl ResolveStream for Opens {
 
 /// A client over the fake provider, as a profile's other source `id` in the database at `db` (empty: one
 /// in memory).
+/// How many songs each account has in genre Wide.
+pub(crate) const WIDE: usize = 150;
+
 pub(crate) fn source(db: String, id: &str) -> Arc<Client> {
     tests::fake_in(db, id).0
 }

@@ -70,6 +70,9 @@ object Covers {
 class Library(
     private val coreOf: () -> Core,
     private val clientOf: () -> Client,
+    /** The core and the client when the profile is open, else null, for the main thread ([dev.nori.music.Nori.coreNow]). */
+    private val coreNow: () -> Core?,
+    private val clientNow: () -> Client?,
     /** What a playlist write changed in the playlists kept downloaded, for the downloads to do. */
     private val keptChanged: (dev.nori.music.ffi.transfers.KeptChange) -> Unit,
 ) {
@@ -87,26 +90,36 @@ class Library(
 
     /**
      * Whether song [key] shows sealed as the core has it (`starred_in`): this session's mark, else its
-     * [record], the favourites its source listed and those kept here. It takes a lock in the core, no I/O.
+     * [record], the favourites its source listed and those kept here. It takes a lock in the core, no I/O;
+     * the [record] while the profile is not open.
      */
-    fun songStarred(key: ItemKey, record: Boolean): Boolean = core.starredIn(key.source, Starrable.SONG, key.id, record)
+    fun songStarred(key: ItemKey, record: Boolean): Boolean =
+        coreNow()?.let { c -> dev.nori.music.logged("seal") { c.starredIn(key.source, Starrable.SONG, key.id, record) } } ?: record
 
     /**
      * Whether each of [items] of [kind] shows sealed, as the core has it (`Core::seals`): a whole list in
-     * one call, asked again whenever [starsVersion] moves. It takes locks in the core, no I/O.
+     * one call, asked again whenever [starsVersion] moves. It takes locks in the core, no I/O. Each as its
+     * record says while the profile does not open.
      */
-    suspend fun seals(kind: StarKind, items: List<SealAsk>): List<Boolean> = withContext(Dispatchers.IO) { core.seals(kind.target, items) }
+    suspend fun seals(kind: StarKind, items: List<SealAsk>): List<Boolean> = withContext(Dispatchers.IO) {
+        dev.nori.music.logged("seals") { core.seals(kind.target, items) } ?: items.map { it.record }
+    }
 
     /**
      * A queue restored from the session before holds its songs' seals as they were when queued: the core
      * asks each source for its favourites and corrects the records of the songs sealed or unsealed elsewhere
      * since (`Client::queue_favourites`); once they are read, the seals are asked again.
      */
-    suspend fun queueFavourites() {
-        val shown = object : StarsShown {
-            override fun moved() = marksMoved()
-        }
-        withContext(Dispatchers.IO) { client.queueFavourites(shown) }
+    suspend fun queueFavourites() = withContext(Dispatchers.IO) { client.queueFavourites(sealsMoved) }
+
+    /**
+     * [queueFavourites] of the sources that could not be reached then, as the network comes back
+     * (`Client::queue_favourites_missed`): nothing is asked when all had answered.
+     */
+    suspend fun queueFavouritesMissed() = withContext(Dispatchers.IO) { client.queueFavouritesMissed(sealsMoved) }
+
+    private val sealsMoved = object : StarsShown {
+        override fun moved() = marksMoved()
     }
     /** Bumped on every star change, so the seals shown and one-shot reads (the favourites list) are asked again. */
     private val _starsVersion = MutableStateFlow(0)
@@ -315,8 +328,10 @@ class Library(
     suspend fun homeKept(rows: List<dev.nori.music.ffi.settings.HomeRow>, mixes: Boolean): dev.nori.music.ffi.HomeKept =
         withContext(Dispatchers.IO) { lifted { client.homeKept(rows, mixes) } }
 
-    /** [offer] was taken or turned down: the same queue is not offered again. */
-    fun queueOfferDone(offer: dev.nori.music.ffi.library.QueueOffer) = client.queueOfferDone(offer)
+    /** [offer] was taken or turned down: the same queue is not offered again. Main thread: nothing while the profile is not open. */
+    fun queueOfferDone(offer: dev.nori.music.ffi.library.QueueOffer) {
+        clientNow()?.let { c -> dev.nori.music.logged("queue offer done") { c.queueOfferDone(offer) } }
+    }
 
     /** Song [key], asked of its source. */
     suspend fun song(key: ItemKey): Song? = withContext(Dispatchers.IO) { (lifted { client.readNowIn(key.source, Read.SongById(key.id)) } as Page.OneSong).v }
@@ -446,16 +461,16 @@ class Library(
      * only appends its id and size, which is cheaper than any crossing into the core would be. A cover of
      * another source names it after the rules' source mark and takes that source's prefix. A provider
      * without a prefix, and a cover that is an address already, are sized by the core (`cover_address`).
-     * Twin: CoreTwins.kt.
+     * Null while the profile is not open: this never opens it. Twin: CoreTwins.kt.
      */
     fun coverUrl(id: String?, size: Int): String? {
         if (id == null) return null
-        val form = coverForm ?: core.let { c ->
-            CoverForm(c.coverPrefixes().associate { it.source to it.prefix?.plus(Covers.rules.idParam) })
+        val form = coverForm ?: (coreNow() ?: return null).let { c ->
+            CoverForm((dev.nori.music.logged("cover prefixes") { c.coverPrefixes() } ?: return null).associate { it.source to it.prefix?.plus(Covers.rules.idParam) })
         }.also { coverForm = it }
         val mark = id.indexOf(Covers.rules.sourceMark)
         val source = if (mark < 0) null else id.substring(mark + Covers.rules.sourceMark.length)
-        val prefix = form.prefixes[source] ?: return core.coverAddress(id, size.toUInt())
+        val prefix = form.prefixes[source] ?: return coreNow()?.let { c -> dev.nori.music.logged("cover address") { c.coverAddress(id, size.toUInt()) } }
         return prefix + android.net.Uri.encode(if (mark < 0) id else id.substring(0, mark)) + Covers.rules.sizeParam + size
     }
 

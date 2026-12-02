@@ -269,11 +269,14 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** Whether the profile in use is a jam guest's: songs picked are asked of the host, and nothing plays here. */
     fun isGuest() = nori.settings.value.server?.apiKey?.let { isGuestKey(it) } == true
 
-    /** Whether the profile in use asks for a remote at all (`ProfileRules.remote`). */
-    private fun wanted(): Boolean {
+    /** Whether the settings ask for a remote: read on the main thread, which never waits for the rules ([wanted]). */
+    private fun asked(): Boolean {
         val p = nori.settings.effective.value
-        return p.server != null && nori.rules.remote && (p.remoteControl || isGuest())
+        return p.server != null && (p.remoteControl || isGuest())
     }
+
+    /** Whether the profile in use asks for a remote at all (`ProfileRules.remote`). Off the main thread: the rules may wait for the plugins to open. */
+    private fun wanted(): Boolean = asked() && nori.rules.remote
 
     private fun drop() {
         remote?.stop()
@@ -285,8 +288,8 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** Whether the playback service is up: the device is controllable then, while remote control is on. */
     fun serve(on: Boolean) {
         serving = on
-        // Nothing built and nothing wanted: the worker thread is not started.
-        if (remote == null && !wanted()) return
+        // Nothing built and nothing asked for: the worker thread is not started.
+        if (remote == null && !asked()) return
         work {
             // As it stands when the worker gets to it: a later word said meanwhile is the one kept.
             // A guest's phone is no device of the host's account to control.
@@ -320,7 +323,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
     /** Whether the app is on screen; see [sight]. Main thread. */
     fun appShown(on: Boolean) {
         appShown = on
-        if (remote == null && (!on || !wanted())) return
+        if (remote == null && (!on || !asked())) return
         work {
             val r = if (on) current() else remote
             r?.sight(sight())

@@ -82,7 +82,7 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
     /** Asks the service what this app has paid: when the page opens and after a payment. */
     fun refresh() {
         viewModelScope.launch {
-            runCatching { lifted { nori.client.supportRefresh() } }.onSuccess { c -> logged("support paid") { c?.let(nori.settings::took) } }
+            runCatching { lifted { client().supportRefresh() } }.onSuccess { c -> logged("support paid") { c?.let(nori.settings::took) } }
         }
     }
 
@@ -93,7 +93,7 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
         if (_paying.value == Paying.Starting) return
         _paying.value = Paying.Starting
         viewModelScope.launch {
-            _paying.value = runCatching { lifted { nori.client.supportStart(c.currency.code, amount, c.cadence, PayIn.APP, southern) } }.fold(
+            _paying.value = runCatching { lifted { client().supportStart(c.currency.code, amount, c.cadence, PayIn.APP, southern) } }.fold(
                 { s -> logged("support paid") { s.change?.let(nori.settings::took) }; Paying.Take(s.payment, c.currency.code) },
                 { e -> Paying.Failed(e.said ?: e.javaClass.simpleName, (e as? dev.nori.music.net.HttpStatusException)?.status == 409) },
             )
@@ -109,20 +109,20 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
     /** Stripe's page for the monthly payment's card and receipts, for [open]. */
     fun manage(open: (String) -> Unit) {
         viewModelScope.launch {
-            runCatching { lifted { nori.client.supportManage() } }.onSuccess(open).onFailure(::failed)
+            runCatching { lifted { client().supportManage() } }.onSuccess(open).onFailure(::failed)
         }
     }
 
     /** Stops the monthly payment at the end of the month paid for. */
     fun stop() = ask {
-        val s = lifted { nori.client.supportStop() }
+        val s = lifted { client().supportStop() }
         s.change?.let(nori.settings::took)
         _thanked.value = s.months.toInt()
     }
 
     /** Keeps a monthly payment set to stop going. */
     fun keep() = ask {
-        lifted { nori.client.supportKeep() }?.let(nori.settings::took)
+        lifted { client().supportKeep() }?.let(nori.settings::took)
         _thanked.value = null
     }
 

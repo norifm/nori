@@ -13,11 +13,17 @@
   let more = $state<Song[]>([]);
   let next = $state<Place | null>(null);
   let asking = false;
-  const page = reading("history", async () => {
+  const page = reading("history", () => "history", async () => {
     const p = await read<{ songs: Song[]; next: Place | null }>({ kind: "history", after: null });
     more = [];
     next = p.next;
     return p.songs ?? [];
+  });
+  // Another profile's pages read on go with it.
+  $effect.pre(() => {
+    void library.opened;
+    more = [];
+    next = null;
   });
   const songs = $derived([...(page.data ?? []), ...more]);
 

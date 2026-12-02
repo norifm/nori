@@ -4,17 +4,21 @@
   // elsewhere asks for the server's address. An install with no profile yet welcomes first (the core's
   // `WelcomeFlow`): one source picked signs in on its own page, several are listed, each with its own (a
   // server's form, or a folder asked for); once its first profile is in, it asks its questions over the app.
-  import { ask, boot, facts, onMovedAway, playerSoon, takeOver } from "../rpc";
+  import { ask, boot, facts, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
-  import { drawn } from "../state/library.svelte";
+  import { drawn, library } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { refreshTheme } from "../state/theme.svelte";
-  import { ui } from "../state/ui.svelte";
   import { remote } from "../state/remote.svelte";
+  import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Setup from "./Setup.svelte";
+  import AddProfile from "./AddProfile.svelte";
+  import Confirm from "./Confirm.svelte";
+  import ProfileMark from "./ProfileMark.svelte";
+  import type { Profile, Profiles } from "../state/types";
   import Shell from "./Shell.svelte";
   import Icon from "./Icon.svelte";
   import Welcome, { sourceWords } from "./Welcome.svelte";
@@ -71,19 +75,99 @@
     return true;
   }
 
-  /** What repairing the damaged databases did as they opened (JSON), said once the pages show. */
-  let repaired: string | null = null;
+  /** What repairing the damaged databases did as they opened (the core's `Repair`): over every page until
+   * the user closes it. */
+  let repaired = $state.raw<{ lost: string[]; saved: boolean } | null>(null);
+
+  function repairClosed() {
+    repaired = null;
+    void ask("repair_said");
+  }
+
+  /** Reads the repair again: as the app opens, and once a profile's core did, which may have repaired. */
+  async function repairAsked() {
+    const repair = await ask<string | null>("repair");
+    if (repair) repaired = JSON.parse(repair);
+  }
+  // Another profile opened, or another worker took the session over: its databases opened there, and
+  // may have been repaired as they did.
+  onPlayerUp(() => void repairAsked());
+  onRestart(() => void repairAsked());
+  $effect(() => {
+    if (library.opened > 0) void repairAsked();
+  });
 
   function enter() {
     phase = "in";
-    if (repaired) {
-      ui.say(W.repaired(JSON.parse(repaired)), 12000);
-      void ask("repair_said");
-      repaired = null;
-    }
+    // A profile came to be open (at start, signed in, or opened again after it did not): the one step
+    // that drops what the page kept of another's, as every switch does.
+    remote.switched();
+    void repairAsked();
     void folder.opened();
     // The player module once the first page shows, so Play never waits for it.
     void drawn.then(playerSoon);
+  }
+
+  // The profile did not open in the player's worker as it took over: said in the pages' place, and Try
+  // Again asks that worker.
+  onUnopened((err) => ui.notOpened(err));
+
+  /** The saved profiles while the one in use doesn't open, read again whenever another doesn't. */
+  let gateProfiles = $state.raw<Profile[]>([]);
+  let gateAdding = $state(false);
+  async function gateRead() {
+    gateProfiles = (JSON.parse(await ask<string>("profiles")) as Profiles).list;
+  }
+  $effect(() => {
+    if (ui.unopened) void gateRead();
+  });
+  const gateName = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
+  const gateLine = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.user);
+
+  /** Another saved profile opened from the gate: the pages show, as at a start; one that doesn't open says so. */
+  async function openOther(p: Profile) {
+    busy = true;
+    try {
+      if (await ui.opening(() => ask("profile_open", p.id))) enter();
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** The profile that doesn't open removed, once asked: the next one opens, or with none left, sign-in. */
+  async function removeUnopened(p: Profile) {
+    if (!(await ui.confirm(W.removeProfileTitle(gateName(p)), W.removeProfileLine, W.remove))) return;
+    busy = true;
+    try {
+      let left = "";
+      const opened = await ui.opening(async () => (left = await ask<string>("profile_remove", p.id)));
+      if (left === "None") signedOut();
+      else if (opened) enter();
+    } finally {
+      busy = false;
+      // A removal that failed over its rows has still taken the profile off the list.
+      if (ui.unopened) void gateRead();
+    }
+  }
+
+  /** The profile in use opened again after it did not: the pages show, as at a start; with none in use
+   * any more, sign-in. */
+  async function retryOpen() {
+    busy = true;
+    try {
+      let saved = false;
+      if (!(await ui.opening(async () => (saved = await ask<boolean>("resume"))))) return;
+      if (saved) enter();
+      else signedOut();
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** No profile is in use: the page starts again, at sign-in. */
+  function signedOut() {
+    location.hash = "";
+    location.reload();
   }
 
   async function signIn(e: SubmitEvent) {
@@ -164,9 +248,13 @@
     }
     void refreshTheme();
     void refreshLanguage();
-    repaired = await ask<string | null>("repair");
+    await repairAsked();
     await configReady;
-    if (await ask<boolean>("resume")) enter();
+    let saved = false;
+    if (!(await ui.opening(async () => (saved = await ask<boolean>("resume"))))) {
+      // The profile in use did not open: why, with Try Again, in the pages' place.
+      phase = "in";
+    } else if (saved) enter();
     else {
       own = await isServer(location.origin);
       if (own) url = location.origin;
@@ -213,7 +301,30 @@
   });
 </script>
 
-{#if phase === "in"}
+{#if phase === "in" && ui.unopened}
+  <div class="gate" id="profile-unopened">
+    <h1>{ui.unopened.name}</h1>
+    {#if ui.unopened.reason}<p class="quiet-line">{ui.unopened.reason}</p>{/if}
+    <button class="pill" id="profile-retry" disabled={busy} onclick={() => void retryOpen()}>{W.tryAgain}</button>
+    <!-- The saved profiles: this one too, so the list is the one the user knows, to remove; any other opens. -->
+    <div class="group-label">{W.profiles}</div>
+    <div class="group" id="gate-profiles">
+      {#each gateProfiles as p (p.id)}
+        <div class="group-row profile" data-profile={p.id}>
+          <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} />
+          <button class="opens" disabled={p.on || busy} onclick={() => void openOther(p)}><span class="words"><span>{gateName(p)}</span>{#if gateLine(p)}<span class="sub">{gateLine(p)}</span>{/if}</span></button>
+          {#if p.on}
+            <span class="in-use" title={W.inUse} aria-label={W.inUse}><Icon name="check" /></span>
+            <button class="text-action" id="profile-remove" disabled={busy} onclick={() => void removeUnopened(p)}>{W.remove}</button>
+          {/if}
+        </div>
+      {/each}
+      <button class="group-row" id="gate-add-profile" onclick={() => (gateAdding = true)}><Icon name="plus" /><span class="words">{W.addProfile}</span></button>
+    </div>
+  </div>
+  {#if gateAdding}<AddProfile close={() => (gateAdding = false)} added={() => ((gateAdding = false), (ui.unopened = null), enter())} />{/if}
+  {#if ui.confirming}<Confirm />{/if}
+{:else if phase === "in"}
   <Shell />
   {#if setup}<Setup steps={setup} end={() => (setup = null)} />{/if}
 {:else if phase === "login" && first && welcome.page === "picking"}
@@ -259,6 +370,12 @@
 {:else}
   <p class="loading" role="status">{failed || W.appName}</p>
 {/if}
+{#if repaired}
+  <div class="standing" class:under-bar={phase === "in"} role="status">
+    <span>{W.repaired(repaired)}</span>
+    <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={repairClosed}><Icon name="xmark" /></button>
+  </div>
+{/if}
 
 <style>
   .gate {
@@ -287,11 +404,70 @@
   .gate .group {
     text-align: start;
   }
+  .quiet-line {
+    color: var(--ink2);
+  }
+  /* The gate's profiles, as Settings lists them: a row's mark, its words, the check and Remove on the one in
+     use; a click on its words opens another. */
+  .profile {
+    padding-top: 10px;
+    padding-bottom: 10px;
+    padding-right: 4px;
+  }
+  .profile::after {
+    left: 68px;
+  }
+  .profile:has(.opens:hover:enabled) {
+    background: var(--hover);
+  }
+  .opens {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    text-align: left;
+  }
+  .opens:disabled {
+    opacity: 1;
+  }
+  .in-use {
+    display: grid;
+    color: var(--accent);
+  }
+  .in-use :global(.icon) {
+    width: 20px;
+    height: 20px;
+  }
   .connect {
     font-size: 14px;
     font-weight: 600;
   }
   .added {
     color: var(--accent);
+  }
+  /* The standing notice: at the top over every page, under the top bar while it shows, whole; the passing
+     note keeps to the bottom. */
+  .standing {
+    position: fixed;
+    top: calc(20px + env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: min(560px, calc(100vw - 32px));
+    min-height: 48px;
+    display: flex;
+    align-items: center;
+    padding: 0 4px 0 18px;
+    background: var(--surface);
+    color: var(--ink);
+    border: var(--hairline) solid var(--hair);
+    border-radius: 24px;
+    font-size: 15px;
+    z-index: 80;
+  }
+  .standing.under-bar {
+    top: var(--top-h);
+  }
+  .standing span {
+    padding: 10px 0;
   }
 </style>

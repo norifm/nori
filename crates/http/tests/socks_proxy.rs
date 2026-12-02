@@ -1,6 +1,7 @@
 //! A profile's SOCKS5 proxy: every connection of the profile's agent goes through it, the proxy looking
 //! up the names, signed in to when it asks, except to a local address; a profile without one connects
-//! directly. A proxy's failure says which it was.
+//! directly. A proxy's failure says which it was. In a group, each member's server is reached through
+//! that member's proxy.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
@@ -8,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 
 use nori_core::proxy::{ProxyLogin, SavedProxy};
-use nori_core::settings::SavedServer;
+use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::transport::{block_on, FailureKind, Transport, TransportError};
 use nori_engine::{ByteSource, Cancel};
 use nori_http::Http;
@@ -138,6 +139,11 @@ fn get(http: &Http, url: &str) -> Result<String, TransportError> {
     block_on(http.get(url.into(), 0)).map(|r| String::from_utf8(r.body).unwrap())
 }
 
+/// Carried without a login to `to`, `request` sent through.
+fn carried(to: &str, request: &str) -> Heard {
+    Heard::Carried { to: to.into(), login: None, request: request.into() }
+}
+
 fn failure(r: Result<String, TransportError>) -> FailureKind {
     let TransportError::Failed { kind, .. } = r.expect_err("the request failed");
     kind
@@ -165,7 +171,6 @@ fn api_requests_and_streams_go_through_the_proxy() {
     let mut song = String::new();
     http.open_part("http://music.example:4533/rest/stream", None, 0, 10, &Cancel::new()).unwrap().reader.read_to_string(&mut song).unwrap();
     assert_eq!(song, "GET /rest/stream HTTP/1.1");
-    let carried = |to: &str, request: &str| Heard::Carried { to: to.into(), login: None, request: request.into() };
     assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("music.example:80", "GET /rest/ping HTTP/1.1"));
     assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("music.example:4533", "GET /rest/stream HTTP/1.1"));
 }
@@ -222,7 +227,7 @@ fn local_destinations_are_reached_directly() {
     }
     for (url, to) in [("http://music.example/rest/ping", "music.example:80"), ("http://203.0.113.5:4533/rest/ping", "203.0.113.5:4533")] {
         assert_eq!(get(&http, url).unwrap(), "GET /rest/ping HTTP/1.1", "{url}");
-        assert_eq!(heard.recv_timeout(WAIT).unwrap(), Heard::Carried { to: to.into(), login: None, request: "GET /rest/ping HTTP/1.1".into() });
+        assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried(to, "GET /rest/ping HTTP/1.1"));
     }
     assert!(heard.try_recv().is_err(), "a local destination went through the proxy");
 }
@@ -242,5 +247,28 @@ fn a_jam_guest_goes_through_the_joining_profiles_proxy() {
     let pass = nori_core::remote::JamPass { url: "http://relay.example".into(), api_key: "k".into(), kind: Default::default() };
     let guest = nori_core::remote::jam_profile(pass, Some(profile(port, None)), "guest".into(), "Jam".into());
     assert_eq!(get(&Http::for_profile(&guest, std::path::Path::new("")), "http://relay.example/rest/ping").unwrap(), "GET /rest/ping HTTP/1.1");
-    assert_eq!(heard.recv_timeout(WAIT).unwrap(), Heard::Carried { to: "relay.example:80".into(), login: None, request: "GET /rest/ping HTTP/1.1".into() });
+    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("relay.example:80", "GET /rest/ping HTTP/1.1"));
+}
+
+/// In a group, a member's server is reached through that member's proxy, by the API and a song, and
+/// another member's without it; a third party's request goes through the proxy by the member's door, and
+/// around it by the group's own.
+#[test]
+fn a_groups_member_goes_through_its_own_proxy() {
+    let (port, heard) = proxy(None);
+    let a = SavedServer { id: "a".into(), url: "http://a.example:4533".into(), ..profile(port, None) };
+    let b = SavedServer { id: "b".into(), url: format!("http://127.0.0.1:{}", server()), ..SavedServer::default() };
+    let home = SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["a".into(), "b".into()], ..SavedServer::default() };
+    let http = Http::in_use(&home, &[a, b.clone(), home.clone()], std::path::Path::new(""));
+    assert_eq!(get(&http, "http://a.example:4533/rest/ping").unwrap(), "GET /rest/ping HTTP/1.1");
+    let mut song = String::new();
+    http.open("http://a.example:4533/rest/stream?id=1", 0).unwrap().reader.read_to_string(&mut song).unwrap();
+    assert_eq!(song, "GET /rest/stream?id=1 HTTP/1.1");
+    assert_eq!(get(&http, &format!("{}/rest/ping", b.url)).unwrap(), "GET /rest/ping HTTP/1.1");
+    assert_eq!(get(&http.member("a").unwrap(), "http://lyrics.example/api/get").unwrap(), "GET /api/get HTTP/1.1");
+    assert!(get(&http, "http://lyrics.example/api/get").is_err(), "looked up here, a reserved name is no one's");
+    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("a.example:4533", "GET /rest/ping HTTP/1.1"));
+    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("a.example:4533", "GET /rest/stream?id=1 HTTP/1.1"));
+    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("lyrics.example:80", "GET /api/get HTTP/1.1"));
+    assert!(heard.try_recv().is_err(), "b's server and the group's own door went around the proxy");
 }

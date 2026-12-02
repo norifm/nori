@@ -8893,6 +8893,10 @@ export component AppWindow inherits Window {
     // A button on the note ("Apply", "Undo"), and its press.
     in property <string> note-action;
     callback note-act();
+    // A note over every page until its × closes it: what repairing the app's data did.
+    in property <string> standing-note;
+    in property <bool> standing-note-error;
+    callback standing-note-closed();
     // Bumped whenever a cover arrives: every picture asks `art` again and finds the new one.
     in property <int> covers-rev;
     pure callback art(string, int, int) -> image;
@@ -9542,13 +9546,12 @@ export component AppWindow inherits Window {
     callback scrobbler-add(int);
     callback scrobbler-help-opened();
     callback scrobbler-sign-in();
-    // A group's members (`source-list-open`, titled with the group's name), or picking a profile to add to it
-    // (`source-add-open`).
+    // A group's members (`source-list-open`, titled with the group's name), and picking a profile to add to it
+    // (`source-add-open`), shown in the members' place until one is picked or it is closed, as Android's sheets.
     in-out property <bool> source-list-open;
     in property <string> source-list-title;
     in property <[SettingRow]> source-list-rows;
     in-out property <bool> source-add-open;
-    in property <string> source-add-title: "Add profile";
     in property <[ProfileItem]> source-offered;
     // Deleting a playlist, asked first.
     in-out property <bool> delete-open;
@@ -12630,10 +12633,11 @@ export component AppWindow inherits Window {
 
         }
 
-        // A note for a few seconds, over the page's top, the welcome's and the sign-in's too.
+        // A note for a few seconds, over the page's top, the welcome's and the sign-in's too; under the
+        // standing note while it shows.
         Glass {
             x: (parent.width - self.width) / 2;
-            y: root.note != "" ? Chrome.top-room : -50px;
+            y: root.note != "" ? Chrome.top-room + (root.standing-note != "" ? standing.height + 8px : 0px) : -50px;
             animate y { duration: Motion.reduced ? 0ms : 260ms; enabled: !Motion.reduced; easing: ease-out; }
             width: min(parent.width - 40px, toast.preferred-width + 32px);
             height: 32px;
@@ -14345,7 +14349,7 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.source-list-open: Dialog {
+        if root.source-list-open && !root.source-add-open: Dialog {
             title: root.source-list-title;
             sheet-width: 460px;
             dismissed => { root.source-list-open = false; }
@@ -14368,7 +14372,7 @@ export component AppWindow inherits Window {
         }
 
         if root.source-add-open: Dialog {
-            title: root.source-add-title;
+            title: L10n.t("Add profile");
             sheet-width: 460px;
             dismissed => { root.source-add-open = false; }
             VerticalLayout {
@@ -15319,6 +15323,43 @@ export component AppWindow inherits Window {
                         root.forget-open = false;
                         root.forget-device(root.forgetting.id);
                     }
+                }
+            }
+        }
+
+        // The standing note over everything, the welcome, Now Playing and the sheets too, whole, until its ×
+        // closes it; the passing note shows under it.
+        standing := Glass {
+            visible: root.standing-note != "";
+            x: (parent.width - self.width) / 2;
+            y: Chrome.top-room;
+            width: min(parent.width - 40px, 560px);
+            height: standing-line.preferred-height;
+            radius: 16px;
+            TouchArea {}
+            standing-line := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 2px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    Wrapped {
+                        text: root.standing-note;
+                        color: root.standing-note-error ? Theme.danger : Theme.text;
+                    }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    glyph: Icons.xmark;
+                    size: 28px;
+                    icon: 14px;
+                    quiet: true;
+                    accessible-role: button;
+                    accessible-label: L10n.t("Close");
+                    clicked => { root.standing-note-closed(); }
                 }
             }
         }

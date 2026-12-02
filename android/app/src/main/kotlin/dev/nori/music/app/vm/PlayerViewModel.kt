@@ -76,10 +76,14 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     /** Whether previous restarts the song at [positionMs] (the player's own rule, `queue_previous_restarts`). */
     fun previousRestarts(positionMs: Long, hasPrevious: Boolean): Boolean = nori.session.queuePreviousRestarts(positionMs, hasPrevious)
 
-    /** The queue's rows as the core orders them (`Core::queue_rows`); a mirrored device's are in play order already. */
+    /**
+     * The queue's rows as the core orders them (`Core::queue_rows`); a mirrored device's are in play order
+     * already. None while the profile is not open.
+     */
     fun queueRows(queue: List<dev.nori.music.ffi.model.Song>, shuffle: Boolean, shown: Int): dev.nori.music.ffi.QueueRows =
         if (state.value.playingOn != null) dev.nori.music.ffi.mirroredQueueRows(queue, shuffle, shown)
-        else nori.core.queueRows(queue.size.toUInt(), shuffle, shown)
+        else nori.coreNow?.let { c -> logged("queue rows") { c.queueRows(queue.size.toUInt(), shuffle, shown) } }
+            ?: dev.nori.music.ffi.QueueRows(emptyList(), !shuffle, emptyList(), -1, null)
 
     /** A jam as the player's strip says it: who hosts it ([host] null: this phone) and how many listen. */
     data class JamStripState(val host: String?, val listening: Int, val watching: Boolean)
@@ -137,9 +141,12 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    /** The lyrics view came in sight ([open]) or left it: the core warms the songs ahead's lyrics only while one is. */
+    /**
+     * The lyrics view came in sight ([open]) or left it: the core warms the songs ahead's lyrics only while one
+     * is. Main thread: nothing while the profile is not open.
+     */
     fun lyricsView(open: Boolean) {
-        logged("lyrics view") { nori.client.lyricsView(open) }
+        nori.clientNow?.let { c -> logged("lyrics view") { c.lyricsView(open) } }
         if (open) viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { nori.client.lyricsPrefetch() } }
     }
 
@@ -268,7 +275,8 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch {
             state
                 .distinctUntilChanged { a, b -> a.queue === b.queue && a.index == b.index && a.previousIndex == b.previousIndex && a.nextIndex == b.nextIndex }
-                .mapNotNull { s -> logged("covers around") { nori.core.coversAround(s.index, s.previousIndex, s.nextIndex, nori.client.coversAhead()) } }
+                // Asked on an IO thread: the first is asked as the player's first frame is composed, and may open the profile.
+                .mapNotNull { s -> logged("covers around") { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { nori.core.coversAround(s.index, s.previousIndex, s.nextIndex, nori.client.coversAhead()) } } }
                 .distinctUntilChanged()
                 .collect { around ->
                     _coversNear.value = around.near

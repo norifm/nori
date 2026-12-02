@@ -6,7 +6,7 @@
   import type { Snippet } from "svelte";
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
-  import { itemHref } from "../state/route.svelte";
+  import { itemHref, itemKey } from "../state/route.svelte";
   import type { Album, LibraryFilter } from "../state/types";
   import { W } from "../words";
   import Cards from "./Cards.svelte";
@@ -21,7 +21,7 @@
   const page = async (first: boolean) => JSON.parse(await ask<string>("album_page", list, sort, favorites, first, metaJson || undefined)) as { albums?: Album[]; more: boolean } | null;
   // The page's name for a check: it does not change while the grid is shown.
   // svelte-ignore state_referenced_locally
-  const first = reading(top, () => page(true));
+  const first = reading(top, () => top, () => page(true));
   /** The pages after the first. */
   let rest = $state.raw<Album[]>([]);
   $effect(() => {
@@ -30,12 +30,12 @@
     let gone = false;
     void (async () => {
       // An album the server moved between two pages comes once.
-      const seen = new Set(p?.albums?.map((a) => a.id));
+      const seen = new Set(p?.albums?.map((a) => itemKey(a.id, a)));
       // A page that fails ends the reading here; the grid shown again reads it again.
       for (let more = p?.more; more && !gone; ) {
         const next = await page(false).catch(() => null);
         if (gone || !next) return;
-        rest = [...rest, ...(next.albums ?? []).filter((a) => !seen.has(a.id) && !!seen.add(a.id))];
+        rest = [...rest, ...(next.albums ?? []).filter((a) => !seen.has(itemKey(a.id, a)) && !!seen.add(itemKey(a.id, a)))];
         more = next.more;
       }
     })();
@@ -87,7 +87,7 @@
 {:else if first.data && !albums.length && favorites}<p class="empty"><Icon name="seal" />{W.noFavoriteAlbums}</p>
 {:else if first.data && !albums.length}<p class="empty"><Icon name="compact-disc" />{W.noAlbums}</p>
 {:else if sort === "artistRows"}
-  {#each shelves as row (row[0].id)}
+  {#each shelves as row (itemKey(row[0].id, row[0]))}
     <section class="artist">
       {#if row[0].artistId}
         <a class="name" href={itemHref("artist", row[0].artistId, row[0])}><span class="clip">{row[0].artist}</span><span class="count">{W.albumCount(row.length)}</span><Icon name="nav-arrow-right" /></a>

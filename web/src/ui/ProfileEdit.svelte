@@ -16,7 +16,7 @@
 
   let { id }: { id: string } = $props();
   let rev = $state(0);
-  const page = reading("settings", async () => {
+  const page = reading("settings", () => id, async () => {
     void rev;
     // Fails for a profile that is not saved.
     const scrobbling = JSON.parse(await ask<string>("scrobblers", id)) as Scrobbling;

@@ -9,16 +9,39 @@ use crate::{Core, ItemKey, Keyed};
 pub use nori_transfers::kept::{KeptChange, KeptCheck};
 pub use nori_transfers::transfers::*;
 
-/// One profile's finished downloads: the id its rows are kept under (`server_db`) and its songs, newest
-/// first, each as the open profile keys it (a source of its own by its source, any other by its id).
+/// One profile's finished downloads: the id its rows are kept under (`server_db`) and the names its
+/// songs' files are saved under ([`Core::download_name`]), newest first.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ProfileDownloads {
     pub profile: String,
-    pub ids: Vec<ItemKey>,
+    pub files: Vec<String>,
 }
 
 impl Core {
+    /// The name song `id`'s download is saved under in the platform's store (`Held::name`).
+    pub fn download_name(&self, id: &ItemKey) -> String {
+        self.downloads.held().name(id)
+    }
+
+    /// The cache key of song `id`'s download.
+    pub fn download_key(&self, id: &ItemKey) -> String {
+        crate::stream::download_key(&self.download_name(id))
+    }
+
+    /// Whether song `id`'s row says its download finished, whichever core settled it.
+    pub fn download_finished(&self, id: &ItemKey) -> crate::Result<bool> {
+        use rusqlite::OptionalExtension;
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(concat!("SELECT done FROM downloads WHERE ", crate::db::of_key!()))?;
+        Ok(st.query_row(crate::db::key_params(id), |r| r.get::<_, bool>(0)).optional()?.unwrap_or(false))
+    }
+
+    /// The song whose download is saved as `name`, as this profile keys it (`Held::of_name`).
+    pub fn download_of_name(&self, name: &str) -> Option<ItemKey> {
+        self.downloads.held().of_name(name)
+    }
+
     /// What the downloads are doing at the platform's `now` (`waiting` for a network), for a client that
     /// draws its own progress; None once all is done.
     pub fn download_progress(&self, waiting: bool, now: i64) -> Option<Progress> {
@@ -48,16 +71,54 @@ impl Core {
     /// Every profile's finished downloads on this device, from the one database they share.
     pub fn downloads_by_profile(&self) -> crate::Result<Vec<ProfileDownloads>> {
         let c = self.db.lock();
-        let mut st = c.prepare_cached("SELECT server, CASE WHEN server IN (SELECT server FROM temp.sources) THEN server END, id FROM downloads WHERE done=1 ORDER BY server, ts DESC")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, crate::db::key_of(r, 1)?)))?;
+        let mut st = c.prepare_cached("SELECT server, id, named FROM downloads WHERE done=1 ORDER BY server, ts DESC")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))?;
         let mut out: Vec<ProfileDownloads> = Vec::new();
-        for (profile, id) in rows.filter_map(|r| r.ok()) {
+        for (profile, id, named) in rows.filter_map(|r| r.ok()) {
+            let file = stored_name(&id, &profile, named);
             match out.last_mut() {
-                Some(p) if p.profile == profile => p.ids.push(id),
-                _ => out.push(ProfileDownloads { profile, ids: vec![id] }),
+                Some(p) if p.profile == profile => p.files.push(file),
+                _ => out.push(ProfileDownloads { profile, files: vec![file] }),
             }
         }
         Ok(out)
+    }
+
+    /// The names the downloads from before 1.3 may be saved under, for those whose names are not settled
+    /// (`Held::unsettled`): the platform says which of them its store holds
+    /// ([`Core::download_names_settled`]). Empty once every row says how its file is named.
+    pub fn download_names_unsettled(&self) -> Vec<SavedName> {
+        self.downloads.held().unsettled()
+    }
+
+    /// Settles how the downloads from before 1.3 are named, by the names of
+    /// [`Core::download_names_unsettled`] the store holds (`present`; `Held::settled`). Each row keeps it;
+    /// one another core settled meanwhile keeps that one's word, taken here too.
+    pub fn download_names_settled(&self, present: Vec<SavedName>) -> crate::Result<()> {
+        use rusqlite::OptionalExtension;
+        let present: HashSet<SavedName> = present.into_iter().collect();
+        let settled = self.downloads.held().settled(&present);
+        let mut kept = Vec::with_capacity(settled.len());
+        {
+            let mut c = self.db.lock();
+            let tx = c.transaction()?;
+            {
+                let mut set = tx.prepare_cached(concat!("UPDATE downloads SET named=?3 WHERE ", crate::db::of_key!(), " AND named IS NULL"))?;
+                let mut read = tx.prepare_cached(concat!("SELECT named FROM downloads WHERE ", crate::db::of_key!()))?;
+                for (id, named) in settled {
+                    let (source, song) = crate::db::key_params(&id);
+                    if let Some(named) = named {
+                        set.execute(rusqlite::params![source, song, named.stored()])?;
+                    }
+                    let now = Named::of_stored(read.query_row(rusqlite::params![source, song], |r| r.get::<_, Option<i64>>(0)).optional()?.flatten());
+                    kept.extend(now.map(|n| (id, n)));
+                }
+            }
+            tx.commit()?;
+        }
+        let mut held = self.downloads.held();
+        kept.iter().for_each(|(id, named)| held.settle(id, *named));
+        Ok(())
     }
 
     /// Queues `songs` for download, each in the rows of its source; see [`DownloadQueued`]. A song whose
@@ -384,12 +445,134 @@ mod tests {
         away.download_queue(vec![song("a1")]).unwrap();
         away.download_settle(vec![ItemKey::own("a1")], vec![true]).unwrap();
         let mut listed = home.downloads_by_profile().unwrap();
-        listed.iter_mut().for_each(|p| p.ids.sort());
+        listed.iter_mut().for_each(|p| p.files.sort());
         assert_eq!(listed, [
-            ProfileDownloads { profile: "away".into(), ids: keys(&["a1"]) },
-            ProfileDownloads { profile: "home".into(), ids: keys(&["h1", "h2"]) },
+            ProfileDownloads { profile: "away".into(), files: vec![download_name("a1", "away")] },
+            ProfileDownloads { profile: "home".into(), files: vec![download_name("h1", "home"), download_name("h2", "home")] },
         ]);
         assert_eq!(away.downloads_by_profile().unwrap().len(), 2, "either profile sees both");
+    }
+
+    /// Group `g` over the database at `path`, with member `nd` opened as its source over `wire`.
+    fn group_of_nd(path: &str, wire: std::sync::Arc<crate::client::tests::Fake>) -> std::sync::Arc<Core> {
+        use crate::settings::{SavedServer, ServerKind};
+        let group = Core::new(path.into(), "g".into(), Default::default()).unwrap();
+        group.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["nd".into()], ..Default::default() }).unwrap();
+        let member = SavedServer { id: "nd".into(), url: "http://nd".into(), user: "u".into(), password: "p".into(), ..Default::default() };
+        group.open_source(path.into(), member, wire, crate::covers::CoverNet::new()).unwrap();
+        group
+    }
+
+    /// A group opened over a database where its member has a finished and a waiting download: the group
+    /// knows both as the member's, plays the finished one from its download and recovers the waiting one.
+    #[test]
+    fn a_group_opened_again_knows_its_members_downloads() {
+        let dir = nori_testdir::TempDir::new("group-downloads");
+        let path = dir.join("nori.db").to_string_lossy().into_owned();
+        {
+            let member = Core::new(path.clone(), "nd".into(), Default::default()).unwrap();
+            member.download_queue(vec![song("done"), song("waiting")]).unwrap();
+            member.download_settle(vec![ItemKey::own("done")], vec![true]).unwrap();
+        }
+        let wire = std::sync::Arc::new(crate::client::tests::Fake::default());
+        let group = group_of_nd(&path, wire.clone());
+        let of_member = |id: &str| ItemKey { source: Some("nd".into()), id: id.into() };
+
+        let counts = group.download_counts();
+        assert_eq!((counts.done, counts.pending), (1, 1));
+        let held = |id: &str| group.downloads.held().state(&of_member(id));
+        assert_eq!((held("done"), held("waiting")), (HeldState::Done, HeldState::Pending));
+        let client = Client::new(group.clone(), wire, crate::covers::CoverNet::new());
+        assert!(client.resolve_now(&of_member("done")).unwrap().key.starts_with("dl:"), "played from its download");
+        assert!(!client.resolve_now(&of_member("waiting")).unwrap().key.starts_with("dl:"), "streamed until it is saved");
+        let recovered = group.download_recover(vec![]).unwrap();
+        assert_eq!(recovered.lost, [of_member("waiting")], "asked for again");
+    }
+
+    /// A download has one name and one cache key from its member's own profile and from a group of the
+    /// member, whichever of them queued it; another profile has no song of that name.
+    #[test]
+    fn a_download_has_one_name_from_its_profile_and_its_group() {
+        let (own, of_member) = (ItemKey::own("s1"), ItemKey { source: Some("nd".into()), id: "s1".into() });
+        for queued_in_group in [false, true] {
+            let dir = nori_testdir::TempDir::new("download-one-name");
+            let path = dir.join("nori.db").to_string_lossy().into_owned();
+            let profile = || Core::new(path.clone(), "nd".into(), Default::default()).unwrap();
+            let group = || group_of_nd(&path, Default::default());
+            let (profile, group) = match queued_in_group {
+                false => {
+                    let profile = profile();
+                    profile.download_queue(vec![song("s1")]).unwrap();
+                    (profile, group())
+                }
+                true => {
+                    let group = group();
+                    group.download_queue(vec![Song { source: Some("nd".into()), ..song("s1") }]).unwrap();
+                    (profile(), group)
+                }
+            };
+            let what = if queued_in_group { "queued in the group" } else { "queued in the profile" };
+            assert_eq!((profile.downloads.held().state(&own), group.downloads.held().state(&of_member)), (HeldState::Pending, HeldState::Pending), "{what}: both have it");
+            let name = profile.download_name(&own);
+            assert_eq!(name, download_name("s1", "nd"), "{what}");
+            assert_eq!(group.download_name(&of_member), name, "{what}: the group's name");
+            assert_eq!(group.download_key(&of_member), profile.download_key(&own), "{what}: one cache key");
+            assert_eq!((profile.download_of_name(&name), group.download_of_name(&name)), (Some(own.clone()), Some(of_member.clone())), "{what}: each view's song");
+            let other = Core::new(path.clone(), "other".into(), Default::default()).unwrap();
+            assert_eq!(other.download_of_name(&name), None, "{what}: not another profile's");
+        }
+    }
+
+    /// Downloads saved before 1.3 are found by their song's id until their names are settled. Settling
+    /// takes a finished one's name from a whole file only (its owner's first), a waiting one's from any of
+    /// it, keeps it in their rows, leaves a finished one with no whole file as it was, leaves another
+    /// profile's rows alone, and a core that settles after another keeps the other's word.
+    #[test]
+    fn names_from_before_are_settled_once_and_kept() {
+        let dir = nori_testdir::TempDir::new("download-names");
+        let path = dir.join("nori.db").to_string_lossy().into_owned();
+        let open = |id: &str| Core::new(path.clone(), id.into(), Default::default()).unwrap();
+        let ids = ["a", "b", "c", "d", "e", "f"];
+        let finished = ["a", "b", "e", "f"];
+        for id in ["nd", "other"] {
+            let core = open(id);
+            core.download_queue(ids.map(song).to_vec()).unwrap();
+            core.download_settle(keys(&finished), vec![true; finished.len()]).unwrap();
+            core.db.lock().execute("UPDATE downloads SET named=NULL WHERE server=sid()", []).unwrap();
+        }
+        let names = |core: &Core| ids.map(|id| core.download_name(&ItemKey::own(id)));
+        let saved = |name: String, whole: bool| SavedName { name, whole };
+        // Each by its owner's name and its song's, whole where it finished.
+        let asked = |owner: &str, of: &[&str]| {
+            let mut asked: Vec<SavedName> = of.iter().flat_map(|id| [download_name(id, owner), id.to_string()].map(|n| saved(n, finished.contains(id)))).collect();
+            asked.sort();
+            asked
+        };
+
+        let nd = open("nd");
+        let stale = open("nd");
+        assert_eq!(names(&nd), ids, "found by their song");
+        assert_eq!(nd.download_names_unsettled(), asked("nd", &ids));
+        // `a` whole under its song (saved alone); `b` whole under its owner's name (saved by a group); `c` in
+        // part under its song; nothing of `d`; `e` whole under its song, its owner's name only in part, so not
+        // asked for; nothing whole of `f`.
+        nd.download_names_settled(vec![saved("a".into(), true), saved(download_name("b", "nd"), true), saved("c".into(), false), saved("e".into(), true)]).unwrap();
+        let settled = ["a".to_string(), download_name("b", "nd"), "c".into(), download_name("d", "nd"), "e".into(), "f".into()];
+        assert_eq!(names(&nd), settled);
+        assert_eq!(nd.download_names_unsettled(), asked("nd", &["f"]), "a finished one with nothing whole is left");
+
+        // Opened before, it found nothing saved: its word comes second, and the rows' stands.
+        stale.download_names_settled(vec![]).unwrap();
+        assert_eq!(names(&stale), settled, "the first settling stands");
+
+        let again = open("nd");
+        assert_eq!(names(&again), settled, "kept in the rows");
+        let mut listed = again.downloads_by_profile().unwrap();
+        listed.iter_mut().for_each(|p| p.files.sort());
+        let by_owner = vec!["a".to_string(), download_name("b", "nd"), "e".into(), "f".into()];
+        let by_song = vec!["a".to_string(), "b".into(), "e".into(), "f".into()];
+        assert_eq!(listed, [ProfileDownloads { profile: "nd".into(), files: by_owner }, ProfileDownloads { profile: "other".into(), files: by_song }], "listed by the names their files have");
+        assert_eq!(open("other").download_names_unsettled(), asked("other", &ids), "another profile's rows wait for it");
     }
 
     #[test]
@@ -520,7 +703,7 @@ mod tests {
         gone.sort();
         assert_eq!(gone, keys(&["c", "d"]));
         assert_eq!((core.download_counts().pending, core.downloads(false).unwrap().len(), state("a")), (0, 0, HeldState::Done), "finished songs stay");
-        let reloaded = Downloads::load(&core.db).unwrap();
+        let reloaded = Downloads::load(&core.db, "t").unwrap();
         assert_eq!(reloaded.held().counts().done, 1, "the table agrees");
     }
 }

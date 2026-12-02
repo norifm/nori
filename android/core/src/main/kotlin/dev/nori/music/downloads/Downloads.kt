@@ -121,7 +121,16 @@ class DownloadSourceUnavailable : Exception()
  * index says something is unfinished (see [resume]).
  */
 @UnstableApi
-class Downloads(private val context: Context, private val coreOf: () -> Core, private val clientOf: () -> Client, private val analyses: () -> Long, lazySources: Lazy<MediaSources>, private val settings: Settings) {
+class Downloads(
+    private val context: Context,
+    private val coreOf: () -> Core,
+    private val clientOf: () -> Client,
+    /** The core when the profile is open, else null: what the main thread asks ([dev.nori.music.Nori.coreNow]). */
+    private val coreNow: () -> Core?,
+    private val analyses: () -> Long,
+    lazySources: Lazy<MediaSources>,
+    private val settings: Settings,
+) {
     private val core get() = coreOf()
     /** Follows the core's processing marks ([watchMarks]). */
     private val watcher = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -199,18 +208,17 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
                 // The queue as media3 restored it from its index: the downloads a force stop interrupted
                 // start again from where their bytes end, and the batch counts them from here.
                 override fun onInitialized(m: DownloadManager) {
-                    val downloads = m.currentDownloads
-                    for ((d, id) in downloads.zip(downloads.map { it.request }.keys())) follow(d, id)
+                    for (d in m.currentDownloads) follow(d, d.request.key ?: continue)
                 }
 
                 override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) {
-                    val id = d.request.key
+                    val id = d.request.key ?: return
                     follow(d, id, e?.let(::downloadFailure))
                     if (d.state == Download.STATE_COMPLETED) settle(id, true)
                 }
 
                 override fun onDownloadRemoved(m: DownloadManager, d: Download) {
-                    val id = d.request.key
+                    val id = d.request.key ?: return
                     val flags = DownloadsJni.removed(DownloadsJni.h, id.source, id.id)
                     progress.remove(id)
                     if (flags and DownloadsJni.MARKS != 0) refreshMarks()
@@ -233,21 +241,54 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
     /** Whether the queue has been handed back to media3 in this process; see [resume]. */
     @Volatile private var resumed = false
 
-    /** Publishes the table and reconciles it with media3 on the pool; called once, when [Nori] is built. */
+    /** Opens the profile on the pool, which publishes its table ([opened]); called once, when [Nori] is built. */
     fun start() {
         io.execute {
             // Saved songs are read back from the download cache (their analysis, the beat model), whether or not
             // the playback service runs.
-            val saved = dev.nori.music.playback.MeasureBridge({ id -> dev.nori.music.playback.AutoMixPrefetch.files(sources.downloadCache, sources.downloadKey(id)) })
+            val saved = dev.nori.music.playback.MeasureBridge({ id -> sources.downloadKey(id)?.let { dev.nori.music.playback.AutoMixPrefetch.files(sources.downloadCache, it) } })
             runCatching { dev.nori.music.playback.MeasureJni.processStart(saved, analyses()) }.onFailure { Log.w(TAG, "downloads will not be read back", it) }
-            publish(); reconcile()
+            dev.nori.music.logged("opening the profile") { core }
+        }
+    }
+
+    /**
+     * A profile opened ([dev.nori.music.Nori]): its downloads are the ones shown from now on. The table is
+     * published and what an earlier process left of them picked up, on the pool.
+     */
+    fun opened() = io.execute {
+        publish()
+        resumed = false
+        reconcile()
+    }
+
+    /**
+     * Downloads saved before their rows said how their files are named (the core's `download_names_unsettled`):
+     * a group named its members' songs otherwise than each member did. [c], a profile's core as it opens, is
+     * told which of the names it asks about media3 holds: one asked whole as a finished download, any other as a
+     * download not finished, or cached bytes media3 has no download for. Each row keeps its name from then on.
+     * Off the main thread; nothing is read once every row has its name.
+     */
+    fun settleNames(c: Core) {
+        dev.nori.music.logged("download names") {
+            val names = c.downloadNamesUnsettled()
+            if (names.isEmpty()) return@logged
+            val saved = sources.downloadCache.keys
+            val states = DefaultDownloadIndex(sources.database).getDownloads().use { d -> buildMap { while (d.moveToNext()) put(d.download.request.id, d.download.state) } }
+            c.downloadNamesSettled(names.filter { n ->
+                val state = states[n.name]
+                when {
+                    n.whole -> state == Download.STATE_COMPLETED
+                    state != null -> state != Download.STATE_COMPLETED
+                    else -> dev.nori.music.ffi.net.downloadKey(n.name) in saved
+                }
+            })
         }
     }
 
     /** The table's counts, from the core's memory of it: nothing is read or copied, however many songs it holds. */
     private fun publish() {
-        val c = core
-        val n = dev.nori.music.logged("download counts") { c.downloadCounts() } ?: return
+        val (c, n) = dev.nori.music.logged("download counts") { core.let { it to it.downloadCounts() } } ?: return
         _state.value = DownloadState(n.done.toInt(), n.pending.toInt(), c, n.version.toLong(), ::songs, ::ids)
     }
 
@@ -355,8 +396,8 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
         }
     }
 
-    /** What the saved songs are still waiting for, or null when nothing is processing. */
-    internal fun processingNow() = runCatching { core.downloadProcessing(SystemClock.elapsedRealtime()) }.getOrNull()
+    /** What the saved songs are still waiting for, or null when nothing is processing (or the profile is not open). */
+    internal fun processingNow() = runCatching { coreNow()?.downloadProcessing(SystemClock.elapsedRealtime()) }.getOrNull()
 
     /** The download service while it runs; it holds on for songs still processing ([hold]). */
     @Volatile internal var worker: DownloadWorker? = null
@@ -381,7 +422,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
     /** Ends the processing that has run its time (`download_processing_expire`), and comes back for the next. */
     private val expire = object : Runnable {
         override fun run() {
-            val next = runCatching { core.downloadProcessingExpire(SystemClock.elapsedRealtime()) }.getOrDefault(-1)
+            val next = runCatching { coreNow()?.downloadProcessingExpire(SystemClock.elapsedRealtime()) }.getOrNull() ?: -1
             refreshMarks()
             if (next >= 0) main.postDelayed(this, next)
         }
@@ -408,7 +449,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
         if (pending.isEmpty()) { resumed = true; return }
         val known = runCatching {
             val table = DefaultDownloadIndex(sources.database).getDownloads().use { c -> buildList { while (c.moveToNext()) add(c.download) } }
-            table.zip(table.map { it.request }.keys()).filter { (_, id) -> id in pending }.map { (d, id) -> DownloadKnown(id, d.state, d.contentLength, d.bytesDownloaded) }
+            table.mapNotNull { d -> d.request.key?.takeIf { it in pending }?.let { DownloadKnown(it, d.state, d.contentLength, d.bytesDownloaded) } }
         }.getOrDefault(emptyList())
         val r = runCatching { core.downloadRecover(known) }.getOrElse { Log.w(TAG, "could not recover the queue", it); return }
         for (id in r.finished) sources.dropStreamCopies(id)
@@ -417,11 +458,13 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
         if (r.failed.isNotEmpty()) main.post { refreshMarks() }
         if (!r.unfinished && r.lost.isEmpty()) { resumed = true; return }
         Log.i(TAG, "resuming: ${pending.size} pending, ${r.lost.size} asked for again, ${r.failed.size} failed")
+        // Made here: their addresses are the client's, which the main thread does not ask.
+        val lost = runCatching { requests(r.lost) }
         main.post {
             resumed = runCatching {
                 // Starting the service brings the manager and its restored queue up; the lost go straight to it.
                 DownloadService.start(context, DownloadWorker::class.java)
-                for ((_, request) in requests(r.lost)) manager.addDownload(request)
+                for ((_, request) in lost.getOrThrow()) manager.addDownload(request)
             }.onFailure { Log.w(TAG, "could not start the download service yet", it) }.isSuccess
         }
     }
@@ -470,7 +513,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
      * loses its progress. Runs on the main thread, the only one that applies them.
      */
     private fun refreshMarks(failed: ItemKey? = null, failure: DownloadFailure? = null) {
-        val m = dev.nori.music.logged("download marks") { core.downloadMarksChanged() } ?: return
+        val m = dev.nori.music.logged("download marks") { coreNow()?.downloadMarksChanged() } ?: return
         if (m.ids.isEmpty()) return
         val next = HashMap(_marks.value)
         for (i in m.ids.indices) {
@@ -565,14 +608,20 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
     }
 
     /**
-     * Songs' requests, each named by its key's text; what the song is and how much it should weigh the core
-     * knows from its own downloads table. A song of a source the profile no longer has gets none.
+     * Songs' requests, each named as its row names its file ([DownloadsJni.name]): the same request and
+     * cache key from the profile that holds the song and from a group it is a member of. What the song is
+     * and how much it should weigh the core knows from its own downloads table. A song of a source the
+     * profile no longer has gets none.
      */
     private fun requests(ids: List<ItemKey>): List<Pair<ItemKey, DownloadRequest>> =
-        ids.zip(itemKeyTexts(ids)).mapNotNull { (id, name) ->
+        ids.mapNotNull { id ->
+            val name = name(id) ?: return@mapNotNull null
             val url = sources.downloadUrl(id) ?: return@mapNotNull null
-            id to DownloadRequest.Builder(name, Uri.parse(url)).setCustomCacheKey(sources.downloadKey(id)).build()
+            id to DownloadRequest.Builder(name, Uri.parse(url)).setCustomCacheKey(dev.nori.music.ffi.net.downloadKey(name)).build()
         }
+
+    /** The name [id]'s download is saved under: media3's request id for it. Null before a profile is open. */
+    private fun name(id: ItemKey): String? = DownloadsJni.name(DownloadsJni.h, id.source, id.id)
 
     /**
      * Removes downloads. The index entry goes at once as well as through media3's callback: a song media3
@@ -583,7 +632,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
         if (ids.isEmpty()) return
         runCatching {
             DownloadService.start(context, DownloadWorker::class.java)
-            for (name in itemKeyTexts(ids)) manager.removeDownload(name)
+            for (id in ids) name(id)?.let(manager::removeDownload)
         }.onFailure { Log.w(TAG, "could not remove ${ids.size} downloads", it) }
         for (id in ids) settle(id, false)
     }
@@ -602,13 +651,15 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
      * stay, which media3's own "remove all" would not leave.
      */
     fun cancelAll() = io.execute {
+        // Their names, read before their rows go: a row says how its file is named.
+        val names = runCatching { core.downloadIds(false).mapNotNull(::name) }.getOrDefault(emptyList())
         val ids = runCatching { core.downloadCancelAll() }.getOrElse { Log.w(TAG, "could not stop the downloads", it); return@execute }
         if (ids.isEmpty()) return@execute
         for (id in ids) progress.remove(id)
         publish()
         main.post {
             refreshMarks()
-            for (name in itemKeyTexts(ids)) manager.removeDownload(name)
+            for (name in names) manager.removeDownload(name)
         }
     }
 
@@ -852,7 +903,8 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
     private inner class TrackedDownloaders(private val inner: DownloaderFactory) : DownloaderFactory {
         override fun createDownloader(request: DownloadRequest): Downloader {
             val downloader = inner.createDownloader(request)
-            val id = request.key
+            // Another profile's download, left in media3's queue: it runs, and nothing here follows it.
+            val id = request.key ?: return downloader
             val flow = progressOf(id)
             return object : Downloader {
                 override fun download(listener: Downloader.ProgressListener?) {
@@ -864,7 +916,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
                     }
                     // Returning is what has media3 and the core write the song down as downloaded, both durably;
                     // its bytes must be on the disk first, or a phone dying now keeps a song that is empty files.
-                    syncToDisk(request.customCacheKey ?: sources.downloadKey(id))
+                    syncToDisk(request.customCacheKey ?: dev.nori.music.ffi.net.downloadKey(request.id))
                 }
                 override fun cancel() = downloader.cancel()
                 override fun remove() = downloader.remove()
@@ -931,6 +983,10 @@ internal object DownloadsJni {
     @JvmStatic external fun release(h: Long)
     /** Whether a song is in the downloads table: 0 no, [PENDING] queued or failed, [DONE] downloaded. */
     @JvmStatic @FastNative external fun held(h: Long, source: String?, id: String): Int
+    /** The name a song's download is saved under (the core's `Held::name`); null before a core is open. */
+    @JvmStatic @FastNative external fun name(h: Long, source: String?, id: String): String?
+    /** The song saved under [name] as the profile keys it, as text (`ItemKey::text`); null for another profile's. */
+    @JvmStatic @FastNative external fun named(h: Long, name: String): String?
     @JvmStatic external fun followed(h: Long, source: String?, id: String, state: Int, now: Long): Int
     @JvmStatic external fun removed(h: Long, source: String?, id: String): Int
     @JvmStatic external fun unmark(h: Long, source: String?, id: String): Int
@@ -1152,6 +1208,8 @@ class DownloadWorker : DownloadService(DOWNLOAD_NOTIFICATION, 1000L, CHANNEL, an
     }
 }
 
-/** The song a media3 download request is for: its id is the song's key as text (`ItemKey::text`). */
-private val DownloadRequest.key: ItemKey get() = listOf(this).keys().single()
-private fun List<DownloadRequest>.keys(): List<ItemKey> = itemKeysOf(map { it.id })
+/**
+ * The song a media3 download request is for, as the profile in use keys it: the request's id is the name
+ * its row saves it under ([DownloadsJni.named]). Null for another profile's download.
+ */
+private val DownloadRequest.key: ItemKey? get() = DownloadsJni.named(DownloadsJni.h, id)?.let { itemKeysOf(listOf(it)).single() }

@@ -14,6 +14,8 @@ export type Song = {
   cover?: string;
   suffix?: string;
   starred?: boolean;
+  /** Its record's seal, beside the one the core gave it (`starred`): asked with when the marks move (`sealed`). */
+  record?: boolean;
   /** Its second line, as the core words it (the explicit mark and the artist). */
   line?: string;
   artists?: { id: string; name: string }[];
@@ -32,7 +34,7 @@ export type Song = {
   sourceMarked?: boolean;
 };
 /** `subtitle`: a card's line under its name, as the core words it. */
-export type Album = { id: string; name: string; artist: string; artistId?: string; year: number; cover?: string; songCount: number; duration: number; genre?: string; starred?: boolean; subtitle?: string; /** A provider's, not in the library yet. */ isExternal?: boolean; source: string | null | undefined; sourceMarked?: boolean };
+export type Album = { id: string; name: string; artist: string; artistId?: string; year: number; cover?: string; songCount: number; duration: number; genre?: string; starred?: boolean; record?: boolean; subtitle?: string; /** A provider's, not in the library yet. */ isExternal?: boolean; source: string | null | undefined; sourceMarked?: boolean };
 /** What a card plays whole. */
 export type Whole = "album" | "playlist" | "artist" | "mix";
 /** A mix on Home's "For you" (the core's `mix_cards`): `name` the core's `MixName`, up to four covers, and
@@ -40,7 +42,7 @@ export type Whole = "album" | "playlist" | "artist" | "mix";
 export type MixTile = { id: string; name: string; favourites: boolean; covers: string[]; page: string; ink: string };
 /** A mix's page (the core's `mix_page`): the songs as they play. */
 export type MixPage = { id: string; name: string; favourites: boolean; seconds: number; covers: string[]; songs: Song[] };
-export type Artist = { id: string; name: string; cover?: string; albumCount?: number | null; starred?: boolean; isExternal?: boolean; source: string | null | undefined; sourceMarked?: boolean };
+export type Artist = { id: string; name: string; cover?: string; albumCount?: number | null; starred?: boolean; record?: boolean; isExternal?: boolean; source: string | null | undefined; sourceMarked?: boolean };
 export type Playlist = { id: string; name: string; songCount: number; duration: number; cover?: string; comment?: string; owner?: string; /** The account may change it (the core's `playlist_editable`). */ editable?: boolean; /** Owned by another account (the core's `playlist_is_shared`). */ shared?: boolean; /** Pinned in this browser. */ pinned?: boolean; /** A provider's, not in the library yet. */ remote?: boolean; source: string | null | undefined; sourceMarked?: boolean; mixed?: boolean };
 /** A playlist songs can go into: `adds`, the ones it lacks; `holds`, how many it has already. */
 export type PlaylistChoice = { playlist: Playlist; adds: SongAt[]; holds: number };
@@ -193,8 +195,12 @@ export type Profile = { id: string; kind: string; label: string; user: string; h
 /** The saved profiles in their order, the icons a circle can show in the picker's order, and whether they may
  * be changed here (a jam guest's are its host's). */
 export type Profiles = { picks: boolean; icons: ProfileIcon[]; list: Profile[] };
+/** A group's member: `called` what it is called among them (the core's `member_label`; "" its provider's
+ * name), `under` the line under that, `noUser` when that line is its provider's words for no account
+ * (the core's `member_under`). */
+export type Member = Profile & { called: string; under?: string; noUser?: boolean };
 /** A profile, and when it is a group, its members in order and the saved profiles it can take (`group_members`). */
-export type GroupMembers = { profile: Profile; members: Profile[]; offered: Profile[] };
+export type GroupMembers = { profile: Profile; members: Member[]; offered: Profile[] };
 /** One of the active server's music libraries (`music_folders`): whether it is shown, and the
  * `musicFolders` value switching it stores. */
 export type MusicFolderSwitch = { id: string; name: string; on: boolean; tapped: string };

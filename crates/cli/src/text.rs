@@ -449,9 +449,27 @@ pub fn confirm_keys(yes: &str) -> String {
 
 pub const REMOVE: &str = "Remove";
 
-/// Asks before removing plugin `name`.
-pub fn remove_plugin(name: &str) -> String {
+/// Asks before removing `name`: a plugin, a repo, a profile or a group.
+pub fn remove_asked(name: &str) -> String {
     tr("Remove {name}?").replace("{name}", name)
+}
+
+/// What a profile's icon is called on its picker, as Android calls it: its provider's mark by the provider's
+/// name (`provider`), the letter by the picture in its place when the profile has one. The letter, the one
+/// mark the terminal draws in characters, shows itself (`letter`) beside its name.
+pub fn profile_icon_name(icon: nori_core::settings::ProfileIcon, provider: &str, picture: bool, letter: &str) -> String {
+    use nori_core::settings::ProfileIcon;
+    match icon {
+        ProfileIcon::Letter if picture => tr("Picture").into(),
+        ProfileIcon::Letter => format!("{} · {letter}", tr("Letter")),
+        ProfileIcon::Provider => provider.into(),
+        ProfileIcon::Sing => tr("Singing").into(),
+        ProfileIcon::Surprise => tr("Surprised").into(),
+        ProfileIcon::Talking => tr("Talking").into(),
+        ProfileIcon::LookUp => tr("Looking up").into(),
+        ProfileIcon::Satisfied => tr("Smiling").into(),
+        ProfileIcon::Think => tr("Thinking").into(),
+    }
 }
 
 /// Asks before removing `n` downloads, and what that does.
@@ -601,7 +619,7 @@ pub fn plugin_refused(r: &nori_plugins::Refusal) -> String {
 
 pub const UNSIGNED: &str = "Unsigned";
 
-/// What repairing the app's damaged data did, said once as the app starts.
+/// What repairing the app's damaged data did, said from the start until the user closes it.
 pub fn repaired(repair: &nori_core::db::repair::Repair) -> String {
     use nori_core::db::repair::UserData;
     let done = tr(if repair.saved { "nori found its data damaged and repaired it." } else { "nori can't save its data on this device; changes last until it closes." });
@@ -1273,8 +1291,8 @@ pub mod hints {
     pub const PLUGIN_BROWSER: Hints = &[("enter", "open"), ("/", "search"), ("← →", "repo"), ("esc", "back"), ("?", "keys")];
     pub const PLUGIN_REPOS: Hints = &[("enter", "add"), ("e", "rename"), ("d", "remove"), ("esc", "back"), ("?", "keys")];
     pub const SETTINGS: Hints = &[("enter", "switch"), ("← →", "change"), ("[ ]", "group"), ("?", "keys")];
-    pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("m", "scrobbling"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
-    pub const GROUP_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("a", "members"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
+    pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("m", "scrobbling"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
+    pub const GROUP_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("a", "members"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
     pub const SUPPORT: Hints = &[("↑ ↓", "choose"), ("← →", "change"), ("enter", "type, pick or give"), ("R", "ask again"), ("esc", "back"), ("?", "keys")];
     pub const EQUALIZER: Hints = &[("← →", "choose"), ("↑ ↓", "change"), ("enter", "switch"), ("d", "remove a band"), ("?", "keys")];
     pub const DOWNLOADS: Hints = &[("enter", "play"), ("d", "remove"), ("esc", "back"), ("?", "keys")];
@@ -1282,6 +1300,8 @@ pub mod hints {
     pub const QUEUE: Hints = &[("enter", "play"), ("d", "remove"), ("c", "clear"), ("w", "save"), ("K J", "move"), ("s r", "shuffle, repeat"), ("tab", "panel"), ("esc", "back")];
     pub const LYRICS: Hints = &[("enter", "play from the line"), ("[ ]", "timing"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
     pub const DEVICES: Hints = &[("enter", "play there"), ("tab", "panel"), ("esc", "back"), ("?", "keys")];
+    /// The repair notice's.
+    pub const NOTICE: Hints = &[("esc", "close")];
 }
 
 pub const LISTEN_NOW: &str = "Listen now";

@@ -13,6 +13,7 @@ pub mod testing;
 
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 pub use symphonia::core::io::MediaSource;
 
@@ -101,6 +102,13 @@ pub trait Files: Send + Sync {
     /// The address a client loads cover `cover` at: a picture file, or a music file holding one.
     fn cover_address(&self, cover: &str) -> String {
         cover_address(cover)
+    }
+
+    /// The files saved profile `id` reads, where each profile reads a folder of its own and sees nothing
+    /// of another's (a browser's, each folder handed apart); None where every profile reads through these
+    /// alike.
+    fn of_profile(&self, _id: &str) -> Option<Arc<dyn Files>> {
+        None
     }
 
     /// The folders a profile reads when it names none ([`MusicPlace::Folders`]).

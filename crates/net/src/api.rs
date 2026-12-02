@@ -28,7 +28,7 @@ pub fn md5_hex(text: &str) -> String {
 }
 
 /// Percent-encodes `v` into `out` (RFC 3986 unreserved characters kept).
-fn encode(out: &mut String, v: &str) {
+pub(crate) fn encode(out: &mut String, v: &str) {
     const H: &[u8; 16] = b"0123456789ABCDEF";
     for b in v.bytes() {
         match b {

@@ -4,7 +4,7 @@
 
 use crate::i18n_gen::{tr, tr_plural};
 use crate::text;
-use nori_core::settings::{season_follow_value, EqLevel, EqMode, SoundBand, StoredPrefs, ThemeSeason, EQ_RANGES};
+use nori_core::settings::{season_follow_value, EqLevel, EqMode, ProfileIcon, SoundBand, StoredPrefs, ThemeSeason, EQ_RANGES};
 use nori_core::settings_model::{self, BeatModel, EqStatus, KeyAction, LyricsSource, SettingKind, SettingsState};
 use nori_core::settings_pages::{self, PageFacts, RowItem, SectionId, SettingsAction, SettingsClient, SettingsLink, SettingsNote, SettingsPage, SettingsPart};
 use nori_core::numbers::{self, POINT};
@@ -179,10 +179,10 @@ pub enum Row {
     Prose { text: String, quiet: bool },
     /// A plugin repo; d removes one the user added.
     Repo { url: String, title: String, detail: String, removable: bool },
-    /// A saved profile: enter switches to it; K J move it to place `up` or `down` where it can go, and e
-    /// renames it from `name` where it may be (a jam guest's profiles stay as they are).
-    /// `name` and `scrobbling` are set when the profile may be changed here.
-    Server { id: String, label: String, detail: String, active: bool, up: Option<u32>, down: Option<u32>, name: Option<String>, scrobbling: Option<Scrobbling>, members: Option<Members> },
+    /// A saved profile: enter switches to it; K J move it to place `up` or `down` where it can go, e
+    /// renames it from `name`, i picks among its `icons` and d removes it, where it may be changed (a jam
+    /// guest's profiles stay as they are). `name`, `icons` and `scrobbling` are set when it may.
+    Server { id: String, label: String, detail: String, active: bool, up: Option<u32>, down: Option<u32>, name: Option<String>, icons: Option<Icons>, scrobbling: Option<Scrobbling>, members: Option<Members> },
     Button { title: String, action: Act },
     /// A lyrics service in the ranked list: enter switches it, ← → move it, `key` adds or changes its key.
     /// `asks_key`: switching it on asks for its key.
@@ -296,6 +296,13 @@ pub struct Scrobbling {
 pub struct Members {
     pub members: Vec<(String, String)>,
     pub offered: Vec<(String, String)>,
+}
+
+/// The icons a profile's mark can show, in the core's order, as the picker names them; and the one it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Icons {
+    pub names: Vec<String>,
+    pub chosen: usize,
 }
 
 /// What the page shows beyond the settings: the terminal's own state, the kinds of profile and the
@@ -638,18 +645,28 @@ impl SettingsView {
 
     /// Asks before removing plugin `c`.
     fn remove_sheet(c: &PluginCard) -> Overlay {
-        Overlay::Confirm { link: None, title: text::remove_plugin(&c.name), lines: vec![tr("Its settings go with it.").into()], yes: tr("Remove").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))) }
+        Overlay::Confirm { link: None, title: text::remove_asked(&c.name), lines: vec![tr("Its settings go with it.").into()], yes: tr("Remove").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))) }
     }
 
-    /// d on a plugin, or a repo the user added: asks before removing it.
-    pub fn plugin_key(&self) -> Option<Overlay> {
-        if let Some(Row::Repo { url, title, removable: true, .. }) = self.selected() {
-            return Some(Overlay::Confirm { link: None, title: text::remove_plugin(title), lines: vec![url.clone()], yes: tr("Remove").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::RemoveRepo(url.clone()))) });
+    /// d on a plugin, a repo the user added, or a profile or a group that may be changed: asks before
+    /// removing it. A group's members stay profiles of their own.
+    pub fn remove_key(&self) -> Option<Overlay> {
+        let ask = |title: &str, line: String, cmd: Cmd| Overlay::Confirm { link: None, title: text::remove_asked(title), lines: vec![line], yes: tr("Remove").into(), cmd: Box::new(cmd) };
+        match self.selected() {
+            Some(Row::Repo { url, title, removable: true, .. }) => Some(ask(title, url.clone(), Cmd::Plugin(PluginCmd::RemoveRepo(url.clone())))),
+            Some(Row::Server { id, label, name: Some(_), .. }) => Some(ask(label, tr("What nori keeps for it on this computer goes with it.").into(), Cmd::RemoveProfile(id.clone()))),
+            _ => self.plugin_here().map(Self::remove_sheet),
         }
-        self.plugin_here().map(Self::remove_sheet)
     }
 
     /// m on a plugin: moving and removing it.
+    /// i on a profile or a group that may be changed: the icons its mark can show, the one it shows picked.
+    pub fn icon_menu(&self) -> Option<Overlay> {
+        let Some(Row::Server { id, icons: Some(Icons { names, chosen }), .. }) = self.selected() else { return None };
+        let options = names.iter().enumerate().map(|(at, name)| (name.clone(), at.to_string())).collect();
+        Some(Overlay::Picker { title: tr("Icon").into(), options, sel: Sel::on(*chosen), target: Target::ProfileIcon(id.clone()) })
+    }
+
     /// The selected profile's scrobbling list: its server first, where it takes plays, then its accounts;
     /// picking one switches it, then each account removes one, then adding one.
     pub fn scrobbling_menu(&self) -> Option<Overlay> {
@@ -1625,7 +1642,12 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             });
             // A group keeps no scrobbling of its own: its members' plays go to theirs.
             let scrobbling = scrobbling.filter(|_| !sv.is_group());
-            Row::Server { id: sv.id.clone(), label, detail: parts.join(" · "), active, up, down, name: movable.then(|| sv.name.clone()), scrobbling, members }
+            let icons = movable.then(|| {
+                let letter = nori_core::settings::profile_letter(sv.clone(), label.clone());
+                let names = ProfileIcon::ALL.iter().map(|&icon| text::profile_icon_name(icon, &words.name, sv.picture.is_some(), &letter)).collect();
+                Icons { names, chosen: ProfileIcon::ALL.iter().position(|&i| i == sv.icon).expect("ALL holds every icon") }
+            });
+            Row::Server { id: sv.id.clone(), label, detail: parts.join(" · "), active, up, down, name: movable.then(|| sv.name.clone()), icons, scrobbling, members }
         }
         RowItem::MusicFolder { index, on, tapped } => {
             Row::Toggle { switch: Switch::Stores("musicFolders".into(), tapped), title: f.folders.get(index as usize)?.name.clone(), detail: String::new(), on, enabled }

@@ -116,6 +116,12 @@ pub(crate) fn truncated(files: &dyn Files, db: &str) -> bool {
     (missing..=pages).any(|page| !logged.contains_key(&page))
 }
 
+/// Whether the file at `db` begins with a database's header.
+pub(crate) fn headed(files: &dyn Files, db: &str) -> bool {
+    let mut head = [0u8; 16];
+    files.read_at(db, 0, &mut head).ok() == Some(16) && &head == MAGIC
+}
+
 fn page_size(raw: u32) -> Option<usize> {
     match raw {
         1 => Some(65536),
@@ -200,17 +206,22 @@ pub(crate) struct Table {
 #[derive(Debug, Default)]
 pub(crate) struct Salvage {
     pub tables: Vec<Table>,
-    /// Each index's `CREATE INDEX`, for the tables kept.
-    pub indexes: Vec<String>,
+    /// Each index's table and `CREATE INDEX`, for the tables kept.
+    pub indexes: Vec<(String, String)>,
     /// The schema itself is missing rows: tables may be missing whole.
     pub schema_damaged: bool,
 }
 
-/// Reads the tables of the database `db` that `keep` names, with their rows.
-pub(crate) fn read(files: &dyn Files, db: &str, keep: impl Fn(&str) -> bool) -> Salvage {
+/// Reads the tables of the database `db` that `keep` names, told every table the schema names, with
+/// their rows.
+pub(crate) fn read(files: &dyn Files, db: &str, keep: impl Fn(&str, &[String]) -> bool) -> Salvage {
     let pages = Pages::open(files, db);
     let schema = walk(&pages, 1);
     let mut out = Salvage { schema_damaged: schema.damaged, ..Salvage::default() };
+    let named: Vec<String> = schema.rows.iter().filter_map(|r| match (r.values.first(), r.values.get(1)) {
+        (Some(Value::Text(kind)), Some(Value::Text(name))) if kind == "table" => Some(name.clone()),
+        _ => None,
+    }).collect();
     for row in schema.rows {
         let text = |i: usize| match row.values.get(i) {
             Some(Value::Text(t)) => Some(t.clone()),
@@ -220,7 +231,7 @@ pub(crate) fn read(files: &dyn Files, db: &str, keep: impl Fn(&str) -> bool) -> 
             out.schema_damaged = true;
             continue;
         };
-        if !keep(&table) {
+        if !keep(&table, &named) {
             continue;
         }
         match (kind.as_str(), row.values.get(3), text(4)) {
@@ -228,7 +239,7 @@ pub(crate) fn read(files: &dyn Files, db: &str, keep: impl Fn(&str) -> bool) -> 
                 let tree = u32::try_from(root).map_or_else(|_| Tree { damaged: true, ..Tree::default() }, |root| walk(&pages, root));
                 out.tables.push(Table { name, sql, tree });
             }
-            ("index", _, Some(sql)) => out.indexes.push(sql),
+            ("index", _, Some(sql)) => out.indexes.push((table, sql)),
             _ => {}
         }
     }

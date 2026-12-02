@@ -88,7 +88,7 @@ impl Client {
     /// not have.
     pub fn download_target(&self, id: ItemKey, quality: StreamQuality) -> Option<StreamTarget> {
         let url = self.in_song_source(&id, |c| c.core.provider().stream(c, id.id.clone(), quality).url)?;
-        Some(StreamTarget { url, key: download_key(id) })
+        Some(StreamTarget { url, key: self.core.download_key(&id) })
     }
 }
 
@@ -160,7 +160,7 @@ mod tests {
         c.core.download_queue(vec![crate::Song { id: "s1".into(), ..Default::default() }]).unwrap();
         c.core.download_settle(vec![ItemKey::own("s1")], vec![true]).unwrap();
         *fake.metered.lock() = true;
-        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "dl:s1", "a download plays whatever the network");
+        assert_eq!(c.resolve_now(&ItemKey::own("s1")).unwrap().key, "dl:s1\u{1f}t", "a download plays whatever the network");
     }
 
     #[test]
@@ -180,13 +180,13 @@ mod tests {
     #[test]
     fn downloads() {
         let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
-        assert_eq!(c.resolve(ItemKey::own("s1"), true, true).unwrap().key, "dl:s1");
+        assert_eq!(c.resolve(ItemKey::own("s1"), true, true).unwrap().key, "dl:s1\u{1f}t");
         assert_eq!(c.resolve(ItemKey::own("s1"), false, false).unwrap().key, "s1:0", "not downloaded: streamed");
 
         // Download keys and stream copies.
         let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
         let t = c.download_target(ItemKey::own("s:1"), q(0, "")).unwrap();
-        assert_eq!(t.key, "dl:s:1");
+        assert_eq!(t.key, "dl:s:1\u{1f}t");
         assert!(t.url.ends_with("&id=s%3A1"));
     }
 

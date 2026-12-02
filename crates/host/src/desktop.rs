@@ -99,9 +99,10 @@ fn launch_browser(url: &str) -> bool {
 /// What removing a profile leaves open.
 #[derive(Debug, PartialEq)]
 pub enum ProfileRemoved {
-    /// It was not the one in use.
+    /// The one in use stays as it was.
     Elsewhere,
-    /// It was; this one takes over.
+    /// This one opens: another took over, or the group in use opens again without its removed member
+    /// (`settings::in_use_remade`).
     Opens(Box<SavedServer>),
     /// It was the last.
     Last,
@@ -126,24 +127,27 @@ impl Root {
 
     /// The client quits: its last writes are kept, and go from the database's log into its file.
     pub fn closed(&self) {
-        self.app.settings.checkpoint();
+        self.app.settings.clone().checkpoint();
         self.app.settings.writer.flush();
     }
 
     /// Opens the settings kept under the data directory as the live ones. The client certificates no
-    /// profile uses go now, before a form can import one.
+    /// saved profile uses go now, before a form can import one.
     pub fn open_settings(&self) -> Result<nori_core::settings::StoredPrefs, nori_core::CoreError> {
         let prefs = self.app.settings.open(&crate::db_path(&self.data))?;
-        nori_core::cert::forget_unused_client_certs(&self.data.to_string_lossy(), prefs.servers.clone());
+        if let Some(servers) = self.app.settings.saved_servers() {
+            nori_core::cert::forget_unused_client_certs(&self.data.to_string_lossy(), servers);
+        }
         Ok(prefs)
     }
 
-    /// The active profile's connections (its proxy, its server's headers and TLS), or plain ones while no
-    /// profile is saved: for what reaches the web outside a session, a jam joined or plugins before one
-    /// opens.
+    /// The active profile's connections (its proxy, its server's headers and TLS; a group's members' each
+    /// to their own server), or plain ones while no profile is saved: for what reaches the web outside a
+    /// session, a jam joined or plugins before one opens.
     pub fn http(&self) -> Arc<Http> {
-        match self.app.settings.current().and_then(|p| p.active_server().cloned()) {
-            Some(profile) => Http::for_profile(&profile, &self.data),
+        let prefs = self.app.settings.current().unwrap_or_default();
+        match prefs.active_server() {
+            Some(profile) => Http::in_use(profile, &prefs.servers, &self.data),
             None => Http::new(),
         }
     }
@@ -166,9 +170,9 @@ impl Root {
     pub fn remove_profile(&self, id: &str) -> ProfileRemoved {
         let settings = &self.app.settings;
         let mut prefs = settings.current().unwrap_or_default();
-        let was_active = prefs.active_server_id == id;
         let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-        let left = nori_core::settings::servers_removed(list, id.to_string());
+        let left = nori_core::settings::servers_removed(list.clone(), id.to_string());
+        let remade = nori_core::settings::in_use_remade(list, left.clone());
         (prefs.servers, prefs.active_server_id) = (left.servers, left.active_server_id);
         let next = prefs.active_server().cloned();
         settings.put(prefs);
@@ -177,7 +181,7 @@ impl Root {
             let _ = nori_core::db::db_forget_server(db, server);
         });
         match next {
-            _ if !was_active => ProfileRemoved::Elsewhere,
+            _ if !remade => ProfileRemoved::Elsewhere,
             Some(p) => ProfileRemoved::Opens(Box::new(p)),
             None => ProfileRemoved::Last,
         }
@@ -588,10 +592,12 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
     let volume = Level::new(o.volume, Some(Box::new(move |v| set.set(v))));
     let here = o.output.clone();
     let plugged = o.root.plugins();
+    let http = Http::in_use(&o.profile, &o.root.app.settings.prefs(|p| p.servers.clone()), o.root.data());
     let session = Session::open(Open {
         queue: o.root.app.clone(),
         data: o.root.data(),
-        http: Http::for_profile(&o.profile, o.root.data()),
+        member_net: Arc::new(http.member_net()),
+        http,
         profile: o.profile,
         output,
         volume,
@@ -638,6 +644,25 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The client certificates no saved profile uses go as the settings open, and none goes while the
+    /// settings may not be the saved ones: a database nothing of which reads is repaired with its
+    /// profiles lost, and says no profile has one.
+    #[test]
+    fn certificates_go_only_by_the_saved_profiles() {
+        for (unreadable, kept) in [(false, false), (true, true)] {
+            let dir = nori_testdir::TempDir::new("host-certs");
+            if unreadable {
+                std::fs::write(crate::db_path(dir.path()), vec![0x5a; 16384]).unwrap();
+            }
+            let cert = dir.join("certs").join("a1.p12");
+            std::fs::create_dir_all(cert.parent().unwrap()).unwrap();
+            std::fs::write(&cert, b"p12").unwrap();
+            let root = Root::new(dir.path());
+            root.open_settings().unwrap();
+            assert_eq!(cert.exists(), kept, "an unreadable database: {unreadable}");
+        }
+    }
 
     /// After a quit the database's file alone, without its log, holds what the run wrote.
     #[test]

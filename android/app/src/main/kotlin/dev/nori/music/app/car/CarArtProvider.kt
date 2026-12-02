@@ -79,7 +79,7 @@ class CarArtProvider : ContentProvider() {
                 }
                 "m" -> {
                     val mix = parts.getOrNull(1) ?: return@withTimeoutOrNull null
-                    val library = Nori.get(context).library
+                    val library = library(context) ?: return@withTimeoutOrNull null
                     val tile = CarArt.ART / 2
                     val rendition = coverRendition(tile.toUInt()).toInt()
                     val covers = coroutineScope { uri.getQueryParameters("c").map { id -> async { Widgets.picture(context, library.coverUrl(id, rendition), tile) } }.awaitAll() }
@@ -116,8 +116,15 @@ class CarArtProvider : ContentProvider() {
          */
         private fun coverAddress(context: Context, uri: Uri): String? {
             if (uri.pathSegments.firstOrNull() != "c") return null
-            return Nori.get(context).library.coverUrl(uri.pathSegments.getOrNull(1) ?: return null, coverRendition(side(uri).toUInt()).toInt())
+            return library(context)?.coverUrl(uri.pathSegments.getOrNull(1) ?: return null, coverRendition(side(uri).toUInt()).toInt())
         }
+
+        /**
+         * The library, its profile opened first, as its covers' addresses need: the car may ask as the app
+         * starts, and this is never the main thread. Null when the profile does not open.
+         */
+        private fun library(context: Context): dev.nori.music.data.Library? =
+            Nori.get(context).let { nori -> dev.nori.music.logged("car art: opening the profile") { nori.core }?.let { nori.library } }
 
         private fun name(address: String) = MessageDigest.getInstance("SHA-1").digest(address.toByteArray()).joinToString("") { "%02x".format(it) } + ".jpg"
 

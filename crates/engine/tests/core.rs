@@ -153,7 +153,7 @@ fn downloads_and_measuring_over_core() {
     d.start(2);
     d.wait();
 
-    let path = store.downloaded(&ItemKey::own("dl-1")).expect("downloaded");
+    let path = store.downloaded(&core.download_name(&ItemKey::own("dl-1"))).expect("downloaded");
     let url = client.resolve(ItemKey::own("dl-1"), true, false).unwrap().url;
     assert_eq!(std::fs::read(&path).unwrap(), bytes_of(&url), "the whole song, byte for byte");
     let asked: Vec<u64> = audio.requests.lock().iter().map(|r| r.1).collect();
@@ -183,7 +183,7 @@ fn downloads_and_measuring_over_core() {
     let elsewhere = Song { id: "m-2".into(), title: "Not here".into(), duration: 40, suffix: "wav".into(), ..Default::default() };
     core.download_queue(vec![on_disk.clone()]).unwrap();
     core.download_settle(vec![ItemKey::own("m-1")], vec![true]).unwrap();
-    std::fs::write(store.download_path(&ItemKey::own("m-1")), beat_wav()).unwrap();
+    std::fs::write(store.download_path(&core.download_name(&ItemKey::own("m-1"))), beat_wav()).unwrap();
     core.session.register(vec![on_disk, elsewhere]);
     core.session.set(vec![ItemKey::own("m-1"), ItemKey::own("m-2"), ItemKey::own("ext-3")], Some(0), false, None);
     let ahead = core.session.measure();
@@ -361,7 +361,7 @@ fn downloads_take_up_rightly(core: &Arc<Core>, client: &Arc<Client>, store: &Arc
     d.start(1);
     d.wait();
     assert_eq!(*net.requests.lock(), [(opus.clone(), 0)], "another quality starts over");
-    assert!(std::fs::read(store.downloaded(&ItemKey::own("q-1")).expect("downloaded")).unwrap() == bytes_of(&opus), "one encoding, whole");
+    assert!(std::fs::read(store.downloaded(&core.download_name(&ItemKey::own("q-1"))).expect("downloaded")).unwrap() == bytes_of(&opus), "one encoding, whole");
 
     // Breaking every fifth of the song, and brought whole.
     queue("r-1");
@@ -371,7 +371,7 @@ fn downloads_take_up_rightly(core: &Arc<Core>, client: &Arc<Client>, store: &Arc
     d.wait();
     let asked: Vec<u64> = net.requests.lock().iter().map(|r| r.1).collect();
     assert_eq!(asked, [0, fifth, 2 * fifth, 3 * fifth, 4 * fifth], "taken up where each break left it");
-    assert!(std::fs::read(store.downloaded(&ItemKey::own("r-1")).expect("downloaded")).unwrap() == bytes_of(&url("r-1")));
+    assert!(std::fs::read(store.downloaded(&core.download_name(&ItemKey::own("r-1"))).expect("downloaded")).unwrap() == bytes_of(&url("r-1")));
     // Started again while fetching.
     queue("b-1");
     net.answer(&[]);
@@ -429,7 +429,7 @@ fn downloads_read_back(core: &Arc<Core>, db: &std::path::Path, net: &NoApi, stor
     let songs: Vec<Song> = ids.iter().map(|id| Song { id: id.to_string(), title: id.to_string(), duration: 40, suffix: "wav".into(), ..Default::default() }).collect();
     core.download_queue(songs).unwrap();
     for id in ids {
-        std::fs::write(store.download_path(&ItemKey::own(id)), beat_wav()).unwrap();
+        std::fs::write(store.download_path(&core.download_name(&ItemKey::own(id))), beat_wav()).unwrap();
     }
     core.download_settle(ids.map(ItemKey::own).into(), vec![true, true]).unwrap();
     for id in ids {

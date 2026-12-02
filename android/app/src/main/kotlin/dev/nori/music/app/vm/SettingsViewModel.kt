@@ -450,8 +450,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             coverBytes = dirBytes(java.io.File(app.cacheDir, dev.nori.music.data.CoverLoader.DIR)),
             lyricsBytes = runCatching { nori.core.lyricsCacheBytes() }.getOrDefault(0L),
             downloadBytes = nori.sources.downloadBytes(),
-            allDownloadSongs = profiles.sumOf { it.ids.size },
-            profileDownloads = profiles.map { it.profile to nori.sources.downloadBytes(it.ids) },
+            allDownloadSongs = profiles.sumOf { it.files.size },
+            profileDownloads = profiles.map { it.profile to nori.sources.downloadBytes(it.files) },
             indexBytes = index.sumOf { dirBytes(files[it.toInt()]) },
             unsentWaiting = unsent?.waiting?.toInt() ?: 0,
             unsentDropped = unsent?.dropped?.toInt() ?: 0,
@@ -532,6 +532,13 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             .map { server -> server?.let { logged("profile wait") { withContext(Dispatchers.IO) { nori.plugins.kinds.waits(it) } } } }
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** Why the profile in use did not open, in words (its database could not be read); null while it opens. */
+    val unopened: StateFlow<String?> = nori.unopened.map { u -> u?.let { say.pageFailure(it.error) } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, nori.unopened.value?.let { say.pageFailure(it.error) })
+
+    /** Opens the profile in use again after it did not open. */
+    fun retryOpen() = nori.retryOpen()
+
     /** What each saved profile that doesn't open here waits for, by its id: a list shows those unavailable. */
     val profileWaits: StateFlow<Map<String, dev.nori.music.ffi.ProfileWait>> =
         combine(prefs.map { it.servers to it.pluginsOff }.distinctUntilChanged(), nori.plugins.cards, nori.plugins.providers) { (servers, _), _, _ -> servers }
@@ -582,15 +589,17 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     private fun startCode() {
         stopCode()
         var mine: dev.nori.music.ffi.CodeSignIn? = null
-        mine = nori.signInWithCode { event ->
-            viewModelScope.launch {
-                if (code !== mine) return@launch
-                if (event is dev.nori.music.ffi.SignInEvent.Answered) logged("code sign-in") {
-                    nori.signedIn(event.result)
-                    val account = nori.account()
-                    _account.update { it.copy(account = account) }
+        mine = logged("code sign-in") {
+            nori.signInWithCode { event ->
+                viewModelScope.launch {
+                    if (code !== mine) return@launch
+                    if (event is dev.nori.music.ffi.SignInEvent.Answered) logged("code sign-in") {
+                        nori.signedIn(event.result)
+                        val account = nori.account()
+                        _account.update { it.copy(account = account) }
+                    }
+                    logged("code sign-in step") { signInOn(event) }
                 }
-                logged("code sign-in step") { signInOn(event) }
             }
         }
         code = mine
@@ -684,8 +693,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     fun signOut() {
-        nori.signOut()
-        _account.value = AccountUi(account = dev.nori.music.ffi.AccountState.SIGNED_OUT)
+        viewModelScope.launch {
+            logged("sign-out") { nori.signOut() } ?: return@launch
+            _account.value = AccountUi(account = dev.nori.music.ffi.AccountState.SIGNED_OUT)
+        }
     }
 
     /** The proxy the sign-in page goes through: the account's profile's. */
@@ -746,7 +757,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                 if (addOn(dev.nori.music.ffi.AddEvent.Send(ready, afterAdding.takeIf { adds })) !is dev.nori.music.ffi.AddDo.Send) return@launch
                 val accepted = nori.login(profile)
                 // Signed in to from a group's sheet: a member of that group too.
-                memberFor?.let { to -> nori.sourcesChanged(dev.nori.music.ffi.settings.serversMemberAdded(prefs.value.serverList(), to, accepted)) }
+                memberFor?.let { to -> nori.sourcesChanged(dev.nori.music.ffi.settings.serversMemberSignedIn(prefs.value.serverList(), to, accepted)) }
                 val opened = addOn(dev.nori.music.ffi.AddEvent.Accepted) as? dev.nori.music.ffi.AddDo.Open
                 val added = opened?.added
                 // A new profile, in use now: the account shown so far was the last one's.
@@ -854,7 +865,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
      * profile's rules as its core reports them, another's as the core reads them from the saved profile.
      */
     fun scrobblesItself(profile: SavedServer): Boolean =
-        if (profile.id == nori.settings.value.activeServerId) nori.rules.scrobbles else nori.plugins.kinds.rulesOf(profile, false).scrobbles
+        if (profile.id == nori.settings.value.activeServerId) nori.rules.scrobbles else nori.plugins.rulesOf(profile, false).scrobbles
 
     /** [profile] saved with its server told what plays, or not. */
     fun switchServerScrobble(profile: SavedServer, on: Boolean) =
@@ -1045,15 +1056,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    /** What repairing the app's damaged data did, until it has been on screen; null when nothing was repaired. */
-    private val _repair = MutableStateFlow<dev.nori.music.ffi.db.Repair?>(null)
-    val repair: StateFlow<dev.nori.music.ffi.db.Repair?> = _repair
-    init { viewModelScope.launch(Dispatchers.IO) { _repair.value = nori.settings.core.repair() } }
+    /** What repairing the app's damaged data did, until the user has closed it; null when nothing was repaired. */
+    val repair: StateFlow<dev.nori.music.ffi.db.Repair?> = nori.settings.repair
 
-    /** The repair has been said: it is not said again. */
+    /** The user closed what the repair said: it is not said again. */
     fun repairShown() {
-        _repair.value = null
-        viewModelScope.launch(Dispatchers.IO) { nori.settings.core.repairSaid() }
+        viewModelScope.launch(Dispatchers.IO) { nori.settings.repairSaid() }
     }
 
     /** What to say about the device that just connected; only while it is still the one playing. */

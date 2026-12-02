@@ -4,7 +4,7 @@
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 
-use nori_host::desktop::{Output, Root};
+use nori_host::desktop::{Output, ProfileRemoved, Root};
 use std::time::Instant;
 
 use nori_core::remote::wire::Op;
@@ -212,7 +212,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     }
     let (tx, rx) = channel();
     read_input(tx.clone());
-    let mut app = App::new(prefs.clone());
+    let mut app = App::new(root.app.clone());
     app.colors = Colors::detect(|k| std::env::var(k).ok());
     app.paint = o.paint.unwrap_or_else(|| own::flag(&root.app.settings, own::PAINT, true));
     app.reduced_motion = std::env::var("NORI_REDUCE_MOTION").is_ok_and(|v| !v.is_empty() && v != "0");
@@ -227,8 +227,6 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.settings.own.device = own::text(&root.app.settings, own::DEVICE).unwrap_or_default();
     let art = picker.clone().map(Art::new);
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
-    app.shared = root.app.clone();
-    app.settings.own.shared = root.app.clone();
     let mut r = Runner { root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
@@ -254,20 +252,14 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
         app.say(crate::text::plugins_safe(&safe, &names), true);
     }
     match prefs.active_server().cloned() {
-        Some(p) => r.open(&mut app, p, None),
+        Some(p) => r.open(&mut app, p, None, View::Home),
         None => {
             app.choose_provider();
             r.update_plugins();
         }
     }
-    if app.view != View::Login {
-        app.go(View::Home);
-    }
-    // The app's data was found damaged as it opened: said once, long enough to read.
-    if let Some(repair) = r.root.app.settings.repair() {
-        app.say_repair(&repair);
-        r.root.app.settings.repair_said();
-    }
+    // The app's data was found damaged as it opened: said until the user closes it.
+    app.repair = r.root.app.settings.repair();
     let result = r.run(&mut app, &mut terminal, rx);
     if let Some(s) = r.session.take() {
         eprintln!("nori: output underruns this run: {}", s.engine.status().underruns);
@@ -278,8 +270,8 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
 }
 
 impl Runner {
-    /// Opens `profile`; `added` says what follows when it was just added.
-    fn open(&mut self, app: &mut App, profile: SavedServer, added: Option<AfterAdding>) {
+    /// Opens `profile` on fresh screens showing `view`; `added` says what follows when it was just added.
+    fn open(&mut self, app: &mut App, profile: SavedServer, added: Option<AfterAdding>, view: View) {
         if let Some(s) = self.session.take() {
             s.close_for(Some(&profile));
         }
@@ -291,7 +283,6 @@ impl Runner {
             self.update_plugins();
             return app.session_ended();
         }
-        let name = nori_core::settings::label(&profile.name, &profile.url);
         let o = Open {
             root: &self.root,
             profile,
@@ -303,22 +294,22 @@ impl Runner {
         };
         match Session::open(o) {
             Ok(s) => {
+                // Its core may have had the app's data repaired as it opened.
+                app.repair = self.root.app.settings.repair();
                 s.check();
                 s.update_check(false);
                 s.analysis_offer();
                 if !app.in_sight {
                     s.in_sight(false);
                 }
-                app.server = name;
                 app.unreachable = None;
                 self.session = Some(s);
                 self.lyrics_viewed = false;
                 self.heard = None;
                 // Fresh screens for the new server, keeping client-wide state.
-                let prefs = app.prefs.clone();
-                let keep = (app.mouse, app.images, app.volume, app.protocol, app.offline, app.server.clone(), app.settings.own.clone(), app.colors, app.paint, app.reduced_motion, std::mem::take(&mut app.welcome));
-                *app = App::new(prefs);
-                (app.mouse, app.images, app.volume, app.protocol, app.offline, app.server, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome) = keep;
+                let keep = (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own.clone(), app.colors, app.paint, app.reduced_motion, std::mem::take(&mut app.welcome), app.repair.take());
+                *app = App::new(app.shared.clone());
+                (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair) = keep;
                 prefs_changed(app);
                 app.rules = self.session.as_ref().map(|s| s.rules()).unwrap_or_default();
                 app.seals = crate::app::Seals(self.session.as_ref().map(|s| s.core.clone()));
@@ -345,6 +336,7 @@ impl Runner {
                 self.follow(app);
                 self.update_plugins();
                 self.plugin(app, crate::app::PluginCmd::Read);
+                app.go(view);
             }
             Err(said) => {
                 app.session_ended();
@@ -600,7 +592,7 @@ impl Runner {
         let Some(profile) = self.waiting.clone() else { return };
         let nori_core::settings::ServerKind::Plugin { id } = &profile.kind else { return };
         match self.root.plugins().kinds.waits(profile.clone()) {
-            None => self.open(app, profile, None),
+            None => self.open(app, profile, None, View::Home),
             Some(wait) => {
                 let own = &app.settings.own;
                 let name = nori_plugins::plugin_display_name(id.clone(), own.plugins.clone(), own.offers().to_vec());
@@ -612,8 +604,7 @@ impl Runner {
     /// The profile in use opened again, as signing in or out left it.
     fn reopen(&mut self, app: &mut App) {
         let Some(profile) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
-        self.open(app, profile, None);
-        app.go(View::Home);
+        self.open(app, profile, None, View::Home);
     }
 
     fn take(&mut self, app: &mut App, m: Msg) {
@@ -653,10 +644,7 @@ impl Runner {
                 match (&self.session, r.settings.prefs.active_server()) {
                     (Some(s), _) => s.backup_restored(&r.settings),
                     // Restored on the welcome: its profiles open the app.
-                    (None, Some(profile)) => {
-                        self.open(app, profile.clone(), None);
-                        app.go(View::Home);
-                    }
+                    (None, Some(profile)) => self.open(app, profile.clone(), None, View::Home),
                     (None, None) => {}
                 }
                 prefs_changed(app);
@@ -720,16 +708,13 @@ impl Runner {
             Msg::Joined(Ok(pass)) => {
                 let guest = nori_host::jam_joined(&self.root.app.settings, pass.clone(), crate::text::JAM_GUEST);
                 prefs_changed(app);
-                self.open(app, guest, None);
-                app.go(View::Home);
-                return;
+                return self.open(app, guest, None, View::Home);
             }
             Msg::Left(said) => {
                 match nori_host::jam_left(&self.root.app.settings) {
                     Some(p) => {
                         prefs_changed(app);
-                        self.open(app, p, None);
-                        app.go(View::Home);
+                        self.open(app, p, None, View::Home);
                     }
                     None => {
                         if let Some(s) = self.session.take() {
@@ -748,17 +733,16 @@ impl Runner {
                 };
                 if let Some(to) = app.login.member_of.take() {
                     let settings = &self.root.app.settings;
-                    nori_host::member_added(settings, &to, &p.id);
+                    nori_host::member_signed_in(settings, &to, &p.id);
                     prefs_changed(app);
-                    if let Some(active) = settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == to) {
-                        self.open(app, active, None);
+                    match settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == to) {
+                        Some(active) => self.open(app, active, None, View::Settings),
+                        None => app.go(View::Settings),
                     }
-                    app.go(View::Settings);
                     return;
                 }
                 prefs_changed(app);
-                self.open(app, p.clone(), added);
-                app.go(View::Home);
+                self.open(app, p.clone(), added, View::Home);
                 if self.session.is_some() {
                     app.welcome_added(p.kind.clone());
                 }
@@ -1021,6 +1005,7 @@ impl Runner {
                 }
                 return;
             }
+            Cmd::RepairSaid => return self.root.app.settings.repair_said(),
             Cmd::JoinJam(link) => {
                 let (http, tx, remote, settings) = (self.root.http(), self.tx.clone(), self.session.as_ref().and_then(|s| s.remote()), self.root.app.settings.clone());
                 nori_host::spawn("nori-jam-join", move || {
@@ -1105,14 +1090,37 @@ impl Runner {
                     crate::app::MemberChange::Remove(id) => nori_host::member_removed(settings, &profile, &id),
                 }
                 prefs_changed(app);
+                // The group in use opens again on its members as they are now, where it was changed.
                 if let Some(active) = settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == profile) {
-                    self.open(app, active, None);
+                    let here = app.view;
+                    self.open(app, active, None, here);
                 }
                 return;
             }
             Cmd::NewGroup(name) => {
                 nori_host::group_made(&self.root.app.settings, &name);
                 return prefs_changed(app);
+            }
+            Cmd::ProfileIcon(id, icon) => {
+                nori_host::profile_look(&self.root.app.settings, &id, |p| p.icon = icon);
+                return prefs_changed(app);
+            }
+            Cmd::RemoveProfile(id) => {
+                // The session open on it closes before its rows go.
+                if self.root.app.settings.current().is_some_and(|p| p.active_server_id == id) {
+                    if let Some(s) = self.session.take() {
+                        s.close_for(None);
+                    }
+                }
+                match self.root.remove_profile(&id) {
+                    ProfileRemoved::Elsewhere => prefs_changed(app),
+                    ProfileRemoved::Opens(next) => self.open(app, *next, None, View::Settings),
+                    ProfileRemoved::Last => {
+                        prefs_changed(app);
+                        app.session_ended();
+                    }
+                }
+                return;
             }
             Cmd::ChooseIdentity(index) => {
                 let (Some(s), tx) = (&self.session, self.tx.clone()) else { return };
@@ -1126,9 +1134,7 @@ impl Runner {
                 let settings = &self.root.app.settings;
                 let Some(p) = nori_host::profile_picked(settings, &id) else { return };
                 prefs_changed(app);
-                self.open(app, p, None);
-                app.go(View::Home);
-                return;
+                return self.open(app, p, None, View::Home);
             }
             _ => {}
         }
@@ -1363,7 +1369,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::Member { .. } | Cmd::NewGroup(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
+            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::Member { .. } | Cmd::NewGroup(_) | Cmd::ProfileIcon(..) | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
         }
     }
 
@@ -1480,6 +1486,129 @@ impl nori_core::providers::code::CodeHeard for Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::MemberChange;
+    use crate::tests::{draw, dump, key};
+    use nori_core::settings::ServerKind;
+    use ratatui::crossterm::event::KeyCode;
+
+    fn saved(id: &str, name: &str) -> SavedServer {
+        SavedServer { id: id.into(), name: name.into(), url: format!("http://{id}.invalid"), user: "ann".into(), ..Default::default() }
+    }
+
+    fn group(id: &str, name: &str, members: &[&str]) -> SavedServer {
+        SavedServer { id: id.into(), name: name.into(), kind: ServerKind::Group, members: members.iter().map(|m| m.to_string()).collect(), ..Default::default() }
+    }
+
+    /// A runner over data in `dir` with `servers` saved, the first in use, its sessions offline on the
+    /// silent output; the app it drives, opened on that profile as the terminal starts; and what the
+    /// sessions send.
+    fn runner(dir: &nori_testdir::TempDir, servers: Vec<SavedServer>) -> (Runner, App, Receiver<Msg>) {
+        let root = Arc::new(Root::new(dir.path()));
+        let mut prefs = root.open_settings().unwrap();
+        prefs.remote_control = false;
+        prefs.active_server_id = servers[0].id.clone();
+        prefs.servers = servers;
+        root.app.settings.put(prefs.clone());
+        let o = Options { data: dir.path().into(), output: Some(Output::Silent), images: Some(false), mouse: Some(false), login: None, provider: None, install_plugin: None, offline: true, mpris: false, paint: Some(false) };
+        let (tx, rx) = channel();
+        let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0 };
+        let mut app = App::new(root.app.clone());
+        app.settings.own.kinds = root.plugins().kinds.clone();
+        r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);
+        (r, app, rx)
+    }
+
+    /// Runs what the app asked for, handing the runner what the sessions send meanwhile, until the open
+    /// session sends what `wanted` takes.
+    fn answered(r: &mut Runner, app: &mut App, rx: &Receiver<Msg>, wanted: impl Fn(&Msg) -> bool) {
+        r.carry_out(app);
+        loop {
+            let m = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("an answer");
+            let open = r.session.as_ref().map(|s| s.id);
+            let found = matches!(&m, Msg::From(id, inner) if wanted(inner) && Some(*id) == open);
+            r.take(app, m);
+            r.carry_out(app);
+            if found {
+                return;
+            }
+        }
+    }
+
+    /// The settings page as the open profile has it.
+    fn settings_page(r: &mut Runner, app: &mut App, rx: &Receiver<Msg>) -> String {
+        app.go(View::Settings);
+        answered(r, app, rx, |m| matches!(m, Msg::Data(crate::backend::Req::Facts, _)));
+        draw(app, 140, 40)
+    }
+
+    /// A settings change shows at once, in the same run, also once a profile opened: a group made, a
+    /// setting switched, the profile in use renamed, in the list and on the top line.
+    #[test]
+    fn a_settings_change_shows_at_once() {
+        let dir = nori_testdir::TempDir::new("cli-runner-settings");
+        let (mut r, mut app, rx) = runner(&dir, vec![saved("a", "Ann"), saved("b", "Bob")]);
+        dump("settings-change-before", &settings_page(&mut r, &mut app, &rx));
+        r.carry(&mut app, Cmd::NewGroup("Mine".into()));
+        r.carry(&mut app, Cmd::Setting("autoMix".into(), "SMOOTH".into()));
+        r.carry(&mut app, Cmd::RenameProfile("a".into(), "Anna".into()));
+        r.carry(&mut app, Cmd::ProfileIcon("a".into(), nori_core::settings::ProfileIcon::Think));
+        let s = draw(&mut app, 140, 40);
+        dump("settings-change-after", &s);
+        assert!(s.contains("Mine  no profiles yet"), "the group made is listed:\n{s}");
+        assert_eq!(app.prefs.auto_mix, nori_core::settings::AutoMixMode::Smooth);
+        assert!(s.contains("Anna  ann · in use") && s.lines().next().unwrap().contains("Anna"), "renamed, in the list and on the top line:\n{s}");
+        assert_eq!(app.prefs.servers.iter().find(|s| s.id == "a").map(|s| s.icon), Some(nori_core::settings::ProfileIcon::Think));
+        r.session.take().unwrap().close();
+    }
+
+    /// A profile removed goes as the core has it: a group's members stay profiles of their own; the profile
+    /// in use closes and the first one left opens, on the page it was removed from; the last one leaves the
+    /// first screen.
+    #[test]
+    fn a_profile_removed_gives_way() {
+        let dir = nori_testdir::TempDir::new("cli-runner-remove");
+        let (mut r, mut app, rx) = runner(&dir, vec![saved("a", "Ann"), saved("b", "Bob"), group("g", "Home", &["a", "b"])]);
+        dump("profile-remove-before", &settings_page(&mut r, &mut app, &rx));
+        let open = r.session.as_ref().map(|s| s.id);
+        r.carry(&mut app, Cmd::RemoveProfile("g".into()));
+        let s = draw(&mut app, 140, 40);
+        dump("profile-removed-group", &s);
+        assert!(s.contains("Ann  ann · in use") && s.contains("Bob  ann") && !s.contains("Ann, Bob"), "the members stay:\n{s}");
+        assert_eq!(r.session.as_ref().map(|s| s.id), open, "the profile in use stays open");
+
+        r.carry(&mut app, Cmd::RemoveProfile("a".into()));
+        // The runner's own choice of page, before anything here goes anywhere.
+        assert_eq!(app.view, View::Settings, "where it was removed from");
+        let s = settings_page(&mut r, &mut app, &rx);
+        dump("profile-removed-in-use", &s);
+        assert!(s.contains("Bob  ann · in use") && !s.contains("Ann  ") && s.lines().next().unwrap().contains("Bob"), "the next one opens:\n{s}");
+        assert!(r.session.as_ref().is_some_and(|s| Some(s.id) != open));
+
+        r.carry(&mut app, Cmd::RemoveProfile("b".into()));
+        let s = draw(&mut app, 140, 40);
+        dump("profile-removed-last", &s);
+        assert!(app.view == View::Login && r.session.is_none(), "the first screen:\n{s}");
+        assert!(r.root.app.settings.current().unwrap().servers.is_empty());
+    }
+
+    /// A member changed on the group in use opens it again on its sources as they are now, on the page it
+    /// was changed from; Home is asked once it shows: no page stands on placeholders never asked for.
+    #[test]
+    fn a_member_change_reopens_the_group_where_it_was() {
+        let dir = nori_testdir::TempDir::new("cli-runner-member");
+        let (mut r, mut app, rx) = runner(&dir, vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")]);
+        settings_page(&mut r, &mut app, &rx);
+        r.carry(&mut app, Cmd::Member { profile: "g".into(), change: MemberChange::Add("b".into()) });
+        let s = draw(&mut app, 140, 40);
+        dump("member-change", &s);
+        assert_eq!(app.view, View::Settings, "the page it was changed from:\n{s}");
+        assert!(r.session.as_ref().unwrap().core.rules_of(&Some("b".into())).is_some(), "the member added is a source of the group open");
+        key(&mut app, KeyCode::Char('1'));
+        assert!(app.cmds.contains(&Cmd::Load(crate::backend::Req::Home)), "{:?}", app.cmds);
+        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Home, _)));
+        dump("member-change-home", &draw(&mut app, 140, 40));
+        r.session.take().unwrap().close();
+    }
 
     #[test]
     fn old_session_messages_dropped() {

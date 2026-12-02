@@ -22,14 +22,17 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
-  const page = reading("playlist", async () => {
-    const d = await read<{ playlist: Playlist; songs: Song[]; seconds: number }>({ kind: "playlist", id, source, mixed });
-    return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length)) as string[] };
-  });
-  // The answer while it is this page's: the page stays mounted when another playlist opens over it.
-  const data = $derived(page.data?.playlist.id === id ? page.data : undefined);
+  const page = reading(
+    "playlist",
+    () => ({ kind: "playlist", id, source, mixed }),
+    async (asked) => {
+      const d = await read<{ playlist: Playlist; songs: Song[]; seconds: number }>(asked);
+      return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length)) as string[] };
+    },
+  );
+  const data = $derived(page.data);
   // Until the playlist is read, what the card that opened it knew.
-  const pl = $derived(data?.playlist ?? known("playlist", id));
+  const pl = $derived(data?.playlist ?? known("playlist", id, { source, mixed }));
   const songs = $derived(data?.songs ?? []);
   // A long list's filter (offered by the core's `filter_offered`), narrowing it by the core's `filter_rows`.
   let filter = $state("");
@@ -52,34 +55,48 @@
     };
   });
 
-  /** Where the playlist is kept, which its changes go to. */
-  const at = $derived<PlaylistAt>({ id, source, mixed });
-  /** Row `i` moved or taken out (`edit`, the core's `PlaylistEdit`), where the playlist is kept. */
-  const edited = (i: number, edit: string) => changePlaylist({ kind: "editPlaylist", playlist: at, songIds: songs.map((s) => s.id), index: i, edit });
-  const moved = (from: number, to: number) => changePlaylist({ kind: "movePlaylistSong", playlist: at, songIds: songs.map((s) => s.id), from, to });
-  const edit: Record<string, (i: number) => Item> = {
-    MoveUp: (i) => ({ label: W.moveUp, icon: "nav-arrow-up", run: () => edited(i, "MoveUp") }),
-    MoveDown: (i) => ({ label: W.moveDown, icon: "nav-arrow-down", run: () => edited(i, "MoveDown") }),
-    Remove: (i) => ({ label: W.removeFromPlaylist, icon: "xmark", run: () => edited(i, "Remove") }),
+  /** Where the playlist shown is kept, which its changes go to. */
+  const at = $derived<PlaylistAt>(pl ? { id: pl.id, source: pl.source, mixed: !!pl.mixed } : { id, source, mixed });
+  /** What a change made now is about, taken as its control is offered: the playlist where it is kept,
+   * its rows as shown and the profile they were read of. A change made later (after a prompt, from a menu
+   * opened before) is still about these, and goes nowhere if that profile is no longer the one open. */
+  const shown = () => ({ at, ids: songs.map((s) => s.id), profile: page.profile, name: pl?.name ?? "" });
+  /** Row `from` dragged to `to`, of the rows as they were drawn when it was let go. */
+  const moved = (from: number, to: number) => {
+    const b = shown();
+    return changePlaylist({ kind: "movePlaylistSong", playlist: b.at, songIds: b.ids, from, to }, b.profile);
   };
-  const edits = async (_: Song, i: number): Promise<Item[]> =>
-    (JSON.parse(await ask<string>("playlist_edits", i, songs.length, !!pl?.editable)) as string[]).map((e) => edit[e](i));
-  const more = (e: MouseEvent) =>
+  /** A row's menu: its moves and taking it out (`edit`, the core's `PlaylistEdit`), of the rows as the menu
+   * found them. */
+  const edits = async (_: Song, i: number): Promise<Item[]> => {
+    const b = shown();
+    const edited = (edit: string) => changePlaylist({ kind: "editPlaylist", playlist: b.at, songIds: b.ids, index: i, edit }, b.profile);
+    const offered = JSON.parse(await ask<string>("playlist_edits", i, b.ids.length, !!pl?.editable)) as string[];
+    const item: Record<string, Item> = {
+      MoveUp: { label: W.moveUp, icon: "nav-arrow-up", run: () => edited("MoveUp") },
+      MoveDown: { label: W.moveDown, icon: "nav-arrow-down", run: () => edited("MoveDown") },
+      Remove: { label: W.removeFromPlaylist, icon: "xmark", run: () => edited("Remove") },
+    };
+    return offered.map((e) => item[e]);
+  };
+  const more = (e: MouseEvent) => {
+    const b = shown();
     ui.drop(e, [
       {
         label: W.rename,
         run: async () => {
-          const name = await ui.ask(W.playlistName, pl!.name);
-          if (name) await changePlaylist({ kind: "renamePlaylist", playlist: at, name });
+          const name = await ui.ask(W.playlistName, b.name);
+          if (name) await changePlaylist({ kind: "renamePlaylist", playlist: b.at, name }, b.profile);
         },
       },
       {
         label: W.deletePlaylist,
         run: async () => {
-          if (await deletePlaylist(at, pl!.name)) go("playlists");
+          if (await deletePlaylist(b.at, b.name, b.profile)) go("playlists");
         },
       },
     ]);
+  };
 </script>
 
 <Page back sketch="Playlist" ready={!!pl} error={page.error}>
@@ -88,7 +105,7 @@
       cover={pl.cover}
       title={pl.name}
       fallback="playlist"
-      item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
+      item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable && page.profile !== undefined, page.profile)}
       label={data ? (songs.length ? W.listCaption(songs.length, data.seconds) : "") : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
       playable={!!data && songs.length > 0}
       onplay={(s) => void player.play(songs, 0, s, "Playlist", id)}

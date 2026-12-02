@@ -201,21 +201,34 @@ members by `settings::member_label`: its name, else its account (`admin@host` wh
 the same account), else its server; a client names one with none of these by its provider. The line
 under a group lists the members `settings::group_line` gives, none when they are already its name (a
 1.2.1 merged profile without a name becomes a group named by its members), and the line is left out.
+A group's Edit titles each member the same way, and `settings::member_under` gives the line under it:
+who signs in under a name, the server under an account, the provider's words where no one signs in.
 
 - Settings → Profiles ends with New group (`SettingsAction::NewGroup`): its name is asked, and the group is
   made empty (`settings::group_new`). A group's Edit lists its members, each moved or taken out
   (`settings::group_member_placed`, `group_member_removed`), then adds a saved profile from
-  `providers::members_offered` or a new one signed in to there (`settings::servers_member_added`, which
-  keeps the group in use). Removing a profile takes it out of every group (`settings::servers_removed`).
+  `providers::members_offered` (`settings::servers_member_added`: what is in use stays in use, so the
+  profile in use joins a group and plays on) or a new one signed in to there
+  (`settings::servers_member_signed_in`: the sign-in left the new member in use, so the group is in use
+  then). Removing a profile takes it out of every group (`settings::servers_removed`).
 - A group's core holds no music: its provider (`providers/group.rs`) reads nothing and writes nowhere. Its
   rules are what any member offers (`browse::group_rules`). It keeps what is about listening: the queue
   and saved queue, Home's rows, the mixes, the history view, nori's own playlists and the recent searches.
   Each member keeps its account's things: favorites, playlists, downloads, its offline index, scrobbling.
+- A group has no offline index of its own. What reads the index (the songs list, a reversed or filtered
+  album list, genres and decades with their pages, the filters' values, Home's song shelves) reads the
+  rows of the members that keep one (`Core::indexed_rows`), each item naming its member and look-alikes
+  marked; two members' copies of one song both show there. The index's size is the members' together,
+  and the offline search asks each member's index and merges the answers as the server answers merge
+  (`Core::members_found`). A session that works offline asks no server, so the index's answer is the
+  whole answer (`SearchSession::typed_offline`).
 - When a group opens, the client opens each member with `Core::open_source`. A member gets a `Core` and a
   `Client` of its own; its provider, account, kept pages, favorite marks and queued writes stay its own.
   Home hands the mixes its members' favorites (`Client::mix_favourites_stored`, `mix_favourites_refresh`),
   which also lists them in each member: a seal on a record that says otherwise (a restored queue's song)
   shows as its member keeps it. The car's lists read every member too (`Client::cached_or_fetched_merged`).
+- A group has no connection options of its own. Each member's requests go out with its own proxy, headers
+  and TLS exceptions (see [The profile's connection options](writing-a-client.md#the-profiles-connection-options)).
 
 Each song, album, artist and playlist a group shows carries its member's id in `source`. An item of a
 profile opened alone has none. In a group nothing is the default: an item that lost its source reaches the
@@ -325,8 +338,9 @@ A key becomes one string only where a value must cross as a string. Those are me
 download's id, a cache key, the iPod's and the web's song ids, and a cover id of another source.
 `ItemKey::text` writes it and `ItemKey::from_text` reads it. Only Android's `Library.coverUrl` splits one
 too, and its twin holds it to the Rust. For the profile's own source the text is the id alone. Stream cache keys
-(`stream_cache_key`), download keys (`download_key`), the saved queue and every stored row of a profile
-of one source keep the values they had.
+(`stream_cache_key`), the saved queue and every stored row of a profile of one source keep the values
+they had. A download is the exception: its file is named by its row (`Core::download_name`), the same in
+a member's own profile and in its group.
 
 Over FFI the key is a record (`source`, `id`). Kotlin builds it from a song's fields. It turns a list of
 keys into media ids and back with `item_key_texts` and `item_keys_of`, one call per list. The iPod's and

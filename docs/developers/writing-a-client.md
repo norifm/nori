@@ -159,6 +159,16 @@ the server gets the headers and the TLS exceptions, and a hop to another host ge
 - Android's OkHttp adds the headers in a network interceptor, which runs at each hop. Its trust manager
   and key manager ask `ServerHosts` about the host of each TLS handshake.
 
+A group has no server, so it has no options of its own: each member's requests go out with that member's.
+A request by its URL, such as a cover or a song, takes those of the member whose server it is at
+(`MemberHosts::at`; of several members at one address, the one whose account the URL is signed for, its
+`u` or `apiKey`, else the first). Each member's core also gets a door of
+its own (`Open::member_net`, handed to `Core::open_source`): through it, the member's server's requests
+take that member's options even where another member is at the same address, and a third party's request
+takes its proxy. `nori-http` makes both with `Http::in_use(profile, saved, data)` and
+`Http::member_net`. Android's `Http.kt` keeps each member's clients over the one pool, and `transportOf`
+is a member's door.
+
 `nori-cert` reads the `.p12` file and checks its MAC first. It reads bags in the clear, PBES2 with AES
 (OpenSSL 3), and PKCS#12's 3DES and RC2 with SHA-1 (older exports). Every client calls it:
 
@@ -266,7 +276,18 @@ Three more parts are off unless the client gives them:
 
 The client opens the settings with `Settings::open` before anything else touches `nori.db`. A damaged
 file is repaired as they open ([The app database](architecture.md#the-app-database)). The client then
-says `Settings::repair` once, in its own words, and calls `Settings::repair_said`.
+says `Settings::repair` in its own words, as soon as it has a screen, over every screen, the first run's
+too. The notice shows whole, in a place of its own that passing messages don't take, until the user
+closes it. Only closing it calls `Settings::repair_said`; until then each start says it again. A
+profile's core can repair the file as it opens, or copy it into memory for the run while another
+connection holds it, so the client reads `Settings::repair` again each time a profile opens, from the
+live settings, and keeps what it shows through a screen being built again.
+
+Nothing is removed for not being named in the settings while they may not be the saved ones
+(`Settings::saved`): a copy in memory of a database that wouldn't open, or settings a repair lost, can
+lack profiles the saved ones still have. A cleanup by the profile list asks `Settings::saved_servers`,
+None then, as the client certificates' does on every client; the core's own (waiting scrobbles) asks
+`Settings::saved`.
 
 A client on `nori-host` tells its session when the app leaves sight (`Session::in_sight`) and calls
 `Root::closed` as it quits: both move the database's log into its file. A client without the host
@@ -275,6 +296,13 @@ calls `Settings::checkpoint` when it leaves sight, as Android does in `onStop`.
 The client gives `nori_engine::Store` a directory for the stream cache and downloads. The core holds
 the stream cache to the `cache_mb` setting, in its own eviction order. A browser keeps no files
 (`keeps_music: false`).
+
+A download's file is named by its row, not by the profile that looks at it. `Core::download_name` gives
+the name: the song's id and the id of the profile whose rows hold it, the same from that profile and
+from every group it is a member of. A row from before 1.3 keeps the name its file has, the song's id
+alone or the name a group gave it. `Downloader::new` finds which one `Store` holds as a profile opens.
+A client that keeps downloads elsewhere does the same with `Core::download_names_unsettled` and
+`Core::download_names_settled`, as Android does for media3's cache.
 
 ### Media controls
 
@@ -460,6 +488,11 @@ Around the engine, Android keeps these in Kotlin:
 | A media3 player that mirrors the core's queue for the session | `EnginePlayer` in `RustPlayer.kt` |
 
 Every queue edit goes through the core first. The mirror then applies what the core answers.
+
+The profile's core opens off the main thread (`Nori.core`, `Nori.client`). Code on the main thread reads
+`Nori.coreNow` and `Nori.clientNow`, which are null until it is open and never wait. A profile whose
+rows can't be read does not open: `Nori.unopened` holds why, the app shows it with Try again in place of
+its screens, and `Nori.retryOpen` opens it, also as the app comes back to the front.
 
 ## Calling the core cheaply
 

@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.lazy.LazyColumn
@@ -630,12 +631,12 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                     Spacer(Modifier.fillMaxWidth().windowInsetsPadding(statusBarRoom).height(22.dp).dragsSheet(sheet))
                     Box(
                         Modifier.weight(1f).graphicsLayer { alpha = panelFade.read() }
-                            // On its side the lyrics and the queue start clear of the camera's punch hole,
-                            // as the pages do; only the cover runs under it.
+                            // On its side the lyrics and the queue start clear of the punch hole and the navigation buttons,
+                            // as the pages do; only the cover runs under them.
                             .then(
                                 if (!across) Modifier
-                                else if (LocalCoverAtEnd.current) Modifier.windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(androidx.compose.foundation.layout.WindowInsetsSides.End)).padding(start = LocalUnderControls.current)
-                                else Modifier.windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(androidx.compose.foundation.layout.WindowInsetsSides.Start)).padding(end = LocalUnderControls.current),
+                                else if (LocalCoverAtEnd.current) Modifier.windowInsetsPadding(sideRoom(androidx.compose.foundation.layout.WindowInsetsSides.End)).padding(start = LocalUnderControls.current)
+                                else Modifier.windowInsetsPadding(sideRoom(androidx.compose.foundation.layout.WindowInsetsSides.Start)).padding(end = LocalUnderControls.current),
                             )
                             .then(if (page == Panel.QUEUE) Modifier.padding(horizontal = 26.dp) else Modifier),
                     ) {
@@ -789,6 +790,14 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
     }
 }
 
+/**
+ * On its side, the room at the screen's [side] edge: the camera's punch hole and the navigation buttons, which stand
+ * on a side edge then (gesture navigation keeps nothing there).
+ */
+@Composable
+private fun sideRoom(side: androidx.compose.foundation.layout.WindowInsetsSides): androidx.compose.foundation.layout.WindowInsets =
+    androidx.compose.foundation.layout.WindowInsets.displayCutout.union(gestureBarRoom).only(side)
+
 /** The larger of the status bar's and the gesture bar's heights, for room kept alike above and below. */
 @Composable
 private fun barRoom(): androidx.compose.ui.unit.Dp {
@@ -831,11 +840,11 @@ private fun PlayerHalves(wide: Boolean, panel: @Composable ColumnScope.() -> Uni
                 Column(Modifier.width(side).fillMaxHeight().align(if (atEnd) Alignment.TopEnd else Alignment.TopStart)) { panel() }
             }
             Column(
-                // Clear of the camera's punch hole too, which is on this side when the phone is turned the other way.
+                // Clear of what stands at this edge: the navigation buttons, or the camera's punch hole with the phone turned the other way.
                 // The same room kept above as below (the gesture bar's, or the status bar's if it is shown), so the
                 // controls stand in the middle of the screen's height rather than of what is above the gesture bar.
                 Modifier.padding(start = if (atEnd) 0.dp else controlsAt, end = if (atEnd) controlsAt else 0.dp).fillMaxSize().padding(vertical = barRoom())
-                    .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(if (atEnd) androidx.compose.foundation.layout.WindowInsetsSides.Start else androidx.compose.foundation.layout.WindowInsetsSides.End))
+                    .windowInsetsPadding(sideRoom(if (atEnd) androidx.compose.foundation.layout.WindowInsetsSides.Start else androidx.compose.foundation.layout.WindowInsetsSides.End))
                     .padding(start = if (atEnd) 0.dp else 8.dp, end = if (atEnd) 8.dp else 0.dp),
                 verticalArrangement = Arrangement.Center,
             ) { controls() }

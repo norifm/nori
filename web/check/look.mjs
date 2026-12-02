@@ -1,10 +1,13 @@
 // Quick screenshots of the wide layout while working on it: node web/check/look.mjs <url> <dir> [steps...]
+// The step `play` plays row TRACK (0) of album ALBUM by ARTIST (Long Album by Nori E2E).
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
+import { chrome } from "./chrome.mjs";
+import { album } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 const [url, out, ...steps] = process.argv.slice(2);
 fs.mkdirSync(out, { recursive: true });
-const browser = await puppeteer.launch({ executablePath: process.env.CHROME ?? "/usr/bin/chromium", headless: "new", args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"] });
+const browser = await puppeteer.launch({ executablePath: chrome(), headless: "new", args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"] });
 const page = await browser.newPage();
 page.on("console", (m) => m.type() === "error" && console.log("console:", m.text()));
 await page.setViewport({ width: 1280, height: 800 });
@@ -19,8 +22,7 @@ await wait(1500);
 for (const step of steps.length ? steps : ["home", "play", "bar", "full", "queue", "settings"]) {
   if (step === "home") { location: await page.evaluate(() => (location.hash = "#/home")); await wait(800); }
   else if (step === "play") {
-    const albums = JSON.parse(await ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 500, offset: 0 }))).albums;
-    const a = albums.find((a) => a.name === (process.env.ALBUM ?? "Long Album")) ?? albums[0];
+    const a = await album(page, process.env.ALBUM ?? "Long Album", process.env.ARTIST ?? "Nori E2E");
     await page.evaluate((id) => (location.hash = `#/album/${id}`), a.id);
     await page.waitForSelector(".songs li .play");
     await wait(500);

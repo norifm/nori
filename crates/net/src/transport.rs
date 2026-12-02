@@ -2,6 +2,7 @@
 //! builds its HTTP client from.
 
 use std::fmt;
+use std::sync::Arc;
 
 /// Sent with every request, as public APIs like LRCLIB ask.
 pub const USER_AGENT: &str = "nori-music/0.1 (+https://github.com/norifm/nori)";
@@ -327,6 +328,8 @@ impl From<nori_model::CoreError> for NetError {
             nori_model::CoreError::Api { code, reason } => NetError::Api { code, reason },
             nori_model::CoreError::Parse { reason } => NetError::Parse { reason },
             nori_model::CoreError::Db { reason } => NetError::Db { reason },
+            e @ nori_model::CoreError::Repairing => NetError::Db { reason: e.to_string() },
+            e @ nori_model::CoreError::NoProvider { .. } => NetError::Api { code: 0, reason: e.to_string() },
             e @ nori_model::CoreError::Smart { .. } => NetError::Parse { reason: e.to_string() },
         }
     }
@@ -448,6 +451,51 @@ impl ServerHosts {
     }
 }
 
+/// The servers of a group's members, in the group's order: a group has no server of its own, and each
+/// request to a member's server goes out as that member's profile says (its headers, proxy and TLS).
+#[derive(Debug, Default)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Object))]
+pub struct MemberHosts {
+    members: Vec<MemberServer>,
+}
+
+/// A group member's server and the account its requests are signed for: two accounts at one address
+/// are told apart by it.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MemberServer {
+    pub hosts: Arc<ServerHosts>,
+    pub user: String,
+    pub api_key: String,
+}
+
+impl MemberServer {
+    /// Whether `query` (a URL's, after its `?`) is signed for this member's account: its `u`, or its
+    /// `apiKey` for a profile signed in with a key, as nori's own Subsonic requests carry them.
+    fn signs(&self, query: &str) -> bool {
+        let (name, value) = if self.api_key.is_empty() { ("u", &self.user) } else { ("apiKey", &self.api_key) };
+        let mut wanted = String::new();
+        crate::api::encode(&mut wanted, value);
+        query.split('&').any(|pair| pair.split_once('=') == Some((name, wanted.as_str())))
+    }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl MemberHosts {
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn new(members: Vec<MemberServer>) -> Self {
+        MemberHosts { members }
+    }
+
+    /// The place of the member whose server `url` is at: of several at one address, the one whose account
+    /// the URL is signed for (a stream's, a cover's), else the first; None for any other host's.
+    pub fn at(&self, url: &str) -> Option<u32> {
+        let query = url.split_once('?').map_or("", |(_, q)| q.split('#').next().unwrap_or_default());
+        let at: Vec<usize> = (0..self.members.len()).filter(|&i| self.members[i].hosts.policy(url).server).collect();
+        at.iter().find(|&&i| self.members[i].signs(query)).or(at.first()).map(|&i| i as u32)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct RequestPolicy {
@@ -531,6 +579,19 @@ mod tests {
         let s = ServerHosts::new(Some("http://10.0.2.2:4533".into()), None, false);
         assert_eq!(s.policy("http://10.0.2.2:4533/x"), RequestPolicy { server: true, unmetered_only: false });
         assert_eq!(ServerHosts::new(Some(" ".into()), None, true).policy("https://music.example.com/"), other);
+
+        // A group's members: a request is the member's whose server it is at, no member's elsewhere; of two
+        // accounts at one address, the one the URL is signed for, else the first.
+        let of = |url: &str, user: &str, api_key: &str| MemberServer { hosts: Arc::new(ServerHosts::new(Some(url.into()), None, false)), user: user.into(), api_key: api_key.into() };
+        let members = MemberHosts::new(vec![of("http://a.example:4533", "ann", ""), of("https://b.example", "jo e", ""), of("https://b.example", "ann", ""), of("https://b.example", "ann", "k y")]);
+        assert_eq!(members.at("http://a.example:4533/rest/stream?id=1"), Some(0));
+        assert_eq!(members.at("https://b.example/rest/getCoverArt?u=ann&t=1&s=2&id=x"), Some(2), "the account it is signed for");
+        assert_eq!(members.at("https://b.example/rest/stream?id=1&u=jo%20e&t=1"), Some(1));
+        assert_eq!(members.at("https://b.example/rest/stream?apiKey=k%20y&id=1"), Some(3), "signed with a key");
+        assert_eq!(members.at("https://b.example/rest/getCoverArt?id=x"), Some(1), "signed for none: the first");
+        assert_eq!(members.at("https://b.example/rest/ping?u=annie&t=1"), Some(1), "another user is no member's");
+        assert_eq!(members.at("https://lrclib.net/api/get"), None);
+        assert_eq!(MemberHosts::default().at("http://a.example:4533/"), None);
 
         // Server host parses like urls.
         assert_eq!(server_host("HTTP://Music.Example.com".into()), Some(HostPort { host: "music.example.com".into(), port: 80 }));

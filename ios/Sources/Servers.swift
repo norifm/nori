@@ -249,11 +249,17 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         sheet.add(Say.forget, destructive: true) { [weak self] in
             let forget = { dataDirectory().path.withCString { d in s.id.withCString { nori_ios_remove_server(d, $0) } } }
             if s.active {
-                self?.switchTo(forget)
+                self?.switchTo { _ = forget() }
             } else {
                 DispatchQueue.global(qos: .userInitiated).async {
-                    forget()
-                    DispatchQueue.main.async { self?.load() }
+                    // A member of the group in use: the group opens again without it.
+                    let remade = forget() == 1
+                    let failed = remade ? Core.reopen() : nil
+                    DispatchQueue.main.async {
+                        if remade { Core.shared.opened() }
+                        if let failed { Toast.show(failed) }
+                        self?.load()
+                    }
                 }
             }
         }

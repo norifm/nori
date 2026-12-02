@@ -18,6 +18,8 @@ pub(crate) static DOWNLOADS: Class = Class {
         native!(c"attach", c"(J)J", attach),
         native!(c"release", c"(J)V", release),
         native!(c"held", c"(JLjava/lang/String;Ljava/lang/String;)I", held),
+        native!(c"name", c"(JLjava/lang/String;Ljava/lang/String;)Ljava/lang/String;", name),
+        native!(c"named", c"(JLjava/lang/String;)Ljava/lang/String;", named),
         native!(c"followed", c"(JLjava/lang/String;Ljava/lang/String;IJ)I", followed),
         native!(c"removed", c"(JLjava/lang/String;Ljava/lang/String;)I", removed),
         native!(c"unmark", c"(JLjava/lang/String;Ljava/lang/String;)I", unmark),
@@ -69,6 +71,25 @@ extern "system" fn held(env: JNIEnv, _: JClass, h: jlong, source: JString, id: J
     nori_core::door::door(|| {
         let Some(d) = ATTACHED.get(h) else { return 0 };
         with_key(&env, &source, &id, |id| d.held().state(id).code()).unwrap_or(0)
+    })
+}
+
+/// The name `id`'s download is saved under (`Held::name`): media3's request id, and its cache key after
+/// `dl:`. Null for a handle let go.
+extern "system" fn name(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jstring {
+    nori_core::door::door(|| {
+        let Some(d) = ATTACHED.get(h) else { return std::ptr::null_mut() };
+        with_key(&env, &source, &id, |id| d.held().name(id)).map_or(std::ptr::null_mut(), |name| java_string(&env, &name))
+    })
+}
+
+/// The song saved under `name` as the profile keys it, as text (`ItemKey::text`); null for another
+/// profile's download, or a handle let go.
+extern "system" fn named(env: JNIEnv, _: JClass, h: jlong, name: JString) -> jstring {
+    nori_core::door::door(|| {
+        let Some(d) = ATTACHED.get(h) else { return std::ptr::null_mut() };
+        let key = crate::string(&env, &name).and_then(|name| d.held().of_name(&name));
+        key.map_or(std::ptr::null_mut(), |key| java_string(&env, &key.text()))
     })
 }
 

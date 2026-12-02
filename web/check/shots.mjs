@@ -6,13 +6,15 @@
 //   node web/check/shots.mjs http://localhost:8081/ <directory>
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
+import { chrome } from "./chrome.mjs";
+import { albumList, fixture } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:8081/";
 const out = process.argv[3] ?? "shots";
 fs.mkdirSync(out, { recursive: true });
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  executablePath: chrome(),
   headless: "new",
   args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"],
 });
@@ -40,14 +42,14 @@ await page.goto(url, { waitUntil: "load" });
 await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 30000 });
 await signIn(page, 60000);
 await page.waitForFunction(() => window.nori.page === "home" && window.nori.playerReadyAt !== undefined, { timeout: 60000 });
-const albums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 500, offset: 0 })).albums;
-const sung = albums.find((a) => a.name === "Sung Album") ?? albums[0];
-const scrollAlbum = albums.find((a) => a.name === "Second Wind" && a.artist === "Alpha Waves") ?? sung;
+const albums = await albumList(page);
+const sung = fixture(albums, "Long Album", "Nori E2E");
+const scrollAlbum = fixture(albums, "Second Wind", "Alpha Waves");
 const artist = sung.artistId ?? (await read({ kind: "artists" })).artists[0].id;
 
-// Something plays, with lyrics, and a jam is hosted.
+// Something plays, with lyrics (Long Track 05's), and a jam is hosted.
 await go(`#/album/${sung.id}`, "album");
-await (await page.$$(".songs li .play"))[0].click();
+await (await page.$$(".songs li .play"))[4].click();
 await page.waitForFunction(async () => ((await window.nori.heard?.())?.seconds ?? 0) > 1, { timeout: 60000 });
 await page.click("#bar [data-pane=lyrics]");
 await page.waitForFunction(() => window.nori.lyrics, { timeout: 30000 });

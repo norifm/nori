@@ -13,7 +13,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id }: { id: string } = $props();
-  const page = reading("mix", async () => JSON.parse(await ask<string>("mix_page", id)) as MixPage | null);
+  const page = reading("mix", () => id, async (mix) => JSON.parse(await ask<string>("mix_page", mix)) as MixPage | null);
   const mix = $derived(page.data);
   const songs = $derived(mix?.songs ?? []);
 </script>

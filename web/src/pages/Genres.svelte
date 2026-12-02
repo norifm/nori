@@ -8,7 +8,7 @@
   import Lines from "../ui/Lines.svelte";
   import Page from "../ui/Page.svelte";
 
-  const page = reading("genres", () => read<{ genres: Genre[] }>({ kind: "genres" }).then((p) => p.genres ?? []));
+  const page = reading("genres", () => ({ kind: "genres" }), (asked) => read<{ genres: Genre[] }>(asked).then((p) => p.genres ?? []));
 </script>
 
 <Page title={W.librarySections.Genres} back narrow sketch="Genres" ready={!!page.data} error={page.error}>

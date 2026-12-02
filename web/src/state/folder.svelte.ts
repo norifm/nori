@@ -36,45 +36,63 @@ class Folder {
   private handle: DirectoryHandle | undefined;
   /** The profile it is the folder of. */
   private id = "";
+  /** Bumped by each opening: a folder walked for an earlier one is never kept or handed over as another's. */
+  private turn = 0;
+
+  /** Another profile opened: a folder still being read for the last one goes nowhere. */
+  forget() {
+    this.turn++;
+    this.waits = false;
+  }
 
   /** A profile opened: a local one's folder is read again at once where the browser still allows it, and
    * otherwise waits for `allow`. */
   async opened() {
+    const turn = ++this.turn;
     const id = await ask<string | null>("local_waits");
+    if (turn !== this.turn) return;
     this.waits = false;
     if (!id) return;
-    this.id = id;
-    this.handle = await kept(id);
-    this.name = this.handle?.name ?? "";
-    if (this.handle && (await this.handle.queryPermission({ mode: "read" })) === "granted") await this.read({ name: this.handle.name, files: await walk(this.handle), handle: this.handle });
-    else this.waits = true;
+    const handle = await kept(id);
+    if (turn !== this.turn) return;
+    [this.id, this.handle, this.name] = [id, handle, handle?.name ?? ""];
+    if (handle && (await handle.queryPermission({ mode: "read" })) === "granted") await this.read(id, turn, { name: handle.name, files: await walk(handle), handle });
+    else if (turn === this.turn) this.waits = true;
   }
 
   /** On a press: the browser asked to allow the kept folder again, or the folder picked anew. */
   async allow() {
-    const again = this.handle && (await this.handle.requestPermission({ mode: "read" })) === "granted";
-    const picked = again && this.handle ? { name: this.handle.name, files: await walk(this.handle), handle: this.handle } : await pick();
-    if (picked) await this.read(picked);
+    const [id, turn, handle] = [this.id, this.turn, this.handle];
+    const again = handle && (await handle.requestPermission({ mode: "read" })) === "granted";
+    const picked = again && handle ? { name: handle.name, files: await walk(handle), handle } : await pick();
+    if (picked) await this.read(id, turn, picked);
   }
 
   /** Adds a profile of `picked`, open from then on (or a member of group `forGroup`). */
   async add(picked: Picked, forGroup?: string) {
-    this.id = await ask<string>("new_profile_id");
-    if (forGroup) await ask("add_local_member", forGroup, this.id, picked.name);
-    else await ask("add_local", this.id, picked.name);
-    await this.read(picked);
+    const turn = this.turn;
+    const id = await ask<string>("new_profile_id");
+    if (forGroup) await ask("add_local_member", forGroup, id, picked.name);
+    else await ask("add_local", id, picked.name);
+    this.id = id;
+    await this.read(id, turn, picked);
   }
 
-  /** Keeps `picked`'s handle, hands its files over and reads what changed into the library. */
-  private async read(picked: Picked) {
-    if (picked.handle) await keep(this.id, picked.handle);
-    this.handle = picked.handle ?? this.handle;
-    await handFolder(this.id, picked.files);
+  /** Keeps `picked`'s handle as profile `id`'s, hands its files over as its folder's and reads what changed
+   * into the library; then the next folder the open profile's members read and the worker lacks, if any
+   * (`opened`). Nothing once another opening (`turn` past) came: the folder was read for one before. */
+  private async read(id: string, turn: number, picked: Picked) {
+    if (turn !== this.turn) return;
+    if (picked.handle) await keep(id, picked.handle);
+    if (turn !== this.turn) return;
+    await handFolder(id, picked.files);
     this.waits = false;
     this.name = picked.name;
+    this.handle = picked.handle ?? this.handle;
     library.changed();
     await ask("sync_index").catch(() => {});
     library.changed();
+    if (turn === this.turn) await this.opened();
   }
 }
 

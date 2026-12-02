@@ -2387,6 +2387,18 @@ pub fn servers_removed(list: ServerList, id: String) -> ServerList {
     ServerList { servers, active_server_id }
 }
 
+/// Whether the profile in use plays from other profiles once the saved ones are `after`, not `before`:
+/// another profile is in use, or it is a group whose members ([`group_members`]) are others, or in
+/// another order. A client opens the profile in use again then.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn in_use_remade(before: ServerList, after: ServerList) -> bool {
+    let members = |list: &ServerList| {
+        let in_use = list.servers.iter().find(|s| s.id == list.active_server_id)?;
+        Some(group_members(list.servers.clone(), in_use.clone()).into_iter().map(|m| m.id).collect::<Vec<_>>())
+    };
+    before.active_server_id != after.active_server_id || members(&before) != members(&after)
+}
+
 /// The saved profiles group `group` plays from, in its order: each found once, never a group
 /// ([`SavedServer::members`]). Empty for a profile that is no group.
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -2427,8 +2439,7 @@ pub fn source_profile(servers: Vec<SavedServer>, active: String, source: Option<
 }
 
 /// `member` saved (in place of its namesake by id, else last) as a member of group `to`, after its
-/// others. The one in use stays in use, unless it is the member: one just signed in to from the group's
-/// page is in use as that sign-in left it, so the group is in use then, as before the sign-in.
+/// others. The one in use stays in use: a profile that joins a group while it plays goes on playing.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_member_added(list: ServerList, to: String, member: SavedServer) -> ServerList {
     let id = member.id.clone();
@@ -2440,8 +2451,19 @@ pub fn servers_member_added(list: ServerList, to: String, member: SavedServer) -
     for s in servers.iter_mut().filter(|s| s.id == to && s.is_group() && !s.members.contains(&id)) {
         s.members.push(id.clone());
     }
-    let active_server_id = if list.active_server_id == id && servers.iter().any(|s| s.id == to) { to } else { list.active_server_id };
-    ServerList { servers, active_server_id }
+    ServerList { servers, active_server_id: list.active_server_id }
+}
+
+/// [`servers_member_added`] for a `member` just signed in to from group `to`'s page: that sign-in left
+/// the member in use, so the group is in use then.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn servers_member_signed_in(list: ServerList, to: String, member: SavedServer) -> ServerList {
+    let id = member.id.clone();
+    let mut list = servers_member_added(list, to.clone(), member);
+    if list.active_server_id == id && list.servers.iter().any(|s| s.id == to) {
+        list.active_server_id = to;
+    }
+    list
 }
 
 /// `group` without member `id`; anything else as it is.
@@ -2569,6 +2591,34 @@ pub fn server_label(name: String, url: String) -> String {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn member_label(members: Vec<SavedServer>, member: SavedServer) -> String {
     member_label_in(&members, &member)
+}
+
+/// What a group's row of a member says under what it is called ([`member_label`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum MemberUnder {
+    /// Who signs in, under its name; its server's address, under its account.
+    Text { text: String },
+    /// No one signs in: its provider's words for that.
+    NoUser,
+    /// What it is called says it all.
+    Nothing,
+}
+
+/// What the row of `member` among `members`, its group's, says under its [`member_label`].
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn member_under(members: Vec<SavedServer>, member: SavedServer) -> MemberUnder {
+    let user = member.user.trim();
+    let text = |text: String| if text.is_empty() { MemberUnder::Nothing } else { MemberUnder::Text { text } };
+    if user.is_empty() {
+        MemberUnder::NoUser
+    } else if !member.name.trim().is_empty() {
+        text(user.to_string())
+    } else if member_label_in(&members, &member) == user {
+        text(label("", &member.url))
+    } else {
+        MemberUnder::Nothing
+    }
 }
 
 fn member_label_in(members: &[SavedServer], m: &SavedServer) -> String {
@@ -3182,7 +3232,9 @@ mod tests {
         assert_eq!((ids(&added.servers), added.servers[0].members.clone(), added.active_server_id.as_str()), (vec!["g", "a", "b"], vec!["a".to_string(), "b".to_string()], "g"));
         assert_eq!(servers_member_added(added.clone(), "g".into(), profile("b")).servers[0].members, ["a", "b"], "added again, listed once");
         let signed_in = ServerList { active_server_id: "c".into(), ..added.clone() };
-        assert_eq!(servers_member_added(signed_in, "g".into(), profile("c")).active_server_id, "g", "a member just signed in to: the group in use");
+        assert_eq!(servers_member_signed_in(signed_in.clone(), "g".into(), profile("c")).active_server_id, "g", "a member just signed in to: the group in use");
+        let picked = servers_member_added(signed_in, "g".into(), profile("c"));
+        assert_eq!((picked.active_server_id.as_str(), picked.servers[0].members.last().map(String::as_str)), ("c", Some("c")), "the profile in use, picked: it stays in use, playing on");
         assert_eq!(servers_member_added(added.clone(), "a".into(), profile("b")).servers[1].members, Vec::<String>::new(), "a profile takes no members");
         assert_eq!(group_member_placed(added.servers[0].clone(), "b".into(), 0).members, ["b", "a"]);
         assert_eq!(group_member_placed(added.servers[0].clone(), "a".into(), 9).members, ["b", "a"], "past the end is last");
@@ -3191,6 +3243,26 @@ mod tests {
         assert_eq!((ids(&removed.servers), removed.servers[0].members.clone()), (vec!["g", "b"], vec!["b".to_string()]));
         let removed = servers_removed(added, "g".into());
         assert_eq!((ids(&removed.servers), removed.active_server_id.as_str()), (vec!["a", "b"], "a"), "its members stay profiles");
+    }
+
+    /// The group in use opens again when a saved profile's removal, or a change of its members, leaves it
+    /// playing from other profiles; a profile it does not hold, or a member renamed, leaves it open.
+    #[test]
+    fn the_group_in_use_is_remade_when_its_members_change() {
+        let list = ServerList { servers: vec![group("g", &["a", "b"]), profile("a"), profile("b"), profile("c")], active_server_id: "g".into() };
+        let renamed = servers_updated(list.clone(), SavedServer { name: "B".into(), ..profile("b") });
+        let moved = servers_updated(list.clone(), group_member_placed(list.servers[0].clone(), "b".into(), 0));
+        let alone = ServerList { active_server_id: "a".into(), ..list.clone() };
+        for (what, before, after, remade) in [
+            ("a member removed", &list, servers_removed(list.clone(), "b".into()), true),
+            ("another profile removed", &list, servers_removed(list.clone(), "c".into()), false),
+            ("the group removed", &list, servers_removed(list.clone(), "g".into()), true),
+            ("a member renamed", &list, renamed, false),
+            ("a member moved", &list, moved, true),
+            ("a profile in use, another removed", &alone, servers_removed(alone.clone(), "b".into()), false),
+        ] {
+            assert_eq!(in_use_remade(before.clone(), after), remade, "{what}");
+        }
     }
 
     /// A profile that merged others in as its sources (1.2.1) loads as a group of it and them, named and
@@ -3254,6 +3326,10 @@ mod tests {
         let called: Vec<String> = members.iter().map(|s| member_label(members.clone(), s.clone())).collect();
         assert_eq!(called, ["admin@10.0.2.2:4533", "bob", "admin@music.example", "Home", "other.example", ""]);
         assert_eq!(member_label(members[..2].to_vec(), members[0].clone()), "admin", "no other member has that account");
+        // Under what it is called, a group's row says the rest: the server of an account, the account of a name.
+        let under: Vec<MemberUnder> = members.iter().map(|s| member_under(members.clone(), s.clone())).collect();
+        let text = |t: &str| MemberUnder::Text { text: t.into() };
+        assert_eq!(under, [MemberUnder::Nothing, text("10.0.2.2:4533"), MemberUnder::Nothing, text("admin"), MemberUnder::NoUser, MemberUnder::NoUser]);
     }
 
     /// A group's line names its members, unless they are what it is called: a 1.2.1 group named by them.

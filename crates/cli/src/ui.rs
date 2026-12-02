@@ -311,6 +311,7 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>) {
     let area = f.area();
     let t = app.look;
     put(f, Block::default().style(t.ground()), area);
+    let area = repair_notice(f, area, app, &t);
     if app.view == View::Login || app.setup.is_some() {
         if app.setup.is_some() {
             setup(f, area, app, &t);
@@ -335,6 +336,27 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>) {
     crate::art::finish(f.buffer_mut(), app.colors);
 }
 
+/// The repair notice along the top while it stands, on the raised surface over a hairline: its words
+/// whole, wrapped, and the key that closes it. Returns the area under it.
+fn repair_notice(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
+    let Some((words, saved)) = app.repair.as_ref().map(|r| (crate::text::repaired(r), r.saved)) else { return area };
+    let close = keys_line(crate::text::hints::NOTICE, t);
+    let close_w = close.width() as u16;
+    let words_w = area.width.saturating_sub(close_w + 4);
+    let lines = wrap(&words, words_w as usize);
+    let height = (lines.len() as u16 + 1).min(area.height);
+    put(f, Block::default().style(t.raised()), Rect { height, ..area });
+    let style = Style::default().fg(if saved { t.ink } else { Color::LightRed });
+    for (n, l) in lines.into_iter().enumerate() {
+        put(f, Paragraph::new(Span::styled(l, style)), Rect { x: area.x + 1, y: area.y + n as u16, width: words_w, height: 1 });
+    }
+    let r = Rect { x: area.x + area.width.saturating_sub(close_w + 1), y: area.y, width: close_w.min(area.width), height: 1 };
+    put(f, Paragraph::new(close), r);
+    app.hits.push((r, Hit::Button(Button::CloseRepair)));
+    put(f, Paragraph::new(Span::styled("─".repeat(area.width as usize), Style::default().fg(t.hair))), row_of(area, height.saturating_sub(1)));
+    below(area, height)
+}
+
 /// The tabs, the one open in the accent; on the right the server, and how it answers when it does not.
 fn tab_line(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if area.height == 0 {
@@ -357,7 +379,7 @@ fn tab_line(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     } else {
         ("", None)
     };
-    let server = fit(&app.server, 24).into_owned();
+    let server = fit(&app.profile_name(), 24).into_owned();
     let w = (server.width() + if state.is_empty() { 0 } else { state.width() + 2 }) as u16;
     if used + 4 + w > area.x + area.width {
         return;
@@ -390,17 +412,22 @@ fn foot(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         let style = if *error { Style::default().fg(Color::LightRed) } else { Style::default().fg(t.ink) };
         return text(f, r, msg, style);
     }
+    let line = keys_line(hints(app), t);
+    let line = if line.width() > r.width as usize { spread(line.spans, Span::raw(""), r.width as usize) } else { line };
+    put(f, Paragraph::new(line), r);
+}
+
+/// Keys, each in ink with what it does quiet after it.
+fn keys_line(keys: &[(&'static str, &'static str)], t: &Theme) -> Line<'static> {
     let mut spans = Vec::new();
-    for (k, word) in hints(app) {
+    for (k, word) in keys {
         if !spans.is_empty() {
             spans.push(Span::raw("  "));
         }
         spans.push(Span::styled(*k, Style::default().fg(t.ink)));
         spans.push(Span::styled(format!(" {word}"), t.dim()));
     }
-    let line = Line::from(spans);
-    let line = if line.width() > r.width as usize { spread(line.spans, Span::raw(""), r.width as usize) } else { line };
-    put(f, Paragraph::new(line), r);
+    Line::from(spans)
 }
 
 /// What the downloads are doing, a bar of how far, and what is left: the bytes, then the work after them.

@@ -220,7 +220,9 @@ tools/device-check.sh audio --only tuning,restart
 - `tools/app.sh` drives the debug build: `launch`, `open`, `play`, `set`, `do` and `state`.
 - `do "group <name>|<user>|<user>"` makes a group of the saved profiles signed in as those users and
   opens it. `do "forget <name or user>"` removes every saved profile with that name or account. In a
-  group, `song:<id>@<user>` is the song of the member signed in as that user.
+  group, `song:<id>@<user>` and `album:<id>@<user>` are of the member signed in as that user.
+- `do "signin <url>|<user>|<password>|<Name>: <value>"` signs in as `login` does, with that header in the
+  profile's headers.
 - `tools/e2e-lib.sh` has the waits. `wait_for <field> <value> <timeout>` polls `tools/app.sh state`.
   The value `!v` waits for anything else, and `>n` and `<n` compare numbers.
 - `wait_until <timeout> <command>` waits for a command to succeed. `sounds` and `silent` wait for the
@@ -254,16 +256,17 @@ with the user `admin` and the password `admin`.
   worktree. `NORI_DEV_ROOT` names another folder.
 - The emulator reaches it at `http://10.0.2.2:4533`.
 
-Besides its generated albums, it seeds these fixtures:
+It seeds these fixtures:
 
 | Fixture | What it holds | What uses it |
 | --- | --- | --- |
-| Nori E2E / Long Album | Twelve songs of 80-135 s, every third one FLAC | The bridge, album pages, AutoMix, lyrics |
-| Nori E2E Two / Far Side | Three songs of 150-190 s, "Far Song One" transcoded | Crossfades between albums |
+| Alpha Waves, Beta Band and Gamma Ray Trio / First Light and Second Wind | Generated at the first run: four tones of 43-112 s on each album, every third one FLAC | The web checks: Alpha Waves' Second Wind plays, and Alpha Waves' First Light leads into Beta Band's Second Wind for the transitions |
+| Nori E2E / Long Album | Twelve songs of 80-135 s, every third one FLAC | The bridge, album pages, AutoMix, lyrics, the web's lyrics and plugin checks |
+| Nori E2E Two / Far Side | Three songs of 150-190 s, "Far Song One" transcoded | Crossfades between albums, the web's playlist edits, a web jam guest's request |
 | Nori Codecs / Lossless | One 20 s Apple Lossless song | M4A seeks, the web client's Rust decoders |
 | Taylor Swift / Midnights (Deluxe) | One generated song on an album with a moving cover | `web/check/plugins.mjs` |
-| Pale Ink / Paper Sleeve | One song under a near-white cover | The `status-bar` section |
-| Nori Bench 1000 | A playlist of a thousand songs | `tools/open-bench.sh` |
+| Pale Ink / Paper Sleeve | One song under a near-white cover, a favorite of `admin`'s | The `status-bar` section, the web's Favorites filter |
+| Nori Bench 1000 | A playlist of a thousand songs | `tools/open-bench.sh`, the web's playlist filter |
 
 Tracks 05 and 06 of the Long Album have timed LRC lyrics beside them.
 
@@ -332,6 +335,7 @@ with that reason.
 | `status-bar` | The status bar's icons after a theme change (local server) | Only the system reports the window state |
 | `notification` | The session's seal and shuffle act and redraw | The media session, the cover provider |
 | `album-page` | The Play and Shuffle pills, and holding a song for its menu | Compose taps and gestures |
+| `artist-shuffle` | An artist's Shuffle after a queue paused 40 s in starts its song from the top and plays, not loading (local server) | media3's session turning a controller's start index into the player's (`PlayerConnection.play`) |
 | `bridge` | Downloads stand in while the server is out of reach | The network going and coming |
 | `download-notification` | Tapping the download notification opens the queue | The notification's intent |
 | `downloads` | Several downloads at once, resumed after a force stop | media3's DownloadManager |
@@ -340,11 +344,16 @@ with that reason.
 | `car-art` | Four-cover mosaics through the content provider | Content-provider pipes, Bitmap, Canvas |
 | `foryou` | Favorites and mixes open, star and play | The screens |
 | `restored-seals` | After a force stop, the restored queue's seals show each song's favorite as its account has it now, for one account and for a group of two; a list row's seal follows a star (local server) | The rule is Rust's (`sources.rs`); here the playback service asking once it restored the queue at process start, and the player's, the notification's and a row's seals reading the core's answer through JNI |
+| `group-headers` | In a group, a member behind a proxy that asks for a header searches, reads an album, shows covers, plays, stars, says what plays and downloads through it; the other member's requests never carry that header (local server) | Which member a request is for is Rust's (`MemberHosts`); here OkHttp's clients and media3's data sources sending it through that member's client, which no JVM test runs |
 | `dac` | With a faked USB DAC, the track opens bit-perfect, without offload | The platform's output devices |
 | `device-sound` | An output's sound profile applies on connect | The platform's output events |
+| `turn` | The app turned on its side lays itself out across, and upright again when turned back | The activity takes a turn itself (configChanges): what Compose is given of the new configuration |
 | `sheets` | A sheet over the sideways player keeps the status bar away | Android's status bar rules and insets |
 | `queue-panel` | Tapping, scrolling, Clear and Undo in the queue panel | Compose, the panel, media3's list |
 | `search` | The keyboard's Search key, the kind chips and Back on the search page (local server) | The keyboard's action, Compose taps, the activity's Back |
+| `unopened` | A profile whose database can't be read shows Try Again and the app stays up; the profile opens on the tap and when the app comes back to the front. Under it the saved profiles: another opens on a tap; Remove asks, then removes it and the app goes on with the other, or with none left starts at its welcome (local server only; the fixture's profile signs in again after, its rows forgotten). A debug build fails the open while `files/fail-open` exists, only the profile of the user it names when it names one | The crash was Android glue around the core's throwing constructor: the start thread, the downloads' executor, the service's main-thread callbacks. The open failing and opening again is tested in Rust |
+| `switch-queue` | Each of two profiles gets its own queue back, same songs and place, after a switch to the other, a restart, and Try Again after a failed open; a profile with no queue stays empty and is never given another's; quick switches back and forth settle on the last one's queue; a queue played from the app or the car the moment a profile is switched to is that profile's, the other's left as it was; a switch mid-song stops the song and keeps its place; the profile playing removed hands over to the next one's own queue; a group opened again for a member change plays on (local server) | The queue and its saving are Rust's (`crates/queue`); here the playback service's media3 items and the queue session, saved on the core of the profile they were played on, let go of together on a switch, restored as each profile opens, and kept when the same profile opens again |
+| `offline-launch` (opt-in) | Thirty cold starts with no network: none stops answering or crashes (`NORI_OFFLINE_LAUNCHES` sets how many) | What the main thread waits for at start, and the first frame against the threads opening the profile, are the platform's scheduling, not anything Rust runs |
 | `remote` | The terminal app as the other device, through every system surface | NsdManager, the remote media session, MediaRouter2 |
 | `jam` | Hosting a jam with two guests, then joining one as a guest | The service, the invite intent, media3 |
 | `scrobble` (opt-in, local) | A qualifying listen counts once, and an early skip does not | media3's track callbacks |
@@ -360,6 +369,9 @@ Some sections need more than the emulator:
   from `nori-plugins/dist` (or `NORI_PLUGINS_DIST`).
 - `remote` resolves the terminal app's live mDNS announcement. It uses `dns-sd` on macOS and Python's
   zeroconf on Linux. `python3 tools/test-mdns.py` checks that a stale announcement is rejected.
+- `group-headers` starts two `tools/header-proxy.py` in front of the local Navidrome, on free ports. One
+  lets through only requests with the header `X-Nori-Verify: secret`; the other refuses any request with it.
+  Their logs are `build/e2e/<serial>/group-headers-h.log` and `group-headers-p.log`.
 - `jam` needs the relay from `tools/jam-server.sh`. Its guests are `tools/jam-guest.py`, and its host is
   `tools/jam-host.py`. `NORI_JAM_ADMINS=1` makes every guest an admin.
 - `youtube-music` is opt-in because YouTube can refuse on any day.
@@ -457,10 +469,24 @@ node web/check/check.mjs http://localhost:8080/                  # every phase
 node web/check/check.mjs http://localhost:8080/ play,seekbar     # only these phases
 ```
 
-The checks drive headless Chrome, at Google Chrome's macOS path by default. `CHROME` names another
-browser. The phases are `browse`, `profile`, `play`, `recolor`, `lyrics`, `skip`, `stats`, `queue`, `instant`,
-`automix`, `crossfade`, `codecs`, `seekbar`, `edit`, `about`, `crash`, `reopen`, `tabs`, `offline`, `early` and
-`slowstart`.
+The checks drive headless Chrome. `CHROME` names the browser. Without it they use Google Chrome on a
+Mac, and elsewhere the first of `google-chrome-stable`, `google-chrome`, `chromium` and `chromium-browser`
+on the PATH (`web/check/chrome.mjs`). They play the fixtures of [the local server](#the-local-server),
+found by name and artist (`web/check/fixtures.mjs`), and stop with a message naming one that is missing.
+
+The phases are `browse`, `lit`, `lists`, `profile`, `play`, `recolor`, `lyrics`, `skip`, `stats`, `queue`,
+`menus`, `topmark`, `storage`, `about`, `eq`, `albumfind`, `row`, `back`, `instant`, `automix`, `crossfade`,
+`codecs`, `seekbar`, `edit`, `stale`, `bound`, `crash`, `seals`, `reopen`, `tabs`, `offline`, `early` and `slowstart`.
+`stale` makes a group of two profiles of the local server, so a playlist and an album have one id in both
+members, and opens each as one member's and then the other's while that read is held: nothing of the first
+member's may show meanwhile, and an edit made then goes to the member shown. `bound` opens a second
+profile over a playlist page of the first: a change bound to the first (the profile its rows were read of)
+must be refused, as must one bound to none, the playlist left as it was, and one bound to the profile
+open must go through. It then switches from the top bar's profile menu with a search showing (the same
+query must be asked of the new profile) and renames the playlist from its page's menu (the change must name
+the profile open, and go through). `seals` stars a song on the
+server itself while its album shows, then starts the player worker again over the saved queue, which reads
+the favourites: the row's seal must follow through the page's `seals` calls, with no `read`.
 
 Two variables add phases on a slow network:
 
@@ -470,6 +496,10 @@ Two variables add phases on a slow network:
 
 Headless Chrome is muted, so the checks read what the AudioWorklet played. They cannot check audio with a
 locked screen, Safari's or Firefox's codecs, or real latency.
+
+The checks time sound to tens of milliseconds. On a computer where other work builds, run them under
+`python3 tools/with-resource.py build node web/check/check.mjs ...`: under load, the first sound, a lyric
+line's tap and a crossfade miss their times or run dry.
 
 Two more scripts need the relay. Start it, then serve the client through it:
 
@@ -481,7 +511,9 @@ node web/check/shots.mjs http://localhost:8081/ <folder>      # screenshots of b
 ```
 
 `node web/check/plugins.mjs <url>` checks the plugin host in the browser. Its default address is
-`http://localhost:8099/`.
+`http://localhost:8099/`. Every plugin the repos list must offer its install or be greyed with its reasons.
+Orbit, playback and moving-covers are then installed and run, each one the browser offers; one it doesn't
+offer is skipped, with its reasons printed.
 
 `node web/check/local.mjs <url> [folder]` checks a local files profile in the browser, with no server.
 It makes FLAC files with ffmpeg and puts them in the origin's private file system. That folder stands in for

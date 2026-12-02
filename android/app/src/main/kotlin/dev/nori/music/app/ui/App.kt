@@ -32,11 +32,13 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
@@ -276,8 +278,11 @@ private val tabs = listOf(
  * a launcher shortcut: a screen, or a shuffle to start - set on launch or on a new intent, and cleared
  * here once it has been done.
  */
-/** What the app's screens are built for: a new one builds them again. */
-private data class Session(val loggedIn: Boolean, val profile: String?, val guest: Boolean, val kind: dev.nori.music.ffi.settings.ServerKind)
+/**
+ * What the app's screens are built for: a new one builds them again. [unopened] is why the profile did not
+ * open, shown instead of them.
+ */
+private data class Session(val loggedIn: Boolean, val profile: String?, val guest: Boolean, val kind: dev.nori.music.ffi.settings.ServerKind, val unopened: String?)
 
 @Composable
 fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.LaunchRoute?>? = null) {
@@ -289,18 +294,26 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
     }
     NoriTheme(prefs, settings::look) {
         dev.nori.music.app.TestLogin(settings)
+        // The room the repair notice takes at the top, which the app's passing messages show under.
+        val noticeRoom = remember { androidx.compose.runtime.mutableIntStateOf(0) }
         // A jam guest's profile is the same app over its host's library, started afresh on joining and on leaving.
         val guest = remember(prefs.activeServerId, prefs.server?.apiKey) { prefs.server?.apiKey?.let { dev.nori.music.ffi.remote.isGuestKey(it) } == true }
         val kind = prefs.server?.kind ?: dev.nori.music.ffi.settings.ServerKind.Subsonic
+        val unopened by settings.unopened.collectAsStateWithLifecycle()
         // Sign-in fades to the app: the screens are different enough that a direction would invent a
-        // relationship they do not have. Each profile starts afresh: its own screens and their view models.
+        // relationship they do not have. Each profile starts afresh: its own screens and their view models,
+        // as does one that opens after it did not.
         androidx.compose.animation.Crossfade(
-            targetState = Session(prefs.loggedIn, prefs.activeServerId, guest, kind),
+            targetState = Session(prefs.loggedIn, prefs.activeServerId, guest, kind, unopened.takeIf { prefs.loggedIn }),
             animationSpec = AppMotion.fadeIn(),
             label = "session",
-        ) { (loggedIn, _, guest, kind) ->
+        ) { (loggedIn, _, guest, kind, unopened) ->
         if (!loggedIn) {
             WelcomePages(settings)
+            return@Crossfade
+        }
+        unopened?.let {
+            UnopenedProfile(settings, it)
             return@Crossfade
         }
         val wait by settings.profileWait.collectAsStateWithLifecycle()
@@ -388,13 +401,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             )
             settings.eqNoticeShown(n)
             if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) settings.eqNoticeAction(n)
-        }
-        // nori's data was found damaged at start and repaired (or kept in memory): said once.
-        val repair by settings.repair.collectAsStateWithLifecycle()
-        LaunchedEffect(repair) {
-            val r = repair ?: return@LaunchedEffect
-            snackbar.showSnackbar(say.repaired(r), withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Indefinite)
-            settings.repairShown()
         }
         val context = LocalContext.current
         LaunchedEffect(Unit) {
@@ -675,7 +681,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               // Top: less in the way of the now-playing bar; swipe or the X dismisses.
               SnackbarHost(
                   snackbar,
-                  Modifier.align(Alignment.TopCenter).windowInsetsPadding(statusBarRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp).coversPage(),
+                  Modifier.align(Alignment.TopCenter).windowInsetsPadding(statusBarRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                      .offset { androidx.compose.ui.unit.IntOffset(0, noticeRoom.intValue) }.coversPage(),
               ) { data ->
                   val dismiss = androidx.compose.material3.rememberSwipeToDismissBoxState(
                       confirmValueChange = {
@@ -717,6 +724,33 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             if (prefs.remoteControl && rules.remote) JamFailures(actions)
         }
         }
+        RepairNotice(settings, noticeRoom)
+    }
+}
+
+/**
+ * nori's data was found damaged at start and repaired (or is kept in memory for the run): said over
+ * whatever shows, the first run's pages too, whole, until the user closes it. No other message takes
+ * its place: they show under it, [room] pixels down.
+ */
+@Composable
+private fun RepairNotice(settings: SettingsViewModel, room: androidx.compose.runtime.MutableIntState) {
+    val repair by settings.repair.collectAsStateWithLifecycle()
+    val r = repair
+    if (r == null) {
+        room.intValue = 0
+        return
+    }
+    val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
+    Box(
+        Modifier.fillMaxSize().windowInsetsPadding(statusBarRoom).padding(top = 8.dp, start = 12.dp, end = 12.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        MessagePill(
+            say.repaired(r), rememberChromeLook(),
+            Modifier.widthIn(max = 560.dp).onGloballyPositioned { room.intValue = it.size.height + gap },
+            maxLines = Int.MAX_VALUE, onDismiss = settings::repairShown,
+        )
     }
 }
 

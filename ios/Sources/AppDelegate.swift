@@ -31,12 +31,17 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let dir = dataDirectory().path
         nori_ios_keep_log(dir, Int32(TimeZone.current.secondsFromGMT() / 60))
         DispatchQueue.global(qos: .userInitiated).async {
-            let failed = dir.withCString { d in taken(nori_ios_open(d, nil)) }
-            self.sayRepair(dir)
-            guard failed == nil else {
-                // No profile yet: the first run's welcome.
-                guard (dir.withCString { takenJSON(nori_ios_active($0)) } as? [String: Any])?.isEmpty == true else { return }
-                DispatchQueue.main.async { self.window?.rootViewController?.present(FirstRun(), animated: false) }
+            let failed = Core.open()
+            // Said once the first screen is up: while the alert shows, the welcome can't be presented, and
+            // `restyle` dismisses what is over the shell it replaces.
+            defer { self.sayRepair(dir) }
+            if let failed {
+                let active = dir.withCString { takenJSON(nori_ios_active($0)) } as? [String: Any]
+                DispatchQueue.main.async {
+                    // No profile yet: the first run's welcome. One that did not open: the pages say so, with Try Again.
+                    if active?.isEmpty == true { self.window?.rootViewController?.present(FirstRun(), animated: false) }
+                    else { Core.shared.notOpened(active?["label"] as? String ?? "", failed) }
+                }
                 return
             }
             let mode = SettingsPage.value("theme") ?? Theme.mode
@@ -50,8 +55,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
-    /// The app's data was found damaged as it opened and repaired, or kept in memory: said once, over
-    /// whatever shows.
+    /// The repair's alert while it shows, to say again over a shell `restyle` puts in its place.
+    private weak var repairAlert: UIAlertController?
+
+    /// The app's data was found damaged as it opened and repaired, or kept in memory: said over whatever
+    /// shows until OK closes it.
     private func sayRepair(_ dir: String) {
         guard let repair = dir.withCString({ takenJSON(nori_ios_repair($0)) }) as? [String: Any] else { return }
         let text = Say.repaired(saved: repair["saved"] as? Bool ?? true, lost: repair["lost"] as? [String] ?? [])
@@ -59,9 +67,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             var top = self.window?.rootViewController
             while let next = top?.presentedViewController { top = next }
             let said = UIAlertController(title: nil, message: text, preferredStyle: .alert)
-            said.addAction(UIAlertAction(title: Say.ok, style: .default))
+            said.addAction(UIAlertAction(title: Say.ok, style: .default) { _ in
+                DispatchQueue.global(qos: .utility).async { dir.withCString { nori_ios_repair_said($0) } }
+            })
             top?.present(said, animated: true)
-            DispatchQueue.global(qos: .utility).async { dir.withCString { nori_ios_repair_said($0) } }
+            self.repairAlert = said
         }
     }
 
@@ -76,6 +86,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         guard let window else { return }
         let old = window.rootViewController
         let shown = old?.presentedViewController
+        let repairShown = repairAlert != nil
         let tab = (old as? ShellController)?.selectedIndex ?? 0
         let shell = ShellController()
         shell.loadViewIfNeeded()
@@ -93,6 +104,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 shell.present(PlayerCard(), animated: false)
             }
         })
+        // Not said yet: OK did not close it. Read off the main thread, as at launch.
+        if repairShown { DispatchQueue.global(qos: .utility).async { self.sayRepair(dataDirectory().path) } }
     }
 
     /// A nori://jam invite opened from elsewhere (the relay's invite page): joins its jam.

@@ -2,7 +2,8 @@
 
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
-use crate::{db, history, Core, Result};
+use crate::{db, history, Core, Keyed, Result};
+use nori_library::merged::{merged, Sourced};
 use rusqlite::params;
 
 pub use nori_library::browse::*;
@@ -27,18 +28,40 @@ pub trait RulesShown: Send + Sync {
 }
 
 impl Core {
+    /// Where an `items` row, read as `i`, is in the profile's index: its own rows. A group keeps none: its
+    /// index is the rows of its members that keep one, which its connection reads with its own. One
+    /// profile's rows stay `sid()`'s alone, so its sort indexes serve a page's order.
+    pub(crate) fn indexed_rows(&self) -> String {
+        match self.indexed_members() {
+            None => "i.server=sid()".into(),
+            Some(members) => format!("i.server IN ({})", members.iter().map(|m| quoted(m)).collect::<Vec<_>>().join(", ")),
+        }
+    }
+
+    /// A group's members that keep an index, whose rows its index is; None for a profile of its own.
+    pub(crate) fn indexed_members(&self) -> Option<Vec<String>> {
+        self.is_group().then(|| self.others().into_iter().filter(|(_, c)| c.core.rules().indexed).map(|(id, _)| id).collect())
+    }
+
+    /// `items`, a list read from the index, as shown: in a group two members' look-alikes each show
+    /// their member ([`nori_library::merged::marked`]).
+    pub(crate) fn index_shown<T: nori_library::merged::OneItem>(&self, items: Vec<T>) -> Vec<T> {
+        if self.is_group() { nori_library::merged::marked(items) } else { items }
+    }
+
     /// Every indexed song of `genre` (tag case aside, as its tile counts them), by artist, album and track.
     pub(crate) fn genre_songs_indexed(&self, genre: String) -> Result<Vec<crate::Song>> {
-        let c = self.db.lock();
         let sql = format!(
-            "SELECT {} FROM items i WHERE server=sid() AND kind={} AND genre = ?1 COLLATE NOCASE
+            "SELECT {} FROM items i WHERE {} AND kind={} AND genre = ?1 COLLATE NOCASE
              ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track",
             db::items::SONG,
+            self.indexed_rows(),
             db::ItemKind::Song as i64
         );
+        let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
         let songs = st.query_map([genre], |r| db::items::song(r, 0))?.collect::<rusqlite::Result<_>>()?;
-        Ok(songs)
+        Ok(self.index_shown(songs))
     }
 
     /// What a Genres page lists of the server's `genres`: those with songs, by name, each with a cover of
@@ -87,31 +110,32 @@ impl Core {
         let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
         if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() {
             let songs = self.browse_songs(key.into(), descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
-            return Ok(SongsPage { exhausted: (songs.len() as u32) < SONG_PAGE, songs });
+            return Ok(SongsPage { exhausted: (songs.len() as u32) < SONG_PAGE, songs: self.index_shown(songs) });
         }
-        let (sql, args) = songs_filtered_sql(key, descending != reversed, starred_only, &filter, offset, SONG_PAGE);
+        let (sql, args) = songs_filtered_sql(&self.indexed_rows(), key, descending != reversed, starred_only, &filter, offset, SONG_PAGE);
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
         let songs = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(SongsPage { exhausted: (songs.len() as u32) < SONG_PAGE, songs })
+        Ok(SongsPage { exhausted: (songs.len() as u32) < SONG_PAGE, songs: self.index_shown(songs) })
     }
 
     /// A page of `limit` indexed albums at `offset` in `sort`'s order, `reversed` turning it around: the
     /// album grid turned against the server's way, which `getAlbumList2` cannot list.
     pub fn albums_indexed(&self, sort: AlbumSort, reversed: bool, offset: u32, limit: u32) -> Result<Vec<crate::Album>> {
+        let sql = albums_sql(&self.indexed_rows(), sort, reversed);
         let c = self.db.lock();
-        let mut st = c.prepare_cached(&albums_sql(sort, reversed))?;
+        let mut st = c.prepare_cached(&sql)?;
         let albums = st.query_map(params![offset, limit], |r| db::items::album(r, 0))?.collect::<rusqlite::Result<_>>()?;
-        Ok(albums)
+        Ok(self.index_shown(albums))
     }
 
     /// A page of `limit` indexed albums at `offset` in `sort`'s order, narrowed by `starred_only` and `filter`.
     pub fn albums_filtered(&self, sort: AlbumSort, reversed: bool, starred_only: bool, filter: LibraryFilter, offset: u32, limit: u32) -> Result<Vec<crate::Album>> {
-        let (sql, args) = albums_filtered_sql(sort, reversed, starred_only, &filter, offset, limit);
+        let (sql, args) = albums_filtered_sql(&self.indexed_rows(), sort, reversed, starred_only, &filter, offset, limit);
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
         let albums = st.query_map(rusqlite::params_from_iter(args), |r| db::items::album(r, 0))?.collect::<rusqlite::Result<_>>()?;
-        Ok(albums)
+        Ok(self.index_shown(albums))
     }
 
     /// Distinct metadata values present in the offline index for the library filter UI; empty without an index.
@@ -119,6 +143,7 @@ impl Core {
         if !self.rules().indexed {
             return Ok(LibraryFacets::default());
         }
+        let rows = self.indexed_rows();
         let c = self.db.lock();
         let kind = if albums { db::ItemKind::Album as i64 } else { db::ItemKind::Song as i64 };
         let song_kind = db::ItemKind::Song as i64;
@@ -127,33 +152,33 @@ impl Core {
             let rows = st.query_map([], |r| r.get::<_, String>(0))?;
             Ok(rows.filter_map(|r| r.ok()).collect())
         };
-        let mut genres = query_strings(&format!("SELECT genre FROM items WHERE server=sid() AND kind={kind} AND genre <> '' GROUP BY genre COLLATE NOCASE"))?;
+        let mut genres = query_strings(&format!("SELECT genre FROM items i WHERE {rows} AND kind={kind} AND genre <> '' GROUP BY genre COLLATE NOCASE"))?;
         genres.sort_by(|a, b| db::natural_cmp(a, b));
 
         let years: Vec<u32> = {
-            let mut st = c.prepare(&format!("SELECT DISTINCT year FROM items WHERE server=sid() AND kind={kind} AND year > 0 ORDER BY year DESC"))?;
+            let mut st = c.prepare(&format!("SELECT DISTINCT year FROM items i WHERE {rows} AND kind={kind} AND year > 0 ORDER BY year DESC"))?;
             let rows = st.query_map([], |r| r.get::<_, u32>(0))?;
             rows.filter_map(|r| r.ok()).collect()
         };
 
         let mut groupings = if albums {
-            query_strings(&format!("SELECT grouping FROM items WHERE server=sid() AND kind IN ({kind}, {song_kind}) AND grouping <> '' GROUP BY grouping COLLATE NOCASE"))?
+            query_strings(&format!("SELECT grouping FROM items i WHERE {rows} AND kind IN ({kind}, {song_kind}) AND grouping <> '' GROUP BY grouping COLLATE NOCASE"))?
         } else {
-            query_strings(&format!("SELECT grouping FROM items WHERE server=sid() AND kind={song_kind} AND grouping <> '' GROUP BY grouping COLLATE NOCASE"))?
+            query_strings(&format!("SELECT grouping FROM items i WHERE {rows} AND kind={song_kind} AND grouping <> '' GROUP BY grouping COLLATE NOCASE"))?
         };
         groupings.sort_by(|a, b| db::natural_cmp(a, b));
 
         let raw_moods = if albums {
-            query_strings(&format!("SELECT DISTINCT moods FROM items WHERE server=sid() AND kind IN ({kind}, {song_kind}) AND moods <> ''"))?
+            query_strings(&format!("SELECT DISTINCT moods FROM items i WHERE {rows} AND kind IN ({kind}, {song_kind}) AND moods <> ''"))?
         } else {
-            query_strings(&format!("SELECT DISTINCT moods FROM items WHERE server=sid() AND kind={song_kind} AND moods <> ''"))?
+            query_strings(&format!("SELECT DISTINCT moods FROM items i WHERE {rows} AND kind={song_kind} AND moods <> ''"))?
         };
         let mut moods = split_unique_tokens(&raw_moods);
         moods.sort_by(|a, b| db::natural_cmp(a, b));
 
         let (release_types, has_compilations) = if albums {
-            let raw_rt = query_strings(&format!("SELECT DISTINCT release_types FROM items WHERE server=sid() AND kind={kind} AND release_types <> ''"))?;
-            let has_comp: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM items WHERE server=sid() AND kind={kind} AND is_compilation = 1)"), [], |r| r.get(0))?;
+            let raw_rt = query_strings(&format!("SELECT DISTINCT release_types FROM items i WHERE {rows} AND kind={kind} AND release_types <> ''"))?;
+            let has_comp: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM items i WHERE {rows} AND kind={kind} AND is_compilation = 1)"), [], |r| r.get(0))?;
             let mut types = canonical_release_types(&raw_rt);
             if has_comp && !types.iter().any(|t| t.eq_ignore_ascii_case("Compilation")) {
                 types.push("Compilation".into());
@@ -192,33 +217,34 @@ impl Core {
         if !self.rules().indexed {
             return Ok(Vec::new());
         }
+        let sql = genres_sql(&self.indexed_rows());
         let c = self.db.lock();
-        let mut st = c.prepare_cached(&genres_sql())?;
+        let mut st = c.prepare_cached(&sql)?;
         let rows = st.query_map(params![limit], |r| Ok(GenreTile { name: r.get(0)?, song_count: r.get(1)?, cover_art: r.get(2)? }))?;
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
     /// The cover `genre`'s tile shows, for its page; none without indexed songs of it.
     pub fn genre_cover(&self, genre: String) -> Result<Option<String>> {
-        let c = self.db.lock();
-        let sql = format!("SELECT {GENRE_COVER} FROM items WHERE server=sid() AND kind={} AND genre = ?1 COLLATE NOCASE", db::ItemKind::Song as i64);
-        let cover = c.prepare_cached(&sql)?.query_row([genre], |r| r.get(0))?;
+        let sql = format!("SELECT {GENRE_COVER} FROM items i WHERE {} AND kind={} AND genre = ?1 COLLATE NOCASE", self.indexed_rows(), db::ItemKind::Song as i64);
+        let cover = self.db.lock().prepare_cached(&sql)?.query_row([genre], |r| r.get(0))?;
         Ok(cover)
     }
 
     /// Every indexed song of the decade from `start` (`decade_years`), by year, artist, album and track.
     pub fn decade_songs(&self, start: u32) -> Result<Vec<crate::Song>> {
         let years = decade_years(start);
-        let c = self.db.lock();
         let sql = format!(
-            "SELECT {} FROM items i WHERE server=sid() AND kind={} AND year BETWEEN ?1 AND ?2
+            "SELECT {} FROM items i WHERE {} AND kind={} AND year BETWEEN ?1 AND ?2
              ORDER BY year, artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track",
             db::items::SONG,
+            self.indexed_rows(),
             db::ItemKind::Song as i64
         );
+        let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
         let songs = st.query_map([years.from, years.to], |r| db::items::song(r, 0))?.collect::<rusqlite::Result<_>>()?;
-        Ok(songs)
+        Ok(self.index_shown(songs))
     }
 
     /// Decades with indexed songs, newest first, with song counts; none for a profile that keeps no index.
@@ -226,8 +252,9 @@ impl Core {
         if !self.rules().indexed {
             return Ok(Vec::new());
         }
+        let sql = decades_sql(&self.indexed_rows());
         let c = self.db.lock();
-        let mut st = c.prepare_cached(&decades_sql())?;
+        let mut st = c.prepare_cached(&sql)?;
         let rows = st.query_map([], |r| {
             let start: u32 = r.get(0)?;
             Ok(Decade { start, song_count: r.get(1)? })
@@ -240,27 +267,22 @@ impl Core {
 impl Client {
     /// Albums offered by the provider's Home feed, or a fresh random library page.
     pub async fn featured_albums(&self, limit: u32) -> NetResult<Vec<crate::Album>> {
-        if !self.core.rules().feed {
+        if self.library_home() {
             return Ok(self.read_now(Read::AlbumList { kind: AlbumSort::Random, size: limit.min(i32::MAX as u32) as i32, offset: 0, genre: None }).await?.albums());
         }
         let mut albums = Vec::new();
-        if let Some(Page::Feed { v }) = self.cached_or_fetched(Read::HomeFeed).await? {
-            for album in v.into_iter().flat_map(|s| s.albums) {
-                if !albums.iter().any(|a: &crate::Album| a.id == album.id) { albums.push(album); }
-            }
+        for album in self.home_feed().await?.into_iter().flatten().flat_map(|s| s.albums) {
+            if !albums.iter().any(|a: &crate::Album| a.key() == album.key()) { albums.push(album); }
         }
         albums.truncate(limit as usize);
         Ok(albums)
     }
 
-    /// The provider's featured playlists, without loading their songs or audio.
+    /// The providers' featured playlists, without loading their songs or audio.
     pub async fn featured_playlists(&self) -> NetResult<Vec<crate::Playlist>> {
         let mut playlists = Vec::new();
-        if !self.core.rules().feed { return Ok(playlists); }
-        if let Some(Page::Feed { v }) = self.cached_or_fetched(Read::HomeFeed).await? {
-            for playlist in v.into_iter().flat_map(|s| s.playlists) {
-                if !playlists.iter().any(|p: &crate::Playlist| p.id == playlist.id) { playlists.push(playlist); }
-            }
+        for playlist in self.home_feed().await?.into_iter().flatten().flat_map(|s| s.playlists) {
+            if !playlists.iter().any(|p: &crate::Playlist| p.key() == playlist.key()) { playlists.push(playlist); }
         }
         Ok(playlists)
     }
@@ -283,9 +305,33 @@ impl Client {
         Ok(SongsPage { exhausted: (songs.len() as u32) < SONG_PAGE, songs })
     }
 
-    /// Every song of `genre`: the offline index's, or the server's a page at a time where the index has
-    /// none of it (no index, or one still being filled).
+    /// Every song of `genre` in the profile's sources, each saying its source: each source's whole genre,
+    /// merged as a list read across them is. An error only when no source answered and one failed.
     pub async fn genre_songs(&self, genre: String) -> NetResult<Vec<crate::Song>> {
+        let others = self.core.others();
+        if others.is_empty() {
+            return self.genre_songs_own(genre).await;
+        }
+        let mut lists = Vec::new();
+        let mut failed = None;
+        let own = std::iter::once((None, self)).filter(|(_, c)| !c.core.is_group());
+        for (id, c) in own.chain(others.iter().map(|(id, c)| (Some(id.clone()), &**c))) {
+            match c.genre_songs_own(genre.clone()).await {
+                Ok(songs) => lists.push(Sourced { kind: c.core.holds(), items: crate::sources::songs_of_source(songs, &id) }),
+                Err(e) => failed = failed.or(Some(e)),
+            }
+        }
+        match failed {
+            Some(e) if lists.is_empty() => Err(e),
+            _ => Ok(merged(lists)),
+        }
+    }
+}
+
+impl Client {
+    /// Every song of `genre` in the profile's own source: the offline index's, or the source's a page at
+    /// a time where the index has none of it (no index, or one still being filled).
+    async fn genre_songs_own(&self, genre: String) -> NetResult<Vec<crate::Song>> {
         if self.core.rules().indexed {
             let songs = self.core.genre_songs_indexed(genre.clone())?;
             if !songs.is_empty() {
@@ -294,7 +340,7 @@ impl Client {
         }
         let mut songs = Vec::new();
         loop {
-            let page = match self.read_now(Read::SongsByGenre { genre: genre.clone(), count: GENRE_PAGE as i32, offset: songs.len() as i32 }).await? {
+            let page = match self.read_now_own(Read::SongsByGenre { genre: genre.clone(), count: GENRE_PAGE as i32, offset: songs.len() as i32 }).await? {
                 Page::Songs { v } => v,
                 _ => Vec::new(),
             };
@@ -339,8 +385,22 @@ fn in_order(mut albums: Vec<crate::Album>, sort: AlbumSort) -> Vec<crate::Album>
     albums
 }
 
-/// [`Core::browse_songs`]' query: offset ?1, limit ?2, and with `years` the range ?3..=?4.
-pub(crate) fn songs_sql(sort: &str, descending: bool, starred_only: bool, years: bool) -> String {
+/// Member id `id` as an SQL string.
+fn quoted(id: &str) -> String {
+    format!("'{}'", id.replace('\'', "''"))
+}
+
+/// The most members a group's songs list reads one at a time ([`songs_sql`]): SQLite takes at most 500
+/// parts of one compound query (`SQLITE_MAX_COMPOUND_SELECT`).
+const MEMBERS_READ_APART: usize = 500;
+
+/// [`Core::browse_songs`]' query: offset ?1, limit ?2, and with `years` the range ?3..=?4. Over the
+/// profile's own rows, or a group's `members` ([`Core::indexed_members`]): each member's rows up to the
+/// page's end read in order from its own sort index, then those merged, so a page never sorts a member's
+/// whole library (one index can't give one order across members); a group of more members than one query
+/// can read apart, all its rows together, sorted. Songs of one key keep the order of their rows, so a
+/// page goes on where the one before ended.
+pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool, starred_only: bool, years: bool) -> String {
     let key = match sort {
         "title" | "artist" | "album" => format!("{sort}_key"),
         "year" | "duration" | "created" => sort.to_string(),
@@ -348,25 +408,40 @@ pub(crate) fn songs_sql(sort: &str, descending: bool, starred_only: bool, years:
         "userRating" => "user_rating".to_string(),
         _ => "rowid".to_string(),
     };
-    // The song kind written out, so the songs' sort indexes (db.rs) serve the order a page at a time.
+    // The song kind written out, so the songs' sort indexes (db.rs) serve the order a page at a time:
+    // an index's rows of one key run in row order, so the row breaking ties costs no sort.
     // Starred songs are few: sorting them beats walking a sort index past all the others.
     let items = if starred_only { "items i INDEXED BY items_starred" } else { "items i" };
-    let mut sql = format!("SELECT {} FROM {items} WHERE server=sid() AND kind={}", db::items::SONG, db::ItemKind::Song as i64);
-    if starred_only {
-        sql.push_str(" AND starred = 1");
+    let way = if descending { "DESC" } else { "ASC" };
+    let read = |rows: &str, page: &str| {
+        let mut sql = format!("SELECT {}, i.{key} AS shown_key, i.rowid AS shown_row FROM {items} WHERE {rows} AND kind={}", db::items::SONG, db::ItemKind::Song as i64);
+        if starred_only {
+            sql.push_str(" AND starred = 1");
+        }
+        if years {
+            sql.push_str(" AND year BETWEEN ?3 AND ?4");
+        }
+        sql.push_str(&format!(" ORDER BY {key} {way}, i.rowid {way} LIMIT {page}"));
+        sql
+    };
+    let page = "?2 OFFSET ?1";
+    match members {
+        None => read("i.server=sid()", page),
+        Some(members) if members.is_empty() || members.len() > MEMBERS_READ_APART => {
+            read(&format!("i.server IN ({})", members.iter().map(|m| quoted(m)).collect::<Vec<_>>().join(", ")), page)
+        }
+        Some(members) => {
+            let each: Vec<String> = members.iter().map(|m| format!("SELECT * FROM ({})", read(&format!("i.server={}", quoted(m)), "?1 + ?2"))).collect();
+            format!("SELECT * FROM ({}) ORDER BY shown_key {way}, shown_row {way} LIMIT {page}", each.join(" UNION ALL "))
+        }
     }
-    if years {
-        sql.push_str(" AND year BETWEEN ?3 AND ?4");
-    }
-    sql.push_str(&format!(" ORDER BY {key} {} LIMIT ?2 OFFSET ?1", if descending { "DESC" } else { "ASC" }));
-    sql
 }
 
-/// [`Core::albums_indexed`]' query: offset ?1, limit ?2. Each order as [`favorites_in_order`] has it, every
+/// [`Core::albums_indexed`]' query over the index's `rows`: offset ?1, limit ?2. Each order as [`favorites_in_order`] has it, every
 /// key's way turned when `reversed` except the year inside an artist's albums and the name breaking ties.
-pub(crate) fn albums_sql(sort: AlbumSort, reversed: bool) -> String {
+pub(crate) fn albums_sql(rows: &str, sort: AlbumSort, reversed: bool) -> String {
     let order = albums_order_sql(sort, reversed);
-    format!("SELECT {} FROM items i WHERE server=sid() AND kind={} ORDER BY {order} LIMIT ?2 OFFSET ?1", db::items::ALBUM, db::ItemKind::Album as i64)
+    format!("SELECT {} FROM items i WHERE {rows} AND kind={} ORDER BY {order} LIMIT ?2 OFFSET ?1", db::items::ALBUM, db::ItemKind::Album as i64)
 }
 
 fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
@@ -383,7 +458,7 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
     }
 }
 
-fn songs_filtered_sql(sort: &str, descending: bool, starred_only: bool, f: &LibraryFilter, offset: u32, limit: u32) -> (String, Vec<rusqlite::types::Value>) {
+fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bool, f: &LibraryFilter, offset: u32, limit: u32) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
     let key = match sort {
         "title" | "artist" | "album" => format!("{sort}_key"),
@@ -392,7 +467,7 @@ fn songs_filtered_sql(sort: &str, descending: bool, starred_only: bool, f: &Libr
         "userRating" => "user_rating".to_string(),
         _ => "rowid".to_string(),
     };
-    let mut sql = format!("SELECT {} FROM items i WHERE server=sid() AND kind={}", db::items::SONG, db::ItemKind::Song as i64);
+    let mut sql = format!("SELECT {} FROM items i WHERE {rows} AND kind={}", db::items::SONG, db::ItemKind::Song as i64);
     let mut args: Vec<Value> = Vec::new();
     let push = |args: &mut Vec<Value>, v: Value| {
         args.push(v);
@@ -420,14 +495,16 @@ fn songs_filtered_sql(sort: &str, descending: bool, starred_only: bool, f: &Libr
     }
     let lim = push(&mut args, Value::Integer(limit as i64));
     let off = push(&mut args, Value::Integer(offset as i64));
-    sql.push_str(&format!(" ORDER BY {key} {} LIMIT {lim} OFFSET {off}", if descending { "DESC" } else { "ASC" }));
+    // Songs of one key in the order of their rows, so a page goes on where the one before ended.
+    let way = if descending { "DESC" } else { "ASC" };
+    sql.push_str(&format!(" ORDER BY {key} {way}, i.rowid {way} LIMIT {lim} OFFSET {off}"));
     (sql, args)
 }
 
-fn albums_filtered_sql(sort: AlbumSort, reversed: bool, starred_only: bool, f: &LibraryFilter, offset: u32, limit: u32) -> (String, Vec<rusqlite::types::Value>) {
+fn albums_filtered_sql(rows: &str, sort: AlbumSort, reversed: bool, starred_only: bool, f: &LibraryFilter, offset: u32, limit: u32) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
     let song_kind = db::ItemKind::Song as i64;
-    let mut sql = format!("SELECT {} FROM items i WHERE i.server=sid() AND i.kind={}", db::items::ALBUM, db::ItemKind::Album as i64);
+    let mut sql = format!("SELECT {} FROM items i WHERE {rows} AND i.kind={}", db::items::ALBUM, db::ItemKind::Album as i64);
     let mut args: Vec<Value> = Vec::new();
     let push = |args: &mut Vec<Value>, v: Value| {
         args.push(v);
@@ -525,17 +602,17 @@ fn sort_release_types(types: &mut [String]) {
 /// Which of a genre's songs' covers stands for it: one rule for its tile and its page.
 const GENRE_COVER: &str = "max(cover_art)";
 
-fn genres_sql() -> String {
+fn genres_sql(rows: &str) -> String {
     format!(
-        "SELECT genre AS g, count(*) AS n, {GENRE_COVER} FROM items
-         WHERE server=sid() AND kind={} AND g <> '' GROUP BY g COLLATE NOCASE ORDER BY n DESC, g LIMIT ?1",
+        "SELECT genre AS g, count(*) AS n, {GENRE_COVER} FROM items i
+         WHERE {rows} AND kind={} AND g <> '' GROUP BY g COLLATE NOCASE ORDER BY n DESC, g LIMIT ?1",
         db::ItemKind::Song as i64
     )
 }
 
 /// The song kind written out, so the partial year index (db.rs `items_year`) serves the count.
-fn decades_sql() -> String {
-    format!("SELECT (year / 10) * 10 AS d, count(*) FROM items WHERE server=sid() AND kind={} AND year > 0 GROUP BY d ORDER BY d DESC", db::ItemKind::Song as i64)
+fn decades_sql(rows: &str) -> String {
+    format!("SELECT (year / 10) * 10 AS d, count(*) FROM items i WHERE {rows} AND kind={} AND year > 0 GROUP BY d ORDER BY d DESC", db::ItemKind::Song as i64)
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -617,6 +694,24 @@ pub(crate) mod tests {
         assert!(matches!(shelf_albums_read(AlbumSort::Starred, 60, true, 0), Read::FavouriteAlbums { size: 60 }), "the favourites, marked");
         assert!(matches!(shelf_albums_read(AlbumSort::Starred, 60, true, 60), Read::AlbumList { kind: AlbumSort::Starred, size: 60, offset: 60, genre: None }), "then the starred list");
         assert!(matches!(shelf_albums_read(AlbumSort::Recent, 60, false, 0), Read::AlbumList { kind: AlbumSort::Recent, size: 60, offset: 0, genre: None }));
+    }
+
+    /// A filtered songs list read a page at a time over many songs of one title: each song once.
+    #[test]
+    fn filtered_pages_go_on_through_ties() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let n = SONG_PAGE as usize + 50;
+        let songs: Vec<Song> = (0..n).map(|k| song(&format!("s{k}"), "Same", "A", "B", "Rock", 1990)).collect();
+        db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
+        let rock = LibraryFilter { genre: Some("Rock".into()), ..LibraryFilter::default() };
+        let mut seen: Vec<String> = Vec::new();
+        for offset in [0, SONG_PAGE] {
+            seen.extend(core.songs_filtered("TITLE".into(), false, false, rock.clone(), offset).unwrap().songs.into_iter().map(|s| s.id));
+        }
+        let all = seen.len();
+        seen.sort();
+        seen.dedup();
+        assert_eq!((all, seen.len()), (n, n), "each song once");
     }
 
     #[test]
@@ -731,15 +826,26 @@ pub(crate) mod tests {
         let c = core.db.lock();
         for (_, key, descending) in SONG_SORTS {
             let plan = |starred| -> String {
-                let sql = format!("EXPLAIN QUERY PLAN {}", songs_sql(key, descending, starred, false));
+                let sql = format!("EXPLAIN QUERY PLAN {}", songs_sql(None, key, descending, starred, false));
                 c.prepare(&sql).unwrap().query_map([0, 200], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>().join("; ")
             };
             let all = plan(false);
             assert!(all.contains("USING INDEX items_") && !all.contains("TEMP B-TREE"), "{key}: {all}");
             assert!(plan(true).contains("USING INDEX items_starred"), "{key} starred");
         }
-        let decades: String = c.prepare(&format!("EXPLAIN QUERY PLAN {}", decades_sql())).unwrap().query_map([], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>().join("; ");
+        let decades: String = c.prepare(&format!("EXPLAIN QUERY PLAN {}", decades_sql("i.server=sid()"))).unwrap().query_map([], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>().join("; ");
         assert!(decades.contains("INDEX items_year"), "decades: {decades}");
+        // A group of more members than one query reads apart is read all together, and still prepares.
+        let many: Vec<String> = (0..=MEMBERS_READ_APART).map(|n| format!("m{n}")).collect();
+        assert!(c.prepare(&songs_sql(Some(&many[..]), "title", false, false, false)).is_ok(), "{} members", many.len());
+        // A group's page reads each member's rows by that member's sort index, as far as the page goes.
+        let members = ["a".to_string(), "b".to_string()];
+        for (_, key, descending) in SONG_SORTS {
+            let sql = format!("EXPLAIN QUERY PLAN {}", songs_sql(Some(&members[..]), key, descending, false, false));
+            let plan = c.prepare(&sql).unwrap().query_map([0, 200], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>();
+            let indexed = plan.iter().filter(|l| l.contains("USING INDEX items_")).count();
+            assert_eq!(indexed, members.len(), "{key}: a sort index per member: {plan:?}");
+        }
     }
 
     #[test]

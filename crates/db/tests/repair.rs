@@ -84,6 +84,11 @@ fn scribble(path: &str, at: u64, len: usize) {
     f.write_all(&(0..len).map(|i| (i * 7 + 13) as u8).collect::<Vec<_>>()).unwrap();
 }
 
+/// The damaged copies set aside, one name each, whatever of its log and shared memory went with it.
+fn copies(dir: &nori_testdir::TempDir) -> BTreeSet<String> {
+    aside(dir).into_iter().map(|n| n.strip_suffix("-wal").or(n.strip_suffix("-shm")).map_or(n.clone(), str::to_string)).collect()
+}
+
 fn aside(dir: &nori_testdir::TempDir) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".damaged-")).collect();
     names.sort();
@@ -119,7 +124,7 @@ fn a_garbage_header_loses_nothing() {
         drop(ready);
         let c = nori_db::open(&path, "s").unwrap();
         assert_eq!(nori_db::count(&c, nori_db::ItemKind::Song).unwrap(), 0);
-        assert_eq!(aside(&dir).len(), 1, "the damaged file is kept aside");
+        assert_eq!(copies(&dir).len(), 1, "the damaged file is kept aside");
     }
 }
 
@@ -217,10 +222,14 @@ fn rows_still_in_the_log_come_back() {
     }
     let pages = leaves(&path, "downloads");
     scribble(&copy, (pages[1] - 1) * 4096, 4096);
+    let log = fs::read(format!("{copy}-wal")).unwrap();
     let ready = ready(&copy, &Disk::default()).unwrap();
     assert_eq!(said(&ready.connection), Some(Repair { lost: vec![UserData::Downloads], saved: true }));
     assert_eq!(texts(&ready.connection, "SELECT query FROM searches"), ["only in the log".to_string()].into());
     assert!(fs::metadata(format!("{copy}-wal")).map_or(true, |m| m.len() == 0), "the old log went aside with its file");
+    // As it was: neither folded into the damaged file nor deleted by the check that found the damage.
+    let set_aside = aside(&dir).into_iter().find(|n| n.starts_with("copy.db.damaged-") && n.ends_with("-wal")).expect("the log set aside");
+    assert!(fs::read(dir.join(set_aside)).unwrap() == log, "the log set aside is the log as it was");
 }
 
 #[test]
@@ -325,16 +334,16 @@ impl Files for Storage {
 #[test]
 fn only_the_newest_damaged_copy_stays_where_the_user_cannot_reach_them() {
     let _alone = alone();
-    for (files, copies) in [(Storage::new(true), 2), (Storage::new(false), 1)] {
+    for (files, kept) in [(Storage::new(true), 2), (Storage::new(false), 1)] {
         let dir = nori_testdir::TempDir::new("repair-copies");
         let path = fixture(&dir);
         scribble(&path, 0, 100);
         drop(ready(&path, &files).unwrap());
-        let first = aside(&dir);
+        let first = copies(&dir);
         scribble(&path, 0, 100);
         drop(ready(&path, &files).unwrap());
-        let left = aside(&dir);
-        assert_eq!(left.len(), copies, "{left:?}");
+        let left = copies(&dir);
+        assert_eq!(left.len(), kept, "{left:?}");
         assert!(left.iter().any(|n| !first.contains(n)), "the newest stays: {left:?}");
     }
 }
@@ -352,9 +361,81 @@ fn a_file_held_open_is_repaired_once_closed() {
     drop(held);
     let repaired = now(&path, &Disk::default()).unwrap().unwrap();
     assert_eq!(said(&repaired.connection), Some(Repair { lost: vec![UserData::Downloads], saved: true }));
-    assert_eq!(aside(&dir).len(), 1);
+    assert_eq!(copies(&dir).len(), 1);
 }
 
+/// Another process holding the file (the terminal beside the desktop, both on one folder) keeps it from
+/// being repaired, and from being read for a repair: it opens as it is, and is repaired once that
+/// process lets go. The other process's hold is its shared lock on the file's lease, as nori-db takes it.
+#[test]
+fn a_file_another_process_holds_is_repaired_once_it_lets_go() {
+    let _alone = alone();
+    let dir = nori_testdir::TempDir::new("repair-other-process");
+    let path = fixture(&dir);
+    let pages = leaves(&path, "downloads");
+    let other = OpenOptions::new().read(true).write(true).open(format!("{path}-lease")).expect("nori-db made the lease");
+    other.lock_shared().unwrap();
+    scribble(&path, (pages[1] - 1) * 4096, 4096);
+    fs::File::create(format!("{path}-check")).unwrap();
+    let files = Storage::new(true);
+    let opened = ready(&path, &files).unwrap();
+    assert_eq!((opened.path.as_str(), said(&opened.connection)), (path.as_str(), None), "opened as it is");
+    assert!(aside(&dir).is_empty(), "nothing moved");
+    assert_eq!(files.read.load(Ordering::Relaxed), 0, "no page read for a repair");
+    assert!(now(&path, &Disk::default()).unwrap().is_none());
+    drop(opened);
+    drop(other);
+    let repaired = ready(&path, &Disk::default()).unwrap();
+    assert_eq!(said(&repaired.connection), Some(Repair { lost: vec![UserData::Downloads], saved: true }));
+    assert_eq!(copies(&dir).len(), 1);
+}
+
+/// `f`'s answer, or a failure once `f` has taken longer than anything here may: a lock waited for.
+fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(f());
+    });
+    answer.recv_timeout(std::time::Duration::from_secs(30)).expect("it waited on a lock")
+}
+
+/// A file another process is repairing (its lease held exclusively) is waited for only a moment: then an
+/// open, and the app's, fail for now, busy, moving nothing. Never a copy in memory in its place, which
+/// would say the user has no profiles.
+#[test]
+fn a_file_another_process_repairs_is_not_opened_for_now() {
+    let _alone = alone();
+    let dir = nori_testdir::TempDir::new("repair-other-repairs");
+    let path = fixture(&dir);
+    let other = OpenOptions::new().read(true).write(true).open(format!("{path}-lease")).expect("nori-db made the lease");
+    other.try_lock().unwrap();
+    let p = path.clone();
+    let opened = within(move || nori_db::open_app(&p).map(drop));
+    assert!(matches!(&opened, Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)), "{opened:?}");
+    let p = path.clone();
+    let at = within(move || ready(&p, &Disk::default()).map(|r| r.path));
+    assert!(matches!(&at, Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)), "{at:?}");
+    assert!(aside(&dir).is_empty(), "nothing moved");
+    drop(other);
+    assert_eq!(ready(&path, &Disk::default()).unwrap().path, path, "opened once the other process is done");
+}
+
+/// A database reached through a link is repaired under one name, the link's, whether the file there is
+/// the link or the new file that took its place: the repair never waits on its own lease.
+#[cfg(unix)]
+#[test]
+fn a_database_reached_through_a_link_is_repaired() {
+    let _alone = alone();
+    let dir = nori_testdir::TempDir::new("repair-link");
+    let path = fixture(&dir);
+    let link = dir.join("link.db").to_string_lossy().into_owned();
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    scribble(&path, 0, 100);
+    let l = link.clone();
+    let (at, repair) = within(move || ready(&l, &Disk::default()).map(|r| (r.path.clone(), said(&r.connection)))).unwrap();
+    assert_eq!((at, repair), (link.clone(), Some(Repair { lost: vec![], saved: true })));
+    assert_eq!(downloads(&nori_db::open_app(&link).unwrap()), all("song-", DOWNLOADS));
+}
 
 /// A second open of a file a read marked damaged, while the app holds it: nothing moves from under the
 /// connection, what it writes after is kept, and the open after it closes repairs the file.
@@ -379,12 +460,12 @@ fn a_marked_file_held_open_stays_until_closed() {
     let next = ready(&path, &Disk::default()).unwrap();
     assert_eq!(said(&next.connection), Some(Repair { lost: vec![UserData::History], saved: true }));
     assert_eq!(texts(&next.connection, "SELECT query FROM searches"), ["written meanwhile".to_string()].into());
-    assert_eq!(aside(&dir).len(), 1);
+    assert_eq!(copies(&dir).len(), 1);
 }
 
-/// The app dies while a repair moves its files, before the damaged file is set aside or before the new
-/// one takes its place: the next open finishes the repair, with the profiles and the queue, and the
-/// damaged file stays set aside.
+/// The app dies while a repair moves its files, before the damaged file is set aside (its log already
+/// is) or before the new one takes its place: the next open finishes the repair, with the profiles and
+/// the queue, and the damaged file stays set aside with its log, under one name.
 #[test]
 fn a_repair_the_app_died_in_is_finished_at_the_next_open() {
     let _alone = alone();
@@ -394,6 +475,7 @@ fn a_repair_the_app_died_in_is_finished_at_the_next_open() {
         let dir = nori_testdir::TempDir::new("repair-died");
         let path = fixture(&dir);
         scribble(&path, 0, 100);
+        fs::write(format!("{path}-wal"), vec![7u8; 8192]).unwrap();
         let whole = |c: &Connection| {
             assert_eq!(texts(c, "SELECT key FROM settings"), ["servers".to_string(), "themeMode".to_string()].into());
             assert_eq!(texts(c, "SELECT value FROM kv WHERE key='queue'"), [r#"{"songs":["a","b"]}"#.to_string()].into());
@@ -407,43 +489,110 @@ fn a_repair_the_app_died_in_is_finished_at_the_next_open() {
             whole(&unsaved.connection);
         }
 
-        // Where the user can't reach the copies: the one this repair set aside is the newest still.
+        // Where the user can't reach the copies, only the newest stays: this repair's, whole.
         let next = ready(&path, &Storage::new(false)).unwrap();
         assert_eq!((next.path.as_str(), said(&next.connection)), (path.as_str(), Some(Repair { lost: vec![], saved: true })));
         whole(&next.connection);
-        assert_eq!(aside(&dir).len(), 1);
+        let copies = aside(&dir);
+        assert_eq!(copies, [copies[0].clone(), format!("{}-wal", copies[0])], "the damaged file and its log, under one name");
         assert!(!std::path::Path::new(&format!("{path}-repair")).exists());
     }
 }
 
-/// A row that can't be written back, its record without a value, is left out: the rows beside it and
+/// A row that can't be written back is left out and said lost, each way it can't: a record without a
+/// value, and one that reads whole but holds a NULL where its table allows none. The rows beside it and
 /// every other table are kept.
 #[test]
 fn a_row_that_cannot_be_written_back_is_left_out() {
     let _alone = alone();
-    let dir = nori_testdir::TempDir::new("repair-row");
-    let path = fixture(&dir);
-    let root = {
-        let c = nori_db::open(&path, "s").unwrap();
-        c.execute_batch("INSERT INTO searches VALUES('s', 'alpha', 1), ('s', 'beta', 2), ('s', 'gamma', 3); PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
-        c.query_row("SELECT rootpage FROM sqlite_master WHERE name='searches'", [], |r| r.get::<_, i64>(0)).unwrap() as u64
-    };
-    let mut file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
-    let mut page = [0u8; 4096];
-    file.seek(SeekFrom::Start((root - 1) * 4096)).unwrap();
-    file.read_exact(&mut page).unwrap();
-    assert_eq!((page[0], u16::from_be_bytes([page[3], page[4]])), (10, 3), "the three rows are on one leaf");
-    // The second cell: a payload of one byte, a record header that names no value.
-    let cell = (root - 1) * 4096 + u16::from_be_bytes([page[10], page[11]]) as u64;
-    file.seek(SeekFrom::Start(cell)).unwrap();
-    file.write_all(&[1, 1]).unwrap();
-    drop(file);
-    scribble(&path, 0, 100);
+    // Beta's time, and how its record is broken on the leaf: what is found there, what goes at it.
+    type Broken = (i64, &'static [u8], fn(&mut [u8], usize));
+    let no_value: Broken = (2, b"\x04\x0f\x15\x01sbeta", |page, at| page[at - 1..at + 1].copy_from_slice(&[1, 1]));
+    // The constant 1 (type 9) as NULL (type 0), which takes no byte either.
+    let null: Broken = (1, b"\x04\x0f\x15\x09sbeta", |page, at| page[at + 3] = 0);
+    for (ts, found, broken) in [no_value, null] {
+        let dir = nori_testdir::TempDir::new("repair-row");
+        let path = fixture(&dir);
+        let root = {
+            let c = nori_db::open(&path, "s").unwrap();
+            c.execute("INSERT INTO searches VALUES('s', 'alpha', 3), ('s', 'beta', ?1), ('s', 'gamma', 3)", [ts]).unwrap();
+            c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+            c.query_row("SELECT rootpage FROM sqlite_master WHERE name='searches'", [], |r| r.get::<_, i64>(0)).unwrap() as u64
+        };
+        let mut file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mut page = [0u8; 4096];
+        file.seek(SeekFrom::Start((root - 1) * 4096)).unwrap();
+        file.read_exact(&mut page).unwrap();
+        assert_eq!((page[0], u16::from_be_bytes([page[3], page[4]])), (10, 3), "the three rows are on one leaf");
+        let at = page.windows(found.len()).position(|w| w == found).expect("beta's record on the leaf");
+        broken(&mut page, at);
+        file.seek(SeekFrom::Start((root - 1) * 4096)).unwrap();
+        file.write_all(&page).unwrap();
+        drop(file);
+        scribble(&path, 0, 100);
 
+        let ready = ready(&path, &Disk::default()).unwrap();
+        assert_eq!(said(&ready.connection), Some(Repair { lost: vec![UserData::Searches], saved: true }), "beta's time {ts}");
+        assert_eq!(texts(&ready.connection, "SELECT query FROM searches"), ["alpha".to_string(), "gamma".to_string()].into());
+        assert_eq!(downloads(&ready.connection), all("song-", DOWNLOADS));
+    }
+}
+
+/// A local profile's files that don't read back take its favorites with them, in a file from 1.2.1 or
+/// one of now: its songs are those rows. The repair says so.
+#[test]
+fn local_files_that_dont_read_take_the_favorites() {
+    let _alone = alone();
+    for legacy in [true, false] {
+        let dir = nori_testdir::TempDir::new("repair-local-files");
+        let path = fixture(&dir);
+        {
+            let c = nori_db::open(&path, "l").unwrap();
+            c.execute_batch(
+                "INSERT INTO local_files(server, path, size, modified, added) VALUES('l', '/m/a.flac', 1, 1, 1);
+                 INSERT INTO items(server, kind, id, title, starred) VALUES('l', 2, 'local-1', 'A', 1);
+                 INSERT INTO local_sealed VALUES('l', 2, 'local-1');",
+            )
+            .unwrap();
+            if legacy {
+                c.execute_batch("DROP TABLE local_sealed").unwrap();
+            }
+            c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        }
+        let pages = leaves(&path, "local_files");
+        assert_eq!(pages.len(), 1);
+        scribble(&path, (pages[0] - 1) * 4096, 4096);
+        scribble(&path, 0, 100);
+        let ready = ready(&path, &Disk::default()).unwrap();
+        assert_eq!(said(&ready.connection), Some(Repair { lost: vec![UserData::Favorites], saved: true }), "from 1.2.1: {legacy}");
+    }
+}
+
+/// A file from before `local_sealed` (1.2.1) keeps a local profile's seals in the library index alone,
+/// which a repair doesn't keep: they come back kept apart, and the index fills again.
+#[test]
+fn a_repaired_file_of_1_2_1_keeps_the_local_seals() {
+    let _alone = alone();
+    let dir = nori_testdir::TempDir::new("repair-legacy-seals");
+    let path = fixture(&dir);
+    {
+        let c = nori_db::open(&path, "l").unwrap();
+        c.execute_batch(
+            "DROP TABLE local_sealed;
+             INSERT INTO local_files(server, path, size, modified, added) VALUES('l', '/m/a.flac', 1, 1, 1);
+             INSERT INTO items(server, kind, id, title, starred) VALUES('l', 2, 'local-1', 'A', 1), ('l', 2, 'local-2', 'B', 0);
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+    }
+    scribble(&path, 0, 100);
     let ready = ready(&path, &Disk::default()).unwrap();
-    assert_eq!(said(&ready.connection), Some(Repair { lost: vec![UserData::Searches], saved: true }));
-    assert_eq!(texts(&ready.connection, "SELECT query FROM searches"), ["alpha".to_string(), "gamma".to_string()].into());
-    assert_eq!(downloads(&ready.connection), all("song-", DOWNLOADS));
+    assert_eq!(said(&ready.connection), Some(Repair { lost: vec![], saved: true }));
+    assert_eq!(texts(&ready.connection, "SELECT server || '/' || id FROM local_sealed"), ["l/local-1".to_string()].into());
+    drop(ready);
+    let c = nori_db::open(&path, "l").unwrap();
+    assert_eq!(nori_db::count(&c, nori_db::ItemKind::Song).unwrap(), 0, "the index fills again");
+    assert_eq!(texts(&c, "SELECT id FROM local_sealed"), ["local-1".to_string()].into(), "kept as the app opens it");
 }
 
 /// A record that says it is far larger than the file, its overflow pages a loop: read no further than

@@ -208,9 +208,11 @@ and clippy skip it.
 - wasm-bindgen-cli at the version in `Cargo.lock`: `cargo install wasm-bindgen-cli --version 0.2.128`.
 - `wasm-opt` (from binaryen) and `brotli`.
 - Node 20 or newer with npm.
-- A clang that targets wasm32, for SQLite's C code: Homebrew LLVM (`brew install llvm`) or the Android
-  NDK's clang. Apple's own clang has no wasm32 backend. To use another clang, set
-  `CC_wasm32_unknown_unknown`.
+- A clang that targets wasm32, for SQLite's C code, with `llvm-ar` beside it. `tools/wasm-clang.sh` takes
+  the first it finds: Homebrew LLVM's (`brew install llvm`), the newest Android NDK's in the SDK that
+  Gradle uses (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `sdk.dir` in `local.properties`, else
+  `~/Library/Android/sdk` or `~/Android/Sdk`), then the `clang` on the PATH. Apple's own clang has no
+  wasm32 backend. To use another clang, set `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`.
 
 ### Build and serve it
 
@@ -221,7 +223,7 @@ tools/dev-server.sh                # the local Navidrome, admin/admin
 python3 web/serve.py               # http://localhost:8080, with /rest/ passed to localhost:4533
 ```
 
-If `web/build.sh` says "no clang with a wasm32 target", install Homebrew LLVM or set
+If `web/build.sh` says "no clang with a wasm32 target", install Homebrew LLVM or the Android NDK, or set
 `CC_wasm32_unknown_unknown`.
 
 `web/serve.py` is for development only. It also takes `--port`, `--server URL` (the Subsonic server for

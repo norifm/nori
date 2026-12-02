@@ -26,7 +26,7 @@
   import { come, settle } from "../ui/motion";
 
   type Row = { row: string; albums: Album[]; playlists: Playlist[] };
-  const page = reading("home", async () => {
+  const page = reading("home", () => "home", async () => {
     const rows = JSON.parse(await ask<string>("home_rows")) as HomeRow[];
     const shelves = await Promise.all(
       rows.map(async (r): Promise<Row> => {
@@ -80,7 +80,7 @@
     {#if s.albums.length || s.playlists.length}
       <section class="shelf" data-row={s.row}>
         <SectionTitle title={W.homeRows[s.row] ?? s.row} href={href("row", s.row)} />
-        <Cards albums={s.albums} playlists={s.playlists} row />
+        <Cards albums={s.albums} playlists={s.playlists} row profile={page.profile} />
       </section>
     {/if}
   {/each}

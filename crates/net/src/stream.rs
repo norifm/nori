@@ -21,7 +21,7 @@ pub struct StreamQuality {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct StreamTarget {
     pub url: String,
-    /// The cache key: `<song>:<quality>` in the rolling stream cache ([`stream_cache_key`]), `dl:<song>`
+    /// The cache key: `<song>:<quality>` in the rolling stream cache ([`stream_cache_key`]), `dl:<name>`
     /// for downloads ([`download_key`]).
     pub key: String,
 }
@@ -47,10 +47,16 @@ pub fn stream_cache_key(song: &ItemKey, quality: &str) -> String {
     format!("{}:{quality}", song.text())
 }
 
-/// A finished download's cache key.
+/// The cache key of the download saved under `name`: the name its row keeps (nori-transfers'
+/// `Held::name`), the same from the profile that holds it and from a group it is a member of.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn download_key(id: ItemKey) -> String {
-    format!("dl:{}", id.text())
+pub fn download_key(name: &str) -> String {
+    format!("dl:{name}")
+}
+
+/// The name of the download cache key `key` is ([`download_key`]); None for a stream cache key.
+pub fn download_name_of(key: &str) -> Option<&str> {
+    key.strip_prefix("dl:")
 }
 
 #[cfg(test)]
@@ -58,9 +64,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_of_one_id_in_two_sources_differ_and_own_ones_stay() {
+    fn a_download_key_gives_its_name_back() {
+        assert_eq!(download_key("s1\u{1f}nd2"), "dl:s1\u{1f}nd2");
+        assert_eq!(download_name_of("dl:s1\u{1f}nd2"), Some("s1\u{1f}nd2"));
+        assert_eq!(download_name_of("s1:192opus"), None);
+    }
+
+    #[test]
+    fn stream_keys_of_one_id_in_two_sources_differ_and_own_ones_stay() {
         let (own, theirs) = (ItemKey::own("s1"), ItemKey { source: Some("nd2".into()), id: "s1".into() });
-        assert_eq!((stream_cache_key(&own, "192opus"), download_key(own)), ("s1:192opus".into(), "dl:s1".into()));
-        assert_eq!((stream_cache_key(&theirs, "0"), download_key(theirs)), ("s1\u{1f}nd2:0".into(), "dl:s1\u{1f}nd2".into()));
+        assert_eq!(stream_cache_key(&own, "192opus"), "s1:192opus");
+        assert_eq!(stream_cache_key(&theirs, "0"), "s1\u{1f}nd2:0");
     }
 }

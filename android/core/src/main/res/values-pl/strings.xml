@@ -87,6 +87,8 @@
     <string name="error_http_unavailable">Serwer jest tymczasowo niedostępny (HTTP %1$d).</string>
     <string name="error_no_route">Brak połączenia z serwerem.</string>
     <string name="error_storage">Brak dostępu do lokalnej bazy danych.</string>
+    <string name="error_repairing">Dane nori są naprawiane. Spróbuj ponownie za chwilę.</string>
+    <string name="error_no_provider">Wtyczka tego profilu nie jest tu zainstalowana.</string>
     <string name="error_local_scan">Nie udało się przeskanować folderu z muzyką.</string>
     <string name="error_request_failed">Nie udało się wykonać żądania.</string>
     <string name="error_wrong_login">Nieprawidłowa nazwa użytkownika lub hasło.</string>

@@ -227,7 +227,7 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
      * request the Rust player may call off, a few builders and nothing else.
      */
     private fun cancellable(ticket: Ticket, kept: Boolean): DataSource.Factory {
-        val net = audioSource(okhttp3.Call.Factory { http.stream.newCall(it).also(ticket::track) })
+        val net = audioSource(okhttp3.Call.Factory { http.streamFactory.newCall(it).also(ticket::track) })
         if (!kept) return net
         val stream = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(net)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
@@ -338,7 +338,8 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
 
     private fun SavedQuality.ffi() = StreamQuality(bitRate.coerceAtLeast(0).toUInt(), format)
 
-    fun downloadKey(id: ItemKey) = dev.nori.music.ffi.net.downloadKey(id)
+    /** The download cache's key for [id]: its row's name for its file, the same from a member's profile and its group. Null before a profile is open. */
+    fun downloadKey(id: ItemKey): String? = dev.nori.music.downloads.DownloadsJni.name(dev.nori.music.downloads.DownloadsJni.h, id.source, id.id)?.let { dev.nori.music.ffi.net.downloadKey(it) }
 
     /** Null for a source not in the profile. */
     fun downloadUrl(id: ItemKey): String? = client.downloadTarget(id, settings.effective.value.download.ffi())?.url
@@ -362,9 +363,9 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
     fun streamBytes(): Long = runCatching { streamCache.cacheSpace }.getOrDefault(0L)
     fun downloadBytes(): Long = runCatching { downloadCache.cacheSpace }.getOrDefault(0L)
 
-    /** What the downloads of songs [ids] hold in the download cache. */
-    fun downloadBytes(ids: Collection<ItemKey>): Long =
-        ids.sumOf { runCatching { downloadCache.getCachedBytes(downloadKey(it), 0, Long.MAX_VALUE) }.getOrDefault(0L) }
+    /** What the downloads saved under [names] (the core's `ProfileDownloads::files`) hold in the download cache. */
+    fun downloadBytes(names: Collection<String>): Long =
+        names.sumOf { runCatching { downloadCache.getCachedBytes(dev.nori.music.ffi.net.downloadKey(it), 0, Long.MAX_VALUE) }.getOrDefault(0L) }
 
     /**
      * Forgets every streamed copy of [id], whatever quality it was fetched at. A finished download is

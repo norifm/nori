@@ -11,7 +11,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { start }: { start: number } = $props();
-  const page = reading("decade", () => read<{ songs: Song[] }>({ kind: "decade", start }).then((p) => p.songs ?? []));
+  const page = reading("decade", () => ({ kind: "decade", start }), (asked) => read<{ songs: Song[] }>(asked).then((p) => p.songs ?? []));
 </script>
 
 <Page title={W.decade(start)} back sketch="Songs" ready={!!page.data} error={page.error}>

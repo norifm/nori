@@ -84,7 +84,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="title-row" oncontextmenu={menu}>
         <span class="title clip">{s.title}</span>
-        {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
+        {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} played />{/if}
       </div>
       <div class="line clip">
         {#if s.artistId}<a href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.album}<span class="album">&nbsp;— {#if s.albumId}<a href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album}</a>{:else}{s.album}{/if}</span>{/if}
@@ -115,7 +115,7 @@
           <span class="name clip">{s.title}</span>
           {#if s.artistId}<a class="artist clip" href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}<span class="artist clip">{s.artist}</span>{/if}
         </div>
-        {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
+        {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} played />{/if}
         <button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(s, beside(e), { inPlayer: true })}><Icon name="more-horiz" /></button>
       </div>
       <Seek />

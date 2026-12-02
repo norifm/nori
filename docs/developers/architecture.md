@@ -85,7 +85,9 @@ takes those writes with it, so nori moves it itself (`Settings::checkpoint`, a p
 on the write thread) when the app leaves sight (`Session::in_sight(false)`, Android's `onStop`) and
 when a desktop or terminal client quits (`Root::closed`). Nothing does it on a timer. It costs two
 syncs and the changed pages, once per leaving, and nothing when the log holds nothing new. What
-is written while music plays out of sight stays in the log until the app is next left.
+is written while music plays out of sight stays in the log until the app is next left. Asking
+waits for nothing, as Android asks on its main thread: the write thread finds the database. Pages a
+reader still holds stay in the log, and the log says how many.
 
 A damaged file is repaired before anything else opens it (`crates/db/src/repair.rs`):
 
@@ -97,21 +99,44 @@ A damaged file is repaired before anything else opens it (`crates/db/src/repair.
 2. The rows of the user's tables go into a new file, in the tables' own schema. The app's migrations
    bring it up to date as it opens. The tables that refill start empty: the library index and its
    search, cached reads, song analysis, the server's play history and the AutoEQ list. A local
-   profile's next sync makes its index again from the tags it kept of each file, reading none.
-3. The damaged file, with its `-wal` and `-shm`, is set aside as `nori.db.damaged-<ms>`. The new file
+   profile's next sync makes its index again from the tags it kept of each file, reading none. A file
+   from 1.2.1 kept a local profile's favorites in that index alone: they are moved to `local_sealed`
+   before the index goes. A row that reads but its table refuses (a NULL where none is allowed) is
+   left out and its data said lost.
+3. The damaged file, with its `-wal` and `-shm`, is set aside as `nori.db.damaged-<ms>`, the log as
+   it was: the connection that checks the file doesn't checkpoint it as it closes, and a file without
+   a header beside a log isn't opened at all (SQLite would delete the log). The new file
    takes its place. Natively the copy is never deleted; the user can reach it and remove it. On the
    web nobody can reach it, so a repair deletes the copies set aside before it.
 
 The new file is written as `nori.db-repair`, in one transaction that ends with what the repair did.
 An app that dies while the files move leaves that file whole, and the next open finishes the moves
-before it checks anything: the log, the damaged file, then the new file into place.
+before it checks anything: the log, the damaged file, then the new file into place. The name they
+are set aside under is kept in that file, so a log moved before the app died stays beside its file.
 
 A profile's `Core` that meets damage as it opens (its migrations, its saved mix board) has it repaired
 then (`Settings::repair_now`, `nori_db::repair::now`). The settings close their connection, the whole
 file is checked and rebuilt, and the settings open again on the new file with this run's values. A
 file is checked and moved only while no connection holds it, whichever of `ready` and `now` asks: a
 connection keeps writing to the file it opened, and the last one to close deletes the `-wal` by its
-name. `nori-db` counts each file's connections for this. While another connection holds it, as an
+name. `nori-db` counts each file's connections in the process for this, and across processes (the
+desktop and the terminal share one folder) the first connection takes a shared lock on the file's
+lease, `nori.db-lease`, which a repair takes exclusively before it reads a page. The lease is named
+by the file's folder and name, the same whether the file is there, set aside or a link. Its locks are
+only ever tried, never waited for:
+
+- A repair that finds the lease held leaves the file: it opens as it is, and a later start repairs it.
+- A connection that finds it held exclusively, another process repairing, waits two seconds at most
+  for the repair to end, on a thread of its own, then is refused: busy, a repair under way. That is a
+  failure for the moment, never damage: `ready` passes it on and the client says it can't open yet,
+  instead of running on a copy in memory, which would say the user has no profiles.
+- Where the file system can't lock it at all, a connection opens without it, and a repair goes ahead
+  without knowing of other processes, which the log says: running on a damaged file is sure harm, a
+  second nori process on such a file system rare.
+- A repair closes its own connections before it lets go of the lease, then opens the file again under
+  the shared lock.
+
+A browser's tabs are kept apart by its file pool, which one tab holds at a time. While another connection holds it, as an
 older profile's core can during a switch, the core opens an in-memory copy of what reads, and the
 next start repairs the file. Settings opened a second time over a held file, as the iPod's Profiles
 screen opens them while music plays, get the file as it is. A read that meets damage later fails as

@@ -56,8 +56,7 @@ pub fn provider_of(kinds: &nori_core::providers::Kinds, kind: &ServerKind) -> Pr
     provider(kind, kinds.plugin_name(kind.clone(), crate::i18n_gen::language().into()))
 }
 
-/// A scrobbling account's service.
-/// What repairing the app's damaged data did, said once as the app starts.
+/// What repairing the app's damaged data did, said from the start until the user closes it.
 pub fn repaired(repair: &nori_core::db::repair::Repair) -> String {
     use nori_core::db::repair::UserData;
     let done = tr(if repair.saved { "nori found its data damaged and repaired it." } else { "nori can't save its data on this device; changes last until it closes." });
@@ -85,6 +84,7 @@ pub fn repaired(repair: &nori_core::db::repair::Repair) -> String {
     message(tr("{done} Some of it was lost: {lost}."), &[("done", done.into()), ("lost", lost.join(", "))])
 }
 
+/// A scrobbling account's service.
 pub fn scrobbler(kind: nori_core::settings::ScrobblerKind) -> &'static str {
     match kind {
         nori_core::settings::ScrobblerKind::ListenBrainz => "ListenBrainz",
@@ -178,6 +178,7 @@ pub const MOVE_DOWN: &str = "Move down";
 pub const REMOVE: &str = "Remove";
 // A profile's Edit page, under its form: its account, and where its plays go.
 pub const NEW_GROUP: &str = "New group";
+#[cfg(test)]
 pub const ADD_MEMBER: &str = "Add profile";
 #[cfg(test)]
 pub const SCROBBLING_HINT: &str = "Plays go to each one that’s on, whatever this profile plays from";

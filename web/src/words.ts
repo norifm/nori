@@ -105,6 +105,14 @@ export const W = localized({
   signingIn: "Signing In",
   signInFailed: (error: unknown) => `Couldn’t sign in. ${serverProblem(error, true) ?? "Try again."}`,
   startupFailed: "Couldn’t start nori. Reload the page to try again.",
+  /** Why the profile in use did not open: its data unreadable, or what was said. */
+  unopened: (error: unknown) => {
+    const e = failure(error);
+    if (e.kind === "repairing") return t("nori’s data is being repaired. Try again in a moment.");
+    if (e.kind === "noProvider") return t("This profile’s plugin isn’t installed here.");
+    return serverProblem(error) ?? e.detail ?? "";
+  },
+  tryAgain: "Try Again",
   repaired,
   pageFailed: (error: unknown) => `Couldn’t load this page. ${serverProblem(error) ?? "Try again."}`,
   playbackFailed,
@@ -115,6 +123,8 @@ export const W = localized({
   subsonic: "OpenSubsonic",
   subsonicAbout: "Navidrome and other servers",
   local: "Local files",
+  /** Under a profile no one signs in to (the desktop's `no_user`). */
+  noUser: (kind: string) => (kind === "local" ? t("On this computer") : t("API key")),
   localAbout: "Music in a folder on this computer",
   welcomeSignIn: "Sign in",
   welcomeConnect: "Connect",

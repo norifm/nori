@@ -1523,6 +1523,31 @@ fn unplayable_songs() {
     rig.engine.stop();
 }
 
+/// Offload allowed, a restored queue whose songs cannot be located: the output's decoder hands each
+/// to the CPU, which skips through them and stops, each said once. Regression: the CPU played on
+/// nothing, the engine saying "playing" and opening the song again every ten seconds.
+#[test]
+fn offload_songs_that_cannot_be_located_stop() {
+    let fake = Fake::new(MP3_ONLY);
+    let rig = Rig::new(Arc::new(Server::default()), Vec::new(), app(), Some(fake.clone()), offload());
+    rig.queue.0.lock().set(["v", "w", "x", "y", "z"].map(ItemKey::own).to_vec(), Some(1), false, 0);
+    rig.engine.queue_changed();
+    rig.engine.go_to(1, 1_900);
+    let play = rig.engine.play();
+    assert!(rig.wait(5, |r| r.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. }))), "{:?}", rig.events.lock());
+    assert!(rig.wait(5, |r| r.engine.status().state == State::Paused), "{:?}", rig.engine.status().state);
+    rig.run(30_000);
+    let events = rig.events.lock().clone();
+    let failed: Vec<&str> = events.iter().filter_map(|e| if let Event::Error { id, kind: PlaybackError::Source, .. } = e { id.as_ref().map(|k| k.id.as_str()) } else { None }).collect();
+    assert_eq!(failed, ["w", "x", "y", "z"], "{events:?}");
+    let said: Vec<&Event> = events.iter().filter(|e| matches!(e, Event::Error { .. } | Event::Stopped { .. })).collect();
+    assert_eq!(said.len(), 5, "each failure once, then the stop: {said:?}");
+    assert_eq!(said[4], &Event::Stopped { plays: play });
+    assert_eq!(rig.engine.status().state, State::Paused);
+    assert!(rig.card.heard.lock().is_empty() && fake.written() == 0, "nothing was heard");
+    rig.engine.stop();
+}
+
 // ---- repeat one on the CPU ----
 
 #[test]

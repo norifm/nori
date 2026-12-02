@@ -121,7 +121,7 @@ impl Shelf for Media3 {
         // The cache key, then the files. A stream's key names its format; a download's does not (it may
         // be transcoded), so its file is sniffed.
         let key = parts.remove(0);
-        let hint = if key == nori_core::stream::download_key(id.clone()) {
+        let hint = if nori_core::stream::download_name_of(&key).is_some() {
             None
         } else {
             key_format(&key).or_else(|| self.session.song(id).map(|s| s.suffix)).filter(|s| !s.is_empty())
@@ -206,7 +206,7 @@ extern "system" fn download_open(env: JNIEnv, _: JClass, analyses: jlong, key: J
     nori_core::door::door(|| {
         let Some(m) = measuring(analyses) else { return 0 };
         let Some(key) = crate::string(&env, &key) else { return 0 };
-        let Some(id) = key.strip_prefix("dl:").map(ItemKey::from_text) else { return 0 };
+        let Some(id) = nori_core::stream::download_name_of(&key).and_then(|name| m.analyses.client()?.core().download_of_name(name)) else { return 0 };
         let hint = m.session.song(&id).map(|s| s.suffix).filter(|s| !s.is_empty());
         match m.analyses.measure_download_as_it_comes(&id, hint.as_deref()) {
             Some(listening) => Box::into_raw(Box::new(Taking { listening, buf: Vec::new() })) as jlong,

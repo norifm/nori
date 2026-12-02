@@ -7,8 +7,8 @@
 # each piece's raw and brotli size, the first paint's and the full load's. Every file gets .br and .gz
 # twins for the server to send.
 # Needs: the wasm32-unknown-unknown target, wasm-bindgen-cli matching Cargo.lock, wasm-opt (binaryen),
-# brotli, node 20 or later with npm, and a clang that targets wasm32 for SQLite's C (Homebrew LLVM, or
-# the Android NDK's; Apple's clang has no wasm32 backend).
+# brotli, python3, node 20 or later with npm, and a clang that targets wasm32 for SQLite's C
+# (tools/wasm-clang.sh finds one).
 # `web/build.sh --shell` builds the shell again over the modules already in web/dist/pkg.
 set -euo pipefail
 shell_only=false
@@ -17,15 +17,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/.."
 dist="$here/dist"
 
-if [ -z "${CC_wasm32_unknown_unknown:-}" ]; then
-  for cc in "$(brew --prefix llvm 2>/dev/null)/bin/clang" "$(ls -d "$HOME"/Library/Android/sdk/ndk/*/toolchains/llvm/prebuilt/*/bin/clang 2>/dev/null | sort -V | tail -1)"; do
-    if [ -x "$cc" ] && "$cc" --print-targets 2>/dev/null | grep -q wasm32; then
-      export CC_wasm32_unknown_unknown="$cc" AR_wasm32_unknown_unknown="$(dirname "$cc")/llvm-ar"
-      break
-    fi
-  done
-fi
-$shell_only || [ -n "${CC_wasm32_unknown_unknown:-}" ] || { echo "no clang with a wasm32 target: brew install llvm" >&2; exit 1; }
+. "$root/tools/wasm-clang.sh"
+$shell_only || wasm_clang || exit 1
 
 # SQLite as the core uses it (FTS5, JSON): sqlite-wasm-rs's extras it never asks for left out (R-tree,
 # sessions, the introspection tables, UTF-16, column metadata), and its C optimized for size.
@@ -82,7 +75,7 @@ fi
 # Not the plugin host's generator and worker, fetched only with a plugin, nor the fonts past Latin,
 # kept once a page needs them.
 kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/player-codecs.js)
-build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm | shasum -a 256 | cut -c1-16)
+build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
 echo "build $build"

@@ -10,6 +10,7 @@
   import { itemMenu } from "../state/menus";
   import { player } from "../state/player.svelte";
   import { route } from "../state/route.svelte";
+  import { sources } from "../state/sources.svelte";
   import { worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
   import TopPill from "./TopPill.svelte";
@@ -65,6 +66,7 @@
   $effect(() => {
     void ui.profilesRev;
     void library.rev;
+    void sources.read();
     if (hostConfig.navidromeUi) void hostConfig.refreshProfile();
   });
 

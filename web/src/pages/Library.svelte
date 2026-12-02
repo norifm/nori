@@ -10,7 +10,7 @@
   import Page from "../ui/Page.svelte";
   import { sectionPage } from "../ui/TopPill.svelte";
 
-  const page = reading("library", async () => {
+  const page = reading("library", () => "library", async () => {
     const [sections, albums] = await Promise.all([
       ask<string>("library_sections").then((s) => JSON.parse(s) as string[]),
       read<{ albums: Album[] }>({ kind: "albums", sort: "newest", size: 12, offset: 0 }).then((p) => p.albums ?? []),

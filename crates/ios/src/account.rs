@@ -6,7 +6,7 @@ use std::path::Path;
 use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomeSource};
 use nori_core::providers::{form_fields, form_taken, log_in, FormField, Platform};
 use nori_core::proxy::{proxy_address, proxy_from_form, ProxyError};
-use nori_core::settings::{profile_icons, profile_letter, servers_removed, ProfileIcon, SavedServer, ServerKind, ServerList, StoredPrefs};
+use nori_core::settings::{in_use_remade, profile_icons, profile_letter, servers_removed, ProfileIcon, SavedServer, ServerKind, ServerList, StoredPrefs};
 use nori_core::settings_store::Settings;
 use nori_core::transport::{block_on, FailureKind, HttpStatus, NetError};
 use nori_http::Http;
@@ -189,9 +189,16 @@ pub(crate) fn pick(dir: &Path, id: &str) -> Result<bool, String> {
     Ok(picked)
 }
 
-/// Forgets saved server `id`; the first one left becomes active if it was.
-pub(crate) fn remove(dir: &Path, id: &str) -> Result<(), String> {
-    edit_servers(dir, |list| servers_removed(list, id.to_string()))
+/// Forgets saved server `id`; the first one left becomes active if it was. Whether the server in use
+/// opens again: another is in use now, or the group in use lost a member (`settings::in_use_remade`).
+pub(crate) fn remove(dir: &Path, id: &str) -> Result<bool, String> {
+    let mut remade = false;
+    edit_servers(dir, |list| {
+        let left = servers_removed(list.clone(), id.to_string());
+        remade = in_use_remade(list, left.clone());
+        left
+    })?;
+    Ok(remade)
 }
 
 /// A failure as a login code, with the detail a code words itself.
@@ -560,7 +567,8 @@ pub unsafe extern "C" fn nori_ios_active(data_dir: *const c_char) -> *mut c_char
 pub unsafe extern "C" fn nori_ios_repair(data_dir: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
         let dir = text(data_dir);
-        match opened(Path::new(&dir)).ok().filter(|_| !dir.is_empty()).and_then(|(settings, _)| settings.repair()) {
+        // The open session's settings: a repair its core asked for may be kept there alone ([`live_settings`]).
+        match live_settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()).and_then(|settings| settings.repair()) {
             Some(repair) => owned(&serde_json::to_string(&repair).expect("plain data")).into_raw(),
             None => std::ptr::null_mut(),
         }
@@ -575,7 +583,7 @@ pub unsafe extern "C" fn nori_ios_repair(data_dir: *const c_char) -> *mut c_char
 pub unsafe extern "C" fn nori_ios_repair_said(data_dir: *const c_char) {
     nori_core::door::door(|| {
         let dir = text(data_dir);
-        if let Some((settings, _)) = opened(Path::new(&dir)).ok().filter(|_| !dir.is_empty()) {
+        if let Some(settings) = live_settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()) {
             settings.repair_said();
             settings.writer.flush();
         }
@@ -697,15 +705,14 @@ pub extern "C" fn nori_ios_profile_icons() -> *mut c_char {
     })
 }
 
-/// Forgets saved server `id`. Its downloads and index stay in the database.
+/// Forgets saved server `id`. Its downloads and index stay in the database. 1 when the server in use
+/// opens again (nori_ios_reopen): another is in use now, or the group in use lost it as a member.
 ///
 /// # Safety
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_remove_server(data_dir: *const c_char, id: *const c_char) {
-    nori_core::door::door(|| {
-        let _ = remove(Path::new(&text(data_dir)), &text(id));
-    })
+pub unsafe extern "C" fn nori_ios_remove_server(data_dir: *const c_char, id: *const c_char) -> i32 {
+    nori_core::door::door(|| remove(Path::new(&text(data_dir)), &text(id)).map_or(0, i32::from))
 }
 
 /// Saved server `id`'s scrobbling accounts as JSON to free: `[{id, kind, user, host, on}]`, `kind` as the

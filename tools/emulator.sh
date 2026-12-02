@@ -15,9 +15,10 @@ fi
 # The SDK Gradle builds with (local.properties), unless the environment names one.
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$(sed -n 's/^sdk\.dir=//p' "$here/../local.properties")}}"
 mkdir -p "$here/../build/emulators"
-# A Mac draws with its GPU. Linux without a display draws in software: qemu's host renderer and its
-# Vulkan path crash there (SIGSEGV in RenderThread).
-if [ "$(uname)" = Darwin ]; then graphics=(-gpu host); else graphics=(-gpu swiftshader_indirect -feature -Vulkan); fi
+# A Mac draws with its GPU. Linux without a display draws in software: qemu's host renderer crashes
+# there (SIGSEGV in RenderThread), and so does its GL path when an app draws certain screens (the player
+# on its side), unless apps draw through Vulkan (set after boot below).
+if [ "$(uname)" = Darwin ]; then graphics=(-gpu host); else graphics=(-gpu swiftshader_indirect); fi
 nohup "$sdk/emulator/emulator" \
   -avd "$avd" -port "$port" "${graphics[@]}" -no-window -no-audio -no-boot-anim \
   -no-snapshot-save > "$here/../build/emulators/$serial.log" 2>&1 < /dev/null &
@@ -30,4 +31,6 @@ until [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d
   sleep 0.3
 done
 trap - EXIT
+# Read by each app process as it starts; gone after a reboot, which only this script does.
+[ "$(uname)" = Darwin ] || adb -s "$serial" shell setprop debug.hwui.renderer skiavk
 echo "$serial ready ($avd)"

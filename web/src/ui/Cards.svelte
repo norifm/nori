@@ -3,7 +3,8 @@
   // sideways (`Shelf`). An album's line is the core's (`subtitle`: its artist and year). A card opened is
   // kept for its page's head (`known`).
   import { know } from "../state/known";
-  import { itemHref } from "../state/route.svelte";
+  import { itemHref, itemKey } from "../state/route.svelte";
+  import { sources } from "../state/sources.svelte";
   import { W } from "../words";
   import type { Album, Artist, Playlist } from "../state/types";
   import Card from "./Card.svelte";
@@ -11,8 +12,7 @@
   import Shelf from "./Shelf.svelte";
   import { come, settle } from "./motion";
 
-  let { albums = [], artists = [], playlists = [], row = false, sub }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; row?: boolean; sub?: (a: Album) => string } = $props();
-  const key = (id: string, source?: string | null) => (source ? `${id}\x1f${source}` : id);
+  let { albums = [], artists = [], playlists = [], row = false, sub, profile = null }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; row?: boolean; sub?: (a: Album) => string; /** The profile the playlists were read of, which their changes are for. */ profile?: string | null } = $props();
 </script>
 
 {#if albums.length === 0 && artists.length === 0 && playlists.length === 0}
@@ -24,17 +24,17 @@
 {/if}
 
 {#snippet cells()}
-  {#each artists as a (key(a.id, a.source))}
+  {#each artists as a (itemKey(a.id, a))}
     <!-- How many albums: two artists of one name are told apart. -->
-    <div class="cell" animate:settle transition:come><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} onopen={() => know("artist", a)} /></div>
+    <div class="cell" animate:settle transition:come><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("artist", a)} /></div>
   {/each}
-  {#each albums as a (key(a.id, a.source))}
-    <div class="cell" animate:settle transition:come><Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} onopen={() => know("album", a)} /></div>
+  {#each albums as a (itemKey(a.id, a))}
+    <div class="cell" animate:settle transition:come><Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} /></div>
   {/each}
-  {#each playlists as p (key(p.id, p.source))}
+  {#each playlists as p (itemKey(p.id, p))}
     {@const count = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}
     {@const subText = p.shared && p.owner ? (count ? `${p.owner} · ${count}` : p.owner) : count}
-    <div class="cell" animate:settle transition:come><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} onopen={() => know("playlist", p)} /></div>
+    <div class="cell" animate:settle transition:come><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} {profile} onopen={() => know("playlist", p)} /></div>
   {/each}
 {/snippet}
 

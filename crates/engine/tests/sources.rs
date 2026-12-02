@@ -9,10 +9,12 @@ use std::time::Duration;
 use common::card::{Card, Pull};
 use common::{NoApi, Stepper, Virtual};
 use crate::common;
-use nori_core::settings::SavedServer;
-use nori_core::{ItemKey, Keyed, Song};
-use nori_engine::core::{settings, Analyses, CoreApp, CoreLibrary, CoreQueue};
-use nori_engine::{Body, ByteSource, Config, Engine, State};
+use nori_core::client::Client;
+use nori_core::settings::{SavedServer, ServerKind};
+use nori_core::transfers::HeldState;
+use nori_core::{Core, ItemKey, Keyed, Song};
+use nori_engine::core::{settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader};
+use nori_engine::{Body, ByteSource, Config, Engine, Library, Source, State, Store};
 use parking_lot::Mutex;
 
 const RATE: u32 = 44_100;
@@ -88,5 +90,314 @@ fn one_id_in_two_sources_plays_twice_each_from_its_source() {
         let heard = card.heard.lock().clone();
         let (first, second) = (hz(&heard, 0.5, 2.0), hz(&heard, SECS as f64 + 0.5, 2.0));
         assert!((first - own_hz).abs() < 5.0 && (second - theirs_hz).abs() < 5.0, "{what}: heard {first} Hz then {second} Hz");
+    }
+}
+
+/// The network off: every address asked for is noted and fails.
+#[derive(Default)]
+struct Offline {
+    asked: Mutex<Vec<String>>,
+}
+
+impl ByteSource for Offline {
+    fn open(&self, url: &str, _from: u64) -> Result<Body, nori_engine::OpenError> {
+        self.asked.lock().push(url.to_string());
+        Err("the network is off".into())
+    }
+}
+
+/// Saved profile `id` on the test's server, as account `u`.
+fn account(id: &str) -> SavedServer {
+    SavedServer { id: id.into(), url: "http://music.test".into(), user: "u".into(), password: "p".into(), ..Default::default() }
+}
+
+/// Profile `id`'s own view of the database at `db`, opened as a client opens it: its core and client.
+fn profile(db: &str, id: &str) -> (Arc<Core>, Arc<Client>) {
+    let core = Core::new(db.into(), id.into(), Default::default()).unwrap();
+    core.configure_profile(account(id)).unwrap();
+    let client = Client::new(core.clone(), Arc::new(NoApi::default()), Default::default());
+    client.set_profile(nori_core::net_profile(&account(id)));
+    (core, client)
+}
+
+/// Group `id` of `members` over the database at `db`, each member opened as its source: its core and
+/// client.
+fn group(db: &str, id: &str, members: &[&str]) -> (Arc<Core>, Arc<Client>) {
+    let core = Core::new(db.into(), id.into(), Default::default()).unwrap();
+    core.configure_profile(SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|m| m.to_string()).collect(), ..Default::default() }).unwrap();
+    for member in members {
+        core.open_source(db.into(), account(member), Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
+    }
+    let client = Client::new(core.clone(), Arc::new(NoApi::default()), Default::default());
+    (core, client)
+}
+
+/// Where `library` plays `id` from: its download's file, else a panic saying `what`.
+fn played_from_file(library: &mut CoreLibrary, id: &ItemKey, what: &str) -> std::path::PathBuf {
+    match library.locate(id).unwrap().source {
+        Source::File(files) if files.len() == 1 => files[0].clone(),
+        _ => panic!("{what}: {id} does not play from its download"),
+    }
+}
+
+/// Song `1` of member `nd`, downloaded in one view of `nd`'s rows, plays from that file in the other
+/// with the network off, whichever view saved it: `nd`'s own profile or group `g` of it. Removed there as
+/// the host removes it, its file goes and the view that saved it no longer has it.
+#[test]
+fn a_download_plays_from_its_profile_and_from_its_group() {
+    let key = |in_group: bool| ItemKey { source: in_group.then(|| "nd".to_string()), id: "1".into() };
+    for saved_in_group in [false, true] {
+        let what = if saved_in_group { "saved in the group" } else { "saved in the profile" };
+        let dir = nori_testdir::TempDir::new("sources-download");
+        let db = dir.join("nori.db").to_string_lossy().into_owned();
+        let open = |in_group: bool| if in_group { group(&db, "g", &["nd"]) } else { profile(&db, "nd") };
+        let store = Store::open(dir.join("music"), 64 << 20).unwrap();
+        let song = tone(440.0);
+
+        let saved = {
+            let (core, client) = open(saved_in_group);
+            let server = Arc::new(Server { songs: vec![("u", Arc::new(song.clone()))], asked: Mutex::default() });
+            let queued = Song { id: "1".into(), title: "One".into(), duration: SECS as u32, suffix: "wav".into(), source: key(saved_in_group).source, ..Default::default() };
+            core.download_queue(vec![queued]).unwrap();
+            let d = Downloader::new(client.clone(), server.clone(), store.clone(), Analyses::of(client.clone()));
+            d.start(1);
+            d.wait();
+            assert_eq!(server.asked.lock().len(), 1, "{what}: fetched");
+            store.downloaded(&core.download_name(&key(saved_in_group))).unwrap_or_else(|| panic!("{what}: saved"))
+        };
+
+        let played_in_group = !saved_in_group;
+        let (core, client) = open(played_in_group);
+        let offline = Arc::new(Offline::default());
+        let mut library = CoreLibrary { client: client.clone(), bytes: offline.clone(), store: Some(store.clone()), analyses: Analyses::of(client.clone()) };
+        let file = played_from_file(&mut library, &key(played_in_group), what);
+        assert_eq!(file, saved, "{what}: the file the other view saved");
+        assert!(std::fs::read(&file).unwrap() == song, "{what}: its bytes");
+        assert!(offline.asked.lock().is_empty(), "{what}: nothing asked of the network: {:?}", offline.asked.lock());
+
+        let name = core.download_name(&key(played_in_group));
+        core.download_remove(key(played_in_group)).unwrap();
+        let _ = std::fs::remove_file(store.download_path(&name));
+        assert!(!saved.exists(), "{what}: removed in the other view, its file is gone");
+        drop((library, client, core));
+        let (core, _) = open(saved_in_group);
+        assert_eq!(core.transfers().held().state(&key(saved_in_group)), HeldState::Absent, "{what}: no longer downloaded where it was saved");
+    }
+}
+
+/// The server holding back every song it is asked for until let go: how many times it was asked.
+#[derive(Default)]
+struct Held {
+    song: Vec<u8>,
+    asked: std::sync::atomic::AtomicUsize,
+    gate: common::Gate,
+}
+
+impl ByteSource for Held {
+    fn open(&self, _url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.gate.wait();
+        let mut c = Cursor::new(self.song.clone());
+        c.set_position(from);
+        Ok(Body { start: from, len: Some(self.song.len() as u64), reader: Box::new(c) })
+    }
+}
+
+/// A slow download in member `nd`'s own profile goes on as its group `g` opens over the same rows (the
+/// session closed for it lets its download run): the song is fetched once, by the one writer, and the
+/// group takes it as done.
+#[test]
+fn a_download_running_as_its_group_opens_is_written_once() {
+    let dir = nori_testdir::TempDir::new("sources-one-writer");
+    let db = dir.join("nori.db").to_string_lossy().into_owned();
+    let store = Store::open(dir.join("music"), 64 << 20).unwrap();
+    let server = Arc::new(Held { song: tone(440.0), ..Held::default() });
+    let (own, own_client) = profile(&db, "nd");
+    own.download_queue(vec![Song { id: "1".into(), title: "One".into(), duration: SECS as u32, suffix: "wav".into(), ..Default::default() }]).unwrap();
+    let first = Downloader::new(own_client.clone(), server.clone(), store.clone(), Analyses::of(own_client.clone()));
+    first.start(1);
+    while server.asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
+
+    let in_group = ItemKey { source: Some("nd".into()), id: "1".into() };
+    let (group_core, group_client) = group(&db, "g", &["nd"]);
+    let second = Downloader::new(group_client.clone(), server.clone(), store.clone(), Analyses::of(group_client.clone()));
+    second.start(1);
+    // The group's downloader has taken the song up before the first is let go.
+    while group_core.transfers().with(|t| t.phase(&in_group)) != Some(nori_core::DownloadPhase::Downloading) {
+        std::thread::yield_now();
+    }
+    server.gate.open();
+    first.wait();
+    second.wait();
+
+    assert_eq!(server.asked.load(std::sync::atomic::Ordering::SeqCst), 1, "fetched once");
+    let file = store.downloaded(&group_core.download_name(&in_group)).expect("saved");
+    assert!(std::fs::read(file).unwrap() == server.song, "the song whole, once");
+    assert_eq!(group_core.transfers().held().state(&in_group), HeldState::Done, "done in the group too");
+}
+
+/// The server's songs by id, each its own bytes, and every address asked for.
+struct BySong {
+    songs: Vec<(&'static str, Vec<u8>)>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl ByteSource for BySong {
+    fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+        self.asked.lock().push(url.to_string());
+        let song = self.songs.iter().find(|(id, _)| url.split(['?', '&']).any(|p| p == format!("id={id}"))).map(|(_, b)| b.clone()).ok_or("no such song")?;
+        let mut c = Cursor::new(song);
+        c.set_position(from);
+        Ok(Body { start: from, len: Some(c.get_ref().len() as u64), reader: Box::new(c) })
+    }
+}
+
+/// Every row of `db`'s downloads named as `named` holds it (NULL: from before 1.3, 0: by its song).
+fn rows_named(db: &str, named: Option<i64>) {
+    rusqlite::Connection::open(db).unwrap().execute("UPDATE downloads SET named=?1", [named]).unwrap();
+}
+
+/// Two downloads named by their songs, `x` and `x.lock`, the one written first: each is saved as its own
+/// song, `x.lock` never taken as done for a file of that name it did not write.
+#[test]
+fn a_download_named_as_a_lock_is_saved_as_itself() {
+    let dir = nori_testdir::TempDir::new("sources-lock-name");
+    let db = dir.join("nori.db").to_string_lossy().into_owned();
+    let store = Store::open(dir.join("music"), 64 << 20).unwrap();
+    let ids = ["x", "x.lock"];
+    {
+        let (core, _) = profile(&db, "p");
+        core.download_queue(ids.map(|id| Song { id: id.into(), title: id.into(), duration: SECS as u32, suffix: "wav".into(), ..Default::default() }).to_vec()).unwrap();
+    }
+    rows_named(&db, Some(0));
+    let server = Arc::new(BySong { songs: vec![("x", tone(330.0)), ("x.lock", tone(880.0))], asked: Mutex::default() });
+    let (core, client) = profile(&db, "p");
+    let d = Downloader::new(client.clone(), server.clone(), store.clone(), Analyses::of(client.clone()));
+    d.start(1);
+    d.wait();
+    for (id, song) in &server.songs {
+        let key = ItemKey::own(*id);
+        assert_eq!(core.transfers().held().state(&key), HeldState::Done, "{id}");
+        let file = store.downloaded(&core.download_name(&key)).unwrap_or_else(|| panic!("{id}: saved"));
+        assert!(std::fs::read(file).unwrap() == *song, "{id}: its own bytes");
+    }
+    assert_eq!(server.asked.lock().len(), 2, "each fetched");
+}
+
+/// From before 1.3, account `b` downloaded song `y` and account `a` was still waiting for its own song `y`,
+/// both named by the song: `a`'s download is fetched and saved apart, and `b`'s file stays `b`'s.
+#[test]
+fn a_waiting_download_takes_no_file_of_another_account() {
+    let dir = nori_testdir::TempDir::new("sources-other-account");
+    let db = dir.join("nori.db").to_string_lossy().into_owned();
+    let store = Store::open(dir.join("music"), 64 << 20).unwrap();
+    let song = Song { id: "y".into(), title: "Y".into(), duration: SECS as u32, suffix: "wav".into(), ..Default::default() };
+    {
+        let (b, _) = profile(&db, "b");
+        b.download_queue(vec![song.clone()]).unwrap();
+        b.download_settle(vec![song.key()], vec![true]).unwrap();
+        let (a, _) = profile(&db, "a");
+        a.download_queue(vec![song.clone()]).unwrap();
+    }
+    rows_named(&db, None);
+    let theirs = vec![7u8; 500];
+    std::fs::write(store.download_path("y"), &theirs).unwrap();
+
+    let server = Arc::new(BySong { songs: vec![("y", tone(440.0))], asked: Mutex::default() });
+    let (a, client) = profile(&db, "a");
+    let d = Downloader::new(client.clone(), server.clone(), store.clone(), Analyses::of(client.clone()));
+    d.start(1);
+    d.wait();
+    assert_eq!(a.transfers().held().state(&song.key()), HeldState::Done);
+    let mine = store.downloaded(&a.download_name(&song.key())).expect("saved");
+    assert!(std::fs::read(mine).unwrap() == server.songs[0].1, "its own bytes, fetched");
+    assert_eq!(std::fs::read(store.download_path("y")).unwrap(), theirs, "the other account's file as it was");
+}
+
+/// The downloads table as 1.2.1 made it: no `named` column.
+const DOWNLOADS_1_2_1: &str = "
+CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+  title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
+  year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
+  user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
+  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT,
+  PRIMARY KEY(server, id)) WITHOUT ROWID;
+";
+
+/// Downloads as 1.2.1 left them: profile `p`'s song `s1`; member `s`'s `s2`, `s3` and a waiting `s4`.
+/// Each file is named by the key of the view that saved it: `s1` by `p` (alone or as 1.2.1's merged
+/// profile of `p` and `s`), `s2` and the part of `s4` by the merged profile (`<id>\u{1f}s`), `s3` by `s`
+/// alone.
+/// 1.3 opens them with the network off as the group the merged profile became, and as `p` and `s` alone,
+/// each of them first in turn: every finished song plays from its own file, the waiting one takes up its
+/// part, and no file is removed or renamed.
+#[test]
+fn downloads_saved_by_1_2_1_play_after_the_update() {
+    let quality = {
+        let q = nori_core::settings::StoredPrefs::default().download;
+        format!("{}{}", q.bit_rate.max(0), q.format)
+    };
+    // The files 1.2.1 saved, by its names (`file_name` of the key's text: `\u{1f}` as `%1F`): (name, bytes).
+    let files: [(String, Vec<u8>); 4] = [
+        ("s1".into(), vec![1; 100]),
+        ("s2%1Fs".into(), vec![2; 100]),
+        ("s3".into(), vec![3; 100]),
+        (format!("s4%1Fs.{quality}.part"), vec![4; 40]),
+    ];
+    let of = |source: Option<&str>, id: &str| ItemKey { source: source.map(str::to_string), id: id.into() };
+    // (view, its songs: the key it gives each and the file's bytes, None for the waiting one)
+    let views = [
+        ("p-group", vec![(of(Some("p"), "s1"), Some(1)), (of(Some("s"), "s2"), Some(2)), (of(Some("s"), "s3"), Some(3)), (of(Some("s"), "s4"), None)]),
+        ("p", vec![(of(None, "s1"), Some(1))]),
+        ("s", vec![(of(None, "s2"), Some(2)), (of(None, "s3"), Some(3)), (of(None, "s4"), None)]),
+    ];
+    for first in 0..views.len() {
+        let dir = nori_testdir::TempDir::new("sources-1-2-1");
+        let db = dir.join("nori.db").to_string_lossy().into_owned();
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute_batch(DOWNLOADS_1_2_1).unwrap();
+            for (server, id, done) in [("p", "s1", true), ("s", "s2", true), ("s", "s3", true), ("s", "s4", false)] {
+                c.execute("INSERT INTO downloads(server, id, ts, done, title, duration, suffix) VALUES(?1, ?2, 0, ?3, ?2, 3, 'wav')", rusqlite::params![server, id, done]).unwrap();
+            }
+        }
+        let folder = dir.join("music").join("downloads");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, bytes) in &files {
+            std::fs::write(folder.join(name), bytes).unwrap();
+        }
+        let listed = || {
+            let mut l: Vec<(String, Vec<u8>)> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap()).map(|e| (e.file_name().into_string().unwrap(), std::fs::read(e.path()).unwrap())).collect();
+            l.sort();
+            l
+        };
+        let before = listed();
+        let store = Store::open(dir.join("music"), 64 << 20).unwrap();
+
+        for (view, songs) in views.iter().cycle().skip(first).take(views.len()) {
+            let what = format!("{view}, after {} opened first", views[first].0);
+            let (core, client) = if *view == "p-group" { group(&db, view, &["p", "s"]) } else { profile(&db, view) };
+            let offline = Arc::new(Offline::default());
+            let analyses = Analyses::of(client.clone());
+            let _downloader = Downloader::new(client.clone(), offline.clone(), store.clone(), analyses.clone());
+            let mut library = CoreLibrary { client: client.clone(), bytes: offline.clone(), store: Some(store.clone()), analyses };
+            for (key, bytes) in songs {
+                match bytes {
+                    Some(b) => {
+                        let file = played_from_file(&mut library, key, &what);
+                        assert!(std::fs::read(&file).unwrap() == [*b; 100], "{what}: {key} plays its own file, {file:?}");
+                    }
+                    None => {
+                        assert_eq!(core.transfers().held().state(key), HeldState::Pending, "{what}: {key} waits");
+                        let part = store.download_part(&core.download_name(key), &quality);
+                        assert_eq!(std::fs::read(&part).ok(), Some(vec![4; 40]), "{what}: {key} takes up its part, {part:?}");
+                    }
+                }
+            }
+            assert!(offline.asked.lock().is_empty(), "{what}: nothing asked of the network: {:?}", offline.asked.lock());
+            assert_eq!(listed(), before, "{what}: no file removed or renamed");
+        }
     }
 }

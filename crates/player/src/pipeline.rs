@@ -200,6 +200,21 @@ struct Period {
     serial: u64,
 }
 
+/// A place in renderer time, and the start of the period it was taken in.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    at_us: i64,
+    period_us: i64,
+}
+
+impl Mark {
+    /// Whether the clock at `at_us`, in the period starting at `period_us`, has passed it. A place past
+    /// its song's end is passed once a later song is heard: the clock never reaches it in its own.
+    fn passed(self, at_us: i64, period_us: Option<i64>) -> bool {
+        at_us > self.at_us || period_us.is_some_and(|p| p > self.period_us)
+    }
+}
+
 /// How far a [`Reader`] has read its song.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bytes {
@@ -391,9 +406,9 @@ pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
     upcoming: Option<ItemKey>,
     fetch_after: bool,
     /// Where the song being read started; cleared once the clock passes it (audio is audible).
-    heard_from: Option<i64>,
+    heard_from: Option<Mark>,
     /// Where playing went on from a pause; cleared once the clock passes it, behind the output's latency.
-    resumed_at: Option<i64>,
+    resumed_at: Option<Mark>,
     periods: Vec<Period>,
     mode: Mode,
     /// Renderer position: from a seek or start, then from the engine once the output has a clock.
@@ -666,7 +681,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.head = Head::Reading(Read { reader, after: After::Unopened, remaking: None });
         self.periods = vec![Period { index: i, offset_us, duration_us, gain, serial }];
         self.place(offset_us + from_ms * 1000);
-        self.heard_from = self.position_us;
+        self.heard_from = self.position_us.map(|at_us| Mark { at_us, period_us: offset_us });
         self.configure(i, serial, format);
         self.engine.set_output_stream_offset_us(offset_us);
         self.engine.set_gain(gain);
@@ -845,14 +860,19 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     }
 
     /// Plays on. From a pause, like a start, the place is unheard until the output's clock passes it.
+    /// Stopped at a failed song there is nothing to play on: it stays stopped.
     pub fn resume(&mut self) {
+        if matches!(self.head, Head::Stopped { .. }) {
+            return;
+        }
         let from_silence = !self.playing();
         self.burst.restart();
         self.sink.play();
         self.mode = Mode::Playing;
         self.follow_clock();
         if from_silence {
-            self.resumed_at = self.position_us;
+            let period = self.current.and_then(|i| self.periods.iter().rev().find(|p| p.index == i)).or(self.periods.first());
+            self.resumed_at = self.position_us.zip(period).map(|(at_us, p)| Mark { at_us, period_us: p.offset_us });
         }
     }
 
@@ -1455,10 +1475,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let ended = self.sink.source_ended();
         if let Some(at) = self.call(|e, d, a| e.position_us(d, a, ended)) {
             self.place(at);
-            if self.resumed_at.is_some_and(|from| at > from) {
+            let period = self.periods.iter().rev().find(|p| at >= p.offset_us).copied();
+            let heard_in = period.map(|p| p.offset_us);
+            if self.resumed_at.is_some_and(|from| from.passed(at, heard_in)) {
                 self.resumed_at = None;
             }
-            if let Some(p) = self.periods.iter().rev().find(|p| at >= p.offset_us).copied() {
+            if let Some(p) = period {
                 // A new stream of the same song: repeat one looped.
                 if self.heard_period.is_some_and(|o| o != p.offset_us) && self.current == Some(p.index) {
                     self.loops += 1;
@@ -1469,7 +1491,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                 self.heard_period = Some(p.offset_us);
                 self.set_current(p.index);
             }
-            if self.heard_from.is_some_and(|from| at > from) {
+            if self.heard_from.is_some_and(|from| from.passed(at, heard_in)) {
                 self.heard_from = None;
                 self.errors.played();
                 self.app.playing();

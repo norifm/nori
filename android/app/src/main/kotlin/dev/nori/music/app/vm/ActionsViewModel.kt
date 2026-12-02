@@ -277,11 +277,14 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The playlist [mobileDownload] is, when it is one. */
     private var mobilePlaylist: String? = null
 
-    /** Downloads [songs]; all of [playlist]'s, when given, which is then kept downloaded as it changes. */
+    /**
+     * Downloads [songs]; all of [playlist]'s, when given, which is then kept downloaded as it changes. On mobile
+     * data it asks first; with no network at all they wait for one, as on Wi-Fi.
+     */
     fun download(songs: List<Song>, playlist: String? = null) {
         // [downloadNow] has its failure in its result.
         viewModelScope.launch {
-            if (withContext(Dispatchers.IO) { nori.http.metered }) {
+            if (withContext(Dispatchers.IO) { nori.http.onMobileData }) {
                 mobilePlaylist = playlist
                 _mobileDownload.value = songs
             } else downloadNow(songs, playlist)
@@ -412,8 +415,12 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     private fun sourceProfile(source: String?): dev.nori.music.ffi.settings.SavedServer? =
         nori.settings.value.let { p -> dev.nori.music.ffi.settings.sourceProfile(p.servers, p.activeServerId, source) }
     /** Keeps a mix as a playlist on the account, named by the core (`saved_mix_name`) so a second save does not repeat a name. */
-    /** Whether the profile may change [p]: nori's own always, a source's as that source's account (the core's `playlist_editable_in`). */
-    fun editable(p: Playlist): Boolean = nori.client.playlistEditableIn(p, sourceProfile(p.source)?.user.orEmpty())
+    /**
+     * Whether the profile may change [p]: nori's own always, a source's as that source's account (the core's
+     * `playlist_editable_in`). Asked as a page draws: false while the profile is not open.
+     */
+    fun editable(p: Playlist): Boolean =
+        nori.clientNow?.let { c -> logged("playlist editable") { c.playlistEditableIn(p, sourceProfile(p.source)?.user.orEmpty()) } } ?: false
 
     fun deletePlaylist(p: Playlist) = attempt(null) { nori.library.playlistChange(p, dev.nori.music.ffi.PlaylistChange.Delete) }
 

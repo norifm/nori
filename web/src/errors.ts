@@ -5,6 +5,8 @@ export type Failure = {
   failureKind?: string;
   status?: number;
   apiCode?: number;
+  /** The profile that did not open, by its name: the page shows it with Try Again. */
+  unopened?: string;
 };
 
 export class RpcError extends Error {

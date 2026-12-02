@@ -37,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -505,11 +507,9 @@ fun WaitingProfile(vm: SettingsViewModel, wait: dev.nori.music.ffi.ProfileWait) 
     LaunchedEffect(Unit) { plugins.loadOffers() }
     val name = remember(id, cards, offers) { dev.nori.music.ffi.plugins.pluginDisplayName(id, cards, offers.offers) }
     var installing by remember { mutableStateOf(false) }
-    var adding by remember { mutableStateOf(false) }
     NoriDialog(installing, { installing = false }, DialogStyle.Page) {
         Surface(Modifier.fillMaxSize()) { Column(Modifier.systemBarsPadding()) { PluginPage(plugins, vm, id) { installing = false } } }
     }
-    NoriDialog(adding, { adding = false }, DialogStyle.Page) { LoginScreen(vm) { adding = false } }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.systemBarsPadding().verticalScroll(rememberScrollState())) {
             LargeTitle(profile.label.ifBlank { name }, Modifier.padding(top = 16.dp))
@@ -526,16 +526,62 @@ fun WaitingProfile(vm: SettingsViewModel, wait: dev.nori.music.ffi.ProfileWait) 
                     }, Modifier.fillMaxWidth().padding(top = 4.dp).testTag("profile-wait"), prominent = true)
                 }
             }
-            // This profile too, unavailable, so the list is the one the user knows.
-            GroupLabel(say.profiles)
-            GroupCard {
-                prefs.servers.forEach { saved ->
-                    val active = saved.id == profile.id
-                    ProfileLine(vm, saved, active, divider = true, onClick = if (active) null else ({ vm.switchServer(saved) }))
-                }
-                GroupRow(say.addProfile, { adding = true }, icon = Iconoir.Plus, divider = false)
-            }
+            OtherProfiles(vm, profile)
         }
+    }
+}
+
+/**
+ * The profile in use did not open ([message] says why), and one step opens it again; under it the saved
+ * profiles, to open another or remove this one. Its tags are resource ids, for the device check that
+ * reads them.
+ */
+@Composable
+fun UnopenedProfile(vm: SettingsViewModel, message: String) {
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val profile = prefs.server ?: return
+    Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("profile-unopened")) {
+        Column(Modifier.systemBarsPadding().verticalScroll(rememberScrollState())) {
+            LargeTitle(profile.label, Modifier.padding(top = 16.dp))
+            Column(Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp), Arrangement.spacedBy(12.dp)) {
+                Text(message, Modifier.padding(horizontal = Space.gutter - GROUP_MARGIN), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                PillButton(say.tryAgain, null, vm::retryOpen, Modifier.fillMaxWidth().padding(top = 4.dp).testTag("profile-retry"), prominent = true)
+            }
+            OtherProfiles(vm, profile)
+        }
+    }
+}
+
+/**
+ * The saved profiles under a profile in use that doesn't open ([profile]): this one too, so the list is the
+ * one the user knows, with its menu removing it (the last one gone, the app starts over at its welcome);
+ * any other opens on a tap; then a row adding one.
+ */
+@Composable
+private fun OtherProfiles(vm: SettingsViewModel, profile: SavedServer) {
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    var adding by remember { mutableStateOf(false) }
+    var removing by remember(profile.id) { mutableStateOf(false) }
+    NoriDialog(adding, { adding = false }, DialogStyle.Page) { LoginScreen(vm) { adding = false } }
+    NoriDialog(removing, { removing = false }) {
+        AlertCard(
+            title = { Text(say.removeProfileTitle(profileLabel(vm, profile))) },
+            text = { Text(say.removeProfileText) },
+            confirmButton = { TextAction(say.remove, { removing = false; vm.removeServer(profile.id) }, Modifier.testTag("profile-remove-confirm"), destructive = true) },
+            dismissButton = { TextAction(say.cancel, { removing = false }) },
+        )
+    }
+    GroupLabel(say.profiles)
+    GroupCard {
+        prefs.servers.forEach { saved ->
+            val active = saved.id == profile.id
+            ProfileLine(
+                vm, saved, active, divider = true, Modifier.testTag("profile-${saved.id}"),
+                trailing = { if (active) MoreButton(listOf(say.remove to { removing = true }), Modifier.testTag("profile-more")) },
+                onClick = if (active) null else ({ vm.switchServer(saved) }),
+            )
+        }
+        GroupRow(say.addProfile, { adding = true }, icon = Iconoir.Plus, divider = false)
     }
 }
 
@@ -557,7 +603,15 @@ private fun MembersCard(
                 (say.sourceLater to { vm.moveMember(groupId, s.id, 1) }).takeIf { i < members.lastIndex },
                 say.removeFromGroup to { vm.removeMember(groupId, s.id) },
             )
-            ProfileLine(vm, s, active = false, divider = true, Modifier.testTag("member-${s.id}"), trailing = { MoreButton(moves) }, onClick = null)
+            // Called as a member is everywhere (the core's `member_label`): two accounts of one server by their accounts.
+            val words = providerWords(vm, s.kind)
+            val called = dev.nori.music.ffi.settings.memberLabel(members, s).ifBlank { words.name }
+            val under = when (val u = dev.nori.music.ffi.settings.memberUnder(members, s)) {
+                is dev.nori.music.ffi.settings.MemberUnder.Text -> u.text
+                dev.nori.music.ffi.settings.MemberUnder.NoUser -> words.noUser
+                dev.nori.music.ffi.settings.MemberUnder.Nothing -> ""
+            }
+            ProfileLine(vm, s, active = false, divider = true, Modifier.testTag("member-${s.id}"), called = called, detail = under, trailing = { MoreButton(moves) }, onClick = null)
         }
         GroupRow(say.addMember, onAdd, Modifier.testTag("add-member"), icon = Iconoir.Plus, divider = false)
     }

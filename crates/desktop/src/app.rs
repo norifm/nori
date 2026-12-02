@@ -738,9 +738,9 @@ pub struct App {
     picking: Vec<Song>,
     /// The group whose members' dialog, or its Add profile dialog, is open from the Profiles list.
     source_target: Option<String>,
-    /// The profile asking for a new source (`(profile_id, return_to_edit)`): the profile signed in to next
-    /// becomes its source.
-    source_for: Option<(String, bool)>,
+    /// The group asking for a new member: the profile signed in to next becomes its member, and its dialog
+    /// opens again.
+    source_for: Option<String>,
     /// The downloads asked to be removed, waiting for the ask sheet's yes.
     removing: Vec<nori_core::ItemKey>,
     picker: Vec<nori_core::menus::PlaylistChoice>,
@@ -1293,11 +1293,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
                 a.update_plugins();
             }
         }
-        // The app's data was found damaged as it opened: said once, long enough to read.
-        if let Some(repair) = a.root.app.settings.repair() {
-            a.note_for(&words::repaired(&repair), !repair.saved, "", Duration::from_secs(12));
-            a.root.app.settings.repair_said();
-        }
+        a.show_repair();
     });
     app
 }
@@ -1376,6 +1372,16 @@ fn login_form(kinds: &nori_core::providers::Kinds, info: &nori_core::providers::
     }
 }
 
+/// Puts group `id` on its dialog: its name, its members' rows and the profiles it can take. False when no
+/// such group is saved.
+fn group_shown(ui: &AppWindow, kinds: &nori_core::providers::Kinds, plugged: &crate::settings::Plugged, prefs: &nori_core::settings::StoredPrefs, facts: &crate::settings::Facts, id: &str) -> bool {
+    let Some(group) = prefs.servers.iter().find(|s| s.id == id) else { return false };
+    ui.set_source_list_title(words::profile_label(group, kinds).into());
+    ui.set_source_list_rows(crate::settings::source_list_rows(kinds, plugged, group, prefs, facts, crate::look::Today::now()));
+    ui.set_source_offered(ModelRc::new(VecModel::from(crate::settings::source_offered(plugged, prefs, group, kinds))));
+    true
+}
+
 /// The proxy's sheet saved what was typed in it: the proxy the core reads there, now the form's, the
 /// sheet closed; or None, the sheet saying what is wrong.
 pub(crate) fn proxy_sheet_saved(ui: &AppWindow, address: String, user: String, password: String) -> Option<Option<nori_core::proxy::SavedProxy>> {
@@ -1444,6 +1450,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_back, h, |a| a.back());
     on!(ui.on_forward, h, |a| a.forward());
     on!(ui.on_note_act, h, |a| a.note_act());
+    on!(ui.on_standing_note_closed, h, |a| a.repair_said());
     on!(ui.on_open_album, h, |a, card| a.open_card(card));
     on!(ui.on_open_artist, h, |a, card| a.open_card(card));
     on!(ui.on_open_playlist, h, |a, card| a.open_card(card));
@@ -1697,9 +1704,10 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_folder_removed, h, |a, at| a.on_form(|f, ui, _| f.folder_removed(ui, at.max(0) as usize)));
     // Back from a profile's Edit page goes to Settings, where it was opened.
     on!(ui.on_cancel_login, h, |a| {
-        // Leaving the first screen opened for a new source goes back to where it was opened.
-        if let Some((to, edit)) = a.source_for.take() {
-            return if edit { a.edit_profile(to) } else { a.go(View::Settings) };
+        // Leaving the first screen opened for a group's new member goes back to the group's dialog.
+        if let Some(group) = a.source_for.take() {
+            a.go(View::Settings);
+            return a.open_sources_dialog(group);
         }
         let back = if a.editing.is_some() { View::Settings } else { View::Home };
         a.edited();
@@ -1945,6 +1953,22 @@ impl App {
         ui.set_note_action("".into());
     }
 
+    /// The app's data was found damaged, as it opened or as a profile's core did: said until the user
+    /// closes it.
+    fn show_repair(&self) {
+        if let Some(repair) = self.root.app.settings.repair() {
+            let ui = self.ui();
+            ui.set_standing_note(words::repaired(&repair).into());
+            ui.set_standing_note_error(!repair.saved);
+        }
+    }
+
+    /// The user closed the repair notice.
+    fn repair_said(&self) {
+        self.ui().set_standing_note("".into());
+        self.root.app.settings.repair_said();
+    }
+
     /// Opens `profile`; `added` says what follows when it was just added.
     fn open(&mut self, profile: SavedServer, added: Option<AfterAdding>) {
         if let Some(s) = self.session.take() {
@@ -1961,6 +1985,7 @@ impl App {
         }
         match Session::open(&self.root, profile, self.tx.clone(), self.mpris.clone()) {
             Ok(s) => {
+                self.show_repair();
                 s.check();
                 s.update_check(false);
                 s.analysis_offer();
@@ -2162,6 +2187,10 @@ impl App {
         self.follow_sound_page(view);
         self.plugged.stack.clear();
         self.plugged.choosing &= view == View::Login;
+        // A group's new member is one signed in to before these screens are left, as Android's sheet.
+        if view != View::Login {
+            self.source_for = None;
+        }
         let ui = self.ui();
         ui.set_failed("".into());
         ui.set_loading(false);
@@ -4372,47 +4401,22 @@ impl App {
         self.ui().set_login_editing(false);
     }
 
-    /// Opens the dialog picking a saved profile (or signing in to a new one) to add to group `id`.
-    fn open_merge_dialog(&mut self, id: String, title: &str) {
-        let prefs = self.root.app.settings.current().unwrap_or_default();
-        let Some(profile) = prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
-        let offered = crate::settings::source_offered(&self.plugged, &prefs, &profile, self.kinds());
-        let ui = self.ui();
-        self.source_target = Some(id);
-        ui.set_source_list_open(false);
-        ui.set_source_offered(ModelRc::new(VecModel::from(offered)));
-        ui.set_source_add_title(title.into());
-        ui.set_source_add_open(true);
-    }
-
     /// Opens group `id`'s dialog of its members (from its row's Edit on Settings -> Profiles).
     fn open_sources_dialog(&mut self, id: String) {
         let prefs = self.root.app.settings.current().unwrap_or_default();
-        let Some(profile) = prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
-        let rows = crate::settings::source_list_rows(self.kinds(), &self.plugged, &profile, &prefs, &self.facts, crate::look::Today::now());
-        let offered = crate::settings::source_offered(&self.plugged, &prefs, &profile, self.kinds());
-        let ui = self.ui();
-        ui.set_source_list_title(words::profile_label(&profile, self.kinds()).into());
-        self.source_target = Some(id);
-        ui.set_source_list_rows(rows);
-        ui.set_source_offered(ModelRc::new(VecModel::from(offered)));
-        ui.set_source_list_open(true);
+        if group_shown(&self.ui(), self.kinds(), &self.plugged, &prefs, &self.facts, &id) {
+            self.source_target = Some(id);
+            self.ui().set_source_list_open(true);
+        }
     }
 
-    /// Refreshes the open dialog of group `id`.
+    /// Shows the open dialog of group `id` as the group is now; closed once the group is gone.
     fn refresh_source_dialogs(&mut self, id: &str) {
         let ui = self.ui();
-        if !ui.get_source_list_open() {
-            return;
+        if ui.get_source_list_open() {
+            let prefs = self.root.app.settings.current().unwrap_or_default();
+            ui.set_source_list_open(group_shown(&ui, self.kinds(), &self.plugged, &prefs, &self.facts, id));
         }
-        let prefs = self.root.app.settings.current().unwrap_or_default();
-        let Some(profile) = prefs.servers.iter().find(|s| s.id == id).cloned() else {
-            return ui.set_source_list_open(false);
-        };
-        let rows = crate::settings::source_list_rows(self.kinds(), &self.plugged, &profile, &prefs, &self.facts, crate::look::Today::now());
-        let offered = crate::settings::source_offered(&self.plugged, &prefs, &profile, self.kinds());
-        ui.set_source_list_rows(rows);
-        ui.set_source_offered(ModelRc::new(VecModel::from(offered)));
     }
 
     /// What a row of the Edit page under its form (or a group's dialogs) does: `on` is a switch's new state.
@@ -4444,14 +4448,14 @@ impl App {
             ProfilePart::Scrobbler(account) => nori_host::scrobbler_switched(settings, &id, &account, on),
             ProfilePart::RemoveScrobbler(account) => nori_host::scrobbler_removed(settings, &id, &account),
             ProfilePart::AddScrobbler => return self.ui().set_scrobbler_step(1),
-            ProfilePart::OpenAddSource => return self.open_merge_dialog(id, words::ADD_MEMBER),
+            // The picker shows in the group's dialog's place, which comes back once a profile is picked.
+            ProfilePart::OpenAddSource => return self.ui().set_source_add_open(true),
             ProfilePart::AddSource(source) => nori_host::member_added(settings, &id, &source),
             ProfilePart::SourceEarlier(source) => nori_host::member_moved(settings, &id, &source, -1),
             ProfilePart::SourceLater(source) => nori_host::member_moved(settings, &id, &source, 1),
             ProfilePart::RemoveSource(source) => nori_host::member_removed(settings, &id, &source),
             ProfilePart::NewSource => {
-                let from_edit = self.editing.is_some();
-                self.source_for = Some((id, from_edit));
+                self.source_for = Some(id);
                 self.source_target = None;
                 self.ui().set_source_list_open(false);
                 self.ui().set_source_add_open(false);
@@ -4801,7 +4805,7 @@ impl App {
 
     /// Asks for a line of text: the sheet sends it back by `name` (`setting_typed`).
     fn ask_field(&self, title: &str, name: &str, secret: bool) {
-        self.ask_sheet(title, "", name, words::SAVE, Some(""), secret);
+        self.ask_sheet(title, "", name, crate::i18n_gen::tr(words::SAVE), Some(""), secret);
     }
 
     /// What the ask sheet took for a backup: its file, then its password, which makes or restores it.
@@ -5270,7 +5274,7 @@ impl App {
         });
     }
 
-    /// A new group called `name`, its members' dialog open on adding one.
+    /// A new group called `name`, its members' dialog open on its picker of a profile to add.
     fn group_made(&mut self, name: &str) {
         if name.trim().is_empty() {
             return;
@@ -5278,8 +5282,8 @@ impl App {
         let id = nori_host::group_made(&self.root.app.settings, name);
         self.profiles_shown();
         self.settings_shown();
-        self.open_sources_dialog(id.clone());
-        self.open_merge_dialog(id, words::ADD_MEMBER);
+        self.open_sources_dialog(id);
+        self.ui().set_source_add_open(true);
     }
 
     fn rename_profile(&mut self, id: &str, name: &str) {
@@ -5360,12 +5364,14 @@ impl App {
     }
 
     /// Opens the profile in use again, as the settings now keep it (its account signed in or out), on the
-    /// page it was on.
+    /// page it was on; one that did not open leaves the first screen saying why in sight.
     fn reopen(&mut self) {
         if let Some(p) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
             let view = self.ui().get_view();
             self.open(p, None);
-            self.go(view);
+            if self.session.is_some() {
+                self.go(view);
+            }
         }
     }
 
@@ -5878,15 +5884,15 @@ impl App {
                     };
                     self.edited();
                     self.ui().set_login_password("".into());
-                    // A member signed in to from a group's dialog: add it and return where it started.
-                    if let Some((to, edit)) = self.source_for.take() {
-                        nori_host::member_added(&self.root.app.settings, &to, &p.id);
-                        if self.root.app.settings.current().is_some_and(|prefs| prefs.active_server_id == to) {
+                    // A member signed in to from a group's dialog: added, and the group's dialog again.
+                    if let Some(group) = self.source_for.take() {
+                        nori_host::member_signed_in(&self.root.app.settings, &group, &p.id);
+                        if self.root.app.settings.current().is_some_and(|prefs| prefs.active_server_id == group) {
                             self.reopen();
                         }
                         self.profiles_shown();
-                        self.settings_shown();
-                        return if edit { self.edit_profile(to) } else { self.go(View::Settings) };
+                        self.go(View::Settings);
+                        return self.open_sources_dialog(group);
                     }
                     let kind = p.kind.clone();
                     self.open(p, added);
@@ -6940,12 +6946,12 @@ impl App {
             // A group's Edit is its members.
             Some(Act::Edit(id)) if self.root.app.settings.current().is_some_and(|p| p.servers.iter().any(|s| s.id == id && s.is_group())) => self.open_sources_dialog(id),
             Some(Act::Edit(id)) => self.edit_profile(id),
-            Some(Act::NewGroup) => self.ask_field(words::NEW_GROUP, crate::settings::GROUP_NAME, false),
+            Some(Act::NewGroup) => self.ask_field(crate::i18n_gen::tr(words::NEW_GROUP), crate::settings::GROUP_NAME, false),
             Some(Act::Remove(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
                 let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return };
                 let (title, note) = words::remove_profile(&words::profile_label(p, self.kinds()));
-                self.ask_sheet(&title, note, &format!("{}{id}", crate::settings::REMOVE_PROFILE), words::REMOVE, None, false);
+                self.ask_sheet(&title, note, &format!("{}{id}", crate::settings::REMOVE_PROFILE), crate::i18n_gen::tr(words::REMOVE), None, false);
             }
             Some(Act::Rename(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
@@ -8068,6 +8074,7 @@ pub(crate) mod tests {
             queue,
             data: dir.path(),
             http: nori_http::Http::new(),
+            member_net: Arc::new(|_: &str| None),
             profile,
             kinds: nori_core::providers::Kinds::builtin(),
             output: Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)),
@@ -11691,6 +11698,7 @@ pub(crate) mod tests {
             queue: Arc::new(nori_core::queue::Session::new(settings.clone())),
             data: dir.path(),
             http: nori_http::Http::new(),
+            member_net: Arc::new(|_: &str| None),
             profile,
             kinds: nori_core::providers::Kinds::builtin(),
             output: Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)),
@@ -12004,7 +12012,6 @@ pub(crate) mod tests {
         let actions = Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         ui.on_setting_action(move |name| seen.borrow_mut().push(name.to_string()));
-        ui.set_source_add_title(words::ADD_MEMBER.into());
         ui.set_source_add_open(true);
         settled(&ui);
         keep_shot(&ui.window().take_snapshot().unwrap(), "group-add-member");
@@ -12014,6 +12021,57 @@ pub(crate) mod tests {
         settled(&ui);
         assert!(!ui.get_source_add_open(), "closed once one is picked");
         assert_eq!(*actions.borrow(), ["source-add:extra"]);
+    }
+
+    /// As Android's group sheet: a new group's dialog opens on its picker; each profile picked from it, the
+    /// group's dialog shows again with that member, its Add profile offering the profiles left, until Done.
+    #[test]
+    fn a_groups_dialog_stays_open_as_members_are_added() {
+        use crate::settings::ProfilePart;
+        let ui = shown_window(1280.0, 900.0);
+        let kinds = nori_core::providers::Kinds::builtin();
+        let plugged = crate::settings::Plugged::default();
+        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let settings = nori_core::settings_store::Settings::new();
+        settings.open("").unwrap();
+        let saved = |id: &str, name: &str| SavedServer { id: id.into(), name: name.into(), url: format!("https://{id}.example"), user: "ann".into(), ..Default::default() };
+        let servers = vec![saved("nd", "Navidrome"), saved("extra", "Archive"), saved("more", "Attic")];
+        settings.put(nori_core::settings::StoredPrefs { servers, active_server_id: "nd".into(), ..Default::default() });
+        let group = nori_host::group_made(&settings, "Everything");
+        // Made, as App::group_made opens it: its picker, over the members' dialog.
+        assert!(group_shown(&ui, &kinds, &plugged, &settings.current().unwrap_or_default(), &facts, &group));
+        ui.set_source_list_open(true);
+        ui.set_source_add_open(true);
+        // The dialogs' rows do what App::profile_part does with them (an App needs the compositor's window).
+        let (weak, store, id) = (ui.as_weak(), settings.clone(), group.clone());
+        ui.on_setting_action(move |name| {
+            let ui = weak.unwrap();
+            match ProfilePart::of(&name) {
+                Some(ProfilePart::OpenAddSource) => ui.set_source_add_open(true),
+                Some(ProfilePart::AddSource(member)) => {
+                    nori_host::member_added(&store, &id, &member);
+                    ui.set_source_list_open(group_shown(&ui, &kinds, &plugged, &store.current().unwrap_or_default(), &facts, &id));
+                }
+                _ => panic!("{name} isn't the dialogs'"),
+            }
+        });
+        settled(&ui);
+        assert!(middle(&ui, "Archive").is_some() && middle(&ui, "Attic").is_some(), "the saved profiles offered");
+        assert!(middle(&ui, "Done").is_none(), "the members' dialog waits behind the picker");
+
+        click(&ui, "Archive");
+        assert!(ui.get_source_list_open() && !ui.get_source_add_open(), "the group's dialog again");
+        assert!(middle(&ui, "Everything").is_some() && middle(&ui, "Archive").is_some() && middle(&ui, "Done").is_some(), "its member listed");
+        keep_shot(&ui.window().take_snapshot().unwrap(), "group-member-added");
+
+        click(&ui, "Add profile");
+        assert!(middle(&ui, "Archive").is_none() && middle(&ui, "Attic").is_some(), "only the profiles left offered");
+        click(&ui, "Attic");
+        let (archive, attic) = (middle(&ui, "Archive").expect("Archive kept"), middle(&ui, "Attic").expect("Attic added"));
+        assert!(ui.get_source_list_open() && archive.1 < attic.1, "both members, in the order added");
+
+        click(&ui, "Done");
+        assert!(!ui.get_source_list_open() && !ui.get_source_add_open(), "closed by Done alone");
     }
 
     #[test]
@@ -12114,5 +12172,56 @@ pub(crate) mod tests {
         settled(&ui);
         assert!(middle(&ui, "Ambient Techno").is_some());
         keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-filter-search");
+    }
+
+    /// A library page's actions (the chosen artist's Play and Shuffle, a list's bar) sit clear of the
+    /// Downloads and History pills and the find field on its title's line, in the narrowest window and a wide one.
+    #[test]
+    fn library_actions_stay_clear_of_the_title_line() {
+        use i_slint_backend_testing::ElementHandle;
+        let rect = |e: &ElementHandle| {
+            let (at, size) = (e.absolute_position(), e.size());
+            (at.x, at.y, at.x + size.width, at.y + size.height)
+        };
+        let meet = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
+        let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
+        // The window's least width (AppWindow's min-width), then a wide one.
+        let ui = shown_window(860.0, 820.0);
+        ui.set_library_tabs(LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_can_shuffle(true);
+        ui.set_album_sorts(strings(&["Recently added", "Name"]));
+        ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![-1, 1])));
+        ui.set_song_sorts(strings(&["Name"]));
+        ui.set_song_sort_ways(ModelRc::new(VecModel::from(vec![1])));
+        ui.set_albums(ModelRc::new(VecModel::from(vec![card("al-1", 0), card("al-2", 0)])));
+        ui.set_playlists(ModelRc::new(VecModel::from(vec![card("pl-1", 2)])));
+        ui.set_songs(song_rows(&["Glass Harbour", "Paper Moon"]));
+        ui.set_artists(ModelRc::new(VecModel::from(vec![card("ar-1", 1), card("ar-2", 1)])));
+        ui.set_artist_chosen("ar-1".into());
+        ui.set_artist_name("A Long Artist Name That Runs Across The Pane".into());
+        ui.set_artist_caption("2 releases · 18 songs".into());
+        ui.show().unwrap();
+        for width in [860.0, 2400.0] {
+            ui.window().set_size(slint::LogicalSize::new(width, 820.0));
+            for view in [View::Albums, View::Artists, View::Songs, View::Playlists, View::Favorites] {
+                ui.set_view(view);
+                settled(&ui);
+                let pills = ["Downloads", "History"].map(|l| ElementHandle::find_by_accessible_label(&ui, l).next().map(|e| rect(&e)).unwrap_or_else(|| panic!("{l} on {view:?}")));
+                let line: Vec<_> = pills.into_iter().chain(ElementHandle::find_by_element_type_name(&ui, "Field").map(|e| rect(&e))).collect();
+                let buttons: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "IconButton").map(|e| rect(&e)).collect();
+                let bars: Vec<_> = ElementHandle::find_by_element_type_name(&ui, "ListBar").map(|e| rect(&e)).collect();
+                match view {
+                    View::Artists => assert!(buttons.iter().filter(|b| b.0 > 300.0).count() >= 2, "the artist's Play and Shuffle at {width}"),
+                    View::Albums | View::Songs => assert_eq!(bars.len(), 1, "{view:?}'s bar at {width}"),
+                    _ => {}
+                }
+                for action in buttons.iter().chain(&bars) {
+                    assert!(!line.iter().any(|l| meet(*action, *l)), "{view:?} at {width}: {action:?} under the title's line {line:?}");
+                }
+                if view == View::Artists {
+                    keep_shot(&ui.window().take_snapshot().unwrap(), &format!("artists-{width}"));
+                }
+            }
+        }
     }
 }

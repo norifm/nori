@@ -114,6 +114,7 @@
 "Copy songs to nori in Finder or iTunes: they show up here." = "Skopiuj utwory do nori w Finder lub iTunes. Pojawią się tutaj.";
 "Copy this iPod's code to your other device, or paste its pairing link here. Paired devices play and control each other on this network." = "Skopiuj kod tego iPod na drugie urządzenie lub wklej tutaj link do parowania. Sparowane urządzenia mogą się wzajemnie odtwarzać i kontrolować w tej sieci.";
 "Could not access the database." = "Nie można uzyskać dostępu do bazy danych.";
+"Could not access the local database." = "Brak dostępu do lokalnej bazy danych.";
 "Could not add to the playlist" = "Nie udało się dodać do playlisty";
 "Could not apply the sound curve" = "Nie można zastosować krzywej dźwięku";
 "Could not change the favorite" = "Nie udało się zmienić stanu ulubionego";
@@ -263,7 +264,7 @@
 "Longest" = "Najdłuższy";
 "Look up artist info and lyrics online" = "Wyszukuj informacje o wykonawcach i teksty utworów w sieci";
 "Looking for lyrics…" = "Szukanie tekstu…";
-"Looking up" = "Wyszukiwanie";
+"Looking up" = "Spojrzenie w górę";
 "Loops, tempo bends and drops, like a DJ" = "Pętle, zmiany tempa i dropy jak u DJ-a";
 "Loudness" = "Głośność";
 "Low pass" = "Dolnoprzepustowy";
@@ -508,7 +509,7 @@
 "The sound curve has no usable filters." = "Krzywa dźwięku nie zawiera obsługiwanych filtrów.";
 "The support service didn't answer" = "Usługa wsparcia nie odpowiedziała";
 "Theme, colors, size" = "Motyw, kolory, rozmiar";
-"Thinking" = "Przetwarzanie";
+"Thinking" = "Zamyślenie";
 "This account cannot download this song." = "To konto nie może pobrać tego utworu.";
 "This certificate is encrypted in a way nori doesn’t read." = "nori nie obsługuje metody szyfrowania tego certyfikatu.";
 "This device" = "To urządzenie";
@@ -518,6 +519,7 @@
 "This playlist is read-only for your account." = "Ta playlista jest tylko do odczytu dla Twojego konta.";
 "This profile" = "Ten profil";
 "This profile doesn't pair: devices signed in to one server find each other." = "Ten profil nie wymaga parowania. Urządzenia zalogowane do tego samego serwera wykrywają się automatycznie.";
+"This profile’s plugin isn’t installed here." = "Wtyczka tego profilu nie jest tu zainstalowana.";
 "This server does not support the nori jam relay." = "Ten serwer nie obsługuje przekaźnika wspólnego słuchania nori.";
 "This server doesn't let guests listen along. You can still ask for songs." = "Serwer nie zezwala gościom na słuchanie. Nadal możesz prosić o utwory.";
 "This server is set to Wi-Fi only." = "Połączenie z tym serwerem jest możliwe tylko przez Wi-Fi.";
@@ -537,6 +539,7 @@
 "Track" = "Utwór";
 "Treble boost" = "Podbicie wysokich tonów";
 "Treble cut" = "Tłumienie wysokich tonów";
+"Try Again" = "Spróbuj ponownie";
 "Tuesdays" = "wtorki";
 "Tune the sound for these headphones?" = "Dopasować dźwięk do tych słuchawek?";
 "Undo" = "Cofnij";
@@ -595,6 +598,7 @@
 "nori found its data damaged and repaired it." = "nori wykrył uszkodzone dane i je naprawił.";
 "nori is and always will be free." = "nori jest i zawsze będzie darmowe.";
 "nori is free software" = "nori to wolne oprogramowanie";
+"nori’s data is being repaired. Try again in a moment." = "Dane nori są naprawiane. Spróbuj ponownie za chwilę.";
 "not nearby · seen %lld days ago" = "poza zasięgiem · ostatnio %lld dni temu";
 "not nearby · seen today" = "poza zasięgiem · ostatnio dzisiaj";
 "not nearby · seen yesterday" = "poza zasięgiem · ostatnio wczoraj";

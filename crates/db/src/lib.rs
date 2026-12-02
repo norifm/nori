@@ -40,7 +40,7 @@ PRAGMA busy_timeout=5000;
 PRAGMA mmap_size=268435456;
 ";
 
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, tokenize='unicode61 remove_diacritics 2', prefix='2 3');
 CREATE TABLE IF NOT EXISTS cache(server TEXT NOT NULL, key TEXT NOT NULL, body BLOB NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(server, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kv(server TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(server, key)) WITHOUT ROWID;
@@ -148,6 +148,7 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     c.execute_batch(items::TABLE)?;
     c.execute_batch(items::DOWNLOADS)?;
     add_metadata_columns(&c)?;
+    add_download_names(&c)?;
     let seals_kept = has_table(&c, "local_sealed")?;
     c.execute_batch(SCHEMA)?;
     if !seals_kept {
@@ -166,13 +167,36 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
 
 /// The database at `path` (in memory for an empty one), set up.
 pub(crate) fn connect(path: &str) -> rusqlite::Result<Connection> {
+    set_up(opened(path)?)
+}
+
+/// The database at `path` (in memory for an empty one), not yet read.
+pub(crate) fn opened(path: &str) -> rusqlite::Result<Connection> {
     repair::watch::start();
-    let mut c = if path.is_empty() { Connection::open_in_memory()? } else { repair::held::open_counted(path)? };
+    if path.is_empty() {
+        Connection::open_in_memory()
+    } else {
+        repair::held::open_counted(path)
+    }
+}
+
+/// `c` with the app's pragmas and transactions.
+pub(crate) fn set_up(mut c: Connection) -> rusqlite::Result<Connection> {
     c.execute_batch(PRAGMAS)?;
     // Several connections write the one file: a transaction takes the write lock as it begins, so one
     // that reads before it writes waits its turn (busy_timeout) instead of failing on a write meanwhile.
     c.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     Ok(c)
+}
+
+/// Adds the `named` column to a `downloads` table from before 1.3: its rows' files keep the names they
+/// have, found as each profile opens.
+fn add_download_names(c: &Connection) -> rusqlite::Result<()> {
+    let have: Vec<String> = c.prepare("PRAGMA table_info(downloads)")?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
+    if !have.iter().any(|h| h == "named") {
+        c.execute_batch("ALTER TABLE downloads ADD COLUMN named INTEGER;")?;
+    }
+    Ok(())
 }
 
 /// Adds `grouping` and `moods` columns to `items` and `downloads` on databases created before they existed.
@@ -189,13 +213,13 @@ fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn has_table(c: &Connection, name: &str) -> rusqlite::Result<bool> {
+pub(crate) fn has_table(c: &Connection, name: &str) -> rusqlite::Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [name], |r| r.get(0))
 }
 
 /// The seals of local profiles from before `local_sealed` (1.2.1), which the index alone held: a local
 /// profile is one that keeps files.
-fn keep_local_seals(c: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn keep_local_seals(c: &Connection) -> rusqlite::Result<()> {
     c.execute("INSERT OR IGNORE INTO local_sealed(server, kind, id) SELECT server, kind, id FROM items WHERE starred=1 AND server IN (SELECT server FROM local_files)", []).map(drop)
 }
 

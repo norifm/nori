@@ -3,6 +3,7 @@
 // index at once, the server once the typing pauses; which answer still stands, its layout and its chips
 // are the core's.
 import { ask } from "../rpc";
+import { bound } from "./library.svelte";
 import type { Album, Artist, Playlist, Song } from "./types";
 
 export type Kind = "songs" | "albums" | "artists" | "playlists";
@@ -25,13 +26,23 @@ export type View = {
   fallback: string | null;
 };
 
-export const search = $state<{ view: View | null; text: string; recent: string[] }>({ view: null, text: "", recent: [] });
+/** `profile`: the profile the view was read of, which a change made from it is for. */
+export const search = $state<{ view: View | null; text: string; recent: string[]; profile: string | null }>({ view: null, text: "", recent: [], profile: null });
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-/** A view from the worker; null (stale) changes nothing. */
-function show(json: string | null) {
-  const v: View | null = json ? JSON.parse(json) : null;
-  if (v) search.view = v;
+/** The view `call` asks the worker for; none (stale, or read while another profile opened) changes
+ * nothing. */
+async function show(call: () => Promise<string>) {
+  const got = await bound(() => call().catch(() => "null"));
+  const v: View | null = got?.value ? JSON.parse(got.value) : null;
+  if (v && got) [search.view, search.profile] = [v, got.profile];
+}
+
+/** Another profile opened: the search, its results and the text they answer go, so the same text typed
+ * again is asked of the profile open now. */
+export function forgetSearch() {
+  clearTimeout(timer);
+  [search.view, search.text, search.recent, search.profile] = [null, "", [], null];
 }
 
 /** The field now holds `text`. The same text again asks nothing. */
@@ -39,7 +50,7 @@ export async function typed(text: string) {
   if (text === search.text && search.view) return;
   search.text = text;
   clearTimeout(timer);
-  show(await ask<string>("search_typed", text).catch(() => "null"));
+  await show(() => ask<string>("search_typed", text));
   const q = text.trim();
   if (!q) {
     search.recent = JSON.parse(await ask<string>("search_history").catch(() => "[]"));
@@ -48,17 +59,17 @@ export async function typed(text: string) {
   const ms = await ask<number>("search_delay", q);
   if (search.text.trim() !== q) return;
   clearTimeout(timer);
-  timer = setTimeout(async () => show(await ask<string>("search_ask", q).catch(() => "null")), ms);
+  timer = setTimeout(() => void show(() => ask<string>("search_ask", q)), ms);
 }
 
 /** Kind chip `kind` picked, null for All. */
 export async function pick(kind: Kind | null) {
-  show(await ask<string>("search_pick", kind).catch(() => "null"));
+  await show(() => ask<string>("search_pick", kind));
 }
 
 /** Scope chip `scope` tapped. */
 export async function narrow(scope: Scope) {
-  show(await ask<string>("search_narrow", scope).catch(() => "null"));
+  await show(() => ask<string>("search_narrow", scope));
 }
 
 /** The query in the field is worth keeping in the recent searches: it was sent, or acted on. */

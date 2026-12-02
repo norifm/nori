@@ -88,6 +88,8 @@
     <string name="error_http_unavailable">The server is temporarily unavailable (HTTP %1$d).</string>
     <string name="error_no_route">The network could not reach the server.</string>
     <string name="error_storage">Could not access the local database.</string>
+    <string name="error_repairing">nori’s data is being repaired. Try again in a moment.</string>
+    <string name="error_no_provider">This profile’s plugin isn’t installed here.</string>
     <string name="error_local_scan">Could not scan the local music folder.</string>
     <string name="error_request_failed">The request could not be completed.</string>
     <string name="error_wrong_login">Wrong user name or password.</string>

@@ -45,7 +45,7 @@ mod tests {
             s.core.download_queue(songs.clone()).unwrap();
             s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
             for song in &songs {
-                let path = s.store.as_ref().expect("a store").download_path(&nori_core::Keyed::key(song));
+                let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, wav(44_100, &sine(44_100, 440.0, 4.0, 16_000.0))).unwrap();
             }

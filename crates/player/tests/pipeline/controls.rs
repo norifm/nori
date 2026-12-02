@@ -175,6 +175,20 @@ fn failing_songs() {
 }
 
 #[test]
+fn play_stays_stopped_at_a_failed_song() {
+    let s = songs(2, 3.0);
+    let mut p = Player::new(queue(&s));
+    p.tracks.broken = vec!["s0".into(), "s1".into()];
+    p.play_from(0);
+    assert_eq!(p.stopped_at(), Some(1));
+    assert!(!p.playing(), "nothing was opened to play");
+    p.tracks.broken.clear();
+    p.play_from(1);
+    p.run_for(5_000);
+    assert_eq!(p.sink.heard_frames as usize, frames(3.0), "a jump that opens the song plays it");
+}
+
+#[test]
 fn jump_drops_a_failure_found_ahead() {
     let s = songs(5, 12.0);
     let mut p = Player::new(queue(&s));

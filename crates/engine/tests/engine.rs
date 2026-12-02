@@ -95,6 +95,8 @@ struct Server {
     /// with no length, unless the server ignores it and sends the whole file.
     transcodes: Mutex<Vec<String>>,
     ignores_offsets: AtomicBool,
+    /// Songs the library cannot locate: their source left the profile.
+    gone: Mutex<Vec<String>>,
 }
 
 /// From each byte on, so many bytes a second.
@@ -266,6 +268,9 @@ struct Songs {
 impl Library for Songs {
     fn locate(&mut self, id_key: &ItemKey) -> Result<Located, String> {
         let id = id_key.id.as_str();
+        if self.server.gone.lock().iter().any(|g| g == id) {
+            return Err(format!("{id}: its source is not the profile's"));
+        }
         let duration_ms = self.lengths.iter().find(|(i, _)| i == id).map(|s| s.1);
         let bytes: Arc<dyn ByteSource> = self.server.clone();
         let url = id.to_string();
@@ -988,6 +993,55 @@ fn mixed_song_said_on_time() {
     for (name, prefs, settings) in [("crossfade", crossfade(6), Settings { crossfade_s: 6, ..Settings::default() }), ("automix", automix, Settings { auto_mix: true, ..Settings::default() })] {
         let (on, off) = (said_at(prefs, settings.clone(), true), said_at(prefs, settings, false));
         assert!((on - off).abs() <= 10, "{name}: said at {on} ms with the screen on, {off} ms with it off");
+    }
+}
+
+/// Once the next song is said, the status names it and runs on from where it is heard, until the next
+/// wake and past it: a seek bar drawn from it never shows the song before's place. Gapless, in a
+/// crossfade and in an AutoMix, at its natural end and on a skip.
+#[test]
+fn place_follows_the_new_song() {
+    let (a, b) = (music(30.0, 61), music(60.0, 62));
+    let automix = TransitionPrefs { auto_mix: true, auto_mix_max_s: 12, ..prefs_off() };
+    let cases = [
+        ("gapless", prefs_off(), Settings::default()),
+        ("crossfade", crossfade(6), Settings { crossfade_s: 6, ..Settings::default() }),
+        ("automix", automix, Settings { auto_mix: true, ..Settings::default() }),
+    ];
+    for (name, prefs, settings) in cases {
+        for skip in [false, true] {
+            let mut app = sim::App::new();
+            app.prefs = prefs;
+            app.analyses.insert("a".into(), measured("a", 120.0, 30_000));
+            app.analyses.insert("b".into(), measured("b", 120.0, 60_000));
+            let rig = Rig::with_app(&[("a", &a), ("b", &b)], app, settings.clone());
+            rig.engine.play_at(0, 0);
+            if skip {
+                assert!(rig.wait_for(30, |r| heard_in(r, &a).is_some_and(|ms| ms >= 10_000)), "{name}: a heard");
+                rig.engine.next();
+            }
+            let said = |r: &Rig| r.events.lock().iter().any(|e| matches!(e, Event::Song { id, .. } if id.id == "b"));
+            assert!(rig.wait_for(60, said), "{name}: b said: {:?}", rig.events.lock());
+            let mut compared = 0;
+            // The status's reading and the rig's clock when it was first seen: `Status::position_now` runs
+            // on the real clock, the rig on its own, so the place a screen runs on to is reckoned here.
+            let mut read: Option<(nori_time::Instant, i64)> = None;
+            for _ in 0..240 {
+                rig.run(50);
+                let s = rig.engine.status();
+                assert!(s.index == Some(1) && s.id.as_ref().is_some_and(|k| k.id == "b"), "{name}, skip {skip}: the status names b: {s:?}");
+                if read.is_none_or(|(at, _)| at != s.at) {
+                    read = Some((s.at, rig.now_ms()));
+                }
+                // While the two still sound together the ear can't be read as b's place.
+                let Some(ear) = heard_in(&rig, &b) else { continue };
+                compared += 1;
+                let since = read.map_or(0, |(_, ms)| rig.now_ms() - ms);
+                let shown = s.position_ms + if s.state == State::Playing && !s.buffering { (since as f32 * s.pace) as i64 } else { 0 };
+                assert!((shown - ear).abs() < 250, "{name}, skip {skip}: the status at {shown} ms, b heard at {ear} ms: {s:?}");
+            }
+            assert!(compared > 100, "{name}, skip {skip}: b heard alone for {compared} steps");
+        }
     }
 }
 
@@ -4127,6 +4181,87 @@ fn a_song_without_audio_on_repeat_fails() {
     }
 }
 
+/// The songs the engine said would not play, in order, and the stops it made by itself.
+fn failures(rig: &Rig) -> (Vec<String>, Vec<Event>) {
+    let events = rig.events.lock();
+    let failed = events.iter().filter_map(|e| if let Event::Error { id, .. } = e { Some(id.as_ref().map(|k| k.id.clone()).unwrap_or_default()) } else { None }).collect();
+    (failed, events.iter().filter(|e| matches!(e, Event::Stopped { .. })).cloned().collect())
+}
+
+/// A queue of songs that cannot be located (their source left the profile): play skips through them
+/// and stops, each said once with its reason. Regression: the engine played on nothing, saying
+/// "playing", and opened the first song again every ten seconds.
+#[test]
+fn play_on_songs_that_cannot_be_located_stops() {
+    let a = music(2.0, 61);
+    let songs: [(&str, &[i16]); 4] = [("a", &a), ("b", &a), ("c", &a), ("d", &a)];
+    let extra = Extra { idle_release_ms: Some(2_000), ..Extra::default() };
+    extra.server.gone.lock().extend(["a", "b", "c", "d"].map(String::from));
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+    let play = rig.engine.play();
+    assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused), "{:?} {:?}", rig.engine.status().state, rig.events.lock());
+    let said = failures(&rig);
+    assert_eq!(said, (["a", "b", "c", "d"].map(String::from).to_vec(), vec![Event::Stopped { plays: play }]));
+    let events = rig.events.lock().clone();
+    assert!(events.iter().all(|e| !matches!(e, Event::Error { kind, message, .. } if *kind != nori_player::queue::PlaybackError::Source || !message.contains("its source is not the profile's"))), "each with its reason: {events:?}");
+    // Stopped, with the output let go after the pause, nothing wakes the engine.
+    rig.run(5_000);
+    let sleeps = rig.time.clock.sleeps();
+    rig.run(60_000);
+    assert_eq!(rig.time.clock.sleeps() - sleeps, 0, "wakes in a minute stopped");
+    assert_eq!(failures(&rig), said, "nothing more is said");
+    assert_eq!(rig.engine.status().state, State::Paused);
+    assert!(rig.heard.lock().is_empty(), "nothing was heard");
+}
+
+/// A playable song, then songs that cannot be located to the end of the queue: played into or skipped
+/// into, they are passed over, each said once, and playback stops with nothing heard after the song.
+#[test]
+fn songs_that_cannot_be_located_after_a_playable_one_stop() {
+    for skip in [false, true] {
+        let a = music(4.0, 62);
+        let songs: [(&str, &[i16]); 3] = [("a", &a), ("b", &a), ("c", &a)];
+        let extra = Extra::default();
+        extra.server.gone.lock().extend(["b", "c"].map(String::from));
+        let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+        let play = rig.engine.play();
+        if skip {
+            assert!(rig.wait_for(5, |r| r.heard.lock().len() > RATE as usize * 2));
+            rig.engine.next();
+        }
+        assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused), "skip {skip}: {:?} {:?}", rig.engine.status().state, rig.events.lock());
+        let said = failures(&rig);
+        assert_eq!(said, (["b", "c"].map(String::from).to_vec(), vec![Event::Stopped { plays: play }]), "skip {skip}");
+        let heard = rig.heard.lock().clone();
+        assert!(heard.len() <= a.len() && heard[..] == a[..heard.len()] && (heard.len() < a.len()) == skip, "skip {skip}: a from its start, whole unless skipped out of: {} of {} samples", heard.len(), a.len());
+        rig.run(30_000);
+        assert_eq!(failures(&rig), said, "skip {skip}: nothing more is said");
+        assert_eq!(rig.engine.status().state, State::Paused, "skip {skip}");
+        assert_eq!(rig.heard.lock().len(), heard.len(), "skip {skip}: nothing more is heard");
+        rig.engine.stop();
+    }
+}
+
+/// Play after a long pause opens the song again where it was. It and the rest cannot be located any
+/// more: each is said once. Regression: the song stopped at was tried a second time in the same play.
+#[test]
+fn play_after_a_long_pause_says_each_failure_once() {
+    let (a, b) = (music(8.0, 63), music(2.0, 64));
+    let songs: [(&str, &[i16]); 2] = [("a", &a), ("b", &b)];
+    let extra = Extra { idle_release_ms: Some(2_000), ..Extra::default() };
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() > RATE as usize * 2));
+    rig.engine.pause();
+    assert!(rig.wait_for(5, |r| r.engine.status().releases == 1), "{:?}", rig.engine.status());
+    rig.server.gone.lock().extend(["a", "b"].map(String::from));
+    let play = rig.engine.play();
+    assert!(rig.wait_for(5, |r| failures(r).1 == [Event::Stopped { plays: play }]), "{:?}", rig.events.lock());
+    assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused), "{:?}", rig.engine.status().state);
+    rig.run(30_000);
+    assert_eq!(failures(&rig), (["a", "b"].map(String::from).to_vec(), vec![Event::Stopped { plays: play }]));
+}
+
 #[test]
 fn another_card_plays_on_from_where_the_music_was() {
     let a = music(20.0, 94);
@@ -4180,4 +4315,19 @@ fn a_cast_playing_the_songs_moves_the_queue_and_comes_back_where_it_was() {
     // Played on from 40 s, said 100 ms before it came back.
     let ms = at as i64 * 500 / RATE as i64;
     assert!((40_000..40_500).contains(&ms), "on from where the device was: {ms} ms");
+}
+
+/// A start past its song's end (a place kept from another queue) plays the next song, and that song is
+/// heard as music, not loading until the clock reaches the place asked for.
+#[test]
+fn start_past_the_end_is_heard() {
+    let (a, b) = (music(2.0, 81), music(20.0, 82));
+    let songs: [(&str, &[i16]); 2] = [("a", &a), ("b", &b)];
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), Extra::default());
+    rig.engine.play_at(0, 5_000);
+    assert!(rig.wait_for(5, |r| r.engine.status().index == Some(1) && r.heard.lock().len() > RATE as usize * 2), "{:?}", rig.engine.status());
+    rig.run(1_000);
+    let s = rig.engine.status();
+    assert!(s.state == State::Playing && !s.buffering, "b is heard: {s:?}, {:?}", rig.events.lock());
+    rig.engine.stop();
 }

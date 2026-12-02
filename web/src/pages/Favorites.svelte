@@ -1,8 +1,8 @@
 <script lang="ts">
-  // What carries the seal: artists, albums and songs.
+  // What carries the seal: artists, albums and songs; read again once the marks move elsewhere.
   import { ui } from "../state/ui.svelte";
   import { read } from "../rpc";
-  import { reading } from "../state/library.svelte";
+  import { reading, seals } from "../state/library.svelte";
   import type { Album, Artist, Song } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
@@ -10,7 +10,14 @@
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
 
-  const page = reading("favorites", () => read<{ artists: Artist[]; albums: Album[]; songs: Song[] }>({ kind: "starred" }));
+  const page = reading(
+    "favorites",
+    () => ({ kind: "starred" }),
+    (asked) => {
+      void seals.rev;
+      return read<{ artists: Artist[]; albums: Album[]; songs: Song[] }>(asked);
+    },
+  );
   const d = $derived(page.data);
 </script>
 

@@ -3,9 +3,12 @@
   // there, as the page's list (`kind`, `id`); each has its menu (`extra`: the page's own entries).
   // `numbered` shows track numbers instead of covers (an album's); `rows` the positions shown (a disc's);
   // `shown` only the first few, with Show all under them; `moved`, each row's handle drags it to another
-  // place (a playlist's); `one`, a click plays that song alone (a search's results).
+  // place (a playlist's); `one`, a click plays that song alone (a search's results). Each seal is the core's,
+  // asked again once the marks move elsewhere (`sealed`).
+  import { sealed } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
+  import { sources } from "../state/sources.svelte";
   import { beside, pointer, ui, type Item } from "../state/ui.svelte";
   import type { Song } from "../state/types";
   import { W } from "../words";
@@ -28,6 +31,9 @@
   const playingKey = $derived(player.song?.key);
   let all = $state(false);
   const at = $derived(rows ?? songs.map((_, i) => i));
+  const seal = sealed("song", () => at.map((i) => songs[i]));
+  /** Song `s` with its seal as shown, for its menu. */
+  const shownAs = (s: Song) => ({ ...s, starred: seal(s) });
   const drawn = $derived(all || shown === undefined ? at : at.slice(0, shown));
   /** What a click on row `i` does, and its menu's Play. */
   const play = (i: number) => (one ? player.play([songs[i]], 0, false, kind, id) : player.play(songs, i, false, kind, id));
@@ -43,20 +49,20 @@
   {#each drawn as i (`${i}:${songs[i].id}`)}
     {@const s = songs[i]}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => play(i), extra: extra(s, i) }))} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i}>
+    <li oncontextmenu={(e) => (e.preventDefault(), void songMenu(shownAs(s), pointer(e), { play: () => play(i), extra: extra(s, i), searched: kind === "Search" }))} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i}>
       <button class="play" onclick={() => void play(i)}>
         {#if numbered}
           <span class="n">{#if s.key === playingKey}<span class="now-bars"><PlayingBars moving={player.advancing} w={14} h={13} /></span>{:else}{s.track || i + 1}{/if}</span>
         {:else}
-          <span class="art"><Cover src={s.cover} radius="var(--row-art)" /></span>
+          <span class="art"><Cover src={s.cover} radius="var(--row-art)" mark={sources.mark(s)} /></span>
         {/if}
         <span class="title clip">{s.title}</span>
         <span class="artist clip">{s.artist}</span>
         {#if !numbered}<span class="album clip">{s.album}</span>{/if}
       </button>
-      <span class="seal">{#if s.starred}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>
+      <span class="seal">{#if seal(s)}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>
       <span class="len">{W.time(s.duration * 1000)}</span>
-      <button class="more" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(s, beside(e), { play: () => play(i), extra: extra(s, i) })}><Icon name="more-horiz" /></button>
+      <button class="more" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(shownAs(s), beside(e), { play: () => play(i), extra: extra(s, i), searched: kind === "Search" })}><Icon name="more-horiz" /></button>
       {#if moved}<span class="handle" data-handle aria-label={W.reorder} title={W.reorder}><Icon name="menu" /></span>{/if}
     </li>
   {/each}

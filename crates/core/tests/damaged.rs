@@ -42,7 +42,8 @@ fn scribble(path: &str, page: u64) {
 }
 
 fn aside(dir: &nori_testdir::TempDir) -> usize {
-    fs::read_dir(dir.path()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".damaged-")).count()
+    // The file itself: its log, kept as it was, goes aside beside it under the same name.
+    fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".damaged-") && !n.ends_with("-wal") && !n.ends_with("-shm")).count()
 }
 
 fn session(path: &str) -> Arc<Session> {

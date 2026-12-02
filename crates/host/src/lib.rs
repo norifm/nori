@@ -196,12 +196,22 @@ pub fn group_made(settings: &Settings, name: &str) -> String {
     id
 }
 
-/// Group `id` taking saved profile `member` as one more member, after its others.
+/// Group `id` taking saved profile `member` as one more member, after its others; what is in use stays
+/// in use.
 pub fn member_added(settings: &Settings, id: &str, member: &str) {
+    member_kept(settings, id, member, nori_core::settings::servers_member_added)
+}
+
+/// [`member_added`] for a profile just signed in to from the group's page: the group is in use then.
+pub fn member_signed_in(settings: &Settings, id: &str, member: &str) {
+    member_kept(settings, id, member, nori_core::settings::servers_member_signed_in)
+}
+
+fn member_kept(settings: &Settings, id: &str, member: &str, added: fn(nori_core::settings::ServerList, String, SavedServer) -> nori_core::settings::ServerList) {
     let mut prefs = settings.current().unwrap_or_default();
     let Some(saved) = prefs.servers.iter().find(|s| s.id == member).cloned() else { return };
     let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-    let list = nori_core::settings::servers_member_added(list, id.to_string(), saved);
+    let list = added(list, id.to_string(), saved);
     (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
     settings.put(prefs);
 }

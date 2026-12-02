@@ -66,6 +66,9 @@ export const href = <T extends string>(top: Plain<T>, arg = "") => (arg ? `#/${t
 export const itemHref = (top: ItemPage, id: string, kept: Kept) =>
   kept.mixed ? `#/${top}/${encodeURIComponent(id)}/~` : kept.source ? `#/${top}/${encodeURIComponent(id)}/${encodeURIComponent(kept.source)}` : `#/${top}/${encodeURIComponent(id)}`;
 
+/** What tells item `id` kept where `kept` says from another source's item of the same id. */
+export const itemKey = (id: string, kept: Kept) => `${id}\x1f${kept.mixed ? "~" : (kept.source ?? "")}`;
+
 /** Opens address `to`; from the full player it takes the player's step in the history, so Back from it comes
  * to where the player was opened. */
 function open(to: string) {

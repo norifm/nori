@@ -1,6 +1,8 @@
 // What the shell shows over the pages: a line of news, a menu, a question and the full player.
 
 import type { PlaylistChoice, ProfileIcon, SongAt } from "./types";
+import { failure } from "../errors";
+import { W } from "../words";
 
 /** A menu's line, or a bare glyph (`lit`: in the accent, a favorite's seal). One that switches a state (the seal)
  * `turns` into the line that switches it back, and the menu stays open. A profile's line leads with its
@@ -12,14 +14,15 @@ export type Pane = "lyrics" | "queue" | "devices";
  * its format ("FLAC 16/44.1"), said on the line of glyphs under it. */
 export type Head = { title: string; line?: string; cover?: string; glyphs?: Item[]; quality?: string };
 /** Where a menu opens: beside a button's box, or at the pointer (`point`, a box of no size). */
-export type Anchor = { left: number; top: number; right: number; bottom: number; point: boolean };
+export type Anchor = { left: number; top: number; right: number; bottom: number; point: boolean; /** The modal dialog the button is in: the page outside it takes no input, so its menu is drawn inside it. */ within?: HTMLDialogElement };
 /** A menu: `head` what it is about, `tools` bare glyphs on a line under it, then its rows in groups. */
 export type Menu = { head?: Head; tools: Item[]; groups: Item[][]; at: Anchor };
 
 /** Beside the button `e` came from. */
 export const beside = (e: MouseEvent): Anchor => {
-  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, point: false };
+  const button = e.currentTarget as HTMLElement;
+  const r = button.getBoundingClientRect();
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, point: false, within: button.closest<HTMLDialogElement>("dialog:modal") ?? undefined };
 };
 
 /** At the pointer, for a right click. */
@@ -27,6 +30,32 @@ export const pointer = (e: MouseEvent): Anchor => ({ left: e.clientX, top: e.cli
 
 class Ui {
   toast = $state("");
+  /** The profile in use did not open: its name and why, shown in place of the pages until it opens. */
+  unopened = $state.raw<{ name: string; reason: string } | null>(null);
+
+  /**
+   * Runs `open`, which opens a profile (`resume`, `profile_open`): true once it did, the shown failure gone.
+   * One whose profile did not open is shown as [unopened] instead: false. Any other failure goes on to the
+   * caller.
+   */
+  async opening(open: () => Promise<unknown>): Promise<boolean> {
+    try {
+      await open();
+      this.unopened = null;
+      return true;
+    } catch (err) {
+      if (!this.notOpened(err)) throw err;
+      return false;
+    }
+  }
+
+  /** Shows `err` as [unopened] when it says a profile did not open; whether it did. */
+  notOpened(err: unknown): boolean {
+    const said = failure(err);
+    if (said.unopened === undefined) return false;
+    this.unopened = { name: said.unopened, reason: W.unopened(err) };
+    return true;
+  }
   /** Moves on whenever a saved profile changes (added, renamed, removed, its icon), for what shows them. */
   profilesRev = $state(0);
   /** The menu open: on a wide window a popover beside what opened it; on a phone a menu with a head is a
@@ -38,7 +67,8 @@ class Ui {
   /** Joining someone's jam: the sheet asking for its link. */
   joining = $state(false);
   /** Adding `songs` to a playlist: where they can go (the core's `playlist_choices`), null while read. */
-  picking = $state.raw<{ songs: SongAt[]; choices: PlaylistChoice[] | null } | null>(null);
+  /** Songs being added to a playlist, the choices once read, and the profile they were read of. */
+  picking = $state.raw<{ songs: SongAt[]; choices: PlaylistChoice[] | null; profile: string | null } | null>(null);
   /** The full player, and what it shows beside the cover (on a phone: in its place). Open, it is a step in
    * the browser's history, so Back closes it rather than leaving the page under it. */
   #full = $state(false);

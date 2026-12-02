@@ -4,9 +4,10 @@
   // songs beside it (under it on a phone), then a row of albums, artists and playlists; with a kind picked,
   // all of it in place. A click on a song plays that song alone (a search's results are not an album).
   import { facts, read } from "../rpc";
-  import { reading } from "../state/library.svelte";
+  import { library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { songMenu } from "../state/menus";
+  import { sources } from "../state/sources.svelte";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
   import { forgetSearches, narrow, pick, remember, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
@@ -22,7 +23,7 @@
 
   let field = $state<HTMLInputElement>();
   // The route holds the query: typed here, in the top bar, or reached by a link or Back.
-  const page = reading("search", () => typed(route.arg));
+  const page = reading("search", () => "search", () => typed(route.arg));
   const v = $derived(search.view && search.view.state !== "blank" ? search.view : null);
   $effect(() => {
     if (v && v.state !== "asking") facts.searched = { query: v.query, artists: v.artists.length, albums: v.albums.length, songs: v.songs.length };
@@ -33,8 +34,11 @@
   let browse = $state.raw<{ genres: Genre[]; decades: Decade[] }>();
   $effect(() => {
     void route.visit;
+    // Another profile's tiles go as it opens; the new one's come.
+    const at = library.opened;
+    browse = undefined;
     void read<{ genres: Genre[]; decades: Decade[] }>({ kind: "browse" }).then(
-      (b) => (browse = b),
+      (b) => at === library.opened && (browse = b),
       () => {},
     );
   });
@@ -55,19 +59,19 @@
     switch (t.kind) {
       case "songs": {
         const s = view.songs[t.at];
-        return { name: s.title, line: s.artist, cover: s.cover, remote: !!s.isExternal, href: undefined, round: false };
+        return { name: s.title, line: s.artist, cover: s.cover, remote: !!s.isExternal, href: undefined, round: false, mark: sources.mark(s) };
       }
       case "albums": {
         const a = view.albums[t.at];
-        return { name: a.name, line: a.subtitle ?? a.artist, cover: a.cover, remote: !!a.isExternal, href: itemHref("album", a.id, a), round: false };
+        return { name: a.name, line: a.subtitle ?? a.artist, cover: a.cover, remote: !!a.isExternal, href: itemHref("album", a.id, a), round: false, mark: sources.mark(a) };
       }
       case "artists": {
         const a = view.artists[t.at];
-        return { name: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover, remote: !!a.isExternal, href: itemHref("artist", a.id, a), round: true };
+        return { name: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover, remote: !!a.isExternal, href: itemHref("artist", a.id, a), round: true, mark: sources.mark(a) };
       }
       case "playlists": {
         const p = view.playlists[t.at];
-        return { name: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover, remote: !!p.remote, href: itemHref("playlist", p.id, p), round: false };
+        return { name: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover, remote: !!p.remote, href: itemHref("playlist", p.id, p), round: false, mark: sources.mark(p) };
       }
     }
   }
@@ -137,7 +141,7 @@
               <SectionTitle title={W.topResult} />
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
               <div class="top" onclick={() => (c.href ? (remember(), (location.hash = c.href)) : playTop(v, t))} id="search-top">
-                <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? "user" : "music-note"} /></div>
+                <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? "user" : "music-note"} mark={c.mark} /></div>
                 <div class="words">
                   <span class="label">{W.topKind[t.kind]}</span>
                   <span class="title">{c.name}</span>
@@ -160,9 +164,9 @@
                 {#each songs as i (v.songs[i].key)}
                   {@const s = v.songs[i]}
                   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                  <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>
+                  <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s), searched: true }))}>
                     <button onclick={() => playOne(s)}>
-                      <span class="art"><Cover src={s.cover} radius="4px" /><Icon name="play-solid" /></span>
+                      <span class="art"><Cover src={s.cover} radius="4px" mark={sources.mark(s)} /><Icon name="play-solid" /></span>
                       <span class="words"><span class="title clip">{s.title}</span><span class="sub clip">{#if s.isExternal}<Icon name="cloud-download" />{/if}{s.artist}</span></span>
                       <span class="len">{W.time(s.duration * 1000)}</span>
                     </button>
@@ -175,7 +179,7 @@
       {/if}
       {#if items(v, "albums").length}<SectionTitle title={W.albums} /><Cards albums={items(v, "albums").map((i) => v.albums[i])} row />{/if}
       {#if items(v, "artists").length}<SectionTitle title={W.artists} /><div class="artists"><Cards artists={items(v, "artists").map((i) => v.artists[i])} row /></div>{/if}
-      {#if items(v, "playlists").length}<SectionTitle title={W.playlists} /><Cards playlists={items(v, "playlists").map((i) => v.playlists[i])} row />{/if}
+      {#if items(v, "playlists").length}<SectionTitle title={W.playlists} /><Cards playlists={items(v, "playlists").map((i) => v.playlists[i])} row profile={search.profile} />{/if}
     {:else if v.kind === "songs"}
       {#key v.query}<SongList songs={v.songs} kind="Search" id={v.query} one />{/key}
     {:else if v.kind === "albums"}
@@ -183,7 +187,7 @@
     {:else if v.kind === "artists"}
       <Cards artists={v.artists} />
     {:else}
-      <Cards playlists={v.playlists} />
+      <Cards playlists={v.playlists} profile={search.profile} />
     {/if}
   {/if}
 </Page>

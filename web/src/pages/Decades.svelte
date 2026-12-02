@@ -10,7 +10,7 @@
   import Lines from "../ui/Lines.svelte";
   import Page from "../ui/Page.svelte";
 
-  const page = reading("decades", () => read<{ decades: Decade[] }>({ kind: "decades" }).then((p) => p.decades ?? []));
+  const page = reading("decades", () => ({ kind: "decades" }), (asked) => read<{ decades: Decade[] }>(asked).then((p) => p.decades ?? []));
 </script>
 
 <Page title={W.librarySections.Decades} back narrow ready={!!page.data} error={page.error}>

@@ -147,6 +147,20 @@ impl SearchSession {
         self.local(core, view.query.clone(), limit).ok().flatten().unwrap_or(view)
     }
 
+    /// [`SearchSession::typed`] for a session that asks no server (it works offline): the index's answer
+    /// to the query is the whole answer.
+    pub fn typed_offline(&self, core: std::sync::Arc<Core>, text: String) -> SearchView {
+        let view = self.typed(text);
+        if view.query.is_empty() {
+            return view;
+        }
+        let limit = crate::browse::library_sizes().local_search;
+        let Ok(split) = core.local_search_split(view.query.clone(), limit) else { return self.failed(view.query.clone(), None).unwrap_or(view) };
+        let mut s = self.session.lock();
+        s.answer = Answer::Server(split);
+        s.view()
+    }
+
     /// [`SearchSession::ask`], a failure kept as the fallback `reason` words: the view to show, None when
     /// it is stale.
     pub async fn answer(&self, client: std::sync::Arc<crate::client::Client>, query: String, reason: fn(&crate::transport::NetError) -> String) -> Option<SearchView> {
@@ -234,6 +248,9 @@ pub(crate) mod tests {
         assert!(matches!(s.typed_with_index(indexed.clone(), "d".into()).answer, SearchShown::Asking { index: Some(_) }));
         let v = s.server("d".into(), SearchResult::default()).unwrap();
         assert_eq!(v.answer.result().map(|r| r.songs.len()), Some(1), "{:?}", v.answer);
+        // Offline the index's answer is the whole answer: nothing is left asking.
+        assert!(matches!(s.typed_offline(indexed.clone(), "dog".into()).answer, SearchShown::Found { result } if result.songs.len() == 1));
+        assert!(matches!(s.typed_offline(indexed, "cat".into()).answer, SearchShown::NothingFound));
 
         // Short queries are not remembered.
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();

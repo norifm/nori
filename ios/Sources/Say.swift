@@ -393,6 +393,16 @@ enum Say {
     static var lyricsFailed: String { L("Could not look up lyrics") }
     static var noServer: String { L("No profile yet") }
     static var noServerDetail: String { L("Add one in Settings → Profiles.") }
+    /// Why the profile in use did not open: its data could not be read (the core's word), or what was said.
+    static func unopened(kind: String, said: String) -> String {
+        switch kind {
+        case "storage": return L("Could not access the local database.")
+        case "repairing": return L("nori’s data is being repaired. Try again in a moment.")
+        case "noProvider": return L("This profile’s plugin isn’t installed here.")
+        default: return said
+        }
+    }
+    static var tryAgain: String { L("Try Again") }
     static var couldNotLoad: String { L("Could not load this page") }
     static var offline: String { L("You're offline") }
     static var offlineDetail: String { L("Connect to the internet to see this page. Downloaded songs still play.") }
@@ -849,7 +859,7 @@ enum Say {
     }
     static var leaveJam: String { L("Leave") }
     static var jamLeft: String { L("You left the jam") }
-    /// What repairing the app's damaged data did (`nori_ios_repair`), said once.
+    /// What repairing the app's damaged data did (`nori_ios_repair`), said until the user closes it.
     static func repaired(saved: Bool, lost: [String]) -> String {
         let done = saved ? L("nori found its data damaged and repaired it.") : L("nori can't save its data on this device; changes last until it closes.")
         if lost.isEmpty { return done }

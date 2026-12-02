@@ -25,11 +25,11 @@
   // managing them.
   import { ask } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
-  import { library } from "../state/library.svelte";
   import { remote } from "../state/remote.svelte";
   import { route } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
-  import type { Profile, Profiles } from "../state/types";
+  import { sources } from "../state/sources.svelte";
+  import type { Profile } from "../state/types";
   import { W } from "../words";
   import { folder } from "../state/folder.svelte";
   import AddProfile from "./AddProfile.svelte";
@@ -47,12 +47,7 @@
   });
   const on = (...t: string[]) => t.includes(route.from);
 
-  let profiles = $state.raw<Profiles | null>(null);
-  $effect(() => {
-    void ui.profilesRev;
-    void library.rev;
-    void ask<string>("profiles").then((p) => (profiles = JSON.parse(p) as Profiles));
-  });
+  const profiles = $derived(sources.profiles);
   const inUse = $derived(profiles?.list.find((p) => p.on));
   /** A profile being added. */
   let adding = $state(false);
@@ -77,8 +72,7 @@
       chosen: p.on,
       run: async () => {
         if (p.on) return;
-        await ask("profile_open", p.id);
-        opened();
+        if (await ui.opening(() => ask("profile_open", p.id))) opened();
       },
     }));
     const manage = [

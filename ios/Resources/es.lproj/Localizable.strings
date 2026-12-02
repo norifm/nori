@@ -114,6 +114,7 @@
 "Copy songs to nori in Finder or iTunes: they show up here." = "Las canciones que copies a nori desde Finder o iTunes aparecerán aquí.";
 "Copy this iPod's code to your other device, or paste its pairing link here. Paired devices play and control each other on this network." = "Copia el código de este iPod al otro dispositivo o pega aquí su enlace de vinculación. Los dispositivos vinculados pueden reproducir música y controlarse entre sí en esta red.";
 "Could not access the database." = "No se pudo acceder a la base de datos.";
+"Could not access the local database." = "No se pudo acceder a la base de datos local.";
 "Could not add to the playlist" = "No se puede añadir a la lista";
 "Could not apply the sound curve" = "No se pudo aplicar la curva de sonido";
 "Could not change the favorite" = "No se pudo cambiar el favorito";
@@ -518,6 +519,7 @@
 "This playlist is read-only for your account." = "Esta lista es de solo lectura para tu cuenta.";
 "This profile" = "Este perfil";
 "This profile doesn't pair: devices signed in to one server find each other." = "Este perfil no se puede vincular. Los dispositivos conectados al mismo servidor se detectan entre sí.";
+"This profile’s plugin isn’t installed here." = "El complemento de este perfil no está instalado aquí.";
 "This server does not support the nori jam relay." = "Este servidor no admite Jams remotas de nori.";
 "This server doesn't let guests listen along. You can still ask for songs." = "Este servidor no deja que los invitados escuchen. Todavía puedes pedir canciones.";
 "This server is set to Wi-Fi only." = "Este servidor está establecido en Wi-Fi solamente.";
@@ -537,6 +539,7 @@
 "Track" = "Pista";
 "Treble boost" = "Refuerzo de agudos";
 "Treble cut" = "Reducción de agudos";
+"Try Again" = "Otra vez.";
 "Tuesdays" = "martes";
 "Tune the sound for these headphones?" = "¿Ajustar el sonido para estos auriculares?";
 "Undo" = "Deshacer";
@@ -595,6 +598,7 @@
 "nori found its data damaged and repaired it." = "nori encontró sus datos dañados y los reparó.";
 "nori is and always will be free." = "nori es gratis y siempre lo será.";
 "nori is free software" = "nori es software libre";
+"nori’s data is being repaired. Try again in a moment." = "Se están reparando los datos de nori. Inténtalo de nuevo en un momento.";
 "not nearby · seen %lld days ago" = "no cerca · visto hace %lld días";
 "not nearby · seen today" = "no cerca · visto hoy";
 "not nearby · seen yesterday" = "no cerca · visto ayer";

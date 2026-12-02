@@ -1165,7 +1165,7 @@ impl PerfWatch {
     fn disk_words(&self, id: &str) -> String {
         let key = ItemKey::from_text(id);
         let Some(target) = self.current.get().and_then(|c| c.resolve_now(&key)) else { return format!("{id}: no server to resolve it") };
-        if target.key == nori_core::stream::download_key(key) {
+        if self.current.get().is_some_and(|c| target.key == c.core().download_key(&key)) {
             return format!("{id}: downloaded");
         }
         cache_words(&self.bridge, &target.key, |j| j.disk).unwrap_or_else(|| format!("{}: Kotlin could not be asked", target.key))
@@ -1268,7 +1268,7 @@ impl Library for AndroidLibrary {
         }
         let song = self.queue.song(id);
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
-        // Format hint from a transcoded stream's key; a download (`dl:<id>`) may be transcoded too, so its
+        // Format hint from a transcoded stream's key; a download (`dl:<name>`) may be transcoded too, so its
         // file is sniffed instead.
         let client = self.current.get().ok_or("no server to play from")?;
         if let Some(file) = client.file_of(id) {
@@ -1276,7 +1276,7 @@ impl Library for AndroidLibrary {
             return Ok(Located { hint: Some(file.extension()), source: Source::Opened(Arc::new(move || file.open())), duration_ms, estimated: false, from_second: None });
         }
         let target = client.resolve_now(id).ok_or("a song of a source the profile does not have")?;
-        let download = target.key == nori_core::stream::download_key(id.clone());
+        let download = target.key == client.core().download_key(id);
         // A finished download is read from its files, not copied into memory.
         if let Some(files) = download.then(|| cache_files(&self.bridge, &target.key, |j| j.downloaded)).flatten() {
             log(&format!("{id} opens from its download's {} files", files.len()));
@@ -1319,8 +1319,9 @@ impl Library for AndroidLibrary {
         if is_radio(&id.id) {
             return;
         }
-        let Some(target) = self.current.get().and_then(|c| c.resolve_now(id)) else { return };
-        if target.key == nori_core::stream::download_key(id.clone()) {
+        let Some(client) = self.current.get() else { return };
+        let Some(target) = client.resolve_now(id) else { return };
+        if target.key == client.core().download_key(id) {
             return;
         }
         let said = cache_words(&self.bridge, &target.key, |j| j.forget).unwrap_or_else(|| "Kotlin could not be asked".into());

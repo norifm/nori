@@ -74,6 +74,13 @@ export function onRestart(f: () => void) {
   restarted.push(f);
 }
 
+const unopened: ((failure: RpcError) => void)[] = [];
+
+/** `f` hears that a worker taking over could not open the profile (`failure.unopened`); that worker stays. */
+export function onUnopened(f: (failure: RpcError) => void) {
+  unopened.push(f);
+}
+
 /** Who waits for every call to be answered. */
 const quiet: (() => void)[] = [];
 
@@ -149,13 +156,13 @@ export async function read<T = Record<string, unknown>>(ask_: Record<string, unk
   return JSON.parse(await ask<string>("read", JSON.stringify(ask_)));
 }
 
-/** The files of a local profile's folder as last handed (`handFolder`), with the profile's id: every
- * worker that takes over is handed them too, before it opens the profile. */
-let folderFiles: [string, unknown[]] | undefined;
+/** The files of each local profile's folder as last handed (`handFolder`), by the profile's id: every
+ * worker that takes over is handed them all too, before it opens the profile. */
+const folderFiles = new Map<string, unknown[]>();
 
 /** Hands the worker the files of the folder local profile `id` reads (crates/web files.rs). */
 export async function handFolder(id: string, files: unknown[]) {
-  folderFiles = [id, files];
+  folderFiles.set(id, files);
   await ask("local_files", id, files);
 }
 
@@ -171,8 +178,14 @@ async function replace(b: Build, answered: boolean) {
   worker.terminate();
   try {
     await start(b);
-    if (folderFiles) await send("local_files", folderFiles);
-    await send("resume", []);
+    for (const handed of folderFiles) await send("local_files", handed);
+    try {
+      await send("resume", []);
+    } catch (e) {
+      // The profile did not open here: this worker stays, for Try Again to ask it, and the page says why.
+      if (!(e instanceof RpcError && e.failure.unopened !== undefined)) throw e;
+      unopened.forEach((f) => f(e));
+    }
     if (sound && b.kind === "player") await connectSound(sound());
   } catch (e) {
     worker.terminate();

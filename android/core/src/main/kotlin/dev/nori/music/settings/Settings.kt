@@ -96,6 +96,10 @@ class Settings(private val context: Context) {
     /** [core] as the equalizer's doors take it ([SoundEdit]), for the process's life. */
     internal val handle = core.uniffiCloneHandle()
 
+    private val _repair = MutableStateFlow<dev.nori.music.ffi.db.Repair?>(null)
+    /** What repairing the app's damaged data did, until the user has closed it ([repairSaid]); null when nothing was repaired. */
+    val repair: StateFlow<dev.nori.music.ffi.db.Repair?> = _repair
+
     private val state = MutableStateFlow(load())
 
     /** The settings as the user set them, which the settings screens show and edits start from. */
@@ -234,8 +238,20 @@ class Settings(private val context: Context) {
         if (effect != 0u) _effects.tryEmit(effect.toInt())
     }
 
-    /** The settings as kept. The client certificates no profile uses go now, before a form can import one. */
+    /** The settings as kept. The client certificates no saved profile uses go now, before a form can import one. */
     private fun load(): StoredPrefs = core.open(java.io.File(context.filesDir, dbFileName()).path).also {
-        dev.nori.music.ffi.cert.forgetUnusedClientCerts(context.filesDir.path, it.servers)
+        core.savedServers()?.let { servers -> dev.nori.music.ffi.cert.forgetUnusedClientCerts(context.filesDir.path, servers) }
+        repairAsked()
+    }
+
+    /** Reads [repair] again: a profile's core that opened can have had the database repaired. Not on the main thread. */
+    fun repairAsked() {
+        _repair.value = core.repair()
+    }
+
+    /** The user closed what [repair] said: it is not said again. Not on the main thread. */
+    fun repairSaid() {
+        _repair.value = null
+        core.repairSaid()
     }
 }

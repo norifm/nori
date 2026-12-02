@@ -10,9 +10,44 @@ pub enum CoreError {
     Parse { reason: String },
     #[error("database: {reason}")]
     Db { reason: String },
+    /// Another process is repairing the database: it opens in a moment, as it is.
+    #[error("{}", REPAIRING)]
+    Repairing,
+    /// Profiles of `kind` have no provider here: their plugin is not installed, or not on.
+    #[error("no provider here for {kind}")]
+    NoProvider { kind: String },
     /// A smart playlist definition that does not read: where in its JSON (`match.rules[0].value`), and what.
     #[error("smart playlist {path}: {problem}")]
     Smart { path: String, problem: SmartProblem },
+}
+
+/// What SQLite is told while another process repairs the database file (nori-db's repair), and what
+/// [`CoreError::Repairing`] says.
+pub const REPAIRING: &str = "another process repairs the database";
+
+/// Why a profile did not open, as far as the core can name it: a client words each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unopened {
+    /// Its rows can't be read.
+    Storage,
+    /// Another process is repairing the database.
+    Repairing,
+    /// Its kind's provider (a plugin) is not here.
+    NoProvider,
+    /// Anything else: what was said is all there is.
+    Other,
+}
+
+impl CoreError {
+    /// Why a profile whose open failed with this did not open.
+    pub fn unopened(&self) -> Unopened {
+        match self {
+            CoreError::Db { .. } => Unopened::Storage,
+            CoreError::Repairing => Unopened::Repairing,
+            CoreError::NoProvider { .. } => Unopened::NoProvider,
+            CoreError::Api { .. } | CoreError::Parse { .. } | CoreError::Smart { .. } => Unopened::Other,
+        }
+    }
 }
 
 /// What is wrong with a smart playlist definition.
@@ -97,7 +132,10 @@ pub fn sqlite_reason(error: &rusqlite::Error) -> String {
 
 impl From<rusqlite::Error> for CoreError {
     fn from(e: rusqlite::Error) -> Self {
-        CoreError::Db { reason: sqlite_reason(&e) }
+        match &e {
+            rusqlite::Error::SqliteFailure(_, Some(said)) if said == REPAIRING => CoreError::Repairing,
+            _ => CoreError::Db { reason: sqlite_reason(&e) },
+        }
     }
 }
 
@@ -119,6 +157,23 @@ mod tests {
         ] {
             let e = rusqlite::Error::SqliteFailure(ffi::Error::new(code), Some("private values".into()));
             assert_eq!(CoreError::from(e).to_string(), format!("database: {reason} (SQLite {code})"));
+        }
+    }
+
+    /// Why an open failed, as a client words it: a database that can't be read, one another process is
+    /// repairing (only by what the repair tells SQLite), a provider that isn't here, and the rest.
+    #[test]
+    fn an_open_failure_names_its_kind() {
+        let sqlite = |code, said: &str| CoreError::from(rusqlite::Error::SqliteFailure(ffi::Error::new(code), Some(said.into())));
+        let cases = [
+            (sqlite(ffi::SQLITE_IOERR, "disk I/O error"), Unopened::Storage),
+            (sqlite(ffi::SQLITE_BUSY, REPAIRING), Unopened::Repairing),
+            (sqlite(ffi::SQLITE_BUSY, "database is locked"), Unopened::Storage),
+            (CoreError::NoProvider { kind: "fm.nori.missing".into() }, Unopened::NoProvider),
+            (CoreError::Api { code: 40, reason: "wrong password".into() }, Unopened::Other),
+        ];
+        for (e, kind) in cases {
+            assert_eq!(e.unopened(), kind, "{e}");
         }
     }
 

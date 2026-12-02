@@ -32,7 +32,8 @@ import kotlinx.coroutines.withContext
 class OfflineBridge(
     context: Context,
     private val player: Player,
-    private val core: () -> dev.nori.music.ffi.Core,
+    /** The core when the profile is open, else null: [take] is asked on the main thread. */
+    private val core: () -> dev.nori.music.ffi.Core?,
     private val client: () -> dev.nori.music.ffi.Client,
     private val session: dev.nori.music.ffi.queue.Session,
     private val scope: CoroutineScope,
@@ -45,9 +46,10 @@ class OfflineBridge(
     /**
      * A song the network would not bring, the core having said the failure is the bridge's: what happens
      * is the core's (`Core::bridge_take`: a download still queued plays, else a bridge starts, else the
-     * song is skipped or the music stops), done here to the player. Whether the music goes on.
+     * song is skipped or the music stops), done here to the player. Whether the music goes on; it stops
+     * while the profile is not open.
      */
-    fun take(): Boolean = when (val t = runCatching { core().bridgeTake() }.getOrNull()) {
+    fun take(): Boolean = when (val t = runCatching { core()?.bridgeTake() }.getOrNull()) {
         is BridgeTake.Jump -> {
             player.seekTo(t.index.toInt(), C.TIME_UNSET)
             player.prepare()

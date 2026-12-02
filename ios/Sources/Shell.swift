@@ -723,12 +723,17 @@ final class SearchPage: PageController, UISearchBarDelegate {
 final class EmptyState: UIView {
     private let heading = label(Fonts.title(22, .title2), Theme.label, lines: 0)
     private let line = label(Fonts.font(15), Theme.secondary, lines: 0)
+    /// The one step that changes what it says (Try Again), when there is one.
+    private let step = PillButton("", nil)
+    private var stepRun: (() -> Void)?
 
     init(title: String, detail: String) {
         super.init(frame: .zero)
         heading.textAlignment = .center
         line.textAlignment = .center
-        let stack = UIStackView(arrangedSubviews: [heading, line])
+        step.isHidden = true
+        step.addAction { [weak self] in self?.stepRun?() }
+        let stack = UIStackView(arrangedSubviews: [heading, line, step])
         stack.axis = .vertical
         stack.alignment = .fill
         stack.spacing = 6
@@ -745,10 +750,14 @@ final class EmptyState: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func set(title: String, detail: String) {
+    /// What it says, and the step under it (its words and what it does), if any.
+    func set(title: String, detail: String, step: (String, () -> Void)? = nil) {
         heading.text = title
         line.text = detail
         line.isHidden = detail.isEmpty
+        self.step.set(step?.0 ?? "", nil)
+        self.step.isHidden = step == nil
+        stepRun = step?.1
     }
 }
 

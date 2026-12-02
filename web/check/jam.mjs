@@ -11,12 +11,14 @@
 // the guest's pick arrives as a request, the host accepts it, and it lands in the host's queue; the
 // guest listens along and hears music; the host ends the jam and the guest is back on its own profile.
 import puppeteer from "puppeteer-core";
+import { chrome } from "./chrome.mjs";
+import { album } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:8081/";
 const only = process.argv[3]?.split(",");
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  executablePath: chrome(),
   headless: "new",
   args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"],
 });
@@ -54,10 +56,10 @@ const host = await open("host");
 const guest = await open("guest");
 
 // The host plays an album with a click (the sound card needs it).
-const album = await host.evaluate(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 }))).albums.find((a) => a.name === "Second Wind").id);
+const played = await album(host, "Second Wind", "Alpha Waves");
 // A click starts the sound only in the tab in front.
 await host.bringToFront();
-await host.evaluate((id) => (location.hash = `#/album/${id}`), album);
+await host.evaluate((id) => (location.hash = `#/album/${id}`), played.id);
 await host.waitForSelector(".songs li .play");
 await (await host.$$(".songs li .play"))[0].click();
 await until(host, async () => ((await window.nori.heard?.())?.seconds ?? 0) > 1).catch(async (e) => {
@@ -141,12 +143,9 @@ if (!only || only.includes("jam")) {
   await until(host, async () => JSON.parse(await window.ask("jam")).members.length >= 2);
   report.members = (await json(host, "jam")).members.map((m) => `${m.name}:${m.role}`);
 
-  // The guest picks a song: a request the host accepts, which lands in the host's queue.
-  const pick = await guest.evaluate(async () => {
-    const albums = JSON.parse(await window.ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 }))).albums;
-    const songs = JSON.parse(await window.ask("read", JSON.stringify({ kind: "album", id: albums.find((a) => a.name === "Blue Hour").id }))).songs;
-    return songs[0];
-  });
+  // The guest picks a song of another album: a request the host accepts, which lands in the host's queue.
+  const other = await album(guest, "Far Side", "Nori E2E Two");
+  const pick = await guest.evaluate(async (id) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "album", id }))).songs[0], other.id);
   await ask(guest, "enqueue", JSON.stringify([pick]), true);
   await until(host, async () => JSON.parse(await window.ask("jam")).pending.length > 0);
   // The host sees it over its queue and accepts it there.
@@ -177,6 +176,13 @@ if (!only || only.includes("jam")) {
   await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest !== true, null, 60000);
   report.ended = { guestProfile: (await json(guest, "profiles")).list.find((p) => p.on) ?? null };
   expect(!(await json(guest, "jam"))?.guest, "the guest leaves when the host ends the jam");
+}
+
+// Nothing left playing: the relay keeps a closed browser as a device of the account for a while, and a
+// browser opened meanwhile (shots.mjs) would follow its playback there.
+for (const page of [host, guest]) {
+  if ((await json(page, "now")).state === "Playing") await ask(page, "pause");
+  await until(page, async () => JSON.parse(await window.ask("now")).state !== "Playing", null, 15000);
 }
 
 report.failures = failures;

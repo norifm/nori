@@ -63,6 +63,8 @@ nori-look = { path = "../look" }
 nori-remote = { path = "../remote" }
 # tests/core.rs: a transport for the core that is never asked.
 async-trait = "0.1"
+# tests/sources.rs: a database as an earlier release left it.
+rusqlite = { version = "0.40", features = ["bundled"] }
 # tests/perf_bench.rs: the process's CPU time.
 libc = "0.2"
 

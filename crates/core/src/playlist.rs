@@ -1,5 +1,7 @@
 //! Core and client calls on the queue: saving it locally and pushing it to the server. The queue is nori-queue's.
 
+use std::sync::Arc;
+
 use crate::client::{Client, NetResult};
 use crate::Core;
 
@@ -9,12 +11,25 @@ pub use nori_queue::playlist::*;
 impl Core {
     /// Saves the queue, its shuffle order, repeat mode, the songs' marks and origin page for the next start.
     pub fn playlist_save(&self, position_ms: u64) -> crate::Result<()> {
+        self.queue_keep(self.queue_now(), position_ms)
+    }
+
+    /// The queue as it is now, in one look at the session and with no database: saved later on another
+    /// thread ([`Core::queue_keep`]), it is this queue whatever the session holds by then.
+    pub fn queue_now(&self) -> Arc<crate::queue::QueueTaken> {
         let (ids, index, order, repeat, hands) = self.session.playlist(|p| {
             let order = p.shuffle_order().map(|o| o.iter().map(|&i| i as u32).collect());
             (p.ids().to_vec(), p.current().unwrap_or(0) as u32, order, p.repeat(), (0..p.len()).map(|i| p.hand(i)).collect())
         });
+        let songs = self.session.store(|s| ids.iter().map(|id| s.songs.get(id).filter(|_| !crate::queue::is_radio(&id.id)).map(|(song, _)| song.clone())).collect());
         let now = crate::queue::Kept { ids, order, repeat, hands, origin: self.session.origin() };
-        self.queue_save(now, index, position_ms)
+        Arc::new(crate::queue::QueueTaken { now, index, songs })
+    }
+
+    /// Saves `queue`, taken by [`Core::queue_now`], as this profile's queue for the next start, at
+    /// `position_ms` in its song.
+    pub fn queue_keep(&self, queue: Arc<crate::queue::QueueTaken>, position_ms: u64) -> crate::Result<()> {
+        self.queue_save(&queue, position_ms)
     }
 }
 
@@ -106,6 +121,24 @@ pub(crate) mod tests {
             let q = core.load_queue().unwrap();
             assert_eq!((q.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), q.index), (vec!["rk1", "rk2"], 0), "rk1 stays current");
         }
+    }
+
+    /// A queue taken in one look is saved as it was then, though the session moved on to another queue
+    /// (another profile's taken up, or none) before the save ran.
+    #[test]
+    fn a_queue_taken_is_saved_as_it_was_taken() {
+        let core = core(&["t1", "t2"], 1);
+        core.session.register(["t1", "t2", "u1"].map(|id| crate::Song { id: id.into(), ..Default::default() }).to_vec());
+        let taken = core.queue_now();
+        core.session.set(vec![ItemKey::own("u1")], Some(0), false, None);
+        core.queue_keep(taken, 500).unwrap();
+        let q = core.load_queue().unwrap();
+        assert_eq!((q.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), q.index, q.position_ms), (vec!["t1", "t2"], 1, 500));
+        core.session.set(Vec::new(), None, false, None);
+        let emptied = core.queue_now();
+        core.session.set(vec![ItemKey::own("u1")], Some(0), false, None);
+        core.queue_keep(emptied, 0).unwrap();
+        assert!(core.load_queue().unwrap().songs.is_empty(), "the queue as taken, emptied");
     }
 
     #[test]

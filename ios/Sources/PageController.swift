@@ -175,7 +175,7 @@ class PageController: TablePage {
         }
         guard Core.shared.isOpen else {
             finishRefresh()
-            showEmpty(Say.noServer, Say.noServerDetail)
+            showClosed()
             return
         }
         read(kind, arg)
@@ -228,7 +228,7 @@ class PageController: TablePage {
     func took(_ a: PageAnswer, appending: Bool) {
         finishRefresh()
         if a.raw["closed"] != nil {
-            showEmpty(Say.noServer, Say.noServerDetail)
+            showClosed()
             dropSketch()
             return
         }
@@ -478,11 +478,17 @@ class PageController: TablePage {
         return (given != nil || PageController.grids.contains(kind)) && s.key != "artistRow" ? .grid : .shelf
     }
 
-    private func showEmpty(_ title: String, _ detail: String) {
+    private func showEmpty(_ title: String, _ detail: String, step: (String, () -> Void)? = nil) {
         rows = []
         tableView.reloadData()
-        empty.set(title: title, detail: detail)
+        empty.set(title: title, detail: detail, step: step)
         empty.isHidden = false
+    }
+
+    /// No session is open: the profile in use that did not open, with Try Again, or else none saved yet.
+    private func showClosed() {
+        guard let u = Core.shared.unopened else { return showEmpty(Say.noServer, Say.noServerDetail) }
+        showEmpty(u.name, u.reason, step: (Say.tryAgain, { Core.shared.retryOpen() }))
     }
 
     /// The core's word on this page's Play and Shuffle against the queue now (`nori_ios_hero`).

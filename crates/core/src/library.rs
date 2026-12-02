@@ -42,24 +42,74 @@ impl Client {
     /// they were when queued, sealed or unsealed elsewhere since, which a list kept by the session before
     /// may not show yet. A source whose list is not known to be whole
     /// ([`crate::providers::Provider::lists_all_favorites`]) only seals. `marked` is told once a source
-    /// answered: the seals read again. A source that can't be reached leaves its songs as queued.
+    /// answered: the seals read again. A source that can't be reached leaves its songs as queued, until
+    /// [`Client::queue_favourites_missed`] asks it again.
     pub async fn queue_favourites(self: Arc<Self>, marked: Arc<dyn StarsShown>) {
         let own = (!self.core.is_group()).then(|| (None, self.clone()));
         let sources = own.into_iter().chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
+        self.favourites_asked(sources.filter(|(_, c)| c.core.rules().stars).collect(), marked).await
+    }
+
+    /// [`Client::queue_favourites`] of the sources it could not reach, asked as the network comes back:
+    /// each is asked once more, and nothing is asked when all had answered. One still being asked as it
+    /// comes back is asked again if that ask fails ([`FavouritesMissed::comebacks`]).
+    pub async fn queue_favourites_missed(self: Arc<Self>, marked: Arc<dyn StarsShown>) {
+        let missed = {
+            let mut m = self.favourites_missed.lock();
+            m.comebacks += 1;
+            std::mem::take(&mut m.sources)
+        };
+        let sources = missed.into_iter().filter_map(|source| Some((source.clone(), self.in_source(&source).ok()?))).collect();
+        self.favourites_asked(sources, marked).await
+    }
+}
+
+/// The sources the restored queue's seals still wait for, and how often the network came back
+/// ([`Client::queue_favourites_missed`]): an ask that fails after a comeback it was sent before may have
+/// been sent while the network was down, so it is made once more then rather than waiting for the next.
+#[derive(Default)]
+pub(crate) struct FavouritesMissed {
+    sources: Vec<Option<String>>,
+    comebacks: u64,
+}
+
+impl Client {
+    /// Asks each of `sources` for its favourites and corrects its queued songs by them; one that can't be
+    /// reached is asked once more when the network came back while it was asked, else kept for
+    /// [`Client::queue_favourites_missed`]. `marked` is told once one answered.
+    async fn favourites_asked(&self, sources: Vec<(Option<String>, Arc<Client>)>, marked: Arc<dyn StarsShown>) {
         let mut listed = false;
-        for (source, c) in sources.filter(|(_, c)| c.core.rules().stars) {
-            match c.refresh(Read::StarredItems, None, None).await {
-                Ok(_) => {
-                    self.core.correct_queued(&source, &c.core, c.core.provider().lists_all_favorites());
-                    listed = true;
+        let mut asking = sources;
+        for last in [false, true] {
+            let mut again = Vec::new();
+            for (source, c) in asking {
+                let sent = self.favourites_missed.lock().comebacks;
+                match c.refresh(Read::StarredItems, None, None).await {
+                    Ok(_) => {
+                        self.core.correct_queued(&source, &c.core, c.core.provider().lists_all_favorites());
+                        listed = true;
+                    }
+                    Err(e) => {
+                        crate::alog::info(&format!("queue favourites of {}: {e}", source.as_deref().unwrap_or("the profile")));
+                        let mut missed = self.favourites_missed.lock();
+                        if !last && missed.comebacks != sent {
+                            again.push((source, c));
+                        } else {
+                            missed.sources.push(source);
+                        }
+                    }
                 }
-                Err(e) => crate::alog::info(&format!("queue favourites of {}: {e}", source.as_deref().unwrap_or("the profile"))),
             }
+            asking = again;
         }
         if listed {
             marked.moved();
         }
     }
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Client {
 
     /// Hands the cached starred songs (with session marks) to the mixes; the cached half of the read. A
     /// group's are its members', each one's kept page merged.

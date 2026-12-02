@@ -623,8 +623,8 @@ fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Opti
     let index = core.index_size().unwrap_or_default();
     // Every profile's: they share this computer's download folder.
     let listed = core.downloads_by_profile().unwrap_or_default();
-    let all_download_songs = listed.iter().map(|p| p.ids.len() as u32).sum();
-    let download_profiles: Vec<(String, i64)> = listed.into_iter().map(|p| { let b = store.map_or(0, |s| s.download_bytes_of(&p.ids)) as i64; (p.profile, b) }).collect();
+    let all_download_songs = listed.iter().map(|p| p.files.len() as u32).sum();
+    let download_profiles: Vec<(String, i64)> = listed.into_iter().map(|p| { let b = store.map_or(0, |s| s.download_bytes_of(&p.files)) as i64; (p.profile, b) }).collect();
     let folders = match (!offline).then(|| block_on(client.read_now(Read::MusicFolders))) {
         Some(Ok(Page::Folders { v })) => v,
         _ => Vec::new(),

@@ -54,6 +54,18 @@ fn net_error(e: NetError) -> JsValue {
     error_value(net_failure(&e))
 }
 
+/// Saved `profile` did not open, for `why` (the core's kind: `storage`, `repairing`, `noProvider`, else
+/// `other` with what was `said`). The page shows it, named, with Try Again and the other profiles.
+fn unopened(profile: &SavedServer, why: nori_core::Unopened, said: impl std::fmt::Display) -> JsValue {
+    let kind = match why {
+        nori_core::Unopened::Storage => "storage",
+        nori_core::Unopened::Repairing => "repairing",
+        nori_core::Unopened::NoProvider => "noProvider",
+        nori_core::Unopened::Other => "other",
+    };
+    error_value(json!({ "kind": kind, "detail": said.to_string(), "unopened": nori_core::settings::label(&profile.name, &profile.url) }))
+}
+
 fn error_value(value: Value) -> JsValue {
     js_sys::JSON::parse(&value.to_string()).expect("serialized JSON")
 }
@@ -212,7 +224,7 @@ impl Nori {
         self.may_change()?;
         let form = SavedServer { id, kind: nori_core::settings::ServerKind::Local, name, ..Default::default() };
         let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(net_error)?;
-        self.member_joined(&to, profile)
+        self.member_joined(&to, profile, nori_core::settings::servers_member_signed_in)
     }
 
     /// Signs in to `url` and keeps the new profile as a member of group `to`.
@@ -220,14 +232,16 @@ impl Nori {
         self.may_change()?;
         let form = SavedServer { id: nori_core::settings::new_server_id(), name: user.clone(), url, user, password, ..Default::default() };
         let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form).await.map_err(net_error)?;
-        self.member_joined(&to, profile)
+        self.member_joined(&to, profile, nori_core::settings::servers_member_signed_in)
     }
 
-    /// Keeps `member` as a member of group `to`; the group, in use, opens again with it.
-    fn member_joined(&self, to: &str, member: SavedServer) -> Result<(), JsValue> {
+    /// Keeps `member` as a member of group `to`, `added` the core's rule for one picked
+    /// (`servers_member_added`) or just signed in to (`servers_member_signed_in`); the group, in use, opens
+    /// again with it.
+    fn member_joined(&self, to: &str, member: SavedServer, added: fn(nori_core::settings::ServerList, String, SavedServer) -> nori_core::settings::ServerList) -> Result<(), JsValue> {
         let mut prefs = self.app.settings.current().unwrap_or_default();
         let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-        let next = nori_core::settings::servers_member_added(list, to.to_string(), member);
+        let next = added(list, to.to_string(), member);
         (prefs.servers, prefs.active_server_id) = (next.servers, next.active_server_id);
         self.app.settings.put(prefs);
         self.reopened(to)
@@ -274,7 +288,20 @@ impl Nori {
         let prefs = self.app.settings.current().unwrap_or_default();
         let profile = prefs.servers.iter().find(|p| p.id == id).cloned().ok_or_else(|| error("no such profile"))?;
         let row = |p: &SavedServer| profile_row(p, "");
-        let members: Vec<Value> = nori_core::settings::group_members(prefs.servers.clone(), profile.clone()).iter().map(row).collect();
+        let saved = nori_core::settings::group_members(prefs.servers.clone(), profile.clone());
+        // A member's row: `called` what it is called among them ("" its provider's name), `under` the line
+        // under that, `noUser` when that line is its provider's words for no account.
+        let member = |p: &SavedServer| {
+            let mut v = row(p);
+            v["called"] = Value::String(nori_core::settings::member_label(saved.clone(), p.clone()));
+            match nori_core::settings::member_under(saved.clone(), p.clone()) {
+                nori_core::settings::MemberUnder::Text { text } => v["under"] = Value::String(text),
+                nori_core::settings::MemberUnder::NoUser => v["noUser"] = Value::Bool(true),
+                nori_core::settings::MemberUnder::Nothing => {}
+            }
+            v
+        };
+        let members: Vec<Value> = saved.iter().map(member).collect();
         let offered: Vec<Value> = if profile.is_group() { nori_core::providers::members_offered(prefs.servers.clone(), profile.clone()).iter().map(row).collect() } else { Vec::new() };
         Ok(json!({ "profile": row(&profile), "members": members, "offered": offered }).to_string())
     }
@@ -305,7 +332,7 @@ impl Nori {
     pub fn member_add(&self, id: String, member: String) -> Result<(), JsValue> {
         self.may_change()?;
         let member = self.saved(&member)?;
-        self.member_joined(&id, member)
+        self.member_joined(&id, member, nori_core::settings::servers_member_added)
     }
 
     /// Group `id`'s member `member` moved `by` places (-1 earlier, +1 later).
@@ -379,15 +406,17 @@ impl Nori {
     }
 
     /// Removes saved profile `id` and its rows in the database; removing the one open opens the next
-    /// (`settings::servers_removed`). Whether a profile is open after: false when none is left, and the
-    /// next start signs in.
-    pub fn profile_remove(&self, id: String) -> Result<bool, JsValue> {
-        use nori_core::settings::{servers_removed, ServerList};
+    /// (`settings::servers_removed`), and removing a member of the group open opens the group again
+    /// without it (`settings::in_use_remade`). What is open after: "None" when no profile is left (the
+    /// next start signs in), "Opened" for a profile opened by the removal, "Same" for the one open before.
+    pub fn profile_remove(&self, id: String) -> Result<String, JsValue> {
+        use nori_core::settings::{in_use_remade, servers_removed, ServerList};
         self.may_change()?;
         let mut prefs = self.app.settings.current().unwrap_or_default();
         let was_open = prefs.active_server_id == id;
         let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-        let left = servers_removed(list, id.clone());
+        let left = servers_removed(list.clone(), id.clone());
+        let remade = in_use_remade(list, left.clone());
         (prefs.servers, prefs.active_server_id) = (left.servers, left.active_server_id);
         let next = prefs.active_server().cloned();
         self.app.settings.put(prefs);
@@ -396,8 +425,9 @@ impl Nori {
         }
         nori_core::db::db_forget_server(db(), id).map_err(error)?;
         match next {
-            Some(p) if was_open => self.enter(p).map(|_| true),
-            _ => Ok(next.is_some()),
+            Some(p) if remade => self.enter(p).map(|_| "Opened".into()),
+            Some(_) => Ok("Same".into()),
+            None => Ok("None".into()),
         }
     }
 
@@ -420,6 +450,13 @@ impl Nori {
         } else {
             Err(error("a jam's guest changes no profile"))
         }
+    }
+
+    /// Profile `profile` opening: only its folder and its members' stay handed.
+    fn opening(&self, profile: &SavedServer) {
+        let servers = self.app.settings.prefs(|p| p.servers.clone());
+        let ids: Vec<String> = std::iter::once(profile.id.clone()).chain(nori_core::settings::group_members(servers, profile.clone()).into_iter().map(|m| m.id)).collect();
+        self.files.opened(&ids);
     }
 
     fn saved(&self, id: &str) -> Result<SavedServer, JsValue> {
@@ -490,11 +527,6 @@ impl Nori {
     /// Whether the profile open may be changed here: a jam guest's is its host's.
     fn changes_profile(&self) -> bool {
         self.rules().settings.contains(&settings_pages::SettingsPart::ServerOptions)
-    }
-
-    /// The account signed in, whose own playlists it may change; None for a profile without one.
-    fn user(&self) -> Option<String> {
-        self.active().filter(|_| self.rules().account).map(|p| p.user)
     }
 
     /// Signs in to `url` and keeps the profile, the active one from now on (`providers::log_in`).
@@ -621,19 +653,38 @@ impl Nori {
     }
 
     /// Pins playlist `id`, kept in `source` (null: the profile's own) or as nori's own (`mixed`), in this
-    /// browser, or lets it go; Home's shelf of pinned playlists follows.
-    pub fn pin_playlist(&self, id: String, source: Option<String>, mixed: bool, on: bool) -> Result<(), JsValue> {
+    /// browser, or lets it go; Home's shelf of pinned playlists follows. `profile` as `change`'s.
+    pub fn pin_playlist(&self, id: String, source: Option<String>, mixed: bool, on: bool, profile: Option<String>) -> Result<(), JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
+        self.made_here(profile)?;
         let at = if mixed { nori_core::sources::PlaylistAt::Device } else { nori_core::sources::PlaylistAt::Source { source } };
         client.core().pin_playlist(id, at, on);
         Ok(())
     }
 
+    /// The saved profile open now: what a page's read is of, and so what a change made from its rows is
+    /// for (`change`'s `profile`). Null before one opens.
+    pub fn open_profile(&self) -> Option<String> {
+        self.app.settings.current().map(|p| p.active_server_id).filter(|id| !id.is_empty())
+    }
+
+    /// A change made from the page (`change`, `pin_playlist`) names the profile whose items it was made
+    /// from (`open_profile` when they were read); one naming none, or another than the one open now, goes
+    /// nowhere: an item of no source would be the open profile's, whichever its rows were.
+    fn made_here(&self, profile: Option<String>) -> Result<(), JsValue> {
+        match profile {
+            Some(p) if Some(&p) == self.open_profile().as_ref() => Ok(()),
+            _ => Err(error("made on another profile's page")),
+        }
+    }
+
     /// Asks the server for a change to the library (`{ kind, ... }`, see `pages::Change`): playlists made,
-    /// renamed, filled, reordered or deleted, and hearts. Kept for later when offline.
-    pub async fn change(&self, change: String) -> Result<(), JsValue> {
+    /// renamed, filled, reordered or deleted, and hearts. Kept for later when offline. `profile` as
+    /// `made_here`'s.
+    pub async fn change(&self, change: String, profile: Option<String>) -> Result<(), JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let change = serde_json::from_str::<pages::Change>(&change).map_err(error)?;
+        self.made_here(profile)?;
         #[cfg(feature = "engine")]
         if let pages::Change::Star { what, id, source, on } = &change {
             if what == "song" && self.star_there(&nori_core::ItemKey { source: source.clone(), id: id.clone() }, *on) {
@@ -646,7 +697,15 @@ impl Nori {
     /// Reads a page (`{ kind, ... }`, see `pages::Ask`): its JSON.
     pub async fn read(&self, ask: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        pages::read(&client, &ask, self.user().as_deref()).await
+        pages::read(&client, &ask).await
+    }
+
+    /// The seals of `items` (JSON, `[{ id, source, record }]`, as a page read them) of `kind` (`song`, `album`,
+    /// `artist`) as the core has them now (`pages::seals`): `[bool]`, in their order. A list asks once the
+    /// marks moved elsewhere after its read (said as `starred`).
+    pub fn seals(&self, kind: String, items: String) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        pages::seals(&client, &kind, &items)
     }
 
     /// Where `songs` (JSON, `[{ id, source }]`) can be added (`Client::playlist_choices`): `[{ playlist,
@@ -655,10 +714,9 @@ impl Nori {
     pub async fn playlist_choices(&self, songs: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let songs: Vec<nori_core::Song> = serde_json::from_str(&songs).map_err(error)?;
-        let user = self.user();
         let choices = client.clone().playlist_choices(songs).await.map_err(error)?;
         let added = |s: &nori_core::Song| json!({ "id": s.id, "source": s.source });
-        let v: Vec<Value> = choices.iter().map(|c| json!({ "playlist": pages::playlist(client.core(), &c.playlist, user.as_deref()), "adds": c.adds.iter().map(added).collect::<Vec<_>>(), "holds": c.holds })).collect();
+        let v: Vec<Value> = choices.iter().map(|c| json!({ "playlist": pages::playlist(&client, &c.playlist), "adds": c.adds.iter().map(added).collect::<Vec<_>>(), "holds": c.holds })).collect();
         Ok(Value::Array(v).to_string())
     }
 
@@ -685,8 +743,7 @@ impl Nori {
                 None => return Ok("null".into()),
             }
         };
-        let user = self.active().filter(|_| self.rules().account).map(|p| p.user);
-        let read = pages::album_page(&client, sort, favorites, offset, filter, user.as_deref()).await;
+        let read = pages::album_page(&client, sort, favorites, offset, filter).await;
         let mut grids = self.grids.borrow_mut();
         let pages = grids.iter_mut().find(|(l, _)| *l == list).map(|(_, p)| p);
         match read {
@@ -721,7 +778,7 @@ impl Nori {
     pub fn search_typed(&self, text: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let view = self.search.typed_with_index(client.core().clone(), text);
-        Ok(pages::search_view(client.core(), view, self.user().as_deref()))
+        Ok(pages::search_view(&client, view))
     }
 
     /// The server's answer to `query` as the box shows it (`search_typed`); null when the box holds
@@ -729,7 +786,7 @@ impl Nori {
     pub async fn search_ask(&self, query: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         Ok(match self.search.answer(client.clone(), query, |e| e.to_string()).await {
-            Some(view) => pages::search_view(client.core(), view, self.user().as_deref()),
+            Some(view) => pages::search_view(&client, view),
             None => "null".into(),
         })
     }
@@ -739,14 +796,14 @@ impl Nori {
     pub fn search_pick(&self, kind: Option<String>) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let kind = kind.map(|k| serde_json::from_value(serde_json::Value::String(k))).transpose().map_err(|e| error(e.to_string()))?;
-        Ok(pages::search_view(client.core(), self.search.pick(kind), self.user().as_deref()))
+        Ok(pages::search_view(&client, self.search.pick(kind)))
     }
 
     /// The scope chip `scope` (`library`, `providers`) tapped: the view as `search_typed` gives it.
     pub fn search_narrow(&self, scope: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let scope = pages::search_scope(&scope).ok_or_else(|| error(format!("no scope {scope}")))?;
-        Ok(pages::search_view(client.core(), self.search.narrow(scope), self.user().as_deref()))
+        Ok(pages::search_view(&client, self.search.narrow(scope)))
     }
 
     /// Keeps `query` in the recent searches: it was sent, or a result of it was acted on.
@@ -1010,7 +1067,7 @@ impl Nori {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let prefs = self.app.settings.current().unwrap_or_default();
         let row = nori_core::browse::home_rows_shown(prefs.home_rows, self.rules().account).into_iter().find(|r| format!("{r:?}") == row).ok_or_else(|| error(format!("no home row {row}")))?;
-        pages::home_row_page(&client, row, offset, self.user().as_deref()).await.map(|v| v.to_string())
+        pages::home_row_page(&client, row, offset).await.map(|v| v.to_string())
     }
 
     /// Home's "For you" (`pages::mixes`), on the season's paper for the date, zone and `system_dark` as
@@ -1332,10 +1389,10 @@ fn settings_row(r: &settings_pages::SettingsRow, stored: &Stored) -> Option<Valu
 impl Nori {
     fn enter(&self, profile: SavedServer) -> Result<(), JsValue> {
         self.leave();
-        self.files.opened(&profile.id);
-        let core = nori_core::Core::new(db(), nori_core::settings::server_db_id(&profile.id), self.app.clone()).map_err(error)?;
+        self.opening(&profile);
+        let core = nori_core::Core::new(db(), nori_core::settings::server_db_id(&profile.id), self.app.clone()).map_err(|e| unopened(&profile, e.unopened(), e))?;
         core.use_kinds(self.kinds());
-        core.configure_profile(profile.clone()).map_err(error)?;
+        core.configure_profile(profile.clone()).map_err(|e| unopened(&profile, e.unopened(), e))?;
         let transport: Arc<dyn nori_core::transport::Transport> = Arc::new(Fetch(()));
         let cover_net = nori_core::covers::CoverNet::new();
         let servers = self.app.settings.prefs(|p| p.servers.clone());

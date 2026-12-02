@@ -88,6 +88,9 @@ impl CacheOrder {
 const STREAM: &str = "stream";
 const DOWNLOADS: &str = "downloads";
 const PART: &str = ".part";
+/// The downloads' writers' locks ([`Store::download_writing`]), a folder of their own: no download's name
+/// is ever a lock's, and nothing that reads the downloads sees them.
+const LOCKS: &str = "locks";
 
 /// A key as a portable file name: alphanumerics, `-`, `_` and non-leading `.` kept, the rest `%XX`.
 fn file_name(key: &str) -> String {
@@ -132,6 +135,22 @@ struct Held {
     left: HashSet<String>,
 }
 
+/// The downloads folder as [`Store::saved_downloads`] read it, by file name.
+#[derive(Debug, Default)]
+pub struct SavedDownloads {
+    whole: HashSet<String>,
+    parts: HashSet<String>,
+}
+
+impl SavedDownloads {
+    /// Whether the download saved under `name` is there whole (`whole`), or in part (not `whole`): a waiting
+    /// download's own bytes are a part, never another's whole file of the same name.
+    pub fn has(&self, name: &str, whole: bool) -> bool {
+        let file = file_name(name);
+        if whole { self.whole.contains(&file) } else { self.parts.contains(&file) }
+    }
+}
+
 /// The songs on disk, shared by loaders, the downloader and the measurer.
 pub struct Store {
     dir: PathBuf,
@@ -158,6 +177,7 @@ impl Store {
             }
         }
         fs::create_dir_all(dir.join(DOWNLOADS))?;
+        fs::create_dir_all(dir.join(LOCKS))?;
         Ok(Arc::new_cyclic(|me| Store {
             dir,
             order: Mutex::default(),
@@ -181,15 +201,16 @@ impl Store {
         self.dir.join(STREAM).join(file_name(key))
     }
 
-    /// Song `id`'s finished download's path, named by its key's text ([`ItemKey::text`]).
-    pub fn download_path(&self, id: &ItemKey) -> PathBuf {
-        self.dir.join(DOWNLOADS).join(file_name(&id.text()))
+    /// The path of the finished download saved under `name`, the name its row keeps
+    /// (`Core::download_name`).
+    pub fn download_path(&self, name: &str) -> PathBuf {
+        self.dir.join(DOWNLOADS).join(file_name(name))
     }
 
     /// Where a download at `quality` is written while in progress. Its parts at another quality go, so a
     /// download taken up never joins two encodings.
-    pub fn download_part(&self, id: &ItemKey, quality: &str) -> PathBuf {
-        let name = file_name(&id.text());
+    pub fn download_part(&self, name: &str, quality: &str) -> PathBuf {
+        let name = file_name(name);
         let part = format!("{name}.{}{PART}", file_name(quality));
         // Another quality's: `<name>.<quality>.part`, or `<name>.part` from before qualities were kept apart.
         let other = |n: &str| n != part && n.strip_suffix(PART).and_then(|n| n.strip_prefix(name.as_str())).is_some_and(|q| q.is_empty() || q.strip_prefix('.').is_some_and(|q| !q.contains('.')));
@@ -201,10 +222,37 @@ impl Store {
         self.dir.join(DOWNLOADS).join(part)
     }
 
-    /// The finished download of `id`, if present.
-    pub fn downloaded(&self, id: &ItemKey) -> Option<PathBuf> {
-        let p = self.download_path(id);
+    /// The right to write the download saved under `name`, held until the file is dropped: one writer a
+    /// song, whichever session or view of its profile asks, in this process or another. Waits while
+    /// another writes it. The lock goes with the process that held it; its empty file stays, read by
+    /// nothing else.
+    pub fn download_writing(&self, name: &str) -> io::Result<File> {
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.dir.join(LOCKS).join(file_name(name)))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    /// The finished download saved under `name`, if present.
+    pub fn downloaded(&self, name: &str) -> Option<PathBuf> {
+        let p = self.download_path(name);
         p.is_file().then_some(p)
+    }
+
+    /// The downloads saved, whole and in part, the folder read once.
+    pub fn saved_downloads(&self) -> SavedDownloads {
+        let mut saved = SavedDownloads::default();
+        for e in fs::read_dir(self.dir.join(DOWNLOADS)).into_iter().flatten().flatten() {
+            let Ok(n) = e.file_name().into_string() else { continue };
+            match n.strip_suffix(PART) {
+                // `<name>.<quality>.part`, or `<name>.part` from before qualities were kept apart.
+                Some(stem) => {
+                    saved.parts.extend(stem.rsplit_once('.').map(|(file, _)| file.to_string()));
+                    saved.parts.insert(stem.to_string());
+                }
+                None => _ = saved.whole.insert(n),
+            }
+        }
+        saved
     }
 
     /// The cached song under `key`, if present; counts as a use.
@@ -314,10 +362,10 @@ impl Store {
         self.count(&mut self.held.lock())
     }
 
-    /// Bytes the finished downloads of songs `ids` hold, counted from disk. Every profile's downloads share
-    /// this folder, so a profile's own are its songs'.
-    pub fn download_bytes_of(&self, ids: &[ItemKey]) -> u64 {
-        ids.iter().filter_map(|id| fs::metadata(self.download_path(id)).ok()).map(|m| m.len()).sum()
+    /// Bytes the finished downloads saved under `names` hold, counted from disk. Every profile's downloads
+    /// share this folder, so a profile's own are its songs'.
+    pub fn download_bytes_of(&self, names: &[String]) -> u64 {
+        names.iter().filter_map(|name| fs::metadata(self.download_path(name)).ok()).map(|m| m.len()).sum()
     }
 
     fn entries(&self) -> Vec<(String, u64)> {
@@ -613,11 +661,53 @@ mod tests {
     fn download_bytes_count_the_songs_finished_downloads() {
         let d = dir("store-downloads");
         let s = Store::open(d.path(), 1 << 20).unwrap();
-        fs::write(s.download_path(&ItemKey::own("a")), [0u8; 300]).unwrap();
-        fs::write(s.download_path(&ItemKey::own("other")), [0u8; 20]).unwrap();
-        fs::write(s.download_part(&ItemKey::own("b"), "0"), [0u8; 50]).unwrap();
+        fs::write(s.download_path("a"), [0u8; 300]).unwrap();
+        fs::write(s.download_path("other"), [0u8; 20]).unwrap();
+        fs::write(s.download_part("b", "0"), [0u8; 50]).unwrap();
         put(&s, "c:0", 70);
-        assert_eq!(s.download_bytes_of(&[ItemKey::own("a"), ItemKey::own("b"), ItemKey::own("c")]), 300);
+        assert_eq!(s.download_bytes_of(&["a".into(), "b".into(), "c".into()]), 300);
+    }
+
+    /// What the downloads folder holds, read once: whole files, parts at a quality and from before
+    /// qualities, names alike in their beginning kept apart. A whole file is no part. A writer's lock is
+    /// none of them, nor in the way of a download whose name ends as a lock's did: held or left behind,
+    /// it is neither played, counted nor listed.
+    #[test]
+    fn saved_downloads_say_what_is_whole_and_what_in_part() {
+        let d = dir("store-saved");
+        let s = Store::open(d.path(), 1 << 20).unwrap();
+        let mine = "s1\u{1f}nd";
+        fs::write(s.download_path(mine), [0u8; 30]).unwrap();
+        fs::write(s.download_part("s2", "192opus"), [0u8; 10]).unwrap();
+        fs::write(d.path().join(DOWNLOADS).join(format!("old{PART}")), [0u8; 10]).unwrap();
+        // `x` being written, `y`'s lock left by a writer that went; `x.lock` a download of its own.
+        let writing = s.download_writing("x").unwrap();
+        drop(s.download_writing("y").unwrap());
+        fs::write(s.download_path("x.lock"), [0u8; 20]).unwrap();
+        let saved = s.saved_downloads();
+        // (name, asked whole, there)
+        let cases = [
+            (mine, true, true),
+            (mine, false, false),
+            ("s1", false, false),
+            ("s2", true, false),
+            ("s2", false, true),
+            ("old", false, true),
+            ("x", true, false),
+            ("x", false, false),
+            ("y", true, false),
+            ("x.lock", true, true),
+            ("x.lock", false, false),
+            ("s", false, false),
+        ];
+        for (name, whole, there) in cases {
+            assert_eq!(saved.has(name, whole), there, "{name}, whole {whole}");
+        }
+        assert_eq!(fs::read(s.downloaded("x.lock").expect("its own file")).unwrap(), [0u8; 20], "not a lock");
+        assert!(s.downloaded("x").is_none() && s.downloaded("y").is_none(), "a lock is no download");
+        assert_eq!(s.download_bytes_of(&["x".into(), "y".into(), "x.lock".into()]), 20, "nor counted");
+        drop(writing);
+        drop(s.download_writing("y").unwrap());
     }
 
     #[test]

@@ -4,7 +4,10 @@
 import * as rpc from "../rpc";
 import { ask, facts } from "../rpc";
 import { W } from "../words";
+import { folder } from "./folder.svelte";
+import { forgetKnown } from "./known";
 import { library } from "./library.svelte";
+import { forgetSearch } from "./search.svelte";
 import { player } from "./player.svelte";
 import { go } from "./route.svelte";
 import { ui } from "./ui.svelte";
@@ -80,9 +83,16 @@ class Remote {
     this.switched();
   }
 
-  /** The library and the player are another profile's now: the pages read themselves again. */
+  /** The library and the player are another profile's now. In this one step, before anything can be
+   * pressed, everything the page keeps of the last one's items goes: the pages' answers, the search and
+   * its results, the cards remembered for page heads, open menus, prompts, questions and the playlist
+   * picker, and a folder still being read for it; the pages read themselves again. */
   switched() {
-    library.changed();
+    library.switched();
+    forgetSearch();
+    forgetKnown();
+    ui.closeAll();
+    folder.forget();
     void player.refresh().catch(rpc.unlessElsewhere);
     void this.read().catch(rpc.unlessElsewhere);
   }

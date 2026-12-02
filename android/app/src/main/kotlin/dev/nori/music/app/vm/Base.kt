@@ -80,6 +80,9 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Load.Loading)
 
+    /** The profile's client for a suspend call made from the main thread: opened, if it is not yet, on an IO thread. */
+    protected suspend fun client(): dev.nori.music.ffi.Client = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { nori.client }
+
     fun cover(id: String?, size: Int): String? = nori.library.coverUrl(id, size)
 
     /** Cover [id]'s addresses that stand in while the one for a view of [size] comes (the core's `cover_stand_ins`). */

@@ -284,6 +284,9 @@ pub struct Settings {
     layer: Mutex<crate::overrides::Layer>,
     /// Told the settings before and after each change, while a plugin hears of them.
     watch: RwLock<Option<Watch>>,
+    /// What a repair a profile's core asked for kept in memory for the run, the file held open
+    /// elsewhere ([`Settings::repair_now`]); the settings' own database doesn't have it.
+    kept_in_memory: Mutex<Option<db::repair::Repair>>,
 }
 
 /// See [`Settings::watch`].
@@ -330,13 +333,25 @@ impl Settings {
         self.open_in(db_path, Arc::new(db::repair::Disk::default()))
     }
 
-    /// What the app database's repair did, until [`Settings::repair_said`]; None when it needed none.
+    /// What the app database's repair did, for the client to show over every screen until the user
+    /// closes it ([`Settings::repair_said`]), each start again until then; None when it needed none.
     pub fn repair(&self) -> Option<db::repair::Repair> {
-        serde_json::from_str(&self.app_value(db::repair::REPAIR_KEY)?).ok()
+        // Let go before the settings are read: a repair holds them as it keeps its copy's.
+        let kept = self.kept_in_memory.lock().clone();
+        kept.or_else(|| serde_json::from_str(&self.app_value(db::repair::REPAIR_KEY)?).ok())
     }
 
-    /// The client has said what [`Settings::repair`] did.
+    /// The saved profiles, for what is removed for being named by none of them (a client certificate no
+    /// profile uses): None while these settings may not be the saved ones ([`Settings::saved`]).
+    pub fn saved_servers(&self) -> Option<Vec<crate::settings::SavedServer>> {
+        let servers = self.with_prefs(|p| p.servers.clone())?;
+        self.saved().then_some(servers)
+    }
+
+    /// The user closed what [`Settings::repair`] did. Showing it is not saying it: a notice another
+    /// message replaced, or one on a screen the user never saw, has not been read.
     pub fn repair_said(&self) {
+        *self.kept_in_memory.lock() = None;
         self.forget_app_value(db::repair::REPAIR_KEY);
     }
 
@@ -361,13 +376,19 @@ impl Settings {
 
     /// Moves what the app database's log holds into its file, after the writes queued, on their thread:
     /// a log lost or damaged later then takes nothing with it. Asked as the app leaves sight or quits,
-    /// never on a timer; with nothing new in the log it writes nothing.
-    pub fn checkpoint(&self) {
-        let Some(db) = self.app_db() else { return };
-        self.writer.run(move || {
-            // Passive: it waits for no reader or writer, and moves what they let it.
-            if let Err(e) = db.lock().execute_batch("PRAGMA wal_checkpoint(PASSIVE)") {
-                alog::info(&format!("db: the log stays as it is: {e}"));
+    /// never on a timer; with nothing new in the log it writes nothing. The caller waits for nothing,
+    /// a repair holding the settings included: the database is found on the writes' thread.
+    pub fn checkpoint(self: Arc<Self>) {
+        let writer = self.writer.clone();
+        writer.run(move || {
+            let Some(db) = self.app_db() else { return };
+            // Passive: it waits for no reader or writer, and moves what they let it: (busy, pages in the
+            // log, pages moved).
+            let moved = db.lock().query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| Ok((r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)));
+            match moved {
+                Ok((logged, moved)) if moved < logged => alog::info(&format!("db: a reader held {} of {logged} pages in the log", logged - moved)),
+                Ok(_) => {}
+                Err(e) => alog::info(&format!("db: the log stays as it is: {e}")),
             }
         });
     }
@@ -385,6 +406,16 @@ impl Settings {
 }
 
 impl Settings {
+    /// Whether these are the saved settings: opened from the database asked for (or one in memory by
+    /// design, which is all there is), and no repair lost them. A copy in memory of a file that wouldn't
+    /// open, or what a repair read back of settings it lost, may lack profiles the saved ones have: nothing
+    /// is removed for not being named in them.
+    pub fn saved(&self) -> bool {
+        // Each lock let go before the next is taken.
+        let from_file = matches!(self.kept.read().as_ref(), Some(s) if s.at == s.asked);
+        from_file && !self.repair().is_some_and(|r| !r.saved || r.lost.contains(&db::repair::UserData::Settings))
+    }
+
     /// [`Settings::open`] over `files`, where the platform keeps them.
     pub fn open_in(&self, db_path: &str, files: Arc<dyn db::repair::Files>) -> nori_model::Result<StoredPrefs> {
         let ready = db::repair::ready(db_path, &*files)?;
@@ -409,7 +440,7 @@ impl Settings {
     pub fn repair_now(&self, db_path: &str) -> nori_model::Result<Option<db::repair::Ready>> {
         // The writes queued hold the connection.
         self.writer.flush();
-        self.write(|kept| {
+        let copy = self.write(|kept| {
             let files = kept.as_ref().filter(|s| s.asked == db_path).map_or_else(|| Arc::new(db::repair::Disk::default()) as Arc<dyn db::repair::Files>, |s| s.files.clone());
             // Closed: a repair moves no file a connection holds.
             let ours = kept.take_if(|s| s.at == db_path).map(|SettingsStore { db, asked, writer, prefs, writes, written, .. }| {
@@ -439,11 +470,17 @@ impl Settings {
                 }
                 *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), asked, at, files: files.clone(), writer, prefs, writes, written });
             }
-            Ok(match moved? {
+            Ok::<_, rusqlite::Error>(match moved? {
                 Some(_) => None,
                 None => Some(db::repair::unsaved(db_path, &*files)?),
             })
-        })
+        })?;
+        // Kept once the settings are let go: no lock is taken while another is held.
+        if let Some(copy) = &copy {
+            let said: Option<String> = copy.connection.query_row("SELECT value FROM app_kv WHERE key=?1", [db::repair::REPAIR_KEY], |r| r.get(0)).optional()?;
+            *self.kept_in_memory.lock() = said.and_then(|j| serde_json::from_str(&j).ok());
+        }
+        Ok(copy)
     }
 
     /// Where the app database asked for at `db_path` is open: there, or in memory for the run.
@@ -927,8 +964,9 @@ mod tests {
 
     /// A database whose header is overwritten opens with the settings kept in it, says it was repaired
     /// until the client has said so, then never again.
+    /// The repair is there to say at every start until it is said.
     #[test]
-    fn a_damaged_database_opens_repaired_and_says_so_once() {
+    fn a_damaged_database_opens_repaired_and_says_so_until_said() {
         use std::io::{Seek, Write};
         let dir = nori_testdir::TempDir::new("settings-repaired");
         let path = dir.join("nori.db").display().to_string();
@@ -944,12 +982,68 @@ mod tests {
         assert!(!s.open(&path).unwrap().remote_control, "the setting is back");
         assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: true }));
         assert_eq!(s.database(&path), path);
+        drop(s);
+        let s = Settings::new();
+        s.open(&path).unwrap();
+        assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: true }), "not said yet: there at the next start");
         s.repair_said();
         s.writer.flush();
         assert_eq!(s.repair(), None);
         let again = Settings::new();
         again.open(&path).unwrap();
         assert_eq!(again.repair(), None);
+    }
+
+    /// A profile's core that meets damage while another connection holds the file gets a copy in memory
+    /// for the run: the settings say so, until said.
+    /// Reading the repair while a profile's core has one kept in memory: each takes the settings and the
+    /// notice in its own order, and neither waits for the other for good.
+    #[test]
+    fn reading_the_repair_beside_a_repair_waits_for_neither() {
+        let dir = nori_testdir::TempDir::new("settings-repair-both");
+        let path = dir.join("nori.db").display().to_string();
+        let s = Settings::new();
+        s.open(&path).unwrap();
+        // Held, so each repair keeps a copy in memory and says so.
+        let elsewhere = db::open_app(&path).unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let (reader, repairer) = (s.clone(), s.clone());
+        let read_done = done.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2000 {
+                reader.repair();
+            }
+            let _ = read_done.send("read");
+        });
+        let at = path.clone();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                repairer.repair_now(&at).unwrap();
+            }
+            let _ = done.send("repaired");
+        });
+        // A deadline for both, far past what the work takes: what isn't back by then waits on the other.
+        for _ in 0..2 {
+            finished.recv_timeout(std::time::Duration::from_secs(60)).expect("one waits for the other");
+        }
+        assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: false }));
+        drop(elsewhere);
+    }
+
+    #[test]
+    fn a_repair_kept_in_memory_for_a_core_is_said() {
+        let dir = nori_testdir::TempDir::new("settings-repair-held");
+        let path = dir.join("nori.db").display().to_string();
+        let s = Settings::new();
+        s.open(&path).unwrap();
+        let elsewhere = db::open_app(&path).unwrap();
+        let copy = s.repair_now(&path).unwrap().expect("a copy in memory");
+        assert!(copy.path.ends_with("vfs=memdb"), "{}", copy.path);
+        assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: false }));
+        s.repair_said();
+        s.writer.flush();
+        assert_eq!(s.repair(), None);
+        drop(elsewhere);
     }
 
     /// Where the app database can't be made at all, the settings still open, in memory, and say so; the
@@ -1345,9 +1439,31 @@ mod tests {
         settings.keep_app_value("kept", "here".into());
         settings.writer.flush();
         assert_eq!(alone("before.db"), None, "only the log has it");
-        settings.checkpoint();
+        settings.clone().checkpoint();
         settings.writer.flush();
         assert_eq!(alone("after.db").as_deref(), Some("here"));
+    }
+
+    /// Asking for a checkpoint waits for nothing, a repair holding the settings included: Android asks
+    /// on its main thread.
+    #[test]
+    fn asking_for_a_checkpoint_waits_for_no_repair() {
+        let dir = nori_testdir::TempDir::new("settings-checkpoint-waits");
+        let settings = Settings::new();
+        settings.open(&dir.join("nori.db").display().to_string()).unwrap();
+        let repairing = settings.kept.write();
+        let (asked, returned) = std::sync::mpsc::channel();
+        let other = settings.clone();
+        let asker = std::thread::spawn(move || {
+            other.checkpoint();
+            let _ = asked.send(());
+        });
+        // A deadline, not a wait for anything to happen: the call either returned or is stuck on the lock.
+        let back = returned.recv_timeout(std::time::Duration::from_secs(5));
+        drop(repairing);
+        asker.join().unwrap();
+        assert!(back.is_ok(), "the caller waited for the repair");
+        settings.writer.flush();
     }
 
     #[test]

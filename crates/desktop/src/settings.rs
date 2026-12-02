@@ -793,10 +793,14 @@ fn source_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, p: &StoredPre
         .iter()
         .enumerate()
         .map(|(at, s)| {
-            let title = words::profile_label(s, kinds);
-            let words = words::provider_of(kinds, &s.kind);
-            let detail = if s.user.is_empty() { words.name } else { s.user.clone() };
-            let mark = profile_mark(plugged, s, &title);
+            // Called as a member is everywhere: two accounts of one server by their accounts.
+            let title = words::member_label(&sources, s, kinds);
+            let detail = match nori_core::settings::member_under(sources.clone(), s.clone()) {
+                nori_core::settings::MemberUnder::Text { text } => text,
+                nori_core::settings::MemberUnder::NoUser => words::provider_of(kinds, &s.kind).no_user.to_string(),
+                nori_core::settings::MemberUnder::Nothing => String::new(),
+            };
+            let mark = profile_mark(plugged, s, &words::profile_label(s, kinds));
             let mut options = vec![(tr("Edit").to_string(), format!("edit:{}", s.id))];
             if at > 0 {
                 options.push((tr("Move up").to_string(), ProfilePart::SourceEarlier(s.id.clone()).name()));
@@ -2235,6 +2239,12 @@ mod tests {
         let rows: Vec<(String, String, Vec<String>)> = source_rows(&kinds, &plugged, &home, &prefs).iter().map(|r| (r.name.clone(), r.title.clone(), r.options.iter().map(|o| o.1.clone()).collect())).collect();
         let row = |name: &str, title: &str, options: &[&str]| (name.to_string(), title.to_string(), options.iter().map(|o| o.to_string()).collect::<Vec<_>>());
         assert_eq!(rows, [row("a", "a", &["edit:a", "source-later:a", "source-remove:a"]), row("b", "b", &["edit:b", "source-earlier:b", "source-remove:b"]), row("source-open", words::ADD_MEMBER, &[])]);
+        // Under a member, who signs in as its own row on the list says it, as Android's: not its provider's name.
+        let local = SavedServer { id: "l".into(), kind: ServerKind::Local, ..Default::default() };
+        let mixed = SavedServer { members: vec!["a".into(), "l".into()], ..home.clone() };
+        let mixed_prefs = StoredPrefs { servers: vec![mixed.clone(), saved("a"), local], ..Default::default() };
+        let lines: Vec<(String, String)> = source_rows(&kinds, &plugged, &mixed, &mixed_prefs).into_iter().take(2).map(|r| (r.title, r.detail)).collect();
+        assert_eq!(lines, [("a".to_string(), "API key".to_string()), ("Local files".to_string(), "On this computer".to_string())]);
         let offered: Vec<String> = source_offered(&plugged, &prefs, &home, &kinds).into_iter().map(|o| o.name.to_string()).collect();
         assert_eq!(offered, ["c"]);
         let profile_rows: Vec<String> = profile_rows(&kinds, &c, true, &prefs, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect();

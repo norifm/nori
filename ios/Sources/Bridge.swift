@@ -303,6 +303,36 @@ final class Core {
 
     var isOpen: Bool { nori_ios_is_open() != 0 }
 
+    /// The profile in use when it did not open: its name and why. Pages say so, with Try Again, until it opens.
+    private(set) var unopened: (name: String, reason: String)?
+
+    /// Opens the active saved profile: nil once it did, else why not, worded. Blocks: off the main thread.
+    static func open() -> String? {
+        guard let failed = dataDirectory().path.withCString({ takenJSON(nori_ios_open($0, nil)) }) as? [String: Any] else { return nil }
+        return Say.unopened(kind: failed["kind"] as? String ?? "", said: failed["said"] as? String ?? "")
+    }
+
+    /// The profile in use, `name`, did not open, for `reason`: the pages say so. Main thread.
+    func notOpened(_ name: String, _ reason: String) {
+        unopened = (name, reason)
+        NotificationCenter.default.post(name: .noriOpened, object: nil)
+    }
+
+    /// Opens the profile that did not open again (Try Again): as at a start once it does, else why not still.
+    func retryOpen() {
+        guard let name = unopened?.name else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let failed = Core.open()
+            DispatchQueue.main.async {
+                guard let failed else {
+                    self.unopened = nil
+                    return self.opened()
+                }
+                self.notOpened(name, failed)
+            }
+        }
+    }
+
     /// What the open profile offers, read as it opens.
     private(set) var rules = Rules()
     /// The jam this iPod is a guest in, read as it changes.

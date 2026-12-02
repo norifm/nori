@@ -64,7 +64,7 @@ fn late_autofill_respects_playback_and_new_queues() {
         s.core.download_queue(songs.clone()).unwrap();
         s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
         for (i, song) in songs.iter().enumerate() {
-            let path = s.store.as_ref().expect("a store").download_path(&nori_core::Keyed::key(song));
+            let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, wav(44_100, &sine(44_100, 220.0 * (i + 1) as f64, 1.0, 16_000.0))).unwrap();
         }
@@ -139,7 +139,7 @@ fn session_opening(dir: &nori_testdir::TempDir, url: &str, card: &Card, clock: V
     s.core.download_queue(songs.clone()).unwrap();
     s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
     for (i, song) in songs.iter().enumerate() {
-        let path = s.store.as_ref().expect("a store").download_path(&nori_core::Keyed::key(song));
+        let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, wav(44_100, &sine(44_100, 220.0 * (i + 1) as f64, 1.0, 16_000.0))).unwrap();
     }
@@ -314,7 +314,7 @@ fn a_kept_playlist_deletes_what_left_it() {
     s.download_remove(&ItemKey::own("a"));
     let change = s.core.download_playlist("p".into(), songs[..2].to_vec()).unwrap();
     assert_eq!(change.queued.fresh, [nori_core::ItemKey::own("a")], "keeping brings a; b was downloaded by itself");
-    let a = s.store.as_ref().expect("a store").download_path(&ItemKey::own("a"));
+    let a = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&ItemKey::own("a")));
     std::fs::write(&a, wav(44_100, &sine(44_100, 220.0, 1.0, 16_000.0))).unwrap();
     s.core.download_settle(vec![ItemKey::own("a")], vec![true]).unwrap();
 
@@ -336,7 +336,7 @@ fn a_radio_from_the_song_playing_keeps_it_playing() {
     let time = Stepper::new(clock.clone(), card.pull.clone());
     let (s, songs) = session_of_songs(&dir, &url, &card, clock);
     let a = Song { duration: 6, ..songs[0].clone() };
-    let path = s.store.as_ref().expect("a store").download_path(&ItemKey::own("a"));
+    let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&ItemKey::own("a")));
     std::fs::write(path, wav(44_100, &sine(44_100, 220.0, 6.0, 16_000.0))).unwrap();
     s.core.session.register(vec![a.clone()]);
     s.play(vec![a], 0, false, None);

@@ -269,8 +269,18 @@ class PluginHost(
     /** [client]'s profile is the one open: plugins' sessions reach it, and it makes songs' URLs for a plugin casting them. */
     fun openClient(client: dev.nori.music.ffi.Client) = kinds.openClient(client)
 
-    /** nori's own kinds and the enabled plugins' providers, for every core and the add form. */
-    val kinds: Kinds by lazy { Kinds.withPlugins(plugins).also { it.setDeviceMusic(dev.nori.music.data.MediaLibrary(context)) } }
+    /** nori's own kinds and the enabled plugins' providers, for every core and the add form. Opens the plugins: never on the main thread. */
+    val kinds: Kinds get() = lazyKinds.value
+    private val lazyKinds = lazy { Kinds.withPlugins(plugins).also { it.setDeviceMusic(dev.nori.music.data.MediaLibrary(context)) } }
+    private val builtin by lazy { Kinds.builtin() }
+
+    /**
+     * What the app offers over saved [profile] (the core's `Kinds::rules_of`), for the main thread: by [kinds]
+     * once the plugins are open, by nori's own kinds until then, so a plugin's profile offers what a server's
+     * does for that moment rather than the screen waiting for the plugins to open.
+     */
+    fun rulesOf(profile: dev.nori.music.ffi.settings.SavedServer, guest: Boolean): dev.nori.music.ffi.library.ProfileRules =
+        (if (lazyKinds.isInitialized()) kinds else builtin).rulesOf(profile, guest)
 
     /** Plugin [id]'s word [key] with [args] in its `{0}`, `{1}`. */
     private fun said(id: String, key: String, args: List<String>): String =

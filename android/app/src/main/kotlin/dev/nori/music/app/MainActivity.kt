@@ -77,8 +77,11 @@ class MainActivity : ComponentActivity() {
         val islands = dev.nori.music.app.ui.Islands(this)
         setContent(recomposer) {
             val prefs by Nori.get(this).settings.prefs.collectAsState()
-            val localized = androidx.compose.runtime.remember(prefs.language, resources.configuration) {
-                dev.nori.music.app.ui.Say.localizedContext(this, prefs.language).also {
+            // Compose's own, a new one on every change the activity takes itself (a turn): what the localized
+            // configuration is made from, so the layout follows the phone as well as the language.
+            val config = androidx.compose.ui.platform.LocalConfiguration.current
+            val localized = androidx.compose.runtime.remember(prefs.language, config) {
+                dev.nori.music.app.ui.Say.localizedContext(this, config, prefs.language).also {
                     dev.nori.music.app.ui.Say.use(it.resources)
                     dev.nori.music.net.Failures.use(it.resources)
                 }
@@ -157,6 +160,8 @@ class MainActivity : ComponentActivity() {
         Nori.get(this).updates.resumed()
         super.onStart()
         Nori.get(this).remotes.appShown(true)
+        // A profile that did not open is tried again: what kept it from opening may have cleared meanwhile.
+        Nori.get(this).retryOpen()
         Nori.get(this).rescan()
         // Binding starts the playback service, which builds a player on this thread: right after the next frame is
         // drawn, not once the main thread goes idle, which a page's items arriving keep it from for most of a second.

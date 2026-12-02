@@ -1350,9 +1350,9 @@ asked getAlbum&id=al1
 asked getAlbum&id=al1
 == streams, downloads and covers
 stream s1: stream?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=s1 s1:0
-download s1: stream?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=s1&maxBitRate=192&format=mp3 dl:s1
+download s1: stream?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=s1&maxBitRate=192&format=mp3 dl:s1harness
 stream al 1: stream?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=al%201 al 1:0
-download al 1: stream?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=al%201&maxBitRate=192&format=mp3 dl:al 1
+download al 1: stream?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=al%201&maxBitRate=192&format=mp3 dl:al 1harness
 cover getCoverArt?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=al%201&size=320
 cover prefix Some("getCoverArt?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json")
 download covers ["getCoverArt?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=al%201&size=320", "getCoverArt?u=u&t=72522a71fcba970e88914fe3e835c8f7&s=5e61cf413573&v=1.16.1&c=nori&f=json&id=al%201&size=800"]

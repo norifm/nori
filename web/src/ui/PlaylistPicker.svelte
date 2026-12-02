@@ -4,7 +4,9 @@
   // `playlist_choices`), a click adding the ones it lacks. One that has them all is checked and takes
   // nothing. New playlist with nothing typed asks for its name in the field, as the desktop's turns into one.
   import { library } from "../state/library.svelte";
+  import { sources } from "../state/sources.svelte";
   import { changePlaylist } from "../state/menus";
+  import { itemKey } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
@@ -23,19 +25,20 @@
   $effect(() => dialog?.showModal());
 
   async function add(c: PlaylistChoice) {
+    const profile = p.profile;
     close();
-    if (await changePlaylist({ kind: "addToPlaylist", playlist: c.playlist, songs: c.adds })) ui.say(W.addedTo(c.playlist.name));
+    if (await changePlaylist({ kind: "addToPlaylist", playlist: c.playlist, songs: c.adds }, profile)) ui.say(W.addedTo(c.playlist.name));
   }
   async function create() {
+    if (!p.choices) return;
     if (!typed) {
       naming = true;
       field?.focus();
       return;
     }
-    const [name, songs] = [typed, p.songs];
+    const [name, songs, profile] = [typed, p.songs, p.profile];
     close();
-    await library.change({ kind: "createPlaylist", name, songs });
-    ui.say(W.addedTo(name));
+    if (await changePlaylist({ kind: "createPlaylist", name, songs }, profile)) ui.say(W.addedTo(name));
   }
 </script>
 
@@ -52,14 +55,15 @@
     <input bind:this={field} bind:value={name} placeholder={naming ? W.playlistName : W.findOrName} aria-label={naming ? W.playlistName : W.findOrName} autocomplete="off" />
   </form>
   <div class="group">
-    <button class="group-row row new" onclick={() => void create()}><Icon name="plus" /><span class="words">{typed ? W.newPlaylistNamed(typed) : W.newPlaylist}</span></button>
+    <!-- Once the choices are read: until then it is for no profile yet. -->
+    <button class="group-row row new" disabled={!p.choices} onclick={() => void create()}><Icon name="plus" /><span class="words">{typed ? W.newPlaylistNamed(typed) : W.newPlaylist}</span></button>
   </div>
   {#if found.length}
     <div class="group list">
-      {#each found as c (c.playlist.id)}
+      {#each found as c (itemKey(c.playlist.id, c.playlist))}
         {@const full = c.adds.length === 0}
         <button class="group-row row" disabled={full} onclick={() => void add(c)}>
-          <span class="art"><Cover src={c.playlist.cover} /></span>
+          <span class="art"><Cover src={c.playlist.cover} mark={sources.mark(c.playlist)} /></span>
           <span class="words text"><span class="clip">{c.playlist.name}</span><span class="sub">{W.playlistHolds(c.holds, p.songs.length, c.playlist.songCount)}</span></span>
           {#if full}<Icon name="check" />{/if}
         </button>

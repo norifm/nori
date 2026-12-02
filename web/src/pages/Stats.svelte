@@ -36,7 +36,7 @@
   const shownPeriod = $derived(period ?? choices?.opened);
   const shownSource = $derived(source ?? choices?.sources[0]);
 
-  const page = reading("stats", async () => {
+  const page = reading("stats", () => "stats", async () => {
     const [p, s] = [period, source];
     const c = await offered;
     choices = c;

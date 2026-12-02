@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 import dev.nori.music.logged
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import dev.nori.music.ffi.library.HomeShelf
 import dev.nori.music.ffi.library.browsePaging
@@ -537,7 +538,8 @@ class ArtistsViewModel(app: Application) : NoriViewModel(app) {
 class PlaylistsViewModel(app: Application) : NoriViewModel(app) {
     @OptIn(ExperimentalCoroutinesApi::class)
     val playlists: StateFlow<Load<dev.nori.music.ffi.library.SplitPlaylists>> = nori.library.playlistsVersion
-        .flatMapLatest { nori.library.playlists().map { nori.core.splitPlaylists(it) } }
+        // Split by the core off the main thread: asking it there would open the profile on it.
+        .flatMapLatest { nori.library.playlists().map { nori.core.splitPlaylists(it) }.flowOn(Dispatchers.IO) }
         .asLoad()
 
     fun create(name: String) = viewModelScope.launch { runCatching { nori.library.createPlaylist(name, emptyList()) } }

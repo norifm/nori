@@ -138,9 +138,36 @@ impl nori_core::library::StarsShown for Unshown {
     fn moved(&self) {}
 }
 
+/// What a seal is on (`song`, `album`, `artist`), as the page names it.
+fn starrable(what: &str) -> Result<Starrable, JsValue> {
+    match what {
+        "song" => Ok(Starrable::Song),
+        "album" => Ok(Starrable::Album),
+        "artist" => Ok(Starrable::Artist),
+        _ => Err(error(format!("no heart for {what}"))),
+    }
+}
+
+/// An item a list shows a seal on, as the page asks for it: its id and source, and the record its read
+/// gave beside the seal.
+#[derive(Deserialize)]
+struct SealOf {
+    id: String,
+    source: Option<String>,
+    record: bool,
+}
+
+/// The seals of `items` (JSON, `[{ id, source, record }]`) of `what` as the core has them now
+/// (`Core::seals`): `[bool]`, in their order.
+pub fn seals(client: &Client, what: &str, items: &str) -> Result<String, JsValue> {
+    let kind = starrable(what)?;
+    let items: Vec<SealOf> = serde_json::from_str(items).map_err(error)?;
+    let asks = items.into_iter().map(|i| nori_core::stars::SealAsk { key: nori_core::ItemKey { source: i.source, id: i.id }, record: i.record }).collect();
+    Ok(json!(client.core().seals(kind, asks)).to_string())
+}
+
 /// Makes `change` where its item is kept; a server's kept for later when offline.
 pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(), JsValue> {
-    use nori_core::client::Starrable;
     use nori_core::sources::{PlaylistChange, PlaylistChanged};
     let (playlist, change) = match change {
         Change::CreatePlaylist { name, songs } => return client.clone().playlist_create(name, songs).await.map_err(net_error),
@@ -149,15 +176,7 @@ pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(
         Change::MovePlaylistSong { playlist, song_ids, from, to } => (playlist, PlaylistChange::Move { songs: song_ids, from, to }),
         Change::RenamePlaylist { playlist, name } => (playlist, PlaylistChange::Rename { name }),
         Change::DeletePlaylist { playlist } => (playlist, PlaylistChange::Delete),
-        Change::Star { what, id, source, on } => {
-            let kind = match what.as_str() {
-                "song" => Starrable::Song,
-                "album" => Starrable::Album,
-                "artist" => Starrable::Artist,
-                _ => return Err(error(format!("no heart for {what}"))),
-            };
-            return client.clone().star_in(source, kind, id, on, std::sync::Arc::new(Unshown)).await.map_err(net_error);
-        }
+        Change::Star { what, id, source, on } => return client.clone().star_in(source, starrable(&what)?, id, on, std::sync::Arc::new(Unshown)).await.map_err(net_error),
     };
     match client.clone().playlist_change(playlist, change).await.map_err(net_error)? {
         PlaylistChanged::Done { .. } => Ok(()),
@@ -185,7 +204,7 @@ fn scope_name(scope: nori_core::search::SearchScope) -> &'static str {
 /// pages read them; `state` one of `blank`, `asking`, `failed`, `found`, `nothing`; `layout` the core's
 /// results page over them, `kinds` the kind chips after All and `kind` the one lit (null for All), `scopes`
 /// the scope chips offered (none: empty) and `scope` the one lit.
-pub fn search_view(core: &nori_core::Core, view: nori_core::search::SearchView, user: Option<&str>) -> String {
+pub fn search_view(client: &Client, view: nori_core::search::SearchView) -> String {
     use nori_core::search::SearchShown;
     let state = match &view.answer {
         SearchShown::Blank => "blank",
@@ -199,9 +218,9 @@ pub fn search_view(core: &nori_core::Core, view: nori_core::search::SearchView, 
         _ => None,
     };
     let found = view.answer.into_result().unwrap_or_default();
-    let mut v = page(core, Page::Found { v: found.clone() }, user);
+    let mut v = page(client, Page::Found { v: found.clone() });
     if let Value::Object(m) = &mut v {
-        m.insert("playlists".into(), found.playlists.iter().map(|p| playlist(core, p, user)).collect());
+        m.insert("playlists".into(), found.playlists.iter().map(|p| playlist(client, p)).collect());
         m.insert("preview".into(), json!(nori_core::search::search_preview(&view.layout)));
         m.insert("state".into(), json!(state));
         m.insert("query".into(), json!(view.query));
@@ -218,11 +237,9 @@ pub fn search_view(core: &nori_core::Core, view: nori_core::search::SearchView, 
 
 /// Reads what `ask` (JSON) names: the stored copy, then the server's if it differs; the last as JSON. An
 /// album list's answer says where its `next` page starts, or null.
-/// `user`: the account signed in, whose own playlists it may change (the core's `playlist_editable`);
-/// None for a profile without an account's things.
-pub async fn read(client: &std::sync::Arc<Client>, ask: &str, user: Option<&str>) -> Result<String, JsValue> {
+pub async fn read(client: &std::sync::Arc<Client>, ask: &str) -> Result<String, JsValue> {
     let ask = serde_json::from_str::<Ask>(ask).map_err(error)?;
-    Ok(read_value(client, ask, user).await?.to_string())
+    Ok(read_value(client, ask).await?.to_string())
 }
 
 /// Albums asked per page of the album grid, as the desktop's (`nori_host::pages::ALBUM_PAGE`, not in
@@ -231,8 +248,8 @@ const GRID_PAGE: i32 = 500;
 
 /// A page of the album grid from `offset` in `sort`'s order (with `favorites`, the starred albums whole):
 /// its JSON, and where the page after it starts (`browse::next_album_page`).
-pub async fn album_page(client: &std::sync::Arc<Client>, sort: String, favorites: bool, offset: u32, filter: LibraryFilter, user: Option<&str>) -> Result<(Value, Option<u32>), JsValue> {
-    let mut v = read_value(client, Ask::Albums { sort, size: GRID_PAGE, offset: offset as i32, favorites, filter }, user).await?;
+pub async fn album_page(client: &std::sync::Arc<Client>, sort: String, favorites: bool, offset: u32, filter: LibraryFilter) -> Result<(Value, Option<u32>), JsValue> {
+    let mut v = read_value(client, Ask::Albums { sort, size: GRID_PAGE, offset: offset as i32, favorites, filter }).await?;
     let next = v.as_object_mut().and_then(|m| m.remove("next")).and_then(|n| n.as_u64()).map(|n| n as u32);
     Ok((v, next))
 }
@@ -245,7 +262,7 @@ fn decades(core: &nori_core::Core) -> Result<Vec<Value>, JsValue> {
 /// Page `offset` of a Home row's full view (`browse::home_row_page`: the first the shelf's own read, then
 /// pages after it): `{ albums | playlists, more }`, null past its end. A browser keeps no offline index, so
 /// a row of songs has none.
-pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, offset: u32, user: Option<&str>) -> Result<Value, JsValue> {
+pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, offset: u32) -> Result<Value, JsValue> {
     use nori_core::browse::{home_row_more, home_row_page, shelf_albums_read, HomeShelf};
     let Some(shelf) = home_row_page(row, offset) else { return Ok(Value::Null) };
     let read = match &shelf {
@@ -262,21 +279,21 @@ pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, o
         (Some(Page::Playlists { v }), _) => (0, Page::Playlists { v: core.pinned_of(v) }),
         _ => return Ok(Value::Null),
     };
-    let mut v = page(core, got, user);
+    let mut v = page(client, got);
     if let Value::Object(m) = &mut v {
         m.insert("more".into(), json!(home_row_more(shelf, count as u32)));
     }
     Ok(v)
 }
 
-async fn read_value(client: &std::sync::Arc<Client>, ask: Ask, user: Option<&str>) -> Result<Value, JsValue> {
+async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, JsValue> {
     let core = client.core();
     match ask {
         Ask::Albums { sort, size, offset, favorites, filter } if !filter.is_empty() => {
             let sort = album_sort(&sort).map_err(error)?;
             let v = core.albums_filtered(sort, false, favorites, filter, offset as u32, size as u32).map_err(|e| net_error(e.into()))?;
             let got = v.len() as u32;
-            let mut out = page(core, Page::Albums { v }, user);
+            let mut out = page(client, Page::Albums { v });
             if let Value::Object(m) = &mut out {
                 m.insert("next".into(), json!(nori_core::browse::next_album_page(sort, false, offset as u32, size as u32, got)));
             }
@@ -284,7 +301,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask, user: Option<&str
         }
         Ask::Genre { name } => {
             let v = client.genre_songs(name).await.map_err(net_error)?;
-            return Ok(page(core, Page::Songs { v }, user));
+            return Ok(page(client, Page::Songs { v }));
         }
         Ask::Songs { sort, reversed, favorites, filter, offset } => {
             let p = client.songs_listed_filtered(sort, reversed, favorites, filter, offset).await.map_err(net_error)?;
@@ -305,7 +322,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask, user: Option<&str
         Ask::Decades => return Ok(json!({ "decades": decades(core)? })),
         Ask::Decade { start } => {
             let v = core.decade_songs(start).map_err(|e| net_error(e.into()))?;
-            return Ok(page(core, Page::Songs { v }, user));
+            return Ok(page(client, Page::Songs { v }));
         }
         Ask::Genres => {
             let mut last = None;
@@ -317,23 +334,23 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask, user: Option<&str
         Ask::Album { id, source } => {
             let mut last = None;
             client.clone().read_each_in(source, Read::AlbumById { id }, |p| last = Some(p)).await.map_err(net_error)?;
-            return Ok(last.map_or(Value::Null, |p| page(core, p, user)));
+            return Ok(last.map_or(Value::Null, |p| page(client, p)));
         }
         Ask::Artist { id, source } => {
             let mut last = None;
             client.clone().read_each_artist(source, id, |p| last = Some(p)).await.map_err(net_error)?;
-            return Ok(last.map_or(Value::Null, |p| page(core, p, user)));
+            return Ok(last.map_or(Value::Null, |p| page(client, p)));
         }
         Ask::ArtistAbout { id, source } => {
             let mut last = None;
             client.clone().read_each_in(source, Read::ArtistAbout { id }, |p| last = Some(p)).await.map_err(net_error)?;
-            return Ok(last.map_or(Value::Null, |p| page(core, p, user)));
+            return Ok(last.map_or(Value::Null, |p| page(client, p)));
         }
         Ask::Playlist { id, source, mixed } => {
             let at = if mixed { nori_core::sources::PlaylistAt::Device } else { nori_core::sources::PlaylistAt::Source { source } };
             let mut last = None;
             client.clone().read_each_playlist(id, at, |p| last = Some(p)).await.map_err(net_error)?;
-            return Ok(last.map_or(Value::Null, |p| page(core, p, user)));
+            return Ok(last.map_or(Value::Null, |p| page(client, p)));
         }
         _ => {}
     }
@@ -352,7 +369,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask, user: Option<&str
         Page::Albums { v } => v.len() as u32,
         _ => 0,
     };
-    let mut v = page(core, p, user);
+    let mut v = page(client, p);
     if let (Some((sort, favorites, offset, asked)), Value::Object(m)) = (paged, &mut v) {
         m.insert("next".into(), json!(nori_core::browse::next_album_page(sort, favorites, offset, asked, got)));
     }
@@ -419,24 +436,31 @@ pub fn cover(core: &Core, id: &str, px: u32) -> String {
     core.cover_address(id.to_string(), nori_core::covers::cover_rendition(px)).unwrap_or_default()
 }
 
-/// `item` as JSON with its cover's address, and its heart as this session marked it (`starred_in`).
-fn with_cover<T: serde::Serialize>(core: &Core, item: &T, art: Option<&String>, source: Option<&str>, heart: (Starrable, &str, bool)) -> Value {
+/// `item` as JSON with its cover's address, its heart as this session marked it (`starred_in`), beside it
+/// its record's (`record`), which a list asks [`seals`] with once the marks moved, and `sourceMarked` where
+/// the list it came in marks it with its source (the core's `source_marked`, which the record's own JSON
+/// never keeps).
+fn with_cover<T: serde::Serialize>(core: &Core, item: &T, art: Option<&String>, source: Option<&str>, marked: bool, heart: (Starrable, &str, bool)) -> Value {
     let mut v = serde_json::to_value(item).unwrap_or(Value::Null);
     if let Value::Object(m) = &mut v {
         if let Some(art) = art {
             m.insert("cover".into(), Value::String(cover(core, art, 300)));
         }
         m.insert("starred".into(), Value::Bool(core.starred_in(source.map(String::from), heart.0, heart.1, heart.2)));
+        m.insert("record".into(), Value::Bool(heart.2));
+        if marked {
+            m.insert("sourceMarked".into(), Value::Bool(true));
+        }
     }
     v
 }
 
 fn album(core: &Core, a: &Album) -> Value {
-    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), (Starrable::Album, &a.id, a.starred))
+    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), a.source_marked, (Starrable::Album, &a.id, a.starred))
 }
 
 fn artist(core: &Core, a: &Artist) -> Value {
-    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), (Starrable::Artist, &a.id, a.starred))
+    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), a.source_marked, (Starrable::Artist, &a.id, a.starred))
 }
 
 fn albums(core: &Core, v: &[Album]) -> Value {
@@ -449,7 +473,7 @@ fn artists(core: &Core, v: &[Artist]) -> Value {
 
 /// A song as the web draws it; `key` tells it apart in the queue and the player ([`nori_core::ItemKey::text`]).
 pub fn song(core: &Core, s: &Song) -> Value {
-    let mut v = with_cover(core, s, s.cover_art.as_ref(), s.source.as_deref(), (Starrable::Song, &s.id, s.starred));
+    let mut v = with_cover(core, s, s.cover_art.as_ref(), s.source.as_deref(), s.source_marked, (Starrable::Song, &s.id, s.starred));
     v["key"] = Value::String(nori_core::Keyed::key(s).text().into_owned());
     v
 }
@@ -458,17 +482,22 @@ fn songs(core: &Core, v: &[Song]) -> Value {
     v.iter().map(|s| song(core, s)).collect()
 }
 
-/// Playlist `p`, with whether `user` may change it.
-pub(crate) fn playlist(core: &Core, p: &nori_core::Playlist, user: Option<&str>) -> Value {
+/// Playlist `p`, with whether the profile may change it, signed in to its source as that source's account
+/// (`Client::playlist_editable_in`).
+pub(crate) fn playlist(client: &Client, p: &nori_core::Playlist) -> Value {
+    let core = client.core();
     let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
     if let Value::Object(m) = &mut v {
         if let Some(art) = p.cover_art.as_ref() {
             m.insert("cover".into(), Value::String(cover(core, art, 300)));
         }
-        m.insert("editable".into(), Value::Bool(p.mixed || user.is_some_and(|u| nori_core::menus::playlist_editable(p, u, core.rules_of(&p.source).is_some_and(|r| r.playlists)))));
+        m.insert("editable".into(), Value::Bool(client.playlist_editable_in(p, &core.user_of(&p.source).unwrap_or_default())));
         m.insert("shared".into(), Value::Bool(core.playlist_is_shared(p)));
         m.insert("pinned".into(), Value::Bool(core.playlist_pinned(p.id.clone(), nori_core::sources::playlist_at(p))));
         m.insert("remote".into(), Value::Bool(nori_core::is_provider_id(&p.id)));
+        if p.source_marked {
+            m.insert("sourceMarked".into(), Value::Bool(true));
+        }
     }
     v
 }
@@ -479,7 +508,8 @@ fn few(v: &[Song]) -> u32 {
 }
 
 /// A page as the web draws it.
-fn page(core: &Core, p: Page, user: Option<&str>) -> Value {
+fn page(client: &Client, p: Page) -> Value {
+    let core = client.core();
     match p {
         Page::Albums { v } => json!({ "albums": albums(core, &v) }),
         Page::Artists { v } => json!({ "artists": artists(core, &v) }),
@@ -500,11 +530,11 @@ fn page(core: &Core, p: Page, user: Option<&str>) -> Value {
         Page::Playlists { v } => {
             let pinned = core.pinned_of(v.clone());
             json!({
-                "playlists": v.iter().map(|p| playlist(core, p, user)).collect::<Value>(),
-                "pinned": pinned.iter().map(|p| playlist(core, p, user)).collect::<Value>(),
+                "playlists": v.iter().map(|p| playlist(client, p)).collect::<Value>(),
+                "pinned": pinned.iter().map(|p| playlist(client, p)).collect::<Value>(),
             })
         }
-        Page::PlaylistPage { v } => json!({ "playlist": playlist(core, &v.playlist, user), "songs": songs(core, &v.songs), "seconds": v.seconds }),
+        Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds }),
         Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs) }),
         Page::Genres { v } => json!({ "genres": v }),
         Page::Found { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "few": few(&v.songs) }),

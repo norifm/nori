@@ -14,7 +14,7 @@ use nori_core::settings::StoredPrefs;
 use nori_core::transport::NetError;
 use nori_core::PlaybackError;
 use nori_engine::{AudioOutput, Event, State};
-use nori_host::session::{Note, Open, Out, Said, Session};
+use nori_host::session::{Note, Open, OpenError, Out, Said, Session};
 use nori_host::Level;
 use nori_http::Http;
 
@@ -523,7 +523,7 @@ pub(crate) fn start(
         .settings
         .open(&nori_host::db_path(dir))
         .map_err(|e| format!("the database: {e}"))?;
-    start_queue(dir, queue, profile, output, offline, discovery)
+    start_queue(dir, queue, profile, output, offline, discovery).map_err(String::from)
 }
 
 fn start_queue(
@@ -533,16 +533,18 @@ fn start_queue(
     output: Box<dyn AudioOutput>,
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
-) -> Result<(), String> {
+) -> Result<(), OpenError> {
     if held().is_some() {
-        return Err("already open".into());
+        return Err(OpenError::Other("already open".into()));
     }
     let volume = level().clone();
     let out: Out = Arc::new(enqueue);
+    let http = Http::in_use(&profile, &queue.settings.prefs(|p| p.servers.clone()), dir);
     let session = Session::open(Open {
         queue,
         data: dir,
-        http: Http::for_profile(&profile, dir),
+        member_net: Arc::new(http.member_net()),
+        http,
         profile,
         kinds: crate::kinds(),
         output,
@@ -566,7 +568,7 @@ fn start_queue(
         let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
             session.close();
-            return Err("already open".into());
+            return Err(OpenError::Other("already open".into()));
         }
         *slot = Some(Arc::new(Hold {
             session: Mutex::new(session),
@@ -581,9 +583,9 @@ fn start_queue(
     Ok(())
 }
 
-fn open_saved(dir: &Path, server_id: &str) -> Result<(), String> {
+fn open_saved(dir: &Path, server_id: &str) -> Result<(), OpenError> {
     if held().is_some() {
-        return Err("already open".into());
+        return Err(OpenError::Other("already open".into()));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let queue = Arc::new(nori_core::queue::Session::new(
@@ -592,9 +594,11 @@ fn open_saved(dir: &Path, server_id: &str) -> Result<(), String> {
     let prefs = queue
         .settings
         .open(&nori_host::db_path(dir))
-        .map_err(|e| format!("the database: {e}"))?;
-    // No form is open while a session opens: the client certificates no profile uses go.
-    nori_core::cert::forget_unused_client_certs(&dir.to_string_lossy(), prefs.servers.clone());
+        .map_err(OpenError::Database)?;
+    // No form is open while a session opens: the client certificates no saved profile uses go.
+    if let Some(servers) = queue.settings.saved_servers() {
+        nori_core::cert::forget_unused_client_certs(&dir.to_string_lossy(), servers);
+    }
     let profile = saved(&prefs, server_id).ok_or_else(|| "no saved server".to_string())?;
     start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)))?;
     if BACKGROUND.load(Ordering::Relaxed) {
@@ -665,8 +669,9 @@ pub unsafe extern "C" fn nori_ios_on_report(cb: Option<ReportFn>) {
 }
 
 /// Opens the saved server `server_id` (empty: the active one) under `data_dir` and starts playback's
-/// session. `NULL` on success; otherwise an English error to free with `nori_ios_free`. A failure
-/// leaves no session open.
+/// session. `NULL` on success; otherwise JSON to free with `nori_ios_free`, `{kind, said}`: why, as far as
+/// the core names it (`storage`, `repairing`, `noProvider`, else `other`), and what went wrong in English.
+/// A failure leaves no session open.
 ///
 /// # Safety
 /// Both pointers are NUL-terminated UTF-8, or `NULL`.
@@ -676,13 +681,22 @@ pub unsafe extern "C" fn nori_ios_open(
     server_id: *const c_char,
 ) -> *mut c_char {
     nori_core::door::door(|| {
+        let failed = |e: OpenError| {
+            let kind = match e.unopened() {
+                nori_core::Unopened::Storage => "storage",
+                nori_core::Unopened::Repairing => "repairing",
+                nori_core::Unopened::NoProvider => "noProvider",
+                nori_core::Unopened::Other => "other",
+            };
+            err_ptr(&serde_json::json!({ "kind": kind, "said": e.to_string() }).to_string())
+        };
         let Some(dir) = text(data_dir).filter(|d| !d.is_empty()) else {
-            return err_ptr("unreadable path");
+            return failed(OpenError::Other("unreadable path".into()));
         };
         let id = text(server_id).unwrap_or_default();
         match open_saved(Path::new(&dir), &id) {
             Ok(()) => std::ptr::null_mut(),
-            Err(e) => err_ptr(&e),
+            Err(e) => failed(e),
         }
     })
 }
@@ -718,7 +732,7 @@ pub unsafe extern "C" fn nori_ios_reopen(data_dir: *const c_char) -> *mut c_char
         crate::pages::forget_lists();
         match open_saved(Path::new(&dir), "") {
             Ok(()) => std::ptr::null_mut(),
-            Err(e) => err_ptr(&e),
+            Err(e) => err_ptr(&e.to_string()),
         }
     })
 }
@@ -1078,7 +1092,7 @@ mod tests {
             .download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()])
             .unwrap();
         for song in songs {
-            let path = s.store.as_ref().expect("a store").download_path(&nori_core::Keyed::key(song));
+            let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, &bytes).unwrap();
         }

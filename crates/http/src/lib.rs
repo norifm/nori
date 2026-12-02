@@ -1,7 +1,9 @@
 //! Desktop HTTP: the core's [`Transport`] and the engine's [`ByteSource`] over ureq agents (rustls), so
 //! API calls, covers and audio share one connection pool; a profile's agents go through its SOCKS5 proxy
 //! (socks.rs), and its server's requests, decided at each redirect, carry its headers over an agent of
-//! their own with its TLS exceptions (its client certificate read by nori_core::cert).
+//! their own with its TLS exceptions (its client certificate read by nori_core::cert). A group has no
+//! server of its own: each of its members has its agents, and a request goes over the member's whose
+//! server it is for.
 
 mod socks;
 
@@ -18,7 +20,7 @@ use std::time::Duration;
 
 use nori_core::proxy::{proxy_host, skips_proxy, SavedProxy};
 use nori_core::settings::SavedServer;
-use nori_core::transport::{Exchange, FailureKind, HttpHeader, HttpMethod, ServerHosts, Transport, TransportError, TransportResponse, USER_AGENT};
+use nori_core::transport::{Exchange, FailureKind, HttpHeader, HttpMethod, MemberHosts, MemberServer, ServerHosts, Transport, TransportError, TransportResponse, USER_AGENT};
 use nori_engine::{Body, ByteSource, Cancel, OpenError};
 use ureq::tls::{Certificate, ClientCert, PrivateKey, TlsConfig};
 use ureq::unversioned::resolver::DefaultResolver;
@@ -33,7 +35,10 @@ const MAX_ANSWER: u64 = 256 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
 
 pub struct Http {
+    /// The agents of the profile these requests are made for: all of them but a member's server's.
     agents: Agents,
+    /// The members of the group in use; none for a profile that is no group.
+    members: Arc<Members>,
     /// How long a core request waits for its server's next byte, or to take its next, when the request
     /// sets no timeout of its own: a stalled server fails the request rather than hold a page forever.
     stall: Duration,
@@ -42,6 +47,14 @@ pub struct Http {
 /// [`Http::stall`]: the core's read timeout, as Android's API client has it.
 fn stall() -> Duration {
     Duration::from_millis(nori_core::transport::net_policy().read_timeout_ms.into())
+}
+
+/// A group's members: which member's server a request is for, and each member's id and agents, in the
+/// group's order.
+#[derive(Default)]
+struct Members {
+    hosts: MemberHosts,
+    agents: Vec<(String, Agents)>,
 }
 
 /// The agents a request goes over: the plain one, and its profile's server's.
@@ -159,6 +172,70 @@ impl Http {
     /// has one, in place of the environment's; its server's requests with its headers, and its TLS
     /// accepting any certificate or sending its own where it says so.
     pub fn for_profile(profile: &SavedServer, data: &Path) -> Arc<Http> {
+        Arc::new(Http { agents: Agents::of(profile, data), members: Arc::default(), stall: stall() })
+    }
+
+    /// [`Http::for_profile`] for the profile in use, one of the `saved`: a group's members (it has no
+    /// server of its own) each go out as [`Http::for_profile`] says, to their own server; anything else
+    /// as [`Http::new`].
+    pub fn in_use(profile: &SavedServer, saved: &[SavedServer], data: &Path) -> Arc<Http> {
+        if !profile.is_group() {
+            return Http::for_profile(profile, data);
+        }
+        let members = nori_core::settings::group_members(saved.to_vec(), profile.clone());
+        let hosts = MemberHosts::new(members.iter().map(|m| MemberServer { hosts: Arc::new(server_hosts(m)), user: m.user.clone(), api_key: m.api_key.clone() }).collect());
+        let agents = members.iter().map(|m| (m.id.clone(), Agents::of(m, data))).collect();
+        Arc::new(Http { agents: Agents::plain(Agent::config_builder()), members: Arc::new(Members { hosts, agents }), stall: stall() })
+    }
+
+    /// Group member `id`'s own door: every request through it goes out as that member's profile says, a
+    /// third party's (a lyrics service) through its proxy too, and another member's server's as that
+    /// member's. None for a profile that is no member.
+    pub fn member(&self, id: &str) -> Option<Arc<Http>> {
+        let (_, agents) = self.members.agents.iter().find(|(member, _)| member == id)?;
+        Some(Arc::new(Http { agents: agents.clone(), members: self.members.clone(), stall: self.stall }))
+    }
+
+    /// [`Http::member`] by id, as a session hands a group's members their doors.
+    pub fn member_net(self: &Arc<Self>) -> impl Fn(&str) -> Option<Arc<dyn Transport>> + Send + Sync + 'static {
+        let http = self.clone();
+        move |id| http.member(id).map(|door| door as Arc<dyn Transport>)
+    }
+
+    fn with_config(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Arc<Http> {
+        Arc::new(Http { agents: Agents::plain(config), members: Arc::default(), stall: stall() })
+    }
+
+    /// The agents a request to `url` goes over: this door's own for its server, else its member's whose
+    /// server it is at ([`MemberHosts::at`]: of several at one address, the one the URL is signed for),
+    /// else this door's own.
+    fn agents_for(&self, url: &str) -> &Agents {
+        if self.agents.server.as_ref().is_some_and(|s| s.hosts.policy(url).server) {
+            return &self.agents;
+        }
+        let member = self.members.hosts.at(url).and_then(|at| self.members.agents.get(at as usize));
+        member.map_or(&self.agents, |(_, agents)| agents)
+    }
+
+    /// A GET of `url` with `headers`.
+    fn get_of(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response<ureq::Body>, TransportError> {
+        self.agents_for(url).send(Ask { method: Method::GET, url, headers, body: None, timeout_ms: 0 })
+    }
+}
+
+/// Which requests are `profile`'s server's.
+fn server_hosts(profile: &SavedServer) -> ServerHosts {
+    ServerHosts::new(Some(profile.url.clone()), Some(profile.alt_url.clone()), profile.wifi_only)
+}
+
+impl Agents {
+    /// Agents of no profile, with `config`.
+    fn plain(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Agents {
+        Agents { plain: agent(config), server: None, proxy_error: None }
+    }
+
+    /// The agents of `profile`, its client certificate kept under `data`.
+    fn of(profile: &SavedServer, data: &Path) -> Agents {
         let imported = nori_core::cert::client_identity(&data.to_string_lossy(), profile.clone())
             .map_err(|e| format!("Could not load the saved client identity: {e}"))
             .and_then(|identity| identity.map(tls_cert).transpose());
@@ -181,20 +258,12 @@ impl Http {
             true => proxied().tls_config(TlsConfig::builder().disable_verification(profile.allow_self_signed).client_cert(own).build()),
             false => proxied(),
         };
-        let hosts = ServerHosts::new(Some(profile.url.clone()), Some(profile.alt_url.clone()), profile.wifi_only);
-        let server = Server { hosts, headers: profile.headers.clone(), agent: agent(server_config), identity_error };
-        Arc::new(Http { agents: Agents { plain: agent(proxied()), server: Some(Arc::new(server)), proxy_error }, stall: stall() })
+        let server = Server { hosts: server_hosts(profile), headers: profile.headers.clone(), agent: agent(server_config), identity_error };
+        Agents { plain: agent(proxied()), server: Some(Arc::new(server)), proxy_error }
     }
+}
 
-    fn with_config(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Arc<Http> {
-        Arc::new(Http { agents: Agents { plain: agent(config), server: None, proxy_error: None }, stall: stall() })
-    }
-
-    /// A GET of `url` with `headers`.
-    fn get_of(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response<ureq::Body>, TransportError> {
-        self.agents.send(Ask { method: Method::GET, url, headers, body: None, timeout_ms: 0 })
-    }
-
+impl Http {
     /// `url`'s total length from a `bytes=0-0` request; None unless the server answers 206.
     fn total_length(&self, url: &str) -> Option<u64> {
         let r = self.get_of(url, &[("Range", "bytes=0-0")]).ok()?;
@@ -354,12 +423,12 @@ fn response(r: Result<Response<ureq::Body>, TransportError>) -> Result<Transport
 #[async_trait::async_trait]
 impl Transport for Http {
     async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
-        let agents = self.agents.clone();
+        let agents = self.agents_for(&url).clone();
         Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }))).await
     }
 
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
-        let agents = self.agents.clone();
+        let agents = self.agents_for(&request.url).clone();
         Call::run(self.stall, move || {
             let headers: Vec<(&str, &str)> = request.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
             let method = match request.method() {

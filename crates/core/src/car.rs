@@ -80,8 +80,8 @@ impl Client {
         // Played whole, an artist is all their songs and a genre its songs, not the albums listed.
         let songs = match kind {
             "downloads" if row.song.is_none() => self.core.downloads(true).unwrap_or_default(),
-            "artist" if row.song.is_none() => self.artist_songs_of(arg.into()).await.unwrap_or_default(),
-            "genre" if row.song.is_none() => self.songs(Read::SongsByGenre { genre: arg.into(), count: 100, offset: 0 }).await.unwrap_or_default(),
+            "artist" if row.song.is_none() => self.artist_songs_keyed(ItemKey::from_text(arg)).await,
+            "genre" if row.song.is_none() => self.genre_songs(arg.into()).await.unwrap_or_default(),
             _ => {
                 let shown = self.car.lock().get(&row.parent).map(|p| p.songs);
                 match shown {
@@ -99,7 +99,8 @@ impl Client {
         in_runs(&parent, self.listed(&parent).await)
     }
 
-    /// What a spoken request plays (nori-library's `voice_pick`): an artist's songs and a genre's shuffled,
+    /// What a spoken request plays (nori-library's `voice_pick`): an artist's songs and a genre's (all of
+    /// it, as its page has it: `Client::genre_songs`) shuffled,
     /// an album or a playlist from its start as its page's queue, the songs found from the first. Empty
     /// when nothing matches or the server cannot be asked.
     pub async fn car_voice(&self, ask: VoiceAsk) -> CarQueue {
@@ -107,8 +108,7 @@ impl Client {
         // Folder `folder`'s songs, as its page's queue.
         let queue = |folder: Option<&str>, songs: Vec<Song>, shuffle: bool| CarQueue { songs: library_songs(songs), index: 0, origin: folder.and_then(origin_of), shuffle };
         if ask.focus == VoiceFocus::Genre {
-            let songs = self.songs(Read::SongsByGenre { genre: term, count: 100, offset: 0 }).await.unwrap_or_default();
-            return queue(None, songs, true);
+            return queue(None, self.genre_songs(term).await.unwrap_or_default(), true);
         }
         let sizes = crate::browse::library_sizes();
         let found = match self.read_now(Read::Search { query: term, songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists }).await {
@@ -124,18 +124,11 @@ impl Client {
         };
         match voice_pick(&ask, &found, &playlists) {
             VoicePick::Artist(f) => {
-                let key = ItemKey::from_text(f.split_once(':').map_or("", |(_, k)| k));
-                let songs = match &key.source {
-                    None => self.artist_songs_of(key.id).await.unwrap_or_default(),
-                    Some(source) => match self.core.source(source) {
-                        Some(c) => crate::sources::songs_of_source(c.artist_songs_of(key.id).await.unwrap_or_default(), &key.source),
-                        None => Vec::new(),
-                    },
-                };
+                let songs = self.artist_songs_keyed(ItemKey::from_text(f.split_once(':').map_or("", |(_, k)| k))).await;
                 queue(Some(&f), songs, true)
             }
             VoicePick::Album(f) | VoicePick::Playlist(f) => queue(Some(&f), self.folder_songs(&f).await.unwrap_or_default(), false),
-            VoicePick::Genre(g) => queue(None, self.songs(Read::SongsByGenre { genre: g, count: 100, offset: 0 }).await.unwrap_or_default(), true),
+            VoicePick::Genre(g) => queue(None, self.genre_songs(g).await.unwrap_or_default(), true),
             VoicePick::Songs(songs) => queue(None, songs, false),
             VoicePick::Nothing => CarQueue::default(),
         }
@@ -173,7 +166,7 @@ impl Client {
             "home" => self.car_home().await,
             "library" => {
                 let rules = self.core.rules();
-                let folders = if rules.feed {
+                let folders = if !self.library_home() {
                     library().into_iter().filter(|f| match f.kind {
                         Some(CarFolder::Albums) => rules.sections.contains(&crate::browse::LibrarySection::Albums),
                         Some(CarFolder::Playlists) => rules.sections.contains(&crate::browse::LibrarySection::Playlists),
@@ -306,13 +299,13 @@ impl Client {
 
     /// Home: favourites and today's mixes as on the phone's Home, then what was played and added lately.
     async fn car_home(&self) -> BrowsePage {
-        if self.core.rules().feed {
-            let Ok(Some(Page::Feed { v })) = self.cached_or_fetched(Read::HomeFeed).await else { return failed() };
+        if !self.library_home() {
+            let Ok(Some(v)) = self.home_feed().await else { return failed() };
             let mut songs = Vec::new();
             let mut folders = Vec::new();
             for shelf in v {
                 for song in shelf.songs {
-                    if !songs.iter().any(|s: &Song| s.id == song.id) { songs.push(song); }
+                    if !songs.iter().any(|s: &Song| s.key() == song.key()) { songs.push(song); }
                 }
                 folders.extend(album_folders(&shelf.albums, Some(CarGroup::Albums), usize::MAX));
                 folders.extend(shelf.playlists.iter().map(playlist_folder));
@@ -386,6 +379,18 @@ impl Client {
         match key.source {
             None => self.cached_or_fetched(read(key.id)).await.ok()?,
             Some(source) => self.core.source(&source)?.cached_or_fetched(read(key.id)).await.ok()?.map(|p| crate::sources::stamped(p, &source)),
+        }
+    }
+
+    /// What playing the artist of `key` plays, asked of its source, each song saying that source; nothing
+    /// for a source the profile no longer has.
+    async fn artist_songs_keyed(&self, key: ItemKey) -> Vec<Song> {
+        match &key.source {
+            None => self.artist_songs_of(key.id).await.unwrap_or_default(),
+            Some(source) => match self.core.source(source) {
+                Some(c) => crate::sources::songs_of_source(c.artist_songs_of(key.id).await.unwrap_or_default(), &key.source),
+                None => Vec::new(),
+            },
         }
     }
 

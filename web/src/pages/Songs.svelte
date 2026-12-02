@@ -28,7 +28,7 @@
   const chips = $derived(filterChips(metaFilter));
   const showFilter = $derived(facetsOffered(facets, metaFilter));
   // Read once the order is known, and again whenever it or the filter changes; not shown before.
-  const page = reading("songs", () => {
+  const page = reading("songs", () => "songs", () => {
     const [by, starred, filter] = [sort, favorites, metaFilter];
     if (!by) return new Promise<Song[]>(() => {});
     return read<{ songs: Song[] }>({ kind: "songs", sort: by.name, reversed: by.reversed, favorites: starred, filter }).then((p) => p.songs ?? []);

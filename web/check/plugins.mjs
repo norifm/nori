@@ -1,9 +1,9 @@
 // The plugin host in headless Chrome, against web/serve.py and the local Navidrome: nothing of it loads with
-// no plugin; blocked plugins are greyed with their reasons; orbit installs from the repo, shows its rows,
-// changes the samples the AudioWorklet plays, survives a reload and goes on Remove; playback sets the
-// engine's speed through an override; moving-covers reaches
-// Apple through the server for a song of a real album (tools/dev-server.sh seeds one) and its loop plays in
-// a <video>.
+// no plugin; each listed plugin offers its install, or is greyed with its reasons; orbit installs from the
+// repo, shows its rows, changes the samples the AudioWorklet plays, survives a reload and goes on Remove;
+// playback sets the engine's speed through an override; moving-covers reaches Apple through the server for
+// a song of a real album (tools/dev-server.sh seeds one) and its loop plays in a <video>. A plugin the
+// browser can't install is skipped, its reasons printed.
 //
 //   node web/check/plugins.mjs [http://localhost:8099/]
 //   NORI_INDEX=index.json node web/check/plugins.mjs ...   (the repo's index read from this file)
@@ -12,10 +12,12 @@
 // plugins added, where orbit and playback live.
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
+import { chrome } from "./chrome.mjs";
+import { album } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:8099/";
-const browser = await puppeteer.launch({ executablePath: process.env.CHROME ?? "/usr/bin/chromium", headless: "new", args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required", "--mute-audio"] });
+const browser = await puppeteer.launch({ executablePath: chrome(), headless: "new", args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required", "--mute-audio"] });
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 800 });
 const fetched = [];
@@ -56,16 +58,14 @@ async function start() {
   await signIn(page);
 }
 
-async function play(album = "Long Album") {
-  const albums = JSON.parse(await ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 500, offset: 0 })));
-  const list = albums.albums ?? albums;
-  await hash(`#/album/${(list.find((a) => a.name === album) ?? list[0]).id}`);
+async function play(name = "Long Album", artist = "Nori E2E") {
+  await hash(`#/album/${(await album(page, name, artist)).id}`);
   await page.waitForSelector(".songs li .play");
   await wait(400);
   await (await page.$$(".songs li .play"))[0].click();
   await page.waitForFunction(async () => ((await window.nori.heard?.())?.seconds ?? 0) > 1, { timeout: 60000 });
   // The library's quiet tracks say nothing of a stage.
-  for (let tries = 0; album === "Long Album" && tries < 6 && (await heard()).peak < 0.01; tries++) {
+  for (let tries = 0; name === "Long Album" && tries < 6 && (await heard()).peak < 0.01; tries++) {
     console.log('  silent:', await page.evaluate(() => window.nori.page + ' ' + JSON.stringify(document.querySelector('#bar')?.innerText?.slice(0, 60))));
     await ask("next");
     await wait(4000);
@@ -86,10 +86,23 @@ check("no plugin: the host's generator isn't precached", !(await page.evaluate(a
 
 await hash(get());
 await page.waitForSelector("[data-plugin]", { timeout: 20000 });
-for (const [id, wants] of [...(index ? [["fm.nori.speaker", "Blocked"]] : []), ["fm.nori.youtube-music", "Blocked"]]) {
-  const row = await page.$eval(`[data-plugin="${id}"]`, (e) => ({ fit: e.dataset.fit, greyed: e.classList.contains("off"), why: [...e.querySelectorAll(".why")].map((w) => w.textContent) }));
-  check(`${id} is greyed with its reasons`, row.fit === wants && row.greyed && row.why.length > 0, row.why);
+const offers = await page.$$eval("[data-plugin]", (rows) => rows.map((e) => ({ id: e.dataset.plugin, fit: e.dataset.fit, greyed: e.classList.contains("off"), why: [...e.querySelectorAll(".why")].map((w) => w.textContent), install: !!e.querySelector("[data-install]") })));
+for (const o of offers) {
+  if (o.fit === "Blocked") check(`${o.id} is greyed with its reasons`, o.greyed && o.why.length > 0 && !o.install, o.why);
+  else check(`${o.id} offers its install`, !o.greyed && o.install, o.fit);
 }
+// A provider and a cast plugin can't run in a browser.
+for (const id of [...(index ? ["fm.nori.speaker"] : []), "fm.nori.youtube-music"]) check(`${id} is blocked`, offers.find((o) => o.id === id)?.fit === "Blocked");
+console.log("a browser can install:", JSON.stringify(offers.filter((o) => o.install).map((o) => o.id)));
+
+/** Whether the list offers `id`'s install; when it doesn't, why. */
+function installs(id) {
+  const o = offers.find((x) => x.id === id);
+  check(`${id} is listed`, !!o);
+  if (o && !o.install) console.log(`skip ${id}: a browser can't install it: ${o.why.join("; ")}`);
+  return !!o?.install;
+}
+const installed = [];
 
 /** Installs `id` from the browser: its sheet says what it may do, and it lands on. */
 async function install(id) {
@@ -100,9 +113,8 @@ async function install(id) {
   await clickText("#confirm-yes");
   await page.waitForSelector(`[data-plugin="${id}"] [data-up-to-date]`, { timeout: 60000 });
   check(`${id} is on once installed`, await isOn(id));
+  installed.push(id);
 }
-await install("fm.nori.orbit");
-check("the generator came with the install", hostLoaded().some((f) => f.includes("js-component-bindgen")), hostLoaded());
 
 const open = async (id) => {
   await listed();
@@ -110,76 +122,86 @@ const open = async (id) => {
   await clickText(`[data-installed="${id}"]`);
   await page.waitForSelector(`[data-plugin-page="${id}"]`);
 };
-await open("fm.nori.orbit");
-const rows = await page.$$eval("[data-row]", (r) => r.map((e) => e.dataset.row));
-check("orbit's page shows its rows", rows.length > 0, rows);
-const shownPage = await page.$eval(".page", (e) => e.innerText);
-check("its page says what it is and may do", /Versions/i.test(shownPage) && /It may/i.test(shownPage), shownPage.slice(0, 120));
 
-await play();
-await wait(6000);
-const on = await heard();
-check("orbit changes the samples the worklet plays", on.staged > 10000 && on.moved > 1 && on.stagedPeak[0] !== on.stagedPeak[1], { staged: on.staged, moved: on.moved, peak: on.stagedPeak });
+if (installs("fm.nori.orbit")) {
+  await install("fm.nori.orbit");
+  check("the generator came with the install", hostLoaded().some((f) => f.includes("js-component-bindgen")), hostLoaded());
+  await open("fm.nori.orbit");
+  const rows = await page.$$eval("[data-row]", (r) => r.map((e) => e.dataset.row));
+  check("orbit's page shows its rows", rows.length > 0, rows);
+  const shownPage = await page.$eval(".page", (e) => e.innerText);
+  check("its page says what it is and may do", /Versions/i.test(shownPage) && /It may/i.test(shownPage), shownPage.slice(0, 120));
 
-await page.reload({ waitUntil: "load" });
-await start();
-await wait(800);
-check("a reload starts it again", hostLoaded().length > 0 && (await page.evaluate(() => !!window.plugins)), "");
-await play();
-await wait(6000);
-const back = await heard();
-check("orbit plays after the reload", back.staged > 10000 && back.moved > 1, { staged: back.staged, moved: back.moved, peak: back.stagedPeak });
+  await play();
+  await wait(6000);
+  const on = await heard();
+  check("orbit changes the samples the worklet plays", on.staged > 10000 && on.moved > 1 && on.stagedPeak[0] !== on.stagedPeak[1], { staged: on.staged, moved: on.moved, peak: on.stagedPeak });
 
-await open("fm.nori.orbit");
-await clickText("[data-plugin-on]");
-await wait(500);
-const [a, b] = [await heard(), (await wait(1500), await heard())];
-check("off, it stops touching the sound", a.staged === b.staged, [a.staged, b.staged]);
+  await page.reload({ waitUntil: "load" });
+  await start();
+  await wait(800);
+  check("a reload starts it again", hostLoaded().length > 0 && (await page.evaluate(() => !!window.plugins)), "");
+  await play();
+  await wait(6000);
+  const back = await heard();
+  check("orbit plays after the reload", back.staged > 10000 && back.moved > 1, { staged: back.staged, moved: back.moved, peak: back.stagedPeak });
 
-await install("fm.nori.playback");
-await wait(800);
-/** How much of the song passes in 3 s of the clock, and the pace the session says. */
-const paced = async () => {
-  const now = async () => JSON.parse(await ask("now"));
-  const a = await now();
-  await wait(3000);
-  const b = await now();
-  return { pace: b.pace, passed: (b.positionMs - a.positionMs) / 3000 };
-};
-const setSpeed = (v) => page.evaluate((v) => { const p = window.plugins; return p.setRow("fm.nori.playback", p.find("fm.nori.playback").plugin.rows.find((r) => r.id === "speed"), v); }, v);
-await setSpeed(1.5);
-await wait(1500);
-const fast = await paced();
-check("speed reaches the engine", Math.abs(fast.pace - 1.5) < 0.01 && Math.abs(fast.passed - 1.5) < 0.2, fast);
-await page.reload({ waitUntil: "load" });
-await start();
-await wait(800);
-await play();
-await wait(1500);
-const after = await paced();
-check("speed stays after a reload", Math.abs(after.pace - 1.5) < 0.01, after);
-await open("fm.nori.playback");
-await clickText("[data-plugin-on]");
-await wait(1500);
-const plain = await paced();
-check("off, nori's own speed is back", Math.abs(plain.pace - 1) < 0.01 && Math.abs(plain.passed - 1) < 0.2, plain);
+  await open("fm.nori.orbit");
+  await clickText("[data-plugin-on]");
+  await wait(500);
+  const [a, b] = [await heard(), (await wait(1500), await heard())];
+  check("off, it stops touching the sound", a.staged === b.staged, [a.staged, b.staged]);
+}
 
-await install("fm.nori.moving-covers");
-await wait(1500);
-await play("Midnights (Deluxe)");
-await page.click("#bar .art");
-await page.waitForSelector("video[data-sleeve]", { timeout: 20000 }).catch(() => {});
-await page.waitForFunction(() => { const v = document.querySelector("video[data-sleeve]"); return v && v.currentTime > 0.3 && v.videoWidth > 0; }, { timeout: 30000 }).catch(() => {});
-const loop = () => page.$eval("video[data-sleeve]", (e) => ({ t: e.currentTime, w: e.videoWidth, src: e.src, poster: e.poster, muted: e.muted, loop: e.loop, error: e.error?.message })).catch(() => null);
-const v = await loop();
-check("a real song's loop plays over the cover, found by its year", v?.t > 0.3 && v?.w > 0, v);
-check("its poster's size is filled in", v?.poster && !v.poster.includes("size"), v?.poster);
-await wait(5000);
-const on2 = await loop();
-check("the session's refreshes leave the loop playing", on2?.src === v?.src && on2?.t > v?.t, [v?.t, on2?.t]);
-await page.keyboard.press("Escape");
+if (installs("fm.nori.playback")) {
+  await install("fm.nori.playback");
+  await play();
+  await wait(800);
+  /** How much of the song passes in 3 s of the clock, and the pace the session says. */
+  const paced = async () => {
+    const now = async () => JSON.parse(await ask("now"));
+    const a = await now();
+    await wait(3000);
+    const b = await now();
+    return { pace: b.pace, passed: (b.positionMs - a.positionMs) / 3000 };
+  };
+  const setSpeed = (v) => page.evaluate((v) => { const p = window.plugins; return p.setRow("fm.nori.playback", p.find("fm.nori.playback").plugin.rows.find((r) => r.id === "speed"), v); }, v);
+  await setSpeed(1.5);
+  await wait(1500);
+  const fast = await paced();
+  check("speed reaches the engine", Math.abs(fast.pace - 1.5) < 0.01 && Math.abs(fast.passed - 1.5) < 0.2, fast);
+  await page.reload({ waitUntil: "load" });
+  await start();
+  await wait(800);
+  await play();
+  await wait(1500);
+  const after = await paced();
+  check("speed stays after a reload", Math.abs(after.pace - 1.5) < 0.01, after);
+  await open("fm.nori.playback");
+  await clickText("[data-plugin-on]");
+  await wait(1500);
+  const plain = await paced();
+  check("off, nori's own speed is back", Math.abs(plain.pace - 1) < 0.01 && Math.abs(plain.passed - 1) < 0.2, plain);
+}
 
-for (const id of ["fm.nori.moving-covers", "fm.nori.playback", "fm.nori.orbit"]) {
+if (installs("fm.nori.moving-covers")) {
+  await install("fm.nori.moving-covers");
+  await wait(1500);
+  await play("Midnights (Deluxe)", "Taylor Swift");
+  await page.click("#bar .art");
+  await page.waitForSelector("video[data-sleeve]", { timeout: 20000 }).catch(() => {});
+  await page.waitForFunction(() => { const v = document.querySelector("video[data-sleeve]"); return v && v.currentTime > 0.3 && v.videoWidth > 0; }, { timeout: 30000 }).catch(() => {});
+  const loop = () => page.$eval("video[data-sleeve]", (e) => ({ t: e.currentTime, w: e.videoWidth, src: e.src, poster: e.poster, muted: e.muted, loop: e.loop, error: e.error?.message })).catch(() => null);
+  const v = await loop();
+  check("a real song's loop plays over the cover, found by its year", v?.t > 0.3 && v?.w > 0, v);
+  check("its poster's size is filled in", v?.poster && !v.poster.includes("size"), v?.poster);
+  await wait(5000);
+  const on2 = await loop();
+  check("the session's refreshes leave the loop playing", on2?.src === v?.src && on2?.t > v?.t, [v?.t, on2?.t]);
+  await page.keyboard.press("Escape");
+}
+
+for (const id of installed.reverse()) {
   await open(id);
   await clickText("[data-plugin-menu]");
   await page.waitForFunction(() => [...document.querySelectorAll("dialog button, [role=menu] button, .popover button")].some((b) => b.textContent.trim() === "Remove"));
@@ -190,11 +212,13 @@ for (const id of ["fm.nori.moving-covers", "fm.nori.playback", "fm.nori.orbit"])
   await listed();
   await page.waitForFunction((x) => !document.querySelector(`[data-installed="${x}"]`), {}, id);
 }
-fetched.length = 0;
-await page.reload({ waitUntil: "load" });
-await start();
-await wait(800);
-check("removed: nothing of the host loads", hostLoaded().length === 0 && !(await page.evaluate(() => localStorage.getItem("nori-plugins"))), hostLoaded());
+if (installed.length) {
+  fetched.length = 0;
+  await page.reload({ waitUntil: "load" });
+  await start();
+  await wait(800);
+  check("removed: nothing of the host loads", hostLoaded().length === 0 && !(await page.evaluate(() => localStorage.getItem("nori-plugins"))), hostLoaded());
+}
 
 if (index) {
   noProxy = true;

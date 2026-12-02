@@ -1,6 +1,7 @@
 //! A profile's advanced options over the desktop's transport: its headers and TLS exceptions go to its
 //! server at either address and nowhere else, its client certificate is what a server asking for one
-//! sees, and the core's second address, API key and legacy sign-in reach the server through it.
+//! sees, and the core's second address, API key and legacy sign-in reach the server through it. In a
+//! group, each member's go to that member's server.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -10,7 +11,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nori_core::settings::SavedServer;
+use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::transport::{block_on, Transport};
 use nori_engine::ByteSource;
 use nori_http::Http;
@@ -20,6 +21,7 @@ const WAIT: Duration = Duration::from_secs(10);
 const SERVER_CERT: &[u8] = include_bytes!("data/proxy-cert.der");
 const SERVER_KEY: &[u8] = include_bytes!("data/proxy-key.der");
 const CLIENT_CA: &[u8] = include_bytes!("../../cert/tests/data/client-ca.der");
+const CLIENT_CERT: &[u8] = include_bytes!("../../cert/tests/data/client-cert.der");
 const OK: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
 
 /// What a server heard of one request: its request line and headers (names in lower case).
@@ -29,8 +31,8 @@ struct Heard {
     headers: HashMap<String, String>,
 }
 
-/// Reads a request's head off `s` and answers it with `answer(request line)`, a whole response.
-fn answer(s: &mut (impl Read + Write), answer: &dyn Fn(&str) -> String) -> Heard {
+/// Reads a request's head off `s` and answers it with `answer(what was heard)`, a whole response.
+fn answer(s: &mut (impl Read + Write), answer: &dyn Fn(&Heard) -> String) -> Heard {
     let mut reader = BufReader::new(s);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
@@ -41,11 +43,12 @@ fn answer(s: &mut (impl Read + Write), answer: &dyn Fn(&str) -> String) -> Heard
         let Some((name, value)) = h.trim_end().split_once(':') else { break };
         headers.insert(name.to_ascii_lowercase(), value.trim().to_string());
     }
-    let response = answer(line.trim_end());
+    let heard = Heard { line: line.trim_end().to_string(), headers };
+    let response = answer(&heard);
     let s = reader.into_inner();
     s.write_all(response.as_bytes()).unwrap();
     s.flush().unwrap();
-    Heard { line: line.trim_end().to_string(), headers }
+    heard
 }
 
 /// A 200 response with `body`.
@@ -56,20 +59,20 @@ fn ok(body: &str) -> String {
 /// A plain HTTP server on 127.0.0.1 answering every request with `body(request line)`; its address and
 /// what it hears.
 fn server(body: fn(&str) -> String) -> (String, Receiver<Heard>) {
-    responding(move |line| ok(&body(line)))
+    responding(move |heard| ok(&body(&heard.line)))
 }
 
 /// A plain HTTP server on 127.0.0.1 sending every request to `to`'s same path.
 fn redirecting(to: String) -> (String, Receiver<Heard>) {
-    responding(move |line| {
-        let path = line.split(' ').nth(1).unwrap_or("/");
+    responding(move |heard| {
+        let path = heard.line.split(' ').nth(1).unwrap_or("/");
         format!("HTTP/1.1 302 Found\r\nLocation: {to}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
     })
 }
 
-/// A plain HTTP server on 127.0.0.1 answering every request with `respond(request line)`, a whole
+/// A plain HTTP server on 127.0.0.1 answering every request with `respond(what was heard)`, a whole
 /// response; its address and what it hears.
-fn responding(respond: impl Fn(&str) -> String + Send + 'static) -> (String, Receiver<Heard>) {
+fn responding(respond: impl Fn(&Heard) -> String + Send + 'static) -> (String, Receiver<Heard>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (tx, heard) = channel();
@@ -125,6 +128,11 @@ fn opened(http: &Http, url: &str) -> Result<String, String> {
 
 fn profile(url: &str, alt: &str) -> SavedServer {
     SavedServer { url: url.into(), alt_url: alt.into(), ..Default::default() }
+}
+
+/// A group of the saved profiles `members`.
+fn group(members: &[&str]) -> SavedServer {
+    SavedServer { id: "g".into(), kind: ServerKind::Group, members: members.iter().map(|m| m.to_string()).collect(), ..Default::default() }
 }
 
 /// The headers reach the server at both its addresses, by the core's requests and the engine's, and
@@ -192,9 +200,72 @@ fn a_client_certificate_is_sent_to_its_server() {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cert/tests/data/client-aes.p12");
     let with = nori_core::cert::import_client_cert_file(data.path(), base.clone(), &from, "secret".into()).unwrap();
     assert_eq!(get(&Http::for_profile(&with, data.path()), &format!("{server}/rest/ping")).as_deref(), Ok("hello"));
-    assert_eq!(seen.recv_timeout(WAIT).unwrap().as_deref(), Some(include_bytes!("../../cert/tests/data/client-cert.der").as_slice()));
+    assert_eq!(seen.recv_timeout(WAIT).unwrap().as_deref(), Some(CLIENT_CERT));
     assert!(get(&Http::for_profile(&base, data.path()), &format!("{server}/rest/ping")).is_err());
     assert_eq!(seen.recv_timeout(WAIT).unwrap(), None);
+}
+
+/// A group's members reach their servers each with their own headers, by the core's requests (the API,
+/// a cover) and the engine's (a song), through the group and through each member's door; a third party
+/// gets none.
+#[test]
+fn a_groups_members_send_their_own_headers() {
+    let refused = "HTTP/1.1 403 Forbidden\r\nContent-Length: 7\r\nConnection: close\r\n\r\nrefused";
+    let (a, _) = responding(move |heard| if heard.headers.get("x-token").is_some_and(|t| t == "a") { ok("a") } else { refused.into() });
+    let (b, _) = responding(|heard| if heard.headers.contains_key("x-token") { "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into() } else { ok("b") });
+    let (other, at_other) = server(|_| "c".into());
+    let token = HashMap::from([("X-Token".to_string(), "a".to_string())]);
+    let home = group(&["a", "b"]);
+    let saved = [SavedServer { id: "a".into(), headers: token, ..profile(&a, "") }, SavedServer { id: "b".into(), ..profile(&b, "") }, home.clone()];
+    let http = Http::in_use(&home, &saved, Path::new(""));
+    for (door, http) in [("the group", http.clone()), ("a", http.member("a").unwrap()), ("b", http.member("b").unwrap())] {
+        for (server, answer) in [(&a, "a"), (&b, "b")] {
+            assert_eq!(get(&http, &format!("{server}/rest/ping")).as_deref(), Ok(answer), "{door}: {answer}'s API");
+            assert_eq!(get(&http, &format!("{server}/rest/getCoverArt?id=1")).as_deref(), Ok(answer), "{door}: {answer}'s cover");
+            assert_eq!(opened(&http, &format!("{server}/rest/stream?id=1")).as_deref(), Ok(answer), "{door}: {answer}'s song");
+        }
+        assert_eq!(get(&http, &format!("{other}/api/get")).as_deref(), Ok("c"));
+        assert_eq!(at_other.recv_timeout(WAIT).unwrap().headers.get("x-token"), None, "{door}: a third party gets none");
+    }
+}
+
+/// Two members at one address: each member's door sends that member's headers there; the group's own,
+/// which a cover or a song goes through by its URL, the headers of the account the URL is signed for,
+/// and the first's for a URL signed for none.
+#[test]
+fn members_at_one_address_each_send_their_own_through_their_door() {
+    let (address, heard) = server(|_| "ok".into());
+    let token = |t: &str| HashMap::from([("X-Token".to_string(), t.to_string())]);
+    let member = |id: &str| SavedServer { id: id.into(), user: format!("user-{id}"), headers: token(id), ..profile(&address, "") };
+    let http = Http::in_use(&group(&["a", "b"]), &[member("a"), member("b")], Path::new(""));
+    let asks = [
+        (http.member("a").unwrap(), "/rest/ping", "a"),
+        (http.member("b").unwrap(), "/rest/ping", "b"),
+        (http.clone(), "/rest/getCoverArt?id=1&u=user-b&t=1&s=2", "b"),
+        (http.clone(), "/rest/stream?id=1&u=user-a&t=1&s=2", "a"),
+        (http, "/rest/ping", "a"),
+    ];
+    for (door, path, sent) in asks {
+        get(&door, &format!("{address}{path}")).unwrap();
+        assert_eq!(heard.recv_timeout(WAIT).unwrap().headers.get("x-token").map(String::as_str), Some(sent), "{path}");
+    }
+}
+
+/// In a group, each member's server is reached with that member's TLS: the one asking for a client
+/// certificate sees the member's, the other none, and both, self-signed, answer.
+#[test]
+fn a_groups_members_use_their_own_tls() {
+    let data = nori_testdir::TempDir::new("group-tls");
+    let (asking, seen_asking) = tls_server(true);
+    let (plain, seen_plain) = tls_server(false);
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cert/tests/data/client-aes.p12");
+    let a = nori_core::cert::import_client_cert_file(data.path(), SavedServer { id: "a".into(), allow_self_signed: true, ..profile(&asking, "") }, &from, "secret".into()).unwrap();
+    let b = SavedServer { id: "b".into(), allow_self_signed: true, ..profile(&plain, "") };
+    let http = Http::in_use(&group(&["a", "b"]), &[a, b], data.path());
+    assert_eq!(get(&http, &format!("{asking}/rest/ping")).as_deref(), Ok("hello"));
+    assert_eq!(seen_asking.recv_timeout(WAIT).unwrap().as_deref(), Some(CLIENT_CERT));
+    assert_eq!(opened(&http, &format!("{plain}/rest/stream?id=1")).as_deref(), Ok("hello"));
+    assert_eq!(seen_plain.recv_timeout(WAIT).unwrap(), None);
 }
 
 /// The core's sign-in check over this transport: a first address that does not answer gives way to the

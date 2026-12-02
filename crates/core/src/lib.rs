@@ -46,7 +46,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 
 pub use nori_db::{self as db, background};
-pub use nori_model::{alog, deciders, door, heap, lines, model, numbers, CoreError, SmartProblem};
+pub use nori_model::{alog, deciders, door, heap, lines, model, numbers, CoreError, SmartProblem, Unopened};
 #[cfg(feature = "plugins")]
 pub use nori_backup as backup;
 #[cfg(feature = "cert")]
@@ -167,7 +167,7 @@ pub struct Core {
     /// The profile's other sources, in order (sources.rs).
     sources: RwLock<Vec<sources::Source>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
-    album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
+    album_lists: Mutex<std::collections::HashMap<String, sources::AlbumList>>,
     /// The kinds of profile it opens ([`providers::Kinds`]).
     kinds: RwLock<Arc<providers::Kinds>>,
     /// What the stored queue's songs were saved from (queue.rs).
@@ -312,8 +312,8 @@ impl Core {
         session.settings.model.set_home(&db_path);
         let db = Arc::new(Mutex::new(db));
         let core = Arc::new(Core {
+            downloads: Arc::new(transfers::Downloads::load(&db, &server)?),
             id: server,
-            downloads: Arc::new(transfers::Downloads::load(&db)?),
             db,
             server: RwLock::new(api::Server::default()),
             board: Mutex::new(board),
@@ -341,13 +341,26 @@ impl Core {
         Ok(core)
     }
 
+    /// The offline index's best `limit` matches of each kind; a group's are its members', as one
+    /// ([`Core::members_found`]).
     pub fn local_search(&self, query: String, limit: u32) -> Result<SearchResult> {
+        if self.is_group() {
+            return self.members_found(query, limit);
+        }
         Ok(db::search(&self.db.lock(), &query, limit)?)
     }
 
     /// What the offline index holds: nothing for a profile that keeps none, whose rows are only what its
-    /// pages showed.
+    /// pages showed; a group's is its members' together.
     pub fn index_size(&self) -> Result<IngestStats> {
+        if self.is_group() {
+            let mut all = IngestStats::default();
+            for (_, member) in self.others() {
+                let size = member.core.index_size()?;
+                (all.artists, all.albums, all.songs) = (all.artists + size.artists, all.albums + size.albums, all.songs + size.songs);
+            }
+            return Ok(all);
+        }
         if !self.rules().indexed {
             return Ok(IngestStats::default());
         }
@@ -384,7 +397,7 @@ impl Core {
     /// playCount or userRating; anything else is index order.
     #[allow(clippy::too_many_arguments, reason = "uniffi export: a query's parts cross the FFI as flat arguments")]
     pub fn browse_songs(&self, sort: String, descending: bool, starred_only: bool, year_from: u32, year_to: u32, offset: u32, limit: u32) -> Result<Vec<Song>> {
-        let sql = browse::songs_sql(&sort, descending, starred_only, year_to > 0);
+        let sql = browse::songs_sql(self.indexed_members().as_deref(), &sort, descending, starred_only, year_to > 0);
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
         let map = |r: &rusqlite::Row| db::items::song(r, 0);

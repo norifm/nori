@@ -7,15 +7,17 @@
 //
 //   npm --prefix web/check install && node web/check/local.mjs [http://localhost:8080/] [screenshots dir]
 //
-// CHROME names the browser (default: /usr/bin/chromium); ffmpeg makes the music.
+// CHROME names the browser (chrome.mjs); ffmpeg makes the music.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
+import { chrome } from "./chrome.mjs";
 
 const url = process.argv[2] ?? "http://localhost:8080/";
 const shots = process.argv[3];
+if (shots) fs.mkdirSync(shots, { recursive: true });
 const failures = [];
 const expect = (ok, what) => ok || failures.push(what);
 const report = {};
@@ -39,13 +41,15 @@ tone("Ann/First/01.flac", 440, { ...ann, title: "Opening", track: "1" });
 tone("Ann/First/02.flac", 550, { ...ann, title: "Closing", track: "2" });
 tone("Cy/Hits/01.flac", 660, { title: "Up", artist: "Cy", album: "Hits", track: "1" }, path.join(music, "held.png"));
 tone("Cy/Hits/02.flac", 770, { title: "Down", artist: "Cy", album: "Hits", track: "2" });
+// The local server's "Far Song One" (tools/dev-server.sh), another recording of it: 4 s, not 190.
+tone("Nori E2E Two/Far Side/01.flac", 330, { title: "Far Song One", artist: "Nori E2E Two", album_artist: "Nori E2E Two", album: "Far Side", track: "1" });
 fs.rmSync(path.join(music, "held.png"));
 const files = [];
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).forEach((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : files.push(path.relative(music, path.join(dir, e.name)))));
 walk(music);
 
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME ?? "/usr/bin/chromium",
+  executablePath: chrome(),
   headless: "new",
   args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required", "--mute-audio"],
 });
@@ -95,14 +99,14 @@ report.profile = open && { kind: open.kind, label: open.label };
 expect(open?.kind === "local" && open.label === "Music", "the folder's profile is open, called after it");
 
 // Its library, once read.
-await until(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 }))).albums?.length === 2, 60000).catch(() => {});
+await until(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 }))).albums?.length === 3, 60000).catch(() => {});
 const albums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 })).albums ?? [];
 report.albums = albums.map((a) => `${a.name} by ${a.artist}`);
-expect(albums.map((a) => a.name).join() === "First,Hits", "both albums are read");
+expect(albums.map((a) => a.name).join() === "Far Side,First,Hits", "the albums are read");
 const covers = await page.evaluate(async (list) => Promise.all(list.map(async (a) => (a.cover?.startsWith("blob:") ? (await (await fetch(a.cover)).blob()).size : 0))), albums);
 report.coverBytes = covers;
-expect(covers.length === 2 && covers.every((n) => n > 100), "each album's cover shows: the folder's picture and the file's");
-const first = await read({ kind: "album", id: albums[0]?.id });
+expect(covers[1] > 100 && covers[2] > 100, "each album's cover shows: the folder's picture and the file's");
+const first = await read({ kind: "album", id: albums[1]?.id });
 report.first = first.songs?.map((s) => s.title);
 expect(first.songs?.map((s) => s.title).join() === "Opening,Closing", "an album's songs in their order");
 const found = JSON.parse(await ask("search_typed", "closing"));
@@ -110,10 +114,10 @@ expect(JSON.stringify(found).includes("Closing"), "search finds a song by its ti
 
 await page.evaluate(() => (location.hash = "#/albums/alphabeticalByName"));
 await until(() => window.nori.page === "albums");
-await until(() => [...document.querySelectorAll(".grid .card img")].filter((i) => i.complete && i.naturalWidth > 0).length === 2, 15000).catch(() => {});
+await until(() => [...document.querySelectorAll(".grid .card img")].filter((i) => i.complete && i.naturalWidth > 0).length === 3, 15000).catch(() => {});
 await settle();
 await shot("web-albums");
-await page.evaluate((id) => (location.hash = `#/album/${id}`), albums[0]?.id);
+await page.evaluate((id) => (location.hash = `#/album/${id}`), albums[1]?.id);
 await until(() => window.nori.page === "album");
 await settle();
 await shot("web-album");
@@ -146,6 +150,55 @@ await until(async (b) => ((await window.nori.heard?.())?.seconds ?? 0) >= b + 2,
 const again = (await page.evaluate(async () => (await window.nori.heard?.()) ?? null))?.seconds ?? 0;
 report.heardAgainS = again - before;
 expect(again - before >= 2, "after a reload its songs play from their files");
+
+// A group of the folder and the local server (web/serve.py passes /rest/ on to it): the two recordings of
+// "Far Song One" look alike, so each names its member on its cover, in the worker's answer and drawn.
+await ask("login", `${new URL(url).origin}/.`, "admin", "admin");
+const server = JSON.parse(await ask("profiles")).list.find((p) => p.on);
+const group = await ask("group_new", "Both");
+await ask("member_add", group, open.id);
+await ask("member_add", group, server.id);
+await ask("profile_open", group);
+// Made through the worker, not the page: a start over the saved group, so the page knows its members.
+await page.goto(url, { waitUntil: "load" });
+await until(() => window.nori.page === "home", 60000);
+const alike = await until(async () => {
+  await window.ask("search_typed", "far song one");
+  const v = JSON.parse(await window.ask("search_ask", "far song one"));
+  const far = v?.songs?.filter((s) => s.title === "Far Song One") ?? [];
+  return far.length === 2 && far.map((s) => ({ source: s.source, marked: !!s.sourceMarked }));
+}, 60000).then((h) => h.jsonValue()).catch(() => []);
+report.lookalike = alike;
+expect(alike.length === 2 && alike.every((s) => s.marked) && alike[0].source !== alike[1].source, "two members' look-alike songs each name their member");
+await page.evaluate(() => (location.hash = "#/search/far%20song%20one"));
+await until(() => window.nori.page === "search");
+// All's view: one of them may be the top result, the other in the songs beside it.
+const drawn = await until(() => {
+  const shown = [...document.querySelectorAll("#search-top, #main .few li, #main .songs li")].filter((e) => e.querySelector(".title")?.textContent === "Far Song One");
+  return shown.length === 2 && shown.map((e) => e.querySelector(".source")?.dataset.source ?? "");
+}, 30000).then((h) => h.jsonValue()).catch(() => []);
+report.lookalikeDrawn = drawn;
+expect(drawn.length === 2 && drawn.every(Boolean) && drawn[0] !== drawn[1], "each look-alike's cover, the top result's too, carries its member's mark");
+await settle();
+await shot("web-lookalike");
+
+// A second folder, another local member of the group, handed over and read: each member's index keeps its
+// own folder's songs, the first's untouched by the second's files.
+tone("Zed/Other/01.flac", 880, { title: "Other Song", artist: "Zed", album: "Other", track: "1" });
+const other = await ask("new_profile_id");
+await ask("add_local_member", group, other, "Other");
+const otherFile = fs.readFileSync(path.join(music, "Zed/Other/01.flac")).toString("base64");
+await page.evaluate(async (id, b) => {
+  const file = new File([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))], "01.flac");
+  await window.ask("local_files", id, [{ path: "Zed/Other/01.flac", size: file.size, modified: 1, file }]);
+}, other, otherFile);
+await ask("sync_index").catch(() => {});
+const titlesOf = async (member) => ((await read({ kind: "songs", sort: "TITLE", offset: 0 })).songs ?? []).filter((s) => s.source === member).map((s) => s.title).sort();
+const ownTitles = await titlesOf(open.id);
+const otherTitles = await titlesOf(other);
+report.members = { own: ownTitles, other: otherTitles };
+expect(ownTitles.includes("Opening") && !ownTitles.includes("Other Song"), "a local member keeps its own folder's songs when another member's folder is read");
+expect(otherTitles.join() === "Other Song", "the other local member reads its own folder alone");
 
 report.logs = logs;
 console.log(JSON.stringify(report, null, 2));

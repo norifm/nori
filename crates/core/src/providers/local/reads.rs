@@ -49,7 +49,7 @@ pub(super) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
                 (AlbumSort::Random, None) => albums(c, "ORDER BY random() LIMIT ?1 OFFSET ?2", params![size, offset])?,
                 (AlbumSort::Starred, None) => albums(c, "AND starred=1 ORDER BY name_key LIMIT ?1 OFFSET ?2", params![size, offset])?,
                 (AlbumSort::ByGenre, None) => Vec::new(),
-                (sort, None) => c.prepare_cached(&crate::browse::albums_sql(sort, false))?.query_map(params![offset, size], |r| items::album(r, 0))?.collect::<rusqlite::Result<_>>()?,
+                (sort, None) => c.prepare_cached(&crate::browse::albums_sql("i.server=sid()", sort, false))?.query_map(params![offset, size], |r| items::album(r, 0))?.collect::<rusqlite::Result<_>>()?,
             };
             Page::Albums { v }
         }

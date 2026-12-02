@@ -6,6 +6,8 @@ import android.net.ConnectivityManager
 import dev.nori.music.ffi.model.CoreException
 import dev.nori.music.ffi.net.FailureKind
 import dev.nori.music.ffi.net.getFailed
+import dev.nori.music.ffi.net.MemberHosts
+import dev.nori.music.ffi.net.MemberServer
 import dev.nori.music.ffi.net.NetException
 import dev.nori.music.ffi.net.Network
 import dev.nori.music.ffi.net.Exchange
@@ -70,9 +72,11 @@ class ProxyFailureException(val kind: FailureKind, message: String?, cause: Thro
  * the same HTTP/2 connection to the server, so the radio wakes once, not three times.
  * The clients are rebuilt when the server profile changes (TLS, proxy); callers
  * go through [callFactory] / [streamFactory] so they always use the current ones.
+ * A group has no server of its own: each of its members ([membersOf]) has clients of its own over the same
+ * pool, with its proxy, TLS and headers, and a request goes through the member's whose server it is for.
  * How the clients are tuned (pool, request caps, timeouts) is the core's [netPolicy], with the reasons.
  */
-class Http(private val context: Context) {
+class Http(private val context: Context, private val membersOf: (SavedServer) -> List<SavedServer>) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val policy = netPolicy()
     private val pool = ConnectionPool(policy.poolMaxIdle.toInt(), policy.poolKeepAliveMs.toLong(), TimeUnit.MILLISECONDS)
@@ -100,6 +104,44 @@ class Http(private val context: Context) {
     @Volatile private var hosts = Hosts(null)
 
     /**
+     * A group member's requests: which are its server's ([hosts]), and the clients they go through, built at
+     * its first request (off the main thread: reading its client certificate is slow), not as the group is
+     * picked.
+     */
+    private class Member(val hosts: Hosts, build: () -> OkHttpClient, streamOf: (OkHttpClient) -> OkHttpClient) {
+        val api by lazy(build)
+        val stream by lazy { streamOf(api) }
+    }
+
+    /**
+     * The members of the group in use, in its order; none for a profile that is no group. Which member a
+     * request is for is the core's (`MemberHosts`: by address, and of two at one, by the account the URL is
+     * signed for), kept per host and account as [Hosts] keeps its policy. Replaced whole
+     * when the profile or the network changes.
+     */
+    private class Members(val list: List<Member>) {
+        private val servers = MemberHosts(list.map { MemberServer(it.hosts.server, it.hosts.profile?.user.orEmpty(), it.hosts.profile?.apiKey.orEmpty()) })
+        /** A member's place in [list], or none's. */
+        private class Place(val member: Int?)
+
+        /** [servers]' answer, by host, port and the parameter the URL is signed with: its name and value. */
+        private val at = java.util.concurrent.ConcurrentHashMap<String, Place>()
+
+        /** The member whose server [url] is at; null for any other host. */
+        fun of(url: okhttp3.HttpUrl): Member? {
+            if (list.isEmpty()) return null
+            val signed = url.queryParameter("u")?.let { "u=$it" } ?: url.queryParameter("apiKey")?.let { "apiKey=$it" }.orEmpty()
+            val place = at.getOrPut("${url.host}:${url.port}?$signed") { Place(servers.at(url.toString())?.toInt()) }
+            return place.member?.let(list::getOrNull)
+        }
+
+        /** Member [id]. */
+        fun of(id: String): Member? = list.firstOrNull { it.hosts.profile?.id == id }
+    }
+
+    @Volatile private var members = Members(emptyList())
+
+    /**
      * What failed connecting through the profile's proxy, as OkHttp told [ProxyConnects]: [proxyFailure] words
      * those as the proxy's, and no other failure. Weak, so one nobody asks about goes.
      */
@@ -121,20 +163,27 @@ class Http(private val context: Context) {
 
     @Volatile private var onNetwork = OnNetwork(null)
 
-    @Volatile var api: OkHttpClient = build(null) { hosts }
-        private set
+    /** The clients of the profile in use; a group's serve what is no member's. */
+    @Volatile private var api: OkHttpClient = build(null) { hosts }
+    @Volatile private var stream: OkHttpClient = streamClient(api)
 
-    @Volatile var stream: OkHttpClient = streamClient(api)
-        private set
+    /** The client a request to [url] goes through: its member's, else the profile in use's. */
+    private fun apiFor(url: okhttp3.HttpUrl): OkHttpClient = members.of(url)?.api ?: api
 
-    val callFactory = Call.Factory { api.newCall(it) }
-    val streamFactory = Call.Factory { stream.newCall(it) }
+    val callFactory = Call.Factory { apiFor(it.url).newCall(it) }
+    val streamFactory = Call.Factory { (members.of(it.url)?.stream ?: stream).newCall(it) }
 
     /**
      * Asked once per track, when its quality is chosen. A registered network callback would be woken
      * for every signal-strength change for as long as the process lives; this costs one binder call.
      */
     val metered: Boolean get() = connectivity.isActiveNetworkMetered
+
+    /**
+     * Whether requests go over mobile data now: a network is up and it is metered. [metered] is true with no
+     * network at all, which is no cost to ask about.
+     */
+    val onMobileData: Boolean get() = connectivity.activeNetwork != null && connectivity.isActiveNetworkMetered
 
     /**
      * A connection keeps the network it was made on. Once requests go through another (onto Wi-Fi, off
@@ -158,6 +207,7 @@ class Http(private val context: Context) {
             onNetwork = OnNetwork(network)
             api = api.newBuilder().dns(onNetwork).build()
             stream = streamClient(api)
+            members = Members(members.list.mapNotNull { it.hosts.profile?.let(::member) })
         }
         pool.evictAll()
     }
@@ -176,7 +226,14 @@ class Http(private val context: Context) {
                 api = build(next) { hosts }
                 stream = streamClient(api)
             }
+            members = Members(next?.let(membersOf).orEmpty().map(::member))
         }
+    }
+
+    /** [p], a member of the group in use, with clients of its own on the network in use. */
+    private fun member(p: SavedServer): Member {
+        val route = Hosts(p)
+        return Member(route, { build(p) { route } }, ::streamClient)
     }
 
     /**
@@ -376,13 +433,14 @@ class Http(private val context: Context) {
     }
 
     /** The status and the whole body. Cancelling the coroutine cancels the call, which is what makes live search cheap. */
-    suspend fun exchange(url: String, timeoutMs: Long = 0, over: OkHttpClient = api): TransportResponse = exchange(Request.Builder().url(url).build(), timeoutMs, over)
+    private suspend fun exchange(url: String, timeoutMs: Long, over: (okhttp3.HttpUrl) -> OkHttpClient): TransportResponse =
+        Request.Builder().url(url).build().let { exchange(it, timeoutMs, over(it.url)) }
 
     /**
      * [exchange] with a third party's own method, headers and body: the core's [Exchange], which says what to
      * send; this only carries the bytes.
      */
-    suspend fun exchange(e: Exchange, over: OkHttpClient): TransportResponse {
+    private suspend fun exchange(e: Exchange, over: (okhttp3.HttpUrl) -> OkHttpClient): TransportResponse {
         val request = Request.Builder().url(e.url)
         for ((name, value) in e.headers) request.header(name, value)
         val type = e.headers.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value?.toMediaTypeOrNull()
@@ -391,7 +449,7 @@ class Http(private val context: Context) {
         // OkHttp wants a body, if empty, for the methods that carry one.
         val carries = method == HttpMethod.POST || method == HttpMethod.PUT || method == HttpMethod.PATCH
         request.method(method.name, body ?: if (carries) ByteArray(0).toRequestBody(type) else null)
-        return exchange(request.build(), e.timeoutMs.toLong(), over)
+        return request.build().let { exchange(it, e.timeoutMs.toLong(), over(it.url)) }
     }
 
     private suspend fun exchange(request: Request, timeoutMs: Long, over: OkHttpClient): TransportResponse = suspendCancellableCoroutine { cont ->
@@ -421,27 +479,27 @@ class Http(private val context: Context) {
      * normal Subsonic error body, so the body is read either way; only an empty error answer is a failure.
      */
     suspend fun get(url: String, timeoutMs: Long = 0): ByteArray {
-        val r = exchange(url, timeoutMs)
+        val r = exchange(url, timeoutMs, ::apiFor)
         if (getFailed(r.status, r.body.isEmpty())) throw HttpStatusException(r.status.toInt())
         return r.body
     }
 
     /** The core's door to the network for the profile in use: one GET, with the platform's exceptions sorted into kinds. */
-    fun transport(onAddressChanged: () -> Unit): Transport = transportOver({ api }, onAddressChanged)
+    fun transport(onAddressChanged: () -> Unit): Transport = transportOver(::apiFor, onAddressChanged)
 
     /**
-     * The core's door to the network for [p] alone, apart from the profile in use (an account edited): a client
-     * of its own, with its proxy, TLS and headers, over the same pool.
+     * The core's door to the network for [p] alone: a member of the group in use (every request of its
+     * client goes through its clients, as they are now), or a profile apart from the one in use (an account
+     * edited), over a client of its own with its proxy, TLS and headers, over the same pool.
      */
-    fun transportOf(p: SavedServer): Transport {
-        val route = Hosts(p)
-        val client = build(p) { route }
-        return transportOver({ client }) {}
+    fun transportOf(p: SavedServer, onAddressChanged: () -> Unit = {}): Transport {
+        val apart = lazy { member(p).api }
+        return transportOver({ members.of(p.id)?.api ?: apart.value }, onAddressChanged)
     }
 
-    private fun transportOver(client: () -> OkHttpClient, onAddressChanged: () -> Unit): Transport = object : Transport {
+    private fun transportOver(client: (okhttp3.HttpUrl) -> OkHttpClient, onAddressChanged: () -> Unit): Transport = object : Transport {
         override suspend fun get(url: String, timeoutMs: UInt): TransportResponse = try {
-            exchange(url, timeoutMs.toLong(), client())
+            exchange(url, timeoutMs.toLong(), client)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -449,7 +507,7 @@ class Http(private val context: Context) {
         }
 
         override suspend fun send(request: Exchange): TransportResponse = try {
-            exchange(request, client())
+            exchange(request, client)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

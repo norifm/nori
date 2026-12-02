@@ -8,8 +8,8 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card album-page bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals dac device-sound sheets queue-panel search remote jam"
-OPT_IN="lyrics-services scrobble download-albums youtube-music local-files"
+SECTIONS="plugins lyrics status-bar notification media-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote jam unopened"
+OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
   echo "the scrobble and download-albums checks require NORI_E2E_SERVER=local" >&2
@@ -66,7 +66,10 @@ open_invite() {
     # To this build: another nori on the device (the perf build, nightly) would otherwise make Android ask which.
     adb shell am start -W -a android.intent.action.VIEW -p "$pkg" -d "'$link'" >/dev/null 2>&1 || return 1
   else
-    adb shell am start -W -a android.intent.action.VIEW -p com.android.chrome --ez create_new_tab true -d "'$link'" >/dev/null 2>&1 || return 1
+    # Chrome where it is installed; the plain AOSP image (tools/test-avd.sh) has only the WebView shell's browser.
+    local browser=com.android.chrome
+    adb shell pm path "$browser" >/dev/null 2>&1 || browser=org.chromium.webview_shell
+    adb shell am start -W -a android.intent.action.VIEW -p "$browser" --ez create_new_tab true -d "'$link'" >/dev/null 2>&1 || return 1
   fi
   invite_opened() {
     local tree; tree=$(ui)
@@ -84,6 +87,33 @@ starred_on_server() { api getStarred2 | python3 -c "
 import sys,json
 d=json.load(sys.stdin)['subsonic-response'].get('starred2',{})
 print(any(s['id']=='$1' for s in d.get('song',[])))"; }
+# Account $1's (password $2) seal on song $3 on the server, True or False; seal_is: it reads $4.
+seal_of() { local USER="$1" PASS="$2"; starred_on_server "$3"; }
+seal_is() { [ "$(seal_of "$1" "$2" "$3")" = "$4" ]; }
+group_open() { [ "$(fields kind members | tr '\n' ' ')" = "group 2 " ]; }
+paused_on() { "$app" do pause >/dev/null; wait_for playing False 10 >/dev/null; }
+# Up again after a force stop, in the profile in use: app_up would sign in to the fixture's.
+relaunch() { "$app" wake >/dev/null; "$app" launch >/dev/null; }
+# A debug build fails every open of a profile while files/fail-open is there (TestOpen); cleanup_feature
+# takes it away if a run stops meanwhile. start_app starts the activity without waiting for it to answer.
+open_fault_on() { adb shell run-as "$pkg" touch files/fail-open; open_fault=1; }
+# The open of the saved profile signed in as $1 alone fails (TestOpen).
+open_fault_for() { adb shell "run-as $pkg sh -c 'echo $1 > files/fail-open'"; open_fault=1; }
+open_fault_off() { adb shell run-as "$pkg" rm -f files/fail-open; open_fault=0; }
+start_app() { adb shell am start -n "$pkg/dev.nori.music.app.MainActivity" >/dev/null 2>&1; }
+unopened_shown() { on_screen 'resource-id="profile-unopened"'; }
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+# The saved profiles a section added (names or accounts). forget_added signs in to the fixture's profile
+# again and forgets them: at the section's end, or at the exit of a run stopped halfway.
+added_profiles=""
+forget_added() {
+  "$app" login "$APP_URL|$USER|$PASS" >/dev/null
+  wait_for user "$USER" 30 >/dev/null || return 1
+  local p; for p in $added_profiles; do "$app" do "forget $p" >/dev/null; done
+  added_profiles=""
+}
+# The tools/header-proxy.py processes running, stopped at the end.
+header_proxies=""
 
 # Android's validation probes (they reach Google) sent to a closed port on the host: the Wi-Fi comes back up
 # unvalidated, as a network that reaches only the music server does. Mobile data stays off meanwhile.
@@ -113,6 +143,9 @@ unvalidated_wifi() { wifi_validation; [ $? = 1 ]; }
 cleanup_feature() {
   [ "${probes_off:-0}" = 0 ] || internet_again
   [ "${slowed:-0}" = 0 ] || curl -s "$URL/_slow?ids=" >/dev/null
+  [ -z "${header_proxies:-}" ] || kill $header_proxies 2>/dev/null
+  [ "${open_fault:-0}" = 0 ] || adb shell run-as "$pkg" rm -f files/fail-open
+  [ "${turned:-0}" = 0 ] || { adb shell settings put system user_rotation 0; adb shell settings put system accelerometer_rotation 1; }
   [ "${feature_finished:-0}" = 0 ] || return 0
   if [ -n "${peer:-}" ]; then
     "$app" remote pick here >/dev/null
@@ -125,10 +158,7 @@ cleanup_feature() {
   if [ -n "${app_jam:-}" ]; then
     "$app" login "$APP_URL|$USER|$PASS" >/dev/null
   fi
-  if [ "${seals_group:-0}" = 1 ]; then
-    "$app" login "$APP_URL|$USER|$PASS" >/dev/null
-    wait_for user "$USER" 30 >/dev/null && "$app" do "forget $group" >/dev/null && "$app" do "forget $user2" >/dev/null
-  fi
+  [ -z "${added_profiles:-}" ] || forget_added
   [ -z "${seals_before[*]:-}" ] || seals "${seals_before[@]}"
 }
 
@@ -183,17 +213,19 @@ version = pkg.stem.removeprefix("orbit-")
 (repo / "index.json").write_text(json.dumps({"plugins": [{"id": "fm.nori.orbit", "name": "Orbit", "category": "playback", "versions": [
     {"version": version, "api": 7, "url": pkg.name, "sha256": hashlib.sha256(pkg.read_bytes()).hexdigest()}]}]}))
 INDEX
-  plugins_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  plugins_port=$(free_port)
   python3 -m http.server "$plugins_port" --bind 127.0.0.1 --directory "$repo" >/dev/null 2>&1 &
   plugins_server=$!
   wait_until 10 curl -sf "http://127.0.0.1:$plugins_port/index.json" -o /dev/null
 }
 plugin_is() { "$app" plugin cards | grep -q "$1"; }
-# $1 on screen, scrolling down to it: a page's rows below the fold aren't in the tree.
+# $1 on screen, scrolling down to it (back up with $2 = up): a page's rows past the fold aren't in the tree.
 scrolled_to() {
-  local size w h
+  local size w h low high
   size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${size%x*}; h=${size#*x}
-  for _ in 1 2 3 4 5 6 7 8; do wait_until 3 on_screen "$1" && return 0; adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 3)) 300; done
+  low=$((h * 3 / 4)); high=$((h / 3))
+  [ "${2:-}" = up ] && { low=$((h / 3)); high=$((h * 3 / 4)); }
+  for _ in 1 2 3 4 5 6 7 8; do wait_until 3 on_screen "$1" && return 0; adb shell input swipe $((w / 2)) $low $((w / 2)) $high 300; done
   on_screen "$1"
 }
 # Installs and turns on plugin $1's newest package, pushed into the app's cache: the id.
@@ -711,8 +743,8 @@ fi
 
 if want album-page; then section "the album page answers for its own queue"
   # The hero's pills answer for the queue the page started: Play becomes Pause while that queue sounds,
-  # and a second press on Shuffle switches shuffle off where it stands. What each press means is
-  # pages.rs the_big_buttons_answer_for_the_pages_own_queue; here the taps on the real screen. Picked: an
+  # and Shuffle always starts a fresh shuffled queue. What each press means is the host's
+  # a_page_shuffle_starts_a_fresh_shuffled_queue; here the taps on the real screen. Picked: an
   # album whose songs all run past a minute, all the server's own, and not the one playing now.
   "$app" wake >/dev/null
   aid=""; playing_title=$(field title)
@@ -734,17 +766,21 @@ print(0 if any(x.get('title')==t or x['id'].startswith('ext-') or x.get('suffix'
   if [ -z "$aid" ]; then
     echo "     (no album of songs a minute or more long; nothing to tap at)"
   else
-    "$app" do pause >/dev/null
+    # "pause" toggles: a section before may have left it paused.
+    [ "$(field playing)" = True ] && "$app" do pause >/dev/null
+    wait_for playing False 10 >/dev/null
     "$app" open "album/$aid" >/dev/null
     check "the pill reads Play before the album is played" wait_until 8 pill_is Play
-    track=$(api getAlbum "&id=$aid" | python3 -c "import json,sys; print(json.load(sys.stdin)['subsonic-response']['album']['song'][0]['title'])")
-    check "holding a track opens its song menu" "$here/ui-dump.sh" --long-click text "$track"
-    check "the hold menu offers Play next" wait_until 8 on_screen 'text="Play next"'
-    adb shell input keyevent 4
     name=$(api getAlbum "&id=$aid" | python3 -c "import json,sys; print(json.load(sys.stdin)['subsonic-response']['album']['name'])")
     check "holding the album's own title opens the album's menu" holdtext "$name"
     check "the album's menu offers Add to queue" wait_until 8 on_screen 'text="Add to queue"'
     adb shell input keyevent 4
+    track=$(api getAlbum "&id=$aid" | python3 -c "import json,sys; print(json.load(sys.stdin)['subsonic-response']['album']['song'][0]['title'])")
+    scrolled_to "text=\"$track\""
+    check "holding a track opens its song menu" "$here/ui-dump.sh" --long-click text "$track"
+    check "the hold menu offers Play next" wait_until 8 on_screen 'text="Play next"'
+    adb shell input keyevent 4
+    scrolled_to 'text="Play"' up
     "$app" play "album:$aid" >/dev/null; sounds 20
     check "the pill reads Pause while this album is what sounds" wait_until 8 pill_is Pause
     was=$(field shuffle)
@@ -752,13 +788,37 @@ print(0 if any(x.get('title')==t or x['id'].startswith('ext-') or x.get('suffix'
     check "shuffle starts this page's queue and lights ($was -> True)" wait_for shuffle True 8
     check "and the pill stays Pause over the queue it started" wait_until 5 pill_is Pause
     tapnode content-desc Shuffle
-    check "a second press turns shuffle off on this queue" wait_for shuffle False 8
+    check "a second press starts it shuffled afresh, shuffle still on" wait_for shuffle True 8
+    check "and the pill is still Pause" wait_until 5 pill_is Pause
     tapnode text Pause
     check "the pill pauses playback" wait_for playing False 8
     check "and reads Play again" wait_until 5 pill_is Play
     pos=$(field positionMs)
     tapnode text Play
     check "Play picks the queue up where it stopped (from $pos ms)" wait_for positionMs ">$((pos + 500))" 10
+  fi
+fi
+
+if want artist-shuffle; then section "an artist's Shuffle after a paused queue starts at a song's start, heard"
+  # media3 reads an unset start index from a controller as the song playing now at its place: a shuffled
+  # start said that way began the new queue at the last one's place (PlayerConnection.play). Which song
+  # starts is the core's (Playlist::set) and the engine's start is Rust's (start_past_the_end_is_heard).
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "     (the local server's seeded artists only)"
+  else
+    "$app" wake >/dev/null
+    artist=$(api search3 "&artistCount=1&albumCount=0&songCount=0&query=Beta%20Band" | json '["searchResult3"]["artist"][0]["id"]')
+    "$app" play "album:$(mix_album)" >/dev/null; sounds 20
+    "$app" do "seek 40000" >/dev/null
+    check "the last queue plays at 40 s" wait_for positionMs ">39000" 8
+    "$app" do pause >/dev/null
+    check "and pauses" wait_for playing False 8
+    "$app" open "artist/$artist" >/dev/null
+    tapnode content-desc Shuffle
+    check "Shuffle plays the artist" wait_for artist "Beta Band" 8
+    check "from its song's start, not the last queue's place" wait_for positionMs "<10000" 3
+    check "and is heard, not loading" wait_for playing True 8
+    check "nor loading a moment later" eval '[ "$(fields playing buffering | tr "\n" " ")" = "True False " ]'
   fi
 fi
 
@@ -855,6 +915,22 @@ if want mobile-data; then section "a download asked for on mobile data waits for
   adb shell svc data disable
   "$app" do "download song:$dl" >/dev/null
   check "with mobile data gone, the next download starts at once" wait_until 15 saved 1
+  "$app" do "undownload song:$dl" >/dev/null
+  wait_until 10 saved 0
+  # No network at all is no mobile data: the download waits for a network without asking. Asked from its row
+  # on the album page opened before the network goes, as a person would: `do download` looks the song up on
+  # the server first.
+  "$app" open "album/$(mix_album)" >/dev/null
+  scrolled_to 'text="Long Track 02"'
+  adb shell svc wifi disable
+  no_network() { adb shell dumpsys connectivity | grep -q '^Active default network: none'; }
+  check "the emulator has no network" wait_until 30 no_network
+  queued() { [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from downloads where id='$dl' and done=0\"" | tr -d '\r')" = 1 ]; }
+  "$here/ui-dump.sh" --long-click text "Long Track 02" >/dev/null 2>&1 && tapnode content-desc Download
+  check "with no network the download is queued" wait_until 10 queued
+  check "and nothing asks about mobile data" off_screen 'text="Download on mobile data?"'
+  adb shell svc wifi enable
+  check "and it downloads once Wi-Fi is back" wait_until 60 saved 1
   adb shell svc data enable
   "$app" do "undownload song:$dl" >/dev/null
 fi
@@ -882,7 +958,7 @@ fi
 if want downloads; then section "downloads run side by side through media3 and survive a force stop"
   # How the batch is counted, its speed and time left are transfers.rs; here media3 running them.
   # A library album of at least six songs with nothing of it downloaded yet (every run downloads one).
-  held=$(adb shell "run-as $pkg sqlite3 files/nori.db \"select distinct json_extract(json,'\$.albumId') from items where kind=2 and id in (select id from downloads)\"" 2>/dev/null | tr -d '\r')
+  held=$(adb shell "run-as $pkg sqlite3 files/nori.db 'select distinct album_id from downloads'" 2>/dev/null | tr -d '\r')
   if [ "$NORI_E2E_SERVER" = local ]; then
     # The generated albums: a few hundred to take from before any is used twice. Never the Long Album,
     # which the bridge needs with nothing of it downloaded.
@@ -1029,10 +1105,12 @@ print(sum(1 for s in d.get('song',[]) if not s.get('isExternal') and not s['id']
   if [ "$NORI_E2E_SERVER" = local ]; then
     # A fresh fixture profile needs album rows in its local index for Discover.
     "$app" open "album/$(mix_album)" >/dev/null
-    check "the fixture album loads" wait_until 15 on_screen 'text="Long Track 01"'
+    check "the fixture album loads" scrolled_to 'text="Long Track 01"'
   fi
   "$app" open mix/discover >/dev/null
   wait_until 8 bash -c "'$app' state | grep -q 'mix/{id}'"
+  # A mix is drawn once a day and kept: today's may predate the album indexed above.
+  tapnode content-desc "New mix"
   wait_until 15 caption_up
   first=""
   page_ready() { first=$(page) || return 1; [ -n "$(echo "$first" | cut -s -d'|' -f4)" ]; }
@@ -1068,9 +1146,7 @@ if want restored-seals; then section "a restored queue's seals as each account h
     user2="$USER-two"; pass2=nori-e2e; group=nori-e2e-seals
     check "the second account exists" python3 "$here/with-resource.py" local-server python3 "$here/dev-user.py" "$user2"
     x=$(song_id "Long Track 10"); y=$(song_id "Long Track 11"); z=$(song_id "Long Track 12")
-    # Account $1's (password $2) seal on song $3 on the server, True or False; set_seal sets it to $4.
-    seal_of() { local USER="$1" PASS="$2"; starred_on_server "$3"; }
-    seal_is() { [ "$(seal_of "$1" "$2" "$3")" = "$4" ]; }
+    # Account $1's (password $2) seal on song $3 set to $4 on the server.
     set_seal() { local USER="$1" PASS="$2"; api "$([ "$4" = True ] && echo star || echo unstar)" "&id=$3" >/dev/null; seal_is "$@"; }
     # Each "<user> <password> <song> <True|False>" given.
     seals() { local s; for s in "$@"; do set_seal $s || return 1; done; }
@@ -1085,9 +1161,6 @@ if want restored-seals; then section "a restored queue's seals as each account h
     # Home's For you, up as the app starts, reads the favorites too: kept for less than two minutes
     # (cache_policy.rs BROWSE), it takes them as kept, and only the restored queue asks the server.
     keep_favorites() { "$app" open mix/favourites >/dev/null; wait_for route "mix/{id}" 8 >/dev/null; }
-    # Up again after a force stop, in the profile in use: app_up would sign in to the fixture's.
-    relaunch() { "$app" wake >/dev/null; "$app" launch >/dev/null; }
-    paused_on() { "$app" do pause >/dev/null; wait_for playing False 10 >/dev/null; }
 
     # One account, both ways: only the restore's correction unseals a song queued sealed.
     check "the fixture's profile is in use" wait_for user "$USER" 10
@@ -1115,11 +1188,10 @@ if want restored-seals; then section "a restored queue's seals as each account h
     check "the notification's seal opens" wait_until 10 notification_is False
 
     # A group of two accounts, each asked for its own favorites: song A the first member's, B the second's.
-    seals_group=1
+    added_profiles="$group $user2"
     "$app" login "$APP_URL|$user2|$pass2" >/dev/null
     check "the second account signs in" wait_for user "$user2" 30
     "$app" do "group $group|$USER|$user2" >/dev/null
-    group_open() { [ "$(fields kind members | tr '\n' ' ')" = "group 2 " ]; }
     check "a group of the two accounts is in use" wait_until 20 group_open
     # Each song is queued sealed by its own member, whose list alone can unseal it.
     check "before queueing, each member seals its own song and not the other's" \
@@ -1142,10 +1214,7 @@ if want restored-seals; then section "a restored queue's seals as each account h
     check "song B is current" wait_for title "Long Track 11" 10
     check "song B's seal opens, as its member has it" wait_for starred False 10
     check "the notification's seal opens for song B" wait_until 10 notification_is False
-    "$app" login "$APP_URL|$USER|$PASS" >/dev/null
-    check "the fixture's profile is in use again" wait_for user "$USER" 30
-    "$app" do "forget $group" >/dev/null; "$app" do "forget $user2" >/dev/null
-    seals_group=0
+    check "the fixture's profile is in use again, the group and the second account forgotten" forget_added
 
     # A list's seal follows the core: a row of the open album page, its song starred and unstarred.
     row_sealed_now() { ui | python3 -c "
@@ -1168,6 +1237,100 @@ print(any(n.get('content-desc') == 'Favorite' for n in node.iter('node')))" "$1"
     check "unstarred, its row's seal goes" wait_until 10 row_sealed "Long Track 12" False
     check "every seal is put back on the server" seals "${seals_before[@]}"
     seals_before=()
+  fi
+fi
+
+if want group-headers; then section "a group's member behind a proxy that asks for a header, reached through its own clients"
+  # Each member of a group has clients of its own over the one pool, with its headers, proxy and TLS, and a
+  # request goes out through those of the member whose server it is for. Which member that is is Rust's
+  # (transport.rs MemberHosts); here OkHttp's clients, media3's data sources for streams and downloads, and
+  # the covers' transport choosing it. H sits behind a tools/header-proxy.py that lets only requests with
+  # H's header through, P behind one that refuses any request carrying it; their logs, kept in
+  # build/e2e/<serial>/, say what reached each.
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "  NOTE  only against the local server (NORI_E2E_SERVER=local), where it makes two accounts"
+  else
+    hu="$USER-head"; pu="$USER-plain"; hgroup=nori-e2e-headers; gate="X-Nori-Verify: secret"
+    hlog="$here/../build/e2e/$ANDROID_SERIAL/group-headers-h.log"; plog="${hlog%-h.log}-p.log"
+    mkdir -p "$(dirname "$hlog")"
+    # A header proxy in front of the local Navidrome: its log $1, its port $2, then its options.
+    header_proxy() {
+      python3 "$here/header-proxy.py" "$2" http://localhost:4533 "$gate" ${3:+"$3"} > "$1" 2>&1 &
+      header_proxies+=" $!"
+      wait_until 10 curl -s -m 1 -o /dev/null "http://127.0.0.1:$2/rest/ping"
+    }
+    # Of log $1 from its line $2 on: a request to /rest/$3 (an ERE) went through, of song $4 if named; none
+    # was refused. lines_of: how many lines it has now.
+    passed() { awk -v from="$2" -v re="^OK [A-Z]+ /rest/($3)([.]view)?${4:+ id=$4}( |\$)" 'NR > from && $0 ~ re { found = 1 } END { exit !found }' "$1"; }
+    refused_none() { awk -v from="$2" 'NR > from && /^REFUSED/ { refused = 1 } END { exit refused }' "$1"; }
+    lines_of() { awk 'END { print NR }' "$1"; }
+    hport=$(free_port)
+    check "H's proxy is up" header_proxy "$hlog" "$hport"
+    pport=$(free_port)
+    check "P's proxy is up" header_proxy "$plog" "$pport" --refuse
+    for who in "$hu" "$pu"; do
+      check "account $who exists" python3 "$here/with-resource.py" local-server python3 "$here/dev-user.py" "$who"
+    done
+    added_profiles="$hgroup $hu $pu"
+    # A song in the stream cache would need no request.
+    "$app" set clearStreamCache true >/dev/null
+    "$app" login "http://10.0.2.2:$pport|$pu|nori-e2e" >/dev/null
+    check "P signs in" wait_for user "$pu" 30
+    h0=$(lines_of "$hlog")
+    "$app" do "signin http://10.0.2.2:$hport|$hu|nori-e2e|$gate" >/dev/null
+    check "H signs in with its header" wait_for user "$hu" 30
+
+    "$app" play "search:Far Song Two" >/dev/null
+    check "alone, H's song found plays" wait_for title "Far Song Two" 20
+    check "and advances" wait_for positionMs '>2000' 20
+    check "its search went through with H's header" passed "$hlog" "$h0" search3
+    check "and its stream" passed "$hlog" "$h0" stream
+    check "nothing of H's alone was refused" refused_none "$hlog" "$h0"
+    "$app" do pause >/dev/null
+
+    hm=$(lines_of "$hlog"); pm=$(lines_of "$plog")
+    "$app" do "group $hgroup|$hu|$pu" >/dev/null
+    check "a group of H and P is in use" wait_until 20 group_open
+    # Covers are kept by address, in memory and on disk: those H showed alone would need no request.
+    adb shell am force-stop "$pkg"
+    adb shell run-as "$pkg" rm -rf cache/art
+    relaunch
+    check "after a restart with no covers kept, the group is in use" wait_until 30 group_open
+    "$app" play "search:Far Song Three" >/dev/null
+    check "in the group, a search asks H's server with its header" wait_until 20 passed "$hlog" "$hm" search3
+    check "and the song found plays" wait_for title "Far Song Three" 20
+    hsong=$(song_id "Long Track 01")
+    "$app" play "album:$(mix_album)@$hu" >/dev/null
+    check "H's album is read from its server" wait_until 20 passed "$hlog" "$hm" getAlbum
+    check "its first song is current" wait_for title "Long Track 01" 20
+    check "and sounds" sounds 20
+    check "and advances" wait_for positionMs '>3000' 20
+    check "streamed from H's server" passed "$hlog" "$hm" stream "$hsong"
+    check "a cover comes from H's server" wait_until 20 passed "$hlog" "$hm" getCoverArt
+    check "H's server is told what plays" wait_until 20 passed "$hlog" "$hm" scrobble
+    # Paused, so the album's second song is not the one current when P's is asked for.
+    "$app" do pause >/dev/null
+    was=$(seal_of "$hu" nori-e2e "$hsong"); flipped=$([ "$was" = True ] && echo False || echo True)
+    "$app" do "star song:$hsong@$hu" >/dev/null
+    check "a star of H's song reaches its server ($was -> $flipped)" wait_until 20 seal_is "$hu" nori-e2e "$hsong" "$flipped"
+    "$app" do "star song:$hsong@$hu" >/dev/null
+    check "and goes back" wait_until 20 seal_is "$hu" nori-e2e "$hsong" "$was"
+    hdl=$(song_id "Pale Song"); before=$(field downloaded)
+    "$app" do "download song:$hdl@$hu" >/dev/null
+    check "a download of H's song finishes" wait_for downloaded ">$before" 60
+    check "fetched from H's server" passed "$hlog" "$hm" "download|stream" "$hdl"
+    "$app" do "undownload song:$hdl@$hu" >/dev/null
+    wait_for downloaded "$before" 20 >/dev/null
+    psong=$(song_id "Long Track 02")
+    "$app" play "song:$psong@$pu" >/dev/null
+    check "P's song is streamed from its server" wait_until 20 passed "$plog" "$pm" stream "$psong"
+    check "and is current" wait_for title "Long Track 02" 20
+    check "and advances" wait_for positionMs '>3000' 20
+    check "nothing sent to P's server carried H's header" refused_none "$plog" "$pm"
+    check "nothing of H's was refused since the group opened" refused_none "$hlog" "$hm"
+    "$app" do pause >/dev/null
+    check "the fixture's profile is in use again, the group, H and P forgotten" forget_added
+    kill $header_proxies 2>/dev/null; header_proxies=""
   fi
 fi
 
@@ -1211,6 +1374,17 @@ if want device-sound; then section "a sound per output device"
   "$app" do "dac off" >/dev/null
   check "and the sound from before comes back without it" wait_for eq False 10
   clean   # nothing of the check stays in the device list or the profiles
+fi
+
+if want turn; then section "the app turned on its side and back"
+  # The activity takes a turn itself (configChanges): the layout follows it only if the configuration the
+  # app lays itself out by does. Started upright, then turned, as a phone is.
+  "$app" open home >/dev/null
+  check "the app is upright" wait_for wide False 10
+  turned=1; adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1
+  check "turned on its side, the app lays itself out across" wait_for wide True 10
+  adb shell settings put system user_rotation 0; adb shell settings put system accelerometer_rotation 1; turned=0
+  check "turned back, it is upright again" wait_for wide False 10
 fi
 
 if want sheets; then section "a sheet over the sideways player, the shade pulled down and put back"
@@ -1270,6 +1444,247 @@ if want search; then section "search: the keyboard's Search key, the kind chips 
   check "named as it was sent" on_screen 'text="long track"'
   check "search refreshes leave the app running" test "$(dropbox_since data_app_crash "$search_since")" = 0
   "$app" open home >/dev/null
+fi
+
+if want unopened; then section "a profile that does not open: the app stays up and opens it again"
+  # That the core's open fails and opens again is Rust's; what is checked here is the app around it (the open
+  # failing through open_fault_on): its start, the downloads, the playback service and the screen.
+  home_back() { off_screen 'resource-id="profile-unopened"' && [ "$(field route)" = home ]; }
+  service_up() { adb shell dumpsys activity services "$pkg" | grep -q 'PlaybackService'; }
+  app_pid() { adb shell pidof "$pkg" | tr -d '\r'; }
+  in_background() { off_screen "package=\"$pkg\""; }
+  unopened_since=$(device_now)
+  open_fault_on
+  adb shell am force-stop "$pkg" >/dev/null 2>&1
+  start_app
+  check "the profile that did not open is shown" wait_until 20 unopened_shown
+  unopened_pid=$(app_pid)
+  # The start, the downloads' thread and the playback service have all asked for the profile by now.
+  check "the playback service comes up meanwhile" wait_until 15 service_up
+  check "the app still answers" wait_until 10 bash -c "'$app' state 2>/dev/null | grep -q '\"route\"'"
+  check "in the same process ($unopened_pid)" test "$(app_pid)" = "$unopened_pid"
+  open_fault_off
+  check "the screen offers Try Again" tapnode text "Try Again"
+  check "the profile opens on it, and Home shows" wait_until 20 home_back
+  # Cleared while the app is in the background: back in front, it opens without a tap.
+  open_fault_on
+  adb shell am force-stop "$pkg" >/dev/null 2>&1
+  start_app
+  check "after a restart the profile again did not open" wait_until 20 unopened_shown
+  unopened_pid=$(app_pid)
+  adb shell input keyevent KEYCODE_HOME
+  check "the app goes to the background" wait_until 10 in_background
+  open_fault_off
+  start_app
+  check "back in front, the profile opens by itself" wait_until 20 home_back
+  check "in the same process ($unopened_pid)" test "$(app_pid)" = "$unopened_pid"
+  # The way out: the saved profiles under it, another opened on a tap, this one removed from its menu.
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "  NOTE  the way out only against the local server (NORI_E2E_SERVER=local), where it makes a second account"
+  else
+    gate_user="$USER-gate"
+    check "the second account exists" python3 "$here/with-resource.py" local-server python3 "$here/dev-user.py" "$gate_user"
+    added_profiles="$gate_user"
+    "$app" login "$APP_URL|$gate_user|nori-e2e" >/dev/null
+    check "a second profile signs in" wait_for user "$gate_user" 30
+    open_fault_for "$gate_user"
+    adb shell am force-stop "$pkg" >/dev/null 2>&1
+    start_app
+    check "the second profile does not open" wait_until 20 unopened_shown
+    check "its gate lists the fixture's profile" wait_until 10 on_screen "text=\"$USER\""
+    tapnode text "$USER"
+    check "the fixture's profile opens on a tap" wait_for user "$USER" 30
+    check "and Home shows, with no gate" wait_until 20 home_back
+    "$app" do "use $gate_user" >/dev/null
+    check "back on the second profile, the gate" wait_until 20 unopened_shown
+    tapnode content-desc More
+    tapnode text Remove
+    check "Remove asks first" wait_until 10 on_screen 'text="What nori keeps for it on this device goes with it."'
+    tapnode text Remove
+    check "removed, the app goes on with the fixture's profile" wait_for user "$USER" 30
+    check "and Home shows" wait_until 20 home_back
+    added_profiles=""
+    # The only profile saved doesn't open: removed, the app starts over at its welcome. The fixture's profile
+    # signs in again after.
+    open_fault_for "$USER"
+    adb shell am force-stop "$pkg" >/dev/null 2>&1
+    start_app
+    check "the only profile does not open" wait_until 20 unopened_shown
+    tapnode content-desc More
+    tapnode text Remove
+    tapnode text Remove
+    # The welcome page has no test driver: the state read there is the player's alone, without loggedIn.
+    check "removed, the first run's welcome" wait_until 20 on_screen 'text="Welcome to nori"'
+    open_fault_off
+    "$app" login "$APP_URL|$USER|$PASS" >/dev/null
+    check "the fixture's profile signs in again" wait_for user "$USER" 30
+  fi
+  check "nothing crashed" test "$(dropbox_since data_app_crash "$unopened_since")" = 0
+  check "nothing stopped answering" test "$(dropbox_since data_app_anr "$unopened_since")" = 0
+fi
+
+if want switch-queue; then section "each profile's queue kept across switches, a restart, Try Again and a removal"
+  # The queue and its saving are the core's (crates/queue), one per profile's rows; here the playback service
+  # around it: media3's items saved to the profile they were played on, let go of on a switch (quick ones,
+  # one mid-song, the profile playing removed), each profile's own restored as it opens (at start, after a
+  # switch, after Try Again), and a group opened again for a member change playing on.
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "  NOTE  only against the local server (NORI_E2E_SERVER=local), where it makes a second account"
+  else
+    user2="$USER-queue"; pass2=nori-e2e
+    check "the second account exists" python3 "$here/with-resource.py" local-server python3 "$here/dev-user.py" "$user2"
+    far_side=$(api search3 "&albumCount=1&songCount=0&artistCount=0&query=Far%20Side" | json '["searchResult3"]["album"][0]["id"]')
+    check "B's album, Far Side, is found" test -n "$far_side"
+    # The queue the player holds: its current song, length, place and the songs up next.
+    queue_now() { fields title queue index upNext | tr '\n' '|'; }
+    queue_is() { [ "$(queue_now)" = "$1" ]; }
+    holds_queue() { [ "$(field queue)" -gt 0 ] 2>/dev/null; }
+    # `never_within <s> <command...>`: the command does not succeed for that many seconds.
+    never_within() { ! wait_until "$@"; }
+    # The saved profile signed in as $1 put in use as the profile switcher does, with no server asked.
+    use_profile() { "$app" do "use $1" >/dev/null; }
+    # B in use with an empty player, for as long as a queue of A's would take to come.
+    b_empty() { wait_for user "$user2" 30 && wait_for queue 0 20 && never_within 8 holds_queue; }
+    # An album's songs only: no songs added as it runs out.
+    remember_settings autoFill
+    "$app" set autoFill off >/dev/null
+
+    check "the fixture's profile (A) is in use" wait_for user "$USER" 10
+    "$app" play "album:$(mix_album)" >/dev/null
+    check "A plays the Long Album" wait_for playing True 20
+    [ "$(field shuffle)" = False ] || "$app" do shuffle >/dev/null
+    check "in the album's order" wait_for shuffle False 10
+    "$app" do next >/dev/null
+    check "A skips to its second song" wait_for title "Long Track 02" 10
+    paused_on
+    on_second() { [ "$(fields queue index | tr '\n' ' ')" = "12 1 " ]; }
+    check "A's queue holds the twelve songs, on the second" wait_until 10 on_second
+    queue_a=$(queue_now)
+
+    added_profiles="$user2"
+    "$app" login "$APP_URL|$user2|$pass2" >/dev/null
+    check "a second account (B), with no queue saved, signs in" wait_for user "$user2" 30
+    check "B's player is empty and stays so, without A's queue" b_empty
+    use_profile "$USER"
+    check "back on A, its queue is back" wait_until 30 queue_is "$queue_a"
+    use_profile "$user2"
+    check "on B again, still empty: A's queue was not saved to it" b_empty
+    "$app" play "album:$far_side" >/dev/null
+    check "B plays Far Side" wait_for playing True 20
+    paused_on
+    check "B's queue holds its three songs" wait_for queue 3 10
+    queue_b=$(queue_now)
+    check "B's queue is not A's" test "$queue_b" != "$queue_a"
+
+    "$app" login "$APP_URL|$USER|$PASS" >/dev/null
+    check "switched back to A" wait_for user "$USER" 30
+    check "A's queue is back, on the same song" wait_until 30 queue_is "$queue_a"
+    "$app" login "$APP_URL|$user2|$pass2" >/dev/null
+    check "switched to B again" wait_for user "$user2" 30
+    check "B's queue is back" wait_until 30 queue_is "$queue_b"
+
+    adb shell am force-stop "$pkg"
+    relaunch
+    check "after a restart, B is in use" wait_for user "$user2" 30
+    check "and its queue is in the player" wait_until 30 queue_is "$queue_b"
+
+    open_fault_on
+    adb shell am force-stop "$pkg"
+    start_app
+    check "started again, B does not open" wait_until 20 unopened_shown
+    check "and the player holds no queue" wait_for queue 0 10
+    open_fault_off
+    check "the screen offers Try Again" tapnode text "Try Again"
+    check "B opens on it, with its queue in the player" wait_until 30 queue_is "$queue_b"
+
+    # Back and forth with no wait between: the last one's queue, never another's in it.
+    use_profile "$USER"; use_profile "$user2"; use_profile "$USER"; use_profile "$user2"
+    check "switched quickly back and forth, B is in use" wait_for user "$user2" 30
+    check "with B's queue" wait_until 30 queue_is "$queue_b"
+    use_profile "$USER"
+    check "then on A, A's queue" wait_until 30 queue_is "$queue_a"
+
+    # Played the moment B is switched to, from the app and from a controller (the car's browser): that
+    # queue is B's, and A's stays A's.
+    use_profile "$user2"; "$app" play "album:$(mix_album)" >/dev/null
+    check "played as B was switched to, B holds that album" wait_for queue 12 20
+    paused_on
+    use_profile "$USER"
+    check "A's queue is still A's" wait_until 30 queue_is "$queue_a"
+    far_song=$(api getAlbum "&id=$far_side" | json '["album"]["song"][0]["id"]')
+    far_title=$(api getAlbum "&id=$far_side" | json '["album"]["song"][0]["title"]')
+    use_profile "$user2"; "$app" do "car play $far_song" >/dev/null
+    check "played from the car as B was switched to, B plays Far Side's song" wait_for title "$far_title" 30
+    paused_on
+    queue_b=$(queue_now)
+    use_profile "$USER"
+    check "and A's queue is still A's" wait_until 30 queue_is "$queue_a"
+    use_profile "$user2"
+    check "B's is the car's" wait_until 30 queue_is "$queue_b"
+    use_profile "$USER"
+    check "back on A" wait_until 30 queue_is "$queue_a"
+
+    # Switched mid-song: A's song stops with the switch, B's queue comes back without playing, and A's
+    # place comes back with A. A few rounds: whether the queue restored inherited "playing" depended on
+    # which of the switch and the engine's word that it stopped came first.
+    plays_now() { [ "$(field playing)" = True ]; }
+    for round in 1 2 3; do
+      "$app" do resume >/dev/null
+      check "A plays its second song (round $round)" wait_for playing True 20
+      check "its place moving (round $round)" wait_for positionMs '>3000' 20
+      left_at=$(field positionMs)
+      use_profile "$user2"
+      check "switched mid-song, B's queue is in the player (round $round)" wait_until 30 queue_is "$queue_b"
+      check "and nothing plays, nor starts by itself (round $round)" never_within 8 plays_now
+      use_profile "$USER"
+      check "back on A, its queue is back (round $round)" wait_until 30 queue_is "$queue_a"
+      check "at the place it was left (round $round)" wait_for positionMs ">$left_at" 10
+    done
+
+    # The profile playing removed: the first one left takes over, with its own queue.
+    use_profile "$user2"
+    check "on B, B's queue" wait_until 30 queue_is "$queue_b"
+    "$app" do resume >/dev/null
+    check "B plays" wait_for playing True 20
+    "$app" do "forget $user2" >/dev/null
+    check "B removed as it plays, A takes over" wait_for user "$USER" 30
+    check "with A's queue, none of B's songs" wait_until 30 queue_is "$queue_a"
+    check "and nothing plays, nor starts by itself" never_within 8 plays_now
+
+    # A member that is not the playing song's leaves the group in use: the group opens again as it plays.
+    group=nori-e2e-queue; added_profiles="$group $user2"
+    rewound() { [ "$(field positionMs)" -lt "$left_at" ] 2>/dev/null; }
+    "$app" login "$APP_URL|$user2|$pass2" >/dev/null
+    check "B signs in again" wait_for user "$user2" 30
+    "$app" do "group $group|$USER|$user2" >/dev/null
+    check "a group of A and B is in use" wait_until 20 group_open
+    "$app" play "album:$far_side@$USER" >/dev/null
+    check "the group plays A's Far Side" wait_for positionMs '>5000' 20
+    queue_g=$(queue_now); left_at=$(field positionMs)
+    "$app" do "forget $user2" >/dev/null
+    check "B leaves the group" wait_for members 1 20
+    check "the song plays on, never back at its start" never_within 6 rewound
+    check "its place moving on" wait_for positionMs ">$((left_at + 3000))" 10
+    check "with the queue as it was" queue_is "$queue_g"
+    check "the fixture's profile is in use again, the group forgotten" forget_added
+  fi
+fi
+
+if want offline-launch; then section "the app started with no network answers at once, every time"
+  # One start in about 25 stopped answering: the first frame came behind the profile's open on a busy phone.
+  # Started cold this many times with no network, it never does. Opt-in: it takes minutes.
+  launches=${NORI_OFFLINE_LAUNCHES:-30}
+  home_shown() { [ "$(field route)" = home ]; }
+  launch_since=$(device_now)
+  offline
+  for i in $(seq "$launches"); do
+    adb shell am force-stop "$pkg" >/dev/null 2>&1
+    adb shell am start -n "$pkg/dev.nori.music.app.MainActivity" >/dev/null 2>&1
+    check "start $i shows Home" wait_until 30 home_shown || break
+  done
+  online
+  check "no start stopped answering ($launches starts)" test "$(dropbox_since data_app_anr "$launch_since")" = 0
+  check "and none crashed" test "$(dropbox_since data_app_crash "$launch_since")" = 0
 fi
 
 if want queue-panel; then section "the song playing, tapped in the queue"
@@ -1671,13 +2086,20 @@ print(json.dumps({k:s.get(k) for k in ['id','title','artist','album','albumId','
     check "its Library is the host's, without the account's playlists" wait_until 10 guest_library
     far=$(relay_song 'Far%20Song%20Two' | python3 -c 'import sys,json; print(json.load(sys.stdin)["albumId"])')
     "$app" open "album/$far" >/dev/null
-    wait_until 15 on_screen 'text="Far Song Two"'
+    scrolled_to 'text="Far Song Two"'
     tapnode text "Far Song Two"
     check "a tap asks the host, and the row says so" wait_until 10 on_screen 'text="Asked"'
     check "the host takes it" wait_until 20 grep -q "accepted: Far Song Two" "$guests/host.log"
     check "and the row lets go" wait_until 10 off_screen 'text="Asked"'
     "$app" open queue >/dev/null
-    check "the host's queue says it was asked for here" wait_until 10 on_screen 'content-desc="Added by '
+    # The song taken is the queue's last row, which a small screen keeps under the player: the panel is pushed up.
+    asked_row() {
+      local size; size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1)
+      for _ in 1 2 3 4; do wait_until 3 on_screen 'content-desc="Added by ' && return 0
+        adb shell input swipe $((${size%x*} / 2)) $((${size#*x} / 2)) $((${size%x*} / 2)) $((${size#*x} * 7 / 20)) 800; done
+      return 1
+    }
+    check "the host's queue says it was asked for here" asked_row
     watch_from_now
     tapnode text "Listen here"
     check "Listen here plays the host's music on this phone" sounds 30
@@ -1731,7 +2153,7 @@ print(json.dumps({k:s.get(k) for k in ['id','title','artist','album','albumId','
     check "its skip is the host's" wait_until 15 grep -q "obeyed: next" "$guests/admin-host.log"
     check "and here it plays the host's next song" wait_for title "Long Track 05" 20
     "$app" open "album/$far" >/dev/null
-    wait_until 15 on_screen 'text="Far Song Two"'
+    scrolled_to 'text="Far Song Two"'
     tapnode text "Far Song Two"
     check "an admin's song tap directly plays on the host" wait_until 15 grep -q "obeyed: replace" "$guests/admin-host.log"
     check "the admin sees the new song" wait_for title "Far Song Two" 15

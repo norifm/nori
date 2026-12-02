@@ -329,9 +329,9 @@
     <string name="profile_icon_sing">Śpiew</string>
     <string name="profile_icon_surprise">Zdziwiony</string>
     <string name="profile_icon_talking">Mówienie</string>
-    <string name="profile_icon_look_up">Wyszukiwanie</string>
+    <string name="profile_icon_look_up">Spojrzenie w górę</string>
     <string name="profile_icon_satisfied">Uśmiech</string>
-    <string name="profile_icon_think">Przetwarzanie</string>
+    <string name="profile_icon_think">Zamyślenie</string>
     <string name="profile_in_use">W użyciu</string>
     <string name="remove_profile_title">Usunąć %1$s?</string>
     <string name="remove_profile_text">Znikną też dane tego profilu zapisane przez nori na urządzeniu.</string>

@@ -87,7 +87,8 @@ typedef void (*NoriReportFn)(const NoriReport *report);
 void nori_ios_on_report(NoriReportFn cb);
 
 /// Opens saved server `server_id` (empty: the active one) and the playback session. NULL on success;
-/// otherwise an English error to free with `nori_ios_free`. A failure leaves no session open.
+/// otherwise JSON to free with `nori_ios_free`, `{kind, said}`: why, as far as the core names it (`storage`,
+/// `repairing`, `noProvider`, else `other`), and what went wrong in English. A failure leaves no session open.
 char *nori_ios_open(const char *data_dir, const char *server_id);
 /// Keeps the core's log in `dir`/nori.log, local times at `utc_offset_min`.
 void nori_ios_keep_log(const char *dir, int32_t utc_offset_min);
@@ -174,7 +175,9 @@ char *nori_ios_scrobbler_approval(const char *form, int32_t *code, char **detail
 int32_t nori_ios_add_scrobbler(const char *data_dir, const char *id, const char *form, char **detail);
 /// Makes server `id` the active one: 1, or 0 for an unknown id. Takes effect at nori_ios_reopen.
 int32_t nori_ios_pick_server(const char *data_dir, const char *id);
-void nori_ios_remove_server(const char *data_dir, const char *id);
+/// Forgets server `id`: 1 when the server in use opens again (nori_ios_reopen): another is in use now, or
+/// the group in use lost it as a member.
+int32_t nori_ios_remove_server(const char *data_dir, const char *id);
 
 /// 1 when a playback session is open.
 int32_t nori_ios_is_open(void);

@@ -329,9 +329,9 @@ impl Session {
             let index = core.index_size().unwrap_or_default();
             // Every profile's: they share this computer's download folder.
             let listed = core.downloads_by_profile().unwrap_or_default();
-            let all_download_songs = listed.iter().map(|p| p.ids.len() as u32).sum();
+            let all_download_songs = listed.iter().map(|p| p.files.len() as u32).sum();
             let profiles: Vec<(String, u64)> =
-                listed.into_iter().map(|p| { let b = store.as_ref().map_or(0, |s| s.download_bytes_of(&p.ids)); (p.profile, b) }).collect();
+                listed.into_iter().map(|p| { let b = store.as_ref().map_or(0, |s| s.download_bytes_of(&p.files)); (p.profile, b) }).collect();
             let folders = match block_on(client.read_now(Read::MusicFolders)) {
                 Ok(Page::Folders { v }) => v.into_iter().map(|f| (f.name, f.id)).collect(),
                 _ => Vec::new(),

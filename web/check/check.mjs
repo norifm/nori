@@ -3,18 +3,23 @@
 // stats, search, a profile's icon picked, a song streamed and played, next and previous, a song taken out
 // of the queue, a right click's menu on each kind of item, Back one step out of Now Playing, synced lyrics,
 // a crossfade and an AutoMix transition heard as continuous samples, the seek bar running and holding, a
-// click on a lyric line, how soon a pause is heard, a page reopened where it left, About and its licenses. Exits non-zero when
+// click on a lyric line, how soon a pause is heard, a page reopened where it left, a group member's playlist
+// and album opened over another member's of the same id, a seal moved elsewhere followed on the page without
+// reading it again, About and its licenses. Exits non-zero when
 // something is off, and prints what it saw.
 //
 //   npm --prefix web/check install && node web/check/check.mjs [http://localhost:8080/] [phase]
 //   SLOW_URL=http://localhost:8081/ node web/check/check.mjs ...   (also a Play during a slow load)
 //   THROTTLED_URL=http://localhost:8082/ node web/check/check.mjs ...   (also a song started at 400 kbit/s)
 //
-// CHROME names the browser (default: Google Chrome's macOS path). Headless Chrome is muted: what the
-// AudioWorklet played is checked instead (frames, running dry, silences over 20 ms).
+// The albums it plays are tools/dev-server.sh's (fixtures.mjs). CHROME names the browser (chrome.mjs).
+// Headless Chrome is muted: what the AudioWorklet played is checked instead (frames, running dry,
+// silences over 20 ms).
 import fs from "node:fs";
 import zlib from "node:zlib";
 import puppeteer from "puppeteer-core";
+import { chrome } from "./chrome.mjs";
+import { albumList, fixture } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:8080/";
@@ -26,7 +31,7 @@ const FADE_MS = 150;
 // --files-kbps 4000`).
 const slow = process.env.SLOW_URL;
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  executablePath: chrome(),
   headless: "new",
   args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"],
 });
@@ -62,6 +67,123 @@ async function hash(h, top) {
   await page.waitForFunction((t) => window.nori.page === t, { timeout: 30000 }, top);
 }
 
+/** Picks `label` in the menu open: a song's sheet, or a menu dropped from a button; a line, or a bare glyph
+ * (the seal) by its label. */
+async function pickInMenu(label) {
+  await page.waitForSelector("dialog.menu .menu-item, .popover .popover-item");
+  for (const b of await page.$$("dialog.menu .menu-item, .popover .popover-item, dialog.menu .glyph, .popover .glyph")) if ((await b.evaluate((x) => x.getAttribute("aria-label") ?? x.textContent)) === label) return b.click();
+  throw new Error(`no menu item ${label}`);
+}
+
+/** Watches the page's calls to its workers, which all go through Worker.postMessage: each is kept in
+ * `window.sent` (`{ call, args }`), and while `window.holding` names a source, a `read` naming it waits in
+ * `window.held`. Returns what puts the calls back as they were. */
+async function watchCalls() {
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Object.assign(window, { sent: [], held: [], holding: null, unwatch: () => (Worker.prototype.postMessage = post) });
+    Worker.prototype.postMessage = function (m, ...rest) {
+      const send = () => post.call(this, m, ...rest);
+      if (m?.call) window.sent.push({ call: m.call, args: m.args });
+      if (window.holding && m?.call === "read" && JSON.parse(m.args[0]).source === window.holding) window.held.push(send);
+      else send();
+    };
+  });
+  return () => page.evaluate(() => window.unwatch());
+}
+
+/** Aborts the player worker's module as a panic does; until another worker is up over the saved session. */
+async function crashPlayer() {
+  const crashes = (await facts()).crashes ?? 0;
+  await page.evaluate(() => delete window.nori.restartedAt);
+  let w;
+  for (const x of page.workers()) if (await x.evaluate(() => self.name === "player")) w = x;
+  await w.evaluate(() => setTimeout(() => {
+    throw new WebAssembly.RuntimeError("unreachable");
+  }, 0));
+  await page.waitForFunction((n) => window.nori.crashes === n + 1 && window.nori.restartedAt, { timeout: 30000 }, crashes);
+}
+
+/** Calls Subsonic endpoint `name` on song `id` as the local server's admin, past this page: a change made
+ * elsewhere. */
+const subsonic = (name, id) => fetch(new URL(`rest/${name}.view?u=admin&p=admin&v=1.16.1&c=check&f=json&id=${encodeURIComponent(id)}`, url));
+
+// The saved profiles, on Settings › Servers.
+const profiles = async () => JSON.parse(await ask("profiles"));
+const openProfile = async () => (await profiles()).list.find((p) => p.on);
+const profileRow = (id) => `#profiles [data-profile="${id}"]`;
+/** The server again at another address: a profile of its own. */
+const secondAddress = `${new URL(url).origin}/.`;
+
+/** Until `n` profiles are listed and drawn, `on` the one open. */
+const profilesListed = (n, on) =>
+  page.waitForFunction(
+    async (n_, on_) => {
+      const p = JSON.parse(await window.ask("profiles"));
+      return p.list.length === n_ && p.list.find((x) => x.on)?.id === on_ && document.querySelectorAll("#profiles [data-profile]").length === n_ && !!document.querySelector(`#profiles [data-profile="${on_}"] .in-use`);
+    },
+    { timeout: 30000, polling: 200 },
+    n,
+    on,
+  );
+
+/** Picks `label` in the menu of profile `id`'s row; the menu's words. */
+async function profileMenu(id, label) {
+  await page.click(`${profileRow(id)} .glyph`);
+  await page.waitForSelector(".popover .popover-item, dialog.menu .menu-item");
+  const items = await page.$$(".popover .popover-item, dialog.menu .menu-item");
+  const words = await Promise.all(items.map((b) => b.evaluate((x) => x.textContent.trim())));
+  await items[words.indexOf(label)].click();
+  return words;
+}
+
+/** Removes profile `id` from its row's menu, said yes to; the menu's words. */
+async function removeProfile(id) {
+  const words = await profileMenu(id, "Remove");
+  await page.waitForSelector("#confirm-yes");
+  await page.click("#confirm-yes");
+  return words;
+}
+
+/** Adds the server at `secondAddress`, which opens; that profile. */
+async function addProfile() {
+  const was = await profiles();
+  await page.click("#add-profile-row");
+  await page.click("#add-profile [data-kind=subsonic]");
+  await page.type("#add-profile [data-field=url]", secondAddress);
+  await page.type("#add-profile [data-field=user]", "admin");
+  await page.type("#add-profile [data-field=password]", "admin");
+  await page.click("#add-profile-add");
+  await page.waitForFunction(async (f) => JSON.parse(await window.ask("profiles")).list.some((x) => x.on && x.id !== f), { timeout: 30000, polling: 200 }, was.list.find((p) => p.on).id);
+  const added = await openProfile();
+  await profilesListed(was.list.length + 1, added.id);
+  return added;
+}
+
+/** Makes group `name` of profiles `ids`, picked one by one in that order, and opens it from its row: the
+ * group, its members as listed and the name over them. */
+async function makeGroup(name, ids) {
+  await page.click("#new-group-row");
+  await page.waitForSelector("dialog input.field");
+  await page.type("dialog input.field", name);
+  await page.keyboard.press("Enter");
+  for (const [n, id] of ids.entries()) {
+    if (n) await page.click("#add-member-row");
+    await page.waitForSelector(`#add-member [data-offered="${id}"]`);
+    await page.click(`#add-member [data-offered="${id}"]`);
+    await page.waitForSelector(`#group-members [data-member="${id}"]`);
+  }
+  const members = await page.$$eval("#group-members [data-member]", (r) => r.map((x) => x.dataset.member));
+  const named = await page.$eval("#group-members h2", (h) => h.textContent.trim());
+  await page.click("#group-members .end .text-action");
+  await page.waitForFunction(() => !document.querySelector("#group-members"));
+  const { list } = await profiles();
+  const group = list.find((p) => p.kind === "group");
+  await page.click(`${profileRow(group.id)} .opens`);
+  await profilesListed(list.length, group.id);
+  return { group, members, named };
+}
+
 await page.goto(url, { waitUntil: "load" });
 await page.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 30000 });
 await signIn(page);
@@ -69,8 +191,8 @@ const start = await facts();
 report.start = { coreMs: start.coreMs, loginMs: start.loginMs, homeAlbums: start.albums };
 expect(start.albums > 0, "the home page shows albums");
 
-const albums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 500, offset: 0 })).albums;
-const album = (name, artist) => albums.find((a) => a.name === name && (!artist || a.artist === artist))?.id;
+const albums = await albumList(page);
+const album = (name, artist) => fixture(albums, name, artist).id;
 
 if (!only || only.includes("browse")) {
   const counts = {};
@@ -89,7 +211,7 @@ if (!only || only.includes("browse")) {
 if (!only || only.includes("lit")) {
   // A page lights the top bar's tab it was opened from, an album opened from Home keeps Home, and Back
   // and Forward find the tab each page was opened from.
-  const id = album("Second Wind", "Alpha Waves") ?? albums[0].id;
+  const id = album("Second Wind", "Alpha Waves");
   const lit = () => page.$$eval("#nav .tab.on", (t) => t.map((x) => x.getAttribute("href")));
   await hash("#/home", "home");
   await hash(`#/album/${id}`, "album");
@@ -138,7 +260,7 @@ if (!only || only.includes("lists")) {
   await page.evaluate(() => (window.nori.page = undefined));
   await page.click(".bar .chip.filter");
   await page.waitForFunction(() => window.nori.page === "songs", { timeout: 30000 });
-  const starred = await page.$$eval(".songs li", (l) => l.map((x) => !!x.querySelector(".starred")));
+  const favorites = await page.$$eval(".songs li", (l) => l.map((x) => ({ title: x.querySelector(".title")?.textContent, starred: !!x.querySelector(".starred") })));
   await page.click(".bar .chip.filter");
   await hash("#/genres", "genres");
   const genres = await page.$$eval(".lines li", (l) => l.map((x) => ({ name: x.querySelector(".name").textContent, count: Number(x.querySelector(".count").textContent) })));
@@ -148,15 +270,16 @@ if (!only || only.includes("lists")) {
   await page.waitForSelector(".filter input", { timeout: 10000 });
   const all = (await titles()).length;
   await page.type(".filter input", "Second Wind");
-  await page.waitForFunction((n) => document.querySelectorAll(".songs li").length < n, { timeout: 10000 }, all);
+  // Typed a key at a time: until the rows are the whole words', not an answer to the first letters.
+  await page.waitForFunction((n) => { const t = [...document.querySelectorAll(".songs li .title")].map((x) => x.textContent); return t.length > 0 && t.length < n && t.every((x) => x.includes("Second Wind")); }, { timeout: 10000 }, all).catch(() => {});
   const narrowed = await titles();
   await hash("#/history", "history");
-  report.lists = { orders, kept, turned, genres, playlist: { name: long.name, all, narrowed: narrowed.length } };
+  report.lists = { orders, kept, turned, favorites: favorites.length, genres, playlist: { name: long.name, all, narrowed: narrowed.length } };
   expect(orders.length === 7 && orders[0] === "Title", "the songs' seven orders, Title first");
   expect(byTitle.length > 0 && sorted(byTitle, 1), "the songs by title");
   expect(sorted(byArtist, 1) && kept.name === "ARTIST" && !kept.reversed, "the songs by artist, kept");
   expect(sorted(reversed, -1) && turned.reversed && turned.way === "down", "Artist again turns the order around");
-  expect(starred.length > 0 && starred.every(Boolean), "Favorites lists the starred songs alone");
+  expect(favorites.some((f) => f.title === "Pale Song") && favorites.every((f) => f.starred), "Favorites lists the starred songs alone, Pale Song among them (tools/dev-server.sh stars it)");
   expect(genres.length > 0 && genres.every((g) => g.count > 0) && sorted(genres.map((g) => g.name), 1), "the genres with songs, by name");
   expect(all > 12 && narrowed.length > 0 && narrowed.every((t) => t.includes("Second Wind")), "a long playlist's filter narrows it");
   expect(!(await facts()).pageError, "History reads");
@@ -167,68 +290,36 @@ if (!only || only.includes("profile")) {
   // picker draws every icon, the one shown checked), a profile added, opened from its row, renamed, edited
   // (its form filled from it, its scrobbling switched, Add scrobbler offering the services, Save opening
   // it), joined with the first into a group that opens, and removed while in use (the other opens again).
-  const profiles = async () => JSON.parse(await ask("profiles"));
-  const open = async () => (await profiles()).list.find((p) => p.on);
-  const row = (id) => `#profiles [data-profile="${id}"]`;
   await hash("#/settings/Servers", "settings");
-  const first = await open();
+  const first = await openProfile();
   const pick = async (id, icon) => {
-    await page.click(`${row(id)} .mark`);
+    await page.click(`${profileRow(id)} .mark`);
     await page.waitForSelector("#profile-icons button[data-icon]");
     const drawn = await page.$$eval("#profile-icons button[data-icon]", (b) => b.map((x) => ({ icon: x.dataset.icon, on: x.getAttribute("aria-checked") === "true", glyph: !!x.querySelector("use") && !!document.querySelector(x.querySelector("use").getAttribute("href")) })));
     await page.click(`#profile-icons button[data-icon=${icon}]`);
-    await page.waitForFunction((r, i) => !document.querySelector("#profile-icons") && document.querySelector(`${r} .mark [data-icon=${i}]`), { timeout: 10000 }, row(id), icon);
+    await page.waitForFunction((r, i) => !document.querySelector("#profile-icons") && document.querySelector(`${r} .mark [data-icon=${i}]`), { timeout: 10000 }, profileRow(id), icon);
     return drawn;
   };
   const { icons } = await profiles();
   const other = icons.findLast((i) => i !== first.icon);
   const drawn = await pick(first.id, other);
-  const kept = await open();
+  const kept = await openProfile();
   await pick(first.id, first.icon);
-  /** Picks `label` in the menu of profile `id`'s row; the menu's words. */
-  const menu = async (id, label) => {
-    await page.click(`${row(id)} .glyph`);
-    await page.waitForSelector(".popover .popover-item, dialog.menu .menu-item");
-    const items = await page.$$(".popover .popover-item, dialog.menu .menu-item");
-    const words = await Promise.all(items.map((b) => b.evaluate((x) => x.textContent.trim())));
-    await items[words.indexOf(label)].click();
-    return words;
-  };
-  /** Until `n` profiles are listed and drawn, `on` the one open. */
-  const listed = (n, on) =>
-    page.waitForFunction(
-      async (n_, on_) => {
-        const p = JSON.parse(await window.ask("profiles"));
-        return p.list.length === n_ && p.list.find((x) => x.on)?.id === on_ && document.querySelectorAll("#profiles [data-profile]").length === n_ && !!document.querySelector(`#profiles [data-profile="${on_}"] .in-use`);
-      },
-      { timeout: 30000, polling: 200 },
-      n,
-      on,
-    );
   // Added: the same server at another address is a profile of its own, open from now on.
-  await page.click("#add-profile-row");
-  const address = `${new URL(url).origin}/.`;
-  await page.click("#add-profile [data-kind=subsonic]");
-  await page.type("#add-profile [data-field=url]", address);
-  await page.type("#add-profile [data-field=user]", "admin");
-  await page.type("#add-profile [data-field=password]", "admin");
-  await page.click("#add-profile-add");
-  await page.waitForFunction(async (f) => JSON.parse(await window.ask("profiles")).list.some((x) => x.on && x.id !== f), { timeout: 30000, polling: 200 }, first.id);
-  const second = await open();
-  await listed(2, second.id);
+  const second = await addProfile();
   // Opened from its row, the first is in use again.
-  await page.click(`${row(first.id)} .opens`);
-  await listed(2, first.id);
+  await page.click(`${profileRow(first.id)} .opens`);
+  await profilesListed(2, first.id);
   // Renamed from the menu.
-  const entries = await menu(second.id, "Rename");
+  const entries = await profileMenu(second.id, "Rename");
   await page.waitForSelector("dialog input.field");
   await page.$eval("dialog input.field", (f) => (f.value = ""));
   await page.type("dialog input.field", "Second Door");
   await page.keyboard.press("Enter");
-  await page.waitForFunction((r) => document.querySelector(`${r} .words`)?.textContent.includes("Second Door"), { timeout: 10000 }, row(second.id));
+  await page.waitForFunction((r) => document.querySelector(`${r} .words`)?.textContent.includes("Second Door"), { timeout: 10000 }, profileRow(second.id));
   // Edited: its page, its form filled from it, its scrobbling.
-  await menu(second.id, "Edit");
-  await page.waitForFunction((a) => document.querySelector("#profile-form [data-field=url]")?.value === a, { timeout: 10000 }, address);
+  await profileMenu(second.id, "Edit");
+  await page.waitForFunction((a) => document.querySelector("#profile-form [data-field=url]")?.value === a, { timeout: 10000 }, secondAddress);
   const form = await page.$$eval("#profile-form [data-field]", (f) => Object.fromEntries(f.map((x) => [x.dataset.field, x.value])));
   const itself = async (id) => JSON.parse(await ask("scrobblers", id)).itself?.on;
   const was = await itself(second.id);
@@ -244,7 +335,7 @@ if (!only || only.includes("profile")) {
   await page.waitForFunction(() => !document.querySelector("#add-scrobbler"));
   await page.click("#profile-save");
   await page.waitForSelector("#profiles");
-  await listed(2, second.id);
+  await profilesListed(2, second.id);
   // A group made of both: named, its members picked one by one, listed in that order, then opened from
   // its row, reading its members' library as one; removed, the second opens again.
   await page.click("#new-group-row");
@@ -261,35 +352,48 @@ if (!only || only.includes("profile")) {
   await member(second.id);
   const members = await page.$$eval("#group-members [data-member]", (r) => r.map((x) => x.dataset.member));
   const membersNamed = await page.$eval("#group-members h2", (h) => h.textContent.trim());
+  // Each member's menu, over the group's dialog: the second moved up, the first taken out and added again.
+  const inOrder = () => page.$$eval("#group-members [data-member]", (r) => r.map((x) => x.dataset.member).join());
+  const memberMenu = async (id, label, after) => {
+    await page.click(`#group-members [data-member="${id}"] .glyph`);
+    await page.waitForSelector(".popover .popover-item");
+    const items = await page.$$(".popover .popover-item");
+    const words = await Promise.all(items.map((b) => b.evaluate((x) => x.textContent.trim())));
+    await items[words.indexOf(label)].click();
+    await page.waitForFunction((a) => [...document.querySelectorAll("#group-members [data-member]")].map((x) => x.dataset.member).join() === a, { timeout: 10000 }, after.join()).catch(() => {});
+    return inOrder();
+  };
+  const movedUp = await memberMenu(second.id, "Move up", [second.id, first.id]);
+  const takenOut = await memberMenu(first.id, "Remove from group", [second.id]);
+  await page.click("#add-member-row");
+  await member(first.id);
   await page.click("#group-members .end .text-action");
   await page.waitForFunction(() => !document.querySelector("#group-members"));
   const made = (await profiles()).list.find((p) => p.kind === "group");
-  await page.click(`${row(made.id)} .opens`);
-  await listed(3, made.id);
+  await page.click(`${profileRow(made.id)} .opens`);
+  await profilesListed(3, made.id);
   const groupAlbums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
-  const groupEntries = await menu(made.id, "Remove");
-  await page.waitForSelector("#confirm-yes");
-  await page.click("#confirm-yes");
-  await page.waitForFunction(async () => !JSON.parse(await window.ask("profiles")).list.some((x) => x.kind === "group"), { timeout: 30000, polling: 200 });
-  await page.click(`${row(second.id)} .opens`);
-  await listed(2, second.id);
+  const groupEntries = await removeProfile(made.id);
+  // The group in use gone, the first opens and the list is drawn again over it.
+  await profilesListed(2, first.id);
+  await page.click(`${profileRow(second.id)} .opens`);
+  await profilesListed(2, second.id);
   // Removed while in use: the first opens again, and its library reads.
-  await menu(second.id, "Remove");
-  await page.waitForSelector("#confirm-yes");
-  await page.click("#confirm-yes");
-  await listed(1, first.id);
+  await removeProfile(second.id);
+  await profilesListed(1, first.id);
   const albumsAfter = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
-  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await open()).icon, entries, form, services, albumsAfter, group: { members, named: membersNamed, sub: made.members, entries: groupEntries, albums: groupAlbums } };
+  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await openProfile()).icon, entries, form, services, albumsAfter, group: { members, movedUp, takenOut, named: membersNamed, sub: made.members, entries: groupEntries, albums: groupAlbums } };
   expect(drawn.length === 8 && drawn.map((d) => d.icon).join() === icons.join(), "the icon picker draws every icon in the core's order");
   expect(drawn.filter((d) => d.on).map((d) => d.icon).join() === first.icon, "the icon picker checks the icon shown");
   expect(drawn.every((d) => d.icon === "Letter" || d.glyph), "every face and the server's mark has its glyph in the sprite");
   expect(kept.icon === other && report.profile.back === first.icon, "a picked icon is kept, and the one before comes back");
   expect(entries.join() === "Rename,Edit,Remove", "a profile's menu is Rename, Edit, Remove");
   expect(members.join() === [first.id, second.id].join() && membersNamed === "Both Doors", "a new group lists its members in the order they were added, under its name");
+  expect(movedUp === [second.id, first.id].join() && takenOut === second.id, "a member's menu, over the group's dialog, moves it and takes it out");
   expect(made.members.length === 2, "the group's row names both members");
   expect(groupEntries.join() === "Rename,Edit,Remove", "a group's menu is Rename, Edit, Remove");
   expect(groupAlbums > 0, "an open group reads its members' library");
-  expect(form.url === address && form.user === "admin", "Edit's form is filled from the profile");
+  expect(form.url === secondAddress && form.user === "admin", "Edit's form is filled from the profile");
   expect(firstKept === true, "scrobbling switched on one profile leaves another's");
   expect(services.length === 3, "Add scrobbler offers the services");
   expect(albumsAfter > 0, "the profile open after a removal reads its library");
@@ -301,7 +405,13 @@ async function playAlbum(id, at = 0) {
   const t0 = Date.now();
   await (await page.$$(".songs li .play"))[at].click();
   // The player module answers once the first Play has started it.
-  await page.waitForFunction(async (a, i) => { const n = JSON.parse(await window.ask("now")); return window.nori.playerSwitchMs !== undefined && n?.song?.albumId === a && n.index === i && ((await window.nori.heard?.())?.seconds ?? 0) > 0; }, { timeout: 60000, polling: 50 }, id, at);
+  await page.waitForFunction(async (a, i) => { const n = JSON.parse(await window.ask("now")); return window.nori.playerSwitchMs !== undefined && n?.song?.albumId === a && n.index === i && ((await window.nori.heard?.())?.seconds ?? 0) > 0; }, { timeout: 60000, polling: 50 }, id, at).catch(async (e) => {
+    console.error(`album ${id} from song ${at} not heard`, await page.evaluate(async () => {
+      const n = JSON.parse(await window.ask("now"));
+      return JSON.stringify({ state: n.state, index: n.index, album: n.song?.albumId, song: n.song?.title, positionMs: n.positionMs, device: n.device, queue: n.queue.length, switchMs: window.nori.playerSwitchMs, heard: await window.nori.heard?.(), error: window.nori.error });
+    }), logs);
+    throw e;
+  });
   return Date.now() - t0;
 }
 
@@ -323,7 +433,7 @@ async function early(at) {
   await p.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 120000 });
   await signIn(p, 120000);
   const shown = await p.evaluate(() => performance.now());
-  const id = (await p.evaluate(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 }))).albums.find((a) => a.name === "Second Wind")?.id));
+  const id = album("Second Wind", "Alpha Waves");
   await p.evaluate((x) => (location.hash = `#/album/${x}`), id);
   await p.waitForSelector(".songs li .play");
   // A restored queue already shows the fixed mini-player on a phone.
@@ -347,7 +457,7 @@ async function early(at) {
 }
 
 if (!only || only.includes("play")) {
-  const firstSoundMs = await playAlbum(album("Playback") ?? albums[0].id);
+  const firstSoundMs = await playAlbum(album("Second Wind", "Alpha Waves"));
   const before = (await facts()).heard;
   await heardFor(10, before);
   const after = (await facts()).heard;
@@ -361,7 +471,7 @@ if (!only || only.includes("recolor")) {
   // The appearance changed under an open page (the system going dark, then Midnight set): every layer
   // (the paper, the page's words, Home's mix cards, the full player and the cover's wash behind it)
   // recolors together and ends as the same view loaded fresh in that appearance.
-  if (!(await now())?.song) await playAlbum(album("Sung Album") ?? albums[0].id);
+  if (!(await now())?.song) await playAlbum(album("Second Wind", "Alpha Waves"));
   await ask("pause");
   const views = {
     home: { open: () => hash("#/home", "home"), layers: { paper: "html", page: ".shell", heading: "main h1", mix: ".mix", mixWords: ".mix .title" } },
@@ -476,13 +586,15 @@ async function noPane(p = page) {
 }
 
 if (!only || only.includes("lyrics")) {
-  await playAlbum(album("Sung Album"));
+  // Long Track 05, the first with synced lyrics beside it.
+  await playAlbum(album("Long Album", "Nori E2E"), 4);
   await pane("lyrics");
   await page.waitForFunction(() => window.nori.lyrics, { timeout: 30000 });
   // The lines lit as the song plays, until two have been.
   await page.waitForFunction(() => {
     const lit = (window.litLines ??= new Set());
-    lit.add(window.nori.lyricLine ?? null);
+    // -1 until a line is lit: `null >= 0` is true.
+    lit.add(window.nori.lyricLine ?? -1);
     return [...lit].filter((l) => l >= 0).length >= 2;
   }, { timeout: 30000, polling: 100 }).catch(() => {});
   const lit = await page.evaluate(() => [...window.litLines]);
@@ -684,11 +796,13 @@ if (!only || only.includes("albumfind")) {
   await hash("#/albums/alphabeticalByName", "albums");
   await page.waitForSelector(".grid .card");
   const all = await page.$$eval(".grid .card", (c) => c.length);
+  const want = albums.filter((a) => /second w/i.test(a.name) || /second w/i.test(a.artist)).length;
   await page.type(".page-head .filter input", "second w");
-  await page.waitForFunction((n) => document.querySelectorAll(".grid .card").length < n, { timeout: 10000 }, all);
+  // Typed a key at a time: until the cards are the whole words', not an answer to the first letters.
+  await page.waitForFunction((n) => { const c = [...document.querySelectorAll(".grid .card")]; return c.length === n && c.every((x) => /second w/i.test(x.textContent)); }, { timeout: 10000 }, want).catch(() => {});
   const kept = await page.$$eval(".grid .card", (c) => c.map((x) => x.textContent));
   report.albumfind = { all, kept: kept.length };
-  expect(kept.length === albums.filter((a) => /second w/i.test(a.name) || /second w/i.test(a.artist)).length && kept.every((t) => /second w/i.test(t)), "the Albums field keeps the albums that have what is typed");
+  expect(kept.length === want && kept.every((t) => /second w/i.test(t)), "the Albums field keeps the albums that have what is typed");
 }
 
 if (!only || only.includes("row")) {
@@ -914,12 +1028,6 @@ if (!only || only.includes("seekbar")) {
 if (!only || only.includes("edit")) {
   // Playlists made, filled, renamed, reordered, emptied and deleted, and hearts, through the pages' own
   // menus; what the server then holds is read back.
-  const menu = async (label) => {
-    // A song's sheet, or a menu dropped from a button: a line, or a bare glyph (the seal) by its label.
-    await page.waitForSelector("dialog.menu .menu-item, .popover .popover-item");
-    for (const b of await page.$$("dialog.menu .menu-item, .popover .popover-item, dialog.menu .glyph, .popover .glyph")) if ((await b.evaluate((x) => x.getAttribute("aria-label") ?? x.textContent)) === label) return b.click();
-    throw new Error(`no menu item ${label}`);
-  };
   const named = async (text) => {
     await page.waitForSelector("dialog.menu input");
     await page.$eval("dialog.menu input", (i) => (i.value = ""));
@@ -935,11 +1043,11 @@ if (!only || only.includes("edit")) {
   await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.some((p) => p.name === n), { timeout: 30000, polling: 250 }, name);
   const made = await playlistNamed(name);
   // Three songs of an album, added from each one's menu.
-  const blue = album("Blue Hour");
-  await hash(`#/album/${blue}`, "album");
+  const far = album("Far Side", "Nori E2E Two");
+  await hash(`#/album/${far}`, "album");
   for (let i = 0; i < 3; i++) {
     await (await page.$$(".songs li button[aria-label='More']"))[i].click();
-    await menu("Add to playlist");
+    await pickInMenu("Add to playlist");
     // The picker: the playlist found by its name, then picked.
     await page.waitForSelector("#playlist-picker input");
     await page.type("#playlist-picker input", name);
@@ -949,7 +1057,7 @@ if (!only || only.includes("edit")) {
   }
   // A song the playlist has: the picker says so and offers it nothing to add.
   await (await page.$$(".songs li button[aria-label='More']"))[0].click();
-  await menu("Add to playlist");
+  await pickInMenu("Add to playlist");
   const held = await page.waitForFunction(
     (n) => {
       const row = [...document.querySelectorAll("#playlist-picker .row:not(.new)")].find((r) => r.querySelector(".text .clip")?.textContent.trim() === n);
@@ -965,40 +1073,40 @@ if (!only || only.includes("edit")) {
   const added = await songsOf();
   await hash(`#/playlist/${made.id}`, "playlist");
   await page.click(".hero-actions button[aria-label='More']");
-  await menu("Rename");
+  await pickInMenu("Rename");
   await named(`${name} renamed`);
   await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.some((p) => p.name === n), { timeout: 30000, polling: 250 }, `${name} renamed`);
   // The page is drawn again with the new name: its rows before that are gone.
   await page.waitForFunction((n) => document.querySelector(".hero h1")?.textContent === n, { timeout: 30000, polling: 100 }, `${name} renamed`);
   await page.waitForSelector(".songs li");
   await (await page.$$(".songs li button[aria-label='More']"))[0].click();
-  await menu("Move down");
+  await pickInMenu("Move down");
   await page.waitForFunction(async ([id, t]) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).songs[1]?.title === t, { timeout: 30000, polling: 250 }, [made.id, added[0]]);
   const reordered = await songsOf();
   await page.waitForSelector(".songs li");
   await (await page.$$(".songs li button[aria-label='More']"))[2].click();
-  await menu("Remove from playlist");
+  await pickInMenu("Remove from playlist");
   await page.waitForFunction(async (id) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).songs.length === 2, { timeout: 30000, polling: 250 }, made.id);
   const removed = await songsOf();
   // A heart on a song, seen on the Favorites page, and taken off again.
-  const first = (await read({ kind: "album", id: blue })).songs[0];
-  await hash(`#/album/${blue}`, "album");
+  const first = (await read({ kind: "album", id: far })).songs[0];
+  await hash(`#/album/${far}`, "album");
   await (await page.$$(".songs li button[aria-label='More']"))[0].click();
-  await menu(first.starred ? "Remove from favorites" : "Add to favorites");
+  await pickInMenu(first.starred ? "Remove from favorites" : "Add to favorites");
   // The menu stays open, its seal turned the other way.
   const turned = first.starred ? "Add to favorites" : "Remove from favorites";
   const stayed = await page.waitForSelector(`dialog.menu .glyph[aria-label='${turned}'], .popover .glyph[aria-label='${turned}']`, { timeout: 5000 }).then(() => true, () => false);
   await hash("#/favorites", "favorites");
   await page.waitForFunction(async (t) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "starred" }))).songs.some((s) => s.title === t), { timeout: 30000, polling: 250 }, first.title);
   const favorited = await page.$$eval(".songs li .title", (e, t) => e.some((x) => x.textContent === t), first.title);
-  await hash(`#/album/${blue}`, "album");
+  await hash(`#/album/${far}`, "album");
   await (await page.$$(".songs li button[aria-label='More']"))[0].click();
-  await menu("Remove from favorites");
+  await pickInMenu("Remove from favorites");
   await page.waitForFunction(async (t) => !JSON.parse(await window.ask("read", JSON.stringify({ kind: "starred" }))).songs.some((s) => s.title === t), { timeout: 30000, polling: 250 }, first.title);
   // The playlist deleted.
   await hash(`#/playlist/${made.id}`, "playlist");
   await page.click(".hero-actions button[aria-label='More']");
-  await menu("Delete playlist");
+  await pickInMenu("Delete playlist");
   // Asked first, in the page's own dialog.
   await page.waitForSelector("#confirm-yes");
   await page.click("#confirm-yes");
@@ -1007,22 +1115,181 @@ if (!only || only.includes("edit")) {
   expect(added.length === 3 && reordered[1] === added[0] && reordered[0] === added[1] && removed.length === 2 && favorited && stayed, "playlists are made, filled, renamed, reordered, emptied and deleted, and hearts show on Favorites with the menu left open");
 }
 
+if (!only || only.includes("stale")) {
+  // A group of two profiles of one server: a playlist and an album have one id in both members. Each opened
+  // as the first member's, then as the second's while that read is held: nothing of the first's shows
+  // meanwhile (no rows, no edits); once read, the second's rows and edits show, and an edit then goes to the
+  // second.
+  await noPane();
+  const blue = album("First Light", "Beta Band");
+  const name = `Stale ${Date.now() % 100000}`;
+  await ask("change", JSON.stringify({ kind: "createPlaylist", name, songs: (await read({ kind: "album", id: blue })).songs.slice(0, 2) }), await ask("open_profile"));
+  const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.find((p) => p.name === n), { timeout: 30000, polling: 250 }, name)).jsonValue();
+  await hash("#/settings/Servers", "settings");
+  const first = await openProfile();
+  const second = await addProfile();
+  const { group } = await makeGroup("Stale Doors", [first.id, second.id]);
+  const unwatch = await watchCalls();
+  /** What the page draws of an item's songs: its rows, its ⋯ menu, its rows' handles. */
+  const drawn = () =>
+    page.evaluate(() => ({
+      rows: document.querySelectorAll("#main .songs li").length,
+      more: !!document.querySelector("#main .hero-actions button[aria-label='More']"),
+      handles: document.querySelectorAll("#main .songs [data-handle]").length,
+    }));
+  /** Opens `kind` `id` as the first member's, then as the second's with that read held: what is drawn while
+   * it is held, and once it is in. */
+  const swap = async (kind, id) => {
+    const at = (member) => `#/${kind}/${encodeURIComponent(id)}/${encodeURIComponent(member.id)}`;
+    await hash(at(first), kind);
+    await page.waitForSelector("#main .songs li");
+    await page.evaluate(
+      (h, source) => {
+        window.holding = source;
+        window.nori.page = undefined;
+        location.hash = h;
+      },
+      at(second),
+      second.id,
+    );
+    await page.waitForFunction(() => window.held.length > 0, { timeout: 10000 });
+    // A frame drawn for the new address.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const held = await drawn();
+    await page.evaluate(() => {
+      window.holding = null;
+      window.held.splice(0).forEach((send) => send());
+    });
+    await page.waitForFunction((k) => window.nori.page === k, { timeout: 30000 }, kind);
+    return { held, read: await drawn() };
+  };
+  /** Moves the first row down from its menu: where the change was sent, and whether the second member holds
+   * the move. */
+  const moveFirstDown = async () => {
+    const titles = await page.$$eval("#main .songs li .title", (t) => t.map((x) => x.textContent));
+    await (await page.$$("#main .songs li button[aria-label='More']"))[0].click();
+    await pickInMenu("Move down");
+    const change = await (await page.waitForFunction(() => window.sent.map((c) => c.call === "change" && JSON.parse(c.args[0])).find((c) => c?.kind === "editPlaylist"), { timeout: 10000 })).jsonValue();
+    const moved = await page.waitForFunction(async (id, source, t) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id, source }))).songs[1]?.title === t, { timeout: 30000, polling: 250 }, made.id, second.id, titles[0]).then(() => true, () => false);
+    return { to: change.playlist, moved };
+  };
+  const playlistSwap = await swap("playlist", made.id);
+  // Without its edits there is nothing to move.
+  const edit = playlistSwap.read.handles ? await moveFirstDown() : null;
+  const albumSwap = await swap("album", blue);
+  // Left as found: the playlist deleted, the group and the second profile removed, the first open.
+  await unwatch();
+  await ask("change", JSON.stringify({ kind: "deletePlaylist", playlist: { id: made.id, source: first.id } }), await ask("open_profile"));
+  await hash("#/settings/Servers", "settings");
+  await removeProfile(group.id);
+  // The group in use gone, the first opens and the list is drawn again over it.
+  await profilesListed(2, first.id);
+  await removeProfile(second.id);
+  await profilesListed(1, first.id);
+  report.stale = { playlist: playlistSwap, edit, album: albumSwap };
+  expect(playlistSwap.held.rows === 0 && !playlistSwap.held.more && playlistSwap.held.handles === 0, "a member's playlist opened over another member's of the same id shows none of its rows or edits while it reads");
+  expect(playlistSwap.read.rows === 2 && playlistSwap.read.more && playlistSwap.read.handles === 2, "once read, a member's playlist shows its rows and its edits");
+  expect(edit?.to.id === made.id && edit.to.source === second.id && !edit.to.mixed && edit.moved, "an edit goes to the member whose playlist is shown, and that member holds it");
+  expect(albumSwap.held.rows === 0 && !albumSwap.held.more && albumSwap.read.rows > 0 && albumSwap.read.more, "a member's album opened over another member's of the same id shows none of its songs while it reads");
+}
+
+if (!only || only.includes("bound")) {
+  // A playlist page of one profile, another opened under it: a change made from its rows (bound to the
+  // profile they were read of) goes nowhere, nor one bound to none, the playlist as it was; bound to the
+  // profile open, it goes through.
+  await noPane();
+  await hash("#/settings/Servers", "settings");
+  const first = await openProfile();
+  const name = `Bound ${Date.now() % 100000}`;
+  const far = album("Far Side", "Nori E2E Two");
+  await ask("change", JSON.stringify({ kind: "createPlaylist", name, songs: (await read({ kind: "album", id: far })).songs.slice(0, 2) }), await ask("open_profile"));
+  const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.find((p) => p.name === n), { timeout: 30000, polling: 250 }, name)).jsonValue();
+  const second = await addProfile();
+  await page.click(`${profileRow(first.id)} .opens`);
+  await profilesListed(2, first.id);
+  await hash(`#/playlist/${encodeURIComponent(made.id)}`, "playlist");
+  await page.waitForSelector("#main .songs li");
+  // The second opened under the page, before the page has heard of it.
+  await ask("profile_open", second.id);
+  const rename = (profile) => ask("change", JSON.stringify({ kind: "renamePlaylist", playlist: { id: made.id }, name: `${name} renamed` }), profile).then(() => true, () => false);
+  const refused = !(await rename(first.id)) && !(await rename(undefined));
+  const kept = (await read({ kind: "playlist", id: made.id })).playlist?.name;
+  const allowed = await rename(second.id);
+  // The page's own switch, from the top bar's profile menu, with a search showing: its results go and the
+  // same query is asked of the profile open now; on a playlist page then, its menu's Rename goes through,
+  // bound to that profile.
+  await hash("#/settings/Servers", "settings");
+  await page.click(`${profileRow(first.id)} .opens`);
+  await profilesListed(2, first.id);
+  const switchTo = async (to) => {
+    const at = (await profiles()).list.findIndex((p) => p.id === to);
+    await page.click("#profile-mark");
+    await page.waitForSelector(".popover .popover-item.profile");
+    await (await page.$$(".popover .popover-item.profile"))[at].click();
+    await page.waitForFunction(async (id) => (await window.ask("open_profile")) === id, { timeout: 30000, polling: 200 }, to);
+  };
+  await hash("#/search/far%20song", "search");
+  await page.waitForSelector("#main .few li, #main .songs li", { timeout: 30000 });
+  const unwatch = await watchCalls();
+  await switchTo(second.id);
+  const searchedAgain = await page.waitForFunction(() => window.sent.some((c) => c.call === "search_typed"), { timeout: 15000 }).then(() => true, () => false);
+  await hash(`#/playlist/${encodeURIComponent(made.id)}`, "playlist");
+  await page.waitForSelector("#main .songs li");
+  await page.click("#main .hero-actions button[aria-label='More']");
+  await pickInMenu("Rename");
+  await page.waitForSelector("dialog input.field");
+  await page.$eval("dialog input.field", (f) => (f.value = ""));
+  await page.type("dialog input.field", `${name} again`);
+  await page.keyboard.press("Enter");
+  const sent = await (await page.waitForFunction(() => window.sent.find((c) => c.call === "change" && JSON.parse(c.args[0]).kind === "renamePlaylist"), { timeout: 10000 })).jsonValue();
+  const renamedAfter = await page.waitForFunction(async (id, n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).playlist?.name === n, { timeout: 30000, polling: 250 }, made.id, `${name} again`).then(() => true, () => false);
+  await unwatch();
+  await hash("#/settings/Servers", "settings");
+  await ask("change", JSON.stringify({ kind: "deletePlaylist", playlist: { id: made.id } }), await ask("open_profile"));
+  await page.click(`${profileRow(first.id)} .opens`);
+  await profilesListed(2, first.id);
+  await removeProfile(second.id);
+  await profilesListed(1, first.id);
+  report.bound = { refused, kept, allowed, searchedAgain, renameBound: sent.args[1], renamedAfter };
+  expect(refused && kept === name, "a change made from a page of the profile left goes nowhere, the playlist as it was");
+  expect(allowed, "a change bound to the profile open goes through");
+  expect(searchedAgain, "a search showing as another profile opens is asked again of that one");
+  expect(sent.args[1] === second.id && renamedAfter, "after a switch, a playlist page's Rename is bound to the profile open and goes through");
+}
+
 if (!only || only.includes("crash")) {
   // A panic aborts the player's module: the worker goes, another starts over the saved session, at the
   // song and place this page saw last, playing on.
   await playAlbum(album("Second Wind", "Alpha Waves"));
   await heardFor(3, (await facts()).heard);
   const was = await now();
-  let w;
-  for (const x of page.workers()) if (await x.evaluate(() => self.name === "player")) w = x;
-  await w.evaluate(() => setTimeout(() => {
-    throw new WebAssembly.RuntimeError("unreachable");
-  }, 0));
-  await page.waitForFunction(() => window.nori.crashes === 1 && window.nori.restartedAt, { timeout: 30000 });
+  await crashPlayer();
   await page.waitForFunction(async () => JSON.parse(await window.ask("now")).positionMs > window.nori.restartedAt.ms + 1500, { timeout: 30000, polling: 250 });
   const back = await now();
   report.crash = { song: [was.song?.title, back.song?.title], ms: [was.positionMs, back.positionMs], state: back.state, said: (await facts()).restartedAt };
   expect(back.song?.id === was.song?.id && back.positionMs >= was.positionMs && back.state === "Playing", "after a crash the player plays on at the song and place it was");
+}
+
+if (!only || only.includes("seals")) {
+  // A song starred elsewhere (on the server itself) while its album shows: once the player hears the marks
+  // moved (here: started again over the saved queue, whose favourites it reads anew), the row's seal follows
+  // through the lists' asks for their seals, the page not read again.
+  await playAlbum(album("Second Wind", "Alpha Waves"));
+  await heardFor(3, (await facts()).heard);
+  const blue = album("First Light", "Beta Band");
+  const song = (await read({ kind: "album", id: blue })).songs.find((s) => !s.starred);
+  await hash(`#/album/${blue}`, "album");
+  const sealed = (t) => [...document.querySelectorAll("#main .songs li")].some((r) => r.querySelector(".title")?.textContent === t && !!r.querySelector(".starred"));
+  const before = await page.evaluate(sealed, song.title);
+  await subsonic("star", song.id);
+  const unwatch = await watchCalls();
+  await crashPlayer();
+  const after = await page.waitForFunction(sealed, { timeout: 30000, polling: 100 }, song.title).then(() => true, () => false);
+  const calls = await page.evaluate(() => window.sent.map((c) => c.call));
+  await unwatch();
+  await subsonic("unstar", song.id);
+  report.seals = { song: song.title, before, after, reads: calls.filter((c) => c === "read").length, asks: calls.filter((c) => c === "seals").length };
+  expect(!before && after && report.seals.reads === 0 && report.seals.asks > 0, "a song starred elsewhere while its album shows is sealed there once the player hears it, the page not read again");
 }
 
 if (!only || only.includes("reopen")) {
@@ -1127,15 +1394,15 @@ if (!only || only.includes("early")) {
   }
 }
 
-/** A fresh page at `at` (`web/serve.py --kbps 400`: songs arriving at 400 kbit/s) plays the Playback
- * album: the time from the click to the first sound, and 20 s heard after it. */
+/** A fresh page at `at` (`web/serve.py --kbps 400`: songs arriving at 400 kbit/s) plays an MP3 of 64 kbit/s:
+ * the time from the click to the first sound, and 20 s heard after it. */
 async function slowStart(at) {
   const p = await browser.newPage();
   await p.setViewport({ width: 1280, height: 800 });
   await p.goto(at, { waitUntil: "load" });
   await p.waitForFunction(() => window.nori.coreMs !== undefined, { timeout: 60000 });
   await signIn(p, 60000);
-  const id = await p.evaluate(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "albums", sort: "alphabeticalByName", size: 100, offset: 0 }))).albums.find((a) => a.name === "Playback")?.id);
+  const id = album("Second Wind", "Alpha Waves");
   await p.evaluate((x) => (location.hash = `#/album/${x}`), id);
   await p.waitForSelector(".songs li .play");
   const t0 = Date.now();

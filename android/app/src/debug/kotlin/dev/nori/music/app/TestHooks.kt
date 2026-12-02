@@ -37,4 +37,36 @@ object TestHooks {
 
     /** The lyrics panel logs every reading it takes and the moment it shows (tag norilyrics), for a check frame by frame. */
     @Volatile @JvmField var traceLyrics = false
+
+    /** One app content's handles ([open], [state], [set], [play], [act]). */
+    class Handles(val open: (String) -> Unit, val state: () -> String, val set: (String, String) -> Boolean, val play: (String) -> Unit, val act: (String) -> Unit)
+
+    /**
+     * The handles of each app content alive, the newest last. Two are alive while one crossfades into the
+     * other, and the one kept may be one that was fading out: the handles are always the newest still alive,
+     * and one going away takes only its own.
+     */
+    private val alive = mutableListOf<Handles>()
+
+    /** [h], of an app content now on screen, are the handles from now on. */
+    fun install(h: Handles) = synchronized(alive) {
+        alive.remove(h)
+        alive.add(h)
+        shown()
+    }
+
+    /** [h]'s content went: the handles are the newest content's still alive, or none. */
+    fun remove(h: Handles) = synchronized(alive) {
+        alive.remove(h)
+        shown()
+    }
+
+    private fun shown() {
+        val h = alive.lastOrNull()
+        open = h?.open
+        state = h?.state
+        set = h?.set
+        play = h?.play
+        act = h?.act
+    }
 }

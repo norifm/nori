@@ -543,7 +543,10 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         // core at once, so the page does not flicker while the queue's own change is on its way.
         nori.session.playlistShowShuffle(shuffle)
         c.shuffleModeEnabled = shuffle
-        c.setMediaItems(startedFrom(items(songs), from), if (shuffle) C.INDEX_UNSET else startIndex.coerceIn(0, songs.lastIndex), startMs)
+        val made = startedFrom(items(songs), from)
+        // A shuffled start is the core's pick (Controls.setMediaItems). media3 reads an unset index from a
+        // controller as the song playing now at its place, so the start is reset rather than left unset.
+        if (shuffle) c.setMediaItems(made, true) else c.setMediaItems(made, startIndex.coerceIn(0, songs.lastIndex), startMs)
         c.prepare()
         c.play()
     }

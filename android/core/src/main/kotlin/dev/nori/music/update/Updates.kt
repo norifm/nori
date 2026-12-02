@@ -255,7 +255,7 @@ class Updates(private val context: Context, private val http: () -> Http, privat
 
     /** One request on the app's own OkHttp client; cancelling the coroutine cancels it. */
     private suspend fun call(request: Request): Response = suspendCancellableCoroutine { cont ->
-        val call = http().api.newCall(request)
+        val call = http().callFactory.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) { if (cont.isActive) cont.resumeWithException(e) }

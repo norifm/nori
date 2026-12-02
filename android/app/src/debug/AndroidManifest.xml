@@ -5,5 +5,7 @@
         <receiver android:name="dev.nori.music.app.TestBridge" android:exported="true">
             <intent-filter><action android:name="dev.nori.music.TEST" /></intent-filter>
         </receiver>
+        <!-- Fails every open of a profile while files/fail-open is there; set up before the application starts. -->
+        <provider android:name="dev.nori.music.app.TestOpen" android:authorities="${applicationId}.testopen" android:exported="false" />
     </application>
 </manifest>

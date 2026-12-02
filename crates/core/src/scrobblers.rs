@@ -411,8 +411,11 @@ impl Client {
         let accounts_of = |song: &Song| crate::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), song.source.clone()).map(|p| on(&p)).unwrap_or_default();
         let open = prefs.active_server().cloned().unwrap_or_default();
         let accounts: Vec<SavedScrobbler> = std::iter::once(open.clone()).chain(crate::settings::group_members(prefs.servers.clone(), open)).flat_map(|p| on(&p)).collect();
-        if let Err(e) = self.core.waiting_trim(&accounts, crate::db::now_ms()) {
-            crate::alog::info(&format!("scrobble: the waiting plays could not be read: {e}"));
+        // Settings that may not be the saved ones may lack an account the saved ones have: its plays wait.
+        if self.settings().saved() {
+            if let Err(e) = self.core.waiting_trim(&accounts, crate::db::now_ms()) {
+                crate::alog::info(&format!("scrobble: the waiting plays could not be read: {e}"));
+            }
         }
         if accounts.is_empty() {
             return;
@@ -788,6 +791,21 @@ mod tests {
                 assert!(url.contains("/rest/scrobble") && url.ends_with(end), "{url}");
             }
         }
+    }
+
+    /// While the settings may not be the saved ones (a repair lost them), no waiting play is dropped for
+    /// an account they don't name: the saved settings may still have it.
+    #[test]
+    fn settings_a_repair_lost_drop_no_waiting_play() {
+        let (c, _) = client(NetProfile::default());
+        let dir = nori_testdir::TempDir::new("scrobble-unsaved");
+        let path = dir.join("nori.db").display().to_string();
+        std::fs::write(&path, vec![0x5a; 16384]).unwrap();
+        c.core.session.settings.open(&path).unwrap();
+        assert!(!c.core.session.settings.saved());
+        c.core.waiting_add("fm", &Track::of(&song("1")).unwrap(), crate::db::now_ms()).unwrap();
+        block(c.scrobble(played(Some("2"), crate::db::now_ms(), None)));
+        assert_eq!(waiting(&c), 1);
     }
 
     /// In a group, a play goes to the accounts of the member its song comes from, not the other's.

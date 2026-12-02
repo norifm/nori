@@ -6,6 +6,7 @@ import * as rpc from "../rpc";
 import { ask, facts, unlessElsewhere } from "../rpc";
 import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
+import { bound } from "./library.svelte";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
 import type { Kept, LyricsNow, Now, Song, Whole } from "./types";
@@ -202,10 +203,18 @@ class Player {
     await this.control("seek", ms);
   }
 
-  /** Reads what plays; draws it again only when more than the position moved. */
+  /** The profile what plays (`now`, its queue) was read of, which a change made from it is for; undefined
+   * before it is read. */
+  nowProfile = $state<string | null | undefined>(undefined);
+
+  /** Reads what plays; draws it again only when more than the position moved. Read while another profile
+   * opened, it is no one's, and the next read draws. */
   async refresh() {
     if (!rpc.player) return;
-    const n = JSON.parse(await ask<string>("now")) as Now | null;
+    const got = await bound(() => ask<string>("now"));
+    if (!got) return;
+    this.nowProfile = got.profile;
+    const n = JSON.parse(got.value) as Now | null;
     const t = performance.now();
     const running = n?.state === "Playing" && !n.buffering;
     const fading = !running && (n?.fadingMs ?? 0) > 0;

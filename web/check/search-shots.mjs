@@ -5,6 +5,7 @@
 //   node web/check/search-shots.mjs http://localhost:8082/ <directory> [prefix]
 import fs from "node:fs";
 import puppeteer from "puppeteer-core";
+import { chrome } from "./chrome.mjs";
 import { signIn } from "./signin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:8082/";
@@ -12,7 +13,7 @@ const out = process.argv[3] ?? "shots";
 const prefix = process.argv[4] ?? "";
 fs.mkdirSync(out, { recursive: true });
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  executablePath: chrome(),
   headless: "new",
   args: ["--mute-audio"],
 });

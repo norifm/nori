@@ -92,7 +92,7 @@ class HistoryViewModel(app: Application) : NoriViewModel(app) {
 
     /** The server's new plays are asked for once, when they are first shown. */
     fun loadStats(period: StatsPeriod, source: StatsSource) = viewModelScope.launch {
-        if (source == StatsSource.SERVER_ACCOUNT && _server.value == null) _server.value = logged("server history") { nori.client.serverHistorySync() }
+        if (source == StatsSource.SERVER_ACCOUNT && _server.value == null) _server.value = logged("server history") { client().serverHistorySync() }
         val tzOffset = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
         _stats.value = runCatching { withContext(Dispatchers.IO) { nori.core.statsPage(period, source, tzOffset) } }.getOrNull()
     }

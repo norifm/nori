@@ -7,7 +7,8 @@
   import { ask, read } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
-  import { goItem, href, itemHref } from "../state/route.svelte";
+  import { sources } from "../state/sources.svelte";
+  import { goItem, href, itemHref, itemKey } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Album, Artist } from "../state/types";
   import { W } from "../words";
@@ -16,7 +17,7 @@
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
 
-  const page = reading("artists", () => read<{ artists: Artist[] }>({ kind: "artists" }).then((p) => p.artists ?? []));
+  const page = reading("artists", () => ({ kind: "artists" }), (asked) => read<{ artists: Artist[] }>(asked).then((p) => p.artists ?? []));
   let filter = $state("");
   let shown = $state.raw<Artist[]>([]);
   $effect(() => {
@@ -30,21 +31,23 @@
     };
   });
 
+  /** The artist picked, by `itemKey`. */
   let picked = $state<string | null>(null);
   /** The artist on the right: the one picked while it is listed, else the first listed. */
-  const chosen = $derived(shown.find((a) => a.id === picked) ?? shown[0]);
+  const chosen = $derived(shown.find((a) => itemKey(a.id, a) === picked) ?? shown[0]);
   type Group = { kind: string; tag: string; albums: number[] };
-  let detail = $state.raw<{ id: string; albums: Album[]; groups: Group[] } | null>(null);
+  let detail = $state.raw<{ of: string; albums: Album[]; groups: Group[] } | null>(null);
   $effect(() => {
-    const id = ui.wide ? chosen?.id : undefined;
-    if (!id) return;
+    const a = ui.wide ? chosen : undefined;
+    if (!a) return;
+    const of = itemKey(a.id, a);
     let gone = false;
-    void read<{ albums: Album[]; groups: Group[] }>({ kind: "artist", id }).then((d) => !gone && (detail = { id, albums: d.albums ?? [], groups: d.groups ?? [] }));
+    void read<{ albums: Album[]; groups: Group[] }>({ kind: "artist", id: a.id, source: a.source }).then((d) => !gone && (detail = { of, albums: d.albums ?? [], groups: d.groups ?? [] }));
     return () => {
       gone = true;
     };
   });
-  const here = $derived(detail && detail.id === chosen?.id ? detail : null);
+  const here = $derived(chosen && detail?.of === itemKey(chosen.id, chosen) ? detail : null);
   const shelves = $derived((here?.groups ?? []).map((g) => ({ name: W.shelf(g.kind, g.tag), albums: g.albums.map((i) => here!.albums[i]) })));
   const caption = $derived.by(() => {
     const albums = here?.albums ?? [];
@@ -63,10 +66,10 @@
   {:else if ui.wide}
     <div class="panes">
       <ul class="names" role="listbox" aria-label={W.artists}>
-        {#each shown as a (a.id)}
+        {#each shown as a (itemKey(a.id, a))}
           <li>
-            <button class="name" class:chosen={a.id === chosen?.id} role="option" aria-selected={a.id === chosen?.id} onclick={() => (picked = a.id)} ondblclick={() => goItem("artist", a.id, a)} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover }, a)}>
-              <span class="art"><Cover src={a.cover} round fallback="user" /></span>
+            <button class="name" class:chosen={a === chosen} role="option" aria-selected={a === chosen} onclick={() => (picked = itemKey(a.id, a))} ondblclick={() => goItem("artist", a.id, a)} {...itemMark("artist", a.id, { title: a.name, line: a.albumCount ? W.albumCount(a.albumCount) : "", cover: a.cover }, a)}>
+              <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span>
               <span class="words"><span class="clip">{a.name}</span>{#if a.albumCount}<span class="sub">{W.albumCount(a.albumCount)}</span>{/if}</span>
             </button>
           </li>
@@ -92,10 +95,10 @@
     </div>
   {:else}
     <ul class="rows">
-      {#each shown as a (a.id)}
+      {#each shown as a (itemKey(a.id, a))}
         <li>
           <a class="row" href={itemHref("artist", a.id, a)}>
-            <span class="art big"><Cover src={a.cover} round fallback="user" /></span>
+            <span class="art big"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span>
             <span class="words"><span class="clip">{a.name}</span>{#if a.albumCount}<span class="sub">{W.albumCount(a.albumCount)}</span>{/if}</span>
           </a>
         </li>

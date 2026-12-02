@@ -1335,11 +1335,70 @@ fn sections<T: Clone>(pending: &[T], done: &[T], marks: &HashMap<ItemKey, (Phase
     [active, queued, failed, finished]
 }
 
-/// In-memory mirror of the downloads table (id -> finished), so rows and tracks are answered without
-/// the database. Every table write updates it.
+/// How a download's file is named in the platform's store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    /// By its song's id alone, as each view named its own songs' downloads up to 1.2.
+    Song,
+    /// By its song's id and the profile whose rows hold it ([`download_name`]): one name, whichever
+    /// profile or group plays it.
+    Owner,
+}
+
+impl Named {
+    /// What the `named` column holds for it.
+    pub fn stored(self) -> i64 {
+        self as i64
+    }
+
+    /// What the `named` column holds; None for a row from before the column, not yet settled
+    /// ([`Held::settle`]).
+    pub fn of_stored(stored: Option<i64>) -> Option<Named> {
+        stored.map(|n| if n == 0 { Named::Song } else { Named::Owner })
+    }
+}
+
+/// The name of the download of song `id` in profile `owner`'s rows, whose `named` column holds `stored`.
+pub fn stored_name(id: &str, owner: &str, stored: Option<i64>) -> String {
+    match Named::of_stored(stored) {
+        Some(Named::Owner) => download_name(id, owner),
+        Some(Named::Song) | None => id.to_string(),
+    }
+}
+
+/// The name of song `id`'s download in the rows of profile `owner`, where it is [`Named::Owner`]: the
+/// song's key as a group has it ([`ItemKey::text`]), so what a group saved before keeps its name.
+pub fn download_name(id: &str, owner: &str) -> String {
+    ItemKey { source: Some(owner.to_string()), id: id.to_string() }.text().into_owned()
+}
+
+/// A name a download from before 1.3 may be saved under, asked of the platform's store: `whole`, a
+/// finished file (the row says it finished), else a part, its own bytes so far. Another account's finished
+/// file of the same name is no waiting download's part.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct SavedName {
+    pub name: String,
+    pub whole: bool,
+}
+
+/// One row of the downloads table.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    done: bool,
+    /// None: a row from before 1.3 whose name is not settled yet; its file is looked for as [`Named::Song`].
+    named: Option<Named>,
+}
+
+/// In-memory mirror of the downloads table (id -> finished, and how its file is named), so rows and
+/// tracks are answered without the database. Every table write updates it.
 #[derive(Debug, Default)]
 pub struct Held {
-    ids: HashMap<ItemKey, bool>,
+    /// The id the profile's own rows are kept under.
+    own: String,
+    /// The profile's other sources, in order.
+    sources: Vec<String>,
+    ids: HashMap<ItemKey, Row>,
     done: u32,
     /// Bumped on every change, so the platform sees changed counts.
     version: u64,
@@ -1371,15 +1430,30 @@ pub struct DownloadCounts {
 }
 
 impl Held {
-    fn load(c: &Connection) -> nori_model::Result<Held> {
-        let mut st = c.prepare(concat!("SELECT nullif(server, sid()), id, done FROM downloads WHERE server ", nori_db::in_profile!(), ""))?;
-        let ids: HashMap<ItemKey, bool> = st.query_map([], |r| Ok((nori_db::key_of(r, 0)?, r.get(2)?)))?.filter_map(|r| r.ok()).collect();
-        let done = ids.values().filter(|d| **d).count() as u32;
-        Ok(Held { ids, done, version: 0 })
+    /// The own rows of the profile whose rows are kept under `own`; each of its other sources' come as
+    /// it is added ([`Held::read`]).
+    fn load(c: &Connection, own: &str) -> nori_model::Result<Held> {
+        let mut held = Held { own: own.to_string(), ..Held::default() };
+        held.read(c, None)?;
+        Ok(held)
+    }
+
+    /// Takes in the rows of `source` (None: the profile's own), each keyed as the profile keys it.
+    fn read(&mut self, c: &Connection, source: Option<&str>) -> nori_model::Result<()> {
+        let mut st = c.prepare("SELECT id, done, named FROM downloads WHERE server=coalesce(?1, sid())")?;
+        let rows = st.query_map([source], |r| Ok((ItemKey { source: source.map(str::to_string), id: r.get(0)? }, Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?) })))?;
+        for (id, row) in rows.collect::<rusqlite::Result<Vec<(ItemKey, Row)>>>()? {
+            if self.ids.insert(id, row).is_none() {
+                self.done += row.done as u32;
+            }
+        }
+        self.sources.extend(source.map(str::to_string));
+        self.version += 1;
+        Ok(())
     }
 
     pub fn state(&self, id: &ItemKey) -> HeldState {
-        self.ids.get(id).map_or(HeldState::Absent, |d| if *d { HeldState::Done } else { HeldState::Pending })
+        self.ids.get(id).map_or(HeldState::Absent, |r| if r.done { HeldState::Done } else { HeldState::Pending })
     }
 
     pub fn counts(&self) -> DownloadCounts {
@@ -1388,23 +1462,94 @@ impl Held {
 
     pub fn queued(&mut self, id: &ItemKey) {
         if !self.ids.contains_key(id) {
-            self.ids.insert(id.clone(), false);
+            self.ids.insert(id.clone(), Row { done: false, named: Some(Named::Owner) });
             self.version += 1;
         }
     }
 
     pub fn finished(&mut self, id: &ItemKey) {
-        if let Some(d) = self.ids.get_mut(id).filter(|d| !**d) {
-            *d = true;
+        if let Some(r) = self.ids.get_mut(id).filter(|r| !r.done) {
+            r.done = true;
             self.done += 1;
             self.version += 1;
         }
     }
 
     pub fn removed(&mut self, id: &ItemKey) {
-        if let Some(d) = self.ids.remove(id) {
-            self.done -= d as u32;
+        if let Some(r) = self.ids.remove(id) {
+            self.done -= r.done as u32;
             self.version += 1;
+        }
+    }
+
+    /// The profile whose rows hold `id`'s download.
+    fn owner<'a>(&'a self, id: &'a ItemKey) -> &'a str {
+        id.source.as_deref().unwrap_or(&self.own)
+    }
+
+    /// The name `id`'s download is saved under in the platform's store, the same from the profile that
+    /// holds it and from every group it is a member of. A song not in the table is named as a new
+    /// download is.
+    pub fn name(&self, id: &ItemKey) -> String {
+        match self.ids.get(id).map(|r| r.named) {
+            Some(Some(Named::Song) | None) => id.id.clone(),
+            Some(Some(Named::Owner)) | None => download_name(&id.id, self.owner(id)),
+        }
+    }
+
+    /// The song whose download is saved as `name`, as this profile keys it; None for another profile's.
+    /// A name without a row here is read as a new download's would be.
+    pub fn of_name(&self, name: &str) -> Option<ItemKey> {
+        let named = ItemKey::from_text(name);
+        let Some(owner) = &named.source else {
+            let by_song = |key: &ItemKey| self.ids.get(key).is_some_and(|r| r.named != Some(Named::Owner));
+            let held = std::iter::once(None).chain(self.sources.iter().cloned().map(Some)).map(|source| ItemKey { source, id: named.id.clone() }).find(by_song);
+            return held.or(Some(named));
+        };
+        let key = match owner == &self.own {
+            true => ItemKey::own(named.id),
+            false => self.sources.contains(owner).then_some(named)?,
+        };
+        self.ids.get(&key).is_none_or(|r| r.named == Some(Named::Owner)).then_some(key)
+    }
+
+    /// The names the downloads from before 1.3 whose names are not settled may be saved under, for the
+    /// platform to say which its store holds ([`Held::settled`]): the name a group gave it and its song's
+    /// id, whole for a finished one.
+    pub fn unsettled(&self) -> Vec<SavedName> {
+        let rows = self.ids.iter().filter(|(_, r)| r.named.is_none());
+        let mut asked: Vec<SavedName> = rows.flat_map(|(id, r)| [download_name(&id.id, self.owner(id)), id.id.clone()].map(|name| SavedName { name, whole: r.done })).collect();
+        asked.sort();
+        asked.dedup();
+        asked
+    }
+
+    /// How the downloads from before 1.3 are named, by the names of [`Held::unsettled`] the store holds
+    /// (`present`): by song and owner where that name is there, else by its song where that one is, as the
+    /// profile that held it saved it. A finished one with neither whole is left as it is (None), found by its
+    /// song until one is; one still waiting with no part saved is named as a new download. Each row not settled.
+    pub fn settled(&self, present: &HashSet<SavedName>) -> Vec<(ItemKey, Option<Named>)> {
+        let rows = self.ids.iter().filter(|(_, r)| r.named.is_none());
+        rows.map(|(id, r)| {
+            let has = |name: String| present.contains(&SavedName { name, whole: r.done });
+            let named = if has(download_name(&id.id, self.owner(id))) {
+                Some(Named::Owner)
+            } else if has(id.id.clone()) {
+                Some(Named::Song)
+            } else if r.done {
+                None
+            } else {
+                Some(Named::Owner)
+            };
+            (id.clone(), named)
+        })
+        .collect()
+    }
+
+    /// `id`'s download is named `named` from now on, as its row says.
+    pub fn settle(&mut self, id: &ItemKey, named: Named) {
+        if let Some(r) = self.ids.get_mut(id) {
+            r.named = Some(named);
         }
     }
 }
@@ -1417,13 +1562,20 @@ pub struct Downloads {
 }
 
 impl Downloads {
-    pub fn load(db: &Arc<Mutex<Connection>>) -> nori_model::Result<Downloads> {
+    /// The downloads of the profile whose rows `db` keeps under `own`.
+    pub fn load(db: &Arc<Mutex<Connection>>, own: &str) -> nori_model::Result<Downloads> {
         let c = db.lock();
-        let held = Held::load(&c)?;
+        let held = Held::load(&c, own)?;
         let paces: Option<String> = c.query_row("SELECT value FROM app_kv WHERE key=?1", [PACES_KEY], |r| r.get(0)).optional()?;
         let paces = paces.map_or([Pace::default(); 3], |t| paces_from(&t));
         let tracker = Tracker { db: Some(db.clone()), paces, ..Tracker::default() };
         Ok(Downloads { tracker: Mutex::new(tracker), held: Mutex::new(held) })
+    }
+
+    /// The profile reads other source `source`'s rows from now on, on `c`: its downloads are the
+    /// profile's too.
+    pub fn source_added(&self, c: &Connection, source: &str) -> nori_model::Result<()> {
+        self.held.lock().read(c, Some(source))
     }
 
     /// The platform let these downloads go and follows another core's from now on: whoever waits for
@@ -1901,7 +2053,7 @@ mod tests {
                 self.0.store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
-        let old = Downloads::load(&Arc::new(Mutex::new(nori_db::open("", "t").unwrap()))).unwrap();
+        let old = Downloads::load(&Arc::new(Mutex::new(nori_db::open("", "t").unwrap())), "t").unwrap();
         let woke = Arc::new(Woke(Default::default()));
         let waker = Waker::from(woke.clone());
         let mut moved = std::pin::pin!(old.marks_moved());
@@ -1909,6 +2061,61 @@ mod tests {
         old.let_go();
         assert!(woke.0.load(std::sync::atomic::Ordering::SeqCst));
         assert!(moved.as_mut().poll(&mut std::task::Context::from_waker(&waker)).is_ready(), "and waits no longer");
+    }
+
+    /// Profile `p`, with source `s`, over rows as 1.3 writes them, rows from before (`named` NULL) and rows
+    /// settled as named by their song: each download's name, and the song each name is read back as.
+    #[test]
+    fn a_download_is_named_as_its_row_says() {
+        let db = Arc::new(Mutex::new(nori_db::open("", "p").unwrap()));
+        {
+            let c = db.lock();
+            for (source, id) in [(None, "o-new"), (Some("s"), "s-new"), (None, "both"), (Some("s"), "both-too"), (Some("t"), "t-1")] {
+                let song = Song { id: id.into(), source: source.map(str::to_string), ..Song::default() };
+                c.execute(&nori_db::items::add_download_sql(), rusqlite::params_from_iter(nori_db::items::download_params(&song, 0))).unwrap();
+            }
+            let before = [("p", "o-old", None), ("p", "o-song", Some(0)), ("s", "s-old", None), ("s", "s-song", Some(0)), ("s", "both", Some(0)), ("p", "both-too", None)];
+            for (server, id, named) in before {
+                c.execute("INSERT INTO downloads(server, id, ts, named) VALUES(?1, ?2, 0, ?3)", rusqlite::params![server, id, named]).unwrap();
+            }
+        }
+        let downloads = Downloads::load(&db, "p").unwrap();
+        downloads.source_added(&db.lock(), "s").unwrap();
+        let mut held = downloads.held();
+        held.queued(&ItemKey::own("o-queued"));
+        let of_s = |id: &str| ItemKey { source: Some("s".into()), id: id.into() };
+
+        // (what, the song as `p` keys it, its download's name)
+        let named = [
+            ("own, new", ItemKey::own("o-new"), "o-new\u{1f}p"),
+            ("own, queued now", ItemKey::own("o-queued"), "o-queued\u{1f}p"),
+            ("the source's, new", of_s("s-new"), "s-new\u{1f}s"),
+            ("own, from before", ItemKey::own("o-old"), "o-old"),
+            ("own, by its song", ItemKey::own("o-song"), "o-song"),
+            ("the source's, from before", of_s("s-old"), "s-old"),
+            ("the source's, by its song", of_s("s-song"), "s-song"),
+            ("one id in two places: own, new", ItemKey::own("both"), "both\u{1f}p"),
+            ("one id in two places: the source's, by its song", of_s("both"), "both"),
+            ("one id in two places: own, from before", ItemKey::own("both-too"), "both-too"),
+            ("one id in two places: the source's, new", of_s("both-too"), "both-too\u{1f}s"),
+            ("no row: own", ItemKey::own("none"), "none\u{1f}p"),
+            ("no row: the source's", of_s("none"), "none\u{1f}s"),
+        ];
+        for (what, key, name) in named {
+            assert_eq!(held.name(&key), name, "{what}");
+            assert_eq!(held.of_name(name), Some(key), "{what}: read back");
+        }
+
+        // (what, a name, the song it is read as)
+        let read = [
+            ("a profile neither own nor a source", "t-1\u{1f}t", None),
+            ("the owner's form of a row named by its song", "s-song\u{1f}s", None),
+            ("the owner's form of a row from before", "o-old\u{1f}p", None),
+            ("a song's form without a row", "none", Some(ItemKey::own("none"))),
+        ];
+        for (what, name, key) in read {
+            assert_eq!(held.of_name(name), key, "{what}");
+        }
     }
 
     #[test]
