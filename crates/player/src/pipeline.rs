@@ -60,11 +60,24 @@ pub trait Reading {
     }
 }
 
+/// How long an opening song's server is asked again while it answers with an error that may pass (a
+/// gateway restarting: 5xx, 429). A song read on from where its bytes broke always gets the full time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Patience {
+    /// Asked again over seconds: the first song a run of failures reaches.
+    #[default]
+    Full,
+    /// Asked once more: a song tried because the one before just failed, by the queue's skip or by Next on
+    /// the song playback stopped at. A server failing every song stops playback in seconds.
+    Short,
+}
+
 /// Opens the songs a queue names.
 pub trait Songs {
     type Reading: Reading;
-    /// Opens `id` from `from_ms`. An error is a song that will not play.
-    fn open(&mut self, id: &ItemKey, from_ms: i64) -> Result<Self::Reading, (PlaybackError, String)>;
+    /// Opens `id` from `from_ms`, its server waited for as `patience` says. An error is a song that will
+    /// not play.
+    fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> Result<Self::Reading, (PlaybackError, String)>;
     /// Length as tagged, album and track number, for the planner and seek bar.
     fn about(&self, id: &ItemKey) -> WindowSong;
     /// `id` plays next; a platform may prefetch it.
@@ -628,7 +641,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let Some(offset_us) = self.periods.iter().rev().find(|p| p.index == i).map(|p| p.offset_us) else { return };
         let id = self.id_at(i);
         let Some(read) = self.head.read_mut() else { return };
-        match self.tracks.open(&id, ms) {
+        match self.tracks.open(&id, ms, Patience::Full) {
             Ok(r) => read.remaking = Some(Opening { index: i, from_ms: ms, offset_us, r }),
             Err((_, why)) => self.app.log(&format!("{id} would not open again ({why}): its ending plays as it was made")),
         }
@@ -823,7 +836,12 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
 
     /// Moves to list index `i` (or the first playable after it) at `from_ms`; play state unchanged.
     pub fn jump(&mut self, i: usize, from_ms: i64) {
-        self.jump_opened(i, from_ms, None);
+        self.jump_with(i, from_ms, Patience::Full);
+    }
+
+    /// [`Player::jump`], the song's server waited for as `patience` says.
+    pub fn jump_with(&mut self, i: usize, from_ms: i64, patience: Patience) {
+        self.jump_opened(i, from_ms, None, patience);
     }
 
     /// Opens the outgoing loop at its source start and resumes its transition phase.
@@ -834,16 +852,23 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     /// [`Player::jump`] reusing a reading opened ahead (id, reading, opened-at ms) if it is that song
     /// and can reach `from_ms` ([`taken_from`]); otherwise the song is reopened.
     pub fn jump_from(&mut self, i: usize, from_ms: i64, opened: (ItemKey, S::Reading, i64)) {
-        self.jump_opened(i, from_ms, Some(opened));
+        self.jump_opened(i, from_ms, Some(opened), Patience::Full);
     }
 
-    fn jump_opened(&mut self, i: usize, from_ms: i64, opened: Option<(ItemKey, S::Reading, i64)>) {
+    /// Another output plays the queue from now: playback no longer stands at the song it stopped at.
+    pub fn handed_over(&mut self) {
+        if matches!(self.head, Head::Stopped { .. }) {
+            self.head = Head::Idle;
+        }
+    }
+
+    fn jump_opened(&mut self, i: usize, from_ms: i64, opened: Option<(ItemKey, S::Reading, i64)>, patience: Patience) {
         self.stop_after = None;
         let i = self.playable(i);
         let id = self.id_at(i);
         let r = match opened.filter(|o| o.0 == id).and_then(|(_, r, at)| taken_from(r, at, from_ms)) {
             Some((r, from)) => Ok((r, from)),
-            None => self.tracks.open(&id, from_ms).map(|r| (r, from_ms)),
+            None => self.tracks.open(&id, from_ms, patience).map(|r| (r, from_ms)),
         };
         let (r, from_ms) = match r {
             Ok(r) => r,
@@ -969,7 +994,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // The song the seek bar shows: in a mix, the outgoing one until the takeover.
         let Some(i) = self.bar().index.or(self.current) else { return };
         let offset = self.periods.iter().find(|p| p.index == i).map_or_else(|| self.fresh_offset(), |p| p.offset_us);
-        let r = match self.tracks.open(&self.id_at(i), ms) {
+        let r = match self.tracks.open(&self.id_at(i), ms, Patience::Full) {
             Ok(r) => r,
             Err((kind, why)) => return self.fail(i, kind, why),
         };
@@ -1024,14 +1049,17 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.engine.replan();
     }
 
-    /// Treats song `i` as failed (skipped or stopped at, per the failure rules).
-    pub fn give_up(&mut self, i: usize, why: String) {
-        self.fail(i, PlaybackError::Other, why);
+    /// Song `i` failed where it was read up to.
+    fn fail(&mut self, i: usize, kind: PlaybackError, why: String) {
+        let ms = if self.current == Some(i) { self.position_ms() } else { 0 };
+        self.give_up(i, ms, kind, why, false);
     }
 
-    fn fail(&mut self, i: usize, kind: PlaybackError, why: String) {
+    /// Treats song `i` as failed for `kind` at `ms` (skipped, or stopped at there, per the failure rules);
+    /// nothing follows it when `last` (the sleep timer stops after it).
+    pub fn give_up(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool) {
         let id = self.id_at(i);
-        let next = self.next_of(i);
+        let next = if last { None } else { self.next_of(i) };
         let said = format!("{id} will not play ({why})");
         self.failures.push((id, kind, why));
         let decided = match self.app.on_error(kind, next.is_some()) {
@@ -1041,7 +1069,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         match (decided, next) {
             (OnError::Skip, Some(n)) => {
                 self.app.log(&format!("{said}: skipped"));
-                self.jump(n, 0);
+                self.jump_opened(n, 0, None, Patience::Short);
             }
             _ => {
                 self.app.log(&format!("{said}: stopped"));
@@ -1050,7 +1078,6 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
                     OnError::Wait => Halt::Wait,
                     _ => Halt::Stop,
                 };
-                let ms = if self.current == Some(i) { self.position_ms() } else { 0 };
                 self.head = Head::Stopped { index: i, ms, halt };
                 self.call(|e, _, a| e.reset(a));
                 self.sink.flush();
@@ -1567,7 +1594,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             let read = head.read_mut().expect("reading");
             // Open the next song now, so failures show early and fetching gets the most time.
             if !matches!(read.after, After::Opened { index, .. } if index == n) {
-                read.after = match tracks.open(&queue.read(|q| q.ids()[n].clone()), 0) {
+                read.after = match tracks.open(&queue.read(|q| q.ids()[n].clone()), 0, Patience::Full) {
                     Ok(r) => After::Opened { index: n, r, waited: false },
                     Err((kind, why)) => After::Failed((n, kind, why)),
                 };

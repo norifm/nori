@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use nori_time::{Duration, Instant};
 
 use nori_player::pcm::Encoding;
-use nori_player::pipeline::{App, ChainSettings, Halt, Player, Queue, Reading, Known, Songs, Sound};
+use nori_player::pipeline::{App, ChainSettings, Halt, Known, Patience, Player, Queue, Reading, Songs, Sound};
 use nori_player::playlist::Playlist;
 use nori_player::policy::{audio_policy, offload_blocked, AudioPrefs, OutputState};
 use nori_player::queue::{previous_restarts, PlaybackError};
@@ -1386,6 +1386,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// Queue index `i` from `ms`: offloaded when allowed (the song decides once open), else on the CPU.
     fn jump(&mut self, i: usize, ms: i64) {
+        self.jump_with(i, ms, Patience::Full);
+    }
+
+    /// [`Worker::jump`], the song's server waited for as `patience` says.
+    fn jump_with(&mut self, i: usize, ms: i64, patience: Patience) {
         self.jumping = Some((i, ms));
         (self.h.probe, self.h.at_end, self.h.takeover) = (None, None, None);
         if self.offload_wanted() {
@@ -1396,9 +1401,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.p.sink.track.release();
             }
             let going = self.going();
+            self.p.handed_over();
             let off = self.off.as_mut().expect("offload is wanted only with an offload output");
             let playing = off.playing() || going;
-            let i = off.start(i, ms, &mut self.p.tracks, &self.p.queue);
+            let i = off.start(i, ms, patience, &mut self.p.tracks, &self.p.queue);
             if playing {
                 off.play();
             }
@@ -1407,7 +1413,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.p.queue.moved_to(i);
         } else {
             self.leave_offload();
-            self.p.jump(i, ms);
+            self.p.jump_with(i, ms, patience);
         }
         self.jumping = None;
     }
@@ -1438,7 +1444,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let Worker { p, off, .. } = self;
         let Some(off) = off.as_mut() else { return };
         let (app, max) = (&mut p.app, p.gain_max);
-        let Step::ToPcm { index, ms, refused } = off.turn(now, &mut p.tracks, &p.queue, &mut |q, i| app.gain(q, i).min(max)) else { return };
+        let (index, ms, refused) = match off.turn(now, &mut p.tracks, &p.queue, &mut |q, i| app.gain(q, i).min(max)) {
+            Step::Fine => return,
+            Step::ToPcm { index, ms, refused } => (index, ms, refused),
+            Step::Failed { index, ms, kind, why } => return self.failed_offloaded(index, ms, kind, why, false),
+        };
         if refused {
             self.record.tear_downs += 1;
             self.p.app.log(&format!("the offloaded track failed ({} times): the CPU plays on", self.record.tear_downs));
@@ -1450,11 +1460,24 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.onto_cpu(index, ms, None);
     }
 
+    /// Offloaded song `i` failed for its bytes at `ms`: the CPU takes the place and the failure rules
+    /// decide; nothing follows it when `last`.
+    fn failed_offloaded(&mut self, i: usize, ms: i64, kind: PlaybackError, why: String, last: bool) {
+        let playing = self.going();
+        self.leave_offload();
+        self.p.give_up(i, ms, kind, why, last);
+        self.told.placed = true;
+        if playing {
+            self.p.resume();
+        }
+    }
+
     /// Offload wanted while the CPU plays: when the output decodes the next song, the CPU plays the
     /// current one to its end and hands over there (as media3 reconfigures its sink at a boundary).
-    /// A device holding tens of seconds would run dry waiting for that end: it stays on the CPU.
+    /// A device holding tens of seconds would run dry waiting for that end: it stays on the CPU. Nothing
+    /// is probed while the song waits for its own bytes: a song that would not come is skipped before.
     fn follow_offload_ahead(&mut self) {
-        if !self.offload_wanted() || self.h.at_end.is_some() || !self.p.playing() || self.p.sink.track.takes_formats() {
+        if !self.offload_wanted() || self.h.at_end.is_some() || !self.p.playing() || self.p.starved() || self.p.sink.track.takes_formats() {
             return;
         }
         let Some(cur) = self.p.current() else { return };
@@ -1462,12 +1485,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // the one before (a whole song read in one burst): the output takes it over where the ear is.
         if matches!(self.h.probe, Some(Probe::Judged { next, decodes: true }) if next == cur) {
             self.h.probe = None;
-            self.h.entering = Some((cur, self.p.tracks.open_packets(&self.p.id_at(cur), 0, true)));
+            self.h.entering = Some((cur, self.p.tracks.open_packets(&self.p.id_at(cur), 0, true, Patience::Full)));
             return;
         }
         let Some(next) = self.p.queue.read(|q| q.next_of(cur, q.repeat())) else { return };
         if self.h.probe.as_ref().is_none_or(|p| p.index() != next) {
-            self.h.probe = Some(Probe::Opening(next, self.p.tracks.open_packets(&self.p.id_at(next), 0, true)));
+            self.h.probe = Some(Probe::Opening(next, self.p.tracks.open_packets(&self.p.id_at(next), 0, true, Patience::Full)));
         }
         if let Some(Probe::Opening(_, Ok(r))) = self.h.probe.as_mut() {
             if !r.ready() {
@@ -1654,7 +1677,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if self.restarted.as_ref() == Some(&id) {
             self.restarted = None;
             self.p.app.log(&format!("{id} made no music again ({why}): it counts as a song that would not play"));
-            self.p.give_up(i, format!("no music came of it ({why})"));
+            self.p.give_up(i, ms, PlaybackError::Other, format!("no music came of it ({why})"), false);
         } else {
             self.restarted = Some(id.clone());
             self.p.app.log(&format!("{id} is opened again from scratch at {ms} ms ({why})"));
@@ -1827,8 +1850,17 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 if self.playing() && !self.pausing() {
                     self.switch(s, Switch::Skip, now);
                 } else {
+                    // Next on the song playback stopped at for failing: the one after it waits for its
+                    // server as briefly as the queue's own skip after a failure; with none after it,
+                    // playback stays stopped.
+                    let after_failure = matches!(c, Command::Next) && self.p.stopped_for() == Some(Halt::Stop) && !self.parked.as_ref().is_some_and(Parked::is_chosen);
                     self.hold(s);
-                    self.play();
+                    if !after_failure {
+                        self.play();
+                    } else if let Some(p) = self.parked.take_if(|p| p.is_chosen()) {
+                        self.jump_with(p.at, p.ms, Patience::Short);
+                        self.resume();
+                    }
                 }
             }
             Command::PauseAtEnd(on) => self.pause_at_end(on),
@@ -2388,7 +2420,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             // Paused on the CPU: let go, so play opens the song where the output decodes it.
             self.let_go();
         } else if let Some(i) = self.p.current().filter(|_| self.p.playing() && !self.pausing() && !self.offloading()) {
-            self.h.entering = Some((i, self.p.tracks.open_packets(&self.p.id_at(i), 0, true)));
+            self.h.entering = Some((i, self.p.tracks.open_packets(&self.p.id_at(i), 0, true, Patience::Full)));
         }
     }
 
@@ -2410,7 +2442,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if length <= 0 || from_ms + REMAKE_LEAD_MS >= length {
             return false;
         }
-        let Ok(r) = self.p.tracks.open(&id, from_ms) else { return false };
+        let Ok(r) = self.p.tracks.open(&id, from_ms, Patience::Full) else { return false };
         let dip_at = self.now() + REMAKE_LEAD_MS - HAND_DIP_MS;
         self.h.takeover = Some(Takeover { id, from_ms, r, ready: false, dip_at });
         self.p.app.log("offload given up: the CPU takes over once the song is open");
@@ -2550,17 +2582,20 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if len == 0 {
             return;
         }
-        let (at, ms) = match self.parked.as_ref().filter(|p| p.is_chosen()) {
-            Some(p) => (p.at, p.ms),
+        let chosen = self.parked.as_ref().filter(|p| p.is_chosen()).map(|p| (p.at, p.ms));
+        let (at, ms) = match chosen {
+            Some(place) => place,
             None => match self.shown() {
                 Some(place) => place,
                 None => (self.p.queue.read(|q| q.current()).unwrap_or(0), self.position_ms()),
             },
         };
+        // Stopped at a failed song (perhaps one opened ahead of the song shown), Next goes on from it.
+        let stopped = self.p.stopped_at().filter(|_| chosen.is_none() && self.p.stopped_for() == Some(Halt::Stop));
         let (i, ms) = match s {
             Switched::To(i, ms) => (i.min(len - 1), ms.max(0)),
             Switched::Seek(ms) => (at, ms.max(0)),
-            Switched::Next => match self.p.queue.read(|q| q.next_of(at, q.repeat())) {
+            Switched::Next => match self.p.queue.read(|q| q.next_of(stopped.unwrap_or(at), q.repeat())) {
                 Some(n) => (n, 0),
                 None => return,
             },
@@ -2808,7 +2843,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     fn check(&mut self) {
         if self.offloading() {
-            return self.check_offload();
+            self.check_offload();
+            // Still offloaded; handed to the CPU for a failure, the failure is said and acted on below.
+            if self.offloading() {
+                return;
+            }
         }
         if let Some(message) = self.p.sink.track.take_failure() {
             self.p.app.log(&format!("the output failed: {message}"));
@@ -2873,7 +2912,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let Some(off) = self.off.as_mut() else { return };
         let Some(tail) = off.done() else { return };
         let stop_after = off.stop_after;
+        let heard = off.heard();
         match tail {
+            Tail::Failed { index, kind, why } => self.failed_offloaded(index, 0, kind, why, false),
+            Tail::Cut { kind, why } => {
+                let (i, ms, _) = heard.expect("a song cut short was placed");
+                // The sleep timer's song ends there: nothing follows it.
+                self.failed_offloaded(i, ms, kind, why, stop_after == Some(i));
+            }
             Tail::Then(n) => {
                 self.jump(n, 0);
                 if self.state() == State::Playing && !self.playing() {

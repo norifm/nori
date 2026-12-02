@@ -9,7 +9,7 @@ use std::thread::Thread;
 use nori_player::decode::Platform;
 use nori_player::key::ItemKey;
 use nori_player::pcm::Encoding;
-use nori_player::pipeline::Songs;
+use nori_player::pipeline::{Patience, Songs};
 use nori_player::queue::PlaybackError;
 use nori_player::transitions::WindowSong;
 
@@ -129,9 +129,10 @@ impl<L: Library> Sources<L> {
     }
 
     /// The loader of `id`, started if needed (writing `keep`'s cache entry, fed to `taker`), holding at
-    /// most `budget` bytes (None: its window's cap).
+    /// most `budget` bytes (None: its window's cap), its server waited for as `patience` says (None: as a
+    /// kept loader was, a new one in full).
     #[allow(clippy::too_many_arguments)]
-    fn loader(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>, duration_ms: Option<i64>, keep: Option<(&Arc<Store>, &str)>, budget: Option<u64>, taker: impl FnOnce() -> Option<Listening>) -> Arc<Loader> {
+    fn loader(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>, duration_ms: Option<i64>, keep: Option<(&Arc<Store>, &str)>, budget: Option<u64>, patience: Option<Patience>, taker: impl FnOnce() -> Option<Listening>) -> Arc<Loader> {
         // A failed loader is replaced: the network may be back.
         self.loaders.retain(|(i, l)| !i.is(id) || l.error().is_none());
         if let Some(k) = self.loaders.iter().position(|(i, _)| i.is(id)) {
@@ -139,6 +140,9 @@ impl<L: Library> Sources<L> {
             let loader = l.1.clone();
             self.loaders.push(l);
             loader.limit(budget);
+            if let Some(p) = patience {
+                loader.wait_for_server(p);
+            }
             return loader;
         }
         // Made on the loader's thread: the fetching ahead may have to hand the song over.
@@ -146,7 +150,7 @@ impl<L: Library> Sources<L> {
             let (store, key) = (store.clone(), key.to_string());
             Box::new(move || store.writer_for_player(&key)) as Keep
         });
-        let loader = Loader::start_within(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits);
+        let loader = Loader::start_within(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default());
         self.keep(Held { song: id.clone(), from_second: None }, loader)
     }
 
@@ -168,12 +172,12 @@ impl<L: Library> Sources<L> {
 
     /// Song `id` from `from_ms` as undecoded packets; not for a live stream. `ahead`: only probed while
     /// another song plays, so it gets what that one leaves of the cap.
-    pub fn open_packets(&mut self, id: &ItemKey, from_ms: i64, ahead: bool) -> OpenResult {
-        self.open_as(id, from_ms, Some(ahead))
+    pub fn open_packets(&mut self, id: &ItemKey, from_ms: i64, ahead: bool, patience: Patience) -> OpenResult {
+        self.open_as(id, from_ms, Some(ahead), patience)
     }
 
     /// Song `id` from `from_ms`, decoded, or as packets (`Some(ahead)`, see [`Sources::open_packets`]).
-    fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>) -> OpenResult {
+    fn open_as(&mut self, id: &ItemKey, from_ms: i64, packets: Option<bool>, patience: Patience) -> OpenResult {
         let at = self.library.locate(id).map_err(|e| (PlaybackError::Source, e))?;
         let (encoding, platform, engine) = (self.encoding, self.platform, self.engine.clone());
         let opened = |source: Box<dyn MediaSource>, hint: Option<String>| {
@@ -212,7 +216,7 @@ impl<L: Library> Sources<L> {
             let secs = from_ms / 1000;
             if secs > 0 {
                 let duration_ms = at.duration_ms.map(|d| d - secs * 1000);
-                let loader = Loader::start_within(&self.fetching, f.bytes.clone(), format!("{}&timeOffset={secs}", f.url), self.load, duration_ms, None, None, None, self.waits);
+                let loader = Loader::start_within(&self.fetching, f.bytes.clone(), format!("{}&timeOffset={secs}", f.url), self.load, duration_ms, None, None, None, self.waits, patience);
                 let loader = self.keep(Held { song: id.clone(), from_second: Some(secs) }, loader);
                 return Ok(Demuxed::load_from(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform));
             }
@@ -227,12 +231,12 @@ impl<L: Library> Sources<L> {
                 })? {
                     return Ok(d);
                 }
-                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, || None), from_ms, at.duration_ms, at.estimated))
+                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), || None), from_ms, at.duration_ms, at.estimated))
             }
             // No stream cache to measure it from later: measured as it comes, when fetched from its start.
             Source::Url { url, bytes } => {
                 let taker = (from_ms == 0).then(|| self.taker(id, at.hint.as_deref())).flatten();
-                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, || taker), from_ms, at.duration_ms, at.estimated))
+                Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), || taker), from_ms, at.duration_ms, at.estimated))
             }
             Source::Cached { url, bytes, store, key } => {
                 if let Some(path) = self.loading(id).is_none().then(|| store.cached(key)).flatten() {
@@ -240,7 +244,7 @@ impl<L: Library> Sources<L> {
                         return Ok(d);
                     }
                 }
-                Ok(load(self.loader(id, url, bytes, at.duration_ms, Some((store, key)), budget, || None), from_ms, at.duration_ms, at.estimated))
+                Ok(load(self.loader(id, url, bytes, at.duration_ms, Some((store, key)), budget, Some(patience), || None), from_ms, at.duration_ms, at.estimated))
             }
             // A live stream starts where the station is now.
             Source::Live { url, bytes } if packets.is_none() => Ok(load(self.live(id, url, bytes), 0, None, false)),
@@ -289,8 +293,8 @@ impl<L: Library> Sources<L> {
 impl<L: Library> Songs for Sources<L> {
     type Reading = Demuxed;
 
-    fn open(&mut self, id: &ItemKey, from_ms: i64) -> OpenResult {
-        self.open_as(id, from_ms, None)
+    fn open(&mut self, id: &ItemKey, from_ms: i64, patience: Patience) -> OpenResult {
+        self.open_as(id, from_ms, None, patience)
     }
 
     fn about(&self, id: &ItemKey) -> WindowSong {
@@ -303,12 +307,12 @@ impl<L: Library> Songs for Sources<L> {
             Ok(Located { source: Source::Url { url, bytes }, duration_ms, hint, .. }) => {
                 let budget = self.left_for(id);
                 let taker = self.taker(id, hint.as_deref());
-                self.loader(id, &url, &bytes, duration_ms, None, Some(budget), || taker);
+                self.loader(id, &url, &bytes, duration_ms, None, Some(budget), None, || taker);
             }
             Ok(Located { source: Source::Cached { url, bytes, store, key }, duration_ms, hint, .. }) if store.cached(&key).is_none() => {
                 let budget = self.left_for(id);
                 let taker = self.taker(id, hint.as_deref());
-                self.loader(id, &url, &bytes, duration_ms, Some((&store, &key)), Some(budget), || taker);
+                self.loader(id, &url, &bytes, duration_ms, Some((&store, &key)), Some(budget), None, || taker);
             }
             _ => {}
         }

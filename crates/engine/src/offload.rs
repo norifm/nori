@@ -17,9 +17,10 @@
 //! moving the CPU resumes where the clock says.
 
 use nori_player::key::ItemKey;
+use nori_player::queue::PlaybackError;
 use std::collections::VecDeque;
 
-use nori_player::pipeline::{Queue, Reading, Known, Songs};
+use nori_player::pipeline::{Known, Patience, Queue, Reading, Songs};
 use nori_player::playlist::Playlist;
 use nori_player::transitions::in_album_order;
 
@@ -201,12 +202,18 @@ struct Placed {
 }
 
 /// What comes after the last song written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tail {
     /// End of the queue, or of the sleep timer's song.
     End,
     /// This queue index from its start, which needs another track or the CPU.
     Then(usize),
+    /// This queue index, the next song, failed for its bytes before any was written: the failure rules
+    /// decide what follows.
+    Failed { index: usize, kind: PlaybackError, why: String },
+    /// The last song written was cut short where it ends, its bytes having stopped coming: the failure
+    /// rules decide what follows.
+    Cut { kind: PlaybackError, why: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,6 +221,9 @@ pub enum Step {
     Fine,
     /// Hand this song and place to the CPU (`refused`: the track failed).
     ToPcm { index: usize, ms: i64, refused: bool },
+    /// The song's bytes would not come from `ms`: it failed, and the CPU asking for them again would only
+    /// wait as long.
+    Failed { index: usize, ms: i64, kind: PlaybackError, why: String },
 }
 
 /// The platform's frame count made monotonic: a count that restarts at a gapless join continues from
@@ -550,9 +560,9 @@ impl Offload {
         in_album_order(before.map(|id| tracks.about(&id)).as_ref(), &song, after.map(|id| tracks.about(&id)).as_ref(), shuffling)
     }
 
-    /// Starts queue index `i` at `from_ms`: empties the track and opens the song as packets. Whether it
-    /// plays here is known once open ([`Offload::turn`]).
-    pub(crate) fn start<L: Library, Q: Queue>(&mut self, i: usize, from_ms: i64, tracks: &mut Sources<L>, queue: &Known<Q>) -> usize {
+    /// Starts queue index `i` at `from_ms`: empties the track and opens the song as packets, its server
+    /// waited for as `patience` says. Whether it plays here is known once open ([`Offload::turn`]).
+    pub(crate) fn start<L: Library, Q: Queue>(&mut self, i: usize, from_ms: i64, patience: Patience, tracks: &mut Sources<L>, queue: &Known<Q>) -> usize {
         self.empty();
         // Made the first time a song plays here, not for an engine that never offloads.
         self.stage.reserve(STAGE_BYTES + 64 * 1024);
@@ -560,7 +570,7 @@ impl Offload {
         // A skipped song (explicit) gives way to the next that is not.
         let i = if queue.skips(i) { self.next_of(i, queue).unwrap_or(i) } else { i };
         let id = queue.read(|q| q.ids()[i].clone());
-        let opened = tracks.open_packets(&id, from_ms, false);
+        let opened = tracks.open_packets(&id, from_ms, false, patience);
         self.t.writer = Writer::Starting { index: i, from_ms, opened };
         i
     }
@@ -912,8 +922,7 @@ impl Offload {
 
     /// Everything written was played and nothing more comes: what follows.
     pub(crate) fn done(&mut self) -> Option<Tail> {
-        let Writer::Closed(tail) = self.t.writer else { return None };
-        if self.t.staged < self.stage.len() {
+        if !matches!(self.t.writer, Writer::Closed(_)) || self.t.staged < self.stage.len() {
             return None;
         }
         let end = self.t.written_frames;
@@ -925,6 +934,8 @@ impl Offload {
         if !by_head && !by_word {
             return None;
         }
+        let Writer::Closed(tail) = &self.t.writer else { unreachable!("checked") };
+        let tail = tail.clone();
         if std::mem::replace(&mut self.t.end_noted, true) {
             return Some(tail);
         }
@@ -1105,6 +1116,9 @@ impl Offload {
             self.on_cpu = Some(OnCpu::Unread);
             return to_pcm;
         };
+        if let Some((kind, why)) = r.fetch_failure() {
+            return Some(Step::Failed { index: i, ms, kind, why });
+        }
         let album = self.in_album(i, tracks, queue);
         let (id, level) = queue.read(|q| (q.ids()[i].clone(), gain(q, i)));
         if let Some(why) = self.refuses(&r, album, level) {
@@ -1214,10 +1228,16 @@ impl Offload {
                     continue;
                 }
                 // Read to its end.
-                if let Some((_, why)) = w.r.error() {
+                let failed = w.r.fetch_failure();
+                let early = if failed.is_none() { w.r.error().map(|e| e.1) } else { None };
+                if let Some(why) = failed.as_ref().map(|f| &f.1).or(early.as_ref()) {
                     let id = self.t.placed.back().map(|p| p.id.clone()).unwrap_or_default();
                     let ms = w.frames as i64 * 1000 / self.rate() as i64;
                     self.note(format!("{id} was read to an early end at {ms} ms: {why}"));
+                }
+                if let Some((kind, why)) = failed {
+                    self.close(Tail::Cut { kind, why });
+                    return Ok(());
                 }
                 let last = self.t.placed.back().map(|p| p.index).expect("a song is placed");
                 self.write_next(last, tracks, queue);
@@ -1235,6 +1255,11 @@ impl Offload {
                 Ok(r) => {
                     if !r.ready() {
                         self.t.waiting = true;
+                        return Ok(());
+                    }
+                    // Failed as it would on the CPU: asked again there, it would only fail once more.
+                    if let Some((kind, why)) = r.fetch_failure() {
+                        self.close(Tail::Failed { index: n, kind, why });
                         return Ok(());
                     }
                     r.error().is_none().then(|| r.coded().cloned()).flatten()
@@ -1272,7 +1297,7 @@ impl Offload {
         match self.next_of(last, queue) {
             Some(n) => {
                 let id = queue.read(|q| q.ids()[n].clone());
-                self.t.writer = Writer::Next(n, tracks.open_packets(&id, 0, false));
+                self.t.writer = Writer::Next(n, tracks.open_packets(&id, 0, false, Patience::Full));
             }
             None => self.close(Tail::End),
         }
@@ -1421,14 +1446,14 @@ impl Offload {
                 return true;
             }
         }
-        // Still opening or being written: what follows it is chosen at its end.
-        if matches!(self.t.writer, Writer::Empty | Writer::Starting { .. } | Writer::Writing(_)) {
+        // Still opening or being written: what follows it is chosen at its end. Cut short, nothing follows.
+        if matches!(self.t.writer, Writer::Empty | Writer::Starting { .. } | Writer::Writing(_) | Writer::Closed(Tail::Cut { .. })) {
             return false;
         }
         let last = self.t.placed.back().map(|p| p.index).expect("a song is placed");
         let after = self.next_of(last, queue);
         let was = match &mut self.t.writer {
-            Writer::Next(n, _) | Writer::Closed(Tail::Then(n)) => Some(n),
+            Writer::Next(n, _) | Writer::Closed(Tail::Then(n) | Tail::Failed { index: n, .. }) => Some(n),
             _ => None,
         };
         // The same entry follows (its index may have moved).

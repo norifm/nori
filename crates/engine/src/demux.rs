@@ -1468,6 +1468,16 @@ impl Demuxed {
         self.loader_failure().unwrap_or((PlaybackError::Audio, why))
     }
 
+    /// Why the song failed when it failed for its bytes (the loader gave up), which another reading of
+    /// them would only meet again.
+    pub(crate) fn fetch_failure(&self) -> Option<(PlaybackError, String)> {
+        match &self.state {
+            State::Failed(..) => self.loader_failure(),
+            State::Open(s) if s.ended => self.loader_failure(),
+            _ => None,
+        }
+    }
+
     /// The loader's failure: the network's, unless the server answered with an error status or the loader died.
     fn loader_failure(&self) -> Option<(PlaybackError, String)> {
         let (l, _) = self.loader.as_ref()?;

@@ -397,7 +397,7 @@ impl DerefMut for Tracks {
 impl Songs for Tracks {
     type Reading = Reading;
 
-    fn open(&mut self, key: &ItemKey, from_ms: i64) -> Result<Reading, (crate::queue::PlaybackError, String)> {
+    fn open(&mut self, key: &ItemKey, from_ms: i64, _patience: crate::pipeline::Patience) -> Result<Reading, (crate::queue::PlaybackError, String)> {
         let id = key.id.as_str();
         if self.broken.iter().any(|b| b == id) {
             return Err((crate::queue::PlaybackError::Audio, format!("{id} is broken")));
@@ -834,7 +834,7 @@ impl pipeline::App for App {
         let missing: Vec<&ItemKey> = ids.iter().filter(|id| !self.analyses.contains_key(&id.id)).collect();
         self.log.push(format!("measuring ahead: {} of {} unmeasured, 0 not on the device yet", missing.len(), ids.len()));
         for id in missing {
-            let Ok(mut r) = songs.open(id, 0) else { continue };
+            let Ok(mut r) = songs.open(id, 0, crate::pipeline::Patience::Full) else { continue };
             let f = r.format();
             let mut a = Analyzer::new(f.rate, (r.duration_us() / 1000) as u64);
             while r.fill() {

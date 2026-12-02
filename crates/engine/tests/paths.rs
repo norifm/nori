@@ -20,7 +20,7 @@ use nori_player::types::EqKind;
 use nori_player::engine::{Host, Plan};
 use nori_player::automix::analysis::Analyzer;
 use nori_player::pipeline::{App, Sound};
-use nori_player::playlist::REPEAT_ONE;
+use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
 use nori_player::queue::{OnError, PlaybackError};
 use nori_player::sim;
 use nori_player::transitions::WindowSong;
@@ -96,19 +96,74 @@ struct Server {
     down: Mutex<Vec<String>>,
     /// Songs refused with an error status.
     refused: Mutex<Vec<(String, u16)>>,
+    /// Each song asked for, in order, and the byte it was asked from.
+    asked: Mutex<Vec<(String, u64)>>,
+    /// Songs whose first answer breaks at the byte, once the rig's clock reached the time.
+    breaks: Mutex<Vec<(String, u64, Duration)>>,
+    /// From this song's second request on, it is refused with the status (None: unreachable) for the time
+    /// on the rig's clock.
+    outage: Mutex<Option<(String, Option<u16>, Duration)>>,
+    /// The song refused until this time, ns, set by [`Server::outage`].
+    refusing: Mutex<Option<(String, Option<u16>, i64)>>,
+    clock: Mutex<Option<Virtual>>,
+}
+
+impl Server {
+    /// How many times song `id` was asked for.
+    fn asked(&self, id: &str) -> usize {
+        self.asked.lock().iter().filter(|(u, _)| u == id).count()
+    }
 }
 
 impl ByteSource for Server {
     fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+        self.asked.lock().push((url.to_string(), from));
         if self.down.lock().iter().any(|d| d == url) {
             return Err("the network is gone".into());
         }
         if let Some((_, status)) = self.refused.lock().iter().find(|(u, _)| u == url) {
             return Err(nori_engine::OpenError::Status(*status));
         }
+        let now_ns = self.clock.lock().as_ref().map_or(0, Virtual::now_ns);
+        let outage = self.outage.lock().clone().filter(|o| o.0 == url);
+        if let Some((_, status, d)) = outage.filter(|_| self.asked(url) > 1) {
+            *self.outage.lock() = None;
+            *self.refusing.lock() = Some((url.to_string(), status, now_ns + d.as_nanos() as i64));
+        }
+        if let Some((_, status, _)) = self.refusing.lock().as_ref().filter(|r| r.0 == url && now_ns < r.2) {
+            return Err(status.map_or("the network is gone".into(), nori_engine::OpenError::Status));
+        }
         let f = self.files.lock().iter().find(|(u, _)| u == url).map(|(_, f)| f.clone()).ok_or("404")?;
         let len = f.len() as u64;
-        Ok(Body { start: from, len: Some(len), reader: Box::new(Cursor::new(f[from as usize..].to_vec())) })
+        let body = Cursor::new(f[from as usize..].to_vec());
+        if let Some((_, at, when)) = self.breaks.lock().iter().find(|b| b.0 == url && self.asked(url) == 1).cloned() {
+            let clock = self.clock.lock().clone().expect("the rig's clock");
+            let when_ns = when.as_nanos() as i64;
+            return Ok(Body { start: from, len: Some(len), reader: Box::new(Breaks { body, at: at - from, clock, when_ns }) });
+        }
+        Ok(Body { start: from, len: Some(len), reader: Box::new(body) })
+    }
+}
+
+/// A body that breaks after `at` bytes, once the clock reached `when_ns`.
+struct Breaks {
+    body: Cursor<Vec<u8>>,
+    at: u64,
+    clock: Virtual,
+    when_ns: i64,
+}
+
+impl Read for Breaks {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.at.saturating_sub(self.body.position());
+        if left == 0 {
+            if self.clock.now_ns() < self.when_ns {
+                self.clock.wait_until(self.when_ns);
+            }
+            return Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset"));
+        }
+        let n = buf.len().min(left as usize);
+        self.body.read(&mut buf[..n])
     }
 }
 
@@ -730,6 +785,7 @@ impl Rig {
         let seen = events.clone();
         let config = Config { memory_mb: 256, settings, ..Config::default() };
         let clock = Virtual::default();
+        *server.clock.lock() = Some(clock.clone());
         if let Some(f) = &fake {
             f.0.lock().clock = Some(clock.clone());
             card.pull.lock().chip = Some(f.clone());
@@ -1451,10 +1507,15 @@ fn stream_titles() {
 
 // ---- the offline bridge ----
 
-/// `sim::App` whose error rule hands unreachable songs to the bridge.
-struct Bridging(sim::App);
+/// `sim::App` with its own rule for a song that will not play.
+struct Ruled(sim::App, fn(PlaybackError) -> OnError);
 
-impl Host for Bridging {
+/// Hands unreachable songs to the bridge, skips the rest.
+fn bridging(kind: PlaybackError) -> OnError {
+    if kind == PlaybackError::Network { OnError::Bridge } else { OnError::Skip }
+}
+
+impl Host for Ruled {
     fn plan_for(&mut self, id_key: &ItemKey) -> Option<Plan> {
         let id = id_key.id.as_str();
         self.0.plan_for(&ItemKey::own(id))
@@ -1472,7 +1533,7 @@ impl Host for Bridging {
     }
 }
 
-impl App for Bridging {
+impl App for Ruled {
     fn clock(&mut self, now_ms: i64) {
         self.0.clock(now_ms)
     }
@@ -1484,7 +1545,51 @@ impl App for Bridging {
     }
     fn measure_ahead<S: nori_player::pipeline::Songs>(&mut self, _: &mut S, _: &[ItemKey]) {}
     fn on_error(&mut self, kind: PlaybackError, _: bool) -> Option<OnError> {
-        Some(if kind == PlaybackError::Network { OnError::Bridge } else { OnError::Skip })
+        Some((self.1)(kind))
+    }
+}
+
+/// Stops at every song that will not play.
+fn stopping(_: PlaybackError) -> OnError {
+    OnError::Stop
+}
+
+/// A song that failed while opened ahead of the one playing, where the failure rules stop: Next goes on
+/// from the failed song. With nothing after it, nothing is asked for; the song after it waits for its
+/// server as briefly as a skip (a 502: asked twice); with repeat all, the first song plays again.
+#[test]
+fn next_after_a_song_failed_ahead_goes_on_from_it() {
+    let a = ramp(3 * 44_100, 16, 3);
+    for (ids, repeat) in [(&["a", "b"][..], 0), (&["a", "b", "c"][..], 0), (&["a", "b"][..], REPEAT_ALL)] {
+        let why = format!("{ids:?}, repeat {repeat}");
+        let server = Arc::new(Server::default());
+        serve(&server, &[("a", &wav(44_100, 16, &a))]);
+        server.refused.lock().extend([("b".to_string(), 401), ("c".to_string(), 502)]);
+        let songs = ids.iter().map(|id| (id.to_string(), "wav".to_string(), 3_000)).collect();
+        let rig = Rig::new(server.clone(), songs, Ruled(app(), stopping), None, Settings::default());
+        rig.engine.set_repeat(repeat);
+        rig.engine.play_at(0, 0);
+        let stopped = |r: &Rig| r.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. }));
+        assert!(rig.wait(10, stopped), "{why}: {:?}", rig.events.lock());
+        assert!(rig.events.lock().iter().any(|e| matches!(e, Event::Error { id: Some(k), .. } if k.id == "b")), "{why}: {:?}", rig.events.lock());
+        let asked = server.asked.lock().len();
+        let b = server.asked("b");
+        let heard = rig.card.heard.lock().len();
+        rig.engine.next();
+        match (ids.len(), repeat) {
+            (2, 0) => {
+                rig.run(20_000);
+                let now = server.asked.lock().clone();
+                assert_eq!(now.len(), asked, "{why}: nothing asked for: {now:?}");
+                assert_eq!(rig.engine.status().state, State::Paused, "{why}");
+            }
+            (3, _) => {
+                rig.run(20_000);
+                assert_eq!((server.asked("b"), server.asked("c")), (b, 2), "{why}: c asked twice, b not again");
+            }
+            _ => assert!(rig.wait(10, |r| r.card.heard.lock().len() > heard + 44_100), "{why}: a heard again: {:?}", rig.events.lock()),
+        }
+        rig.engine.stop();
     }
 }
 
@@ -1495,7 +1600,7 @@ fn unplayable_songs() {
     serve(&server, &[("a", &wav(44_100, 16, &a))]);
     server.down.lock().push("b".into());
     let songs = vec![("a".into(), "wav".into(), 1_000), ("b".into(), "wav".into(), 1_000)];
-    let rig = Rig::new(server, songs, Bridging(app()), None, Settings::default());
+    let rig = Rig::new(server, songs, Ruled(app(), bridging), None, Settings::default());
     rig.engine.play_at(0, 0);
     assert!(rig.wait(30, |r| r.events.lock().iter().any(|e| matches!(e, Event::Bridge { .. }))), "{:?}", rig.events.lock());
     let events = rig.events.lock().clone();
@@ -1514,7 +1619,7 @@ fn unplayable_songs() {
     serve(&server, &[("a", &wav(44_100, 16, &a)), ("c", &wav(44_100, 16, &a))]);
     server.refused.lock().push(("b".into(), 404));
     let songs = vec![("a".into(), "wav".into(), 1_000), ("b".into(), "wav".into(), 1_000), ("c".into(), "wav".into(), 1_000)];
-    let rig = Rig::new(server, songs, Bridging(app()), None, Settings::default());
+    let rig = Rig::new(server, songs, Ruled(app(), bridging), None, Settings::default());
     rig.engine.play_at(0, 0);
     assert!(rig.wait(30, |r| r.heard_song("c")), "c after b is skipped: {:?}", rig.events.lock());
     let events = rig.events.lock().clone();
@@ -1545,6 +1650,185 @@ fn offload_songs_that_cannot_be_located_stop() {
     assert_eq!(said[4], &Event::Stopped { plays: play });
     assert_eq!(rig.engine.status().state, State::Paused);
     assert!(rig.card.heard.lock().is_empty() && fake.written() == 0, "nothing was heard");
+    rig.engine.stop();
+}
+
+/// Offload allowed, a server refusing every stream: the output's decoder asks for each song (the first
+/// over seconds, each after it once more), and the CPU says its failure without asking again; the queue
+/// skips through them to a stop.
+#[test]
+fn offload_songs_a_server_refuses_are_asked_for_once() {
+    let fake = Fake::new(MP3_ONLY);
+    let server = Arc::new(Server::default());
+    let ids = ["v", "w", "x", "y"];
+    server.refused.lock().extend(ids.map(|id| (id.to_string(), 502)));
+    let songs = ids.map(|id| (id.to_string(), "mp3".to_string(), 3_000)).to_vec();
+    let rig = Rig::new(server.clone(), songs, app(), Some(fake.clone()), offload());
+    let play = rig.engine.play();
+    assert!(rig.wait(5, |r| r.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. }))), "{:?}", rig.events.lock());
+    rig.run(30_000);
+    let events = rig.events.lock().clone();
+    let failed: Vec<&str> = events.iter().filter_map(|e| if let Event::Error { id, kind: PlaybackError::Source, .. } = e { id.as_ref().map(|k| k.id.as_str()) } else { None }).collect();
+    assert_eq!(failed, ids, "{events:?}");
+    assert!(events.contains(&Event::Stopped { plays: play }), "{events:?}");
+    assert_eq!(ids.map(|id| server.asked(id)), [4, 2, 2, 2], "{:?}", server.asked.lock());
+    assert!(rig.card.heard.lock().is_empty() && fake.written() == 0, "nothing was heard");
+    rig.engine.stop();
+}
+
+/// Offloaded, a song whose connection drops a third of the way while the server fails with a 502: for
+/// five seconds (a gateway restarting) it waits for the server and is played to its end; for good, it
+/// fails there as the server's failure and the queue skips to the next song.
+#[test]
+fn offloaded_song_cut_by_a_failing_server_waits_or_fails() {
+    let Some(d) = encoder() else { return };
+    let (a, b) = (mp3(&d, "a", 30, 440), mp3(&d, "b", 3, 660));
+    for (outage, heard_whole) in [(Duration::from_secs(5), true), (Duration::from_secs(3_600), false)] {
+        let server = Arc::new(Server::default());
+        serve(&server, &[("a", &a), ("b", &b)]);
+        server.breaks.lock().push(("a".into(), a.len() as u64 / 3, Duration::from_secs(1)));
+        *server.outage.lock() = Some(("a".into(), Some(502), outage));
+        let fake = Fake::new(MP3_ONLY);
+        fake.phone(true, false);
+        let songs = vec![("a".into(), "mp3".into(), 30_000), ("b".into(), "mp3".into(), 3_000)];
+        let rig = Rig::new(server.clone(), songs, app(), Some(fake.clone()), offload());
+        rig.engine.play_at(0, 0);
+        assert!(rig.time.until(Duration::from_secs(120), || rig.events.lock().contains(&Event::State(State::Ended))), "{outage:?}: {:?} {:?}", rig.engine.status(), rig.events.lock());
+        let events = rig.events.lock().clone();
+        let failed: Vec<(&str, PlaybackError, &str)> = events.iter().filter_map(|e| if let Event::Error { id, kind, message } = e { Some((id.as_ref().map_or("", |k| k.id.as_str()), *kind, message.as_str())) } else { None }).collect();
+        if heard_whole {
+            assert!(failed.is_empty(), "{outage:?}: {failed:?}");
+            assert_eq!(server.asked("a"), 1 + 4, "{outage:?}: refused over 1 + 2 s, then served: {:?}", server.asked.lock());
+            assert_eq!(fake.written(), (30 + 3) * 44_100, "{outage:?}: every frame of a, then b: {:?}", fake.notes());
+        } else {
+            assert_eq!(failed, [("a", PlaybackError::Source, "HTTP 502")], "{outage:?}");
+            assert_eq!(server.asked("a"), 1 + 4, "{outage:?}: asked again over 1 + 2 + 4 s: {:?}", server.asked.lock());
+            assert!(rig.heard_song("b"), "{outage:?}: b after a failed: {events:?}");
+        }
+        assert!(!events.iter().any(|e| matches!(e, Event::Stopped { .. })), "{outage:?}: {events:?}");
+        rig.engine.stop();
+    }
+}
+
+/// Offloaded, the last song cut short a third of the way by a server failing for good: once what the
+/// track holds has played, it stops and says why, at once; with the sleep timer set to the end of that
+/// song, the song after it does not start.
+#[test]
+fn offloaded_last_song_cut_by_a_failing_server_stops_at_once() {
+    let Some(d) = encoder() else { return };
+    let (a, b) = (mp3(&d, "a", 30, 440), mp3(&d, "b", 3, 660));
+    for sleep in [false, true] {
+        let server = Arc::new(Server::default());
+        serve(&server, &[("a", &a), ("b", &b)]);
+        server.breaks.lock().push(("a".into(), a.len() as u64 / 3, Duration::from_secs(1)));
+        *server.outage.lock() = Some(("a".into(), Some(502), Duration::from_secs(3_600)));
+        let fake = Fake::new(MP3_ONLY);
+        fake.phone(true, false);
+        let mut songs = vec![("a".into(), "mp3".into(), 30_000)];
+        if sleep {
+            songs.push(("b".into(), "mp3".into(), 3_000));
+        }
+        let rig = Rig::new(server.clone(), songs, app(), Some(fake.clone()), offload());
+        rig.engine.play_at(0, 0);
+        if sleep {
+            rig.engine.pause_at_end(true);
+        }
+        assert!(rig.time.until(Duration::from_secs(60), || fake.written() > 0), "sleep {sleep}: {:?}", rig.engine.status());
+        let started = rig.now_ms();
+        let stopped = |r: &Rig| r.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. }));
+        assert!(rig.time.until(Duration::from_secs(60), || stopped(&rig)), "sleep {sleep}: {:?} {:?}", rig.engine.status(), rig.events.lock());
+        // The third of the song at hand plays out ten seconds after it started.
+        let took = rig.now_ms() - started;
+        assert!(took < 10_500, "sleep {sleep}: stopped {took} ms after it started");
+        let events = rig.events.lock().clone();
+        assert!(events.iter().any(|e| matches!(e, Event::Error { id: Some(k), kind: PlaybackError::Source, .. } if k.id == "a")), "sleep {sleep}: {events:?}");
+        assert_eq!(rig.engine.status().state, State::Paused, "sleep {sleep}");
+        rig.run(10_000);
+        assert!(!rig.heard_song("b") && rig.card.heard.lock().is_empty(), "sleep {sleep}: nothing after a: {:?}", rig.events.lock());
+        rig.engine.stop();
+    }
+}
+
+/// Offloaded, the sleep timer's song cut short by a failing server stops playback; a new queue played
+/// after it, its first song refused, skips on to the next as usual.
+#[test]
+fn a_new_queue_after_the_sleep_timers_failed_song_skips_on() {
+    let Some(d) = encoder() else { return };
+    let (a, b) = (mp3(&d, "a", 30, 440), mp3(&d, "b", 3, 660));
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &a), ("b", &b), ("c", &b), ("e", &b)]);
+    server.breaks.lock().push(("a".into(), a.len() as u64 / 3, Duration::from_secs(1)));
+    *server.outage.lock() = Some(("a".into(), Some(502), Duration::from_secs(3_600)));
+    server.refused.lock().push(("c".into(), 502));
+    let fake = Fake::new(MP3_ONLY);
+    fake.phone(true, false);
+    let mut songs = vec![("a".into(), "mp3".into(), 30_000)];
+    songs.extend(["b", "c", "e"].map(|id| (id.to_string(), "mp3".to_string(), 3_000)));
+    let rig = Rig::new(server.clone(), songs, app(), Some(fake.clone()), offload());
+    rig.queue.0.lock().set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, 0);
+    rig.engine.queue_changed();
+    rig.engine.play_at(0, 0);
+    rig.engine.pause_at_end(true);
+    let stopped = |r: &Rig| r.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. }));
+    assert!(rig.time.until(Duration::from_secs(60), || stopped(&rig)), "{:?} {:?}", rig.engine.status(), rig.events.lock());
+    rig.run(5_000);
+    assert!(!rig.heard_song("b"), "nothing after a: {:?}", rig.events.lock());
+
+    rig.queue.0.lock().set(vec![ItemKey::own("c"), ItemKey::own("e")], Some(0), false, 0);
+    rig.engine.queue_changed();
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait(5, |r| r.heard_song("e")), "c failed, e plays: {:?}", rig.events.lock());
+    rig.engine.stop();
+}
+
+/// Offloaded, a seek past the bytes at hand while the network is down: the song waits for the network at
+/// the place it was sent to, and is asked for from there once the network is back.
+#[test]
+fn offloaded_seek_while_the_network_is_down_waits_at_the_place() {
+    let Some(d) = encoder() else { return };
+    let a = mp3(&d, "a", 120, 440);
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &a)]);
+    // Its first 36 seconds come, then the network goes.
+    server.breaks.lock().push(("a".into(), a.len() as u64 * 3 / 10, Duration::from_secs(1)));
+    *server.outage.lock() = Some(("a".into(), None, Duration::from_secs(3_600)));
+    let fake = Fake::new(MP3_ONLY);
+    fake.phone(true, false);
+    let rig = Rig::new(server.clone(), vec![("a".into(), "mp3".into(), 120_000)], app(), Some(fake.clone()), offload());
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait(10, |r| r.engine.status().offloaded() && r.engine.status().position_ms > 1_000), "{:?}", rig.engine.status());
+    rig.engine.seek(90_000);
+    assert!(rig.wait(10, |r| r.engine.status().waiting), "{:?} {:?}", rig.engine.status(), rig.events.lock());
+    assert_eq!(rig.engine.status().position_ms, 90_000, "waits where it was sent");
+    let before = rig.events.lock().len();
+    *server.refusing.lock() = None;
+    let placed = |r: &Rig| r.events.lock()[before..].iter().find_map(|e| if let Event::Placed { ms, .. } = e { Some(*ms) } else { None });
+    assert!(rig.wait(30, |r| placed(r).is_some()), "{:?} {:?}", rig.engine.status(), rig.events.lock());
+    let ms = placed(&rig).expect("placed");
+    assert!((89_000..=90_000).contains(&ms), "played on from there: {ms} ms");
+    rig.engine.stop();
+}
+
+/// Offloaded, the next song refused by its server while the first plays: it is asked for within its
+/// budget once, said as failed once the first played, and the queue skips to the song after it.
+#[test]
+fn offloaded_next_song_a_server_refuses_is_asked_for_once() {
+    let Some(d) = encoder() else { return };
+    let (a, c) = (mp3(&d, "a", 3, 440), mp3(&d, "c", 3, 660));
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &a), ("c", &c)]);
+    server.refused.lock().push(("b".into(), 502));
+    let fake = Fake::new(MP3_ONLY);
+    fake.phone(true, false);
+    let songs = ["a", "b", "c"].map(|id| (id.to_string(), "mp3".to_string(), 3_000)).to_vec();
+    let rig = Rig::new(server.clone(), songs, app(), Some(fake.clone()), offload());
+    rig.engine.play_at(0, 0);
+    assert!(rig.time.until(Duration::from_secs(60), || rig.events.lock().contains(&Event::State(State::Ended))), "{:?} {:?}", rig.engine.status(), rig.events.lock());
+    let events = rig.events.lock().clone();
+    let failed: Vec<&str> = events.iter().filter_map(|e| if let Event::Error { id, kind: PlaybackError::Source, .. } = e { id.as_ref().map(|k| k.id.as_str()) } else { None }).collect();
+    assert_eq!(failed, ["b"], "{events:?}");
+    assert_eq!(server.asked("b"), 4, "asked over 1 + 2 + 4 s, once: {:?}", server.asked.lock());
+    assert!(rig.heard_song("a") && rig.heard_song("c"), "{events:?}");
     rig.engine.stop();
 }
 

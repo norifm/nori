@@ -39,6 +39,9 @@ struct State {
     /// stops at each until its server ran.
     time_waiters: u32,
     due_ns: Vec<i64>,
+    /// Loaders resting before a retry ([`Clock::rest`]): their times are in `due_ns`, and nothing comes of
+    /// them before the clock reaches it.
+    resting: u32,
     /// Deliveries whose bytes are being taken ([`Delivery`]): the clock waits for them.
     handing: u32,
     /// Woken by the test and no turn taken since.
@@ -56,9 +59,10 @@ struct State {
 }
 
 impl State {
-    /// A loader takes bytes in, not counting one in a server waiting for this clock, nor those given up on.
+    /// A loader takes bytes in, not counting one in a server waiting for this clock or resting, nor those
+    /// given up on.
     fn loaders_busy(&self) -> bool {
-        self.loading > self.time_waiters && self.loads_gave_up != self.loads
+        self.loading > self.time_waiters + self.resting && self.loads_gave_up != self.loads
     }
 
     /// A hanging server was let go and has not finished.
@@ -67,9 +71,14 @@ impl State {
     }
 
     /// Real time to wait for bytes or loaders that do not move on: a loader taking bytes in works in real
-    /// time, while the bytes the engine awaits may wait for a server waiting for this clock.
+    /// time, while the bytes the engine awaits may wait for a server waiting for this clock, or for a
+    /// resting loader, which brings nothing before the clock moves.
     fn hold(&self) -> Duration {
-        if self.time_waiters > 0 && !self.loaders_busy() { TIME_WAIT } else { BYTES_WAIT }
+        match (self.loaders_busy(), self.time_waiters, self.resting) {
+            (false, 0, 1..) => Duration::ZERO,
+            (false, 1.., _) => TIME_WAIT,
+            _ => BYTES_WAIT,
+        }
     }
 }
 
@@ -83,10 +92,18 @@ struct Shared {
 pub struct Virtual(Arc<Shared>);
 
 impl Clock for Virtual {
-    /// Retries take milliseconds, and a request never stalls: this clock cannot see real time, and a
-    /// server paced on it takes far longer in real time than any stall on a phone.
+    /// A request never stalls: this clock cannot see real time, and a server paced on it takes far longer
+    /// in real time than any stall on a phone. Retries rest on this clock ([`Clock::rest`]), as long as on one.
     fn waits(&self) -> crate::Waits {
-        crate::Waits { stall_ms: 600_000, retry_ms: 2 }
+        crate::Waits { stall_ms: 600_000, ..crate::Waits::default() }
+    }
+
+    fn rest(&self, ms: u64) -> bool {
+        let mut s = self.0.s.lock();
+        let ns = s.now_ns + ms as i64 * 1_000_000;
+        s.resting += 1;
+        self.wait_for_time(s, ns, |s| s.resting -= 1);
+        true
     }
 
     fn now_ms(&self) -> i64 {
@@ -202,12 +219,20 @@ impl Virtual {
     /// [`Virtual::wait_until`]; with `hand`, a delivery's bytes are then handed over (`handing`), the
     /// last ones taken.
     fn wait_then(&self, ns: i64, handing: &mut bool, hand: bool) {
-        let started = Instant::now();
         let mut s = self.0.s.lock();
         if std::mem::replace(handing, hand) {
             s.handing -= 1;
         }
         s.time_waiters += 1;
+        self.wait_for_time(s, ns, |s| {
+            s.time_waiters -= 1;
+            s.handing += hand as u32;
+        });
+    }
+
+    /// Blocks until the clock reaches `ns`, the clock stopping there, then counts the waiter `out`.
+    fn wait_for_time(&self, mut s: parking_lot::MutexGuard<State>, ns: i64, out: impl FnOnce(&mut State)) {
+        let started = Instant::now();
         s.due_ns.push(ns);
         while s.now_ns < ns {
             assert!(started.elapsed() < STUCK, "the test's clock never reached {ns} ns (it stays at {} ns)", s.now_ns);
@@ -216,8 +241,7 @@ impl Virtual {
         if let Some(k) = s.due_ns.iter().position(|&d| d == ns) {
             s.due_ns.remove(k);
         }
-        s.time_waiters -= 1;
-        s.handing += hand as u32;
+        out(&mut s);
         self.0.cv.notify_all();
     }
 

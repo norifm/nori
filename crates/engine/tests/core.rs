@@ -477,7 +477,7 @@ impl ByteSource for Plain {
 /// Turning metered mid-queue: songs already fetched keep their address, the next streams at the metered
 /// quality; fetching ahead follows the network's setting (none on metered by default).
 fn metered_and_ahead(client: &Arc<Client>, network: &NoApi, store: &Arc<Store>, analyses: &Arc<Analyses>) {
-    use nori_player::pipeline::Songs;
+    use nori_player::pipeline::{Patience, Songs};
     let songs: Vec<Song> = (1..=6).map(|i| Song { id: format!("p-{i}"), title: format!("P{i}"), duration: 3, suffix: "mp3".into(), ..Default::default() }).collect();
     client.session().register(songs);
     let ids: Vec<ItemKey> = (1..=6).map(|i| ItemKey::own(format!("p-{i}"))).collect();
@@ -489,7 +489,7 @@ fn metered_and_ahead(client: &Arc<Client>, network: &NoApi, store: &Arc<Store>, 
     let mut sources = nori_engine::Sources::new(library, load, Default::default(), Default::default(), std::thread::current(), Default::default());
     let q = client.streaming_quality(client.metered());
     assert_eq!((q.bit_rate, q.format.as_str()), (0, ""), "the original file on Wi-Fi");
-    let _playing = sources.open(&ItemKey::own("p-1"), 0).unwrap();
+    let _playing = sources.open(&ItemKey::own("p-1"), 0, Patience::Full).unwrap();
     sources.upcoming(&ItemKey::own("p-2"));
     store.wait_ahead();
     assert!(store.peek("p-3:0").is_some() && store.peek("p-4:0").is_some(), "the songs after the next, fetched whole ahead");
@@ -502,13 +502,13 @@ fn metered_and_ahead(client: &Arc<Client>, network: &NoApi, store: &Arc<Store>, 
     let q = client.streaming_quality(client.metered());
     assert_eq!((q.bit_rate, q.format.as_str()), (192, "opus"), "the settings' quality for mobile data");
     let asked = net.0.lock().len();
-    let _seek = sources.open(&ItemKey::own("p-1"), 1_000).unwrap();
-    let _next = sources.open(&ItemKey::own("p-2"), 0).unwrap();
+    let _seek = sources.open(&ItemKey::own("p-1"), 1_000, Patience::Full).unwrap();
+    let _next = sources.open(&ItemKey::own("p-2"), 0, Patience::Full).unwrap();
     assert!(net.0.lock()[asked..].iter().all(|u| !u.contains("format=opus")), "the song playing and the one on its way keep theirs: {:?}", &net.0.lock()[asked..]);
     client.session().moved_to(1);
     sources.upcoming(&ItemKey::own("p-3"));
     store.wait_ahead();
-    let _after = sources.open(&ItemKey::own("p-5"), 0).unwrap();
+    let _after = sources.open(&ItemKey::own("p-5"), 0, Patience::Full).unwrap();
     let mut asked_for = net.0.lock();
     while !asked_for.iter().any(|u| u.contains("&id=p-5")) {
         net.1.wait(&mut asked_for);
@@ -523,14 +523,14 @@ fn metered_and_ahead(client: &Arc<Client>, network: &NoApi, store: &Arc<Store>, 
 /// The next song is fetched as soon as it is next, a provider's too: it plays anyway, and the server takes
 /// a while to fetch it from the provider, too long for a mix into it otherwise.
 fn provider_next_fetched_ahead(client: &Arc<Client>, store: &Arc<Store>, analyses: &Arc<Analyses>) {
-    use nori_player::pipeline::Songs;
+    use nori_player::pipeline::{Patience, Songs};
     let ids = ["q-1", "ext-deezer-song-2"];
     client.session().register(ids.iter().map(|id| Song { id: (*id).into(), title: (*id).into(), duration: 3, suffix: "mp3".into(), ..Default::default() }).collect());
     client.session().set(ids.iter().map(|id| id.to_string()).map(ItemKey::own).collect(), Some(0), false, None);
     let net = Arc::new(Plain::default());
     let library = CoreLibrary { client: client.clone(), bytes: net.clone(), store: Some(store.clone()), analyses: analyses.clone() };
     let mut sources = nori_engine::Sources::new(library, nori_player::transport::load_control(256), Default::default(), Default::default(), std::thread::current(), Default::default());
-    let _playing = sources.open(&ItemKey::own("q-1"), 0).unwrap();
+    let _playing = sources.open(&ItemKey::own("q-1"), 0, Patience::Full).unwrap();
     sources.upcoming(&ItemKey::own(ids[1]));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut asked = net.0.lock();

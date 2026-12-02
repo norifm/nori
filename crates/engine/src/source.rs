@@ -19,6 +19,7 @@ use std::task::{Context, Poll, Waker};
 use std::thread::Thread;
 use nori_time::{Duration, Instant};
 
+use nori_player::pipeline::Patience;
 use nori_player::queue::PlaybackError;
 use parking_lot::{Condvar, Mutex};
 use symphonia::core::io::MediaSource;
@@ -46,7 +47,8 @@ pub enum OpenError {
     /// `Content-Range: bytes */N` if given. Not a failure: how a transcode's real end is learned when
     /// its promised length was an estimate (Navidrome's `estimateContentLength`).
     PastEnd { len: Option<u64> },
-    /// The server refused with this status (retried; not the network's failure).
+    /// The server answered with this error status (retried as [`RETRIES`] and [`ANSWERED_RETRIES`] say; not
+    /// the network's failure).
     Status(u16),
     /// Unreachable now (retried).
     Failed(String),
@@ -283,6 +285,7 @@ trait Told: Send + Sync {
     fn loading(&self, working: bool);
     fn let_loaders_run(&self);
     fn wake(&self, engine: &Thread);
+    fn rest(&self, ms: u64) -> bool;
 }
 
 impl<C: Clock + Sync> Told for C {
@@ -300,6 +303,10 @@ impl<C: Clock + Sync> Told for C {
 
     fn wake(&self, engine: &Thread) {
         Clock::wake(self, engine)
+    }
+
+    fn rest(&self, ms: u64) -> bool {
+        Clock::rest(self, ms)
     }
 }
 
@@ -361,6 +368,11 @@ impl Fetching {
             Some((epoch, c)) => *epoch + Duration::from_micros(c.now_us().max(0) as u64),
             None => Instant::now(),
         }
+    }
+
+    /// Rests `d` on the engine's clock when it keeps its own time ([`Clock::rest`]); false otherwise.
+    fn rest(&self, d: Duration) -> bool {
+        self.clock.as_ref().is_some_and(|(_, c)| c.rest(d.as_millis() as u64))
     }
 
     fn watch(self: &Arc<Self>, call: Weak<Mutex<CallState>>) {
@@ -606,8 +618,19 @@ fn arrives_in_time(ahead: u64, rest: u64, per_ms: f64, rate: f64) -> bool {
     }
     (ahead + rest) as f64 / per_ms >= rest as f64 / rate * RATE_MARGIN
 }
-/// A dropped connection is tried again this many times before the song counts as failed.
+/// A dropped connection is tried again this many times before the song counts as failed, as is a server
+/// answering with an error that may pass ([`passes`]) for a song read on past its start or opened with
+/// [`Patience::Full`]: over 1 + 2 + 4 seconds.
 const RETRIES: u32 = 3;
+/// Any other error status is asked again this many times: once, for a provider's address resolved anew
+/// or a gateway restarting. The server was reached, so waiting longer only keeps the player buffering.
+const ANSWERED_RETRIES: u32 = 1;
+
+/// An error status that may pass by itself: the server or a gateway in front of it failing, or asking
+/// the client to slow down. A 401 does not: the same credentials are sent again.
+fn passes(status: u16) -> bool {
+    status >= 500 || matches!(status, 408 | 429)
+}
 /// How long a read waits for bytes before failing.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// A live stream is ready with this much: two seconds at 128 kbps.
@@ -695,6 +718,8 @@ struct State {
     shortened: u32,
     /// The song ends before this byte ([`State::not_at`]): a promised length at or past it is ignored.
     before: Option<u64>,
+    /// How long its server is waited for while the song opens.
+    patience: Patience,
     /// The first answer came, and whether it said the song's length.
     first_sized: Option<bool>,
     /// Fetched by the platform ([`ByteSource::push`]): readers never block, and it is woken through
@@ -1143,15 +1168,15 @@ pub struct Loader(Arc<Loaded>, Arc<dyn ByteSource>, String);
 impl Loader {
     /// Starts loading `url` on a thread of its own, writing into `keep` if given.
     pub fn start(source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Writer>) -> Arc<Loader> {
-        Loader::start_within(&Arc::default(), source, url, load, duration_ms, keep.map(|w| Box::new(move || Some(w)) as Keep), None, None, Waits::default())
+        Loader::start_within(&Arc::default(), source, url, load, duration_ms, keep.map(|w| Box::new(move || Some(w)) as Keep), None, None, Waits::default(), Patience::Full)
     }
 
     /// [`Loader::start`] among `fetching`'s, with a `budget` (`Loader::limit`), a lazily made cache entry,
-    /// and a `taker` fed every byte in order from the first (AutoMix's measuring, `crate::arriving`); a
-    /// seek drops it.
+    /// a `taker` fed every byte in order from the first (AutoMix's measuring, `crate::arriving`; a seek
+    /// drops it), and its server waited for as `patience` says.
     #[allow(clippy::too_many_arguments)]
-    pub fn start_within(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits) -> Arc<Loader> {
-        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, ..State::default() }, waits));
+    pub fn start_within(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits, patience: Patience) -> Arc<Loader> {
+        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, ..State::default() }, waits));
         fetching.alive(&loaded);
         let run = Run { load, duration_ms, open: false, failures: 0, brought: false, go_on: false, keep: None, taker: None };
         let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None };
@@ -1264,6 +1289,11 @@ impl Loader {
             s.budget = bytes;
             self.0.stir(&mut s);
         }
+    }
+
+    /// Its server is waited for as `patience` says from now: the song is opened again.
+    pub fn wait_for_server(&self, patience: Patience) {
+        self.0.state.lock().patience = patience;
     }
 
     /// No bytes are coming in: all are here, the fetch failed, or it holds its window's high mark until
@@ -1501,6 +1531,9 @@ impl Loaded {
 
     /// Waits `d` before a retry; false once the song is let go.
     fn rest(&self, d: Duration) -> bool {
+        if self.fetching.rest(d) {
+            return !self.state.lock().closed;
+        }
         let until = Instant::now() + d;
         let mut s = self.state.lock();
         while !s.closed && !self.cv.wait_for(&mut s, until.saturating_duration_since(Instant::now())).timed_out() {}
@@ -1701,8 +1734,15 @@ impl Loaded {
             Err(e) => {
                 run.failures += 1;
                 // A timeout or a refusal fails at once: retrying a server that never answers (octo-fiesta
-                // fetching an unobtainable song), or one that said no, only keeps the player waiting.
-                if run.failures > RETRIES || matches!(e, OpenError::TimedOut | OpenError::Refused(_)) {
+                // fetching an unobtainable song), or one that said no, only keeps the player waiting. A
+                // request past the start reads on a song the server gave, from the network or the cache.
+                let retries = match e {
+                    OpenError::TimedOut | OpenError::Refused(_) => 0,
+                    OpenError::Status(status) if passes(status) && (from > 0 || self.state.lock().patience == Patience::Full) => RETRIES,
+                    OpenError::Status(_) => ANSWERED_RETRIES,
+                    _ => RETRIES,
+                };
+                if run.failures > retries {
                     let mut s = self.state.lock();
                     let by = match e {
                         OpenError::Status(404 | 410) => Failure::Missing,
@@ -2368,7 +2408,7 @@ mod tests {
     #[test]
     fn ahead_holds_budget_then_rest() {
         let s = server(600_000);
-        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(6_000), None, Some(200_000), None, Waits::default());
+        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(6_000), None, Some(200_000), None, Waits::default(), Patience::Full);
         let ahead = settled(&s, 1);
         assert!(ahead <= 200_000 + CHUNK as u64, "no more than its budget while it waits: {ahead}");
         assert!(l.held() >= 100_000, "but its start is at hand: {}", l.held());
@@ -2400,7 +2440,7 @@ mod tests {
         let s = server(300_000);
         let fetching = Arc::new(Fetching::default());
         let keep = store.writer("song:0").map(|w| Box::new(move || Some(w)) as Keep);
-        let l = Loader::start_within(&fetching, s.clone(), "song".into(), LOAD, Some(3_000), keep, None, None, Waits::default());
+        let l = Loader::start_within(&fetching, s.clone(), "song".into(), LOAD, Some(3_000), keep, None, None, Waits::default(), Patience::Full);
         let mut r = l.reader();
         let all = read(&mut r, 300_000);
         assert!(all.iter().enumerate().all(|(i, &b)| b == i as u8));
@@ -2738,6 +2778,39 @@ mod tests {
         assert_eq!(*s.0.lock(), 1, "asked once");
     }
 
+    /// A server that answers with an error status is asked again: one that may pass (a gateway failing,
+    /// a rate limit) as often as a dropped connection when the song is opened with full patience, once
+    /// with short; any other (a login refused, a song gone) once. Then the song is the server's failure
+    /// (missing for 404 and 410), not the network's.
+    #[test]
+    fn an_error_status_is_asked_again_as_patience_says() {
+        struct Answers(u16, Mutex<u32>);
+        impl ByteSource for Answers {
+            fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
+                *self.1.lock() += 1;
+                Err(OpenError::Status(self.0))
+            }
+        }
+        let (full, short) = (RETRIES + 1, ANSWERED_RETRIES + 1);
+        for (status, patience, asked, kind) in [
+            (502, Patience::Full, full, PlaybackError::Source),
+            (503, Patience::Full, full, PlaybackError::Source),
+            (429, Patience::Full, full, PlaybackError::Source),
+            (408, Patience::Full, full, PlaybackError::Source),
+            (502, Patience::Short, short, PlaybackError::Source),
+            (401, Patience::Full, short, PlaybackError::Source),
+            (403, Patience::Full, short, PlaybackError::Source),
+            (404, Patience::Full, short, PlaybackError::MissingFile),
+            (410, Patience::Full, short, PlaybackError::MissingFile),
+        ] {
+            let s = Arc::new(Answers(status, Mutex::new(0)));
+            let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 1 }, patience);
+            until(&l, "the song fails", State::done);
+            assert_eq!(l.playback_failure(), Some((kind, format!("HTTP {status}"))));
+            assert_eq!(*s.1.lock(), asked, "{status} with {patience:?}");
+        }
+    }
+
     /// A song refused where it was sought and sought back is fetched again; the network failing that
     /// fetch is the network's failure, whatever the server said before.
     #[test]
@@ -2768,7 +2841,7 @@ mod tests {
             }
         }
         let s = Arc::new(NoThereThenDown(Mutex::new(Vec::new())));
-        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 1 });
+        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 1 }, Patience::Full);
         let mut r = l.reader();
         read(&mut r, 16);
         let far = 1 << 40;
@@ -2797,7 +2870,7 @@ mod tests {
         }
         let gone = Arc::new(Signal::default());
         let s = Arc::new(Down(Signal::default(), gone.clone()));
-        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 60_000 });
+        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 60_000 }, Patience::Full);
         s.0.reach(1);
         drop((s, l));
         gone.reach(1);
@@ -2831,7 +2904,7 @@ mod tests {
             }
         }
         let s = Arc::new(Resets(Mutex::new(0)));
-        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 1 });
+        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 1 }, Patience::Full);
         until(&l, "the song fails", State::done);
         assert!(l.error().is_some(), "failed");
         assert_eq!(*s.0.lock(), RETRIES + 1, "asked once and again {RETRIES} times");

@@ -97,6 +97,26 @@ struct Server {
     ignores_offsets: AtomicBool,
     /// Songs the library cannot locate: their source left the profile.
     gone: Mutex<Vec<String>>,
+    /// Every stream is answered with this HTTP status (a failing gateway, a refused login) until this time
+    /// on the rig's clock, ns.
+    refusing: Mutex<Option<(u16, i64)>>,
+    /// This song's first answer breaks at the byte, and its next request starts [`Server::refusing`] with
+    /// the status for the time.
+    outage: Mutex<Option<(String, u64, u16, Duration)>>,
+    /// Requests answered with an error status, and when, ms on the rig's clock.
+    refused: Mutex<Vec<(String, i64)>>,
+}
+
+impl Server {
+    /// Every stream answered with `status` for good.
+    fn refuse(&self, status: u16) {
+        *self.refusing.lock() = Some((status, i64::MAX));
+    }
+
+    /// When song `id` was refused, ms on the rig's clock.
+    fn refused_at(&self, id: &str) -> Vec<i64> {
+        self.refused.lock().iter().filter(|(u, _)| u == id).map(|r| r.1).collect()
+    }
 }
 
 /// From each byte on, so many bytes a second.
@@ -159,6 +179,16 @@ impl ByteSource for Server {
     fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
         self.requests.lock().push((url.to_string(), from));
         let first = self.requests.lock().iter().filter(|(u, _)| u == url).count() == 1;
+        let now_ns = self.clock.lock().as_ref().map_or(0, |c| c.now_ns());
+        let outage = self.outage.lock().clone().filter(|o| o.0 == url);
+        if let Some((_, _, status, d)) = outage.clone().filter(|_| !first) {
+            *self.outage.lock() = None;
+            *self.refusing.lock() = Some((status, now_ns + d.as_nanos() as i64));
+        }
+        if let Some((status, _)) = self.refusing.lock().filter(|r| now_ns < r.1) {
+            self.refused.lock().push((url.to_string(), now_ns / 1_000_000));
+            return Err(nori_engine::OpenError::Status(status));
+        }
         let gap = self.gap.lock().iter().find(|(u, ..)| u == url).map(|g| (g.1, g.2));
         let slow = match gap {
             Some((_, d)) if !first => Some(d),
@@ -194,7 +224,7 @@ impl ByteSource for Server {
             let reader = Paced { inner: c, delivery: clock.delivery(), steps, at_ns: clock.now_ns() };
             return Ok(Body { start: from, len: Some(len), reader: Box::new(reader) });
         }
-        if let Some((at, _)) = gap.filter(|_| first) {
+        if let Some(at) = gap.map(|g| g.0).or(outage.map(|o| o.1)).filter(|_| first) {
             return Ok(Body { start: from, len: Some(len), reader: Box::new(Broken(c, at)) });
         }
         if let Some(at) = self.cut.lock().iter().find(|(u, _)| u == url).map(|s| s.1) {
@@ -4260,6 +4290,198 @@ fn play_after_a_long_pause_says_each_failure_once() {
     assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused), "{:?}", rig.engine.status().state);
     rig.run(30_000);
     assert_eq!(failures(&rig), (["a", "b"].map(String::from).to_vec(), vec![Event::Stopped { plays: play }]));
+}
+
+/// Gaps between one song's requests, ms.
+fn gaps(at: &[i64]) -> Vec<i64> {
+    at.windows(2).map(|w| w[1] - w[0]).collect()
+}
+
+/// Asserts the gaps between song `id`'s refused requests are `want`, within the few ms the test clock
+/// steps over.
+#[track_caller]
+fn refused_with_gaps(rig: &Rig, id: &str, want: &[i64], why: &str) {
+    let got = gaps(&rig.server.refused_at(id));
+    assert!(got.len() == want.len() && got.iter().zip(want).all(|(g, w)| g.abs_diff(*w) <= 25), "{why}: {id} refused at gaps of {got:?} ms, not {want:?}");
+}
+
+/// A server that answers every stream with an error status: the first song waits for one that may pass
+/// (a gateway's 502) over 1 + 2 + 4 seconds, and one that will not (401, 403) once more; each song after
+/// it, tried because the one before just failed, is asked once more after a second. Each is said as the
+/// source's failure with the status, and the queue skips three songs to a stop. Next while stopped asks
+/// its song once more. A new queue played while a 502 lasts five seconds more waits for it over seconds
+/// again; once a server refusing for good serves again, play plays at once.
+#[test]
+fn a_server_refusing_every_stream_stops_and_says_why() {
+    for (status, first) in [(502, vec![1_000, 2_000, 4_000]), (401, vec![1_000]), (403, vec![1_000])] {
+        let a = music(2.0, 65);
+        let songs: [(&str, &[i16]); 6] = [("a", &a), ("b", &a), ("c", &a), ("d", &a), ("e", &a), ("f", &a)];
+        let extra = Extra::default();
+        extra.server.refuse(status);
+        let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+        let play = rig.engine.play();
+        assert!(rig.wait_for(5, |r| failures(r).1.len() == 1), "{status}: {:?}", rig.events.lock());
+        assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused), "{status}: {:?}", rig.engine.status());
+        assert_eq!(failures(&rig), (["a", "b", "c", "d"].map(String::from).to_vec(), vec![Event::Stopped { plays: play }]), "{status}");
+        let events = rig.events.lock().clone();
+        let words = format!("HTTP {status}");
+        assert!(events.iter().all(|e| !matches!(e, Event::Error { kind, message, .. } if *kind != nori_player::queue::PlaybackError::Source || !message.contains(&words))), "{status}: the source's failure, with the status: {events:?}");
+        assert!(!events.contains(&Event::Waiting(true)), "{status}: not waiting for the network: {events:?}");
+        let why = format!("{status}");
+        refused_with_gaps(&rig, "a", &first, &why);
+        for id in ["b", "c", "d"] {
+            refused_with_gaps(&rig, id, &[1_000], &why);
+        }
+        let took = rig.server.refused_at("d")[1] - rig.server.refused_at("a")[0];
+        assert!(took.abs_diff(first.iter().sum::<i64>() + 3_000) <= 100, "{status}: {took} ms from the first request to the last");
+
+        // Next fails the next song the same way and stays stopped.
+        rig.engine.next();
+        assert!(rig.wait_for(5, |r| failures(r).0.len() == 5), "{status}: {:?}", rig.events.lock());
+        rig.run(30_000);
+        assert_eq!(failures(&rig).0.last().map(String::as_str), Some("e"), "{status}");
+        refused_with_gaps(&rig, "e", &[1_000], &why);
+        assert_eq!(rig.engine.status().state, State::Paused, "{status}");
+        assert!(rig.heard.lock().is_empty(), "{status}: nothing was heard");
+
+        if first.len() > 1 {
+            // A new queue while the 502 lasts five seconds more: asked over 1 + 2 s, served at the next ask.
+            *rig.server.refusing.lock() = Some((status, (rig.now_ms() + 5_000) * 1_000_000));
+            rig.queue.lock().set(vec![ItemKey::own("f")], Some(0), false, 0);
+            rig.engine.queue_changed();
+            rig.engine.play_at(0, 0);
+            assert!(rig.wait_for(5, |r| !r.heard.lock().is_empty()), "{status}: f plays once the server serves: {:?}", rig.events.lock());
+            refused_with_gaps(&rig, "f", &[1_000, 2_000], &why);
+        } else {
+            // The server serves again: play plays at once.
+            *rig.server.refusing.lock() = None;
+            let from = rig.now_ms();
+            rig.engine.play();
+            assert!(rig.wait_for(5, |r| !r.heard.lock().is_empty()), "{status}: plays once the server serves: {:?}", rig.events.lock());
+            assert!(rig.now_ms() - from < 500, "{status}: at once: {} ms", rig.now_ms() - from);
+        }
+        rig.engine.stop();
+    }
+}
+
+/// Next while a song waits for the network (the songs after it unreachable too): once the network is
+/// back and the server fails with a 502 for five seconds, the song after it waits for its server over
+/// seconds and plays.
+#[test]
+fn next_while_waiting_for_the_network_waits_for_the_next_songs_server() {
+    let (a, b) = (music(10.0, 71), music(2.0, 72));
+    let songs: [(&str, &[i16]); 2] = [("a", &a), ("b", &b)];
+    let extra = Extra::default();
+    extra.server.cut.lock().extend([("a".into(), 44 + RATE as u64 * 4 * 4), ("b".into(), 0)]);
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(40, |r| r.engine.status().waiting), "{:?}", rig.events.lock());
+    rig.server.cut.lock().clear();
+    *rig.server.refusing.lock() = Some((502, (rig.now_ms() + 5_000) * 1_000_000));
+    rig.engine.next();
+    assert!(rig.wait_for(20, Rig::ended), "{:?}", rig.events.lock());
+    assert!(!failures(&rig).0.contains(&"b".to_string()), "{:?}", rig.events.lock());
+    assert!(!rig.server.refused_at("b").is_empty(), "the 502 was met");
+    let heard = rig.heard.lock();
+    assert!(heard.len() >= b.len() && heard[heard.len() - b.len()..] == b[..], "b whole, last");
+}
+
+/// Next on the last song, stopped at for failing: there is no song after it, so nothing is asked for and
+/// playback stays stopped.
+#[test]
+fn next_on_the_last_song_stopped_at_for_failing_stays_stopped() {
+    let a = music(2.0, 73);
+    let extra = Extra::default();
+    extra.server.refuse(401);
+    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
+    rig.engine.play();
+    assert!(rig.wait_for(5, |r| failures(r).1.len() == 1), "{:?}", rig.events.lock());
+    assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused), "{:?}", rig.engine.status());
+    let asked = rig.server.requests.lock().len();
+    rig.engine.next();
+    rig.run(30_000);
+    let requests = rig.server.requests.lock().clone();
+    assert_eq!(requests.len(), asked, "nothing asked for: {requests:?}");
+    assert_eq!(rig.engine.status().state, State::Paused);
+    assert_eq!(failures(&rig).1.len(), 1, "{:?}", rig.events.lock());
+}
+
+/// A server failing with a 502 for five seconds as play starts (a gateway restarting): the first song
+/// waits for it and plays from its start once it serves; nothing is skipped.
+#[test]
+fn a_server_failing_for_seconds_at_the_start_plays_the_first_song() {
+    let (a, b) = (music(4.0, 66), music(2.0, 67));
+    let songs: [(&str, &[i16]); 2] = [("a", &a), ("b", &b)];
+    let extra = Extra::default();
+    *extra.server.refusing.lock() = Some((502, 5_000_000_000));
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+    rig.engine.play();
+    assert!(rig.wait_for(20, Rig::ended), "{:?}", rig.events.lock());
+    assert_eq!(failures(&rig), (vec![], vec![]), "nothing failed");
+    refused_with_gaps(&rig, "a", &[1_000, 2_000], "asked over 1 + 2 s, served at the next ask");
+    let heard = rig.heard.lock();
+    assert!(heard.len() == a.len() + b.len() && heard[..a.len()] == a[..] && heard[a.len()..] == b[..], "a from its start, then b: {} samples", heard.len());
+}
+
+/// A song cut short by a server failing for good, the last in the queue: playback stops there, and play,
+/// once the server serves again, plays it from its start.
+#[test]
+fn play_after_a_song_failed_part_way_plays_it_from_its_start() {
+    let a = music(20.0, 69);
+    let songs: [(&str, &[i16]); 1] = [("a", &a)];
+    let extra = Extra::default();
+    *extra.server.outage.lock() = Some(("a".into(), 44 + 6 * RATE as u64 * 4, 502, Duration::from_secs(3_600)));
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+    rig.engine.play();
+    assert!(rig.wait_for(20, |r| failures(r).1.len() == 1), "{:?}", rig.events.lock());
+    assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused), "{:?}", rig.engine.status());
+    let left = rig.heard.lock().len();
+    *rig.server.refusing.lock() = None;
+    rig.engine.play();
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() > left + RATE as usize * 2), "{:?}", rig.events.lock());
+    let heard = rig.heard.lock();
+    assert!(heard[left..left + RATE as usize * 2] == a[..RATE as usize * 2], "a again from its start, after {} ms heard", left * 500 / RATE as usize);
+}
+
+/// A song whose connection drops a fifth of the way while the server fails with a 502 for five seconds (a
+/// gateway restarting): it waits for the server, without skipping, and is heard to its end, though it
+/// was opened because the song before it failed.
+#[test]
+fn a_song_cut_by_a_server_failing_for_seconds_is_heard_to_its_end() {
+    let a = music(30.0, 68);
+    let songs: [(&str, &[i16]); 2] = [("x", &a), ("a", &a)];
+    let extra = Extra::default();
+    extra.server.gone.lock().push("x".into());
+    *extra.server.outage.lock() = Some(("a".into(), 44 + 6 * RATE as u64 * 4, 502, Duration::from_secs(5)));
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+    rig.engine.play();
+    assert!(rig.wait_for(40, Rig::ended), "{:?}", rig.events.lock());
+    assert_eq!(failures(&rig), (vec!["x".to_string()], vec![]), "only x failed");
+    refused_with_gaps(&rig, "a", &[1_000, 2_000], "asked again over 1 + 2 s, served at the next ask");
+    assert!(*rig.heard.lock() == a, "a whole: {} of {} samples", rig.heard.lock().len(), a.len());
+}
+
+/// A song whose first third the stream cache holds, opened because the song before it failed, while the
+/// server fails with a 502 for five seconds: the rest is waited for over seconds, and it is heard whole.
+#[test]
+fn a_partly_cached_song_waits_for_a_server_failing_for_seconds() {
+    let a = music(30.0, 70);
+    let songs: [(&str, &[i16]); 2] = [("x", &a), ("a", &a)];
+    let dir = nori_testdir::TempDir::new("partly-cached");
+    let store = Store::open(dir.path(), 64 << 20).unwrap();
+    let file = wav(&a);
+    let mut entry = store.writer("a:0").unwrap();
+    assert!(entry.write(0, &file[..44 + 10 * RATE as usize * 4]));
+    entry.leave();
+    let extra = Extra { store: Some(store), ..Extra::default() };
+    extra.server.gone.lock().push("x".into());
+    *extra.server.refusing.lock() = Some((502, 5_000_000_000));
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+    rig.engine.play();
+    assert!(rig.wait_for(40, Rig::ended), "{:?}", rig.events.lock());
+    assert_eq!(failures(&rig), (vec!["x".to_string()], vec![]), "only x failed");
+    refused_with_gaps(&rig, "a", &[1_000, 2_000], "asked over 1 + 2 s, served at the next ask");
+    assert!(*rig.heard.lock() == a, "a whole: {} of {} samples", rig.heard.lock().len(), a.len());
 }
 
 #[test]
