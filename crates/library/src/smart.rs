@@ -564,7 +564,7 @@ impl Compiler<'_> {
                         };
                         format!("i.id {}IN (SELECT value FROM json_each(?{n}))", if yes { "" } else { "NOT " })
                     }
-                    ExcludedFromMixes => format!("i.id {}IN (SELECT song_id FROM mix_excluded WHERE server=sid())", if yes { "" } else { "NOT " }),
+                    ExcludedFromMixes => format!("i.id {}IN (SELECT song_id FROM mix_excluded WHERE server=i.server)", if yes { "" } else { "NOT " }),
                     // Written exactly like the partial index on starred songs.
                     _ if yes => format!("{x}=1"),
                     _ => format!("coalesce({x},0)<>1"),
@@ -582,9 +582,10 @@ fn song(c: &Connection, rowid: i64) -> rusqlite::Result<Option<Song>> {
 }
 
 /// CROSS JOIN pins the join order: without ANALYZE data the planner would still start from the index.
+/// The plays are those of the songs' own rows: a group's are its members'.
 pub fn tables(root: &Node) -> &'static str {
     if root.needs_stats() {
-        "FROM song_stats s CROSS JOIN items i ON s.server=sid() AND i.server=sid() AND i.kind=2 AND i.id=s.song_id"
+        concat!("FROM song_stats s CROSS JOIN items i ON s.server ", db::in_mixes!(), " AND i.server=s.server AND i.kind=2 AND i.id=s.song_id")
     } else {
         "FROM items i LEFT JOIN song_stats s ON s.server=i.server AND s.song_id=i.id"
     }

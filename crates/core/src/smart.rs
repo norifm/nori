@@ -267,6 +267,24 @@ pub(crate) mod tests {
         assert_eq!(core.smart_list().unwrap().len(), 1);
     }
 
+    /// A group has no songs of its own: its smart playlists read its members' plays and exclusions.
+    #[test]
+    fn a_groups_rules_read_its_members_plays_and_exclusions() {
+        let dir = nori_testdir::TempDir::new("smart-group");
+        let path = dir.join("nori.db").to_string_lossy().into_owned();
+        let member = Core::new(path.clone(), "a1".into(), Default::default()).unwrap();
+        let songs = [song("dogs", "Dogs", "Pink Floyd", "Animals", "Progressive Rock", 1977), song("pigs", "Pigs", "Pink Floyd", "Animals", "Progressive Rock", 1977)];
+        db::index(&mut member.db.lock(), &[], &[], &songs).unwrap();
+        listen(&member, &songs[0], NOW - DAY);
+        member.mix_excluded_set(ItemKey::own("pigs"), true).unwrap();
+        let group = Core::new(path, "g".into(), Default::default()).unwrap();
+        db::source_read(&group.db.lock(), "a1", true).unwrap();
+        let flag = |field: &str, op: &str| json!({ "match": { "rules": [{ "field": field, "op": op }] } }).to_string();
+        assert_eq!(eval(&group, &one("lastPlayed", "withinDays", json!(7)), &[]), ["dogs"]);
+        assert_eq!(eval(&group, &flag("excludedFromMixes", "isTrue"), &[]), ["pigs"]);
+        assert_eq!(eval(&group, &flag("excludedFromMixes", "isFalse"), &[]), ["dogs"]);
+    }
+
     #[test]
     fn played_rules_scan_stats_first() {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
