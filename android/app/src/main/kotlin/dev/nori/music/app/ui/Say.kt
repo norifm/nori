@@ -11,6 +11,7 @@ import dev.nori.music.ffi.automix.BeatFailure
 import dev.nori.music.ffi.backup.BackupException
 import dev.nori.music.ffi.backup.RestoreWarning
 import dev.nori.music.ffi.model.CoreException
+import dev.nori.music.ffi.model.PlaybackError
 import dev.nori.music.ffi.model.SmartProblem
 import dev.nori.music.ffi.plugins.MenuException
 import dev.nori.music.ffi.plugins.PluginReturn
@@ -951,6 +952,17 @@ class Say(private val r: Resources) {
     val upNext: String get() = r.getString(R.string.up_next)
     /** The now playing bar's second line: what went wrong, else the artist, else (a station) "Radio". */
     fun barLine(error: String?, artist: String?): String = error ?: artist ?: radio
+    /** Why the music stopped, from the core's kind. */
+    fun playbackError(kind: PlaybackError): String = r.getString(
+        when (kind) {
+            PlaybackError.OUTPUT -> R.string.playback_error_output
+            PlaybackError.NETWORK -> R.string.playback_error_network
+            PlaybackError.SOURCE -> R.string.playback_error_source
+            PlaybackError.AUDIO -> R.string.playback_error_audio
+            PlaybackError.MISSING_FILE -> R.string.playback_error_missing_file
+            PlaybackError.OTHER -> R.string.playback_error_other
+        },
+    )
     fun playingThrough(output: String): String = r.getString(R.string.said_playing_through, output)
 
     /** The sleep timer under the seek bar: "Sleep · end of track", or the minutes left rounded up, never fewer than one. */

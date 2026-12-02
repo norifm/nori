@@ -95,7 +95,7 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                 st.order.drop(st.order.indexOf(st.index) + 1).take(8).let { up ->
                     """"upNext":"${up.joinToString(" ") { st.queue.getOrNull(it)?.id ?: "?" }}","upNextQueued":"${up.joinToString(" ") { if (it in st.queued) "1" else "0" }}","shuffle":${st.shuffle},"repeat":"${st.repeat}","""
                 } +
-                """"error":"${st.error.orEmpty()}","bridging":${st.bridging},"parkedId":"${dev.nori.music.Nori.get(context).session.playlistBridgeState().parked?.id.orEmpty()}","songId":"${dev.nori.music.Nori.get(context).session.playlistBridgeState().current?.id.orEmpty()}","eq":${p.eqEnabled},"limiter":${p.limiter},"hiRes":${p.hiRes},""" +
+                """"error":"${st.error?.name.orEmpty()}","bridging":${st.bridging},"parkedId":"${dev.nori.music.Nori.get(context).session.playlistBridgeState().parked?.id.orEmpty()}","songId":"${dev.nori.music.Nori.get(context).session.playlistBridgeState().current?.id.orEmpty()}","eq":${p.eqEnabled},"limiter":${p.limiter},"hiRes":${p.hiRes},""" +
                 """"dspActive":${dev.nori.music.playback.Equalizer.inChain},"gainReductionDb":${dev.nori.music.playback.Equalizer.meterDb},"compressionDb":${dev.nori.music.playback.Equalizer.compressionDb},"soundBypass":${p.soundBypass},""" +
                 """"output":"${settings.currentOutput.value}","offload":${p.offload},"offloadWanted":${dev.nori.music.playback.PlaybackService.offloadWanted},"autoMix":"${p.autoMix}","theme":"${p.theme}",""" +
                 """"autoFill":"${p.autoFill?.name?.lowercase() ?: "off"}","scrobble":${p.servers.firstOrNull { it.id == p.activeServerId }?.scrobbleOff == false},"lyricsOnline":${p.lyricsOnline},""" +

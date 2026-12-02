@@ -57,7 +57,8 @@ data class PlayerState(
     val shuffle: Boolean = false,
     val repeat: Repeat = Repeat.OFF,
     val durationMs: Long = 0,
-    val error: String? = null,
+    /** Why the music stopped, the core's kind; the page says it in its words. */
+    val error: dev.nori.music.ffi.model.PlaybackError? = null,
     /** The sleep timer (the core's); a time is on elapsedRealtime's clock. */
     val sleep: dev.nori.music.ffi.queue.Sleep = dev.nori.music.ffi.queue.Sleep.Off,
     /**
@@ -418,19 +419,17 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // The platform only sorts its error into the core's kinds (media3's audio output codes are the
-            // 5000s), and says it in its own words, not the exception's.
+            // The core's kind, from the code RustPlayer gave it (stoppedByItself; media3's audio output
+            // codes are the 5000s); the page says it in its words, not the exception's.
             val kind = when {
                 error.errorCode in 5000 until 6000 -> dev.nori.music.ffi.model.PlaybackError.OUTPUT
+                error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> dev.nori.music.ffi.model.PlaybackError.MISSING_FILE
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> dev.nori.music.ffi.model.PlaybackError.SOURCE
+                error.errorCode in 3000 until 5000 -> dev.nori.music.ffi.model.PlaybackError.AUDIO
                 error.isNetworkish() -> dev.nori.music.ffi.model.PlaybackError.NETWORK
                 else -> dev.nori.music.ffi.model.PlaybackError.OTHER
             }
-            val said = when (kind) {
-                dev.nori.music.ffi.model.PlaybackError.OUTPUT -> R.string.playback_error_output
-                dev.nori.music.ffi.model.PlaybackError.NETWORK -> R.string.playback_error_network
-                else -> R.string.playback_error_other
-            }
-            _state.value = _state.value.copy(error = context.getString(said))
+            _state.value = _state.value.copy(error = kind)
         }
     }
 

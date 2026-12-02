@@ -54,7 +54,8 @@ function playbackFailed(error: unknown): string {
     case "network": return serverUnreachable();
     case "audio": return t("This track’s audio format is unsupported or the file is damaged.");
     case "missingFile": return t("This track couldn’t be found.");
-    case "source": return e.detail || t("Couldn’t read this track.");
+    case "source": return t("Couldn’t read this track.");
+    case "other": return t("Couldn’t play this track.");
     case "api":
       if (e.apiCode === 70) return t("This track couldn’t be found.");
       break;

@@ -25,7 +25,7 @@ class TestBridge : BroadcastReceiver() {
         val st = nori.player.state.value
         return """{"route":"background","playing":${st.playing},"title":"${st.current?.title.orEmpty().replace("\"", "'")}",""" +
             """"artist":"${st.current?.artist.orEmpty().replace("\"", "'")}","positionMs":${nori.player.positionMs},""" +
-            """"durationMs":${st.durationMs},"queue":${st.queue.size},"index":${st.index},"error":"${st.error.orEmpty()}",""" +
+            """"durationMs":${st.durationMs},"queue":${st.queue.size},"index":${st.index},"error":"${st.error?.name.orEmpty()}",""" +
             """"dspActive":${dev.nori.music.playback.Equalizer.inChain},""" +
             """"gainReductionDb":${dev.nori.music.playback.Equalizer.meterDb},"compressionDb":${dev.nori.music.playback.Equalizer.compressionDb},""" +
             """"offloadWanted":${dev.nori.music.playback.PlaybackService.offloadWanted},""" +

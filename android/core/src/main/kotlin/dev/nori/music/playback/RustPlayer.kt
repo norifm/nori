@@ -855,12 +855,16 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         nori.session.sleepStopped()
         // After a run of songs that would not play (not the sleep timer's end of a song, which leaves no
         // failure behind): the player's error, as ExoPlayer's is, so the page says why the music stopped.
-        // The words are the core's (PlayerConnection reads the kind from the code); play prepares again.
+        // A code of its own for each of the core's kinds (PlayerConnection reads the kind back from it); a
+        // server's refusal is not media3's bad HTTP status, which counts as the network's. Play prepares again.
         nori.session.queueLastError()?.let { kind ->
             val code = when (kind) {
                 dev.nori.music.ffi.model.PlaybackError.NETWORK -> PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                 dev.nori.music.ffi.model.PlaybackError.OUTPUT -> PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
-                else -> PlaybackException.ERROR_CODE_DECODING_FAILED
+                dev.nori.music.ffi.model.PlaybackError.SOURCE -> PlaybackException.ERROR_CODE_IO_NO_PERMISSION
+                dev.nori.music.ffi.model.PlaybackError.MISSING_FILE -> PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
+                dev.nori.music.ffi.model.PlaybackError.AUDIO -> PlaybackException.ERROR_CODE_DECODING_FAILED
+                dev.nori.music.ffi.model.PlaybackError.OTHER -> PlaybackException.ERROR_CODE_UNSPECIFIED
             }
             error = PlaybackException(lastError ?: "a song would not play", null, code)
             if (kind == dev.nori.music.ffi.model.PlaybackError.NETWORK) watchNetwork()

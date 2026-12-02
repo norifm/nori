@@ -570,6 +570,12 @@
     <string name="nothing_playing">Nothing playing</string>
     <string name="bridging">Playing downloads until you’re online</string>
     <string name="waiting_for_server">Waiting for the server…</string>
+    <string name="playback_error_output">The audio output would not open</string>
+    <string name="playback_error_network">The server could not be reached</string>
+    <string name="playback_error_source">The server would not send this song</string>
+    <string name="playback_error_audio">This song\'s audio is unsupported or damaged</string>
+    <string name="playback_error_missing_file">The song file is missing</string>
+    <string name="playback_error_other">This song would not play</string>
     <string name="up_next">Playing next</string>
     <string name="sleep_end_of_track">Sleep · end of track</string>
     <string name="sleep_minutes">Sleep · %1$d min</string>

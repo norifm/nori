@@ -239,6 +239,7 @@ enum Say {
         case NORI_PLAYBACK_SOURCE: return L("Could not read this song from its source.")
         case NORI_PLAYBACK_AUDIO: return L("This song’s audio is unsupported or damaged.")
         case NORI_PLAYBACK_MISSING: return L("This song could not be found.")
+        case NORI_PLAYBACK_OTHER: fallthrough
         default: return L("This song could not be played.")
         }
     }

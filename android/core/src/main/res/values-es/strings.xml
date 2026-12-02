@@ -46,9 +46,6 @@
     <string name="downloads_nothing">Nada descargando</string>
     <string name="eta_seconds">%1$d s izquierda</string>
     <string name="eta_clock">%1$s izquierda</string>
-    <string name="playback_error_network">El servidor no pudo ser alcanzado</string>
-    <string name="playback_error_output">La salida de audio no se abriría</string>
-    <string name="playback_error_other">Esta canción no tocaría.</string>
     <string name="radio_artist">Radio</string>
     <string name="jam_sub">Jam · %1$s</string>
     <string name="dac_unnamed">USB DAC</string>

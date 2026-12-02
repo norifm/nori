@@ -57,9 +57,6 @@
     <string name="eta_clock">%1$s left</string>
 
     <!-- The player. -->
-    <string name="playback_error_network">The server could not be reached</string>
-    <string name="playback_error_output">The audio output would not open</string>
-    <string name="playback_error_other">This song would not play</string>
     <string name="radio_artist">Radio</string>
     <!-- Under a jam's song in the notification: whose jam it is. -->
     <string name="jam_sub">Jam · %1$s</string>

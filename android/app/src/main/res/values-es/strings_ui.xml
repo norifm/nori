@@ -549,6 +549,12 @@
     <string name="nothing_playing">No hay nada sonando</string>
     <string name="bridging">Reproduciendo descargas hasta que vuelvas a tener conexión</string>
     <string name="waiting_for_server">Esperando al servidor...</string>
+    <string name="playback_error_output">La salida de audio no se abriría</string>
+    <string name="playback_error_network">El servidor no pudo ser alcanzado</string>
+    <string name="playback_error_source">El servidor no envió esta canción</string>
+    <string name="playback_error_audio">El audio de esta canción no es compatible o está dañado</string>
+    <string name="playback_error_missing_file">Falta el archivo de la canción</string>
+    <string name="playback_error_other">Esta canción no tocaría.</string>
     <string name="up_next">A continuación</string>
     <string name="sleep_end_of_track">Apagado · al final de la canción</string>
     <string name="sleep_minutes">Dormir · %1$d min</string>

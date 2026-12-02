@@ -60,9 +60,6 @@
     <string name="downloads_nothing">Brak trwających pobrań</string>
     <string name="eta_seconds">Pozostało %1$d s</string>
     <string name="eta_clock">Pozostało: %1$s</string>
-    <string name="playback_error_network">Brak połączenia z serwerem</string>
-    <string name="playback_error_output">Nie udało się otworzyć wyjścia audio</string>
-    <string name="playback_error_other">Nie udało się odtworzyć utworu</string>
     <string name="radio_artist">Radio</string>
     <string name="jam_sub">Wspólne słuchanie · %1$s</string>
     <string name="dac_unnamed">USB DAC</string>

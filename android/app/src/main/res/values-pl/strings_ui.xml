@@ -567,6 +567,12 @@
     <string name="nothing_playing">Nic nie gra</string>
     <string name="bridging">Odtwarzanie pobranych utworów do powrotu połączenia</string>
     <string name="waiting_for_server">Oczekiwanie na serwer…</string>
+    <string name="playback_error_output">Nie udało się otworzyć wyjścia audio</string>
+    <string name="playback_error_network">Brak połączenia z serwerem</string>
+    <string name="playback_error_source">Serwer nie wysłał tego utworu</string>
+    <string name="playback_error_audio">Dźwięk tego utworu jest nieobsługiwany lub uszkodzony</string>
+    <string name="playback_error_missing_file">Brak pliku utworu</string>
+    <string name="playback_error_other">Nie udało się odtworzyć utworu</string>
     <string name="up_next">Następny w kolejce</string>
     <string name="sleep_end_of_track">Wyłącznik · koniec utworu</string>
     <string name="sleep_minutes">Wyłącznik · %1$d min</string>
