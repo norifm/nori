@@ -3045,9 +3045,11 @@ impl App {
         nori_core::settings::source_profile(prefs.servers, prefs.active_server_id, source.clone())
     }
 
-    /// What the profile's source `source` is called (None: the profile's own): its saved profile's name.
+    /// What the profile's source `source` is called (None: the profile's own): as a member of the group in use.
     fn source_name(&self, source: &Option<String>) -> String {
-        self.source_profile(source).map(|p| words::profile_label(&p, self.kinds())).unwrap_or_default()
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        let members = prefs.active_server().map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone())).unwrap_or_default();
+        self.source_profile(source).map(|p| words::member_label(&members, &p, self.kinds())).unwrap_or_default()
     }
 
     /// Re-applies the find filter to every list.

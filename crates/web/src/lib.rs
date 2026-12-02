@@ -247,16 +247,20 @@ impl Nori {
     }
 
     /// The saved profiles and groups in their order, as `{ picks, icons, list: [{ id, kind, label, user,
-    /// host, icon, letter, on, members }] }`, `members` a group's members' names.
+    /// host, icon, letter, on, members }] }`, `members` the members a group's line names as `{ label, kind }`
+    /// (`group_line`; null: none, they are its name), each called as among them (`member_label`; empty: its
+    /// kind names it).
     pub fn profiles(&self) -> String {
-        use nori_core::settings::{group_members, profile_icons};
+        use nori_core::settings::{group_line, member_label, profile_icons};
         let prefs = self.app.settings.current().unwrap_or_default();
         let list: Vec<Value> = prefs
             .servers
             .iter()
             .map(|p| {
                 let mut row = profile_row(p, &prefs.active_server_id);
-                row["members"] = group_members(prefs.servers.clone(), p.clone()).iter().map(|m| nori_core::settings::label(&m.name, &m.url)).collect::<Vec<_>>().into();
+                row["members"] = group_line(prefs.servers.clone(), p.clone())
+                    .map(|line| line.iter().map(|m| json!({ "label": member_label(line.clone(), m.clone()), "kind": m.kind.id() })).collect::<Vec<_>>())
+                    .into();
                 row
             })
             .collect();

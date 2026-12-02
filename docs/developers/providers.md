@@ -195,7 +195,12 @@ here are not indexed or synced. They go with the profile when it is removed, and
 A group plays from several saved profiles, its members, and browses them as one library. It is a saved
 profile of its own kind (`ServerKind::Group`), with a name and an icon picked as any profile's, and
 `SavedServer::members` lists its members in order (`settings::group_members`). The profile lists show
-groups beside the profiles, and every member stays a profile that opens on its own.
+groups beside the profiles, and every member stays a profile that opens on its own. Wherever a member
+stands for its music (the line under a group, the source an item names), it is called among its group's
+members by `settings::member_label`: its name, else its account (`admin@host` where another member has
+the same account), else its server; a client names one with none of these by its provider. The line
+under a group lists the members `settings::group_line` gives, none when they are already its name (a
+1.2.1 merged profile without a name becomes a group named by its members), and the line is left out.
 
 - Settings → Profiles ends with New group (`SettingsAction::NewGroup`): its name is asked, and the group is
   made empty (`settings::group_new`). A group's Edit lists its members, each moved or taken out
@@ -232,7 +237,7 @@ group's own core, where `Client::in_source` refuses it, so no member is written 
 ### From 1.2.1
 
 In 1.2.1 a profile merged others in as its sources (a stored `sources` list). Such a profile loads as a
-group named and marked as it was, holding it and then its sources, before it in the list and in use where
+group named and marked as it was (one without a name of its own is named by its members' labels), holding it and then its sources, before it in the list and in use where
 it was (`settings::grouped`); the profile stands alone again. The settings store writes this at once and
 moves the profile's saved queue and place, nori's own playlists and recent searches to the group's rows
 (`db::rows_grouped`), each of its own songs there now naming it as its source. A playlist pinned by its id

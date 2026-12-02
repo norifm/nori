@@ -56,9 +56,15 @@ pub fn profile_label(sv: &nori_core::settings::SavedServer, kinds: &nori_core::p
     Some(nori_core::settings::label(&sv.name, &sv.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_of(kinds, &sv.kind).name)
 }
 
-/// What the profile's source `source` is called (None: the profile's own).
+/// What `member` is called among `members`, its group's (the core's `member_label`), else its provider's name.
+pub fn member_label(members: &[nori_core::settings::SavedServer], member: &nori_core::settings::SavedServer, kinds: &nori_core::providers::Kinds) -> String {
+    Some(nori_core::settings::member_label(members.to_vec(), member.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_of(kinds, &member.kind).name)
+}
+
+/// What the profile's source `source` is called (None: the profile's own): as a member of the group in use.
 pub fn source_name(prefs: &nori_core::settings::StoredPrefs, kinds: &nori_core::providers::Kinds, source: &Option<String>) -> String {
-    nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), source.clone()).map(|sv| profile_label(&sv, kinds)).unwrap_or_default()
+    let members = prefs.active_server().map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone())).unwrap_or_default();
+    nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), source.clone()).map(|sv| member_label(&members, &sv, kinds)).unwrap_or_default()
 }
 
 /// A row's tag for the profile's source `source` (None: the profile's own): its profile's letter.

@@ -726,12 +726,12 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
 
     private fun words(sv: SavedServer) = providerWords(res, sv.kind, (sv.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.let { f.pluginNames[it.id] })
 
-    /** The line under a profile: who signs in (a group's members), and what is special about it. */
+    /** The line under a profile: who signs in (a group's members, unless they are its name), and what is special about it. */
     private fun serverDetail(sv: SavedServer): String {
-        val members = dev.nori.music.ffi.settings.groupMembers(p.servers, sv)
-        val who = if (sv.kind == dev.nori.music.ffi.settings.ServerKind.Group) members.joinToString(", ") { serverLabel(it) } else sv.user
+        val who = if (sv.kind != dev.nori.music.ffi.settings.ServerKind.Group) sv.user
+        else dev.nori.music.ffi.settings.groupLine(p.servers, sv)?.let { ms -> ms.joinToString(", ") { memberName(ms, it, f.pluginNames) } }
         val parts = mutableListOf<String>()
-        who.ifEmpty { words(sv).noUser }.takeIf { it.isNotEmpty() }?.let { parts += it }
+        who?.ifEmpty { words(sv).noUser }?.takeIf { it.isNotEmpty() }?.let { parts += it }
         if (sv.wifiOnly) parts += str(R.string.settings_server_wifi_only)
         if (sv.altUrl.isNotBlank()) parts += str(R.string.settings_server_second_address)
         return parts.joinToString(str(R.string.settings_server_separator))

@@ -1592,16 +1592,14 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             let active = sv.id == p.active_server_id;
             let words = text::provider_of(kinds, &sv.kind);
             let members = nori_core::settings::group_members(p.servers.clone(), sv.clone());
-            // Who signs in; a group's members.
+            // Who signs in; a group's members, unless they are its name.
             let who = match sv.is_group() {
-                true => members.iter().map(|s| profile_name(p, kinds, &s.id)).collect::<Vec<_>>().join(", "),
-                false => sv.user.clone(),
+                true => nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| line.iter().map(|s| text::member_label(&line, s, kinds)).collect::<Vec<_>>().join(", ")),
+                false => Some(sv.user.clone()),
             };
-            let who = if who.is_empty() { words.no_user.to_string() } else { who };
+            let who = who.map(|w| if w.is_empty() { words.no_user.to_string() } else { w });
             let mut parts: Vec<String> = Vec::new();
-            if !who.is_empty() {
-                parts.push(who);
-            }
+            parts.extend(who.filter(|w| !w.is_empty()));
             parts.push(if active { tr("in use") } else { tr("not in use") }.to_string());
             if sv.wifi_only {
                 parts.push(tr("Wi-Fi only").to_string());
@@ -1618,9 +1616,12 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 let takes = if active { f.rules.scrobbles } else { kinds.rules_of(sv.clone(), false).scrobbles };
                 Scrobbling { itself: takes.then(|| (words.name.clone(), !sv.scrobble_off)), accounts: sv.scrobblers.clone() }
             });
-            let members = (movable && sv.is_group()).then(|| Members {
-                members: members.iter().map(|s| (s.id.clone(), profile_name(p, kinds, &s.id))).collect(),
-                offered: nori_core::providers::members_offered(p.servers.clone(), sv.clone()).into_iter().map(|s| (s.id.clone(), profile_name(p, kinds, &s.id))).collect(),
+            let members = (movable && sv.is_group()).then(|| {
+                let offered = nori_core::providers::members_offered(p.servers.clone(), sv.clone());
+                Members {
+                    members: members.iter().map(|s| (s.id.clone(), text::member_label(&members, s, kinds))).collect(),
+                    offered: offered.iter().map(|s| (s.id.clone(), text::member_label(&offered, s, kinds))).collect(),
+                }
             });
             // A group keeps no scrobbling of its own: its members' plays go to theirs.
             let scrobbling = scrobbling.filter(|_| !sv.is_group());

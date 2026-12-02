@@ -1623,7 +1623,7 @@ pub fn group_of_merged(id: &str) -> String {
 }
 
 /// Each profile that merged others in as its sources (1.2.1, `merges`) as a group named and marked as
-/// it was, before it in the list, holding it and then its sources; the profile stands alone again. The
+/// it was (one without a name of its own named by its members, [`member_label`]), before it in the list, holding it and then its sources; the profile stands alone again. The
 /// group is in use where the profile was.
 fn grouped(p: &mut StoredPrefs, merges: &[(String, Vec<String>)]) {
     for (id, sources) in merges {
@@ -1633,8 +1633,14 @@ fn grouped(p: &mut StoredPrefs, merges: &[(String, Vec<String>)]) {
             continue;
         }
         let profile = &p.servers[at];
-        let name = if profile.name.trim().is_empty() { label(&profile.name, &profile.url) } else { profile.name.clone() };
-        let members = std::iter::once(id.clone()).chain(sources.iter().filter(|s| p.servers.iter().any(|x| x.id == **s)).cloned()).collect();
+        let members: Vec<String> = std::iter::once(id.clone()).chain(sources.iter().filter(|s| p.servers.iter().any(|x| x.id == **s)).cloned()).collect();
+        let name = match profile.name.trim().is_empty() {
+            true => {
+                let saved: Vec<SavedServer> = members.iter().filter_map(|m| p.servers.iter().find(|s| s.id == *m).cloned()).collect();
+                saved.iter().map(|s| member_label_in(&saved, s)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(", ")
+            }
+            false => profile.name.clone(),
+        };
         let group = SavedServer { id: group_id.clone(), kind: ServerKind::Group, name, icon: profile.icon, members, ..SavedServer::default() };
         p.servers.insert(at, group);
         if p.active_server_id == *id {
@@ -2387,6 +2393,17 @@ pub fn group_members(servers: Vec<SavedServer>, group: SavedServer) -> Vec<Saved
     found
 }
 
+/// The members the line under group `group` names, each as [`member_label`] calls it: its members
+/// ([`group_members`]); None when they are what the group is called (a 1.2.1 group without a name of its
+/// own, named by its members), so the line would only repeat its name.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn group_line(servers: Vec<SavedServer>, group: SavedServer) -> Option<Vec<SavedServer>> {
+    let members = group_members(servers, group.clone());
+    let called: Vec<String> = members.iter().map(|m| member_label_in(&members, m)).collect();
+    let named = !called.is_empty() && called.iter().all(|c| !c.is_empty()) && called.join(", ") == group.name.trim();
+    (!named).then_some(members)
+}
+
 /// A new group named `name`, holding the saved profiles `members` in that order, its icon its name's
 /// letter.
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -2536,6 +2553,25 @@ pub fn profile_scrobbler_removed(mut profile: SavedServer, id: String) -> SavedS
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn server_label(name: String, url: String) -> String {
     label(&name, &url)
+}
+
+/// What saved profile `member` is called among `members`, its group's ([`group_members`]; the profile an
+/// item comes from among those of the group in use): its name; else who signs in, with its server's
+/// address where another of them has that account too; else its server's address. Empty when it has
+/// none of them: its provider names it.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn member_label(members: Vec<SavedServer>, member: SavedServer) -> String {
+    member_label_in(&members, &member)
+}
+
+fn member_label_in(members: &[SavedServer], m: &SavedServer) -> String {
+    let user = m.user.trim();
+    if !m.name.trim().is_empty() || user.is_empty() {
+        return label(&m.name, &m.url);
+    }
+    let host = label("", &m.url);
+    let shared = members.iter().any(|o| o.id != m.id && o.name.trim().is_empty() && o.user.trim() == user);
+    if shared && !host.is_empty() { format!("{user}@{host}") } else { user.to_string() }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -3174,6 +3210,51 @@ mod tests {
         assert!(!merged(&save(&p)));
         let elsewhere = load(&raw(&[("servers", t(&stored)), ("activeServerId", t("c3"))]));
         assert_eq!(elsewhere.active_server_id, "c3", "another profile in use stays in use");
+    }
+
+    /// A merged profile without a name of its own (1.2.1) loads as a group named by its members.
+    #[test]
+    fn a_merged_profile_without_a_name_is_named_by_its_members() {
+        let stored = serde_json::json!([
+            {"id": "a1", "kind": "subsonic", "url": "http://10.0.2.2:4533", "user": "admin", "sources": ["b2", "c3"]},
+            {"id": "b2", "kind": "subsonic", "url": "http://10.0.2.2:4533", "user": "bob"},
+            {"id": "c3", "kind": "local"},
+        ]).to_string();
+        let p = load(&raw(&[("servers", t(&stored)), ("activeServerId", t("a1"))]));
+        assert_eq!(p.servers[0].name, "admin, bob", "a member its provider names is left out");
+    }
+
+    /// A group's member is called by its name, else by who signs in (with its server where another
+    /// member has that account too), else by its server; nothing when it has none of them, for its
+    /// provider to name it.
+    #[test]
+    fn a_member_is_called_by_its_account() {
+        let profile = |id: &str, name: &str, url: &str, user: &str| SavedServer { id: id.into(), name: name.into(), url: url.into(), user: user.into(), ..SavedServer::default() };
+        let members = vec![
+            profile("a", "", "http://10.0.2.2:4533", "admin"),
+            profile("b", "", "http://10.0.2.2:4533", "bob"),
+            profile("c", "", "https://music.example/rest", "admin"),
+            profile("d", "Home", "http://10.0.2.2:4533", "admin"),
+            profile("e", "", "https://other.example", ""),
+            SavedServer { id: "f".into(), kind: ServerKind::Local, ..SavedServer::default() },
+        ];
+        let called: Vec<String> = members.iter().map(|s| member_label(members.clone(), s.clone())).collect();
+        assert_eq!(called, ["admin@10.0.2.2:4533", "bob", "admin@music.example", "Home", "other.example", ""]);
+        assert_eq!(member_label(members[..2].to_vec(), members[0].clone()), "admin", "no other member has that account");
+    }
+
+    /// A group's line names its members, unless they are what it is called: a 1.2.1 group named by them.
+    #[test]
+    fn a_group_named_by_its_members_has_no_line() {
+        let account = |id: &str, user: &str| SavedServer { id: id.into(), url: "http://10.0.2.2:4533".into(), user: user.into(), ..SavedServer::default() };
+        let local = SavedServer { id: "l".into(), kind: ServerKind::Local, ..SavedServer::default() };
+        let servers = vec![account("a", "admin"), account("b", "bob"), local];
+        let group = |name: &str, members: &[&str]| SavedServer { id: "g".into(), kind: ServerKind::Group, name: name.into(), members: members.iter().map(|m| m.to_string()).collect(), ..SavedServer::default() };
+        let line = |g: SavedServer| group_line(servers.clone(), g).map(|ms| ms.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
+        assert_eq!(line(group("admin, bob", &["a", "b"])), None);
+        assert_eq!(line(group("Home", &["a", "b"])), Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(line(group("admin, bob", &["a", "b", "l"])), Some(vec!["a".to_string(), "b".to_string(), "l".to_string()]), "its provider names a member the name leaves out");
+        assert_eq!(line(group("", &[])), Some(vec![]), "an empty group says so");
     }
 
     /// A profile's scrobbling accounts are kept; one of a kind nori doesn't have is left out.

@@ -167,9 +167,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyMap())
 
-    /** What each of [sourceProfiles] is called: its name or address, else its provider's name. */
-    val sourceNames: StateFlow<Map<String?, String>> = combine(sourceProfiles, nori.plugins.names) { profiles, names ->
-        profiles.mapValues { (_, p) -> sourceName(p, names) }
+    /** What each of [sourceProfiles] is called ([sourceName]). */
+    val sourceNames: StateFlow<Map<String?, String>> = combine(nori.settings.prefs, sourceProfiles, nori.plugins.names) { prefs, profiles, names ->
+        profiles.mapValues { (_, p) -> sourceName(prefs, p, names) }
     }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyMap())
 
     /** The settings in effect, with what enabled plugins override: what screens other than the settings wear and do. */
@@ -1185,6 +1185,14 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 }
 
-/** What saved profile [p] is called as a source: its name or address, else its provider's ([pluginNames] for a plugin's). */
-fun sourceName(p: SavedServer, pluginNames: Map<String, String>): String =
-    p.label.ifBlank { dev.nori.music.app.ui.say.provider(p.kind, (p.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.id?.let(pluginNames::get)).name }
+/** What saved profile [p] is called as a source of the profile in use ([memberName] among the group's members). */
+fun sourceName(prefs: StoredPrefs, p: SavedServer, pluginNames: Map<String, String>): String {
+    val members = prefs.servers.firstOrNull { it.id == prefs.activeServerId }?.let { dev.nori.music.ffi.settings.groupMembers(prefs.servers, it) }.orEmpty()
+    return memberName(members, p, pluginNames)
+}
+
+/** What [member] is called among [members], its group's (the core's `member_label`), else its provider's name ([pluginNames] for a plugin's). */
+fun memberName(members: List<SavedServer>, member: SavedServer, pluginNames: Map<String, String>): String =
+    dev.nori.music.ffi.settings.memberLabel(members, member).ifBlank {
+        dev.nori.music.app.ui.say.provider(member.kind, (member.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.id?.let(pluginNames::get)).name
+    }

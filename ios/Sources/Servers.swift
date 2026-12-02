@@ -132,7 +132,7 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         let cell = row(tableView, id: "server", style: .subtitle)
         let s = servers[indexPath.row]
         cell.textLabel?.text = s.label
-        cell.detailTextLabel?.text = s.waits ? Say.profileWaitsNoPlugins : s.group && s.members.isEmpty ? Say.groupEmpty : s.url
+        cell.detailTextLabel?.text = s.waits ? Say.profileWaitsNoPlugins : s.group && s.members.isEmpty ? Say.groupEmpty : s.url.isEmpty ? nil : s.url
         cell.accessoryType = s.active ? .checkmark : .none
         cell.tintColor = Theme.accent
         cell.imageView?.image = ProfileMark.image(s.icon, letter: s.letter, side: ProfileMark.side, group: s.group)

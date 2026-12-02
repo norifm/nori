@@ -1495,6 +1495,16 @@ pub fn profile_label(p: &nori_core::settings::SavedServer, kinds: &nori_core::pr
     Some(nori_core::settings::label(&p.name, &p.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_of(kinds, &p.kind).name)
 }
 
+/// What `member` is called among `members`, its group's (the core's `member_label`), else its provider's name.
+pub fn member_label(members: &[nori_core::settings::SavedServer], member: &nori_core::settings::SavedServer, kinds: &nori_core::providers::Kinds) -> String {
+    Some(nori_core::settings::member_label(members.to_vec(), member.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_of(kinds, &member.kind).name)
+}
+
+/// What a group's members are called, in its order, one after another.
+pub fn members_line(members: &[nori_core::settings::SavedServer], kinds: &nori_core::providers::Kinds) -> String {
+    members.iter().map(|m| member_label(members, m, kinds)).collect::<Vec<_>>().join(", ")
+}
+
 /// What a profile's icon is called on its picker: its provider's mark by the provider's name (`provider`), the
 /// letter by the picture that stands in its place when the profile has one.
 pub fn profile_icon_name(icon: nori_core::settings::ProfileIcon, provider: &str, picture: bool) -> String {

@@ -372,6 +372,9 @@ export const W = localized({
   addMember: "Add profile",
   removeFromGroup: "Remove from group",
   groupEmpty: "No profiles yet",
+  /** The members a group's line names (the core's `group_line`; null: none), each by what it is called among them (`member_label`), else by its kind. */
+  membersLine: (members: { label: string; kind: string }[] | null) =>
+    !members ? "" : members.length ? members.map((m) => m.label || (m.kind === "local" ? t("Local files") : t("OpenSubsonic"))).join(", ") : t("No profiles yet"),
   sourceSignIn: "Sign in to a new one",
   scrobblingNote: "Plays go to each one that's on, whatever this profile plays from",
   scrobbler: (kind: string) => ({ listenbrainz: "ListenBrainz", librefm: "Libre.fm", lastfm: "Last.fm" })[kind] ?? kind,

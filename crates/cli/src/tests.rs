@@ -3837,6 +3837,25 @@ fn a_profile_moves_with_k_and_j() {
     assert!(!draw(&mut a, 140, 40).contains("K J move"));
 }
 
+/// A group of two accounts on one server lists them by account, on its line and in its members' menu.
+#[test]
+fn a_groups_members_are_called_by_their_accounts() {
+    let account = |id: &str, user: &str| nori_core::settings::SavedServer { id: id.into(), url: "http://10.0.2.2:4533".into(), user: user.into(), ..Default::default() };
+    let group = nori_core::settings::SavedServer { id: "g".into(), name: "Home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["a".into(), "b".into()], ..Default::default() };
+    let mut a = App::new(StoredPrefs { servers: vec![group, account("a", "admin"), account("b", "bob")], active_server_id: "g".into(), ..StoredPrefs::default() });
+    a.go(View::Settings);
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
+    let s = draw(&mut a, 140, 40);
+    if let Some(dir) = std::env::var_os("NORI_TUI_DUMP") {
+        let _ = std::fs::write(std::path::Path::new(&dir).join("group-members.txt"), &s);
+    }
+    assert!(s.contains("admin, bob"), "{s}");
+    key(&mut a, KeyCode::Char('a'));
+    let menu = draw(&mut a, 140, 40);
+    assert!(menu.contains("Remove admin from the group") && menu.contains("Move up bob"), "{menu}");
+}
+
 /// The profiles list shows a group beside the profiles, its line its members; a group's `a` (hint `a
 /// members`) moves or takes out its members, adds a profile it lacks, or signs in to a new one; a profile has
 /// no members. New group asks a name and makes it.

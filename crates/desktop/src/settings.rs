@@ -627,16 +627,14 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let sv = p.servers.get(index as usize)?;
             let active = sv.id == p.active_server_id;
             let words = crate::words::provider_of(kinds, &sv.kind);
-            // Who signs in; a group's members.
+            // Who signs in; a group's members, unless they are its name.
             let who = match sv.is_group() {
-                true => nori_core::settings::group_members(p.servers.clone(), sv.clone()).iter().map(|s| words::profile_label(s, kinds)).collect::<Vec<_>>().join(", "),
-                false => sv.user.clone(),
+                true => nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| words::members_line(&line, kinds)),
+                false => Some(sv.user.clone()),
             };
-            let who = if who.is_empty() { words.no_user.to_string() } else { who };
+            let who = who.map(|w| if w.is_empty() { words.no_user.to_string() } else { w });
             let mut parts: Vec<String> = Vec::new();
-            if !who.is_empty() {
-                parts.push(who);
-            }
+            parts.extend(who.filter(|w| !w.is_empty()));
             if !sv.alt_url.trim().is_empty() {
                 parts.push(tr("second address").into());
             }
@@ -1644,10 +1642,12 @@ pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds) -> Vec<cra
             let (who, where_) = words::profile_lines(sv, kinds);
             let title = words::profile_label(sv, kinds);
             let mark = profile_mark(p, sv, &title);
-            let members = nori_core::settings::group_members(prefs.servers.clone(), sv.clone());
             let detail = match sv.is_group() {
-                true if members.is_empty() => tr("No profiles yet").to_string(),
-                true => members.iter().map(|s| words::profile_label(s, kinds)).collect::<Vec<_>>().join(", "),
+                true => match nori_core::settings::group_line(prefs.servers.clone(), sv.clone()) {
+                    Some(line) if line.is_empty() => tr("No profiles yet").to_string(),
+                    Some(line) => words::members_line(&line, kinds),
+                    None => String::new(),
+                },
                 false if who == title => where_,
                 false => who,
             };

@@ -232,8 +232,9 @@ pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_cha
                 let p = c.playlist;
                 let mut row = crate::pages::playlist_json(&p);
                 if several && !p.mixed {
+                    let members = prefs.active_server().map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone())).unwrap_or_default();
                     let name = nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), p.source)
-                        .map(|s| crate::account::label(&s)).unwrap_or_default();
+                        .map(|s| crate::account::member_label(&members, &s)).unwrap_or_default();
                     row["on"] = json!(name);
                 }
                 row

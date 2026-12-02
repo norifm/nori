@@ -155,9 +155,7 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
                 val shown = prefs.servers
                 shown.forEachIndexed { i, profile ->
                     val active = profile.id == prefs.activeServerId
-                    val members = dev.nori.music.ffi.settings.groupMembers(prefs.servers, profile).map { profileLabel(vm, it) }
-                    val detail = if (profile.kind == ServerKind.Group) members.joinToString(", ").ifEmpty { say.groupEmpty } else null
-                    ProfileLine(vm, profile, active, divider = i < shown.lastIndex, Modifier.testTag("profile-${profile.id}"), detail = detail) {
+                    ProfileLine(vm, profile, active, divider = i < shown.lastIndex, Modifier.testTag("profile-${profile.id}")) {
                         if (!active) vm.switchServer(profile)
                         onDismiss()
                     }
@@ -171,7 +169,8 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
     }
 }
 
-/** A profile in a list: its mark, what it is called and who signs in, a check in the accent while it is in use. */
+/** A profile in a list: its mark, what it is called and who signs in (a group's members, none when they are its name),
+ * a check in the accent while it is in use. */
 @Composable
 fun ProfileLine(
     vm: SettingsViewModel, profile: SavedServer, active: Boolean, divider: Boolean, modifier: Modifier = Modifier,
@@ -181,7 +180,13 @@ fun ProfileLine(
     // A profile whose plugin doesn't run here is dimmed and says so.
     val waits by vm.profileWaits.collectAsStateWithLifecycle()
     val wait = waits[profile.id]
-    val who = wait?.let(say::profileUnavailable) ?: detail ?: profile.user.ifBlank { providerWords(vm, profile.kind).noUser }
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val who = wait?.let(say::profileUnavailable) ?: detail ?: when (profile.kind) {
+        ServerKind.Group -> dev.nori.music.ffi.settings.groupLine(prefs.servers, profile)?.let { ms ->
+            ms.map { dev.nori.music.ffi.settings.memberLabel(ms, it).ifBlank { providerWords(vm, it.kind).name } }.joinToString(", ").ifEmpty { say.groupEmpty }
+        }.orEmpty()
+        else -> profile.user.ifBlank { providerWords(vm, profile.kind).noUser }
+    }
     Column(modifier.fillMaxWidth().alpha(if (wait != null) 0.5f else 1f)) {
         Row(
             Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)

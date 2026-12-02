@@ -64,7 +64,7 @@
   const profiles = $derived(page.data?.profiles);
   const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
   /** Under its name: who signs in; a group's, its members. */
-  const sub = (p: Profile) => (p.kind === "group" ? (p.members.length ? p.members.join(", ") : W.groupEmpty) : p.user);
+  const sub = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.user);
   const inUse = $derived(profiles?.list.find((p) => p.on));
   /** The profile whose icon is being picked. */
   let picking = $state.raw<Profile | null>(null);
@@ -212,7 +212,7 @@
         {:else}
           <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} />
         {/if}
-        <button class="opens" disabled={p.on} onclick={() => void open(p)}><span class="words"><span>{named(p)}</span><span class="sub">{sub(p)}</span></span></button>
+        <button class="opens" disabled={p.on} onclick={() => void open(p)}><span class="words"><span>{named(p)}</span>{#if sub(p)}<span class="sub">{sub(p)}</span>{/if}</span></button>
         {#if p.on}<span class="in-use" title={W.inUse} aria-label={W.inUse}><Icon name="check" /></span>{/if}
         {#if profiles?.picks}<button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => menu(e, p)}><Icon name="more-horiz" /></button>{/if}
       </div>

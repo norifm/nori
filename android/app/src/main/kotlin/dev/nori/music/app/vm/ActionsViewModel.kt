@@ -391,7 +391,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** What the profile's source [source] is called (null: the profile's own). */
-    private fun sourceName(source: String?): String = sourceProfile(source)?.let { sourceName(it, nori.plugins.names.value) }.orEmpty()
+    private fun sourceName(source: String?): String = sourceProfile(source)?.let { sourceName(nori.settings.value, it, nori.plugins.names.value) }.orEmpty()
 
     /** The saved profile the profile's source [source] is (null: the profile's own). */
     private fun sourceProfile(source: String?): dev.nori.music.ffi.settings.SavedServer? =

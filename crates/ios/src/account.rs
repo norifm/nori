@@ -112,9 +112,15 @@ fn edit_servers(dir: &Path, change: impl FnOnce(ServerList) -> ServerList) -> Re
     Ok(())
 }
 
+/// What `member` is called among `members`, its group's (the core's `member_label`); else as [`label`]
+/// calls it.
+pub(crate) fn member_label(members: &[SavedServer], member: &SavedServer) -> String {
+    Some(nori_core::settings::member_label(members.to_vec(), member.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| label(member))
+}
+
 /// The saved servers and groups as `{id, label, name, url, active, kind, waits, icon, letter, members,
 /// offered}`, in the order they were saved; `name` as it was given (empty for none), `url` a group's members'
-/// names, `icon` as the settings store it, `letter` what its circle shows for the letter. A group's
+/// names (empty when they are its name, `group_line`), `icon` as the settings store it, `letter` what its circle shows for the letter. A group's
 /// `members` and `offered` (the profiles it lacks) are `[{id, label}]`, in order.
 pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
     let (_, prefs) = opened(dir)?;
@@ -127,10 +133,14 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
             let waits = crate::kinds().waits(s.clone()).is_some();
             let letter = profile_letter(s.clone(), nori_core::settings::label(&s.name, &s.url));
             let members = nori_core::settings::group_members(prefs.servers.clone(), s.clone());
-            let url = if s.is_group() { members.iter().map(label).collect::<Vec<_>>().join(", ") } else { s.url.clone() };
+            let url = match s.is_group() {
+                true => nori_core::settings::group_line(prefs.servers.clone(), s.clone()).map(|line| line.iter().map(|m| member_label(&line, m)).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
+                false => s.url.clone(),
+            };
             let offered = if s.is_group() { nori_core::providers::members_offered(prefs.servers.clone(), s.clone()) } else { Vec::new() };
+            let members_named: Vec<serde_json::Value> = members.iter().map(|m| serde_json::json!({ "id": m.id, "label": member_label(&members, m) })).collect();
             serde_json::json!({ "id": s.id, "label": label(s), "name": s.name, "url": url, "active": active, "kind": s.kind.id(), "waits": waits,
-                "icon": s.icon.id(), "letter": letter, "members": named(members), "offered": named(offered) })
+                "icon": s.icon.id(), "letter": letter, "members": members_named, "offered": named(offered) })
         })
         .collect())
 }
