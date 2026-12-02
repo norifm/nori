@@ -8,7 +8,7 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote jam unopened"
+SECTIONS="plugins lyrics status-bar notification media-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
@@ -102,6 +102,16 @@ open_fault_for() { adb shell "run-as $pkg sh -c 'echo $1 > files/fail-open'"; op
 open_fault_off() { adb shell run-as "$pkg" rm -f files/fail-open; open_fault=0; }
 start_app() { adb shell am start -n "$pkg/dev.nori.music.app.MainActivity" >/dev/null 2>&1; }
 unopened_shown() { on_screen 'resource-id="profile-unopened"'; }
+# The playback service runs; the phone is announced to the account's devices: a nori- mDNS name registered
+# by this app's own uid (NsdService lists each client's registrations under its uid).
+service_runs() { adb shell dumpsys activity services "$pkg/dev.nori.music.playback.PlaybackService" | grep -q ServiceRecord; }
+advertised() {
+  local uid; uid=$(adb shell pm list packages -U "$pkg" | sed -n "s/^package:$pkg uid:\([0-9]*\).*/\1/p")
+  [ -n "$uid" ] && adb shell dumpsys servicediscovery | awk -v me="mUid $uid," '
+    /^  mUid / { mine = index($0, me) > 0 }
+    mine && /Advertiser: serviceFullName=nori-/ { found = 1 }
+    END { exit !found }'
+}
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 # The saved profiles a section added (names or accounts). forget_added signs in to the fixture's profile
 # again and forgets them: at the section's end, or at the exit of a run stopped halfway.
@@ -2204,6 +2214,27 @@ if want jam; then
   done
   "$app" set remoteControl false >/dev/null
   "$app" login "$APP_URL|$USER|$PASS" >/dev/null
+fi
+
+if want first-sign-in; then section "the first sign-in: this phone is another device's choice at once"
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "  NOTE  needs the local server: it clears the app's data and signs the fixture in afresh"
+  else
+    # The app's data cleared, as a fresh install has it, and signed in on screen: the playback service starts
+    # and the phone is announced (remote control is on by default) without the app being opened again.
+    adb shell am force-stop "$pkg"
+    data_cleared() { [ "$(adb shell pm clear "$pkg" | tr -d '\r')" = Success ]; }
+    check "the app's data is cleared" data_cleared
+    fixture_logged_in=0
+    adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+    "$app" wake >/dev/null; "$app" launch >/dev/null
+    check "the app opens signed out" wait_until 20 on_screen 'text="Welcome to nori"'
+    service_stopped() { ! service_runs; }
+    check "with no playback service" service_stopped
+    check "the sign-in succeeds" app_up
+    check "the playback service starts" wait_until 10 service_runs
+    check "the phone is announced to the account's devices" wait_until 10 advertised
+  fi
 fi
 
 restore_settings

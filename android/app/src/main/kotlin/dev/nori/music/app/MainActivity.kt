@@ -17,6 +17,9 @@ import dev.nori.music.downloads.ACTION_OPEN_DOWNLOADS
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import androidx.lifecycle.repeatOnLifecycle
 import dev.nori.music.app.ui.say
 import dev.nori.music.app.ui.App
 import dev.nori.music.settings.loggedIn
@@ -108,6 +111,7 @@ class MainActivity : ComponentActivity() {
             }
         })
         addContentView(islands, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
+        shownSignedIn()
     }
 
     /** The app already running: singleTop hands the notification's intent here instead of to a new activity. */
@@ -163,10 +167,20 @@ class MainActivity : ComponentActivity() {
         // A profile that did not open is tried again: what kept it from opening may have cleared meanwhile.
         Nori.get(this).retryOpen()
         Nori.get(this).rescan()
-        // Binding starts the playback service, which builds a player on this thread: right after the next frame is
-        // drawn, not once the main thread goes idle, which a page's items arriving keep it from for most of a second.
-        afterNextDraw { startedPlugins(); if (started && Nori.get(this).settings.value.loggedIn) { Nori.get(this).player.connect(); pickAddress(); updatePlugins(); actions.shown() } }
+        afterNextDraw { startedPlugins() }
         started = true
+    }
+
+    /**
+     * The bind builds the service's player on this thread, so it waits for the next frame; not for the main
+     * thread to go idle, which a page's arriving items put off for most of a second.
+     */
+    private fun shownSignedIn() = lifecycleScope.launch {
+        repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            Nori.get(this@MainActivity).settings.prefs.map { it.loggedIn }.distinctUntilChanged().collect { signedIn ->
+                if (signedIn) afterNextDraw { if (started && Nori.get(this@MainActivity).settings.value.loggedIn) { Nori.get(this@MainActivity).player.connect(); pickAddress(); updatePlugins(); actions.shown() } }
+            }
+        }
     }
 
     /** Runs [then] on this thread once the next frame is drawn; a first frame held for its page ([first]) once it goes out. */
