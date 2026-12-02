@@ -82,7 +82,7 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
         TestHooks.open = open
         TestHooks.set = { name, value -> TestActions.setByName(context, settings, name, value) }
         TestHooks.play = { what -> TestActions.playByRef(context, actions, what) }
-        TestHooks.act = { what -> TestActions.act(context, actions, what, player2) }
+        TestHooks.act = { what -> TestActions.act(context, actions, what, player2, settings) }
         TestHooks.state = {
             val st = player2.state.value
             val p = settings.prefs.value
@@ -110,7 +110,8 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                 // A plugin's sleeve: how many loop players exist (nought without a loop on screen) and the artwork asked for this song.
                 """"motionPlayers":${dev.nori.music.playback.MotionPlayer.live},"motionAt":${player2.motionAtMs},"artwork":"${player2.artwork.value?.artwork?.url.orEmpty()}","artworkLoops":${player2.artwork.value?.artwork?.looping ?: false},""" +
                 // The song's cover as the notification and the lock screen open it, and how many covers were drawn for them.
-                """"cover":"${st.current?.coverArt.orEmpty()}","coversDrawn":${dev.nori.music.app.car.CarArtProvider.coversDrawn},""" +
+                // A cover of another source than the profile's own (a group member's) names that source after a U+001F.
+                """"cover":"${st.current?.coverArt.orEmpty().replace("\u001f", "\\u001f")}","coversDrawn":${dev.nori.music.app.car.CarArtProvider.coversDrawn},""" +
                 // Everything the app's Java side has allocated since it started, for allocation checks.
                 """"allocBytes":${android.os.Debug.getRuntimeStat("art.gc.bytes-allocated") ?: -1},""" +
                 // What the app itself holds, KB (the perf report's memory line): the native heap allocated,
@@ -136,6 +137,8 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                 settings.update.value.let { u ->
                     """"update":"${u::class.simpleName}","updateLine":"${dev.nori.music.app.vm.updateWords(context.resources, u, BuildConfig.VERSION_NAME, settings.installsUpdates).replace("\"", "'")}","""
                 } +
+                // The profile in use: its account (none for a group) and its members (a group's).
+                """"user":"${p.server?.user.orEmpty()}","members":${p.server?.members?.size ?: 0},""" +
                 """"loggedIn":${p.loggedIn},"server":"${p.server?.url.orEmpty()}","kind":"${p.server?.kind?.let { dev.nori.music.app.ui.kindTag(it) }.orEmpty()}","signInOffer":${settings.account.value.flow.shown is dev.nori.music.ffi.SignInShown.Offered},"signInPage":${settings.account.value.flow.shown is dev.nori.music.ffi.SignInShown.Page},"signInCode":"${(settings.account.value.flow.shown as? dev.nori.music.ffi.SignInShown.Code)?.code?.code.orEmpty()}","loginError":"${(settings.add.value.send as? dev.nori.music.ffi.AddSend.Failed)?.why?.let(dev.nori.music.app.ui.say::addFailure).orEmpty().replace("\"", "'")}"}"""
         }
         // An app crossfading out (a jam joined or left) goes after the one coming in took the hooks over.

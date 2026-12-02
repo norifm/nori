@@ -218,6 +218,9 @@ tools/device-check.sh audio --only tuning,restart
 ### Helpers for device checks
 
 - `tools/app.sh` drives the debug build: `launch`, `open`, `play`, `set`, `do` and `state`.
+- `do "group <name>|<user>|<user>"` makes a group of the saved profiles signed in as those users and
+  opens it. `do "forget <name or user>"` removes every saved profile with that name or account. In a
+  group, `song:<id>@<user>` is the song of the member signed in as that user.
 - `tools/e2e-lib.sh` has the waits. `wait_for <field> <value> <timeout>` polls `tools/app.sh state`.
   The value `!v` waits for anything else, and `>n` and `<n` compare numbers.
 - `wait_until <timeout> <command>` waits for a command to succeed. `sounds` and `silent` wait for the
@@ -336,6 +339,7 @@ with that reason.
 | `no-internet` | A download runs on a Wi-Fi Android never validated, which reaches only the server | media3's download requirements, Android's network validation |
 | `car-art` | Four-cover mosaics through the content provider | Content-provider pipes, Bitmap, Canvas |
 | `foryou` | Favorites and mixes open, star and play | The screens |
+| `restored-seals` | After a force stop, the restored queue's seals show each song's favorite as its account has it now, for one account and for a group of two; a list row's seal follows a star (local server) | The rule is Rust's (`sources.rs`); here the playback service asking once it restored the queue at process start, and the player's, the notification's and a row's seals reading the core's answer through JNI |
 | `dac` | With a faked USB DAC, the track opens bit-perfect, without offload | The platform's output devices |
 | `device-sound` | An output's sound profile applies on connect | The platform's output events |
 | `sheets` | A sheet over the sideways player keeps the status bar away | Android's status bar rules and insets |

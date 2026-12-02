@@ -8,7 +8,7 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card album-page bridge download-notification downloads mobile-data no-internet car-art foryou dac device-sound sheets queue-panel search remote jam"
+SECTIONS="plugins lyrics status-bar notification media-card album-page bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals dac device-sound sheets queue-panel search remote jam"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
@@ -125,6 +125,11 @@ cleanup_feature() {
   if [ -n "${app_jam:-}" ]; then
     "$app" login "$APP_URL|$USER|$PASS" >/dev/null
   fi
+  if [ "${seals_group:-0}" = 1 ]; then
+    "$app" login "$APP_URL|$USER|$PASS" >/dev/null
+    wait_for user "$USER" 30 >/dev/null && "$app" do "forget $group" >/dev/null && "$app" do "forget $user2" >/dev/null
+  fi
+  [ -z "${seals_before[*]:-}" ] || seals "${seals_before[@]}"
 }
 
 whole_run_log
@@ -945,7 +950,7 @@ CAR
   check "the phone lists the saved album" wait_until 10 on_screen 'text="Long Album"'
   check "the phone opens the downloaded album" tapnode text "Long Album"
   check "the album uses its downloaded page" wait_for route "downloaded/{id}" 8
-  check "its saved tracks appear on the phone" wait_until 10 on_screen 'text="Long Track 01"'
+  check "its saved tracks appear on the phone" scrolled_to 'text="Long Track 01"'
   # The song an earlier section left playing is named in the now playing bar; only a row of the page counts.
   # A row under the now playing bar is not in the tree, so the saved track after the unsaved one is
   # scrolled clear of it first.
@@ -961,7 +966,9 @@ CAR
   check "a saved album track plays offline" sounds 10
   online
   was_starred=$(starred_on_server "$first_id")
-  [ "$was_starred" = True ] || "$app" do "star song:$first_id" >/dev/null
+  # The star is sent once the song is read, over a network just back: the car is asked once it landed.
+  star_landed() { [ "$(starred_on_server "$first_id")" = True ]; }
+  [ "$was_starred" = True ] || { "$app" do "star song:$first_id" >/dev/null; wait_until 20 star_landed; }
   check "the car's Favorites tab loads" car_read starred
   check "the favorite crosses the native media browser" grep -Fq "in|starred|$first_id |" "$car_log"
   [ "$was_starred" = True ] || "$app" do "star song:$first_id" >/dev/null
@@ -1045,6 +1052,122 @@ sys.exit(0 if s.get("title")==sys.argv[1] and s.get("index")==2 and s.get("queue
     "$app" do pause >/dev/null
   else
     check "the mix has songs to play" false
+  fi
+fi
+
+if want restored-seals; then section "a restored queue's seals as each account has its favorites now"
+  # A saved queue holds each song's seal as it was when queued. That each source is asked for its own
+  # favorites after a restore and corrects only its own songs is the core's (sources.rs
+  # a_restored_queue_shows_the_favourites_listed_now); here the playback service asking as the process
+  # starts, and the player's, the notification's and a list's seals reading the core's answer across JNI.
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "  NOTE  only against the local server (NORI_E2E_SERVER=local), where it makes a second account"
+  else
+    # The group's second member: this device's second fixture account, made as tools/dev-user.py makes
+    # them, with their password (nori-e2e).
+    user2="$USER-two"; pass2=nori-e2e; group=nori-e2e-seals
+    check "the second account exists" python3 "$here/with-resource.py" local-server python3 "$here/dev-user.py" "$user2"
+    x=$(song_id "Long Track 10"); y=$(song_id "Long Track 11"); z=$(song_id "Long Track 12")
+    # Account $1's (password $2) seal on song $3 on the server, True or False; set_seal sets it to $4.
+    seal_of() { local USER="$1" PASS="$2"; starred_on_server "$3"; }
+    seal_is() { [ "$(seal_of "$1" "$2" "$3")" = "$4" ]; }
+    set_seal() { local USER="$1" PASS="$2"; api "$([ "$4" = True ] && echo star || echo unstar)" "&id=$3" >/dev/null; seal_is "$@"; }
+    # Each "<user> <password> <song> <True|False>" given.
+    seals() { local s; for s in "$@"; do set_seal $s || return 1; done; }
+    # Each account's seals on the three songs, put back at the end (by cleanup_feature if the run stops).
+    seals_before=()
+    for who in "$USER $PASS" "$user2 $pass2"; do
+      for song in "$x" "$y" "$z"; do seals_before+=("$who $song $(seal_of $who "$song")"); done
+    done
+    # The notification's seal as the session last published its buttons: True, False, or nothing.
+    notification_seal() { local b; b=" $(field notification) "; [[ "$b" == *" sealed "* ]] && echo True || { [[ "$b" == *" seal "* ]] && echo False; }; }
+    notification_is() { [ "$(notification_seal)" = "$1" ]; }
+    # Home's For you, up as the app starts, reads the favorites too: kept for less than two minutes
+    # (cache_policy.rs BROWSE), it takes them as kept, and only the restored queue asks the server.
+    keep_favorites() { "$app" open mix/favourites >/dev/null; wait_for route "mix/{id}" 8 >/dev/null; }
+    # Up again after a force stop, in the profile in use: app_up would sign in to the fixture's.
+    relaunch() { "$app" wake >/dev/null; "$app" launch >/dev/null; }
+    paused_on() { "$app" do pause >/dev/null; wait_for playing False 10 >/dev/null; }
+
+    # One account, both ways: only the restore's correction unseals a song queued sealed.
+    check "the fixture's profile is in use" wait_for user "$USER" 10
+    check "song A unsealed on the server" set_seal $USER $PASS "$x" False
+    "$app" play "song:$x" >/dev/null
+    check "song A is the current song" wait_for title "Long Track 10" 20
+    paused_on
+    check "queued unsealed, the player's seal is open" wait_for starred False 10
+    keep_favorites
+    adb shell am force-stop "$pkg"
+    check "sealed on the server while the app is stopped" set_seal $USER $PASS "$x" True
+    relaunch
+    check "the queue comes back on song A" wait_for title "Long Track 10" 30
+    check "the player's seal fills" wait_for starred True 15
+    check "the notification's seal fills" wait_until 10 notification_is True
+    "$app" play "song:$x" >/dev/null
+    wait_for playing True 20 >/dev/null; paused_on
+    check "queued sealed, the player's seal is filled" wait_for starred True 10
+    keep_favorites
+    adb shell am force-stop "$pkg"
+    check "unsealed on the server while the app is stopped" set_seal $USER $PASS "$x" False
+    relaunch
+    check "the queue comes back on song A again" wait_for title "Long Track 10" 30
+    check "the player's seal opens" wait_for starred False 15
+    check "the notification's seal opens" wait_until 10 notification_is False
+
+    # A group of two accounts, each asked for its own favorites: song A the first member's, B the second's.
+    seals_group=1
+    "$app" login "$APP_URL|$user2|$pass2" >/dev/null
+    check "the second account signs in" wait_for user "$user2" 30
+    "$app" do "group $group|$USER|$user2" >/dev/null
+    group_open() { [ "$(fields kind members | tr '\n' ' ')" = "group 2 " ]; }
+    check "a group of the two accounts is in use" wait_until 20 group_open
+    # Each song is queued sealed by its own member, whose list alone can unseal it.
+    check "before queueing, each member seals its own song and not the other's" \
+      seals "$USER $PASS $x True" "$USER $PASS $y False" "$user2 $pass2 $x False" "$user2 $pass2 $y True"
+    "$app" play "song:$x@$USER" >/dev/null
+    check "the first member's song A is current" wait_for title "Long Track 10" 20
+    "$app" do "enqueue song:$y@$user2" >/dev/null
+    check "the second member's song B is next" wait_until 10 bash -c "'$app' state | grep -q '\"upNext\":\"$y'"
+    paused_on
+    check "song A's seal is filled" wait_for starred True 10
+    keep_favorites
+    adb shell am force-stop "$pkg"
+    check "while the app is stopped, each member unseals its own song and seals the other's" \
+      seals "$USER $PASS $x False" "$USER $PASS $y True" "$user2 $pass2 $x True" "$user2 $pass2 $y False"
+    relaunch
+    check "the group's queue comes back on song A" wait_for title "Long Track 10" 30
+    check "song A's seal opens, as its member has it" wait_for starred False 15
+    check "the notification's seal opens for song A" wait_until 10 notification_is False
+    "$app" do next >/dev/null
+    check "song B is current" wait_for title "Long Track 11" 10
+    check "song B's seal opens, as its member has it" wait_for starred False 10
+    check "the notification's seal opens for song B" wait_until 10 notification_is False
+    "$app" login "$APP_URL|$USER|$PASS" >/dev/null
+    check "the fixture's profile is in use again" wait_for user "$USER" 30
+    "$app" do "forget $group" >/dev/null; "$app" do "forget $user2" >/dev/null
+    seals_group=0
+
+    # A list's seal follows the core: a row of the open album page, its song starred and unstarred.
+    row_sealed_now() { ui | python3 -c "
+import sys, xml.etree.ElementTree as ET
+root = ET.fromstring(sys.stdin.read())
+parent = {c: p for p in root.iter() for c in p}
+node = next((n for n in root.iter('node') if n.get('text') == sys.argv[1]), None)
+if node is None: sys.exit(2)
+while node in parent and node.get('clickable') != 'true': node = parent[node]
+print(any(n.get('content-desc') == 'Favorite' for n in node.iter('node')))" "$1"; }
+    row_sealed() { [ "$(row_sealed_now "$1")" = "$2" ]; }
+    check "song C unsealed on the server" set_seal $USER $PASS "$z" False
+    "$app" open "album/$(mix_album)" >/dev/null
+    check "the album page lists song C" scrolled_to 'text="Long Track 12"'
+    check "song C's row has no seal" wait_until 5 row_sealed "Long Track 12" False
+    "$app" do "star song:$z" >/dev/null
+    check "starred, its row's seal shows on the open page" wait_until 10 row_sealed "Long Track 12" True
+    check "and the server has it" wait_until 10 seal_is $USER $PASS "$z" True
+    "$app" do "star song:$z" >/dev/null
+    check "unstarred, its row's seal goes" wait_until 10 row_sealed "Long Track 12" False
+    check "every seal is put back on the server" seals "${seals_before[@]}"
+    seals_before=()
   fi
 fi
 

@@ -106,12 +106,26 @@ object TestActions {
      * One-word actions a check needs to drive: "download <ref>", "star <ref>", "pause", "resume", "next",
      * "previous", and the rest below.
      */
-    fun act(context: Context, actions: ActionsViewModel, what: String, player: PlayerViewModel) = actions.attempt(null) {
+    fun act(context: Context, actions: ActionsViewModel, what: String, player: PlayerViewModel, settings: SettingsViewModel) = actions.attempt(null) {
         val nori = Nori.get(context)
         val verb = what.substringBefore(' ')
         val ref = what.substringAfter(' ', "")
         if (verb == "lyrics") lastLyrics = null
         when (verb) {
+            // "group <name>|<user>|<user>...": a new group called <name> of the saved profiles signed in as those
+            // users, in that order, as its sheet makes one, then in use.
+            "group" -> {
+                val (name, users) = ref.split('|').let { it[0] to it.drop(1) }
+                val id = settings.newGroup(name)
+                users.forEach { user -> settings.groupUi(id)?.offered?.firstOrNull { it.user == user }?.let { settings.addMember(id, it) } }
+                settings.groupUi(id)?.group?.takeIf { it.id != settings.prefs.value.activeServerId }?.let(settings::switchServer)
+                return@attempt
+            }
+            // "forget <name or user>": every saved profile so named or signed in as that user goes, as its Remove does.
+            "forget" -> {
+                settings.prefs.value.servers.filter { it.name == ref || it.user == ref }.forEach { settings.removeServer(it.id) }
+                return@attempt
+            }
             "widgetalbums" -> {
                 val albums = dev.nori.music.app.widget.AlbumsWidget.albums(nori, ref.toIntOrNull() ?: 6)
                 android.util.Log.i("noriwidget", "albums ${albums.joinToString(",") { it.id }}")
@@ -239,10 +253,11 @@ object TestActions {
     /**
      * What a test reference plays. Never a provider song: asking the server for an `ext-` item makes
      * octo-fiesta fetch it, so the test tools pass over them, even inside an album that mixes them in.
+     * "song:<id>@<user>" is the song of the group member signed in as <user>.
      */
     private suspend fun songsOf(nori: Nori, ref: TestRef): List<Song> = when (ref) {
         is TestRef.Album -> nori.library.album(ref.id, null).first().songs.filterNot { it.id.startsWith("ext-") }
-        is TestRef.Song -> listOfNotNull(nori.library.song(dev.nori.music.ffi.model.ItemKey(null, ref.id))).filterNot { it.id.startsWith("ext-") }
+        is TestRef.Song -> listOfNotNull(nori.library.song(dev.nori.music.ffi.model.ItemKey(memberSignedInAs(nori, ref.id.substringAfter('@', "")), ref.id.substringBefore('@')))).filterNot { it.id.startsWith("ext-") }
         is TestRef.Search -> nori.library.search(ref.text).songs.filterNot { it.id.startsWith("ext-") }.take(1)
         // Straight from what is already on the device: the only way to start playback with the
         // network off, and therefore the only honest test of offline playback. Read from the core's table,
@@ -250,6 +265,11 @@ object TestActions {
         is TestRef.Downloaded -> withContext(Dispatchers.IO) { nori.downloads.doneSongs() }.drop(ref.index.toInt()).take(1)
         is TestRef.DownloadedSong -> withContext(Dispatchers.IO) { nori.downloads.doneSongs() }.filter { it.id == ref.id }
         TestRef.Nothing -> emptyList()
+    }
+
+    /** The source of the group member in use signed in as [user]; none named: the profile's own (null). */
+    private fun memberSignedInAs(nori: Nori, user: String): String? = if (user.isEmpty()) null else nori.settings.value.let { p ->
+        p.servers.firstOrNull { it.id == p.activeServerId }?.members?.firstOrNull { m -> p.servers.any { it.id == m && it.user == user } }
     }
 
     /** Made-up lyrics for [song] (see "fakelyrics"): a line every four seconds, by the line, then by the word after [slowMs]. */
