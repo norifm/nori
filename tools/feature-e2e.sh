@@ -8,7 +8,7 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card album-page bridge download-notification downloads mobile-data car-art foryou dac device-sound sheets queue-panel search remote jam"
+SECTIONS="plugins lyrics status-bar notification media-card album-page bridge download-notification downloads mobile-data no-internet car-art foryou dac device-sound sheets queue-panel search remote jam"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
@@ -85,7 +85,33 @@ import sys,json
 d=json.load(sys.stdin)['subsonic-response'].get('starred2',{})
 print(any(s['id']=='$1' for s in d.get('song',[])))"; }
 
+# Android's validation probes (they reach Google) sent to a closed port on the host: the Wi-Fi comes back up
+# unvalidated, as a network that reaches only the music server does. Mobile data stays off meanwhile.
+probes_off=0
+no_internet() {
+  probes_off=1
+  local k; for k in captive_portal_https_url captive_portal_http_url captive_portal_fallback_url captive_portal_other_fallback_urls; do
+    adb shell settings put global "$k" "$([ "$k" = captive_portal_https_url ] && echo https || echo http)://10.0.2.2:9/generate_204"
+  done
+  adb shell svc data disable; adb shell svc wifi disable; adb shell svc wifi enable
+}
+internet_again() {
+  local k; for k in captive_portal_https_url captive_portal_http_url captive_portal_fallback_url captive_portal_other_fallback_urls; do
+    adb shell settings delete global "$k" >/dev/null
+  done
+  adb shell svc wifi disable; online && probes_off=0
+}
+# The default network is the Wi-Fi and Android has judged it: validated (0), not (1), not yet or not Wi-Fi (2).
+wifi_validation() {
+  local c n line; c=$(adb shell dumpsys connectivity); n=$(sed -n 's/^Active default network: \([0-9]*\).*/\1/p' <<< "$c")
+  line=$(grep "network{$n} .*ni{WIFI.*EVER_EVALUATED" <<< "$c") || return 2
+  [[ $line == *IS_VALIDATED* ]] || return 1
+}
+validated_wifi() { wifi_validation; }
+unvalidated_wifi() { wifi_validation; [ $? = 1 ]; }
+
 cleanup_feature() {
+  [ "${probes_off:-0}" = 0 ] || internet_again
   [ "${feature_finished:-0}" = 0 ] || return 0
   if [ -n "${peer:-}" ]; then
     "$app" remote pick here >/dev/null
@@ -806,6 +832,26 @@ if want mobile-data; then section "a download asked for on mobile data waits for
   check "a yes downloads it" wait_until 60 saved 1
   online
   check "and Wi-Fi is back" active_network WIFI
+  "$app" do "undownload song:$dl" >/dev/null
+fi
+
+if want no-internet; then section "a download runs on a network that reaches only the server"
+  # A home network with nothing but the server is one Android never validates (its probes go to Google);
+  # media3's network requirement waits for a validated one. no_internet makes the emulator's Wi-Fi such a
+  # network, with mobile data off and the server still in reach.
+  dl=$(song_id "Long Track 04")
+  saved() { [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from downloads where id='$dl' and done=1\"" | tr -d '\r')" = "$1" ]; }
+  "$app" do "undownload song:$dl" >/dev/null
+  check "the song starts with no download" wait_until 10 saved 0
+  no_internet
+  check "the Wi-Fi is up and not validated" wait_until 60 unvalidated_wifi
+  host=$(printf '%s' "$APP_URL" | sed -E 's#https?://##; s#[/:].*##')
+  pings() { adb shell "ping -c 1 -W 1 $host" >/dev/null 2>&1; }
+  check "the server is in reach" wait_until 30 pings
+  "$app" do "download song:$dl" >/dev/null
+  check "the song downloads" wait_until 60 saved 1
+  internet_again
+  check "and the Wi-Fi is validated again" wait_until 60 validated_wifi
   "$app" do "undownload song:$dl" >/dev/null
 fi
 

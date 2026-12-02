@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -29,6 +31,7 @@ import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.offline.Downloader
 import androidx.media3.exoplayer.offline.DownloaderFactory
+import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.media3.exoplayer.scheduler.Scheduler
 import dalvik.annotation.optimization.CriticalNative
 import dev.nori.music.Nori
@@ -144,6 +147,31 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
 
     private fun progressOf(id: ItemKey) = progress.getOrPut(id) { MutableStateFlow(DownloadsJni.startFraction(DownloadsJni.h, id.source, id.id)) }
 
+    /**
+     * media3's network requirement waits for a network Android validated as reaching the internet, which a
+     * home network with only the music server never is. A download needs only the server, as streaming
+     * does: the requirement stands only while there is no network at all, so media3 still waits then (its
+     * service staying, its notification saying so) and starts on any network. The default network is the
+     * one requests go through; registering reports the one already up at once.
+     */
+    private fun waitOnlyWithoutNetwork(manager: DownloadManager) {
+        var current: Network? = null
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                current = network
+                manager.requirements = Requirements(0)
+            }
+
+            override fun onLost(network: Network) {
+                if (network != current) return
+                current = null
+                manager.requirements = Requirements(Requirements.NETWORK)
+            }
+        }
+        runCatching { context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb, main) }
+            .onFailure { Log.w(TAG, "downloads wait for a validated network: could not watch the network", it) }
+    }
+
     val manager: DownloadManager by lazy {
         // media3's own wiring (DefaultDownloadIndex, DefaultDownloaderFactory over the download cache),
         // with each downloader wrapped so its progress reaches [progress]. media3 itself only tells
@@ -166,6 +194,7 @@ class Downloads(private val context: Context, private val coreOf: () -> Core, pr
             // The queue runs in the order songs were asked for, this many at a time; a failure or a
             // cancel frees its slot for the next in line. DownloadWorker keeps it in step with the setting.
             maxParallelDownloads = parallel()
+            waitOnlyWithoutNetwork(this)
             addListener(object : DownloadManager.Listener {
                 // The queue as media3 restored it from its index: the downloads a force stop interrupted
                 // start again from where their bytes end, and the batch counts them from here.
