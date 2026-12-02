@@ -496,7 +496,8 @@ plays stay until the files can be read again.
    length and format, and a fingerprint of the first audio packets. A file without audio that nori
    decodes is kept as left out. It is not read again until it changes.
 3. When anything changed, `nori_local::group` builds the songs, albums and artists from every kept file.
-   They replace what the index held, and seals carry over. It does the same when the index holds no
+   They replace what the index held. The seals are kept apart from the index, in `local_sealed`, and
+   laid over it; a seal whose item is gone goes with it. It does the same when the index holds no
    song though files are kept: a repaired database leaves the index to fill again
    ([The app database](architecture.md#the-app-database)), and no file is read for it.
 

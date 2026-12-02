@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS local_files(rowid INTEGER PRIMARY KEY, server TEXT NO
 CREATE TABLE IF NOT EXISTS mixed_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, changed_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mixed_playlist_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, at INTEGER NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, playlist, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS scrobbles_waiting(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, account TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL, track INTEGER NOT NULL, at_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS local_sealed(server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY(server, kind, id)) WITHOUT ROWID;
 ";
 
 /// The profile's other sources, whose rows it reads with its own ([`IN_PROFILE`]), and whether each
@@ -122,9 +123,9 @@ CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, o
 ";
 
 /// Per-server tables, cleared when a profile is removed.
-const SERVER_TABLES: [&str; 22] = [
+const SERVER_TABLES: [&str; 23] = [
     "items", "cache", "kv", "pending", "downloads", "searches", "plays", "song_stats", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
-    "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs",
+    "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed",
 ];
 
 /// Opens the database for `server`'s rows (in memory for an empty `path`).
@@ -147,7 +148,11 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     c.execute_batch(items::TABLE)?;
     c.execute_batch(items::DOWNLOADS)?;
     add_metadata_columns(&c)?;
+    let seals_kept = has_table(&c, "local_sealed")?;
     c.execute_batch(SCHEMA)?;
+    if !seals_kept {
+        keep_local_seals(&c)?;
+    }
     c.execute_batch(SOURCES)?;
     c.execute_batch(favorites::TABLE)?;
     add_pending_tries(&c)?;
@@ -182,6 +187,16 @@ fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
         }
     }
     Ok(())
+}
+
+fn has_table(c: &Connection, name: &str) -> rusqlite::Result<bool> {
+    c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [name], |r| r.get(0))
+}
+
+/// The seals of local profiles from before `local_sealed` (1.2.1), which the index alone held: a local
+/// profile is one that keeps files.
+fn keep_local_seals(c: &Connection) -> rusqlite::Result<()> {
+    c.execute("INSERT OR IGNORE INTO local_sealed(server, kind, id) SELECT server, kind, id FROM items WHERE starred=1 AND server IN (SELECT server FROM local_files)", []).map(drop)
 }
 
 /// Deletes this server's obsolete LRC lyrics cache (`lrclib2|` keys), via an index range scan.
@@ -475,12 +490,12 @@ pub fn count(c: &Connection, kind: ItemKind) -> rusqlite::Result<u32> {
 }
 
 /// Drops what came from the server account: the index, cached reads, queued writes, the saved queue and
-/// the account's play history; for local files, what the scans kept of them.
+/// the account's play history; for local files, what the scans kept of them and their seals.
 pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=sid()); DELETE FROM items WHERE server=sid();
          DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('queue', 'mix_draws');
-         DELETE FROM server_plays WHERE server=sid(); DELETE FROM local_files WHERE server=sid();",
+         DELETE FROM server_plays WHERE server=sid(); DELETE FROM local_files WHERE server=sid(); DELETE FROM local_sealed WHERE server=sid();",
     )
 }
 
@@ -583,6 +598,31 @@ mod tests {
         for (a, b) in [("#2", "#10"), ("a1", "A01"), ("ÄB", "äa"), (short.as_str(), long.as_str())] {
             assert_eq!(natural_key(a).cmp(&natural_key(b)), natural_cmp(a, b), "{a} against {b}");
         }
+    }
+
+    /// The seals a local profile's index alone held (1.2.1) are kept apart from it, once; a server
+    /// account's stay the server's.
+    #[test]
+    fn a_local_profiles_seals_move_out_of_the_index() {
+        let dir = nori_testdir::TempDir::new("db-local-seals");
+        let path = dir.join("nori.db").to_string_lossy().into_owned();
+        let sealed = |c: &Connection| -> Vec<(String, i64, String)> {
+            c.prepare("SELECT server, kind, id FROM local_sealed ORDER BY server, kind").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect()
+        };
+        {
+            let c = open(&path, "l").unwrap();
+            c.execute_batch(
+                "INSERT INTO local_files(server, path, size, modified, added) VALUES('l', '/m/a.flac', 1, 1, 1);
+                 INSERT INTO items(server, kind, id, title, starred) VALUES('l', 2, 'local-1', 'A', 1), ('l', 2, 'local-2', 'B', 0), ('l', 1, 'local-al-1', NULL, 1), ('home', 2, 's1', 'C', 1);
+                 DROP TABLE local_sealed;",
+            )
+            .unwrap();
+        }
+        let c = open(&path, "l").unwrap();
+        assert_eq!(sealed(&c), [("l".to_string(), 1, "local-al-1".to_string()), ("l".to_string(), 2, "local-1".to_string())]);
+        // Taken off since: the index's seal, still there, does not bring it back.
+        c.execute("DELETE FROM local_sealed WHERE id='local-1'", []).unwrap();
+        assert_eq!(sealed(&open(&path, "l").unwrap()).len(), 1);
     }
 
     #[test]

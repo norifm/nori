@@ -383,7 +383,7 @@ mod tests {
     }
 
     /// A repaired database keeps no index: the next sync makes it again from what it kept of the files,
-    /// none read again, each song with the id it had.
+    /// none read again, each song with the id it had and every seal where it was.
     #[test]
     fn a_repaired_database_gets_its_library_back() {
         let dir = TempDir::new("local-repaired");
@@ -392,9 +392,17 @@ mod tests {
         let db = dir.join("nori.db").to_string_lossy().into_owned();
         let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
         let ids = |c: &Client| ["Opening", "Closing", "Up", "Down"].map(|title| song(c, title).id);
+        let sealed = |c: &Client| {
+            let Page::StarredPage { v } = read(c, Read::StarredItems) else { panic!() };
+            (titles(&v.songs).join(","), v.albums.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(","))
+        };
         let before = {
             let c = opened_at(&db, &music, files.clone());
             block(c.sync_library()).unwrap();
+            let up = song(&c, "Up");
+            block(c.write(Write::Star { kind: Starrable::Song, id: up.id.clone(), on: true })).unwrap();
+            block(c.write(Write::Star { kind: Starrable::Album, id: up.album_id.unwrap(), on: true })).unwrap();
+            assert_eq!(sealed(&c), ("Up".to_string(), "Hits".to_string()));
             ids(&c)
         };
         let read = files.1.load(Ordering::Relaxed);
@@ -407,6 +415,7 @@ mod tests {
         let c = opened_at(&db, &music, files.clone());
         assert_eq!(block(c.sync_library()).unwrap().songs, 4);
         assert_eq!(ids(&c), before);
+        assert_eq!(sealed(&c), ("Up".to_string(), "Hits".to_string()));
         assert_eq!(files.1.load(Ordering::Relaxed), read, "no file is read again");
     }
 

@@ -230,6 +230,8 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     lib.artists.iter_mut().for_each(|a| a.starred = has(db::ItemKind::Artist, &a.id));
     let kept: HashSet<i64> = db::index(&mut c, &lib.artists, &lib.albums, &lib.songs)?.into_iter().collect();
     db::prune(&mut c, &kept)?;
+    // A seal goes with its item: a file's row number, a song's id, is given again once the file is gone.
+    c.execute("DELETE FROM local_sealed WHERE server=sid() AND NOT EXISTS (SELECT 1 FROM items i WHERE i.server=local_sealed.server AND i.kind=local_sealed.kind AND i.id=local_sealed.id)", [])?;
     let by_path: HashMap<&str, &str> = lib.songs.iter().filter_map(|s| Some((s.path.as_deref()?, s.id.as_str()))).collect();
     let lists: Vec<Playlist> = playlists
         .iter()
@@ -242,7 +244,7 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
 
 /// The items sealed now, by kind and id.
 fn sealed(c: &Connection) -> rusqlite::Result<HashSet<(i64, String)>> {
-    let mut st = c.prepare_cached("SELECT kind, id FROM items WHERE server=sid() AND starred=1")?;
+    let mut st = c.prepare_cached("SELECT kind, id FROM local_sealed WHERE server=sid()")?;
     let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
 }

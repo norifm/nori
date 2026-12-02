@@ -180,14 +180,20 @@ fn directory(c: &Connection, dir: &str) -> rusqlite::Result<Directory> {
     Ok(Directory { id: format!("{FOLDER}{dir}"), name: folder(dir).name, folders, songs: own })
 }
 
-/// Puts the seal on item `id` of `kind`, or takes it off.
+/// Puts the seal on item `id` of `kind`, or takes it off: kept in `local_sealed`, since a repaired
+/// database leaves the index to fill again, and shown by the index.
 pub(super) fn star(core: &Core, kind: Starrable, id: &str, on: bool) -> Result<()> {
     let kind = match kind {
         Starrable::Song => ItemKind::Song,
         Starrable::Album => ItemKind::Album,
         Starrable::Artist => ItemKind::Artist,
     };
-    core.db.lock().prepare_cached("UPDATE items SET starred=?3 WHERE server=sid() AND kind=?1 AND id=?2")?.execute(params![kind, id, on as i64])?;
+    let mut c = core.db.lock();
+    let tx = c.transaction()?;
+    let keep = if on { "INSERT OR IGNORE INTO local_sealed(server, kind, id) VALUES(sid(), ?1, ?2)" } else { "DELETE FROM local_sealed WHERE server=sid() AND kind=?1 AND id=?2" };
+    tx.prepare_cached(keep)?.execute(params![kind, id])?;
+    tx.prepare_cached("UPDATE items SET starred=?3 WHERE server=sid() AND kind=?1 AND id=?2")?.execute(params![kind, id, on as i64])?;
+    tx.commit()?;
     Ok(())
 }
 

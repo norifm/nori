@@ -25,7 +25,7 @@ pub enum UserData {
     /// The settings, the server profiles and their passwords among them.
     Settings,
     SoundProfiles,
-    /// Favorites kept on this device.
+    /// Favorites kept on this device, a local profile's seals among them.
     Favorites,
     /// nori's own and smart playlists.
     Playlists,
@@ -50,7 +50,7 @@ impl UserData {
         match self {
             Self::Settings => &["settings", "app_kv"],
             Self::SoundProfiles => &["profiles"],
-            Self::Favorites => &["favorites_here"],
+            Self::Favorites => &["favorites_here", "local_sealed"],
             Self::Playlists => &["smart_playlists", "mixed_playlists", "mixed_playlist_songs"],
             Self::Searches => &["searches"],
             Self::History => &["plays", "song_stats", "autofill_picks"],
