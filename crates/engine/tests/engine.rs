@@ -1777,6 +1777,30 @@ fn music_goes_on_where_the_next_rate_no_longer_follows() {
     assert!((ups as i64 - 550).abs() <= 2, "x at its pitch: {ups} Hz");
 }
 
+/// A 16-bit mono WAV file of `samples` at [`RATE`].
+fn wav_mono(samples: &[i16]) -> Vec<u8> {
+    let mut w = wav(samples);
+    w[22..24].copy_from_slice(&1u16.to_le_bytes());
+    w[28..32].copy_from_slice(&(RATE * 2).to_le_bytes());
+    w[32..34].copy_from_slice(&2u16.to_le_bytes());
+    w
+}
+
+/// A mono song after a stereo one: the device opens again for one channel, and the mono song is heard
+/// whole after the stereo one, as is a stereo one after it.
+#[test]
+fn songs_of_other_channels_are_heard_after_the_device_opens_again() {
+    let (a, b, c) = (music(3.0, 66), music(1.5, 67), music(3.0, 68));
+    let files = vec![("a".to_string(), wav(&a), 3_000), ("b".to_string(), wav_mono(&b), 3_000), ("c".to_string(), wav(&c), 3_000)];
+    let rig = Rig::build(files, sim::App::new(), Settings::default(), Extra::default());
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(30, Rig::ended), "{:?} {:?}", rig.engine.status(), rig.events.lock());
+    assert_eq!(rig.opened.load(Ordering::Relaxed), 3, "opened for two channels, one, and two again");
+    let heard = rig.heard.lock().clone();
+    let want: Vec<i16> = a.iter().chain(&b).chain(&c).copied().collect();
+    assert!(heard == want, "a, b and c whole: {} of {} samples", heard.len(), want.len());
+}
+
 #[test]
 fn device_format_choices() {
     // A gapless join into another rate reopens the device at that rate instead of resampling.

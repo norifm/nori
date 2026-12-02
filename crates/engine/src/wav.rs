@@ -16,6 +16,7 @@ use crate::output::{AudioOutput, Feed, OutputFormat};
 /// Frames per pull (a sound card's period).
 const PERIOD: usize = 1024;
 
+#[derive(Default)]
 struct Shared {
     playing: AtomicBool,
     closed: AtomicBool,
@@ -44,8 +45,7 @@ impl WavOutput {
     }
 
     fn to(path: Option<PathBuf>, pace: f64) -> WavOutput {
-        let shared = Arc::new(Shared { playing: AtomicBool::new(false), closed: AtomicBool::new(false), frames: AtomicU64::new(0) });
-        WavOutput { path, pace: pace.max(0.01), float: false, format: None, shared, thread: None }
+        WavOutput { path, pace: pace.max(0.01), float: false, format: None, shared: Arc::default(), thread: None }
     }
 
     /// Writes float samples, as a float device would take.
@@ -54,7 +54,7 @@ impl WavOutput {
         self
     }
 
-    /// Frames played so far.
+    /// Frames the device open now played.
     pub fn frames(&self) -> u64 {
         self.shared.frames.load(Ordering::Relaxed)
     }
@@ -197,6 +197,8 @@ impl AudioOutput for WavOutput {
     }
 
     fn start(&mut self, feed: Feed) -> Result<(), String> {
+        // Each device thread has its own: a closed one's would stop the next at once.
+        self.shared = Arc::default();
         let (path, pace, float, shared) = (self.path.clone(), self.pace, self.float, self.shared.clone());
         let t = std::thread::Builder::new().name("nori-wav".into()).spawn(move || play(path, pace, float, feed, shared).map_err(|e| e.to_string())).map_err(|e| e.to_string())?;
         self.thread = Some(t);
@@ -228,6 +230,33 @@ impl AudioOutput for WavOutput {
             t.thread().unpark();
             if let Ok(Err(e)) = t.join() {
                 let _ = writeln!(std::io::stderr(), "nori: the WAV file could not be written: {e}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::RingTrack;
+    use nori_player::pcm::{Encoding, Format};
+    use nori_player::pipeline::Track;
+
+    /// Opened again for another format (a mono song after a stereo one), the output plays what is written
+    /// to it.
+    #[test]
+    fn plays_again_once_opened_for_another_format() {
+        let mut t = RingTrack::new(Box::new(WavOutput::to(None, 1_000.0)));
+        t.play();
+        for channels in [2, 1] {
+            t.open(Format { rate: 44_100, channels, encoding: Encoding::Pcm16 });
+            t.write(&vec![0u8; 44_100 * channels * 2], 1_000.0);
+            // The pull that leaves half a second wakes this thread, the track's engine.
+            t.wake_at(500_000);
+            let until = Instant::now() + Duration::from_secs(10);
+            while t.filled_us() > 500_000 {
+                assert!(Instant::now() < until, "{channels} channels: {} µs never played", t.filled_us());
+                std::thread::park_timeout(until.saturating_duration_since(Instant::now()));
             }
         }
     }
