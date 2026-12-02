@@ -73,17 +73,11 @@ fn plan_shuffle(songs: Vec<Song>, seed: u64) -> ShufflePlan {
     }
 }
 
-/// A radio: `seed`, then `picks` and `similar` taking turns, each song once, without provider songs or
-/// `excluded` ones, up to [`RADIO`] songs. None when nothing follows the seed.
-pub fn radio_queue(seed: Song, picks: Vec<Song>, similar: Vec<Song>, excluded: &[ItemKey]) -> Option<Vec<Song>> {
-    let wanted = |s: &Song| s.key() != seed.key() && !s.is_provider() && !excluded.contains(&s.key());
-    let (mut picks, mut similar) = (picks.into_iter().filter(wanted), similar.into_iter().filter(wanted));
-    let turns = std::iter::from_fn(|| match (picks.next(), similar.next()) {
-        (None, None) => None,
-        (a, b) => Some(a.into_iter().chain(b)),
-    });
+/// A radio: `seed`, then `songs` in their order, each song once, without provider songs or `excluded`
+/// ones, up to [`RADIO`] songs. None when nothing follows the seed.
+pub fn radio_queue(seed: Song, songs: impl IntoIterator<Item = Song>, excluded: &[ItemKey]) -> Option<Vec<Song>> {
     let mut seen = std::collections::HashSet::from([seed.key()]);
-    let rest: Vec<Song> = turns.flatten().filter(|s| seen.insert(s.key())).collect();
+    let rest: Vec<Song> = songs.into_iter().filter(|s| !s.is_provider() && !excluded.contains(&s.key()) && seen.insert(s.key())).collect();
     if rest.is_empty() {
         return None;
     }
@@ -133,17 +127,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_radio_takes_turns_and_leaves_out_what_it_should() {
+    fn a_radio_tells_songs_apart_by_source() {
         let s = |id: &str| Song { id: id.into(), ..Default::default() };
-        let ids = |q: Vec<Song>| q.into_iter().map(|s| s.id).collect::<Vec<_>>();
-        let got = radio_queue(s("seed"), vec![s("seed"), s("p1"), s("both"), s("p2")], vec![s("s1"), s("both"), s("out")], &[ItemKey::own("out")]).unwrap();
-        assert_eq!(ids(got), ["seed", "p1", "s1", "both", "p2"]);
-        let many: Vec<Song> = (0..80).map(|i| s(&format!("m{i}"))).collect();
-        assert_eq!(radio_queue(s("seed"), many, vec![], &[]).unwrap().len(), RADIO as usize);
-
         // The seed's id in another source is another song, kept; one left out of the mixes is the profile's own.
         let theirs = |id: &str| Song { source: Some("nd2".into()), ..s(id) };
-        let got = radio_queue(s("seed"), vec![theirs("seed"), theirs("out"), s("out")], vec![theirs("seed")], &[ItemKey::own("out")]).unwrap();
+        let got = radio_queue(s("seed"), [theirs("seed"), theirs("out"), s("out"), theirs("seed")], &[ItemKey::own("out")]).unwrap();
         assert_eq!(got.iter().map(Keyed::key).collect::<Vec<_>>(), [s("seed").key(), theirs("seed").key(), theirs("out").key()]);
     }
 
@@ -191,8 +179,8 @@ mod tests {
     fn radio_starts_with_seed_once() {
         let (a, b, c) = (song("a", "t", "x", "y", "", 0), song("b", "t", "x", "y", "", 0), song("c", "t", "x", "y", "", 0));
         let provider = song("ext-deezer-song-1", "t", "x", "y", "", 0);
-        assert_eq!(radio_queue(a.clone(), vec![a.clone(), provider.clone()], vec![], &[]), None);
-        assert_eq!(radio_queue(a.clone(), vec![b.clone(), a.clone(), provider, c.clone()], vec![], &[]).unwrap(), [a, b, c]);
+        assert_eq!(radio_queue(a.clone(), [a.clone(), provider.clone()], &[]), None);
+        assert_eq!(radio_queue(a.clone(), [b.clone(), a.clone(), provider, c.clone()], &[]).unwrap(), [a, b, c]);
     }
 
 }
