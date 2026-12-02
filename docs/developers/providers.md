@@ -237,11 +237,23 @@ group's own core, where `Client::in_source` refuses it, so no member is written 
 ### From 1.2.1
 
 In 1.2.1 a profile merged others in as its sources (a stored `sources` list). Such a profile loads as a
-group named and marked as it was (one without a name of its own is named by its members' labels), holding it and then its sources, before it in the list and in use where
-it was (`settings::grouped`); the profile stands alone again. The settings store writes this at once and
-moves the profile's saved queue and place, nori's own playlists and recent searches to the group's rows
-(`db::rows_grouped`), each of its own songs there now naming it as its source. A playlist pinned by its id
-alone, before pins named their profile, stays pinned in each profile.
+group marked as it was, holding it and then its sources, before it in the list and in use where it was
+(`settings::grouped`); the profile stands alone again. The name goes to the group, and the profile is
+called by its account; a profile without a name gives the group its members' labels. Every play in the
+merged profile went to its scrobbling accounts, so each source takes the accounts it lacks.
+
+The settings store writes this at once, in one transaction with the rows that go to the group's id
+(`db::rows_grouped`): the saved queue and its place, nori's own playlists, the smart playlists and the
+plays waiting for a scrobbling account are moved; recent searches and lyric timings are the group's
+too. Each of the profile's own songs there now names it as its source, and so does the song's cover.
+A playlist pinned by its id alone, before pins named their profile, stays pinned in each profile and
+in the group, which keeps nori's own playlists.
+
+The rest reaches the group through its members' rows (plays, song stats, mix exclusions, song
+analysis, cached lyrics, device-kept favorites, downloads) or is app-wide (sound profiles, quality,
+Home's rows). Not carried over: the mix board and the autofill rotation, which are drawn again; the
+server's play history, which a group has no account to read; and the profile a jam returns to
+(`host.beforeJam`), which stays the profile alone.
 
 ### Rows kept per source
 

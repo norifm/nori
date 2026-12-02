@@ -1048,13 +1048,14 @@ pub(crate) fn bare_pins(raw: &HashMap<String, PrefValue>) -> bool {
 }
 
 /// `pins` with each pinned before pins named their profile (by its id alone, so it pinned the playlist of
-/// that id in every profile) pinned in each saved profile but a group: what it pinned before.
+/// that id in every profile) pinned in each saved profile: what it pinned before. A group among them is
+/// one a merged profile just became ([`grouped`]), which keeps the playlists of nori's own it had.
 fn pins_of_every_profile(pins: Vec<nori_model::ItemKey>, servers: &[SavedServer]) -> Vec<nori_model::ItemKey> {
     let mut kept: Vec<nori_model::ItemKey> = Vec::new();
     for pin in pins {
         let each: Vec<nori_model::ItemKey> = match pin.source {
             Some(_) => vec![pin],
-            None => servers.iter().filter(|s| !s.is_group()).map(|s| nori_model::ItemKey { source: Some(s.id.clone()), id: pin.id.clone() }).collect(),
+            None => servers.iter().map(|s| nori_model::ItemKey { source: Some(s.id.clone()), id: pin.id.clone() }).collect(),
         };
         kept.extend(each.into_iter().filter(|k| !kept.contains(k)).collect::<Vec<_>>());
     }
@@ -1622,9 +1623,11 @@ pub fn group_of_merged(id: &str) -> String {
     format!("{id}-group")
 }
 
-/// Each profile that merged others in as its sources (1.2.1, `merges`) as a group named and marked as
-/// it was (one without a name of its own named by its members, [`member_label`]), before it in the list, holding it and then its sources; the profile stands alone again. The
-/// group is in use where the profile was.
+/// Each profile that merged others in as its sources (1.2.1, `merges`) as a group marked as it was,
+/// before it in the list, holding it and then its sources; the profile stands alone again. The name is
+/// the group's now, and the profile is called by its account (a profile without a name gives the group
+/// its members' names, [`member_label`]). Every play in the merged profile went to its scrobbling
+/// accounts, so each source takes those it lacks. The group is in use where the profile was.
 fn grouped(p: &mut StoredPrefs, merges: &[(String, Vec<String>)]) {
     for (id, sources) in merges {
         let Some(at) = p.servers.iter().position(|s| s.id == *id) else { continue };
@@ -1632,16 +1635,20 @@ fn grouped(p: &mut StoredPrefs, merges: &[(String, Vec<String>)]) {
         if p.servers.iter().any(|s| s.id == group_id) {
             continue;
         }
-        let profile = &p.servers[at];
         let members: Vec<String> = std::iter::once(id.clone()).chain(sources.iter().filter(|s| p.servers.iter().any(|x| x.id == **s)).cloned()).collect();
-        let name = match profile.name.trim().is_empty() {
+        let name = match p.servers[at].name.trim().is_empty() {
             true => {
                 let saved: Vec<SavedServer> = members.iter().filter_map(|m| p.servers.iter().find(|s| s.id == *m).cloned()).collect();
                 saved.iter().map(|s| member_label_in(&saved, s)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(", ")
             }
-            false => profile.name.clone(),
+            false => std::mem::take(&mut p.servers[at].name),
         };
-        let group = SavedServer { id: group_id.clone(), kind: ServerKind::Group, name, icon: profile.icon, members, ..SavedServer::default() };
+        let accounts = p.servers[at].scrobblers.clone();
+        for source in p.servers.iter_mut().filter(|s| s.id != *id && members.contains(&s.id)) {
+            let lacking: Vec<SavedScrobbler> = accounts.iter().filter(|a| !source.scrobblers.iter().any(|own| own.id == a.id)).cloned().collect();
+            source.scrobblers.extend(lacking);
+        }
+        let group = SavedServer { id: group_id.clone(), kind: ServerKind::Group, name, icon: p.servers[at].icon, members, ..SavedServer::default() };
         p.servers.insert(at, group);
         if p.active_server_id == *id {
             p.active_server_id = group_id;
@@ -3187,12 +3194,15 @@ mod tests {
     }
 
     /// A profile that merged others in as its sources (1.2.1) loads as a group of it and them, named and
-    /// marked as it was, before it in the list and in use where it was; the profile stands alone again, and
-    /// a playlist pinned by id alone stays pinned in each profile, not the group.
+    /// marked as it was, before it in the list and in use where it was. The profile stands alone again,
+    /// without the name: one row is called "Home", not two. A playlist pinned by id alone stays pinned in
+    /// each profile and in the group, which keeps the playlists of nori's own. The merged profile's
+    /// scrobbling account, which every play in it went to, is each source's too.
     #[test]
     fn a_merged_profile_becomes_a_group() {
+        let account = serde_json::json!({"id": "s1", "kind": "listenbrainz", "on": true, "key": "token", "user": "listener"});
         let stored = serde_json::json!([
-            {"id": "a1", "kind": "subsonic", "name": "Home", "url": "https://nd", "user": "me", "icon": "satisfied", "sources": ["b2", "gone", "a1"]},
+            {"id": "a1", "kind": "subsonic", "name": "Home", "url": "https://nd", "user": "me", "icon": "satisfied", "sources": ["b2", "gone", "a1"], "scrobblers": [account]},
             {"id": "b2", "kind": "local", "name": "Records"},
             {"id": "c3", "kind": "subsonic", "url": "https://other", "user": "you"},
         ]).to_string();
@@ -3204,8 +3214,11 @@ mod tests {
         assert_eq!(ids(&p.servers), ["a1-group", "a1", "b2", "c3"]);
         assert_eq!(p.active_server_id, "a1-group");
         assert!(server_json(&p.servers[1]).get("sources").is_none() && server_json(&p.servers[1]).get("members").is_none(), "the profile stands alone");
+        assert_eq!(p.servers.iter().map(|s| label(&s.name, &s.url)).collect::<Vec<_>>(), ["Home", "nd", "Records", "other"]);
+        let accounts = |at: usize| p.servers[at].scrobblers.iter().map(|a| a.id.as_str()).collect::<Vec<_>>();
+        assert_eq!((accounts(1), accounts(2), accounts(3)), (vec!["s1"], vec!["s1"], vec![]), "the source scrobbles where the merged profile did");
         let pin = |source: &str| nori_model::ItemKey { source: Some(source.into()), id: "p1".into() };
-        assert_eq!(p.pinned_playlists, [pin("a1"), pin("b2"), pin("c3")]);
+        assert_eq!(p.pinned_playlists, [pin("a1-group"), pin("a1"), pin("b2"), pin("c3")]);
         assert_eq!(load(&save(&p)), p, "kept as a group from then on");
         assert!(!merged(&save(&p)));
         let elsewhere = load(&raw(&[("servers", t(&stored)), ("activeServerId", t("c3"))]));

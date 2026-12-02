@@ -500,26 +500,26 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
 }
 
 /// What a profile that merged others in as its sources (1.2.1) kept of listening, moved to the group it
-/// became (`settings::grouped`): its saved queue and place, nori's own playlists and its searches. A
-/// group holds no songs of its own, so each song kept there that was the profile's own now names the
-/// profile as its source. The group is marked as served, so opening it keeps them. In the caller's
-/// transaction, the one that stores the profile as a group.
+/// became (`settings::grouped`), which reads them under its own id: its saved queue and place, the
+/// playlists of nori's own and the smart ones, the plays waiting for its scrobbling accounts; its
+/// searches and the lyric timings it set are the group's too. A group holds no songs of its own, so
+/// each song kept there that was the profile's own now names the profile as its source, as does its
+/// cover (`Keyed::of_source`). The group is marked as served, so opening it keeps them. In the
+/// caller's transaction, the one that stores the profile as a group.
 pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
     tx.execute_batch(SCHEMA)?;
-    let sourced = |json: &str| -> String {
-        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(json) else { return json.to_string() };
-        if let Some(o) = v.as_object_mut() {
-            o.entry("source").or_insert_with(|| from.into());
+    let sourced = |song: &mut serde_json::Value| {
+        let Some(song) = song.as_object_mut().filter(|s| !s.contains_key("source")) else { return };
+        song.insert("source".into(), from.into());
+        if let Some(serde_json::Value::String(cover)) = song.get_mut("coverArt") {
+            *cover = ItemKey { source: Some(from.into()), id: std::mem::take(cover) }.text().into_owned();
         }
-        v.to_string()
     };
     let queue: Option<String> = tx.query_row("SELECT value FROM kv WHERE server=?1 AND key='queue'", [from], |r| r.get(0)).optional()?;
     if let Some(queue) = queue {
         let mut v = serde_json::from_str::<serde_json::Value>(&queue).unwrap_or_default();
         if let Some(songs) = v.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
-            for s in songs.iter_mut().filter_map(serde_json::Value::as_object_mut) {
-                s.entry("source").or_insert_with(|| from.into());
-            }
+            songs.iter_mut().for_each(sourced);
         }
         tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'queue', ?2)", params![group, v.to_string()])?;
     }
@@ -534,7 +534,25 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
     };
     tx.execute("DELETE FROM mixed_playlist_songs WHERE server=?1", [from])?;
     for (playlist, at, song) in songs {
-        tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, sourced(&song)])?;
+        let song = serde_json::from_str::<serde_json::Value>(&song).map_or(song, |mut v| {
+            sourced(&mut v);
+            v.to_string()
+        });
+        tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, song])?;
+    }
+    tx.execute("UPDATE OR REPLACE smart_playlists SET server=?2 WHERE server=?1", params![from, group])?;
+    tx.execute("UPDATE scrobbles_waiting SET server=?2 WHERE server=?1", params![from, group])?;
+    // A timing is kept under the song's key, which names the profile in the group (`lyrics_timing:<key>:<hash>`).
+    let timings: Vec<(String, String)> = {
+        let mut st = tx.prepare("SELECT key, value FROM kv WHERE server=?1 AND key >= 'lyrics_timing:' AND key < 'lyrics_timing;'")?;
+        let rows = st.query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (key, value) in timings {
+        let Some((song, hash)) = key["lyrics_timing:".len()..].rsplit_once(':') else { continue };
+        let song = ItemKey::from_text(song);
+        let song = ItemKey { source: song.source.or_else(|| Some(from.into())), id: song.id };
+        tx.execute("INSERT OR IGNORE INTO kv(server, key, value) VALUES(?1, ?2, ?3)", params![group, format!("lyrics_timing:{}:{hash}", song.text()), value])?;
     }
     tx.execute("INSERT OR IGNORE INTO searches(server, query, ts) SELECT ?2, query, ts FROM searches WHERE server=?1", params![from, group]).map(drop)
 }
