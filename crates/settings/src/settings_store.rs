@@ -108,16 +108,19 @@ fn migrate_profiles(c: &Connection) -> rusqlite::Result<()> {
 
 /// Replaces every stored setting in one transaction.
 fn write(c: &mut Connection, prefs: &StoredPrefs) -> rusqlite::Result<()> {
-    let put = save(prefs);
     let tx = c.transaction()?;
-    tx.execute("DELETE FROM settings", [])?;
-    {
-        let mut st = tx.prepare("INSERT INTO settings(key, value) VALUES(?1, ?2)")?;
-        for (k, v) in &put {
-            st.execute(params![k, to_json(v)])?;
-        }
-    }
+    put(&tx, prefs)?;
     tx.commit()
+}
+
+/// Replaces every stored setting, in the caller's transaction.
+fn put(c: &Connection, prefs: &StoredPrefs) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM settings", [])?;
+    let mut st = c.prepare("INSERT INTO settings(key, value) VALUES(?1, ?2)")?;
+    for (k, v) in &save(prefs) {
+        st.execute(params![k, to_json(v)])?;
+    }
+    Ok(())
 }
 
 /// Writes the stored settings that differ between `before` and `after`, in one transaction.
@@ -163,11 +166,14 @@ impl SettingsStore {
         }
         let legacy = crate::settings::legacy(&raw);
         if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::bare_pins(&raw) || crate::settings::merged(&raw) {
-            write(&mut c, &prefs)?;
-        }
-        // A profile that merged others in (1.2.1) is a group now: what it kept of listening goes with it.
-        for from in crate::settings::merged_ids(&raw) {
-            db::rows_grouped(&c, &crate::settings::server_db_id(&from), &crate::settings::server_db_id(&crate::settings::group_of_merged(&from)))?;
+            let tx = c.transaction()?;
+            put(&tx, &prefs)?;
+            // A profile that merged others in (1.2.1) is a group now: what it kept of listening goes with
+            // it, written with the settings that make it one, so an upgrade that stops is made again whole.
+            for from in crate::settings::merged_ids(&raw) {
+                db::rows_grouped(&tx, &crate::settings::server_db_id(&from), &crate::settings::server_db_id(&crate::settings::group_of_merged(&from)))?;
+            }
+            tx.commit()?;
         }
         if legacy {
             migrate_profiles(&c)?;
@@ -1058,7 +1064,8 @@ mod tests {
 
     /// A profile that merged another in, as 1.2.1 stored it (testdata/stored_1.2.1.txt), opens as a group
     /// of the two, stored so at once. Its saved queue, nori's own playlists and searches go with the group,
-    /// each of its own songs naming it; the profile alone keeps no queue of them.
+    /// each of its own songs naming it; the profile alone keeps no queue of them. An open that fails as it
+    /// moves them leaves the profile as 1.2.1 stored it, for the next open to make the group whole.
     #[test]
     fn a_merged_profile_of_1_2_1_opens_as_a_group() {
         let dir = nori_testdir::TempDir::new("merged-1.2.1");
@@ -1074,6 +1081,10 @@ mod tests {
                 c.execute("INSERT INTO settings(key, value) VALUES(?1, ?2)", params![k, to_json(&v)]).unwrap();
             }
         }
+        db::open_app(&path).unwrap().execute_batch("CREATE TRIGGER fails BEFORE INSERT ON kv WHEN NEW.server='a1-group' BEGIN SELECT RAISE(ABORT, 'the write fails'); END;").unwrap();
+        assert!(SettingsStore::open(&path, Writer::default()).is_err());
+        assert!(crate::settings::merged(&read(&db::open_app(&path).unwrap()).unwrap()), "still as 1.2.1 stored it");
+        db::open_app(&path).unwrap().execute_batch("DROP TRIGGER fails").unwrap();
         let prefs = SettingsStore::open(&path, Writer::default()).unwrap().prefs;
         let shown: Vec<(&str, Vec<String>)> = prefs.servers.iter().map(|s| (s.id.as_str(), s.members.clone())).collect();
         assert_eq!(shown, [("a1-group", vec!["a1".to_string(), "b2".to_string()]), ("a1", vec![]), ("b2", vec![])]);

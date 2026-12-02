@@ -487,10 +487,10 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
 /// What a profile that merged others in as its sources (1.2.1) kept of listening, moved to the group it
 /// became (`settings::grouped`): its saved queue and place, nori's own playlists and its searches. A
 /// group holds no songs of its own, so each song kept there that was the profile's own now names the
-/// profile as its source. The group is marked as served, so opening it keeps them.
-pub fn rows_grouped(c: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
-    c.execute_batch(SCHEMA)?;
-    let tx = c.unchecked_transaction()?;
+/// profile as its source. The group is marked as served, so opening it keeps them. In the caller's
+/// transaction, the one that stores the profile as a group.
+pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Result<()> {
+    tx.execute_batch(SCHEMA)?;
     let sourced = |json: &str| -> String {
         let Ok(mut v) = serde_json::from_str::<serde_json::Value>(json) else { return json.to_string() };
         if let Some(o) = v.as_object_mut() {
@@ -521,8 +521,7 @@ pub fn rows_grouped(c: &Connection, from: &str, group: &str) -> rusqlite::Result
     for (playlist, at, song) in songs {
         tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, sourced(&song)])?;
     }
-    tx.execute("INSERT OR IGNORE INTO searches(server, query, ts) SELECT ?2, query, ts FROM searches WHERE server=?1", params![from, group])?;
-    tx.commit()
+    tx.execute("INSERT OR IGNORE INTO searches(server, query, ts) SELECT ?2, query, ts FROM searches WHERE server=?1", params![from, group]).map(drop)
 }
 
 pub fn kv_get(c: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
