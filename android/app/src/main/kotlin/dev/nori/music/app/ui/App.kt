@@ -799,10 +799,9 @@ private fun Modifier.fenced(open: () -> Boolean): Modifier =
     focusProperties { onEnter = { if (!open()) cancelFocusChange() } }.focusGroup()
 
 /**
- * The player sheet over everything else, present only while it is open or moving. The page behind
- * darkens as it comes in; the sheet's leading corners round off while it is in flight and square up once it
- * fills the screen. All of it is read in the draw phase, so a drag redraws two layers and recomposes
- * nothing.
+ * The player overlay over everything else, parked offscreen when closed and at root coordinates while
+ * open or moving. The page behind dims softly as the player opens; wash, floating cover, and controls
+ * each animate in the draw phase inside [PlayerScreen] so a drag recomposes nothing.
  */
 @Composable
 private fun PlayerLayer(sheet: PlayerSheet, content: @Composable () -> Unit) {
@@ -811,8 +810,6 @@ private fun PlayerLayer(sheet: PlayerSheet, content: @Composable () -> Unit) {
     // opening the player then only moves it. An open before that builds it.
     val warm = rememberIdle(Unit)
     if (!shown && !warm) return
-    val radius = with(androidx.compose.ui.platform.LocalDensity.current) { 14.dp.toPx() }
-    val corners = remember { CornerShapes() }
     if (shown) Box(
         Modifier.fillMaxSize().drawBehind {
             drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f * sheet.progress.value))
@@ -823,21 +820,8 @@ private fun PlayerLayer(sheet: PlayerSheet, content: @Composable () -> Unit) {
             // Put away, it is parked a whole screen below the bottom edge: nothing drawn, and nothing to
             // catch a touch meant for the mini player (a transparent layer would still be hit).
             val parked = sheet.progress.value == 0f && sheet.progress.targetValue == 0f
-            val at = sheet.offset()
-            translationX = if (parked) 0f else at.x
-            translationY = if (parked) sheet.rootSize.height * 2f + 1f else at.y
-            // It comes up *through* the now playing bar rather than on top of it: for the first tenth of
-            // the rise the player is still part transparent, so the bar shows through its own place in
-            // it. At full strength on the first frame of a drag, a whole dark page would appear out of
-            // nothing before it had moved anywhere.
-            alpha = if (parked) 0f else (sheet.progress.value / 0.1f).coerceIn(0f, 1f)
-            // Its leading corners: the top ones, or on its side the two facing the page. All four are rounded
-            // alike, since while it is moved off its place the trailing two are past the window's edge: a shape
-            // with corners of two sizes is clipped through a mask drawn on the CPU on every frame of the move,
-            // and one with even corners by the GPU as it draws.
-            shape = corners.of((radius * (1f - sheet.progress.value).coerceIn(0f, 1f) * 4f).coerceAtMost(radius))
-            // Open, it has no corners to cut, and what bleeds past the screen's edges (Modifier.bleed) stays.
-            clip = sheet.progress.value < 1f
+            translationY = if (parked) sheet.rootSize.height * 2f + 1f else 0f
+            alpha = if (parked) 0f else 1f
         }
             // The player is a page, not a pane of glass. Only its buttons and gestures listened, so a
             // tap anywhere else on it - between the lyrics, beside the artwork - fell through to what

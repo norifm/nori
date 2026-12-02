@@ -300,7 +300,7 @@ private val BAR_OFF = 6.dp
 /** The mini player's cover and the room round it: the outline's corners are the cover's, that much further out. */
 private val MINI_COVER = 40.dp
 private val MINI_PAD = 8.dp
-private val MINI_COVER_CORNER = 10.dp
+internal val MINI_COVER_CORNER = 10.dp
 private val MINI_ROW = MINI_COVER + MINI_PAD * 2
 private val CHROME_CORNER = MINI_COVER_CORNER + MINI_PAD
 /** A tab's share of the dock, and the most the dock spreads to across a TV. */
@@ -461,14 +461,23 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
                 Row(Modifier.fillMaxWidth().padding(start = MINI_PAD, top = MINI_PAD, bottom = MINI_PAD), verticalAlignment = Alignment.CenterVertically) {
                     Cover(
                         vm.cover(s?.coverArt, CoverSize.ROW), MINI_COVER,
-                        if (real) standing.onGloballyPositioned {
-                            // Only the whole square: slid part-way out of the bar it is clipped, and a
-                            // thumbnail with no width is not something to grow the cover from.
-                            val b = it.boundsInRoot()
-                            if (b.height > 0f && kotlin.math.abs(b.width - b.height) < 1f) sheet.miniCover = b
-                        } else standing, radius = MINI_COVER_CORNER,
+                        if (real) standing
+                            .onGloballyPositioned {
+                                // Only at rest and whole: slid part-way out of the bar or mid-flight is not
+                                // the resting slot the cover flies from and back to.
+                                if (sheet.progress.value == 0f) {
+                                    val b = it.boundsInRoot()
+                                    if (b.height > 0f && kotlin.math.abs(b.width - b.height) < 1f) sheet.miniCover = b
+                                }
+                            }
+                            .graphicsLayer { alpha = if (sheet.coverInFlight) 0f else 1f }
+                        else standing, radius = MINI_COVER_CORNER,
                     )
-                    Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
+                    Column(
+                        Modifier.weight(1f).padding(horizontal = 11.dp).graphicsLayer {
+                            alpha = if (real && sheet.coverInFlight) 1f - smooth(sheet.progress.value, 0f, 0.06f) else 1f
+                        },
+                    ) {
                         // A long title here reads itself out twice when the song comes on and then
                         // settles, as the full player's does (see readable). Only the row really
                         // showing: the neighbours wait off either edge at alpha zero, and a long title
@@ -503,6 +512,12 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
             // only the transport here; the owner asked for the favorite, and the bar has the room for it because
             // the title beside it is already allowed to run out of space gracefully. The skip is a swipe away. A
             // jam guest's seal would be the host's; its play is the one its role offers.
+            Row(
+                Modifier.graphicsLayer {
+                    alpha = if (sheet.coverInFlight) 1f - smooth(sheet.progress.value, 0f, 0.06f) else 1f
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             jam?.let { Box(standing) { JamButton(it, 24.dp, idle = { look.color(CoverLook.CHROME_CONTENT_65) }, lit = { look.color(CoverLook.ACCENT) }) } }
             if (!state.jamGuest) {
                 NoiseAppearing(if (jam == null) noiseHeadphones(state.playingOn) else null) { d ->
@@ -516,6 +531,7 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
                 }
             }
             if (state.offersPlayPause) IconButton(vm::toggle, standing) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }
+            }
         }
         }
         }

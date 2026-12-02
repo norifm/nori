@@ -433,11 +433,29 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
         val scheme = MaterialTheme.colorScheme
         val sleeveOnTop = !LocalWide.current
         PlayerBarIcons(live) { sleeveOnTop }
+        val across = LocalWide.current
+        val flies = !across && sheet.miniCover != Rect.Zero &&
+            (panel == Panel.ART && sleeveHeight > 0f || panel == Panel.LYRICS && sheet.panelCover != Rect.Zero)
+        androidx.compose.runtime.SideEffect { sheet.fliesCover = flies }
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val sheetRadius = with(density) { 14.dp.toPx() }
+        val sheetCorners = remember { CornerShapes() }
+        // The player shelf (wash and controls) slides up from the mini player's edge with rounded leading
+        // corners, covering the bottom UI immediately and never appearing above the cover.
+        fun Modifier.sheetBody(): Modifier = graphicsLayer {
+            val t = sheet.progress.value.coerceIn(0f, 1f)
+            val at = sheet.offset()
+            translationX = at.x
+            translationY = at.y
+            alpha = (t / 0.1f).coerceIn(0f, 1f)
+            shape = sheetCorners.of((sheetRadius * (1f - t) * 4f).coerceAtMost(sheetRadius))
+            clip = t < 1f
+        }
         Box(
             // Pull down from anywhere on the artwork page and the whole player follows the finger down;
             // the lyrics and queue need a vertical drag to scroll, so there only the handle does. On its side
             // a drag towards the mini player's edge anywhere does it (what scrolls or slides takes its own first).
-            Modifier.fillMaxSize().onGloballyPositioned { player[0] = it }
+            Modifier.fillMaxSize()
                 .then(if (motion != null) Modifier.watchTouches(motion) else Modifier)
                 .dragsSheet(sheet, enabled = panel == Panel.ART || LocalWide.current),
         ) {
@@ -446,8 +464,6 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
             // anchored to the top of the screen only laid a flat slab over the wash above the sleeve.
             // Built once per page and sleeve place (drawWithCache), then drawn as it is.
             val page = scheme.background
-            // On its side (LocalWide): the sleeve is the left half, and its wash and soft edge run across.
-            val across = LocalWide.current
             // The cover at the end: the wash is drawn turned round, from the sleeve's edge measured from the right.
             val washTurned = across && LocalCoverAtEnd.current
             fun Modifier.wash(p: PagePalette?): Modifier = (if (washTurned) graphicsLayer { scaleX = -1f } else this).drawWithCache {
@@ -465,26 +481,29 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                     sleeveWash(p, bottom, resting)
                 }
             }
-            // While the colours change, the old page stays underneath and the new one fades in over it.
-            // The page does not travel with the record: it is where the record is going, not a second
-            // thing sliding about behind it.
-            Box(Modifier.matchParentSize().wash(fadingFrom ?: palette))
-            if (fadingFrom != null) Box(Modifier.matchParentSize().graphicsLayer { alpha = washFade.value }.wash(palette))
-            // The arriving record's page, brought up as the record itself crosses. Only while there is
-            // something to bring up: with no colours worked out yet this would be the plain page sliding
-            // in, which is worse than the page simply waiting.
-            val over = held?.takeIf { it != palette }
-            if (over != null) Box(Modifier.matchParentSize().wash(over))
-            else if (arriving != null && arriving != palette) Box(
-                Modifier.matchParentSize().graphicsLayer { alpha = shift.amount }.wash(arriving),
-            )
-            // On its side the sleeve is the left half and not the screen's width that these flights grow to
-            // and from; there the sheet brings the sleeve up with it instead.
+            // Layer 0: the rising tinted wash, clipped to the shelf's leading corners.
+            Box(Modifier.matchParentSize().sheetBody()) {
+                // While the colours change, the old page stays underneath and the new one fades in over it.
+                // The page does not travel with the record: it is where the record is going, not a second
+                // thing sliding about behind it.
+                Box(Modifier.matchParentSize().wash(fadingFrom ?: palette))
+                if (fadingFrom != null) Box(Modifier.matchParentSize().graphicsLayer { alpha = washFade.value }.wash(palette))
+                // The arriving record's page, brought up as the record itself crosses. Only while there is
+                // something to bring up: with no colours worked out yet this would be the plain page sliding
+                // in, which is worse than the page simply waiting.
+                val over = held?.takeIf { it != palette }
+                if (over != null) Box(Modifier.matchParentSize().wash(over))
+                else if (arriving != null && arriving != palette) Box(
+                    Modifier.matchParentSize().graphicsLayer { alpha = shift.amount }.wash(arriving),
+                )
+            }
+            // Layer 1: the single cover in flight at full opacity, moving with the shelf so SoftSleeve's
+            // blur band stays aligned behind the sliding title while the mini player hides its own copy.
             if (panel == Panel.ART && !across) FlyingCover(sheet, vm.cover(state.current?.coverArt, CoverSize.ROW), sleeveArt, sleeveHeight > 0f, motion)
-            // Put away from the lyrics, the cover still travels - from the header's thumbnail to the one
-            // in the now playing bar. Without it the lyrics simply went down behind the bar and a cover
-            // appeared there out of nothing.
             else if (panel == Panel.LYRICS && !across) FlyingThumb(sheet, vm.cover(state.current?.coverArt, CoverSize.ROW))
+            // Layer 2: panels and controls, sliding with the shelf above the cover so the title stays
+            // sharp over the sleeve's soft bottom.
+            Box(Modifier.matchParentSize().sheetBody().onGloballyPositioned { player[0] = it }) {
             if (flying && !across) PanelFlight(sleeveArt, thumb, sleeveBottom, sleeveHeight, toThumb = panel == Panel.LYRICS, motion) { arrival.value }
             // Artwork, lyrics and queue dissolve into each other rather than cutting. The fade is on the
             // panel itself and not on the whole screen: the transport is the same in all three and is
@@ -763,6 +782,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                 if (state.offersVolume || jamOn) Box(kept("output")) { OutputRow(vm) }
                 if (page == Panel.ART && !across) Spacer(Modifier.weight(0.25f))
             })
+            }
             }
             }
         }
@@ -1047,17 +1067,17 @@ private fun Modifier.rubOutBottom(across: Boolean = false, band: androidx.compos
 
 /**
  * The same flight as [FlyingCover] between two thumbnails: the lyrics header's and the now playing
- * bar's. One picture moving and changing size, never one swapped for another, and the corners round
- * off from the one to the other on the way.
+ * bar's. One picture moving and changing size in root coordinates, never one swapped for another,
+ * and the corners round off from the one to the other on the way.
  */
 @Composable
 private fun FlyingThumb(sheet: PlayerSheet, url: String?) {
-    val flying by remember { androidx.compose.runtime.derivedStateOf { sheet.progress.value < 1f } }
+    val flying by remember { androidx.compose.runtime.derivedStateOf { sheet.progress.value > 0f && sheet.progress.value < 1f } }
     val to = sheet.panelCover
     if (!flying || sheet.miniCover == Rect.Zero || to == Rect.Zero) return
     val density = androidx.compose.ui.platform.LocalDensity.current
     val side = with(density) { to.height.toDp() }
-    val fromRadius = with(density) { 7.dp.toPx() }
+    val fromRadius = with(density) { MINI_COVER_CORNER.toPx() }
     val toRadius = with(density) { 9.dp.toPx() }
     val shapes = remember { CornerShapes() }
     Box(Modifier.fillMaxSize()) {
@@ -1065,7 +1085,7 @@ private fun FlyingThumb(sheet: PlayerSheet, url: String?) {
             Modifier.requiredSize(side).align(Alignment.TopStart)
                 .graphicsLayer {
                     val t = sheet.progress.value.coerceIn(0f, 1f)
-                    val from = sheet.miniCover.translate(-sheet.closed())
+                    val from = sheet.miniCover
                     fun mix(a: Float, b: Float) = a + (b - a) * t
                     val k = (mix(from.height, to.height) / to.height).coerceAtLeast(0.01f)
                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
@@ -1370,27 +1390,16 @@ private fun SleeveShade(strength: FloatReader) {
     )
 }
 
-/**
- * The flying cover's top, below the sheet's top edge, at [t] (0 the bar, 1 the player): at the thumbnail's
- * [thumbTop] in the bar, and on the sheet's edge from [FLIGHT_TOP_HELD] on. Carried down at the sheet's own
- * rate instead, it left a strip of the page above the cover from the first pixel of a pull.
- */
-private fun flightTop(thumbTop: Float, t: Float): Float = thumbTop * (1f - smooth(t, 0f, FLIGHT_TOP_HELD))
-
-/** How far up the sheet the flying cover's top has reached its edge. */
-private const val FLIGHT_TOP_HELD = 0.35f
-
 /** 0 up to [from], 1 from [to] on, and a smooth step in between. */
-private fun smooth(x: Float, from: Float, to: Float): Float {
+internal fun smooth(x: Float, from: Float, to: Float): Float {
     val t = ((x - from) / (to - from)).coerceIn(0f, 1f)
     return t * t * (3f - 2f * t)
 }
 
 /**
  * The cover in flight: from the mini player's thumbnail to the sleeve, one picture changing size and
- * place with the sheet's progress, never a thumbnail swapped for a sleeve. It rides in the sheet's own
- * coordinates - the thumbnail's place relative to the mini player's top at 0, the sleeve's at 1 - so it
- * moves with the sheet and only has to grow.
+ * place with the rising shelf. Because it renders at full opacity while the mini player hides its own
+ * copy, the small and large covers are one continuous element with no ghosting behind it.
  *
  * It is the whole square the entire way, never a cropped window on it: as it grows it simply runs off
  * both sides of the screen, and at the end the screen's own edges crop it to exactly what the sleeve
@@ -1408,36 +1417,40 @@ private fun smooth(x: Float, from: Float, to: Float): Float {
  */
 @Composable
 private fun FlyingCover(sheet: PlayerSheet, rowUrl: String?, art: SleeveArt, measured: Boolean, motion: SleeveMotion?) {
-    val flying by remember { androidx.compose.runtime.derivedStateOf { sheet.progress.value < 1f } }
+    val flying by remember { androidx.compose.runtime.derivedStateOf { sheet.progress.value > 0f && sheet.progress.value < 1f } }
     if (!measured || sheet.miniCover == Rect.Zero) return
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val thumbRadius = with(density) { 7.dp.toPx() }
+    val thumbRadius = with(density) { MINI_COVER_CORNER.toPx() }
+    val sheetRadius = with(density) { 14.dp.toPx() }
     val shapes = remember { CornerShapes() }
-    // How much of the sleeve's own dressing - the blurred bottom, the shade under the status bar - the
-    // cover has on its way: none for the first half of the climb, all of it on arrival, where the sleeve
-    // takes over with its own. Without it both were missing for the whole flight and appeared on the frame
-    // the sleeve took over, and went on the first frame of a pull down.
+    val sheetCorners = remember { CornerShapes() }
     val dressed = FloatReader { smooth(sheet.progress.value, 0.5f, 1f) }
-    // Kept while the player is open, only not drawn: built afresh on the first frame of every pull down,
-    // its composition, the sleeve's shader and its layers made that frame miss its turn.
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().drawWithContent { if (flying) drawContent() }) {
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .graphicsLayer {
+                val t = sheet.progress.value.coerceIn(0f, 1f)
+                val at = sheet.offset()
+                translationX = at.x
+                translationY = at.y
+                // Clip full-bleed overhang to the shelf's own leading corners while keeping alpha at 1f.
+                shape = sheetCorners.of((sheetRadius * (1f - t) * 4f).coerceAtMost(sheetRadius))
+                clip = t < 1f
+            }
+            .drawWithContent { if (flying) drawContent() },
+    ) {
         val w = constraints.maxWidth.toFloat()
         val h = w / SLEEVE
         val side = with(density) { h.toDp() }
-        // The sleeve's soft bottom is there before the record arrives and stays when it has gone: the same
-        // rows of the sheet, rubbed out of whatever flies through them (see SoftSleeve). The cover never
-        // leaves the sleeve's rows on the way - it grows from the thumbnail near the sheet's top edge into
-        // the sleeve that starts there - so the layer is the sleeve's size, not the screen's. The band's blur is
-        // there the whole way: whatever part of the record is behind the title and controls is blurred, and
-        // only what has risen above them is sharp, so its edge sharpens as it passes up through the band.
-        // The blurred copy shows only in the band; until the square's bottom (and the blur's reach below it) gets
-        // there, there is nothing of it to see, and it is not drawn. Where the square's bottom is: see the layer below.
+        // SoftSleeve stays anchored to the sliding shelf's rows: while the cover is small it sits
+        // completely above the soft band and stays sharp; as it grows into the sleeve its bottom
+        // glides naturally through the blur and fade right behind the sliding title.
         val reach = with(density) { BAND_BLUR.toPx() } * BAND_REACH
         val blurred = FloatReader {
             val t = sheet.progress.value.coerceIn(0f, 1f)
             val from = sheet.miniCover.translate(-sheet.closed())
-            fun mix(a: Float, b: Float) = a + (b - a) * t
-            if (flightTop(from.top, t) + mix(from.height, h) + reach >= h * stage.softFrom) 1f else 0f
+            val top = from.top * (1f - smooth(t, 0f, 0.35f))
+            val height = from.height + (h - from.height) * t
+            if (top + height + reach >= h * stage.softFrom) 1f else 0f
         }
         SoftSleeve(Modifier.fillMaxWidth().height(side), blur = blurred) {
             Box(
@@ -1449,39 +1462,22 @@ private fun FlyingCover(sheet: PlayerSheet, rowUrl: String?, art: SleeveArt, mea
                         val k = (mix(from.height, h) / h).coerceAtLeast(0.01f)
                         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
                         scaleX = k; scaleY = k
-                        // Sideways the square grows about its own middle and travels from the middle of
-                        // the thumbnail to the middle of the screen, which is where the sleeve's middle is.
-                        // Carrying its left edge instead would leave it hanging in the top left corner of
-                        // the sheet for the whole climb, with the page showing down the right hand side,
-                        // and it would arrive a little way off the sleeve it hands over to.
                         val drawn = size.width * k
-                        // Sideways it is most of the way over before it is half way up. The thumbnail sits
-                        // at the very left of the bar and the sheet under it is already the full width, so
-                        // a square that crosses at the same rate as it climbs spends the whole climb in the
-                        // corner with the page showing beside it. Easing only this axis keeps both ends
-                        // exact - the thumbnail at the start, the sleeve at the end - and has the record
-                        // under the middle of the screen by the time the sheet is half way, after which it
-                        // only grows.
-                        val across = (t / 0.45f).coerceAtMost(1f).let { 1f - (1f - it) * (1f - it) }
-                        // The square is wider than the screen, and layout centres anything wider than the
-                        // room it was given: it is already sitting `overhang` to the left (a negative
-                        // number) before any of this moves it. Leaving that out put the record that far off
-                        // centre for the whole flight - its left side already cropped by the screen while
-                        // its right had a gap - and it jumped right by the same amount when the sleeve
-                        // took over at the end.
+                        // Smooth arc from the mini-player's left slot into screen center.
+                        val across = (t / 0.50f).coerceAtMost(1f).let { 1f - (1f - it) * (1f - it) }
                         val overhang = (w - size.width) / 2f
                         translationX = from.center.x + (w / 2f - from.center.x) * across - drawn / 2f - overhang
-                        translationY = flightTop(from.top, t)
-                        shape = shapes.of(thumbRadius * (1f - t) / k)
+                        // Eases onto the shelf's top edge early so the shelf is never visible above the cover.
+                        translationY = from.top * (1f - smooth(t, 0f, 0.35f))
+                        val midRadius = thumbRadius + (sheetRadius - thumbRadius) * smooth(t, 0.05f, 0.45f)
+                        val visualRadius = midRadius * (1f - smooth(t, 0.75f, 1f))
+                        shape = shapes.of(visualRadius / k)
                         clip = true
                     },
             ) {
-                // The sleeve's placeholder, then the bar's small picture of this song over it while the
-                // large one is not there, then the sleeve's own picture.
                 Box(Modifier.fillMaxSize().drawBehind { drawRect(art.plate) })
                 if (art.current == null) Cover(rowUrl, 0.dp, Modifier.fillMaxSize(), radius = 0.dp, plate = false)
                 SleeveImage(art, Modifier.fillMaxSize(), plate = false)
-                // A loop's still fades in on the way, as the sleeve's dressing does, so it lands on the sleeve's picture.
                 motion?.let { MotionStill(it, dressed::read) }
                 SleeveShade(dressed)
             }
