@@ -269,7 +269,12 @@ mod tests {
 
     /// A client over a local profile reading `dir` through `files`.
     fn opened(dir: &Path, files: Arc<dyn Files>) -> Arc<Client> {
-        let core = Core::new(String::new(), "l".into(), Arc::default()).unwrap();
+        opened_at("", dir, files)
+    }
+
+    /// [`opened`], its database kept at `db` (empty: in memory).
+    fn opened_at(db: &str, dir: &Path, files: Arc<dyn Files>) -> Arc<Client> {
+        let core = Core::new(db.into(), "l".into(), Arc::default()).unwrap();
         let kinds = Kinds::builtin();
         kinds.set_files(files);
         core.use_kinds(kinds);
@@ -375,6 +380,34 @@ mod tests {
         block(c.sync_library()).unwrap();
         let back = song(&c, "Up");
         assert_eq!((back.id, back.starred), (up.id, true));
+    }
+
+    /// A repaired database keeps no index: the next sync makes it again from what it kept of the files,
+    /// none read again, each song with the id it had.
+    #[test]
+    fn a_repaired_database_gets_its_library_back() {
+        let dir = TempDir::new("local-repaired");
+        let music = dir.join("music");
+        library(&music);
+        let db = dir.join("nori.db").to_string_lossy().into_owned();
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let ids = |c: &Client| ["Opening", "Closing", "Up", "Down"].map(|title| song(c, title).id);
+        let before = {
+            let c = opened_at(&db, &music, files.clone());
+            block(c.sync_library()).unwrap();
+            ids(&c)
+        };
+        let read = files.1.load(Ordering::Relaxed);
+        // A header that no longer reads: every row is read back, and the index is left to fill again.
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).open(&db).unwrap(), &[7; 100]).unwrap();
+        let repaired = crate::db::repair::ready(&db, &crate::db::repair::Disk::default()).unwrap();
+        assert_eq!((repaired.path.as_str(), crate::db::count(&crate::db::open(&db, "l").unwrap(), crate::db::ItemKind::Song).unwrap()), (db.as_str(), 0));
+        drop(repaired);
+
+        let c = opened_at(&db, &music, files.clone());
+        assert_eq!(block(c.sync_library()).unwrap().songs, 4);
+        assert_eq!(ids(&c), before);
+        assert_eq!(files.1.load(Ordering::Relaxed), read, "no file is read again");
     }
 
     /// A sync with nothing changed reads no file; a file changed in place is the only one read again.

@@ -1,7 +1,8 @@
 //! A local profile's sync: what the platform lists against the files kept in `local_files`. Only files
 //! new or changed are read; a new file whose audio is a gone file's takes that file's row, so its song
-//! keeps its id, plays and seal. When anything changed, the songs, albums and artists are made again
-//! from every kept file and indexed, the seals carried over; nothing changed, nothing is written.
+//! keeps its id, plays and seal. When anything changed, or the index is gone, the songs, albums and
+//! artists are made again from every kept file and indexed, the seals carried over; nothing changed,
+//! nothing is written.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
@@ -64,9 +65,16 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         let c = core.db.lock();
         (known(&c)?, db::kv_get(&c, OTHERS)?)
     };
+    // A file kept with its tags is a song.
+    let songs_kept = known.iter().any(|k| k.fingerprint.is_some());
     let mut plan = scan::plan(known, &music);
     if plan.is_empty() && others_then.as_deref() == Some(others_now.as_str()) {
-        return core.index_size().map_err(Into::into);
+        let size = core.index_size()?;
+        // An index without them was dropped (a repaired database leaves it to fill again): it is made
+        // again below from the files kept, none read.
+        if size.songs > 0 || !songs_kept {
+            return Ok(size);
+        }
     }
     let of = plan.to_read() as u32;
     let mut read = 0;

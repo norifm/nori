@@ -496,7 +496,9 @@ plays stay until the files can be read again.
    length and format, and a fingerprint of the first audio packets. A file without audio that nori
    decodes is kept as left out. It is not read again until it changes.
 3. When anything changed, `nori_local::group` builds the songs, albums and artists from every kept file.
-   They replace what the index held, and seals carry over.
+   They replace what the index held, and seals carry over. It does the same when the index holds no
+   song though files are kept: a repaired database leaves the index to fill again
+   ([The app database](architecture.md#the-app-database)), and no file is read for it.
 
 Nothing changed, nothing is written. A local profile's rules have `rescans`, so the session syncs it each
 time the profile opens and each time the app comes back into sight. The web syncs it as its folder is

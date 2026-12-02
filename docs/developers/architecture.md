@@ -86,7 +86,8 @@ A damaged file is repaired before anything else opens it (`crates/db/src/repair.
    others write 4096-byte pages.
 2. The rows of the user's tables go into a new file, in the tables' own schema. The app's migrations
    bring it up to date as it opens. The tables that refill start empty: the library index and its
-   search, cached reads, song analysis, the server's play history and the AutoEQ list.
+   search, cached reads, song analysis, the server's play history and the AutoEQ list. A local
+   profile's next sync makes its index again from the tags it kept of each file, reading none.
 3. The damaged file, with its `-wal` and `-shm`, is set aside as `nori.db.damaged-<ms>`. The new file
    takes its place. Natively the copy is never deleted; the user can reach it and remove it. On the
    web nobody can reach it, so a repair deletes the copies set aside before it.
