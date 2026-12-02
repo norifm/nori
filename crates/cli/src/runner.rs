@@ -165,7 +165,7 @@ pub fn run(o: Options) -> Result<(), String> {
     crate::term::hook_panics();
     let root = Arc::new(Root::new(&o.data));
     let ran = run_with(o, &root);
-    root.app.settings.writer.flush();
+    root.closed();
     ran
 }
 

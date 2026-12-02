@@ -906,11 +906,14 @@ impl Handle {
     }
 
     /// The app came into sight or left it: a mirrored device's clock and the search for a playing
-    /// device follow only while it is seen.
+    /// device follow only while it is seen. Leaving it, what was written goes into the database's file.
     pub fn in_sight(&self, seen: bool) {
         // The player shows on every page of a desktop client while it is seen.
         #[cfg(feature = "desktop")]
         self.player_shown(seen);
+        if !seen {
+            self.core.session.settings.checkpoint();
+        }
         if seen {
             self.sync_kept(nori_core::transfers::KeptCheck::Shown);
             if self.core.any_rescans() {
@@ -2085,6 +2088,31 @@ mod tests {
         core.download_settle(vec![ItemKey::own("done")], vec![true]).unwrap();
         let said = queue_downloads(&core, None, vec![song("done"), song("new"), song("ext-1")]);
         assert!(matches!(said, Note::Downloading(2)), "the finished song is not downloaded again; a provider's is");
+    }
+
+    /// What the app wrote is in the database's file, without its log, once the app leaves sight.
+    #[test]
+    fn leaving_sight_moves_the_log_into_the_file() {
+        let dir = nori_testdir::TempDir::new("host-checkpoint");
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        prefs.remote_control = false;
+        settings.put(prefs);
+        let queue = Arc::new(nori_core::queue::Session::new(settings.clone()));
+        let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
+        let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let alone = |copy: &str| -> i64 {
+            let copy = dir.join(copy);
+            std::fs::copy(db_path(dir.path()), &copy).unwrap();
+            let c = nori_core::db::open_app(&copy.to_string_lossy()).unwrap();
+            c.query_row("SELECT count(*) FROM app_kv WHERE key='seen'", [], |r| r.get(0)).unwrap()
+        };
+        settings.keep_app_value("seen", "seen".into());
+        settings.writer.flush();
+        assert_eq!(alone("before.db"), 0, "only the log has it");
+        s.in_sight(false);
+        settings.writer.flush();
+        assert_eq!(alone("hidden.db"), 1);
     }
 
     #[test]

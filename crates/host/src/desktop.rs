@@ -124,6 +124,12 @@ impl Root {
         &self.data
     }
 
+    /// The client quits: its last writes are kept, and go from the database's log into its file.
+    pub fn closed(&self) {
+        self.app.settings.checkpoint();
+        self.app.settings.writer.flush();
+    }
+
     /// Opens the settings kept under the data directory as the live ones. The client certificates no
     /// profile uses go now, before a form can import one.
     pub fn open_settings(&self) -> Result<nori_core::settings::StoredPrefs, nori_core::CoreError> {
@@ -632,6 +638,26 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After a quit the database's file alone, without its log, holds what the run wrote.
+    #[test]
+    fn a_quit_moves_the_log_into_the_file() {
+        let dir = nori_testdir::TempDir::new("host-quit-checkpoint");
+        let root = Root::new(dir.path());
+        root.open_settings().unwrap();
+        let alone = |copy: &str| -> i64 {
+            let copy = dir.join(copy);
+            std::fs::copy(crate::db_path(dir.path()), &copy).unwrap();
+            let c = nori_core::db::open_app(&copy.to_string_lossy()).unwrap();
+            c.query_row("SELECT count(*) FROM app_kv WHERE key='last'", [], |r| r.get(0)).unwrap()
+        };
+        root.app.settings.keep_app_value("last", "last".into());
+        root.app.settings.writer.flush();
+        assert_eq!(alone("before.db"), 0, "only the log has it");
+        root.app.settings.keep_app_value("last", "written as it quits".into());
+        root.closed();
+        assert_eq!(alone("closed.db"), 1);
+    }
 
     #[cfg(unix)]
     #[test]

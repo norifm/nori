@@ -268,6 +268,10 @@ The client opens the settings with `Settings::open` before anything else touches
 file is repaired as they open ([The app database](architecture.md#the-app-database)). The client then
 says `Settings::repair` once, in its own words, and calls `Settings::repair_said`.
 
+A client on `nori-host` tells its session when the app leaves sight (`Session::in_sight`) and calls
+`Root::closed` as it quits: both move the database's log into its file. A client without the host
+calls `Settings::checkpoint` when it leaves sight, as Android does in `onStop`.
+
 The client gives `nori_engine::Store` a directory for the stream cache and downloads. The core holds
 the stream cache to the `cache_mb` setting, in its own eviction order. A browser keeps no files
 (`keeps_music: false`).

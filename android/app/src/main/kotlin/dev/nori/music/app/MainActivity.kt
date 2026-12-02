@@ -203,5 +203,7 @@ class MainActivity : ComponentActivity() {
         Nori.get(this).player.disconnect()
         // Leaving the app is going to the home screen: its "For you" widget shows the mixes as they are now.
         dev.nori.music.app.widget.MixesWidget.refresh(this)
+        // What was written goes into the database's file (on the core's write thread).
+        Nori.get(this).settings.core.checkpoint()
     }
 }

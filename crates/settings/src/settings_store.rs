@@ -359,6 +359,19 @@ impl Settings {
         !self.layer.lock().overrides.is_empty()
     }
 
+    /// Moves what the app database's log holds into its file, after the writes queued, on their thread:
+    /// a log lost or damaged later then takes nothing with it. Asked as the app leaves sight or quits,
+    /// never on a timer; with nothing new in the log it writes nothing.
+    pub fn checkpoint(&self) {
+        let Some(db) = self.app_db() else { return };
+        self.writer.run(move || {
+            // Passive: it waits for no reader or writer, and moves what they let it.
+            if let Err(e) = db.lock().execute_batch("PRAGMA wal_checkpoint(PASSIVE)") {
+                alog::info(&format!("db: the log stays as it is: {e}"));
+            }
+        });
+    }
+
     /// Replaces the settings. Returns the effect bits; 0 when nothing changed or the settings are not open.
     pub fn put(&self, prefs: StoredPrefs) -> u32 {
         self.with_store(|s| s.edit(|_| prefs)).unwrap_or(0)
@@ -1298,6 +1311,26 @@ mod tests {
             let raw = old(&[("playlistDescriptions", flag(shown)), ("hideImportNotes", flag(!shown))]);
             assert_eq!(open_old("old-notes", &raw).0.playlist_notes, shown);
         }
+    }
+
+    /// The database's file alone, without its log, holds what was written before a checkpoint.
+    #[test]
+    fn a_checkpoint_moves_the_log_into_the_file() {
+        let dir = nori_testdir::TempDir::new("settings-checkpoint");
+        let path = dir.join("nori.db").display().to_string();
+        let settings = Settings::new();
+        settings.open(&path).unwrap();
+        let alone = |copy: &str| -> Option<String> {
+            let copy = dir.join(copy).display().to_string();
+            std::fs::copy(&path, &copy).unwrap();
+            db::open_app(&copy).unwrap().query_row("SELECT value FROM app_kv WHERE key='kept'", [], |r| r.get(0)).optional().unwrap()
+        };
+        settings.keep_app_value("kept", "here".into());
+        settings.writer.flush();
+        assert_eq!(alone("before.db"), None, "only the log has it");
+        settings.checkpoint();
+        settings.writer.flush();
+        assert_eq!(alone("after.db").as_deref(), Some("here"));
     }
 
     #[test]

@@ -79,6 +79,14 @@ where the file ends. It adds about 0.4 ms to opening a 56 MB database on a Mac (
 `crates/db/tests/perf.rs`). Damage that a later read meets reaches SQLite's error log. The log marks
 the file (`nori.db-check`), and the next start checks every page.
 
+Writes go to the file's log (`nori.db-wal`) first, and SQLite moves them into the file only once
+the log holds 1000 pages, which can take hours of small writes. A log lost or damaged before that
+takes those writes with it, so nori moves it itself (`Settings::checkpoint`, a passive checkpoint
+on the write thread) when the app leaves sight (`Session::in_sight(false)`, Android's `onStop`) and
+when a desktop or terminal client quits (`Root::closed`). Nothing does it on a timer. It costs two
+syncs and the changed pages, once per leaving, and nothing when the log holds nothing new. What
+is written while music plays out of sight stays in the log until the app is next left.
+
 A damaged file is repaired before anything else opens it (`crates/db/src/repair.rs`):
 
 1. `salvage.rs` reads the file's pages itself, as SQLite's file format lays them out, with the newest

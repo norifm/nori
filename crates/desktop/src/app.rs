@@ -1216,7 +1216,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
         if let Some(app) = me.upgrade() {
             stop(&app);
         }
-        root.app.settings.writer.flush();
+        root.closed();
     });
     ui.set_display_position_ms(ui.get_position_ms());
     h.with(|a| {
