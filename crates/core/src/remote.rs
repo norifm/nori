@@ -1344,9 +1344,10 @@ impl Inner {
         self.probing() || self.relay != RelaySupport::Unsupported && !matches!(self.guest, GuestJam::Over) && (self.serving || self.watching || self.active.discovering() || self.active.taking().is_some() || self.follows_mirror() || self.hosted().is_some() || self.guest.listen().is_some())
     }
 
-    /// Whether the mirrored device is followed: while something here shows it, or it plays.
+    /// Whether the mirrored device is followed: while something here shows it, or it plays and this
+    /// device serves (its media session may show it again at any moment; on a phone, its playback service).
     fn follows_mirror(&self) -> bool {
-        self.active.mirror().is_some_and(|m| self.sight != Sight::Nothing || m.playing())
+        self.active.mirror().is_some_and(|m| self.sight != Sight::Nothing || (m.playing() && self.serving))
     }
 
     /// Whether the door of nearby device `id` is followed: every one while a picker is open, else only

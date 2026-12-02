@@ -1879,6 +1879,35 @@ fn a_paused_device_out_of_sight_is_not_followed() {
     relay.close();
 }
 
+/// A phone whose app closed (its playback service gone: it serves no more, nothing shows anything) stops
+/// following the device it showed, playing as it is: nothing is left to show it on.
+#[test]
+fn a_device_no_longer_serving_and_out_of_sight_stops_following_one_that_plays() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1", "s2"], 0);
+    desk.remote.clone().serve(true);
+    phone.remote.clone().serve(true);
+    phone.remote.clone().discover_active(true);
+    phone.until("the desk mirrored, playing", |r| r.active().filter(|m| m.playing));
+    phone.remote.clone().discover_active(false);
+
+    // The notification shows it with the screen off: still followed.
+    phone.remote.clone().sight(Sight::Nothing);
+    relay.sim.pass(Duration::from_secs(1));
+    assert!(relay.parked(&phone.remote.id()), "followed while the service shows it");
+
+    phone.remote.clone().serve(false);
+    relay.sim.pass(Duration::from_secs(1));
+    assert!(!relay.parked(&phone.remote.id()), "no poll waits once nothing could show it");
+    let asked = phone.polls(&relay);
+    desk.remote.clone().played(Playing { playing: true, position_ms: 9_000, ..Default::default() });
+    relay.sim.pass(Duration::from_secs(60));
+    assert_eq!(phone.polls(&relay), asked, "nor asks again");
+    relay.close();
+}
+
 impl Device {
     /// Polls this device has asked of the relay.
     fn polls(&self, relay: &Relay) -> usize {

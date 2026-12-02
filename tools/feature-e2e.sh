@@ -8,7 +8,7 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote jam unopened first-sign-in"
+SECTIONS="plugins lyrics status-bar notification media-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote remote-closed jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
@@ -1807,6 +1807,53 @@ else:
   fi
 fi
 
+# The terminal client on this computer as the account's other device (the local server): started on the
+# silent output, found, and handed the music by this phone, which then shows it playing. Sets peer, data,
+# name, door and peer_id.
+peer_playing() {
+  peer="nori-e2e-peer-$ANDROID_SERIAL"; data="$here/../build/e2e/$ANDROID_SERIAL/peer"
+  tmux kill-session -t "$peer" 2>/dev/null; mkdir -p "$data"
+  # Seed the peer's setting before startup; no screen navigation or stale selection.
+  python3 - "$data/nori.db" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+  db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+  db.executemany("INSERT OR REPLACE INTO settings VALUES(?, ?)", [
+      ("remoteControl", '{"b":true}'), ("crossfadeSec", '{"i":4}'),
+  ])
+  # Midway, so a volume key the peer misses, up or down, would show on it.
+  db.execute("CREATE TABLE IF NOT EXISTS app_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+  db.execute("INSERT OR REPLACE INTO app_kv VALUES('tui.volume', '0.5')")
+PY
+  host_peer "$peer" "$data" --url http://localhost:4533 --user "$USER" --password "$PASS" --no-images --no-mpris || return 1
+  check "the CLI peer starts" wait_until 15 bash -c "tmux capture-pane -p -t $peer | grep -q 'localhost:4533'" || return 1
+  check "the CLI peer plays to the silent output" wait_until 10 peer_silent "$data" || return 1
+  # Its door as mDNS has it; the emulator hears no multicast from here, so the app is handed it.
+  resolved=$(python3 "$here/mdns-door.py" "$data/nori.db") || { check "the CLI peer announces its door" false; return 1; }
+  name=$(printf '%s' "$resolved" | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
+  door=$(printf '%s' "$resolved" | python3 -c 'import json,sys; print(json.load(sys.stdin)["door"])')
+  peer_id=$(printf '%s' "$door" | python3 -c 'import sys; print(dict(p.split("=",1) for p in sys.stdin.read().split("|",2)[2].split(";"))["id"])')
+  echo "     the peer's door: $door"
+  "$app" set remoteControl true >/dev/null
+  "$app" play "album:$(mix_album)" >/dev/null; sounds 20
+  # Midway, so a volume key the peer misses, up or down, would show on it.
+  phone_volume() { adb shell cmd media_session volume --stream 3 --get 2>/dev/null | grep -oE 'volume is [0-9]+' | grep -oE '[0-9]+'; }
+  adb shell cmd audio set-volume 3 8 >/dev/null
+  check "the transfer starts with the album's first song" wait_for title "Long Track 01" 10
+  "$app" open player >/dev/null; "$app" remote watch on >/dev/null
+  "$app" remote found "$door" >/dev/null
+  check "the peer is listed" wait_until 15 bash -c "'$app' remote devices | grep -Fq '$name'" || return 1
+  "$app" remote watch off >/dev/null
+  "$app" remote pick "$peer_id" >/dev/null
+  check "the player shows the peer playing" wait_for playingOn "$name" 15 || return 1
+  check "the media session is the peer's: remote, playing its song" wait_until 10 remote_session
+}
+# This app's media session as the system has it: its state, volume type and song.
+session_block() { adb shell dumpsys media_session | awk -v p="package=$pkg" '$1 == p { on = 1; next } on && /^ *package=/ { exit } on'; }
+remote_session() { local b; b=$(session_block); [[ "$b" == *"volumeType=REMOTE"* && "$b" == *"state=PLAYING("* && "$b" == *"description=$(field title)"* ]]; }
+# The peer's play button: ▶ while paused, ⏸ while playing.
+peer_shows() { tmux capture-pane -p -t "$peer" | grep -q "$1"; }
+
 remote_checks() {
   section "playing on another device: the terminal client on this computer"
   # Who plays, the queue, the place, the volume and a transfer's order are the core's (crates/core
@@ -1818,45 +1865,7 @@ remote_checks() {
   if [ "$NORI_E2E_SERVER" != local ]; then
     echo "  NOTE  needs the local server: the terminal client signs in to it as the other device"
   else
-    peer="nori-e2e-peer-$ANDROID_SERIAL"; data="$here/../build/e2e/$ANDROID_SERIAL/peer"
-    tmux kill-session -t "$peer" 2>/dev/null; mkdir -p "$data"
-    # Seed the peer's setting before startup; no screen navigation or stale selection.
-    python3 - "$data/nori.db" <<'PY'
-import sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
-    db.executemany("INSERT OR REPLACE INTO settings VALUES(?, ?)", [
-        ("remoteControl", '{"b":true}'), ("crossfadeSec", '{"i":4}'),
-    ])
-    # Midway, so a volume key the peer misses, up or down, would show on it.
-    db.execute("CREATE TABLE IF NOT EXISTS app_kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
-    db.execute("INSERT OR REPLACE INTO app_kv VALUES('tui.volume', '0.5')")
-PY
-    host_peer "$peer" "$data" --url http://localhost:4533 --user "$USER" --password "$PASS" --no-images --no-mpris || return 1
-    check "the CLI peer starts" wait_until 15 bash -c "tmux capture-pane -p -t $peer | grep -q 'localhost:4533'" || return 1
-    check "the CLI peer plays to the silent output" wait_until 10 peer_silent "$data" || return 1
-    # Its door as mDNS has it; the emulator hears no multicast from here, so the app is handed it.
-    resolved=$(python3 "$here/mdns-door.py" "$data/nori.db") || { check "the CLI peer announces its door" false; return 1; }
-    name=$(printf '%s' "$resolved" | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
-    door=$(printf '%s' "$resolved" | python3 -c 'import json,sys; print(json.load(sys.stdin)["door"])')
-    peer_id=$(printf '%s' "$door" | python3 -c 'import sys; print(dict(p.split("=",1) for p in sys.stdin.read().split("|",2)[2].split(";"))["id"])')
-    echo "     the peer's door: $door"
-    "$app" set remoteControl true >/dev/null
-    "$app" play "album:$(mix_album)" >/dev/null; sounds 20
-    # Midway, so a volume key the peer misses, up or down, would show on it.
-    phone_volume() { adb shell cmd media_session volume --stream 3 --get 2>/dev/null | grep -oE 'volume is [0-9]+' | grep -oE '[0-9]+'; }
-    adb shell cmd audio set-volume 3 8 >/dev/null
-    check "the transfer starts with the album's first song" wait_for title "Long Track 01" 10
-    "$app" open player >/dev/null; "$app" remote watch on >/dev/null
-    "$app" remote found "$door" >/dev/null
-    check "the peer is listed" wait_until 15 bash -c "'$app' remote devices | grep -Fq '$name'" || return 1
-    "$app" remote watch off >/dev/null
-    "$app" remote pick "$peer_id" >/dev/null
-    check "the player shows the peer playing" wait_for playingOn "$name" 15 || return 1
-    # This app's media session as the system has it: its state, volume type and song.
-    session_block() { adb shell dumpsys media_session | awk -v p="package=$pkg" '$1 == p { on = 1; next } on && /^ *package=/ { exit } on'; }
-    remote_session() { local b; b=$(session_block); [[ "$b" == *"volumeType=REMOTE"* && "$b" == *"state=PLAYING("* && "$b" == *"description=$(field title)"* ]]; }
-    check "the media session is the peer's: remote, playing its song" wait_until 10 remote_session
+    peer_playing || return 1
     check "this phone's output is let go" silent 10
     check "the peer's engine is playing before the phone closes" wait_until 10 bash -c "'$app' remote devices | grep -Fq '$name (nearby): playing'" || return 1
     adb shell am force-stop "$pkg"
@@ -1902,8 +1911,6 @@ PY
     "$app" launch >/dev/null; "$app" open player >/dev/null
     # A media key from this phone reaches the peer (RemoteDevicePlayer.mediaButton); one from the Bluetooth
     # stack would not (Mirror::system_press), which needs a real headset to send.
-    # The peer's play button: ▶ while paused, ⏸ while playing.
-    peer_shows() { tmux capture-pane -p -t "$peer" | grep -q "$1"; }
     adb shell cmd media_session dispatch pause >/dev/null
     check "a media key on this phone pauses the peer" wait_until 10 peer_shows '▶'
     adb shell cmd media_session dispatch play >/dev/null
@@ -1974,6 +1981,84 @@ if want remote; then
   "$app" remote pick here >/dev/null
   "$app" set remoteControl false >/dev/null
   [ -z "${peer:-}" ] || tmux kill-session -t "$peer" 2>/dev/null
+fi
+
+# Another app on this phone playing, and this phone's app closed, while it shows the peer playing. Which
+# controls of the media session reach the peer is the core's (Mirror::system_press); here: what Android
+# sends the session when another app plays, the audio focus, and the service ending with the task.
+remote_closed_checks() {
+  section "showing another device: another app playing here, the app closed"
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "  NOTE  needs the local server: the terminal client signs in to it as the other device"
+    return 0
+  fi
+  peer_playing || return 1
+  check "the peer plays" wait_until 10 peer_shows '⏸' || return 1
+  shots="$here/../build/e2e/$ANDROID_SERIAL/remote-closed"; mkdir -p "$shots"
+  # A song in another app on this phone (AOSP's Music, as YouTube would), with nori in the background.
+  adb shell input keyevent KEYCODE_HOME
+  other_song=/sdcard/Music/nori-e2e-other-app.wav
+  adb shell "[ -f $other_song ]" || {
+    ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=440:duration=120" "$shots/other-app.wav" && adb push "$shots/other-app.wav" "$other_song" >/dev/null
+  }
+  adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$other_song" >/dev/null
+  other_uri() { adb shell content query --uri content://media/external/audio/media --projection _id:_data | sed -n "s#.*_id=\([0-9]*\), _data=.*nori-e2e-other-app.wav#content://media/external/audio/media/\1#p" | head -1; }
+  other_found() { [ -n "$(other_uri)" ]; }
+  wait_until 10 other_found
+  other_plays() { adb shell dumpsys audio | grep -A8 "Audio Focus stack entries" | grep -q "pack: com.android.music"; }
+  adb shell am start -a android.intent.action.VIEW -d "$(other_uri)" -t audio/wav -n com.android.music/.AudioPreview >/dev/null
+  check "another app plays on this phone" wait_until 10 other_plays
+  adb exec-out screencap -p > "$shots/other-app.png"
+  peer_paused() { peer_shows '▶'; }
+  peer_plays_on() { ! wait_until 5 peer_paused; }
+  check "the peer plays on" peer_plays_on
+  check "nori holds no audio focus here" bash -c '! adb shell dumpsys audio | grep -A8 "Audio Focus stack entries" | grep -q "pack: $1"' _ "$pkg"
+  check "the phone still shows the peer" test "$(field playingOn)" = "$name"
+  adb shell am force-stop com.android.music
+  # Closing the app (its task removed) while only another device plays: the service ends, and with it the
+  # media session and this phone's remote presence (its mDNS name); the peer plays on.
+  "$app" launch >/dev/null
+  check "the phone shows the peer again" wait_for playingOn "$name" 15
+  # As a swipe in Recents does: the app's task removed (its root task, which is the task itself here).
+  app_task() { adb shell am stack list | sed -n "s#.*taskId=\([0-9]*\): $pkg/.*#\1#p" | head -1; }
+  task_gone() { [ -z "$(app_task)" ]; }
+  close_app() { local task; task=$(app_task); [ -n "$task" ] && adb shell am stack remove "$task" && wait_until 10 task_gone; }
+  check "the phone is advertised while the app shows" wait_until 10 advertised
+  check "the app closes" close_app
+  service_gone() { ! service_runs; }
+  session_gone() { ! adb shell dumpsys media_session | grep -q "package=$pkg"; }
+  unadvertised() { ! advertised; }
+  check "the service ends" wait_until 10 service_gone
+  check "with no media session left" wait_until 10 session_gone
+  check "and no longer advertised" wait_until 10 unadvertised
+  check "the peer plays on" peer_shows '⏸'
+  # Android may end the process once nothing runs in it; reopened, the app learns the peer's door again
+  # (the emulator hears no mDNS).
+  adb shell am force-stop "$pkg"
+  "$app" launch >/dev/null
+  "$app" remote watch on >/dev/null; "$app" remote found "$door" >/dev/null
+  check "reopened, the phone shows the peer" wait_for playingOn "$name" 15
+  "$app" remote watch off >/dev/null
+  # Closed while this phone plays: the music goes on.
+  "$app" remote pick here >/dev/null
+  check "the music comes back here" wait_for playingOn "" 15
+  check "and sounds" sounds 15
+  check "the app closes while it plays" close_app
+  check "the music plays on" bursts_continue
+  check "the service with it" service_runs
+  "$app" launch >/dev/null
+  "$app" do pause >/dev/null
+}
+if want remote-closed; then
+  failures_before=$fail
+  remote_closed_checks || { [ "$fail" -gt "$failures_before" ] || check "remote setup succeeds" false; }
+  if [ "$NORI_E2E_SERVER" = local ]; then
+    adb shell am force-stop com.android.music
+    "$app" launch >/dev/null
+    "$app" remote pick here >/dev/null
+    "$app" set remoteControl false >/dev/null
+    [ -z "${peer:-}" ] || tmux kill-session -t "$peer" 2>/dev/null
+  fi
 fi
 
 jam_checks() {

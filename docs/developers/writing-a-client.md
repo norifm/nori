@@ -316,7 +316,9 @@ While another device plays, MPRIS, Now Playing and the iPod's lock screen show n
 tells Bluetooth headsets so. A headset joined to both devices would then pause and resume this device,
 when the presses belong to the other one. Android instead shows the other device as remote playback
 (media3 `DeviceInfo.PLAYBACK_TYPE_REMOTE`, `remote/RemoteDevicePlayer.kt`), and its own player is
-released meanwhile.
+released meanwhile, with its audio focus. Closing the app (its task removed) while nothing plays from the
+phone ends the playback service, and with it the session and the phone's remote presence
+(`Remote::serve(false)`). A device that serves no more, with nothing in sight, follows no other device.
 
 ### Audio focus and the system's events
 

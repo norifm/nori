@@ -338,8 +338,9 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
+    /** Stopped directly: media3's teardown pauses the session's player, another device it shows included. */
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
-        if (!shown.playWhenReady || shown.mediaItemCount == 0) stopSelf()
+        if (shown === elsewhere || !shown.playWhenReady || shown.mediaItemCount == 0) stopSelf()
     }
 
     /**
@@ -1206,7 +1207,12 @@ class PlaybackService : MediaLibraryService() {
         override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: android.content.Intent): Boolean {
             val key = androidx.core.content.IntentCompat.getParcelableExtra(intent, android.content.Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java) ?: return false
             // Another device plays: a headset's press comes from the Bluetooth stack (AVRCP), as its sender.
-            if (session.player === elsewhere) return elsewhere.mediaButton(key, controllerInfo.uid == android.os.Process.BLUETOOTH_UID)
+            if (session.player === elsewhere) {
+                if (key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
+                    dev.nori.music.NoriLog.i("session: ${controllerInfo.packageName} presses ${android.view.KeyEvent.keyCodeToString(key.keyCode)} for ${nori.remotes.mirror.value?.name}")
+                }
+                return elsewhere.mediaButton(key, controllerInfo.uid == android.os.Process.BLUETOOTH_UID)
+            }
             if (nori.plugins.hears(dev.nori.music.ffi.plugins.Hook.MEDIA_BUTTON) && key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
                 val heard = when (key.keyCode) {
                     android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, android.view.KeyEvent.KEYCODE_HEADSETHOOK -> dev.nori.music.ffi.plugins.Press.PLAY_PAUSE
@@ -1237,6 +1243,13 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             return true
+        }
+
+        /** Who played or paused another device's playback shown here: the log names every sender. */
+        override fun onPlayerInteractionFinished(session: MediaSession, controller: MediaSession.ControllerInfo, commands: Player.Commands) {
+            if (session.player === elsewhere && commands.containsAny(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP)) {
+                dev.nori.music.NoriLog.i("session: ${controller.packageName} plays or pauses ${nori.remotes.mirror.value?.name}")
+            }
         }
 
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
