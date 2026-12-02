@@ -262,6 +262,7 @@
   }
   h1 {
     font-size: 40px;
+    line-height: 46px;
     font-weight: 700;
   }
   form h1,
