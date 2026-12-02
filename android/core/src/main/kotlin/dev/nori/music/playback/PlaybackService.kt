@@ -286,9 +286,10 @@ class PlaybackService : MediaLibraryService() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(android.app.NotificationManager::class.java)
             .cancel(androidx.media3.session.DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
-        // A heart changed anywhere in the app (or by the notification itself) redraws the notification's heart.
-        // A StateFlow: it emits only on a change, so this is idle while music plays untouched.
-        scope.launch { nori.library.starMarks.collect { dev.nori.music.logged("notification buttons") { refreshButtons() } } }
+        // A heart changed anywhere in the app (or by the notification itself), or the favourites read for a
+        // restored queue, redraws the notification's heart. A StateFlow: it emits only on a change, so this is
+        // idle while music plays untouched.
+        scope.launch { nori.library.starsVersion.collect { dev.nori.music.logged("notification buttons") { refreshButtons() } } }
         // A plugin started or stopped deciding the buttons, or says its answer changed: they are asked again.
         scope.launch { kotlinx.coroutines.flow.merge(nori.plugins.decidesButtons, nori.plugins.buttonsChanged).collect { dev.nori.music.logged("notification buttons") { refreshButtons() } } }
         // Controllable from the account's other devices while this runs and remote control is on (Remotes).
@@ -536,9 +537,10 @@ class PlaybackService : MediaLibraryService() {
     /** A plugin's buttons being asked for; a newer change replaces it. */
     private var buttonsAsked: kotlinx.coroutines.Job? = null
 
-    /** As the app's heart has it: this session's mark, else the song as the queue playing it holds it - another device's while it plays. */
+    /** As the player's seal has it: the core's over the queue's record of the song, or as another device playing shows it. */
     private fun currentStarred(item: MediaItem): Boolean = item.key.let { key ->
-        nori.library.isStarred(StarKind.SONG, key, if (shown === elsewhere) elsewhere.currentStarred else nori.session.queueStarred(key))
+        if (shown === elsewhere) nori.library.isStarred(StarKind.SONG, key, elsewhere.currentStarred)
+        else nori.library.songStarred(key, nori.session.queueStarred(key))
     }
 
     /**
@@ -995,6 +997,7 @@ class PlaybackService : MediaLibraryService() {
         // Not prepared: nothing touches the network until the user presses play. The core keeps the index
         // inside the queue it hands back.
         dev.nori.music.logged("queue restore") { controls.setMediaItems(resumed(q), q.index.toInt(), q.positionMs.toLong()) }
+        dev.nori.music.logged("queue favourites") { nori.library.queueFavourites() }
     }
 
     /**

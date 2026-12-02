@@ -34,8 +34,9 @@ impl Marks {
         }
     }
 
-    /// Marks item `id` of `kind`: a press, at once, before the server is asked, or a mark received from
-    /// another device. The mark before it, for [`Marks::restore`].
+    /// Marks item `id` of `kind`: a press, at once, before the server is asked, a mark received from
+    /// another device, or a queued song's seal changed elsewhere since it was queued. The mark before it,
+    /// for [`Marks::restore`].
     pub fn insert(&mut self, kind: Starrable, id: String, on: bool) -> Option<bool> {
         self.of_mut(kind).insert(id, on)
     }

@@ -258,8 +258,26 @@ impl Core {
     /// Whether an item shows starred: this session's mark over its record's flag (`listed`), the
     /// source's favourites and those kept here.
     pub fn starred(&self, kind: client::Starrable, id: &str, listed: bool) -> bool {
-        let listed = listed || self.listed.lock().has(kind, id) || self.here.lock().has(kind, id);
+        let listed = listed || self.lists(kind, id);
         self.stars.lock().starred(kind, id, listed)
+    }
+
+    /// Whether the source's favourites listed last, or those kept here, have the item.
+    fn lists(&self, kind: client::Starrable, id: &str) -> bool {
+        self.listed.lock().has(kind, id) || self.here.lock().has(kind, id)
+    }
+
+    /// Marks each queued song of `source`, whose core is `of`, as `of`'s favourites have it where its
+    /// record says otherwise and this session has no mark of it.
+    pub(crate) fn mark_queued_as_listed(&self, source: &Option<String>, of: &Core) {
+        let queued: Vec<(String, bool)> = self.session.store(|s| s.songs.iter().filter(|(key, _)| &key.source == source).map(|(key, (song, _))| (key.id.clone(), song.starred)).collect());
+        let changed: Vec<(String, bool)> = queued.into_iter().map(|(id, record)| (of.lists(client::Starrable::Song, &id), id, record)).filter(|(on, _, record)| on != record).map(|(on, id, _)| (id, on)).collect();
+        let mut marks = of.stars.lock();
+        for (id, on) in changed {
+            if marks.get(client::Starrable::Song, &id).is_none() {
+                marks.insert(client::Starrable::Song, id, on);
+            }
+        }
     }
 
     /// Drops this session's star marks and the favourites listed: they were another account's.

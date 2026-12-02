@@ -114,6 +114,7 @@ import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.look.CoverLook
 import androidx.compose.ui.draw.drawWithCache
 import dev.nori.music.app.vm.PlayerViewModel
+import dev.nori.music.app.vm.of
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.playback.Repeat
 import kotlinx.coroutines.delay
@@ -136,6 +137,7 @@ enum class Panel { ART, QUEUE, LYRICS }
 @Composable
 fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val seal by vm.seal.collectAsStateWithLifecycle()
     val marks = LocalStarMarks.current
     val sheet = LocalPlayerSheet.current
     val menu = LocalSongMenu.current
@@ -693,7 +695,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         }
                     }
                     state.current?.let { s ->
-                        val starred = marks.effectiveStar(dev.nori.music.data.StarKind.SONG, s.key, s.starred)
+                        val starred = marks.effectiveStar(dev.nori.music.data.StarKind.SONG, s.key, seal.of(s))
                         // Out by the glyph's inset in its hit box, so the last glyph ends where the seek bar does.
                         Row(Modifier.offset(x = 8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
                             // The seal, as on an album, an artist and a playlist. A song being "starred" while

@@ -711,7 +711,8 @@ impl Handle {
     }
 
     /// Restores the saved queue, paused at its position, shuffled, repeating and with the songs added by
-    /// hand or by autofill marked as it was; with none saved
+    /// hand or by autofill marked as it was, its seals as its sources' favourites have them now
+    /// ([`Client::queue_favourites`]); with none saved
     /// the queue is empty (the one left by the profile open before, a jam's host's songs, is no queue of
     /// this one's).
     fn restore(&self) {
@@ -730,6 +731,10 @@ impl Handle {
         self.engine.set_repeat(q.repeat);
         self.engine.queue_changed();
         self.engine.go_to(at.at.unwrap_or(q.index) as usize, q.position_ms as i64);
+        if !self.offline {
+            let (client, hearts) = (self.client.clone(), self.hearts());
+            self.run(async move { client.queue_favourites(hearts).await });
+        }
     }
 
     /// Saves the queue and pushes it to the server as `rules::queue_keep` says for `moment`.
@@ -2354,6 +2359,50 @@ mod tests {
         settings.writer.flush();
         let reopened = nori_core::settings_store::Settings::new();
         assert_eq!(reopened.open(&db).unwrap().active_server().unwrap().music_folder_ids, ["1", "3"]);
+        s.close();
+    }
+
+    /// A queue restored from the session before shows each song sealed as the server lists it now, not
+    /// as it was when queued, whether or not Home reads the favourites: the client is told to read its
+    /// seals again.
+    #[test]
+    fn a_restored_queue_is_sealed_as_the_server_lists_it_now() {
+        let dir = nori_testdir::TempDir::new("host-restored-seals");
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        prefs.remote_control = false;
+        settings.put(prefs);
+        let queue = Arc::new(nori_core::queue::Session::new(settings));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let profile = SavedServer { id: "own".into(), url: format!("http://{}", listener.local_addr().unwrap()), user: "ann".into(), password: "pw".into(), ..Default::default() };
+        let open = |offline: bool, out: Out| Session::open(Open { offline, out, ..test_open(queue.clone(), dir.path(), profile.clone(), Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let s = open(true, Arc::new(|_| {}));
+        let song = |id: &str, starred: bool| Song { id: id.into(), title: id.into(), duration: 100, starred, ..Default::default() };
+        s.play(vec![song("a", true), song("b", false)], 0, false, None);
+        s.keep(QueueMoment::Closing);
+        s.close();
+        std::thread::spawn(move || {
+            let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","starred2":{"song":[{"id":"b","title":"b"}]}}}"#;
+            for mut c in listener.incoming().flatten() {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let Ok(n @ 1..) = c.read(&mut buf) else { break };
+                    got.extend_from_slice(&buf[..n]);
+                }
+                let _ = std::io::Write::write_all(&mut c, format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let (said, starred) = std::sync::mpsc::channel();
+        let said = parking_lot::Mutex::new(said);
+        let s = open(false, Arc::new(move |e| {
+            if matches!(e, Said::Starred(_)) {
+                let _ = said.lock().send(());
+            }
+        }));
+        starred.recv_timeout(Duration::from_secs(10)).expect("told to read the seals again");
+        let seal = |id: &str| s.starred(&s.core.session.song(&ItemKey::own(id)).unwrap(), None);
+        assert_eq!((seal("a"), seal("b")), (false, true));
         s.close();
     }
 

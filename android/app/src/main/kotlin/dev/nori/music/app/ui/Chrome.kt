@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.PlayerViewModel
+import dev.nori.music.app.vm.of
 
 /**
  * The chrome that never leaves: what is playing and where to go, in one outline - the mini player and the
@@ -403,6 +404,7 @@ private fun TabButton(tab: Tab, selected: Boolean, chrome: ChromeColours, modifi
 fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Unit, look: Look) {
     val content = look.color(CoverLook.CHROME_CONTENT)
     val state by vm.state.collectAsStateWithLifecycle()
+    val seal by vm.seal.collectAsStateWithLifecycle()
     val sheet = LocalPlayerSheet.current
     val title = state.current?.title ?: state.radio ?: return
     // Gone, it leaves the sheet the whole window to rise over.
@@ -509,7 +511,7 @@ fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: () -> Uni
                 // Seals where songs carry favorites (a provider's only signed in): the bar's one color, the accent.
                 val tap = LocalSealTap.current
                 if (LocalRules.current.stars) song?.let { s ->
-                    val starred = LocalStarMarks.current.effectiveStar(dev.nori.music.data.StarKind.SONG, s.key, s.starred)
+                    val starred = LocalStarMarks.current.effectiveStar(dev.nori.music.data.StarKind.SONG, s.key, seal.of(s))
                     Box(standing) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = look.color(CoverLook.CHROME_CONTENT_65)) { tap(s, !starred) } }
                 }
             }

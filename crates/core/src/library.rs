@@ -36,6 +36,29 @@ impl Client {
     }
 
 
+    /// Asks each of the profile's sources for its favourites and marks each queued song they have otherwise
+    /// than its record: a queue restored at start holds its songs as they were when queued, sealed or
+    /// unsealed elsewhere since, which a list kept by the session before may not show yet. `marked` is
+    /// handed the profile's marks once a source answered: the favourites its seals read moved too. A
+    /// source that can't be reached leaves its songs as queued.
+    pub async fn queue_favourites(self: Arc<Self>, marked: Arc<dyn StarsShown>) {
+        let own = (!self.core.is_group()).then(|| (None, self.clone()));
+        let sources = own.into_iter().chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
+        let mut listed = false;
+        for (source, c) in sources.filter(|(_, c)| c.core.rules().stars) {
+            match c.refresh(Read::StarredItems, None, None).await {
+                Ok(_) => {
+                    self.core.mark_queued_as_listed(&source, &c.core);
+                    listed = true;
+                }
+                Err(e) => crate::alog::info(&format!("queue favourites of {}: {e}", source.as_deref().unwrap_or("the profile"))),
+            }
+        }
+        if listed {
+            marked.marks(self.core.star_marks());
+        }
+    }
+
     /// Hands the cached starred songs (with session marks) to the mixes; the cached half of the read. A
     /// group's are its members', each one's kept page merged.
     pub fn mix_favourites_stored(&self) -> NetResult<FavouritesHanded> {
@@ -269,7 +292,8 @@ fn listed_origin(read: &Read) -> Option<crate::PageOrigin> {
     }
 }
 
-/// Receives the session's star marks whenever [`Client::star`] changes them.
+/// Receives the session's star marks whenever [`Client::star`] changes them, and once
+/// [`Client::queue_favourites`] read the favourites: the client reads its seals again.
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
 pub trait StarsShown: Send + Sync {
     fn marks(&self, marks: crate::stars::StarMarks);

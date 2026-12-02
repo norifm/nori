@@ -247,6 +247,13 @@ pub(crate) fn source(db: String, id: &str) -> Arc<Client> {
     tests::fake_in(db, id).0
 }
 
+/// [`source`], its account's favorites the songs `hearts`.
+pub(crate) fn source_hearting(db: String, id: &str, hearts: &[&str]) -> Arc<Client> {
+    let (c, fake) = tests::fake_in(db, id);
+    *fake.hearts.lock() = hearts.iter().map(|h| h.to_string()).collect();
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

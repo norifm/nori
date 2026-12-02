@@ -406,6 +406,9 @@ These rules hold behind the answers:
   the item's source, and puts the old mark back if the source refuses. A client looks a seal up by the
   item's key (`StarMarks::starred`). Where the account cannot keep favorites, the core keeps them on this
   device ([Providers](providers.md)).
+- **A restored queue is sealed as its sources list it now.** After restoring the queue, a client calls
+  `Client::queue_favourites`; the host does. It marks the songs sealed or unsealed elsewhere since
+  they were queued, then hands the marks over, and the client reads its seals again.
 - **Only the device that plays looks lyrics up.** It hears the song to time them against. A device that
   shows another device's playback shows the lyrics that device sends.
 - **Keeping a playlist deletes only what keeping brought.** A song that no kept playlist holds, and that

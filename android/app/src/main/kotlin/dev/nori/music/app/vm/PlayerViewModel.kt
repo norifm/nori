@@ -22,6 +22,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.mapNotNull
 import dev.nori.music.logged
 
+/** Whether [song] shows sealed in the player ([PlayerViewModel.seal]). */
+class SongSeal(val song: dev.nori.music.ffi.model.ItemKey, val sealed: Boolean)
+
+/** [s]'s seal: this one's while it is [s]'s, else the record's. */
+fun SongSeal?.of(s: dev.nori.music.ffi.model.Song): Boolean = this?.takeIf { it.song == s.key }?.sealed ?: s.starred
+
 class PlayerViewModel(app: Application) : NoriViewModel(app) {
     private val player = nori.player
     val state: StateFlow<PlayerState> = player.state
@@ -44,6 +50,19 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
 
     /** Asks the plugins for their lines under the output row: when the player opens and when the song changes, never on a timer. */
     fun askPluginStatus() = viewModelScope.launch { _pluginStatus.value = runCatching { nori.plugins.playerStatus() }.getOrDefault(emptyList()) }
+
+    /**
+     * The seal of the song on the page as the core has it (`starred_in`, over the queue's record of it), read
+     * again when a star moves (the favourites read for a restored queue among them); while another device
+     * plays, as that one shows it.
+     */
+    val seal: StateFlow<SongSeal?> = kotlinx.coroutines.flow.combine(
+        state.map { s -> s.current?.let { Triple(it.key, it.starred, s.playingOn != null) } }.distinctUntilChanged(),
+        nori.library.starsVersion,
+    ) { now, _ -> now }
+        .map { now -> now?.let { (key, record, elsewhere) -> SongSeal(key, if (elsewhere) record else nori.library.songStarred(key, record)) } }
+        .flowOn(kotlinx.coroutines.Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** Just the key, so a list can highlight its playing row without observing the whole player. */
     val currentKey: StateFlow<dev.nori.music.ffi.model.ItemKey?> = state.map { it.current?.key }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

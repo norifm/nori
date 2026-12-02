@@ -103,6 +103,24 @@ class Library(
     }
 
     fun isStarred(kind: StarKind, key: ItemKey, snapshot: Boolean): Boolean = _starMarks.value.of(kind, key) ?: snapshot
+
+    /**
+     * Whether song [key] shows sealed as the core has it (`starred_in`): this session's mark, else its
+     * [record], the favourites its source listed and those kept here. It takes a lock in the core, no I/O.
+     */
+    fun songStarred(key: ItemKey, record: Boolean): Boolean = core.starredIn(key.source, Starrable.SONG, key.id, record)
+
+    /**
+     * A queue restored from the session before holds its songs' seals as they were when queued: the core
+     * asks each source for its favourites and marks the songs sealed or unsealed elsewhere since
+     * (`Client::queue_favourites`), handing the marks over once read, for the seals to be read again.
+     */
+    suspend fun queueFavourites() {
+        val shown = object : StarsShown {
+            override fun marks(marks: StarMarks) = applyMarks(marks)
+        }
+        withContext(Dispatchers.IO) { client.queueFavourites(shown) }
+    }
     /** Bumped on every star change, so one-shot reads (the favourites list) can re-query. */
     private val _starsVersion = MutableStateFlow(0)
     val starsVersion: StateFlow<Int> = _starsVersion.asStateFlow()

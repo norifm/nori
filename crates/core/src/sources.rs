@@ -1003,6 +1003,69 @@ mod tests {
         assert!(heard(&home).is_empty() && heard(&yt.core).is_empty(), "the profile's history is cleared whole");
     }
 
+    /// Counts the marks handed over.
+    #[derive(Default)]
+    struct Counted(parking_lot::Mutex<u32>);
+
+    impl crate::library::StarsShown for Counted {
+        fn marks(&self, _: crate::stars::StarMarks) {
+            *self.0.lock() += 1;
+        }
+    }
+
+    /// A queue restored from an earlier session holds each song's star as it was when queued: once its
+    /// sources list their favourites, a song sealed or unsealed elsewhere since shows as they have it, by
+    /// a mark (what each client's seal reads), unless this session marked it already. The list the
+    /// session before kept, fresh as it may be, is asked again.
+    #[test]
+    fn a_restored_queue_shows_the_favourites_listed_now() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        c.core.source_added("yt".into(), crate::providers::fake::source_hearting(String::new(), "yt", &["f-1"])).unwrap();
+        let song = |id: &str, source: Option<&str>, starred: bool| crate::Song { id: id.into(), title: id.into(), source: source.map(String::from), starred, ..Default::default() };
+        let queued = vec![song("nd-1", None, true), song("nd-2", None, false), song("nd-3", None, false), song("f-1", Some("yt"), false), song("f-2", Some("yt"), true)];
+        c.core.save_queue(crate::PlayQueue { songs: queued.clone(), ..Default::default() }).unwrap();
+        c.core.load_queue().unwrap();
+        c.core.stars.lock().insert(Starrable::Song, "nd-3".into(), false);
+        c.core.cache_put("page:starred".into(), br#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"nd-1","title":"nd-1"}]}}}"#.to_vec()).unwrap();
+        wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"nd-2","title":"nd-2"},{"id":"nd-3","title":"nd-3"}]}}}"#);
+        let shown = Arc::new(Counted::default());
+        block(c.clone().queue_favourites(shown.clone()));
+        let marks = c.core.star_marks();
+        let seals: Vec<(&str, bool, bool)> = queued.iter().map(|s| (s.id.as_str(), c.core.starred_in(s.source.clone(), Starrable::Song, &s.id, s.starred), marks.starred(Starrable::Song, &s.key(), s.starred))).collect();
+        assert_eq!(seals, [("nd-1", false, false), ("nd-2", true, true), ("nd-3", false, false), ("f-1", true, true), ("f-2", false, false)]);
+        assert_eq!(*shown.0.lock(), 1, "the clients read their seals again");
+    }
+
+    /// A seal shown by the list the session before kept is read again once the source lists its
+    /// favourites anew, though no mark moved.
+    #[test]
+    fn a_restored_queue_is_read_again_once_its_favourites_are_listed() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        c.core.save_queue(crate::PlayQueue { songs: vec![crate::Song { id: "nd-1".into(), ..Default::default() }], ..Default::default() }).unwrap();
+        c.core.load_queue().unwrap();
+        c.core.cache_put("page:starred".into(), br#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"nd-1","title":"nd-1"}]}}}"#.to_vec()).unwrap();
+        c.read_stored(Read::StarredItems).unwrap();
+        assert!(c.core.starred_in(None, Starrable::Song, "nd-1", false), "as the kept list has it");
+        wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{}}}"#);
+        let shown = Arc::new(Counted::default());
+        block(c.clone().queue_favourites(shown.clone()));
+        assert!(!c.core.starred_in(None, Starrable::Song, "nd-1", false) && c.core.star_marks().songs.is_empty());
+        assert_eq!(*shown.0.lock(), 1, "the clients read their seals again");
+    }
+
+    /// A restored queue whose source can't be reached shows its songs as they were queued.
+    #[test]
+    fn a_restored_queue_offline_shows_its_songs_as_queued() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        c.core.save_queue(crate::PlayQueue { songs: vec![crate::Song { id: "nd-1".into(), starred: true, ..Default::default() }], ..Default::default() }).unwrap();
+        c.core.load_queue().unwrap();
+        wire.fail(crate::transport::FailureKind::Connect);
+        let shown = Arc::new(Counted::default());
+        block(c.clone().queue_favourites(shown.clone()));
+        assert!(c.core.starred_in(None, Starrable::Song, "nd-1", true) && c.core.star_marks().songs.is_empty());
+        assert_eq!(*shown.0.lock(), 0);
+    }
+
     /// A client over its own core on the database at `db`, its rows those of `id`, with `rules`.
     fn plain(db: &str, id: &str, rules: crate::browse::ProfileRules) -> Arc<Client> {
         let core = Core::new(db.to_string(), id.into(), Default::default()).unwrap();
