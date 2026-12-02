@@ -36,9 +36,13 @@ impl Client {
     }
 
 
-    /// Hands the cached starred songs (with session marks) to the mixes; the cached half of the read.
+    /// Hands the cached starred songs (with session marks) to the mixes; the cached half of the read. A
+    /// group's are its members', each one's kept page merged.
     pub fn mix_favourites_stored(&self) -> NetResult<FavouritesHanded> {
-        let stored = self.read_stored(Read::StarredItems)?;
+        let stored = match self.others_for(&Read::StarredItems).is_empty() {
+            true => self.read_stored(Read::StarredItems)?,
+            false => crate::cache_policy::Stored { page: self.read_kept(Read::StarredItems)?, digest: None, fresh: false },
+        };
         let handed = match stored.page {
             Some(Page::StarredPage { v }) => {
                 self.core.mix_favourites(v.songs);
@@ -49,9 +53,15 @@ impl Client {
         Ok(FavouritesHanded { handed, digest: stored.digest, fresh: stored.fresh })
     }
 
-    /// Hands the server's starred songs to the mixes if they differ from `stored_digest`; true if so.
+    /// Hands the server's starred songs to the mixes if they differ from `stored_digest`; true if so. A
+    /// group's members are each asked where their kept page is not fresh.
     pub async fn mix_favourites_refresh(&self, stored_digest: Option<u64>) -> NetResult<bool> {
-        Ok(match self.read_refresh(Read::StarredItems, stored_digest).await? {
+        let read = Read::StarredItems;
+        let page = match self.others_for(&read).is_empty() {
+            true => self.read_refresh(read, stored_digest).await?,
+            false => self.cached_or_fetched_merged(read).await?,
+        };
+        Ok(match page {
             Some(Page::StarredPage { v }) => {
                 self.core.mix_favourites(v.songs);
                 true

@@ -116,7 +116,7 @@ impl Client {
             _ => Default::default(),
         };
         let playlists = match ask.focus {
-            VoiceFocus::Any | VoiceFocus::Playlist => match self.cached_or_fetched(Read::PlaylistList).await {
+            VoiceFocus::Any | VoiceFocus::Playlist => match self.cached_or_fetched_merged(Read::PlaylistList).await {
                 Ok(Some(Page::Playlists { v })) => v,
                 _ => Vec::new(),
             },
@@ -184,7 +184,7 @@ impl Client {
             },
             "albums" => match crate::browse::AlbumSort::of_name(arg) {
                 Some(crate::browse::AlbumSort::ByName) => self.a_to_z(parent, AzPart::Whole).await,
-                Some(sort) => match self.cached_or_fetched(Read::AlbumList { kind: sort, size: 100, offset: 0, genre: None }).await {
+                Some(sort) => match self.cached_or_fetched_merged(Read::AlbumList { kind: sort, size: 100, offset: 0, genre: None }).await {
                     Ok(Some(Page::Albums { v })) => BrowsePage { folders: album_folders(&v, None, 100), ..Default::default() },
                     _ => failed(),
                 },
@@ -199,11 +199,11 @@ impl Client {
                 Some(Page::ArtistPage { v }) => BrowsePage { folders: album_folders(&v.albums, None, usize::MAX), actions: whole(), ..Default::default() },
                 _ => failed(),
             },
-            "playlists" => match self.cached_or_fetched(Read::PlaylistList).await {
+            "playlists" => match self.cached_or_fetched_merged(Read::PlaylistList).await {
                 Ok(Some(Page::Playlists { v })) => BrowsePage { folders: v.iter().map(playlist_folder).collect(), ..Default::default() },
                 _ => failed(),
             },
-            "genres" => match self.cached_or_fetched(Read::GenreList).await {
+            "genres" => match self.cached_or_fetched_merged(Read::GenreList).await {
                 Ok(Some(Page::Genres { v })) => BrowsePage { folders: v.iter().filter(|g| g.song_count > 0).map(genre_folder).collect(), ..Default::default() },
                 _ => failed(),
             },
@@ -211,7 +211,7 @@ impl Client {
                 p if p.failed => p,
                 p => BrowsePage { actions: whole(), ..p },
             },
-            "starred" => match self.cached_or_fetched(Read::StarredItems).await {
+            "starred" => match self.cached_or_fetched_merged(Read::StarredItems).await {
                 Ok(Some(Page::StarredPage { v })) => {
                     let mut p = self.songs_page(library_songs(v.songs), true);
                     p.folders = album_folders(&v.albums, Some(CarGroup::Albums), usize::MAX);
@@ -263,7 +263,7 @@ impl Client {
                 Some(v) => album_folders(&v, None, usize::MAX),
                 None => return failed(),
             },
-            None if list == "artists" => match self.cached_or_fetched(Read::ArtistIndex).await {
+            None if list == "artists" => match self.cached_or_fetched_merged(Read::ArtistIndex).await {
                 Ok(Some(Page::Artists { v })) => v.iter().filter(|a| !a.is_external).map(|a| artist_folder(a, None)).collect(),
                 _ => return failed(),
             },
@@ -278,7 +278,7 @@ impl Client {
         let mut all = Vec::new();
         loop {
             let read = Read::AlbumList { kind, size: ALBUMS_PER_READ as i32, offset: all.len() as i32, genre: genre.map(Into::into) };
-            match self.cached_or_fetched(read).await {
+            match self.cached_or_fetched_merged(read).await {
                 Ok(Some(Page::Albums { v })) if crate::browse::album_page_repeats(&all, &v) => return Some(all),
                 Ok(Some(Page::Albums { v })) => {
                     let more = v.len() == ALBUMS_PER_READ;
@@ -336,7 +336,7 @@ impl Client {
         let mut folders: Vec<BrowseFolder> = self.core.mix_cards(taste).iter().filter(|t| !t.covers.is_empty()).map(mix_folder).collect();
         let mut read = false;
         for (kind, group) in [(crate::browse::AlbumSort::Recent, CarGroup::RecentlyPlayed), (crate::browse::AlbumSort::Newest, CarGroup::RecentlyAdded)] {
-            if let Ok(Some(Page::Albums { v })) = self.cached_or_fetched(Read::AlbumList { kind, size: SHELF as i32, offset: 0, genre: None }).await {
+            if let Ok(Some(Page::Albums { v })) = self.cached_or_fetched_merged(Read::AlbumList { kind, size: SHELF as i32, offset: 0, genre: None }).await {
                 read = true;
                 folders.extend(album_folders(&v, Some(group), SHELF));
             }
@@ -361,7 +361,7 @@ impl Client {
                     _ => return None,
                 }
             }
-            "starred" => self.cached_or_fetched(Read::StarredItems).await.ok()??.songs(),
+            "starred" => self.cached_or_fetched_merged(Read::StarredItems).await.ok()??.songs(),
             "random" => self.songs(Read::RandomSongs { size: 50, genre: None }).await.ok()?,
             "downloads" => self.core.downloads(true).ok()?,
             "downloaded" => {

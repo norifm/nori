@@ -384,6 +384,17 @@ impl Client {
         }
     }
 
+    /// [`Client::cached_or_fetched`] of a list read across the sources: their kept pages merged, each
+    /// source asked whose kept page is not fresh.
+    pub(crate) async fn cached_or_fetched_merged(&self, read: Read) -> NetResult<Option<Page>> {
+        if self.others_for(&read).is_empty() {
+            return self.cached_or_fetched(read).await;
+        }
+        let mut latest = None;
+        self.read_each(read, |p| latest = Some(p)).await?;
+        Ok(latest)
+    }
+
     /// The profile's sources whose rules have a Home of their own (a service's feed), its own first (not
     /// a group's, which has none), each with the source it is.
     pub fn home_feeds(self: &Arc<Self>) -> Vec<(Option<String>, Arc<Client>)> {
@@ -1132,6 +1143,33 @@ mod tests {
         let mut playlists = Vec::new();
         block(g.clone().read_each_in(None, Read::PlaylistList, |p| if let Page::Playlists { v } = p { playlists = v.into_iter().map(|p| p.source).collect() })).unwrap();
         assert!(playlists.contains(&Some("a".to_string())) && playlists.contains(&Some("b".to_string())), "{playlists:?}");
+    }
+
+    /// A group's favorites, handed to the mixes as Home opens, are its members': a member's song starred
+    /// in an earlier session shows its seal where its record (a restored queue's) says it is not, and the
+    /// Favorites mix has it.
+    #[test]
+    fn a_groups_favorites_are_its_members_as_home_opens() {
+        let (g, _, b) = group();
+        block(g.clone().star_in(Some("b".into()), Starrable::Song, "f-1".into(), true, Arc::new(Unseen))).unwrap();
+        b.core.forget_marks();
+        let sealed = || g.core.starred_in(Some("b".into()), Starrable::Song, "f-1", false);
+        assert!(!sealed(), "a new session marks nothing yet");
+        let stored = g.mix_favourites_stored().unwrap();
+        block(g.mix_favourites_refresh(stored.digest)).unwrap();
+        assert!(sealed());
+        assert_eq!(g.core.mix_cards(false).first().map(|t| t.id.as_str()), Some(crate::mixes::board::FAVOURITES_MIX));
+    }
+
+    /// The car lists a group's favorites and playlists from its members.
+    #[test]
+    fn a_groups_car_lists_come_from_its_members() {
+        let (g, _, _) = group();
+        block(g.clone().star_in(Some("b".into()), Starrable::Song, "f-1".into(), true, Arc::new(Unseen))).unwrap();
+        let favorites = block(g.browse_children("starred".into(), 0, 100));
+        assert_eq!(ids(&favorites.songs), [("f-1", Some("b"))]);
+        let playlists = block(g.browse_children("playlists".into(), 0, 100));
+        assert!(!playlists.failed && !playlists.folders.is_empty(), "{playlists:?}");
     }
 
     /// A new playlist with nothing in it yet goes to the group's first member that makes playlists; one of

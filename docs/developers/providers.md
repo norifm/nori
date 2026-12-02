@@ -208,6 +208,9 @@ groups beside the profiles, and every member stays a profile that opens on its o
   Each member keeps its account's things: favorites, playlists, downloads, its offline index, scrobbling.
 - When a group opens, the client opens each member with `Core::open_source`. A member gets a `Core` and a
   `Client` of its own; its provider, account, kept pages, favorite marks and queued writes stay its own.
+  Home hands the mixes its members' favorites (`Client::mix_favourites_stored`, `mix_favourites_refresh`),
+  which also lists them in each member: a seal on a record that says otherwise (a restored queue's song)
+  shows as its member keeps it. The car's lists read every member too (`Client::cached_or_fetched_merged`).
 
 Each song, album, artist and playlist a group shows carries its member's id in `source`. An item of a
 profile opened alone has none. In a group nothing is the default: an item that lost its source reaches the
