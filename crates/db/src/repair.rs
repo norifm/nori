@@ -216,20 +216,33 @@ fn unheld(path: &str, files: &dyn Files, whole: bool) -> rusqlite::Result<Option
     settle(path, files, whole).map(Some)
 }
 
-/// Opens the database at `path` once checked (`whole`: every page), repaired if it is damaged.
+/// Opens the database at `path` once checked (`whole`: every page), repaired if it is damaged. A repair
+/// the app died in, its new file written whole, is finished first.
 fn settle(path: &str, files: &dyn Files, whole: bool) -> rusqlite::Result<Ready> {
-    let ready = match check(path, files, whole) {
-        Ok(connection) => {
-            if whole {
-                let _ = files.remove(&format!("{path}-check"));
+    let fresh = format!("{path}-repair");
+    let ready = if written_whole(&fresh, files) {
+        alog::info("db: finishing a repair the app died in");
+        match replace(path, &fresh, files) {
+            Ok(()) => replaced(path, files),
+            Err(e) => {
+                alog::info(&format!("db: a repair's file can't take its place, read into memory: {e}"));
+                in_memory(path, &salvage::read(files, &fresh, salvaged))
             }
-            watch::file(path);
-            Ok(Ready { connection, path: path.into() })
         }
-        Err(Found::Damaged) => rebuild(path, files),
-        Err(Found::Unusable(e)) => {
-            alog::info(&format!("db: cannot open: {e}"));
-            unsaved(path, files)
+    } else {
+        match check(path, files, whole) {
+            Ok(connection) => {
+                if whole {
+                    let _ = files.remove(&format!("{path}-check"));
+                }
+                watch::file(path);
+                Ok(Ready { connection, path: path.into() })
+            }
+            Err(Found::Damaged) => rebuild(path, &fresh, files),
+            Err(Found::Unusable(e)) => {
+                alog::info(&format!("db: cannot open: {e}"));
+                unsaved(path, files)
+            }
         }
     };
     files.release();
@@ -284,36 +297,22 @@ fn check(path: &str, files: &dyn Files, whole: bool) -> Result<Connection, Found
     Ok(c)
 }
 
-/// Sets the damaged database at `path` aside and builds it again from what of it reads; in memory if no
-/// file can be written.
-fn rebuild(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
+/// Builds the damaged database at `path` again, as `fresh`, from what of it reads, and puts it in its
+/// place; in memory if no file can be written.
+fn rebuild(path: &str, fresh: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
     let salvage = salvage::read(files, path, salvaged);
-    let fresh = format!("{path}-repair");
     let written = (|| -> io::Result<Repair> {
-        for leftover in [fresh.clone(), format!("{fresh}-journal")] {
+        for leftover in [fresh.to_string(), format!("{fresh}-journal")] {
             files.remove(&leftover)?;
         }
-        let repair = write(&Connection::open(&fresh).map_err(io::Error::other)?, &salvage, true).map_err(io::Error::other)?;
-        let aside = format!("{path}.damaged-{}", crate::now_ms());
-        // Its log first: a log left beside the new file would be laid over it.
-        for end in ["-wal", "-shm", ""] {
-            if files.exists(&format!("{path}{end}")) {
-                files.rename(&format!("{path}{end}"), &format!("{aside}{end}"))?;
-            }
-        }
-        files.rename(&fresh, path)?;
-        if !files.reachable() {
-            forget_older(path, &aside, files);
-        }
+        let repair = write(&Connection::open(fresh).map_err(io::Error::other)?, &salvage, true).map_err(io::Error::other)?;
+        replace(path, fresh, files)?;
         Ok(repair)
     })();
     match written {
         Ok(repair) => {
             alog::info(&format!("db: repaired; lost {:?}", repair.lost));
-            // Marked again as the damaged file was checked.
-            let _ = files.remove(&format!("{path}-check"));
-            watch::file(path);
-            Ok(Ready { connection: crate::open_app(path)?, path: path.into() })
+            replaced(path, files)
         }
         Err(e) => {
             alog::info(&format!("db: repaired into memory, the file can't be written: {e}"));
@@ -322,14 +321,47 @@ fn rebuild(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
     }
 }
 
-/// Removes the damaged copies of `path` set aside before `newest`.
-fn forget_older(path: &str, newest: &str, files: &dyn Files) {
+/// Whether `fresh` is a repair's new file written whole: what the repair did is written with its last
+/// row. One is left where the app died before it took the damaged file's place.
+fn written_whole(fresh: &str, files: &dyn Files) -> bool {
+    files.exists(fresh) && Connection::open(fresh).and_then(|c| c.query_row("SELECT 1 FROM app_kv WHERE key=?1", [REPAIR_KEY], |_| Ok(()))).is_ok()
+}
+
+/// Sets the damaged database at `path` aside, as `<path>.damaged-<ms>`, and puts `fresh` in its place.
+/// Stopped after any step, doing them again finishes it.
+fn replace(path: &str, fresh: &str, files: &dyn Files) -> io::Result<()> {
+    let aside = format!("{path}.damaged-{}", crate::now_ms());
+    // Its log first: a log left beside the new file would be laid over it.
+    for end in ["-wal", "-shm", ""] {
+        if files.exists(&format!("{path}{end}")) {
+            files.rename(&format!("{path}{end}"), &format!("{aside}{end}"))?;
+        }
+    }
+    files.rename(fresh, path)?;
+    if !files.reachable() {
+        forget_older(path, files);
+    }
+    Ok(())
+}
+
+/// The database at `path`, a repair's new file now.
+fn replaced(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
+    // Marked as the damaged file was checked.
+    let _ = files.remove(&format!("{path}-check"));
+    watch::file(path);
+    Ok(Ready { connection: crate::open_app(path)?, path: path.into() })
+}
+
+/// Removes the damaged copies of `path` set aside before the newest.
+fn forget_older(path: &str, files: &dyn Files) {
     let copy = format!("{path}.damaged-");
     let names = match files.beside(path) {
         Ok(names) => names,
         Err(e) => return alog::info(&format!("db: older damaged copies stay, unlisted: {e}")),
     };
-    for name in names.iter().filter(|n| n.starts_with(&copy) && !n.strip_prefix(newest).is_some_and(|end| ["", "-wal", "-shm"].contains(&end))) {
+    let made = |name: &str| name.strip_prefix(&copy)?.split('-').next()?.parse::<i64>().ok();
+    let newest = names.iter().filter_map(|n| made(n)).max();
+    for name in names.iter().filter(|n| made(n).is_some_and(|ms| Some(ms) < newest)) {
         if let Err(e) = files.remove(name) {
             alog::info(&format!("db: an older damaged copy stays: {e}"));
         }

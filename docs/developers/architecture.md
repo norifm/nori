@@ -91,6 +91,10 @@ A damaged file is repaired before anything else opens it (`crates/db/src/repair.
    takes its place. Natively the copy is never deleted; the user can reach it and remove it. On the
    web nobody can reach it, so a repair deletes the copies set aside before it.
 
+The new file is written as `nori.db-repair`, in one transaction that ends with what the repair did.
+An app that dies while the files move leaves that file whole, and the next open finishes the moves
+before it checks anything: the log, the damaged file, then the new file into place.
+
 A profile's `Core` that meets damage as it opens (its migrations, its saved mix board) has it repaired
 then (`Settings::repair_now`, `nori_db::repair::now`). The settings close their connection, the whole
 file is checked and rebuilt, and the settings open again on the new file with this run's values. A

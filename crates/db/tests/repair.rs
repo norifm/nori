@@ -234,17 +234,18 @@ fn a_repair_that_cannot_be_written_is_kept_in_memory() {
     assert!(aside(&dir).is_empty(), "nothing moved");
 }
 
-/// The disk as a test needs it: counting the bytes read, and where the user can't reach the files, as
-/// the browser's private storage keeps them.
+/// The disk as a test needs it: counting the bytes read, where the user can't reach the files (as the
+/// browser's private storage keeps them), and failing the renames `fails` names (from, to).
 struct Storage {
     disk: Disk,
     reachable: bool,
     read: AtomicU64,
+    fails: fn(&str, &str) -> bool,
 }
 
 impl Storage {
     fn new(reachable: bool) -> Storage {
-        Storage { disk: Disk::default(), reachable, read: AtomicU64::new(0) }
+        Storage { disk: Disk::default(), reachable, read: AtomicU64::new(0), fails: |_, _| false }
     }
 }
 
@@ -255,6 +256,9 @@ impl Files for Storage {
         Ok(read)
     }
     fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
+        if (self.fails)(from, to) {
+            return Err(std::io::Error::other("the app dies here"));
+        }
         self.disk.rename(from, to)
     }
     fn remove(&self, name: &str) -> std::io::Result<()> {
@@ -332,6 +336,40 @@ fn a_marked_file_held_open_stays_until_closed() {
     assert_eq!(said(&next.connection), Some(Repair { lost: vec![UserData::History], saved: true }));
     assert_eq!(texts(&next.connection, "SELECT query FROM searches"), ["written meanwhile".to_string()].into());
     assert_eq!(aside(&dir).len(), 1);
+}
+
+/// The app dies while a repair moves its files, before the damaged file is set aside or before the new
+/// one takes its place: the next open finishes the repair, with the profiles and the queue, and the
+/// damaged file stays set aside.
+#[test]
+fn a_repair_the_app_died_in_is_finished_at_the_next_open() {
+    let _alone = alone();
+    let before_file_aside: fn(&str, &str) -> bool = |from, _| from.ends_with("nori.db");
+    let before_new_file: fn(&str, &str) -> bool = |_, to| to.ends_with("nori.db");
+    for fails in [before_file_aside, before_new_file] {
+        let dir = nori_testdir::TempDir::new("repair-died");
+        let path = fixture(&dir);
+        scribble(&path, 0, 100);
+        let whole = |c: &Connection| {
+            assert_eq!(texts(c, "SELECT key FROM settings"), ["servers".to_string(), "themeMode".to_string()].into());
+            assert_eq!(texts(c, "SELECT value FROM kv WHERE key='queue'"), [r#"{"songs":["a","b"]}"#.to_string()].into());
+            assert_eq!(downloads(c), all("song-", DOWNLOADS));
+        };
+        let dying = Storage { fails, ..Storage::new(true) };
+        // Twice: where the files still can't move at the next open, what the repair read is held in memory.
+        for _ in 0..2 {
+            let unsaved = ready(&path, &dying).unwrap();
+            assert!(unsaved.path.ends_with("vfs=memdb"), "{}", unsaved.path);
+            whole(&unsaved.connection);
+        }
+
+        // Where the user can't reach the copies: the one this repair set aside is the newest still.
+        let next = ready(&path, &Storage::new(false)).unwrap();
+        assert_eq!((next.path.as_str(), said(&next.connection)), (path.as_str(), Some(Repair { lost: vec![], saved: true })));
+        whole(&next.connection);
+        assert_eq!(aside(&dir).len(), 1);
+        assert!(!std::path::Path::new(&format!("{path}-repair")).exists());
+    }
 }
 
 /// A record that says it is far larger than the file, its overflow pages a loop: read no further than
