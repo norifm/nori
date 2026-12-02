@@ -197,5 +197,64 @@ class FlatpakPackaging(unittest.TestCase):
         self.assertEqual((ROOT / "packaging/flatpak/cargo-sources.json").read_text(), self.flatpak["render_cargo_sources"](ROOT / "Cargo.lock"))
 
 
+class NixPackaging(unittest.TestCase):
+    def setUp(self):
+        self.nix = runpy.run_path(str(ROOT / "tools/nix.py"))
+
+    def test_nar_sri_hash_ignores_git_dir_and_tracks_mode_and_symlinks(self):
+        with tempfile.TemporaryDirectory(prefix="nori-nix-nar-") as temporary:
+            root = Path(temporary)
+            (root / "a.txt").write_text("hello\n", encoding="utf-8")
+            (root / "link").symlink_to("a.txt")
+            base = self.nix["nar_sri_hash"](root)
+            self.assertTrue(base.startswith("sha256-"))
+            # Adding .git must not affect the NAR hash (matches fetchgit leaveDotGit = false).
+            (root / ".git").mkdir()
+            (root / ".git/HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertEqual(self.nix["nar_sri_hash"](root), base)
+            # Setting the executable bit must change the NAR hash.
+            (root / "a.txt").chmod(0o755)
+            self.assertNotEqual(self.nix["nar_sri_hash"](root), base)
+
+    def test_check_sources_catches_drift(self):
+        with tempfile.TemporaryDirectory(prefix="nori-nix-check-") as temporary:
+            root = Path(temporary)
+            lock = root / "Cargo.lock"
+            lock.write_text(
+                '[[package]]\n'
+                'name = "uniffi"\n'
+                'version = "0.32.1"\n'
+                'source = "git+https://github.com/mozilla/uniffi-rs?rev=1111111111111111111111111111111111111111#1111111111111111111111111111111111111111"\n\n'
+                '[[package]]\n'
+                'name = "skia-bindings"\n'
+                'version = "0.153.3"\n'
+            )
+            sources = root / "sources.json"
+            sri = self.nix["hex_to_sri"]("00" * 32)
+            sources.write_text(
+                '{\n'
+                '  "cargoGit": {\n'
+                f'    "uniffi-0.32.1": {{"rev": "2222222222222222222222222222222222222222", "hash": "{sri}"}}\n'
+                '  },\n'
+                '  "skia": {\n'
+                '    "version": "0.153.2",\n'
+                '    "binaries": {}\n'
+                '  }\n'
+                '}\n'
+            )
+            errors = self.nix["check_sources"](lock, sources)
+            self.assertTrue(any("not in Cargo.lock" in e for e in errors), errors)
+            self.assertTrue(any("skia.version" in e for e in errors), errors)
+            self.assertTrue(any("x86_64-linux" in e for e in errors), errors)
+
+    def test_repo_nix_sources_and_files_stay_in_sync(self):
+        errors = self.nix["check_sources"](
+            ROOT / "Cargo.lock",
+            ROOT / "packaging/nix/sources.json",
+            ROOT / "packaging/flatpak/com.norifm.nori.yml",
+        ) + self.nix["check_nix_files"](ROOT)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

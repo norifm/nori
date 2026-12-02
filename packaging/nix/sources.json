@@ -1,0 +1,29 @@
+{
+  "cargoGit": {
+    "uniffi-0.32.1": {
+      "rev": "aea52cbe269183afba665372c991420253cbe56e",
+      "hash": "sha256-oPc1F6sVQvDOp6fhOvYG96gbSDef1RlF0JgRk8eRTbA="
+    }
+  },
+  "skia": {
+    "version": "0.153.3",
+    "binaries": {
+      "x86_64-linux": {
+        "key": "b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan",
+        "hash": "sha256-nr5MRIzJ94m60kHL0Rc5zfdZ4n21cZwjp2NeCW1YB7M="
+      },
+      "aarch64-linux": {
+        "key": "b7f043e0b1e2a850e702-aarch64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan",
+        "hash": "sha256-gtoiVv0M6UGVJ/cspOmFihPBTSMHPaHmGNxZY5f2VWA="
+      },
+      "x86_64-darwin": {
+        "key": "b7f043e0b1e2a850e702-x86_64-apple-darwin-ganesh-gl-jpegd-jpege-metal-pdf",
+        "hash": "sha256-FPSGeuUVazV47GU491tKuQ84Phpl+3HjAeHuSs5EUE0="
+      },
+      "aarch64-darwin": {
+        "key": "b7f043e0b1e2a850e702-aarch64-apple-darwin-ganesh-gl-jpegd-jpege-metal-pdf",
+        "hash": "sha256-aI3IqPgfkYz6quX1r0QmLnX8XRppWJc1kmrdCQcw0Wo="
+      }
+    }
+  }
+}
