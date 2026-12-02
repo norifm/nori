@@ -351,9 +351,12 @@ seal up there with `StarMarks::starred`. So one id in two sources is two marks.
 - `Core::starred_in` answers for one item. The desktop app and the iPod app ask it for each row, and
   every client asks it for the player's seal.
 - A queue restored at start holds each song's seal as it was when queued.
-  `Client::queue_favourites` asks each source for its favorites and marks the songs sealed or unsealed
-  elsewhere since. The host calls it as it restores the queue, and Android's playback service does
-  the same.
+  `Client::queue_favourites` asks each source for its favorites and corrects the queued records of the
+  songs sealed or unsealed elsewhere since (`Core::correct_queued`), then bumps the queue's revision so
+  what holds its songs reads them again. A record, not a mark: a newer answer of the song's source still
+  outranks it. A source whose list may be cut short (`Provider::lists_all_favorites` false: every
+  plugin, since the plugin API says nothing of it) only seals; Subsonic and local files also unseal. The
+  host calls it as it restores the queue, and Android's playback service does the same.
 - The queue another device shows carries each song's `source` (`wire::Entry`). The device playing shows
   each seal as the song's source has it. A seal pressed for it elsewhere (`Op::Star`) and a like told to
   the devices nearby (`wire::LibraryMark`) name the source too, so it reaches that source

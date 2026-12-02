@@ -267,17 +267,23 @@ impl Core {
         self.listed.lock().has(kind, id) || self.here.lock().has(kind, id)
     }
 
-    /// Marks each queued song of `source`, whose core is `of`, as `of`'s favourites have it where its
-    /// record says otherwise and this session has no mark of it.
-    pub(crate) fn mark_queued_as_listed(&self, source: &Option<String>, of: &Core) {
-        let queued: Vec<(String, bool)> = self.session.store(|s| s.songs.iter().filter(|(key, _)| &key.source == source).map(|(key, (song, _))| (key.id.clone(), song.starred)).collect());
-        let changed: Vec<(String, bool)> = queued.into_iter().map(|(id, record)| (of.lists(client::Starrable::Song, &id), id, record)).filter(|(on, _, record)| on != record).map(|(on, id, _)| (id, on)).collect();
-        let mut marks = of.stars.lock();
-        for (id, on) in changed {
-            if marks.get(client::Starrable::Song, &id).is_none() {
-                marks.insert(client::Starrable::Song, id, on);
-            }
+    /// Corrects the record of each queued song of `source`, whose core is `of`, to `of`'s favourites
+    /// where it says otherwise; a list that is not known to be whole (`whole`) only seals. A record, not a
+    /// mark: a newer answer of the song's source, and a press, outrank it.
+    pub(crate) fn correct_queued(&self, source: &Option<String>, of: &Core, whole: bool) {
+        let queued: Vec<(ItemKey, bool)> = self.session.store(|s| s.songs.iter().filter(|(key, _)| &key.source == source).map(|(key, (song, _))| (key.clone(), song.starred)).collect());
+        let changed: Vec<(ItemKey, bool)> = queued.into_iter().map(|(key, record)| (of.lists(client::Starrable::Song, &key.id), key, record)).filter(|(on, _, record)| on != record && (whole || *on)).map(|(on, key, _)| (key, on)).collect();
+        if changed.is_empty() {
+            return;
         }
+        self.session.store(|s| {
+            for (key, on) in changed {
+                if let Some((song, _)) = s.songs.get_mut(&key) {
+                    song.starred = on;
+                }
+            }
+        });
+        self.session.records_changed();
     }
 
     /// Drops this session's star marks and the favourites listed: they were another account's.

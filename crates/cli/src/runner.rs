@@ -839,12 +839,16 @@ impl Runner {
         let now = s.now();
         app.follow_now(Now { state: now.state, position_ms: now.position_ms, at: now.at, fading_until: now.fading_until, speed: now.pace, mixing: now.mixing, mix_out: now.mix_out, buffering: now.buffering });
         let id = now.song.as_ref().map(nori_core::Keyed::key);
+        let stale = s.queue_stale(self.queue.as_ref());
         if id != self.heard {
             self.heard = id.clone();
             app.heard(now.song);
             app.lyrics_now(s.lyrics_heard(id));
+        } else if stale {
+            // The queue's records may have changed (a seal corrected).
+            app.heard(now.song);
         }
-        if s.queue_stale(self.queue.as_ref()) {
+        if stale {
             let q = s.queue_shown(self.queue.as_ref());
             app.queue = Some(nori_core::playlist::PlaylistView { songs: q.songs.to_vec(), ..q.view.clone() });
             app.queue_from = q.rows.from.clone();

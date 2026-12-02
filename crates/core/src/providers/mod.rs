@@ -61,6 +61,12 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether its favorites read lists every favorite of the account, so an item it leaves out is none.
+    /// A plugin's is not known to be: the plugin API says nothing of a list cut short.
+    fn lists_all_favorites(&self) -> bool {
+        false
+    }
+
     /// Whether the account open keeps favorites of `kind`. One it has nowhere for is kept on this
     /// device, where the provider keeps any ([`Provider::favorites_here`]).
     fn keeps_favorites(&self, _kind: crate::client::Starrable) -> bool {

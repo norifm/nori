@@ -7033,7 +7033,8 @@ impl App {
         }
         position_shown(&ui, self.player.as_ref(), now.position_now() as i32);
         self.lyrics_seen();
-        if now.song.as_ref().map(nori_core::Keyed::key) != self.heard {
+        // A queue changed may have changed the song's record too (a seal corrected).
+        if queue.is_some() || now.song.as_ref().map(nori_core::Keyed::key) != self.heard {
             self.song_shown(now.song.clone());
         }
         // Music started, or the player came to show the offered song: Home lets the offer go.

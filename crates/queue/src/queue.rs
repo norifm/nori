@@ -55,6 +55,11 @@ impl Session {
         f(&mut self.store.lock())
     }
 
+    /// The queued songs' records changed here: readers holding them read them again.
+    pub fn records_changed(&self) {
+        self.queue.lock().list.records_changed();
+    }
+
     /// The cover art id of queued song `id`, if known.
     pub fn cover_art(&self, id: &ItemKey) -> Option<String> {
         self.store(|s| s.songs.get(id).and_then(|(song, _)| song.cover_art.clone()))

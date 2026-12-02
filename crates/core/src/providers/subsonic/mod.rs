@@ -65,6 +65,11 @@ impl Provider for Subsonic {
         core.configure(crate::server_config(profile)).map(drop)
     }
 
+    /// `getStarred2` lists them all.
+    fn lists_all_favorites(&self) -> bool {
+        true
+    }
+
     fn subsonic_api(&self) -> bool {
         true
     }

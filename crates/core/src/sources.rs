@@ -1014,9 +1014,10 @@ mod tests {
     }
 
     /// A queue restored from an earlier session holds each song's star as it was when queued: once its
-    /// sources list their favourites, a song sealed or unsealed elsewhere since shows as they have it, by
-    /// a mark (what each client's seal reads), unless this session marked it already. The list the
-    /// session before kept, fresh as it may be, is asked again.
+    /// sources list their favourites, a song sealed or unsealed elsewhere since has its record corrected
+    /// (what each client's seal reads), and a mark this session made stays over it. A plugin's list is
+    /// not known to be whole, so it seals songs but unseals none. The list the session before kept, fresh
+    /// as it may be, is asked again.
     #[test]
     fn a_restored_queue_shows_the_favourites_listed_now() {
         let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
@@ -1029,11 +1030,34 @@ mod tests {
         c.core.cache_put("page:starred".into(), br#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"nd-1","title":"nd-1"}]}}}"#.to_vec()).unwrap();
         wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"nd-2","title":"nd-2"},{"id":"nd-3","title":"nd-3"}]}}}"#);
         let shown = Arc::new(Counted::default());
+        let read = c.core.session.playlist(|p| p.list_rev());
         block(c.clone().queue_favourites(shown.clone()));
-        let marks = c.core.star_marks();
-        let seals: Vec<(&str, bool, bool)> = queued.iter().map(|s| (s.id.as_str(), c.core.starred_in(s.source.clone(), Starrable::Song, &s.id, s.starred), marks.starred(Starrable::Song, &s.key(), s.starred))).collect();
-        assert_eq!(seals, [("nd-1", false, false), ("nd-2", true, true), ("nd-3", false, false), ("f-1", true, true), ("f-2", false, false)]);
+        assert!(c.core.session.playlist(|p| p.list_rev()) > read, "what holds the queue's songs reads them again");
+        let seals: Vec<(&str, bool, bool)> = queued
+            .iter()
+            .map(|s| {
+                let record = c.core.session.song(&s.key()).unwrap().starred;
+                (s.id.as_str(), record, c.core.starred_in(s.source.clone(), Starrable::Song, &s.id, record))
+            })
+            .collect();
+        assert_eq!(seals, [("nd-1", false, false), ("nd-2", true, true), ("nd-3", true, false), ("f-1", true, true), ("f-2", true, true)]);
+        assert_eq!(c.core.star_marks().songs.len(), 1, "no mark but the one this session made");
         assert_eq!(*shown.0.lock(), 1, "the clients read their seals again");
+    }
+
+    /// A restored song unsealed elsewhere is corrected in its record, not by a mark: starred again
+    /// elsewhere later, the source's newer answer shows it sealed.
+    #[test]
+    fn a_newer_answer_outranks_a_restored_songs_correction() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        c.core.save_queue(crate::PlayQueue { songs: vec![crate::Song { id: "nd-1".into(), starred: true, ..Default::default() }], ..Default::default() }).unwrap();
+        c.core.load_queue().unwrap();
+        wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{}}}"#);
+        block(c.clone().queue_favourites(Arc::new(Counted::default())));
+        assert!(!c.core.starred_in(None, Starrable::Song, "nd-1", c.core.session.queue_starred(ItemKey::own("nd-1"))));
+        wire.answer(r#"{"subsonic-response":{"status":"ok","song":{"id":"nd-1","title":"nd-1","starred":"2026-12-02T10:00:00Z"}}}"#);
+        let Ok(Page::OneSong { v: Some(song) }) = block(c.read_now(Read::SongById { id: "nd-1".into() })) else { panic!("the song") };
+        assert!(song.starred);
     }
 
     /// A seal shown by the list the session before kept is read again once the source lists its

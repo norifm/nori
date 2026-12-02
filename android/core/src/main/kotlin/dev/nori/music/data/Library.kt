@@ -112,8 +112,8 @@ class Library(
 
     /**
      * A queue restored from the session before holds its songs' seals as they were when queued: the core
-     * asks each source for its favourites and marks the songs sealed or unsealed elsewhere since
-     * (`Client::queue_favourites`), handing the marks over once read, for the seals to be read again.
+     * asks each source for its favourites and corrects the records of the songs sealed or unsealed elsewhere
+     * since (`Client::queue_favourites`), handing the marks over once read, for the seals to be read again.
      */
     suspend fun queueFavourites() {
         val shown = object : StarsShown {

@@ -644,6 +644,12 @@ impl Playlist {
         self.repeat = mode;
     }
 
+    /// Its songs' records changed (a seal corrected): readers holding them read them again.
+    pub fn records_changed(&mut self) {
+        self.rev += 1;
+        self.list_rev += 1;
+    }
+
     /// The player moved to `index` by itself.
     pub fn moved_to(&mut self, index: usize) {
         if index < self.ids.len() && self.cur != Some(index) {
@@ -834,7 +840,7 @@ mod tests {
     fn every_edit_is_counted() {
         let mut p = Playlist::default();
         type Edit = (&'static str, bool, fn(&mut Playlist));
-        let edits: [Edit; 7] = [
+        let edits: [Edit; 8] = [
             ("set", true, |p| _ = p.set(ids(&["a", "b", "c", "d"]), Some(1), false, 0)),
             ("add", true, |p| _ = p.add(ids(&["e"]), Hand::Next)),
             ("insert", true, |p| p.insert(0, ids(&["f"]), Hand::No)),
@@ -842,6 +848,7 @@ mod tests {
             ("restore", true, |p| _ = p.restore(&Taken { id: ItemKey::own("f"), at: 0, hand: Hand::No, turn: None })),
             ("move", true, |p| p.move_range(0, 1, 2)),
             ("shuffle", false, |p| p.set_shuffle(true, 3)),
+            ("records", true, |p| p.records_changed()),
         ];
         for (what, list, edit) in edits {
             let (rev, list_rev) = (p.rev(), p.list_rev());

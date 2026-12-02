@@ -52,15 +52,15 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     fun askPluginStatus() = viewModelScope.launch { _pluginStatus.value = runCatching { nori.plugins.playerStatus() }.getOrDefault(emptyList()) }
 
     /**
-     * The seal of the song on the page as the core has it (`starred_in`, over the queue's record of it), read
-     * again when a star moves (the favourites read for a restored queue among them); while another device
-     * plays, as that one shows it.
+     * The seal of the song on the page as the core has it (`starred_in`, over the queue's record of it, which
+     * a restored queue's favourites read corrects), read again when a star moves; while another device plays,
+     * as that one shows it.
      */
     val seal: StateFlow<SongSeal?> = kotlinx.coroutines.flow.combine(
         state.map { s -> s.current?.let { Triple(it.key, it.starred, s.playingOn != null) } }.distinctUntilChanged(),
         nori.library.starsVersion,
     ) { now, _ -> now }
-        .map { now -> now?.let { (key, record, elsewhere) -> SongSeal(key, if (elsewhere) record else nori.library.songStarred(key, record)) } }
+        .map { now -> now?.let { (key, record, elsewhere) -> SongSeal(key, if (elsewhere) record else nori.library.songStarred(key, nori.session.queueStarred(key))) } }
         .flowOn(kotlinx.coroutines.Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 

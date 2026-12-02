@@ -153,6 +153,11 @@ impl Provider for Local {
         rules()
     }
 
+    /// Its favorites are this device's own.
+    fn lists_all_favorites(&self) -> bool {
+        true
+    }
+
     fn configure(&self, core: &Core, profile: &SavedServer) -> nori_model::Result<()> {
         core.serves(ServerKind::Local.id())?;
         *core.server.write() = crate::api::Server::default();
