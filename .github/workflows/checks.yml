@@ -22,6 +22,7 @@ jobs:
       web: ${{ steps.touched.outputs.web }}
       android: ${{ steps.touched.outputs.android }}
       ipod: ${{ steps.touched.outputs.ipod }}
+      windows: ${{ steps.touched.outputs.windows }}
     steps:
       # The crates the iPod app links are read from the workspace (tools/affected.py).
       - uses: actions/checkout@v7
@@ -31,7 +32,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           all() {
-            printf 'rust=true\nweb=true\nandroid=true\nipod=true\n' >> "$GITHUB_OUTPUT"
+            printf 'rust=true\nweb=true\nandroid=true\nipod=true\nwindows=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           }
           case "$BEFORE" in ''|*[!0]*) ;; *) all ;; esac
@@ -53,6 +54,13 @@ jobs:
               echo ipod=true
             else
               echo ipod=false
+            fi
+            # The media controls' crate and what it is built from; the host's cover for them, and the covers
+            # its tests read.
+            if [ "$(touches '^crates/(host|covers)/')" = true ] || [ -z "$crates" ] || grep -qE '(^| )nori-mpris( |$)' <<< "$crates"; then
+              echo windows=true
+            else
+              echo windows=false
             fi
           } >> "$GITHUB_OUTPUT"
   rust:
@@ -121,6 +129,25 @@ jobs:
           files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename') || files=
           echo "crates=$(tools/affected.py <<< "$files")" >> "$GITHUB_OUTPUT"
       - run: cargo clippy -j4 ${{ steps.affected.outputs.crates || '--workspace' }} --all-targets -- -D warnings
+  # Windows' media controls (SMTC, the taskbar's buttons) and the cover the host hands them run only there.
+  windows:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    timeout-minutes: 60
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-media
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: cargo test --locked -j4 -p nori-mpris
+      - run: cargo test --locked -j4 -p nori-host --lib -- remote::tests
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
