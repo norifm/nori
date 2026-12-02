@@ -123,6 +123,26 @@ class Http(private val context: Context) {
      */
     val metered: Boolean get() = connectivity.isActiveNetworkMetered
 
+    /**
+     * A connection keeps the network it was made on. Once requests go through another (onto Wi-Fi, off
+     * mobile data), an idle one would carry the next request over the old network: mobile data while on
+     * Wi-Fi, or a network that is gone, where the request waits out its read timeout. The idle ones are
+     * dropped then. Registering reports the network already up, which drops nothing.
+     */
+    private val newDefaultNetwork = object : ConnectivityManager.NetworkCallback() {
+        private var current: android.net.Network? = null
+
+        override fun onAvailable(network: android.net.Network) {
+            if (current != null && network != current) pool.evictAll()
+            current = network
+        }
+    }
+
+    init {
+        runCatching { connectivity.registerDefaultNetworkCallback(newDefaultNetwork) }
+            .onFailure { dev.nori.music.NoriLog.w("http: could not watch the network", it) }
+    }
+
     fun configure(next: SavedServer?) {
         val old = hosts.profile
         hosts = Hosts(next)

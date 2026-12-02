@@ -832,6 +832,14 @@ if want mobile-data; then section "a download asked for on mobile data waits for
   check "a yes downloads it" wait_until 60 saved 1
   online
   check "and Wi-Fi is back" active_network WIFI
+  # A connection kept from mobile data is no use once Wi-Fi takes over: the next request would still go
+  # over mobile data or, with it gone, wait out its read timeout (30 s) on a network that is no more.
+  "$app" do "undownload song:$dl" >/dev/null
+  wait_until 10 saved 0
+  adb shell svc data disable
+  "$app" do "download song:$dl" >/dev/null
+  check "with mobile data gone, the next download starts at once" wait_until 15 saved 1
+  adb shell svc data enable
   "$app" do "undownload song:$dl" >/dev/null
 fi
 
