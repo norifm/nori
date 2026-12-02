@@ -6,6 +6,46 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-02
+
+### Added
+
+- Profiles join into groups with their own name and icon; a 1.2 merged profile becomes a group and keeps its queue, pins, playlists and downloads
+- Radio from a song is called Instant mix, and plays the server's similar songs first
+- Playlists split into mine and shared, and filter values can be searched (#204)
+- The AutoMix transition shows on the seek bar
+- Sign-in accepts a whole request copied as cURL from the browser, with steps showing how to copy it
+- A damaged database repairs itself, keeps what still reads and says what it lost
+- A profile that can't open says why and offers Try Again and the other profiles
+- The terminal removes profiles and groups and picks their icons
+- The mini and full player share one cover as the player opens (#205)
+
+### Fixed
+
+- Search no longer crashes when a newer answer comes in (#200)
+- The queue no longer crashes when it shrinks while shown
+- The Android player turned on its side shows its cover again and keeps clear of the navigation buttons
+- Shuffle on an artist starts playing instead of staying on loading
+- A queue of songs that cannot play stops and says why, instead of loading forever
+- Playback recovers after a server error was cached as a song
+- Android keeps each profile's queue across a profile switch, and never starts the next one by itself
+- Requests and downloads after a network change no longer wait on a dead connection
+- Downloads start on networks that reach only the server; with no network, Download no longer asks about mobile data
+- The seal shows a song's favorite as it is now: in restored queues, after being offline, and when marked on another device
+- Items of a merged profile keep their source everywhere: covers, downloads, Android Auto, widgets, artist links, card menus, pins, undo and seals
+- A saved proxy the form would refuse no longer stops a profile opening
+- A server that stalls mid-answer fails the request instead of hanging
+- A panic in a plugin, a task, the media keys or a JNI door no longer ends the app
+- The app's writes reach the database file when it is left or quit
+- Two web tabs opening at once never both start
+- Home's Show all opens its own row and shelves keep their order
+- A song picked in the desktop search preview is the one that plays
+- Linux sign-in says when the system can't open secure pages
+- iPod search results play when tapped, and a tap plays the song on screen
+- Terminal settings changes show at once, without a restart
+- The first screen no longer waits for the plugins to open at start
+- The web's start page headings no longer overlap on two lines
+
 ## [1.2.1] - 2026-12-01
 
 ### Added

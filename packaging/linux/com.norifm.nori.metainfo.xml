@@ -70,6 +70,21 @@
   </screenshots>
 
   <releases>
+    <release version="1.3.0" date="2026-12-02">
+      <url type="details">https://github.com/norifm/nori/releases/tag/v1.3.0</url>
+      <description>
+        <ul>
+          <li>Profiles join into groups with their own name and icon; a 1.2 merged profile becomes a group and keeps its queue, pins, playlists and downloads</li>
+          <li>Radio from a song is called Instant mix, and plays the server's similar songs first</li>
+          <li>Playlists split into mine and shared, and filter values can be searched (#204)</li>
+          <li>The AutoMix transition shows on the seek bar</li>
+          <li>Sign-in accepts a whole request copied as cURL from the browser, with steps showing how to copy it</li>
+          <li>A damaged database repairs itself, keeps what still reads and says what it lost</li>
+          <li>A profile that can't open says why and offers Try Again and the other profiles</li>
+          <li>The terminal removes profiles and groups and picks their icons</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.1" date="2026-12-01">
       <url type="details">https://github.com/norifm/nori/releases/tag/v1.2.1</url>
       <description>
@@ -192,21 +207,6 @@
         <ul>
           <li>YouTube Music and SoundCloud songs, albums and artists take a favorite kept on this device while</li>
           <li>An artist's releases go newest first by their release date, and YouTube Music and SoundCloud</li>
-        </ul>
-      </description>
-    </release>
-    <release version="0.9.1" date="2026-11-14">
-      <url type="details">https://github.com/norifm/nori/releases/tag/v0.9.1</url>
-      <description>
-        <ul>
-          <li>Desktop, terminal and iPod get channels, renames and progress</li>
-          <li>Desktop and terminal say when a newer nori is out (refs #150)</li>
-          <li>Turning AutoMix on offers to analyze downloads, beats included</li>
-          <li>Desktop profiles drag by the row and remove from their … menu</li>
-          <li>The web client builds again</li>
-          <li>The player's cover fades lower and shows a little under the title</li>
-          <li>Shuffle plays the playlist's songs before what autoplay added</li>
-          <li>The Mac window drags from the top bar's empty space (fixes #151)</li>
         </ul>
       </description>
     </release>
