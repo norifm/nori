@@ -729,7 +729,7 @@
     <string name="menu_add_to_library">Dodaj do biblioteki</string>
     <string name="menu_sleep_timer">Wyłącznik czasowy</string>
     <string name="menu_lyrics_timing">Synchronizacja tekstu</string>
-    <string name="menu_radio">Radio</string>
+    <string name="menu_radio">Szybki miks</string>
     <string name="menu_exclude_from_mixes">Pomiń w miksach</string>
     <string name="menu_include_in_mixes">Uwzględniaj w miksach</string>
     <string name="menu_share_link">Udostępnij link</string>

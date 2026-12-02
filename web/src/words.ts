@@ -283,7 +283,7 @@ export const W = localized({
   removeFromPlaylist: "Remove from playlist",
   goToAlbum: "Go to album",
   goToArtist: (name: string, named: boolean) => (named ? `Go to ${name}` : "Go to artist"),
-  radio: "Radio",
+  radio: "Instant mix",
   startJam: "Start a Jam here",
   sleepTimer: "Sleep timer",
   lyricsTimingMenu: "Lyrics timing",

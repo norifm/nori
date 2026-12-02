@@ -968,7 +968,7 @@ pub fn song_action(a: &nori_core::menus::SongAction) -> String {
         A::AddToLibrary => tr("Add to library").into(),
         A::Lyrics => tr("Lyrics timing").into(),
         A::SleepTimer => tr("Sleep timer").into(),
-        A::Radio => tr("Radio").into(),
+        A::Radio => tr("Instant mix").into(),
         A::ExcludeFromMixes { on: true } => tr("Exclude from mixes").into(),
         A::ExcludeFromMixes { on: false } => tr("Include in mixes").into(),
         A::Share => tr("Share link").into(),

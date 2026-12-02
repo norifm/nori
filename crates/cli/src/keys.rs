@@ -182,7 +182,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Global, "o", Action::Join, "Join a jam: paste the invite link (pasting it anywhere does too)", [(Char('o'), N)]),
     b!(Global, "F / N", Action::Full, "The player over the whole window", [(Char('F'), S), (Char('F'), N), (Char('N'), S), (Char('N'), N)]),
     b!(Global, "esc / h / ⌫", Action::Back, "Back: out of the full player, out of a page", [(Esc, N), (Char('h'), N), (Backspace, N)]),
-    b!(Global, "t", Action::Radio, "Radio from the playing song, where the server has it", [(Char('t'), N)]),
+    b!(Global, "t", Action::Radio, "Instant mix from the playing song, where the server has it", [(Char('t'), N)]),
     b!(Global, "R", Action::Refresh, "Ask the server again", [(Char('R'), S), (Char('R'), N)]),
     b!(Global, "E", Action::Curve, "AutoEQ for the headphones just connected: apply it, or undo it", [(Char('E'), S), (Char('E'), N)]),
     b!(Global, "m", Action::Menu, "The menu of what is selected, or of the song playing in the player", [(Char('m'), N)]),

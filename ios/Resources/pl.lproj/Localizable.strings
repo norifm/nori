@@ -220,6 +220,7 @@
 "Imported" = "Zaimportowano";
 "Include in mixes" = "Uwzględniaj w miksach";
 "Include remote songs" = "Uwzględniaj utwory z innych źródeł";
+"Instant mix" = "Szybki miks";
 "Instead of a password (OpenSubsonic)." = "Zamiast hasła (OpenSubsonic).";
 "Invite link" = "Link z zaproszeniem";
 "It stops controlling this iPod, and this iPod it. Pair again to undo." = "iPod i drugie urządzenie przestaną móc sobą sterować. Aby znów sterować, sparuj je ponownie.";
@@ -374,7 +375,6 @@
 "Quality" = "Jakość";
 "Queue" = "Kolejka";
 "Quick picks" = "Szybki wybór";
-"Radio" = "Radio";
 "Random" = "Losowo";
 "Recently added" = "Niedawno dodane";
 "Recently played" = "Ostatnio odtwarzane";

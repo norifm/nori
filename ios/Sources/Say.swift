@@ -765,7 +765,7 @@ enum Say {
             return LF("Go to %@", name)
         case 9: return L("Add to library")
         case 10: return L("Sleep timer")
-        case 11: return L("Radio")
+        case 11: return L("Instant mix")
         case 13: return item["on"] as? Bool ?? true ? L("Exclude from mixes") : L("Include in mixes")
         case 14: return L("Share link")
         default: return detailsTitle

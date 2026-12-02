@@ -1330,7 +1330,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** The songs after the one playing become a radio from it (the server's similar songs, as the app's "Start radio"). */
+    /** The songs after the one playing become a radio from it (the server's similar songs, as the app's "Instant mix"). */
     private fun radioFrom(from: ItemKey) = scope.launch {
         val songs = runCatching { withContext(Dispatchers.IO) { dev.nori.music.net.lifted { nori.client.radioIn(from.source, from.id) } } }.getOrNull()?.filter { it.key != from }
         if (songs.isNullOrEmpty()) return@launch

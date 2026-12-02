@@ -524,7 +524,7 @@ grants through the system's picker.
 
 ### What a local profile does not do
 
-- It has no account, no downloads and no radio. Scrobbling accounts work, and nothing is scrobbled to a
+- It has no account, no downloads and no instant mix. Scrobbling accounts work, and nothing is scrobbled to a
   server.
 - Remote control works. Songs never go to another device: `Refusal::DeviceFiles` refuses them, either
   way.

@@ -111,7 +111,7 @@
     <string name="car_add_to_queue">Añadir a la cola</string>
     <string name="car_favourite">Favorito</string>
     <string name="car_download">Descargar</string>
-    <string name="car_start_radio">Inicio de la radio</string>
+    <string name="car_start_radio">Mezcla instantánea</string>
     <string name="car_repeat_off">Repetición desactivada</string>
     <string name="car_repeat_all">Repetir todo</string>
     <string name="car_repeat_one">Repetir una canción</string>

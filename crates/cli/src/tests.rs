@@ -28,7 +28,7 @@ fn a_providers_radio_uses_the_playing_song() {
     a.rules = nori_core::browse::ProfileRules { radio: true, account: false, ..Default::default() };
     a.song = Some(Song { id: "yt-song".into(), title: "Song".into(), ..Default::default() });
     let screen = draw(&mut a, 120, 36);
-    assert!(!screen.contains("Radio"), "no words beside the player's buttons:\n{screen}");
+    assert!(!screen.contains("Instant mix"), "no words beside the player's buttons:\n{screen}");
     key(&mut a, KeyCode::Char('t'));
     assert!(matches!(a.cmds.last(), Some(Cmd::PlayFetch(crate::backend::Fetch::Radio(id, _), false)) if id == "yt-song"));
 }
@@ -2462,7 +2462,7 @@ fn the_menu_lists_what_the_core_offers() {
         sel.at = more;
     }
     key(&mut a, KeyCode::Enter);
-    assert!(draw(&mut a, 120, 40).contains("Radio"));
+    assert!(draw(&mut a, 120, 40).contains("Instant mix"));
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
     assert!(a.overlay.is_none());
