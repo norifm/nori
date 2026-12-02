@@ -10,9 +10,9 @@ if [ ! -f "$out/classes.dex" ] || [ "$here/UiDump.java" -nt "$out/classes.dex" ]
     python3 "$here/with-resource.py" build bash "$0" --build
   else
     mkdir -p "$out/classes"
-    android_jar=$(rg --files "$sdk/platforms" | rg '/android.jar$' | sort | tail -1)
+    android_jar=$(find "$sdk/platforms" -name android.jar | sort -V | tail -1)
     javac --release 8 -Xlint:-options -cp "$android_jar" -d "$out/classes" "$here/UiDump.java"
-    d8=$(rg --files "$sdk/build-tools" | rg '/d8$' | sort | tail -1)
+    d8=$(find "$sdk/build-tools" -name d8 | sort -V | tail -1)
     "$d8" --min-api 26 --output "$out" "$out/classes/dev/nori/tools/UiDump.class"
   fi
 fi
