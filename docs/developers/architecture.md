@@ -73,7 +73,9 @@ do the sources of a merged profile.
 The settings open the file first (`Settings::open`), and `nori_db::repair::ready` checks it as they
 do. The check reads the schema, runs `PRAGMA quick_check` on the tables read at open (`settings`,
 `app_kv`, `profiles`, `favorites_here`, `kv` and `downloads`), and looks for a file shorter than its
-header says. It adds about 0.4 ms to opening a 56 MB database on a Mac (`open_check_perf` in
+header says. A short file whose `-wal` holds every page past its end is whole: a checkpoint the app
+died in leaves one. Any other short file is repaired before SQLite opens it, which would read zeroes
+where the file ends. It adds about 0.4 ms to opening a 56 MB database on a Mac (`open_check_perf` in
 `crates/db/tests/perf.rs`). Damage that a later read meets reaches SQLite's error log. The log marks
 the file (`nori.db-check`), and the next start checks every page.
 

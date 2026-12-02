@@ -88,16 +88,32 @@ impl<'a> Pages<'a> {
     }
 }
 
-/// Whether the file at `db`, with no log beside it, is shorter than its header says: cut off.
+/// Whether the file at `db` is cut off: shorter than its header says, with pages past its end that the
+/// log beside it doesn't hold. A checkpoint the app died in leaves a short file whose log holds them all.
 pub(crate) fn truncated(files: &dyn Files, db: &str) -> bool {
     let mut head = [0u8; 100];
-    if files.read_at(db, 0, &mut head).ok() != Some(100) || &head[..16] != MAGIC || files.read_at(&format!("{db}-wal"), 0, &mut [0]).ok() != Some(0) {
+    if files.read_at(db, 0, &mut head).ok() != Some(100) || &head[..16] != MAGIC {
         return false;
     }
     let word = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
     // The page count holds while the change counter matches the one it was written with.
     let (Some(size), pages) = (page_size(u16::from_be_bytes([head[16], head[17]]) as u32), word(28)) else { return false };
-    pages > 0 && word(24) == word(92) && files.read_at(db, pages as u64 * size as u64 - 1, &mut [0]).ok() == Some(0)
+    let holds = |page: u32| files.read_at(db, page as u64 * size as u64 - 1, &mut [0]).ok() == Some(1);
+    if pages == 0 || word(24) != word(92) || holds(pages) {
+        return false;
+    }
+    // The first page past the file's end: page 1 is there, the last is not.
+    let (mut held, mut missing) = (1, pages);
+    while missing - held > 1 {
+        let middle = held + (missing - held) / 2;
+        if holds(middle) {
+            held = middle;
+        } else {
+            missing = middle;
+        }
+    }
+    let (_, logged) = log(files, &format!("{db}-wal"));
+    (missing..=pages).any(|page| !logged.contains_key(&page))
 }
 
 fn page_size(raw: u32) -> Option<usize> {

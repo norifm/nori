@@ -158,6 +158,50 @@ fn a_cut_off_file_keeps_what_came_before_the_cut() {
     assert!(!back.is_empty() && back.len() < PLAYS, "{} plays", back.len());
 }
 
+/// A file cut short with its log beside it. Rows whose pages are gone are said lost, never read with
+/// the zeroes SQLite puts where the file ends; a file short only by pages its log still holds, as a
+/// checkpoint the app died in leaves it, is whole.
+#[test]
+fn a_cut_off_file_beside_its_log_loses_only_the_pages_the_log_lacks() {
+    let _alone = alone();
+    let dir = nori_testdir::TempDir::new("repair-cut-log");
+    let path = fixture(&dir);
+    let whole = fs::metadata(&path).unwrap().len();
+    let (cut, held) = (dir.join("cut.db").to_string_lossy().into_owned(), dir.join("held.db").to_string_lossy().into_owned());
+    {
+        let c = nori_db::open(&path, "s").unwrap();
+        // The profiles, grown onto one overflow page past the old end of the file and checkpointed there;
+        // then rows that only the log has.
+        c.execute("UPDATE settings SET value=?1 WHERE key='servers'", ["p".repeat(3000)]).unwrap();
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0; INSERT INTO searches VALUES('s', 'only in the log', 1);").unwrap();
+        fs::copy(&path, &cut).unwrap();
+        fs::copy(format!("{path}-wal"), format!("{cut}-wal")).unwrap();
+        // More pages, checkpointed with the log left as it is.
+        let tx = c.unchecked_transaction().unwrap();
+        for i in 0..400 {
+            tx.execute("INSERT INTO plays(server, song_id, started_ms, heard_ms, duration_ms, completed, skipped, hour, day) VALUES('s', ?1, 1, 1, 1, 1, 0, 1, 1)", [format!("late{i}")]).unwrap();
+        }
+        tx.commit().unwrap();
+        c.execute_batch("PRAGMA wal_checkpoint(PASSIVE)").unwrap();
+        fs::copy(&path, &held).unwrap();
+        fs::copy(format!("{path}-wal"), format!("{held}-wal")).unwrap();
+    }
+    let grown = fs::metadata(&cut).unwrap().len();
+    assert!(grown > whole && fs::metadata(&held).unwrap().len() > grown, "each step added pages");
+
+    OpenOptions::new().write(true).open(&cut).unwrap().set_len(whole).unwrap();
+    let ready_cut = ready(&cut, &Disk::default()).unwrap();
+    assert_eq!(said(&ready_cut.connection), Some(Repair { lost: vec![UserData::Settings], saved: true }));
+    assert_eq!(texts(&ready_cut.connection, "SELECT key FROM settings"), ["themeMode".to_string()].into(), "the profiles are gone, not half read");
+    assert_eq!(texts(&ready_cut.connection, "SELECT query FROM searches"), ["only in the log".to_string()].into());
+    assert_eq!(downloads(&ready_cut.connection), all("song-", DOWNLOADS));
+
+    OpenOptions::new().write(true).open(&held).unwrap().set_len(grown).unwrap();
+    let ready_held = ready(&held, &Disk::default()).unwrap();
+    assert_eq!(said(&ready_held.connection), None, "the log holds every page past the end");
+    assert_eq!(plays(&ready_held.connection).len(), PLAYS + 400);
+}
+
 #[test]
 fn rows_still_in_the_log_come_back() {
     let _alone = alone();
