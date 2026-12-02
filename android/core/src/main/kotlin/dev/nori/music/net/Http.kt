@@ -108,6 +108,19 @@ class Http(private val context: Context) {
     /** The audio's stall timeout (see [Stalls]), shared by every stream client. Starts no thread until a song streams. */
     private val stalls = Stalls(policy.streamReadTimeoutMs.toLong())
 
+    /**
+     * The default network the clients' connections are made on, as their [okhttp3.Dns]: OkHttp reuses a
+     * pooled connection only for a client with an equal Dns (an address's socket factory is no part of
+     * that). Lookups and sockets still follow the system's default rather than bind to [network]: between
+     * a network going and this hearing of it, they go out over the new one rather than fail. Null until
+     * the network first changes.
+     */
+    private data class OnNetwork(val network: android.net.Network?) : okhttp3.Dns {
+        override fun lookup(hostname: String) = okhttp3.Dns.SYSTEM.lookup(hostname)
+    }
+
+    @Volatile private var onNetwork = OnNetwork(null)
+
     @Volatile var api: OkHttpClient = build(null) { hosts }
         private set
 
@@ -125,17 +138,28 @@ class Http(private val context: Context) {
 
     /**
      * A connection keeps the network it was made on. Once requests go through another (onto Wi-Fi, off
-     * mobile data), an idle one would carry the next request over the old network: mobile data while on
-     * Wi-Fi, or a network that is gone, where the request waits out its read timeout. The idle ones are
-     * dropped then. Registering reports the network already up, which drops nothing.
+     * mobile data), one made before would carry the next request over the old network: mobile data while
+     * on Wi-Fi, or a network that is gone, where the request waits out its read timeout. The clients are
+     * then made anew for the new network, so they never take a connection made before, one busy at the
+     * change (a song streaming) included once it is done; the idle ones are dropped at once. Registering
+     * reports the network already up, which changes nothing.
      */
     private val newDefaultNetwork = object : ConnectivityManager.NetworkCallback() {
         private var current: android.net.Network? = null
 
         override fun onAvailable(network: android.net.Network) {
-            if (current != null && network != current) pool.evictAll()
+            if (current != null && network != current) moved(network)
             current = network
         }
+    }
+
+    private fun moved(network: android.net.Network) {
+        synchronized(this) {
+            onNetwork = OnNetwork(network)
+            api = api.newBuilder().dns(onNetwork).build()
+            stream = streamClient(api)
+        }
+        pool.evictAll()
     }
 
     init {
@@ -144,12 +168,14 @@ class Http(private val context: Context) {
     }
 
     fun configure(next: SavedServer?) {
-        val old = hosts.profile
-        hosts = Hosts(next)
-        // Only TLS settings and the proxy need new clients; headers and the Wi-Fi rule are read per request.
-        if (old?.allowSelfSigned != next?.allowSelfSigned || old?.clientCert != next?.clientCert || old?.clientCertPassword != next?.clientCertPassword || old?.proxy != next?.proxy) {
-            api = build(next) { hosts }
-            stream = streamClient(api)
+        synchronized(this) {
+            val old = hosts.profile
+            hosts = Hosts(next)
+            // Only TLS settings and the proxy need new clients; headers and the Wi-Fi rule are read per request.
+            if (old?.allowSelfSigned != next?.allowSelfSigned || old?.clientCert != next?.clientCert || old?.clientCertPassword != next?.clientCertPassword || old?.proxy != next?.proxy) {
+                api = build(next) { hosts }
+                stream = streamClient(api)
+            }
         }
     }
 
@@ -240,6 +266,7 @@ class Http(private val context: Context) {
         val b = OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(pool)
+            .dns(onNetwork)
             .connectTimeout(policy.connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(policy.readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .addInterceptor { chain ->

@@ -112,6 +112,7 @@ unvalidated_wifi() { wifi_validation; [ $? = 1 ]; }
 
 cleanup_feature() {
   [ "${probes_off:-0}" = 0 ] || internet_again
+  [ "${slowed:-0}" = 0 ] || curl -s "$URL/_slow?ids=" >/dev/null
   [ "${feature_finished:-0}" = 0 ] || return 0
   if [ -n "${peer:-}" ]; then
     "$app" remote pick here >/dev/null
@@ -828,10 +829,21 @@ if want mobile-data; then section "a download asked for on mobile data waits for
   "$app" do "download song:$dl" >/dev/null
   check "on mobile data it asks first" wait_until 10 on_screen 'text="Download on mobile data?"'
   check "and has not downloaded" saved 0
+  # The song sent slowly keeps the download's connection busy past the switch to Wi-Fi; once done, the
+  # connection goes back to the pool. A request on Wi-Fi taking it would wait out its timeout: Android lets
+  # the app send nothing more over mobile data once Wi-Fi is the default network.
+  slowed=1; curl -s "$URL/_slow?ids=$dl" >/dev/null
   tapnode text "Download"
-  check "a yes downloads it" wait_until 60 saved 1
+  check "a yes starts it" wait_for dlActive ">0" 10
   online
+  check "it is still coming over mobile data when Wi-Fi takes over" saved 0
+  curl -s "$URL/_slow?ids=" >/dev/null; slowed=0
+  check "and then done" wait_until 60 saved 1
   check "and Wi-Fi is back" active_network WIFI
+  "$app" do "undownload song:$dl" >/dev/null
+  wait_until 10 saved 0
+  "$app" do "download song:$dl" >/dev/null
+  check "the next download starts at once, not on the connection kept from mobile data" wait_until 15 saved 1
   # A connection kept from mobile data is no use once Wi-Fi takes over: the next request would still go
   # over mobile data or, with it gone, wait out its read timeout (30 s) on a network that is no more.
   "$app" do "undownload song:$dl" >/dev/null

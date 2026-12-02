@@ -107,6 +107,9 @@ The core also owns the parts a client is most tempted to write itself:
   `nori-http` compares the connection's own address with the one the server is reached from now (a
   connected UDP socket's, which sends nothing) when the pool takes the connection back and before it
   reuses it. Nothing watches the network in between.
+  Android hears the default network change (`registerDefaultNetworkCallback`) and makes its OkHttp
+  clients anew with a `Dns` of that network: OkHttp reuses a connection only for a client with an
+  equal `Dns`, so one busy at the change is never taken again once it is done.
 - **Network state.** `Transport::network` answers whether the network is metered.
 
 ### Provider sign-in

@@ -126,13 +126,23 @@ local_server_up() {
   [ "$NORI_E2E_SERVER" = local ] || return 0
   python3 "$here/with-resource.py" local-server "$here/dev-server.sh" >/dev/null || { echo "tools/dev-server.sh failed" >&2; exit 1; }
   python3 "$here/with-resource.py" local-server python3 "$here/dev-user.py" "$USER" || return 1
-  if ! curl -sf -m 2 "$URL/ping" >/dev/null; then
+  proxy_up() {
     nohup python3 "$here/lying-proxy.py" "$proxy_port" http://localhost:4533 >/dev/null 2>&1 &
-    wait_until 10 curl -sf -m 1 "$URL/ping" >/dev/null || return 1
+    wait_until 10 curl -sf -m 1 "$URL/ping" >/dev/null
+  }
+  if ! curl -sf -m 2 "$URL/ping" >/dev/null; then
+    proxy_up || return 1
   fi
   # Only the proxy answers /_hang. Another server on its port (a tunnel to another machine's) has other song
   # ids, which the app's stored pages and downloads would then mix with this one's.
   curl -s -m 2 "$URL/_hang" | grep -q '"mode"' || { echo "port $proxy_port answers but is not tools/lying-proxy.py: free it or set NORI_E2E_PROXY_PORT" >&2; exit 1; }
+  # One started from an older checkout has no /_slow. Its port is this device's, which the lease holds.
+  if ! curl -s -m 2 "$URL/_slow" | grep -q '"ids"'; then
+    proxy_gone() { ! curl -sf -m 1 "$URL/ping" >/dev/null; }
+    pkill -f "lying-proxy.py $proxy_port " || true
+    wait_until 10 proxy_gone
+    proxy_up || return 1
+  fi
 }
 
 # ---- the app ---------------------------------------------------------------------------------------------

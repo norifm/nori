@@ -332,7 +332,7 @@ with that reason.
 | `bridge` | Downloads stand in while the server is out of reach | The network going and coming |
 | `download-notification` | Tapping the download notification opens the queue | The notification's intent |
 | `downloads` | Several downloads at once, resumed after a force stop | media3's DownloadManager |
-| `mobile-data` | A download on mobile data waits for a yes; with mobile data gone, the next one starts at once | ConnectivityManager, OkHttp connections kept across a network change |
+| `mobile-data` | A download on mobile data waits for a yes; once one busy at the switch to Wi-Fi is done, or mobile data is gone, the next one starts at once | ConnectivityManager, OkHttp connections kept across a network change |
 | `no-internet` | A download runs on a Wi-Fi Android never validated, which reaches only the server | media3's download requirements, Android's network validation |
 | `car-art` | Four-cover mosaics through the content provider | Content-provider pipes, Bitmap, Canvas |
 | `foryou` | Favorites and mixes open, star and play | The screens |

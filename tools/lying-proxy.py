@@ -19,6 +19,10 @@ NORI_HANG="id1,id2" (and NORI_HANG_MODE=headers|body), or at any time over HTTP:
     curl 'localhost:4534/_hang?ids=id1,id2&mode=body'   # these hang from now on (none: nothing hangs)
     curl 'localhost:4534/_hang'                          # which hang, how many requests hang now, how
                                                          # many hung in all and how many the client closed
+
+Slow songs come at about 50 KB/s, so a download of one is still running when the network changes:
+
+    curl 'localhost:4534/_slow?ids=id1,id2'              # these are slow from now on (none: none is)
 """
 import http.client
 import json
@@ -38,6 +42,12 @@ lock = threading.Lock()
 # Hang mode: the song ids that hang, how, and the requests that hang now, hung in all, and were closed.
 hang = {"ids": set(filter(None, os.environ.get("NORI_HANG", "").split(","))), "mode": os.environ.get("NORI_HANG_MODE", "headers")}
 hanging = {"now": 0, "all": 0, "closed": 0}
+# The song ids sent slowly.
+slow = set()
+
+
+def song_of(path):
+    return urllib.parse.parse_qs(urllib.parse.urlsplit(path).query).get("id", [""])[0]
 
 
 def hangs(path):
@@ -45,7 +55,7 @@ def hangs(path):
     if not u.path.startswith(("/rest/stream", "/rest/download")):
         return False
     with lock:
-        return urllib.parse.parse_qs(u.query).get("id", [""])[0] in hang["ids"]
+        return song_of(path) in hang["ids"]
 
 
 def transcoded(path):
@@ -86,6 +96,20 @@ class Proxy(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(said)
 
+    def slow_control(self):
+        """/_slow: sets the songs sent slowly (`ids`) when asked, and says which are."""
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+        with lock:
+            if "ids" in q:
+                slow.clear()
+                slow.update(filter(None, q["ids"][0].split(",")))
+            said = json.dumps({"ids": sorted(slow)}).encode() + b"\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(said)))
+        self.end_headers()
+        self.wfile.write(said)
+
     def hang(self):
         """Never answers (or answers the headers and sends nothing), until the client closes the connection."""
         with lock:
@@ -117,6 +141,8 @@ class Proxy(BaseHTTPRequestHandler):
     def relay(self, method):
         if urllib.parse.urlsplit(self.path).path == "/_hang":
             return self.control()
+        if urllib.parse.urlsplit(self.path).path == "/_slow":
+            return self.slow_control()
         if hangs(self.path):
             return self.hang()
         body = None
@@ -141,7 +167,9 @@ class Proxy(BaseHTTPRequestHandler):
                     for i in range(0, len(data), 65536):
                         self.wfile.write(data[i:i + 65536])
                         if paced:
-                            time.sleep(0.016)
+                            with lock:
+                                slowed = song_of(self.path) in slow
+                            time.sleep(1.28 if slowed else 0.016)
                 except (BrokenPipeError, ConnectionResetError):
                     self.close_connection = True
             c.close()
