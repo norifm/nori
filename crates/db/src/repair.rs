@@ -393,14 +393,19 @@ fn in_memory(path: &str, salvage: &Salvage) -> rusqlite::Result<Ready> {
 /// migrations bring it up to date as it opens), with the [`Repair`] to say.
 fn write(c: &Connection, salvage: &Salvage, saved: bool) -> rusqlite::Result<Repair> {
     let tx = c.unchecked_transaction()?;
-    let mut unmade = Vec::new();
+    // The tables not made again, or without some row read of them.
+    let mut short = Vec::new();
     for t in &salvage.tables {
         if let Err(e) = tx.execute_batch(&t.sql) {
             alog::info(&format!("db: {} could not be made again: {e}", t.name));
-            unmade.push(t.name.as_str());
+            short.push(t.name.as_str());
             continue;
         }
-        put_rows(&tx, t)?;
+        let left_out = put_rows(&tx, t)?;
+        if left_out > 0 {
+            alog::info(&format!("db: {left_out} rows of {} could not be written back", t.name));
+            short.push(t.name.as_str());
+        }
     }
     for sql in &salvage.indexes {
         if let Err(e) = tx.execute_batch(sql) {
@@ -411,7 +416,7 @@ fn write(c: &Connection, salvage: &Salvage, saved: bool) -> rusqlite::Result<Rep
         .into_iter()
         .filter(|d| {
             d.tables().iter().any(|name| match salvage.tables.iter().find(|t| t.name == *name) {
-                Some(t) => t.tree.damaged || unmade.contains(name),
+                Some(t) => t.tree.damaged || short.contains(name),
                 None => salvage.schema_damaged,
             })
         })
@@ -423,8 +428,9 @@ fn write(c: &Connection, salvage: &Salvage, saved: bool) -> rusqlite::Result<Rep
     Ok(repair)
 }
 
-/// Inserts table `t`'s rows into its new table, each record's values into their columns.
-fn put_rows(c: &Connection, t: &salvage::Table) -> rusqlite::Result<()> {
+/// Inserts table `t`'s rows into its new table, each record's values into their columns; how many
+/// records it left out, no rows of this table.
+fn put_rows(c: &Connection, t: &salvage::Table) -> rusqlite::Result<usize> {
     let quoted = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
     // name, type, position in the primary key (0: none)
     let columns: Vec<(String, String, i64)> = c.prepare(&format!("PRAGMA table_info({})", quoted(&t.name)))?.query_map([], |r| Ok((r.get(1)?, r.get(2)?, r.get(5)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -438,8 +444,11 @@ fn put_rows(c: &Connection, t: &salvage::Table) -> rusqlite::Result<()> {
     }
     let keys = columns.iter().filter(|c| c.2 > 0).count();
     let alias = (!t.tree.keyed && keys == 1).then(|| columns.iter().position(|c| c.2 > 0 && c.1.eq_ignore_ascii_case("INTEGER"))).flatten();
+    let mut left_out = 0;
     for row in &t.tree.rows {
-        if row.values.len() > columns.len() {
+        // A record of no value, or of more than the table has columns, is no row of it.
+        if row.values.is_empty() || row.values.len() > columns.len() {
+            left_out += 1;
             continue;
         }
         let mut placed: Vec<(usize, rusqlite::types::Value)> = row.values.iter().enumerate().map(|(i, v)| (order[i], v.clone())).collect();
@@ -451,7 +460,7 @@ fn put_rows(c: &Connection, t: &salvage::Table) -> rusqlite::Result<()> {
         let sql = format!("INSERT OR IGNORE INTO {}({}) VALUES({})", quoted(&t.name), names.join(", "), vec!["?"; names.len()].join(", "));
         c.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(placed.iter().map(|p| &p.1)))?;
     }
-    Ok(())
+    Ok(left_out)
 }
 
 /// The connections open on each database file, so a repair moves no file one holds. Process-wide:

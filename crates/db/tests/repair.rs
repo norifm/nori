@@ -372,6 +372,36 @@ fn a_repair_the_app_died_in_is_finished_at_the_next_open() {
     }
 }
 
+/// A row that can't be written back, its record without a value, is left out: the rows beside it and
+/// every other table are kept.
+#[test]
+fn a_row_that_cannot_be_written_back_is_left_out() {
+    let _alone = alone();
+    let dir = nori_testdir::TempDir::new("repair-row");
+    let path = fixture(&dir);
+    let root = {
+        let c = nori_db::open(&path, "s").unwrap();
+        c.execute_batch("INSERT INTO searches VALUES('s', 'alpha', 1), ('s', 'beta', 2), ('s', 'gamma', 3); PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        c.query_row("SELECT rootpage FROM sqlite_master WHERE name='searches'", [], |r| r.get::<_, i64>(0)).unwrap() as u64
+    };
+    let mut file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    let mut page = [0u8; 4096];
+    file.seek(SeekFrom::Start((root - 1) * 4096)).unwrap();
+    file.read_exact(&mut page).unwrap();
+    assert_eq!((page[0], u16::from_be_bytes([page[3], page[4]])), (10, 3), "the three rows are on one leaf");
+    // The second cell: a payload of one byte, a record header that names no value.
+    let cell = (root - 1) * 4096 + u16::from_be_bytes([page[10], page[11]]) as u64;
+    file.seek(SeekFrom::Start(cell)).unwrap();
+    file.write_all(&[1, 1]).unwrap();
+    drop(file);
+    scribble(&path, 0, 100);
+
+    let ready = ready(&path, &Disk::default()).unwrap();
+    assert_eq!(said(&ready.connection), Some(Repair { lost: vec![UserData::Searches], saved: true }));
+    assert_eq!(texts(&ready.connection, "SELECT query FROM searches"), ["alpha".to_string(), "gamma".to_string()].into());
+    assert_eq!(downloads(&ready.connection), all("song-", DOWNLOADS));
+}
+
 /// A record that says it is far larger than the file, its overflow pages a loop: read no further than
 /// the loop, and left out, the rows beside it kept.
 #[test]
