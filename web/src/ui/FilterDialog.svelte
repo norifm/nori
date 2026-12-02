@@ -58,8 +58,20 @@
 
   let dialog = $state<HTMLDialogElement>();
   let picking = $state<FilterField | null>(null);
+  let query = $state("");
+  let searchInput = $state<HTMLInputElement>();
   $effect(() => {
     dialog?.showModal();
+  });
+  $effect(() => {
+    // Clear search whenever switching facets; auto-focus on pointer-fine devices so typing works immediately.
+    void picking;
+    query = "";
+  });
+  $effect(() => {
+    if (picking && searchable && searchInput && !window.matchMedia("(pointer: coarse)").matches) {
+      searchInput.focus();
+    }
   });
 
   function backdrop(e: MouseEvent) {
@@ -102,6 +114,15 @@
       default:
         return [];
     }
+  });
+
+  const FILTER_SEARCH_MIN = 10;
+  const plain = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase().replace(/\u2019/g, "'");
+  const searchable = $derived(choices.length >= FILTER_SEARCH_MIN);
+  const shownChoices = $derived.by(() => {
+    const q = plain(query);
+    if (!searchable || !q) return choices;
+    return choices.filter((c) => c.value !== "" && plain(c.label).includes(q));
   });
 
   const title = $derived(
@@ -161,13 +182,35 @@
         <button type="button" class="text-action" onclick={close}>{W.done}</button>
       </div>
     {:else}
+      {#if searchable}
+        <div class="search-field">
+          <Icon name="search" />
+          <input
+            bind:this={searchInput}
+            type="search"
+            bind:value={query}
+            placeholder={W.filterValues}
+            aria-label={W.filterValues}
+            onkeydown={(e) => {
+              if (e.key === "Enter" && shownChoices.length > 0) {
+                e.preventDefault();
+                pickValue(shownChoices[0].value);
+              }
+            }}
+          />
+        </div>
+      {/if}
       <div class="group scroll">
-        {#each choices as c (c.value)}
-          <button type="button" class="group-row" onclick={() => pickValue(c.value)}>
-            <span class="words">{c.label}</span>
-            {#if c.chosen}<span class="check"><Icon name="check" /></span>{/if}
-          </button>
-        {/each}
+        {#if shownChoices.length === 0}
+          <p class="none">{W.nothingMatchesValues}</p>
+        {:else}
+          {#each shownChoices as c (c.value)}
+            <button type="button" class="group-row" onclick={() => pickValue(c.value)}>
+              <span class="words">{c.label}</span>
+              {#if c.chosen}<span class="check"><Icon name="check" /></span>{/if}
+            </button>
+          {/each}
+        {/if}
       </div>
     {/if}
   </div>
@@ -218,5 +261,39 @@
   .check :global(svg) {
     width: 16px;
     height: 16px;
+  }
+  .search-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 11px;
+    margin-bottom: 10px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--hair);
+    color: var(--ink2);
+  }
+  .search-field:focus-within {
+    border-color: var(--accent);
+  }
+  .search-field input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 13.5px;
+    outline: none;
+  }
+  .search-field input::placeholder {
+    color: color-mix(in srgb, var(--ink) 35%, transparent);
+  }
+  .none {
+    margin: 0;
+    padding: 12px 14px;
+    font-size: 13px;
+    color: var(--ink2);
   }
 </style>

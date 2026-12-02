@@ -2604,6 +2604,69 @@ export global Scroll {
 
 // A page's scroll that Back returns to: it starts at `Scroll.want` once its content reaches that far (pages
 // fill in after they open) or the user scrolls it, and keeps `Scroll.at`. Off (`remember`), it is a plain one.
+// A quiet overlay scroll bar for scrollable lists: no track background on hover or drag, only a thin
+// rounded pill thumb inside a comfortable invisible grab target.
+component SlimScrollBar inherits Rectangle {
+    in property <length> content-height;
+    in property <length> visible-height;
+    in-out property <length> content-y;
+    property <length> max-scroll: max(0px, root.content-height - root.visible-height);
+    property <length> track: max(1px, root.height - 8px);
+    property <length> thumb-h: root.max-scroll <= 0px ? 0px : max(min(36px, root.track), root.track * (root.visible-height / max(1px, root.content-height)));
+    property <length> travel: max(1px, root.track - root.thumb-h);
+    property <length> thumb-y: 4px + root.travel * clamp(-root.content-y / max(1px, root.max-scroll), 0, 1);
+    property <bool> active: ta.has-hover || ta.pressed;
+    visible: root.max-scroll > 1px && root.height > 24px;
+    width: 14px;
+    background: transparent;
+    Rectangle {
+        x: parent.width - self.width - 3px;
+        y: root.thumb-y;
+        width: root.active ? 7px : 5px;
+        height: root.thumb-h;
+        border-radius: self.width / 2;
+        background: Theme.text.with-alpha(ta.pressed ? 0.56 : ta.has-hover ? 0.42 : 0.24);
+        animate width, background { duration: Motion.reduced ? 0ms : 120ms; easing: ease-out; }
+    }
+    ta := TouchArea {
+        property <length> start-scroll;
+        property <length> start-max;
+        property <length> start-y;
+        width: parent.width;
+        height: parent.height;
+        function anchor() {
+            self.start-scroll = -root.content-y;
+            self.start-max = root.max-scroll;
+            self.start-y = self.mouse-y;
+        }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                if self.mouse-y < root.thumb-y || self.mouse-y > root.thumb-y + root.thumb-h {
+                    let ratio = clamp((self.mouse-y - 4px - root.thumb-h / 2) / root.travel, 0, 1);
+                    root.content-y = -ratio * root.max-scroll;
+                }
+                self.anchor();
+            }
+        }
+        moved => {
+            if self.pressed && root.max-scroll > 0px {
+                if self.start-max != root.max-scroll {
+                    self.anchor();
+                }
+                let next = clamp(self.start-scroll + (self.mouse-y - self.start-y) * (root.max-scroll / root.travel), 0px, root.max-scroll);
+                root.content-y = -next;
+            }
+        }
+        scroll-event(e) => {
+            if e.delta-y != 0px {
+                root.content-y = clamp(root.content-y + e.delta-y, -root.max-scroll, 0px);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
 component Remembered inherits Flickable {
     // Up and down only: a long title or row is cut to the page, never scrolled sideways.
     content-width: self.width;
@@ -8887,11 +8950,15 @@ export component AppWindow inherits Window {
     in property <string> meta-filter-title;
     in property <bool> meta-filter-picking;
     in property <bool> meta-filter-any;
+    in property <bool> meta-filter-search-offered;
+    in-out property <string> meta-filter-query;
     in property <[FilterRow]> meta-filter-rows;
     in property <[FilterChoice]> meta-filter-choices;
     callback meta-filter-field-opened(string);
     callback meta-filter-back();
     callback meta-filter-picked(string);
+    callback meta-filter-query-edited(string);
+    callback meta-filter-query-accepted();
     callback meta-filter-cleared();
     // The library's Shuffle, where the account's library is: random albums each whole, or random songs.
     in property <bool> can-shuffle;
@@ -8934,6 +9001,7 @@ export component AppWindow inherits Window {
     in property <bool> page-filter-offered;
     in property <[Card]> artists;
     in property <[Card]> playlists;
+    in property <[Card]> shared-playlists;
     in property <[SongRow]> songs;
     in property <bool> more-songs;
     // The albums and artists marked with the seal, over the favorite songs, as Android's page.
@@ -9169,7 +9237,7 @@ export component AppWindow inherits Window {
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0);
+    property <bool> list-empty: (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0);
     property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? "For you" : root.view == View.albums ? "Albums" : root.view == View.artists ? "Artists" : root.view == View.playlists ? "Playlists" : root.view == View.songs ? "Songs" : root.view == View.genres ? "Genres" : root.view == View.favorites ? "Favorites" : root.view == View.page && root.page-kind == PageLayout.album ? "Album" : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? "Mix" : "Playlist") : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
@@ -10759,7 +10827,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if (root.view == View.albums && !root.albums-in-rows) || root.view == View.playlists || root.view == View.shelf: Fade {
+                if (root.view == View.albums && !root.albums-in-rows) || (root.view == View.playlists && root.shared-playlists.length == 0) || root.view == View.shelf: Fade {
                     push: root.view == View.shelf;
                     Grid {
                         title: root.list-name;
@@ -10806,6 +10874,62 @@ export component AppWindow inherits Window {
                                 root.play-album(c.id, c.source);
                             } else {
                                 root.play-playlist(c.id, c.source, c.mixed);
+                            }
+                        }
+                    }
+                }
+
+                if root.view == View.playlists && root.shared-playlists.length > 0: Fade {
+                    Remembered {
+                        content-height: playlists-split.preferred-height;
+                        playlists-split := VerticalLayout {
+                            width: parent.width;
+                            padding-bottom: 100px;
+                            spacing: 24px;
+                            Heading {
+                                title: L10n.t("Playlists");
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                            }
+                            if root.playlists.length > 0: VerticalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                spacing: 12px;
+                                SectionTitle {
+                                    text: L10n.t("My playlists");
+                                }
+                                Grid {
+                                    height: self.content-height;
+                                    pad: 0;
+                                    bottom: 0;
+                                    interactive: false;
+                                    remember: false;
+                                    cards: root.playlists;
+                                    rev: root.covers-rev;
+                                    art(a, s, r) => { return root.art(a, s, r); }
+                                    open(c) => { root.open-playlist(c); }
+                                    play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
+                                }
+                            }
+                            VerticalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                spacing: 12px;
+                                SectionTitle {
+                                    text: L10n.t("Shared playlists");
+                                }
+                                Grid {
+                                    height: self.content-height;
+                                    pad: 0;
+                                    bottom: 0;
+                                    interactive: false;
+                                    remember: false;
+                                    cards: root.shared-playlists;
+                                    rev: root.covers-rev;
+                                    art(a, s, r) => { return root.art(a, s, r); }
+                                    open(c) => { root.open-playlist(c); }
+                                    play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
+                                }
                             }
                         }
                     }
@@ -10867,11 +10991,13 @@ export component AppWindow inherits Window {
                         fill: parent.height - self.y;
                         opacity: waiting.sketch;
                     }
-                    ListView {
+                    artists-list := ListView {
                         x: 0;
                         y: Chrome.top-room + 64px;
                         width: 300px;
                         height: parent.height - self.y;
+                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                         opacity: waiting.answer;
                         for a in root.artists: Rectangle {
                             height: 56px;
@@ -10926,6 +11052,14 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    SlimScrollBar {
+                        x: 300px - self.width;
+                        y: artists-list.y;
+                        height: max(0px, artists-list.height - Chrome.bottom-room);
+                        content-height: artists-list.content-height;
+                        visible-height: artists-list.visible-height;
+                        content-y <=> artists-list.content-y;
+                    }
                     Rectangle {
                         x: 300px;
                         width: 1px;
@@ -10934,7 +11068,8 @@ export component AppWindow inherits Window {
                     Flickable {
                         content-width: self.width;
                         x: 301px;
-                        y: Chrome.top-room;
+                        // Aligned under the page header band so Downloads, History and Find never overlap the artist header.
+                        y: Chrome.top-room + 64px;
                         width: parent.width - 301px;
                         height: parent.height - self.y;
                         content-height: chosen.preferred-height;
@@ -10942,14 +11077,11 @@ export component AppWindow inherits Window {
                             width: parent.width;
                             padding-left: 30px;
                             padding-right: 30px;
-                            padding-top: 16px;
+                            padding-top: 8px;
                             padding-bottom: 100px;
                             spacing: 8px;
                             if root.artist-chosen != "": HorizontalLayout {
                                 spacing: 8px;
-                                // Clear of the page's find field, which floats over this row: 226 px wide, 32 px from
-                                // the window's edge, and 12 px apart, less this pane's own 30 px.
-                                padding-right: 226px + 32px + 12px - 30px;
                                 Text {
                                     text: root.artist-name;
                                     color: Theme.text;
@@ -11048,9 +11180,11 @@ export component AppWindow inherits Window {
                                 fill: parent.height;
                                 opacity: waiting.sketch;
                             }
-                            ListView {
+                            songs-list := ListView {
                                 width: parent.width;
                                 height: parent.height;
+                                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                                 opacity: waiting.answer;
                                 // The next page is asked for as the end comes within a screen, or when the rows
                                 // do not fill the list.
@@ -11077,6 +11211,14 @@ export component AppWindow inherits Window {
                                         act(kind, id) => { root.song(1, i, kind); }
                                     }
                                 }
+                            }
+                            SlimScrollBar {
+                                x: parent.width - self.width;
+                                y: 0;
+                                height: max(0px, parent.height - Chrome.bottom-room);
+                                content-height: songs-list.content-height;
+                                visible-height: songs-list.visible-height;
+                                content-y <=> songs-list.content-y;
                             }
                         }
                     }
@@ -11255,9 +11397,13 @@ export component AppWindow inherits Window {
                                 opacity: root.songs.length > 0 ? 1 : 0;
                             }
                         }
-                        HorizontalLayout {
+                        Rectangle {
                             vertical-stretch: 1;
-                            ListView {
+                            history-list := ListView {
+                                width: parent.width;
+                                height: parent.height;
+                                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                                 // The next page is asked for as the end comes within a screen.
                                 function near-end() {
                                     if root.more-songs && self.content-height + self.content-y < self.visible-height * 2 {
@@ -11281,6 +11427,14 @@ export component AppWindow inherits Window {
                                         act(kind, id) => { root.song(1, i, kind); }
                                     }
                                 }
+                            }
+                            SlimScrollBar {
+                                x: parent.width - self.width;
+                                y: 0;
+                                height: max(0px, parent.height - Chrome.bottom-room);
+                                content-height: history-list.content-height;
+                                visible-height: history-list.visible-height;
+                                content-y <=> history-list.content-y;
                             }
                         }
                     }
@@ -12151,10 +12305,10 @@ export component AppWindow inherits Window {
                 if root.list-name != "" && (root.view == View.albums || root.view == View.artists || root.view == View.playlists || root.view == View.songs || root.view == View.genres): Field {
                     // At the frame's edge; beside the artists list, the window's.
                     x: parent.width - self.width - (root.view == View.artists ? 32px : root.page-gutter);
-                    y: Chrome.top-room + 13px;
+                    y: Chrome.top-room + 14px;
                     width: 226px;
-                    height: 36px;
-                    border-radius: 18px;
+                    height: 34px;
+                    border-radius: 17px;
                     icon: Icons.search;
                     placeholder: "Find in " + root.list-name;
                     text <=> root.find-text;
@@ -14461,49 +14615,79 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            if root.meta-filter-picking && root.meta-filter-search-offered: Field {
+                icon: Icons.search;
+                placeholder: L10n.t("Filter values");
+                text <=> root.meta-filter-query;
+                edited(t) => { root.meta-filter-query-edited(t); }
+                accepted => { root.meta-filter-query-accepted(); }
+                init => { self.take-focus(); }
+            }
             if root.meta-filter-picking: DialogGroup {
-                Flickable {
-                    height: min(filter-choices.preferred-height, 360px);
-                    content-width: self.width;
-                    content-height: filter-choices.preferred-height;
-                    filter-choices := VerticalLayout {
-                        for c[i] in root.meta-filter-choices: Rectangle {
-                            height: 36px;
-                            border-radius: MenuShape.inner;
-                            background: fc-ta.has-hover ? Theme.hover : transparent;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 10px;
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: c.label;
-                                    color: c.chosen ? Theme.text : Theme.text;
-                                    font-size: 13.5px;
-                                    font-weight: c.chosen ? 500 : 400;
-                                    vertical-alignment: center;
-                                    overflow: elide;
+                Rectangle {
+                    height: root.meta-filter-choices.length == 0 ? 44px : min(filter-choices.preferred-height, 360px);
+                    if root.meta-filter-choices.length == 0: Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        text: L10n.t("Nothing matches");
+                        color: Theme.dim;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    filter-flick := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        visible: root.meta-filter-choices.length > 0;
+                        content-width: self.width;
+                        content-height: filter-choices.preferred-height;
+                        filter-choices := VerticalLayout {
+                            for c[i] in root.meta-filter-choices: Rectangle {
+                                height: 36px;
+                                border-radius: MenuShape.inner;
+                                background: fc-ta.has-hover ? Theme.hover : transparent;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: c.label;
+                                        color: c.chosen ? Theme.text : Theme.text;
+                                        font-size: 13.5px;
+                                        font-weight: c.chosen ? 500 : 400;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if c.chosen: Icon {
+                                        y: (parent.height - self.height) / 2;
+                                        glyph: Icons.check;
+                                        colour: Theme.accent;
+                                        width: 16px;
+                                        height: 16px;
+                                    }
                                 }
-                                if c.chosen: Icon {
-                                    y: (parent.height - self.height) / 2;
-                                    glyph: Icons.check;
-                                    colour: Theme.accent;
-                                    width: 16px;
-                                    height: 16px;
+                                if i < root.meta-filter-choices.length - 1: Rectangle {
+                                    x: 10px;
+                                    y: parent.height - 1px;
+                                    width: parent.width - 20px;
+                                    height: 1px;
+                                    background: Theme.hairline;
                                 }
-                            }
-                            if i < root.meta-filter-choices.length - 1: Rectangle {
-                                x: 10px;
-                                y: parent.height - 1px;
-                                width: parent.width - 20px;
-                                height: 1px;
-                                background: Theme.hairline;
-                            }
-                            fc-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.meta-filter-picked(c.value); }
+                                fc-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.meta-filter-picked(c.value); }
+                                }
                             }
                         }
+                    }
+                    SlimScrollBar {
+                        x: parent.width - self.width;
+                        y: 0;
+                        height: parent.height;
+                        content-height: filter-flick.content-height;
+                        visible-height: filter-flick.height;
+                        content-y <=> filter-flick.content-y;
                     }
                 }
             }

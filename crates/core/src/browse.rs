@@ -560,6 +560,25 @@ impl Core {
     pub fn pinned_of(&self, playlists: Vec<crate::Playlist>) -> Vec<crate::Playlist> {
         self.session.settings.prefs(|p| nori_library::browse::home_pinned(playlists, p.pinned_playlists.clone(), &self.id))
     }
+
+    /// Whether `playlist` belongs to another account on the source it came from.
+    pub fn playlist_is_shared(&self, playlist: &crate::Playlist) -> bool {
+        nori_library::browse::playlist_is_shared(playlist, self.user_of(&playlist.source))
+    }
+
+    /// Splits `playlists` into the signed-in account's own and those shared by other accounts,
+    /// checking each playlist against its own source's account.
+    pub fn split_playlists(&self, playlists: Vec<crate::Playlist>) -> nori_library::browse::SplitPlaylists {
+        let mut out = nori_library::browse::SplitPlaylists::default();
+        for p in playlists {
+            if self.playlist_is_shared(&p) {
+                out.shared.push(p);
+            } else {
+                out.mine.push(p);
+            }
+        }
+        out
+    }
 }
 
 /// Playlist `id` as one kept where `at` says.

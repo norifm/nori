@@ -707,6 +707,10 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
             spread(vec![Span::styled(crate::text::place(p), Style::default().fg(t.ink))], Span::styled(format!("{end} "), t.dim()), w)
         }
         LibLine::Gap => Line::from(""),
+        LibLine::PlaylistSection(shared) => {
+            let title = if shared { crate::text::SHARED_PLAYLISTS } else { crate::text::MY_PLAYLISTS };
+            Line::from(Span::styled(title, bold().fg(t.ink)))
+        }
         LibLine::Shelf(start) => {
             let a = &albums[start];
             let n = albums[start..].iter().take_while(|x| x.artist_id == a.artist_id && x.artist == a.artist).count();
@@ -2707,14 +2711,40 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             put(f, Paragraph::new(lines).scroll((*scroll as u16, 0)), inner);
             hits.push((r, Hit::List(ListRef::Help)));
         }
-        Overlay::Picker { title, options, sel, .. } => {
-            let h = (options.len() as u16 + 2).min(area.height.saturating_sub(4));
-            let w = options.iter().map(|o| o.0.width()).max().unwrap_or(10).max(title.width()) as u16 + 8;
+        Overlay::Picker { title, options, sel, target } => {
+            let visible = crate::app::picker_visible_options(options, target);
+            let search_bar = match target {
+                crate::app::Target::FilterValue { query, searching, .. } if nori_core::browse::filter_search_offered(options.len() as u32) => {
+                    Some((query.as_str(), *searching))
+                }
+                _ => None,
+            };
+            let extra = if search_bar.is_some() { 2 } else { 0 };
+            let rows = visible.len().max(1);
+            let h = (rows as u16 + 2 + extra).min(area.height.saturating_sub(4));
+            let w = options.iter().map(|o| o.0.width()).max().unwrap_or(10).max(title.width()).max(crate::text::FILTER_VALUES.width() + 4) as u16 + 8;
             let r = centred(area, w, h);
             let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
-            hits.push((r, Hit::List(ListRef::Picker)));
-            let opts = options.clone();
-            list(f, inner, sel, opts.len(), ListRef::Picker, hits, t, true, &|i, w| Line::from(fit(&format!(" {}", opts[i].0), w).into_owned()));
+            let list_area = if let Some((query, searching)) = search_bar {
+                let line = if searching {
+                    Line::from(vec![Span::styled(" / ", Style::default().fg(t.accent)), Span::styled(format!("{query}_"), Style::default().fg(t.ink))])
+                } else if !query.is_empty() {
+                    Line::from(vec![Span::styled(" / ", t.dim()), Span::styled(query, Style::default().fg(t.ink))])
+                } else {
+                    Line::from(Span::styled(format!(" / {}", crate::text::FILTER_VALUES), t.dim()))
+                };
+                put(f, Paragraph::new(line), row_of(inner, 0));
+                below(inner, 2)
+            } else {
+                inner
+            };
+            hits.push((list_area, Hit::List(ListRef::Picker)));
+            if visible.is_empty() {
+                put(f, Paragraph::new(Line::from(Span::styled(" Nothing matches", t.dim()))), row_of(list_area, 0));
+            } else {
+                let opts: Vec<String> = visible.iter().map(|o| o.0.clone()).collect();
+                list(f, list_area, sel, opts.len(), ListRef::Picker, hits, t, true, &|i, w| Line::from(fit(&format!(" {}", opts[i]), w).into_owned()));
+            }
         }
         Overlay::JamSettings => {
             let r = centred(area, 64, 8);

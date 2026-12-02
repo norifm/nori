@@ -116,6 +116,43 @@ pub fn home_pinned(playlists: Vec<Playlist>, pins: Vec<ItemKey>, profile: &str) 
     playlists.into_iter().filter(|p| playlist_pinned(&pins, p, profile)).collect()
 }
 
+/// Playlists separated into the signed-in account's own and those shared by other accounts.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct SplitPlaylists {
+    pub mine: Vec<Playlist>,
+    pub shared: Vec<Playlist>,
+}
+
+/// Whether `playlist` belongs to another account, given the signed-in `user` of the source it comes
+/// from (`None` or empty when that source names no user). nori's own mixed playlists, playlists with
+/// no owner, and playlists owned by `user` (case-insensitively, including read-only smart playlists)
+/// are the user's own.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_is_shared(playlist: &Playlist, user: Option<String>) -> bool {
+    if playlist.mixed {
+        return false;
+    }
+    let Some(owner) = playlist.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) else {
+        return false;
+    };
+    !user.as_deref().is_some_and(|u| !u.is_empty() && owner.eq_ignore_ascii_case(u))
+}
+
+/// Separates `playlists` into the account's own and shared ones, preserving each group's order.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn split_playlists(playlists: Vec<Playlist>, user: Option<String>) -> SplitPlaylists {
+    let mut out = SplitPlaylists::default();
+    for p in playlists {
+        if playlist_is_shared(&p, user.clone()) {
+            out.shared.push(p);
+        } else {
+            out.mine.push(p);
+        }
+    }
+    out
+}
+
 /// The home rows with the one at `from` moved to `to`; unchanged when either is not a row.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_rows_moved(rows: Vec<HomeRow>, from: u32, to: u32) -> Vec<HomeRow> {
@@ -459,6 +496,22 @@ impl LibraryFacets {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_facets_empty(facets: LibraryFacets) -> bool {
     facets.is_empty()
+}
+
+/// Minimum number of choices in a filter facet value picker before showing a search field.
+pub const FILTER_SEARCH_MIN: u32 = 10;
+
+/// Whether a filter facet value picker with `count` choices should show an inline search field.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn filter_search_offered(count: u32) -> bool {
+    count >= FILTER_SEARCH_MIN
+}
+
+/// Whether filter choice `label` matches search `query` (case-insensitive substring match).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn filter_value_matches(label: &str, query: &str) -> bool {
+    let q = crate::merged::plain(query);
+    q.is_empty() || crate::merged::plain(label).contains(&q)
 }
 
 /// The songs list's order as it was left (by title the first time), by [`song_sorts`] name.
@@ -1091,5 +1144,44 @@ mod tests {
         assert!(radio_can_add("FIP".into(), "https://x".into()));
         assert!(!radio_can_add(" ".into(), "https://x".into()));
         assert!(!radio_can_add("FIP".into(), "ftp://x".into()));
+    }
+
+    #[test]
+    fn playlists_split_by_owner() {
+        let p = |id: &str, owner: Option<&str>, read_only: bool, mixed: bool| Playlist {
+            id: id.into(),
+            name: id.into(),
+            owner: owner.map(String::from),
+            read_only,
+            mixed,
+            ..Default::default()
+        };
+        let list = vec![
+            p("own", Some("Alice"), false, false),
+            p("smart", Some("alice"), true, false),
+            p("no-owner", None, false, false),
+            p("blank-owner", Some("  "), false, false),
+            p("mixed", Some("bob"), false, true),
+            p("theirs-1", Some("bob"), false, false),
+            p("theirs-2", Some("carol"), true, false),
+        ];
+        let s = split_playlists(list.clone(), Some("alice".into()));
+        assert_eq!(s.mine.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["own", "smart", "no-owner", "blank-owner", "mixed"]);
+        assert_eq!(s.shared.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["theirs-1", "theirs-2"]);
+        // A source with no username keeps unowned and mixed playlists as own, and treats named owners as shared.
+        let anon = split_playlists(list, None);
+        assert_eq!(anon.mine.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["no-owner", "blank-owner", "mixed"]);
+        assert_eq!(anon.shared.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["own", "smart", "theirs-1", "theirs-2"]);
+    }
+
+    #[test]
+    fn filter_value_search() {
+        assert!(!filter_search_offered(FILTER_SEARCH_MIN - 1));
+        assert!(filter_search_offered(FILTER_SEARCH_MIN));
+        assert!(filter_value_matches("Post-Punk", ""));
+        assert!(filter_value_matches("Post-Punk", "  punk "));
+        assert!(filter_value_matches("Rock ’n’ Roll", "rock 'n'"));
+        assert!(filter_value_matches("1994", "94"));
+        assert!(!filter_value_matches("Ambient", "jazz"));
     }
 }

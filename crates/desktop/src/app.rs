@@ -641,6 +641,7 @@ pub struct App {
     /// currently being chosen (None: the facet list).
     filter_for_albums: bool,
     filter_picking: Option<String>,
+    filter_query: String,
     /// The history's pages: where each starts.
     history_pages: Paged<Option<nori_core::browse::HistoryAfter>>,
     /// The tab Downloads or History was opened from, which Back returns to.
@@ -1138,6 +1139,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             songs_facets: None,
             filter_for_albums: true,
             filter_picking: None,
+            filter_query: String::new(),
             history_pages: Paged::new(None),
             place_from: View::Home,
             stats_period: nori_core::browse::StatsPeriod::OPENED,
@@ -1723,9 +1725,15 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_meta_filter_field_opened, h, |a, field| a.pick_meta_filter_field(field.as_str()));
     on!(ui.on_meta_filter_back, h, |a| {
         a.filter_picking = None;
+        a.filter_query.clear();
         a.show_meta_filter_dialog();
     });
     on!(ui.on_meta_filter_picked, h, |a, value| a.apply_meta_filter_value(value.as_str()));
+    on!(ui.on_meta_filter_query_edited, h, |a, q| {
+        a.filter_query = q.to_string();
+        a.show_meta_filter_dialog();
+    });
+    on!(ui.on_meta_filter_query_accepted, h, |a| a.accept_meta_filter_query());
     on!(ui.on_meta_filter_cleared, h, |a| a.clear_meta_filter());
     on!(ui.on_shuffle_library, h, |a, albums| a.shuffle_library(albums));
     on!(ui.on_open_place, h, |a, view| a.open_place(view));
@@ -1971,6 +1979,7 @@ impl App {
                 self.songs_filter = LibraryFilter::default();
                 self.songs_facets = None;
                 self.filter_picking = None;
+                self.filter_query.clear();
                 ui.set_meta_filter_open(false);
                 self.session = Some(s);
                 self.update_plugins();
@@ -3071,7 +3080,16 @@ impl App {
         }
         ui.set_albums(cards(albums.iter().map(album_card)));
         ui.set_artists(pick(&self.lists.artists));
-        ui.set_playlists(pick(&self.lists.playlists.iter().map(playlist_card).collect::<Vec<_>>()));
+        let split = match &self.session {
+            Some(s) => s.core.split_playlists(self.lists.playlists.clone()),
+            None => nori_core::browse::split_playlists(self.lists.playlists.clone(), None),
+        };
+        let keep_playlist = |p: &nori_core::Playlist| {
+            let owner = p.owner.as_deref().unwrap_or("");
+            find.keeps(&[p.name.as_str(), owner])
+        };
+        ui.set_playlists(cards(split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card)));
+        ui.set_shared_playlists(cards(split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card)));
         ui.set_genres(pick(&self.lists.genres));
         self.show_songs();
         self.show_page_songs();
@@ -3185,6 +3203,7 @@ impl App {
     fn open_meta_filter(&mut self, albums: bool) {
         self.filter_for_albums = albums;
         self.filter_picking = None;
+        self.filter_query.clear();
         self.load_facets_if_needed(albums);
         self.show_meta_filter_dialog();
         self.ui().set_meta_filter_open(true);
@@ -3192,6 +3211,7 @@ impl App {
 
     fn pick_meta_filter_field(&mut self, field: &str) {
         self.filter_picking = Some(field.to_string());
+        self.filter_query.clear();
         self.show_meta_filter_dialog();
     }
 
@@ -3257,9 +3277,21 @@ impl App {
                 }
                 _ => {}
             }
+            let searchable = nori_core::browse::filter_search_offered(choices.len() as u32);
+            ui.set_meta_filter_search_offered(searchable);
+            if ui.get_meta_filter_query().as_str() != self.filter_query {
+                ui.set_meta_filter_query(self.filter_query.as_str().into());
+            }
+            if searchable && !self.filter_query.trim().is_empty() {
+                choices.retain(|c| !c.value.is_empty() && nori_core::browse::filter_value_matches(c.label.as_str(), &self.filter_query));
+            }
             ui.set_meta_filter_choices(ModelRc::new(VecModel::from(choices)));
         } else {
             ui.set_meta_filter_picking(false);
+            ui.set_meta_filter_search_offered(false);
+            if !ui.get_meta_filter_query().is_empty() {
+                ui.set_meta_filter_query(SharedString::default());
+            }
             ui.set_meta_filter_title(if albums { "Filter albums" } else { "Filter songs" }.into());
             let mut rows = Vec::new();
             let mut add = |field: &str, label: &str, value: Option<String>| {
@@ -3293,8 +3325,16 @@ impl App {
         }
     }
 
+    fn accept_meta_filter_query(&mut self) {
+        let first = self.ui().get_meta_filter_choices().row_data(0).map(|c| c.value.to_string());
+        if let Some(value) = first {
+            self.apply_meta_filter_value(&value);
+        }
+    }
+
     fn apply_meta_filter_value(&mut self, value: &str) {
         let Some(field) = self.filter_picking.take() else { return };
+        self.filter_query.clear();
         let filter = if self.filter_for_albums { &mut self.albums_filter } else { &mut self.songs_filter };
         let opt = (!value.is_empty()).then(|| value.to_string());
         match field.as_str() {
@@ -3351,6 +3391,7 @@ impl App {
             self.reload_songs();
         }
         self.filter_picking = None;
+        self.filter_query.clear();
         self.show_meta_filter_dialog();
     }
 
@@ -7361,6 +7402,16 @@ fn playlist_card(p: &nori_core::Playlist) -> Card {
         _ => words::songs(p.song_count as usize),
     };
     Card { id: p.id.as_str().into(), source: card_source(&p.source), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count as i32, seconds: p.duration as i32, mixed: p.mixed, marked: p.source_marked, ..Default::default() }
+}
+
+/// A shared playlist's card: its owner before the song count so multi-user playlists tell who made them.
+fn shared_playlist_card(p: &nori_core::Playlist) -> Card {
+    let mut card = playlist_card(p);
+    if let Some(owner) = p.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
+        let count = words::songs(p.song_count as usize);
+        card.sub = if p.song_count > 0 { format!("{owner} · {count}").into() } else { owner.into() };
+    }
+    card
 }
 
 /// A song's card on a Home section: played from it, with the section's songs after.
@@ -11963,5 +12014,105 @@ pub(crate) mod tests {
         settled(&ui);
         assert!(!ui.get_source_add_open(), "closed once one is picked");
         assert_eq!(*actions.borrow(), ["source-add:extra"]);
+    }
+
+    #[test]
+    fn issue_204_artists_header_playlists_split_and_filter_search() {
+        let ui = shown_window(1280.0, 820.0);
+        let all = LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
+        ui.set_library_tabs(all);
+        ui.set_now_title("Light Which Shakes Quietly".into());
+        ui.set_now_artist("Yutaka Hirose".into());
+        ui.set_now_album("Nova + 4".into());
+        ui.set_duration_ms(645_000);
+        ui.set_position_ms(146_000);
+        ui.show().unwrap();
+
+        // 1. Artists view: Play/Shuffle and artist title sit below the Downloads / History / Find band,
+        // with the slim overlay scroll bar on the long artist list.
+        ui.set_view(View::Artists);
+        let artists: Vec<Card> = (0..30)
+            .map(|i| Card { id: format!("ar-{i}").into(), title: if i == 2 { "Yutaka Hirose".into() } else { format!("Artist {i:02}").into() }, sub: "3 albums".into(), kind: 1, ..Default::default() })
+            .collect();
+        ui.set_artists(ModelRc::new(VecModel::from(artists)));
+        ui.set_artist_chosen("ar-2".into());
+        ui.set_artist_name("Yutaka Hirose".into());
+        ui.set_artist_caption("3 releases · 3 songs".into());
+        ui.set_artist_shelves(ModelRc::new(VecModel::from(vec![
+            Shelf {
+                title: "Albums".into(),
+                loaded: true,
+                cards: ModelRc::new(VecModel::from(vec![Card { id: "al-1".into(), title: "Nova + 4".into(), sub: "1986".into(), ..Default::default() }])),
+                ..Default::default()
+            },
+            Shelf {
+                title: "Compilations".into(),
+                loaded: true,
+                cards: ModelRc::new(VecModel::from(vec![
+                    Card { id: "al-2".into(), title: "TRACE: Sound Design".into(), sub: "2022".into(), ..Default::default() },
+                    Card { id: "al-3".into(), title: "Nova + 4 (Extended)".into(), sub: "2019".into(), ..Default::default() },
+                ])),
+                ..Default::default()
+            },
+        ])));
+        settled(&ui);
+        let history_mid = middle(&ui, "History").expect("History pill visible");
+        let right_artist = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Yutaka Hirose")
+            .find(|e| e.absolute_position().x > 300.0)
+            .expect("right-pane artist title");
+        assert!(
+            right_artist.absolute_position().y > history_mid.1 + 16.0,
+            "artist header ({:.1}) must sit below Downloads/History bar ({:.1})",
+            right_artist.absolute_position().y,
+            history_mid.1,
+        );
+        keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-artists-idle");
+        // Hover over the slim scroll bar in the Artists sidebar (x = 294, y = 260) to verify no thick track appears.
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(294.0, 260.0) });
+        settled(&ui);
+        keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-artists-scrollbar-hover");
+
+        // 2. Playlists view: flat when no shared playlists; split into My playlists + Shared playlists when shared exist.
+        ui.set_view(View::Playlists);
+        let p = |id: &str, name: &str, owner: Option<&str>, songs: u32| nori_core::Playlist {
+            id: id.into(),
+            name: name.into(),
+            owner: owner.map(String::from),
+            song_count: songs,
+            ..Default::default()
+        };
+        let own = vec![playlist_card(&p("p1", "Late Night", Some("alice"), 18)), playlist_card(&p("p2", "Ambient Study", Some("alice"), 24))];
+        let shared = vec![
+            shared_playlist_card(&p("p3", "Sunday Jazz", Some("bob"), 32)),
+            shared_playlist_card(&p("p4", "Road Trip", Some("carol"), 14)),
+        ];
+        ui.set_playlists(ModelRc::new(VecModel::from(own)));
+        ui.set_shared_playlists(ModelRc::default());
+        settled(&ui);
+        assert!(middle(&ui, "My playlists").is_none() && middle(&ui, "Shared playlists").is_none(), "single-user setup stays flat");
+
+        ui.set_shared_playlists(ModelRc::new(VecModel::from(shared)));
+        settled(&ui);
+        let my_y = middle(&ui, "My playlists").expect("My playlists heading").1;
+        let shared_y = middle(&ui, "Shared playlists").expect("Shared playlists heading").1;
+        assert!(my_y < shared_y, "My playlists precedes Shared playlists");
+        assert!(middle(&ui, "bob · 32 songs").is_some(), "shared card names owner");
+        keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-playlists-split");
+
+        // 3. Metadata filter value picker: shows inline search field on long lists.
+        ui.set_view(View::Albums);
+        ui.set_meta_filter_open(true);
+        ui.set_meta_filter_picking(true);
+        ui.set_meta_filter_title("Genre".into());
+        ui.set_meta_filter_search_offered(true);
+        ui.set_meta_filter_query("amb".into());
+        ui.set_meta_filter_choices(ModelRc::new(VecModel::from(vec![
+            FilterChoice { value: "Ambient".into(), label: "Ambient".into(), chosen: true },
+            FilterChoice { value: "Ambient Techno".into(), label: "Ambient Techno".into(), chosen: false },
+            FilterChoice { value: "Dark Ambient".into(), label: "Dark Ambient".into(), chosen: false },
+        ])));
+        settled(&ui);
+        assert!(middle(&ui, "Ambient Techno").is_some());
+        keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-filter-search");
     }
 }

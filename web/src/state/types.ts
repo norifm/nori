@@ -41,7 +41,7 @@ export type MixTile = { id: string; name: string; favourites: boolean; covers: s
 /** A mix's page (the core's `mix_page`): the songs as they play. */
 export type MixPage = { id: string; name: string; favourites: boolean; seconds: number; covers: string[]; songs: Song[] };
 export type Artist = { id: string; name: string; cover?: string; albumCount?: number | null; starred?: boolean; isExternal?: boolean; source: string | null | undefined; sourceMarked?: boolean };
-export type Playlist = { id: string; name: string; songCount: number; duration: number; cover?: string; comment?: string; owner?: string; /** The account may change it (the core's `playlist_editable`). */ editable?: boolean; /** Pinned in this browser. */ pinned?: boolean; /** A provider's, not in the library yet. */ remote?: boolean; source: string | null | undefined; sourceMarked?: boolean; mixed?: boolean };
+export type Playlist = { id: string; name: string; songCount: number; duration: number; cover?: string; comment?: string; owner?: string; /** The account may change it (the core's `playlist_editable`). */ editable?: boolean; /** Owned by another account (the core's `playlist_is_shared`). */ shared?: boolean; /** Pinned in this browser. */ pinned?: boolean; /** A provider's, not in the library yet. */ remote?: boolean; source: string | null | undefined; sourceMarked?: boolean; mixed?: boolean };
 /** A playlist songs can go into: `adds`, the ones it lacks; `holds`, how many it has already. */
 export type PlaylistChoice = { playlist: Playlist; adds: SongAt[]; holds: number };
 /** Where an album, artist or playlist is kept: a merged source, or nori's own (`mixed`); neither for the profile's own.

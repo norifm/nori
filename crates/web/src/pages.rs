@@ -466,6 +466,7 @@ pub(crate) fn playlist(core: &Core, p: &nori_core::Playlist, user: Option<&str>)
             m.insert("cover".into(), Value::String(cover(core, art, 300)));
         }
         m.insert("editable".into(), Value::Bool(p.mixed || user.is_some_and(|u| nori_core::menus::playlist_editable(p, u, core.rules_of(&p.source).is_some_and(|r| r.playlists)))));
+        m.insert("shared".into(), Value::Bool(core.playlist_is_shared(p)));
         m.insert("pinned".into(), Value::Bool(core.playlist_pinned(p.id.clone(), nori_core::sources::playlist_at(p))));
         m.insert("remote".into(), Value::Bool(nori_core::is_provider_id(&p.id)));
     }

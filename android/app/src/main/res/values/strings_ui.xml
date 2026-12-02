@@ -78,6 +78,7 @@
     <string name="name">Name</string>
     <string name="sort">Sort</string>
     <string name="filter">Filter</string>
+    <string name="filter_values">Filter values</string>
     <string name="filter_albums">Filter albums</string>
     <string name="filter_songs">Filter songs</string>
     <string name="filter_any">Any</string>
@@ -103,6 +104,8 @@
     <string name="untitled">Untitled</string>
     <string name="library_your_albums">Your albums</string>
     <string name="library_your_playlists">Your playlists</string>
+    <string name="my_playlists">My playlists</string>
+    <string name="shared_playlists">Shared playlists</string>
     <string name="smart_playlists">Smart playlists</string>
     <string name="shuffle_songs">Shuffle songs</string>
     <string name="shuffle_albums">Shuffle albums</string>

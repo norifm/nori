@@ -112,6 +112,8 @@ enum Say {
         case "albums": return L("Albums")
         case "songs": return L("Songs")
         case "playlists": return L("Playlists")
+        case "myPlaylists": return L("My playlists")
+        case "sharedPlaylists": return L("Shared playlists")
         case "genres": return L("Genres")
         case "active": return L("Downloading")
         case "queued": return L("Waiting")

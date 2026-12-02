@@ -419,6 +419,14 @@ pub(crate) fn playlist_json(p: &Playlist) -> Value {
     v
 }
 
+fn shared_playlist_json(p: &Playlist) -> Value {
+    let mut v = playlist_json(p);
+    if let Some(owner) = p.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
+        v["s"] = json!(owner);
+    }
+    v
+}
+
 fn playlist_editable(client: &nori_core::client::Client, playlist: &Playlist) -> bool {
     let prefs = client.core().session.settings.current().unwrap_or_default();
     let user = nori_core::settings::source_profile(prefs.servers, prefs.active_server_id, playlist.source.clone())
@@ -985,9 +993,20 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             _ => None,
         }),
         PAGE_PLAYLISTS => pages(&client, token, Read::PlaylistList, &|p| match p {
-            Page::Playlists { v } => Some(json!({
-                "sections": [section("playlists", false, v.iter().map(playlist_json).collect())]
-            })),
+            Page::Playlists { v } => {
+                let split = core.split_playlists(v);
+                let sections = if split.shared.is_empty() {
+                    vec![section("playlists", false, split.mine.iter().map(playlist_json).collect())]
+                } else {
+                    let mut out = Vec::new();
+                    if !split.mine.is_empty() {
+                        out.push(section("myPlaylists", false, split.mine.iter().map(playlist_json).collect()));
+                    }
+                    out.push(section("sharedPlaylists", false, split.shared.iter().map(shared_playlist_json).collect()));
+                    out
+                };
+                Some(json!({ "sections": sections }))
+            }
             _ => None,
         }),
         // The genres with songs, by name (`Core::genres_listed`).

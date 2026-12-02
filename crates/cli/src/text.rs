@@ -1305,11 +1305,14 @@ pub const SORT_BY: &str = "Sort by";
 pub const FAVORITES_ONLY: &str = "Favorites only";
 pub const FILTER_ALBUMS: &str = "Filter albums";
 pub const FILTER_SONGS: &str = "Filter songs";
+pub const FILTER_VALUES: &str = "Filter values";
 pub const CLEAR_FILTERS: &str = "Clear filters";
 pub const ANY: &str = "Any";
 pub const COMPILATIONS: &str = "Compilations";
 pub const NOT_COMPILATIONS: &str = "Not compilations";
 pub const NO_METADATA_FILTERS: &str = "No metadata filters in this library";
+pub const MY_PLAYLISTS: &str = "My playlists";
+pub const SHARED_PLAYLISTS: &str = "Shared playlists";
 
 /// Active metadata filter labels for display in the list header.
 pub fn filter_chips(f: &nori_core::browse::LibraryFilter) -> Vec<String> {

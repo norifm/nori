@@ -235,27 +235,45 @@ private fun FilterSheet(
                     Triple("0", say.filterNotCompilations, filter.compilation == false),
                 )
             }
+            var query by remember(open, field) { mutableStateOf("") }
+            val searchable = dev.nori.music.ffi.library.filterSearchOffered(choices.size.toUInt())
+            val shown = remember(choices, query, searchable) {
+                if (!searchable || query.isBlank()) choices
+                else choices.filter { it.first.isNotEmpty() && dev.nori.music.ffi.library.filterValueMatches(it.second, query) }
+            }
+            if (searchable) {
+                SearchField(query, { query = it }, say.filterValues, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = 8.dp))
+            }
             GroupCard(Modifier.padding(horizontal = Space.gutter)) {
-                LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    items(choices.size) { i ->
-                        val (value, label, chosen) = choices[i]
-                        GroupRow(
-                            title = label,
-                            onClick = {
-                                val next = if (value.isEmpty()) removeFilterField(filter, field) else when (field) {
-                                    FilterField.GENRE -> filter.copy(genre = value)
-                                    FilterField.YEAR -> value.toUInt().let { y -> filter.copy(yearFrom = y, yearTo = y) }
-                                    FilterField.GROUPING -> filter.copy(grouping = value)
-                                    FilterField.MOOD -> filter.copy(mood = value)
-                                    FilterField.RELEASE_TYPE -> filter.copy(releaseType = value)
-                                    FilterField.COMPILATION -> filter.copy(compilation = value == "1")
-                                }
-                                onChange(next)
-                                picking = null
-                            },
-                            divider = i < choices.lastIndex,
-                            trailing = if (chosen) ({ Icon(Iconoir.Check, null, Modifier.size(18.dp), tint = scheme.primary) }) else null,
-                        )
+                if (shown.isEmpty()) {
+                    Text(
+                        say.nothingMatches,
+                        Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                        items(shown.size) { i ->
+                            val (value, label, chosen) = shown[i]
+                            GroupRow(
+                                title = label,
+                                onClick = {
+                                    val next = if (value.isEmpty()) removeFilterField(filter, field) else when (field) {
+                                        FilterField.GENRE -> filter.copy(genre = value)
+                                        FilterField.YEAR -> value.toUInt().let { y -> filter.copy(yearFrom = y, yearTo = y) }
+                                        FilterField.GROUPING -> filter.copy(grouping = value)
+                                        FilterField.MOOD -> filter.copy(mood = value)
+                                        FilterField.RELEASE_TYPE -> filter.copy(releaseType = value)
+                                        FilterField.COMPILATION -> filter.copy(compilation = value == "1")
+                                    }
+                                    onChange(next)
+                                    picking = null
+                                },
+                                divider = i < shown.lastIndex,
+                                trailing = if (chosen) ({ Icon(Iconoir.Check, null, Modifier.size(18.dp), tint = scheme.primary) }) else null,
+                            )
+                        }
                     }
                 }
             }
@@ -648,20 +666,36 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             if (imports) GroupRow(say.importPlaylistFile, { pickM3u.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download, divider = false)
         }
     }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { tools() } }) { playlists ->
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { tools() } }) { split ->
         val scroll = rememberLazyListState()
+        val cardMenu = LocalCardMenu.current
+        @Composable
+        fun PlaylistRow(p: dev.nori.music.ffi.model.Playlist, showOwner: Boolean) {
+            val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }
+            val subtitle = remember(p.owner, p.songCount, p.duration, showOwner) {
+                val caption = say.listCaption(p.songCount.toInt(), p.duration.toLong())
+                val owner = p.owner?.trim().orEmpty().takeIf { showOwner && it.isNotEmpty() }
+                listOfNotNull(owner, caption.ifEmpty { null }).joinToString(" · ").ifEmpty { null }
+            }
+            NavRow(
+                p.name, { nav.playlist(p.id, p) }, onLongClick = menu,
+                subtitle = subtitle,
+                leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = marked(p.sourceMarked, p.source)) },
+                action = { IconButton(menu, Modifier.size(40.dp)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
+            )
+        }
         LazyColumn(Modifier.fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             item { tools() }
-            if (playlists.isEmpty()) item { EmptyNote(Note.NO_PLAYLISTS) }
-            items(playlists, key = { it.rowKey }) { p ->
-                val cardMenu = LocalCardMenu.current
-                val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }
-                NavRow(
-                    p.name, { nav.playlist(p.id, p) }, onLongClick = menu,
-                    subtitle = remember(p.songCount, p.duration) { say.listCaption(p.songCount.toInt(), p.duration.toLong()).ifEmpty { null } },
-                    leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = marked(p.sourceMarked, p.source)) },
-                    action = { IconButton(menu, Modifier.size(40.dp)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                )
+            if (split.mine.isEmpty() && split.shared.isEmpty()) item { EmptyNote(Note.NO_PLAYLISTS) }
+            if (split.shared.isEmpty()) {
+                items(split.mine, key = { it.rowKey }) { p -> PlaylistRow(p, false) }
+            } else {
+                if (split.mine.isNotEmpty()) {
+                    item(key = "head-mine") { SectionTitle(say.myPlaylists) }
+                    items(split.mine, key = { it.rowKey }) { p -> PlaylistRow(p, false) }
+                }
+                item(key = "head-shared") { SectionTitle(say.sharedPlaylists) }
+                items(split.shared, key = { it.rowKey }) { p -> PlaylistRow(p, true) }
             }
         }
     }

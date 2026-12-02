@@ -748,6 +748,8 @@ pub struct Library {
     pub artists_sel: Sel,
     pub artists_filter: Filter,
     pub playlists: Load<Vec<Playlist>>,
+    /// Index in `playlists` where shared playlists begin (`== len` when there are none).
+    pub playlists_shared_at: usize,
     pub genres: Load<Vec<nori_core::browse::GenreTile>>,
     pub genres_sel: Sel,
     pub songs: Load<Vec<Song>>,
@@ -785,6 +787,7 @@ impl Default for Library {
             artists_sel: Sel::default(),
             artists_filter: Filter::default(),
             playlists: Load::Idle,
+            playlists_shared_at: 0,
             genres: Load::Idle,
             genres_sel: Sel::default(),
             songs: Load::Idle,
@@ -822,6 +825,8 @@ pub enum LibLine {
     Place(Place),
     Gap,
     Shelf(usize),
+    /// Section heading on the Playlists page (`false`: My playlists, `true`: Shared playlists).
+    PlaylistSection(bool),
     Entry(usize),
 }
 
@@ -1552,7 +1557,20 @@ pub enum Target {
     /// Metadata filter category picker for Albums (`albums`) or Songs (`!albums`).
     FilterMenu { albums: bool },
     /// Metadata filter value picker for one facet of Albums or Songs.
-    FilterValue { albums: bool, field: FilterField },
+    FilterValue { albums: bool, field: FilterField, query: String, searching: bool },
+}
+
+/// The visible entries of an `Overlay::Picker`, narrowed when a long filter value list has a query.
+pub(crate) fn picker_visible_options<'a>(options: &'a [(String, String)], target: &Target) -> Vec<&'a (String, String)> {
+    if let Target::FilterValue { query, .. } = target {
+        if nori_core::browse::filter_search_offered(options.len() as u32) && !query.trim().is_empty() {
+            return options
+                .iter()
+                .filter(|(label, value)| !value.is_empty() && nori_core::browse::filter_value_matches(label, query))
+                .collect();
+        }
+    }
+    options.iter().collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2049,6 +2067,14 @@ impl App {
                 out.push(LibLine::Shelf(start));
                 out.extend((start..end).map(LibLine::Entry));
             }
+        } else if self.view == View::Playlists && l.playlists_shared_at < entries {
+            if l.playlists_shared_at > 0 {
+                out.push(LibLine::PlaylistSection(false));
+                out.extend((0..l.playlists_shared_at).map(LibLine::Entry));
+                out.push(LibLine::Gap);
+            }
+            out.push(LibLine::PlaylistSection(true));
+            out.extend((l.playlists_shared_at..entries).map(LibLine::Entry));
         } else if let Some(kept) = kept {
             out.extend(kept.into_iter().map(LibLine::Entry));
         } else {
@@ -2060,7 +2086,9 @@ impl App {
     /// Selects the first entry of the library's section `view` once its first page came, past its places,
     /// unless the selection is already further on.
     fn onto_entries(&mut self, view: View) {
-        let first = self.places(view).len() + 1;
+        let places = self.places(view).len();
+        let heading = usize::from(view == View::Playlists && self.library.playlists.ready().is_some_and(|v| self.library.playlists_shared_at < v.len()));
+        let first = if places > 0 { places + 1 + heading } else { heading };
         let l = &mut self.library;
         let (sel, has) = match view {
             View::Albums => (&mut l.albums_sel, l.albums.ready().is_some_and(|v| !v.is_empty())),
@@ -2070,7 +2098,7 @@ impl App {
             View::Genres => (&mut l.genres_sel, l.genres.ready().is_some_and(|v| !v.is_empty())),
             _ => return,
         };
-        if has && first > 1 && sel.at < first {
+        if has && first > 0 && sel.at < first {
             sel.at = first;
         }
     }
@@ -2665,7 +2693,19 @@ impl App {
             }
             (Req::Artists, Err(e)) => self.library.artists = Load::Failed(e),
             (Req::Playlists, Ok(Data::Playlists(v))) => {
-                self.library.playlists = Load::Ready(v);
+                let mut mine = Vec::new();
+                let mut shared = Vec::new();
+                for p in v {
+                    let user = nori_core::settings::source_profile(self.prefs.servers.clone(), self.prefs.active_server_id.clone(), p.source.clone()).map(|s| s.user);
+                    if nori_core::browse::playlist_is_shared(&p, user) {
+                        shared.push(p);
+                    } else {
+                        mine.push(p);
+                    }
+                }
+                self.library.playlists_shared_at = mine.len();
+                mine.extend(shared);
+                self.library.playlists = Load::Ready(mine);
                 self.onto_entries(View::Playlists);
             }
             (Req::Playlists, Err(e)) => self.library.playlists = Load::Failed(e),
@@ -3659,57 +3699,100 @@ impl App {
                 KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
                 _ => self.overlay = None,
             },
-            Overlay::Picker { options, sel, target, .. } => match k.code {
-                KeyCode::Down | KeyCode::Char('j') => sel.by(1, options.len()),
-                KeyCode::Up | KeyCode::Char('k') => sel.by(-1, options.len()),
-                KeyCode::Enter | KeyCode::Char('l') | KeyCode::Char(' ') => {
-                    // A playlist that has the songs already takes nothing.
-                    let full = |value: &str| matches!(&*target, Target::Playlist { choices, .. } if value.parse::<usize>().ok().and_then(|i| choices.get(i)).is_some_and(|c| c.adds.is_empty()));
-                    if let Some((_, value)) = options.get(sel.at).filter(|(_, value)| !full(value)) {
-                        let (target, value) = (target.clone(), value.clone());
-                        self.overlay = match target {
-                            // A new playlist asks for its name.
-                            Target::Playlist { songs, .. } if value.is_empty() => Some(Overlay::NewPlaylist { text: String::new(), songs }),
-                            Target::PluginMenu => {
-                                let (sheet, cmd) = self.settings.plugin_menu_picked(&value);
-                                self.cmds.extend(cmd);
-                                sheet
+            Overlay::Picker { options, sel, target, .. } => {
+                if let Target::FilterValue { query, searching, .. } = target {
+                    if *searching {
+                        let visible_len = picker_visible_options(options, &Target::FilterValue { albums: false, field: FilterField::Genre, query: query.clone(), searching: true }).len();
+                        match k.code {
+                            KeyCode::Esc => {
+                                if !query.is_empty() {
+                                    query.clear();
+                                    sel.at = 0;
+                                } else {
+                                    *searching = false;
+                                }
+                                return;
                             }
-                            Target::SupportCurrency => {
-                                self.support.currency(value);
-                                None
+                            KeyCode::Backspace => {
+                                query.pop();
+                                sel.at = 0;
+                                return;
                             }
-                            Target::SupportMonthly => {
-                                self.cmds.push(if value == "card" { Cmd::SupportCard } else { Cmd::SupportMonthly { stop: value == "stop" } });
-                                None
+                            KeyCode::Down => {
+                                sel.by(1, visible_len);
+                                return;
                             }
-                            Target::FilterMenu { albums } => self.filter_menu_picked(albums, &value),
-                            Target::FilterValue { albums, field } => {
-                                self.filter_value_picked(albums, field, &value);
-                                None
+                            KeyCode::Up => {
+                                sel.by(-1, visible_len);
+                                return;
                             }
-                            Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
-                            Target::Members(profile) if value == "new" => {
-                                self.login.member_of = Some(profile);
-                                self.login.flow.on(AddEvent::Start);
-                                self.login.on_list = false;
-                                self.view = View::Login;
-                                None
+                            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT) => {
+                                query.push(c);
+                                sel.at = 0;
+                                return;
                             }
-                            Target::ScrobblerKind(profile) => {
-                                let kind = nori_core::settings::ScrobblerKind::from_id(&value);
-                                kind.map(|kind| crate::text::scrobbler_field(profile, Box::new(nori_core::scrobblers::ScrobblerForm { kind, ..Default::default() }), 0))
-                            }
-                            target => {
-                                self.cmds.extend(target.cmd(value));
-                                None
-                            }
-                        };
+                            KeyCode::Enter => {}
+                            _ => return,
+                        }
+                    } else if k.code == KeyCode::Char('/') && nori_core::browse::filter_search_offered(options.len() as u32) {
+                        *searching = true;
+                        return;
                     }
                 }
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('h') => self.overlay = None,
-                _ => {}
-            },
+                let visible = picker_visible_options(options, target);
+                let visible_len = visible.len();
+                match k.code {
+                    KeyCode::Down | KeyCode::Char('j') => sel.by(1, visible_len),
+                    KeyCode::Up | KeyCode::Char('k') => sel.by(-1, visible_len),
+                    KeyCode::Enter | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                        // A playlist that has the songs already takes nothing.
+                        let full = |value: &str| matches!(&*target, Target::Playlist { choices, .. } if value.parse::<usize>().ok().and_then(|i| choices.get(i)).is_some_and(|c| c.adds.is_empty()));
+                        if let Some((_, value)) = visible.get(sel.at).copied().filter(|(_, value)| !full(value)) {
+                            let (target, value) = (target.clone(), value.clone());
+                            self.overlay = match target {
+                                // A new playlist asks for its name.
+                                Target::Playlist { songs, .. } if value.is_empty() => Some(Overlay::NewPlaylist { text: String::new(), songs }),
+                                Target::PluginMenu => {
+                                    let (sheet, cmd) = self.settings.plugin_menu_picked(&value);
+                                    self.cmds.extend(cmd);
+                                    sheet
+                                }
+                                Target::SupportCurrency => {
+                                    self.support.currency(value);
+                                    None
+                                }
+                                Target::SupportMonthly => {
+                                    self.cmds.push(if value == "card" { Cmd::SupportCard } else { Cmd::SupportMonthly { stop: value == "stop" } });
+                                    None
+                                }
+                                Target::FilterMenu { albums } => self.filter_menu_picked(albums, &value),
+                                Target::FilterValue { albums, field, .. } => {
+                                    self.filter_value_picked(albums, field, &value);
+                                    None
+                                }
+                                Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
+                                Target::Members(profile) if value == "new" => {
+                                    self.login.member_of = Some(profile);
+                                    self.login.flow.on(AddEvent::Start);
+                                    self.login.on_list = false;
+                                    self.view = View::Login;
+                                    None
+                                }
+                                Target::ScrobblerKind(profile) => {
+                                    let kind = nori_core::settings::ScrobblerKind::from_id(&value);
+                                    kind.map(|kind| crate::text::scrobbler_field(profile, Box::new(nori_core::scrobblers::ScrobblerForm { kind, ..Default::default() }), 0))
+                                }
+                                target => {
+                                    self.cmds.extend(target.cmd(value));
+                                    None
+                                }
+                            };
+                        }
+                    }
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('h') => self.overlay = None,
+                    _ => {}
+                }
+            }
             Overlay::Invite { .. } if k.code == KeyCode::Char('s') => self.overlay = Some(Overlay::JamSettings),
             Overlay::Invite { .. } | Overlay::Thanks { .. } => self.overlay = None,
             Overlay::JamSettings => match k.code {
@@ -4389,10 +4472,21 @@ impl App {
                 View::Settings => self.settings.skip_titles(down),
                 View::Search => self.search.settle(down),
                 View::Home => self.home.settle(down),
-                View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres if self.library_line() == Some(LibLine::Gap) => {
+                View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => {
                     let len = self.library_lines().len();
-                    if let Some((sel, _)) = self.list() {
-                        sel.by(if down { 1 } else { -1 }, len);
+                    let step = if down { 1 } else { -1 };
+                    let mut guard = 0;
+                    while matches!(self.library_line(), Some(LibLine::Gap | LibLine::PlaylistSection(_))) && guard < 4 {
+                        guard += 1;
+                        if let Some((sel, _)) = self.list() {
+                            let before = sel.at;
+                            sel.by(step, len);
+                            if sel.at == before {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
                     }
                 }
                 _ => {}
@@ -4482,7 +4576,7 @@ impl App {
                     View::Genres => l.genres.ready()?.get(i).cloned().map(Item::Genre),
                     _ => l.playlists.ready()?.get(i).cloned().map(Item::Playlist),
                 },
-                LibLine::Place(_) | LibLine::Gap => None,
+                LibLine::Place(_) | LibLine::Gap | LibLine::PlaylistSection(_) => None,
             },
             View::Favorites => l.favorites.ready().filter(|s| l.favorites_sel.at < s.len()).map(|s| Item::Song(s.clone(), l.favorites_sel.at)),
             View::History => l.history.ready().filter(|h| l.history_sel.at < h.len()).map(|h| Item::Song(h.iter().map(|e| e.song.clone()).collect(), l.history_sel.at)),
@@ -4779,7 +4873,7 @@ impl App {
             title: title.into(),
             options,
             sel: Sel { at, ..Sel::default() },
-            target: Target::FilterValue { albums, field },
+            target: Target::FilterValue { albums, field, query: String::new(), searching: false },
         })
     }
 
@@ -5558,8 +5652,9 @@ impl App {
                 self.lyrics_sel = Some((at as isize + d * 3).clamp(0, len.saturating_sub(1) as isize) as usize);
             }
             ListRef::Picker => {
-                if let Some(Overlay::Picker { sel, options, .. }) = &mut self.overlay {
-                    sel.by(d * 3, options.len());
+                if let Some(Overlay::Picker { sel, options, target, .. }) = &mut self.overlay {
+                    let len = picker_visible_options(options, target).len();
+                    sel.by(d * 3, len);
                 }
             }
             ListRef::Menu => {
@@ -5721,8 +5816,9 @@ impl App {
     fn click_row(&mut self, l: ListRef, i: usize, again: bool) {
         match l {
             ListRef::Picker => {
-                if let Some(Overlay::Picker { sel, options, .. }) = &mut self.overlay {
-                    sel.to(i, options.len());
+                if let Some(Overlay::Picker { sel, options, target, .. }) = &mut self.overlay {
+                    let len = picker_visible_options(options, target).len();
+                    sel.to(i, len);
                 }
                 self.overlay_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
                 return;

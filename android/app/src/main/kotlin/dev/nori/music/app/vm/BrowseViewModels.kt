@@ -536,7 +536,9 @@ class ArtistsViewModel(app: Application) : NoriViewModel(app) {
 
 class PlaylistsViewModel(app: Application) : NoriViewModel(app) {
     @OptIn(ExperimentalCoroutinesApi::class)
-    val playlists: StateFlow<Load<List<Playlist>>> = nori.library.playlistsVersion.flatMapLatest { nori.library.playlists() }.asLoad()
+    val playlists: StateFlow<Load<dev.nori.music.ffi.library.SplitPlaylists>> = nori.library.playlistsVersion
+        .flatMapLatest { nori.library.playlists().map { nori.core.splitPlaylists(it) } }
+        .asLoad()
 
     fun create(name: String) = viewModelScope.launch { runCatching { nori.library.createPlaylist(name, emptyList()) } }
 }

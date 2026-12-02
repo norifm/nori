@@ -77,6 +77,15 @@ impl Core {
         }
     }
 
+    /// The signed-in username of `source` (None: the profile's own); None when that source names no user.
+    pub fn user_of(&self, source: &Option<String>) -> Option<String> {
+        let user = |core: &Core| core.account.read().as_ref().map(|a| a.user.clone()).filter(|u| !u.is_empty());
+        match source {
+            None => user(self),
+            Some(id) => self.source(id).and_then(|c| user(&c.core)),
+        }
+    }
+
     /// The client of other source `id`; None for one the profile does not have (any more).
     pub(crate) fn source(&self, id: &str) -> Option<Arc<Client>> {
         self.sources.read().iter().find(|s| s.id == id).map(|s| s.client.clone())

@@ -4696,3 +4696,71 @@ fn downloads_show_the_reason_for_each_failed_song() {
     let drawn = draw(&mut a, 120, 30);
     assert!(drawn.contains("Blue · Song file missing") && drawn.contains("Rain · Could not save the file"), "{drawn}");
 }
+
+#[test]
+fn playlists_separate_mine_and_shared_when_other_users_exist() {
+    let mut a = app();
+    a.prefs.servers = vec![nori_core::settings::SavedServer { id: "s1".into(), user: "alice".into(), ..Default::default() }];
+    a.prefs.active_server_id = "s1".into();
+    a.go(View::Playlists);
+    let pl = |id: &str, name: &str, owner: Option<&str>, read_only: bool| nori_core::Playlist {
+        id: id.into(),
+        name: name.into(),
+        owner: owner.map(String::from),
+        read_only,
+        song_count: 5,
+        ..Default::default()
+    };
+    // Own playlists only: flat list, no section headings.
+    a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(vec![pl("1", "Morning", Some("alice"), false), pl("2", "Smart Mix", Some("Alice"), true)]))));
+    let flat = draw(&mut a, 100, 24);
+    assert!(flat.contains("Morning") && flat.contains("Smart Mix") && !flat.contains("My playlists") && !flat.contains("Shared playlists"), "{flat}");
+
+    // With shared playlists: two sections, own smart playlist stays in My playlists.
+    a.handle(Msg::Data(
+        Req::Playlists,
+        Ok(Data::Playlists(vec![
+            pl("1", "Morning", Some("alice"), false),
+            pl("3", "Bob's Jazz", Some("bob"), false),
+            pl("2", "Smart Mix", Some("Alice"), true),
+        ])),
+    ));
+    let split = draw(&mut a, 100, 24);
+    dump("playlists-split", &split);
+    assert!(split.contains("My playlists") && split.contains("Shared playlists") && split.contains("Bob's Jazz"), "{split}");
+    let my_pos = split.find("My playlists").unwrap();
+    let smart_pos = split.find("Smart Mix").unwrap();
+    let shared_pos = split.find("Shared playlists").unwrap();
+    let bob_pos = split.find("Bob's Jazz").unwrap();
+    assert!(my_pos < smart_pos && smart_pos < shared_pos && shared_pos < bob_pos, "{split}");
+}
+
+#[test]
+fn filter_value_picker_filters_long_lists_with_slash() {
+    use nori_core::browse::LibraryFacets;
+    let mut a = app();
+    a.go(View::Albums);
+    a.handle(Msg::Data(
+        Req::LibraryFacets { albums: true },
+        Ok(Data::LibraryFacets(LibraryFacets {
+            genres: (0..12).map(|i| if i == 9 { "Post-Punk".into() } else { format!("Genre {i:02}") }).collect(),
+            has_compilations: true,
+            ..Default::default()
+        })),
+    ));
+    a.do_action(crate::keys::Action::Filter);
+    // Pick Genre (first entry in filter menu).
+    key(&mut a, KeyCode::Enter);
+    let shown = draw(&mut a, 100, 30);
+    assert!(shown.contains("/ Filter values"), "long facet offers search:\n{shown}");
+    key(&mut a, KeyCode::Char('/'));
+    for ch in "punk".chars() {
+        key(&mut a, KeyCode::Char(ch));
+    }
+    let narrowed = draw(&mut a, 100, 30);
+    dump("filter-value-search", &narrowed);
+    assert!(narrowed.contains("Post-Punk") && !narrowed.contains("Genre 00"), "{narrowed}");
+    key(&mut a, KeyCode::Enter);
+    assert!(a.overlay.is_none());
+    assert_eq!(a.library.albums_filter.genre.as_deref(), Some("Post-Punk"));
+}

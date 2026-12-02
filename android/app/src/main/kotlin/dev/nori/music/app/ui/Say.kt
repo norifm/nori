@@ -188,6 +188,7 @@ class Say(private val r: Resources) {
     val name: String = r.getString(R.string.name)
     val sort: String = r.getString(R.string.sort)
     val filter: String = r.getString(R.string.filter)
+    val filterValues: String = r.getString(R.string.filter_values)
     val filterAlbums: String = r.getString(R.string.filter_albums)
     val filterSongs: String = r.getString(R.string.filter_songs)
     val filterAny: String = r.getString(R.string.filter_any)
@@ -221,6 +222,8 @@ class Say(private val r: Resources) {
     fun title(t: String): String = t.ifBlank { untitled }
     val yourAlbums: String = r.getString(R.string.library_your_albums)
     val yourPlaylists: String = r.getString(R.string.library_your_playlists)
+    val myPlaylists: String = r.getString(R.string.my_playlists)
+    val sharedPlaylists: String = r.getString(R.string.shared_playlists)
     val smartPlaylists: String = r.getString(R.string.smart_playlists)
     val forYou: String = r.getString(R.string.for_you)
     val holdARowToMoveIt: String = r.getString(R.string.hold_a_row_to_move_it)

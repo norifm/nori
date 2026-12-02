@@ -32,7 +32,9 @@
     <div class="cell" animate:settle transition:come><Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} onopen={() => know("album", a)} /></div>
   {/each}
   {#each playlists as p (key(p.id, p.source))}
-    <div class="cell" animate:settle transition:come><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} onopen={() => know("playlist", p)} /></div>
+    {@const count = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}
+    {@const subText = p.shared && p.owner ? (count ? `${p.owner} · ${count}` : p.owner) : count}
+    <div class="cell" animate:settle transition:come><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} onopen={() => know("playlist", p)} /></div>
   {/each}
 {/snippet}
 

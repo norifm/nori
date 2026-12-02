@@ -9,11 +9,25 @@
   import Cards from "../ui/Cards.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
+  import SectionTitle from "../ui/SectionTitle.svelte";
 
   const page = reading("playlists", () => read<{ playlists: Playlist[] }>({ kind: "playlists" }).then((p) => p.playlists ?? []));
+  const mine = $derived((page.data ?? []).filter((p) => !p.shared));
+  const shared = $derived((page.data ?? []).filter((p) => p.shared));
 </script>
 
 <Page title={W.playlists} back={!ui.wide} places sketch="Playlists" ready={!!page.data} error={page.error}>
   {#snippet head()}<button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>{/snippet}
-  {#if page.data?.length}<Cards playlists={page.data} />{:else}<p class="empty"><Icon name="playlist" />{W.noPlaylists}</p>{/if}
+  {#if !page.data?.length}
+    <p class="empty"><Icon name="playlist" />{W.noPlaylists}</p>
+  {:else if shared.length}
+    {#if mine.length}
+      <SectionTitle title={W.myPlaylists} />
+      <Cards playlists={mine} />
+    {/if}
+    <SectionTitle title={W.sharedPlaylists} />
+    <Cards playlists={shared} />
+  {:else}
+    <Cards playlists={page.data} />
+  {/if}
 </Page>
