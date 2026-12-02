@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -545,7 +545,8 @@ impl<In: ureq::unversioned::transport::Transport> Connector<In> for Sockets {
         };
         stream.set_nodelay(details.config.no_delay())?;
         let buffers = LazyBuffers::new(details.config.input_buffer_size(), details.config.output_buffer_size());
-        Ok(Some(Either::B(Socket { stream, buffers, call: Weak::new(), request: Arc::default(), read_timeout: waits, write_timeout: waits })))
+        let (from, to) = (stream.local_addr()?.ip(), stream.peer_addr()?);
+        Ok(Some(Either::B(Socket { stream, buffers, from, to, call: Weak::new(), request: Arc::default(), read_timeout: waits, write_timeout: waits })))
     }
 }
 
@@ -571,6 +572,10 @@ fn tcp(addrs: &[std::net::SocketAddr], timeout: Option<Duration>) -> Result<TcpS
 struct Socket {
     stream: TcpStream,
     buffers: LazyBuffers,
+    /// This computer's address it was made from.
+    from: IpAddr,
+    /// Where it goes: the server, or its proxy.
+    to: SocketAddr,
     /// The call last given the handle.
     call: Weak<Call>,
     /// The engine request using it now; a request's cancel shuts it only while this is that request.
@@ -629,6 +634,15 @@ impl Socket {
     }
 }
 
+/// The address this computer reaches `to` from now, as its routes say; None without a route. Connecting
+/// a UDP socket only looks the route up: nothing is sent.
+fn reached_from(to: SocketAddr) -> Option<IpAddr> {
+    let any: SocketAddr = if to.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
+    let probe = UdpSocket::bind(any).ok()?;
+    probe.connect(to).ok()?;
+    Some(probe.local_addr().ok()?.ip())
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -659,9 +673,12 @@ impl ureq::unversioned::transport::Transport for Socket {
         Ok(read > 0)
     }
 
-    /// A connection at rest has nothing to read: anything there, or its end, means it is done.
+    /// A connection at rest has nothing to read: anything there, or its end, means it is done. One made
+    /// on another network is done too (its address is no longer the one `to` is reached from): a request
+    /// on it would go over that network still, or wait out its timeout on one that is gone. Asked when
+    /// the pool takes it back and before it is reused, so nothing watches the network meanwhile.
     fn is_open(&mut self) -> bool {
-        if self.stream.set_nonblocking(true).is_err() {
+        if reached_from(self.to) != Some(self.from) || self.stream.set_nonblocking(true).is_err() {
             return false;
         }
         let at_rest = matches!(self.stream.read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
@@ -771,6 +788,30 @@ mod tests {
         let answer = answer.recv_timeout(Duration::from_secs(10)).expect("an answer");
         assert!(matches!(answer, Err(TransportError::Failed { kind: FailureKind::Timeout, .. })), "{answer:?}");
         heard.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    /// A connection at rest whose own address is no longer the one the server is reached from (the
+    /// computer moved to another network) is not reused; one from the address in use is.
+    #[test]
+    fn a_connection_from_another_network_is_not_reused() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let _accepted = server.accept().unwrap();
+        let to = stream.peer_addr().unwrap();
+        let socket = |from: IpAddr| Socket {
+            stream: stream.try_clone().unwrap(),
+            buffers: LazyBuffers::new(64, 64),
+            from,
+            to,
+            call: Weak::new(),
+            request: Arc::default(),
+            read_timeout: None,
+            write_timeout: None,
+        };
+        use ureq::unversioned::transport::Transport;
+        assert!(socket(stream.local_addr().unwrap().ip()).is_open());
+        // TEST-NET-1: an address this computer does not have.
+        assert!(!socket(Ipv4Addr::new(192, 0, 2, 1).into()).is_open());
     }
 
     #[test]

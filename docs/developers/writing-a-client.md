@@ -102,6 +102,11 @@ The core also owns the parts a client is most tempted to write itself:
   [The profile's proxy](#the-profiles-proxy).
 - **One connection pool** serves the API, covers and audio, so the radio wakes once. With `nori-http`,
   each profile has its own pool.
+- **A connection keeps its network.** A pooled connection made on another network is not reused: a
+  request on it would still go out over that network, or wait out its timeout on one that is gone.
+  `nori-http` compares the connection's own address with the one the server is reached from now (a
+  connected UDP socket's, which sends nothing) when the pool takes the connection back and before it
+  reuses it. Nothing watches the network in between.
 - **Network state.** `Transport::network` answers whether the network is metered.
 
 ### Provider sign-in
