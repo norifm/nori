@@ -44,3 +44,9 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
+# The log, for a cover the controls could not take.
+nori-model = { path = "../model" }
+
+# The thumbnail's test decodes it as the shell does.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "0.62", default-features = false, features = ["Graphics_Imaging"] }

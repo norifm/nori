@@ -38,11 +38,19 @@ pub struct Now {
     pub length_ms: i64,
     pub position_ms: i64,
     pub starred: bool,
-    /// The cover's file (JPEG, PNG, WebP), once read; Now Playing draws it.
+    /// The cover's file (JPEG, PNG, GIF, and WebP where [`DRAWS_WEBP`]), once read, where [`DRAWS_ART`].
     pub art: Option<Arc<[u8]>>,
     /// Where the cover's file lies on disk, once read; MPRIS hands it out as `mpris:artUrl`.
     pub art_file: Option<PathBuf>,
 }
+
+/// Whether the system's controls draw [`Now::art`]: Now Playing (macOS) and SMTC (Windows) do; MPRIS
+/// (Linux) hands out [`Now::art_file`].
+pub const DRAWS_ART: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Whether the system's controls draw a WebP [`Now::art`]: Windows decodes WebP only with an optional
+/// extension, so there a WebP cover is handed over as PNG.
+pub const DRAWS_WEBP: bool = cfg!(not(target_os = "windows"));
 
 /// What the system's controls show.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]

@@ -337,6 +337,9 @@ impl nori_mpris::Controls for Handle {
     fn now(&self) -> nori_mpris::Now {
         let playback = self.playback();
         if !playback.shown_to_system() {
+            if let Some(m) = &self.media {
+                m.cover.of(None);
+            }
             return nori_mpris::Now::default();
         }
         let now = self.now_of(&playback);
@@ -355,7 +358,7 @@ impl nori_mpris::Controls for Handle {
             art: None,
             art_file: None,
         };
-        let cover = self.media.as_ref().zip(song.cover_art.as_deref()).and_then(|(m, id)| m.cover.of(id));
+        let cover = self.media.as_ref().and_then(|m| m.cover.of(song.cover_art.as_deref()));
         if let Some(cover) = cover {
             (shown.art, shown.art_file) = (cover.bytes, cover.path);
         }

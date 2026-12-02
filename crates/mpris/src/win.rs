@@ -123,17 +123,18 @@ mod native {
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::Arc;
 
+    use nori_model::alog;
     use windows::Foundation::{TimeSpan, TypedEventHandler};
     use windows::Media::{
         MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs, SystemMediaTransportControls, SystemMediaTransportControlsButton,
         SystemMediaTransportControlsButtonPressedEventArgs, SystemMediaTransportControlsTimelineProperties,
     };
-    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference};
+    use windows::Storage::Streams::{IRandomAccessStream, RandomAccessStreamReference};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-    use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
-    use windows::Win32::UI::Shell::{DefSubclassProc, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList, THBF_ENABLED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBN_CLICKED, THUMBBUTTON};
+    use windows::Win32::System::WinRT::{CreateRandomAccessStreamOverStream, ISystemMediaTransportControlsInterop, BSOS_DEFAULT};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateMemStream, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList, THBF_ENABLED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBN_CLICKED, THUMBBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateIconIndirect, DestroyIcon, PostMessageW, RegisterWindowMessageW, HICON, ICONINFO, WM_APP, WM_APPCOMMAND, WM_COMMAND, WM_NCDESTROY,
     };
@@ -178,7 +179,6 @@ mod native {
                     buttons_added: false,
                     last_playing: None,
                     last_art: None,
-                    last_thumb: None,
                 });
                 state.ensure_thumbbar(raw);
                 state.refresh(raw);
@@ -240,8 +240,8 @@ mod native {
         icons: Icons,
         buttons_added: bool,
         last_playing: Option<bool>,
+        /// The cover last handed to the thumbnail, whether or not it took.
         last_art: Option<Arc<[u8]>>,
-        last_thumb: Option<RandomAccessStreamReference>,
     }
 
     impl State {
@@ -315,15 +315,20 @@ mod native {
                         (None, None) => true,
                         _ => false,
                     };
+                    // The updater keeps its thumbnail until cleared: it is set once per cover.
                     if !same_art {
-                        self.last_thumb = n.art.as_deref().and_then(thumbnail_from_bytes);
+                        let thumb = n.art.as_deref().map(thumbnail_from_bytes).transpose().unwrap_or_else(|e| {
+                            alog::info(&format!("media controls: cover thumbnail: {e}"));
+                            None
+                        });
+                        if let Err(e) = updater.SetThumbnail(thumb.as_ref()) {
+                            alog::info(&format!("media controls: setting the thumbnail: {e}"));
+                        }
                         self.last_art = n.art.clone();
                     }
-                    let _ = updater.SetThumbnail(self.last_thumb.as_ref());
                     let _ = updater.Update();
                 } else {
                     self.last_art = None;
-                    self.last_thumb = None;
                     let _ = updater.ClearAll();
                     let _ = updater.Update();
                 }
@@ -386,14 +391,15 @@ mod native {
         Some(smtc)
     }
 
-    fn thumbnail_from_bytes(bytes: &[u8]) -> Option<RandomAccessStreamReference> {
-        let stream = InMemoryRandomAccessStream::new().ok()?;
-        let writer = DataWriter::CreateDataWriter(&stream).ok()?;
-        writer.WriteBytes(bytes).ok()?;
-        let _ = writer.StoreAsync().ok()?.join();
-        let _ = writer.DetachStream();
-        let _ = stream.Seek(0);
-        RandomAccessStreamReference::CreateFromStream(&stream).ok()
+    /// The picture file `bytes` in a memory stream of its own, made synchronously: nothing on the window's
+    /// thread waits on an async operation.
+    fn thumbnail_from_bytes(bytes: &[u8]) -> windows_core::Result<RandomAccessStreamReference> {
+        // SAFETY: the stream copies `bytes`; both calls take and return owned COM references.
+        let stream: IRandomAccessStream = unsafe {
+            let memory = SHCreateMemStream(Some(bytes)).ok_or_else(|| windows_core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY))?;
+            CreateRandomAccessStreamOverStream(&memory, BSOS_DEFAULT)?
+        };
+        RandomAccessStreamReference::CreateFromStream(&stream)
     }
 
     fn make_icon(glyph: Glyph) -> HICON {
@@ -474,6 +480,54 @@ mod native {
             }
         }
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode, ExifOrientationMode};
+        use windows::Storage::Streams::IRandomAccessStream;
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows_core::Interface;
+
+        use super::thumbnail_from_bytes;
+
+        /// The thumbnail of `file`, opened and decoded as the shell does: its size and straight RGBA.
+        fn drawn(file: &[u8]) -> windows_core::Result<(u32, u32, Vec<u8>)> {
+            let thumb = thumbnail_from_bytes(file)?;
+            let stream: IRandomAccessStream = thumb.OpenReadAsync()?.join()?.cast()?;
+            let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
+            let transform = BitmapTransform::new()?;
+            let pixels = decoder
+                .GetPixelDataTransformedAsync(BitmapPixelFormat::Rgba8, BitmapAlphaMode::Straight, &transform, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?
+                .join()?
+                .DetachPixelData()?;
+            Ok((decoder.PixelWidth()?, decoder.PixelHeight()?, pixels.to_vec()))
+        }
+
+        /// The kinds of cover the controls are handed ([`crate::DRAWS_WEBP`]) come out of the system's decoder
+        /// as their pictures, read twice as the shell may, on a window's STA thread as in the app.
+        #[test]
+        fn a_cover_of_each_kind_reads_back_as_its_picture() {
+            // SAFETY: the test's own thread, as the app's window thread.
+            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            // The file, Pillow's RGBA of it, and how far another decoder may land from it (mean, max).
+            let covers = [
+                ("jpeg", &include_bytes!("../../covers/testdata/photo.jpg")[..], &include_bytes!("../../covers/testdata/photo.jpg.rgba")[..], 2.0, 24),
+                ("png", &include_bytes!("../../covers/testdata/alpha.png")[..], &include_bytes!("../../covers/testdata/alpha.png.rgba")[..], 0.0, 0),
+            ];
+            for (name, file, want, mean, max) in covers {
+                for read in 0..2 {
+                    let (width, height, got) = drawn(file).unwrap_or_else(|e| panic!("{name}, read {read}: {e}"));
+                    assert_eq!((width, height, got.len()), (40, 30, want.len()), "{name}");
+                    let diffs = got.iter().zip(want).map(|(a, b)| a.abs_diff(*b));
+                    let (sum, top) = diffs.fold((0u64, 0u8), |(s, t), d| (s + d as u64, t.max(d)));
+                    let average = sum as f64 / want.len() as f64;
+                    assert!(average <= mean && top <= max, "{name}: mean {average:.2}, max {top}");
+                }
+            }
+            let (width, height, _) = drawn(include_bytes!("../../covers/testdata/photo.gif")).unwrap();
+            assert_eq!((width, height), (40, 30), "gif");
+        }
     }
 }
 

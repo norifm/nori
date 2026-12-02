@@ -285,36 +285,66 @@ pub(crate) struct Media {
 #[cfg(feature = "desktop")]
 impl Media {
     pub(crate) fn new(mpris: Arc<nori_mpris::Mpris>, covers: Option<Arc<nori_covers::loader::Loader>>, core: Arc<nori_core::Core>) -> Media {
-        let cover = NowCover::new(covers, core, Arc::downgrade(&mpris));
-        Media { mpris, seen: Mutex::default(), cover }
+        let read = covers.map(|covers| {
+            Arc::new(move |id: &str| {
+                let url = core.cover_address(id.to_string(), nori_core::covers::cover_rendition(NOW_COVER_PX))?;
+                read_cover(&covers, &url)
+            }) as Arc<ReadCover>
+        });
+        let media = Arc::downgrade(&mpris);
+        let told = Arc::new(move || {
+            if let Some(m) = media.upgrade() {
+                m.changed();
+            }
+        });
+        Media { mpris, seen: Mutex::default(), cover: NowCover::new(read, told) }
     }
 }
 
-/// The cover of the song the media controls show: its file for macOS's Now Playing to draw, and for MPRIS
-/// where the cover cache keeps it, never the signed server address.
+/// Reads cover `id`: its bytes, and its file in the cover cache where the cache keeps it.
+#[cfg(feature = "desktop")]
+type ReadCover = dyn Fn(&str) -> Option<(Vec<u8>, Option<std::path::PathBuf>)> + Send + Sync;
+
+/// The cover of the song the media controls show: its bytes where they draw them, and its file where the
+/// cover cache keeps it, for MPRIS, never the signed server address. One worker reads and converts the
+/// covers, one at a time, and only the one wanted now.
 #[cfg(feature = "desktop")]
 pub(crate) struct NowCover {
-    covers: Option<Arc<nori_covers::loader::Loader>>,
-    core: Arc<nori_core::Core>,
-    /// Told when the file is read.
-    media: Weak<nori_mpris::Mpris>,
-    shown: Arc<Mutex<CoverShown>>,
+    /// None without a cover cache.
+    read: Option<Arc<ReadCover>>,
+    /// Tells the media controls a cover is in.
+    told: Arc<dyn Fn() + Send + Sync>,
+    shared: Arc<CoverShared>,
+    /// The worker, started at the first cover asked for.
+    worker: std::sync::Once,
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Default)]
+struct CoverShared {
+    shown: Mutex<CoverShown>,
+    /// Signalled when `next` is filled or the cover is closed.
+    asked: parking_lot::Condvar,
 }
 
 /// The cover the media controls show.
 #[cfg(feature = "desktop")]
 #[derive(Default)]
 struct CoverShown {
-    id: String,
+    /// The cover wanted now; none while nothing with a cover plays.
+    wanted: Option<String>,
     /// Its file, once read.
     file: Option<CoverFile>,
+    /// The cover for the worker to read next: the latest one asked for while it read another.
+    next: Option<String>,
+    closed: bool,
 }
 
 /// A cover read for the media controls.
 #[cfg(feature = "desktop")]
 #[derive(Clone)]
 pub(crate) struct CoverFile {
-    /// Its bytes, kept only where Now Playing draws them (macOS).
+    /// Its bytes as the controls draw them ([`art`]); none where they take the file.
     pub(crate) bytes: Option<Arc<[u8]>>,
     /// Its file in the cover cache; none for a cover the cache does not keep (a provider's).
     pub(crate) path: Option<std::path::PathBuf>,
@@ -322,46 +352,109 @@ pub(crate) struct CoverFile {
 
 #[cfg(feature = "desktop")]
 impl NowCover {
-    fn new(covers: Option<Arc<nori_covers::loader::Loader>>, core: Arc<nori_core::Core>, media: Weak<nori_mpris::Mpris>) -> NowCover {
-        NowCover { covers, core, media, shown: Arc::default() }
+    fn new(read: Option<Arc<ReadCover>>, told: Arc<dyn Fn() + Send + Sync>) -> NowCover {
+        NowCover { read, told, shared: Arc::default(), worker: std::sync::Once::new() }
     }
 
-    /// Cover `id`'s file once read; asked for another cover, it is read on a thread of its own and the
-    /// media controls are told when it is in.
-    pub(crate) fn of(&self, id: &str) -> Option<CoverFile> {
-        let covers = self.covers.clone()?;
-        let mut shown = self.shown.lock();
-        if shown.id == id {
+    /// Cover `id`'s file once read, `id` being the cover wanted now (none: no cover is); asked for another
+    /// cover, the worker reads it next and the media controls are told when it is in.
+    pub(crate) fn of(&self, id: Option<&str>) -> Option<CoverFile> {
+        let read = self.read.as_ref()?;
+        let mut shown = self.shared.shown.lock();
+        if shown.wanted.as_deref() == id {
             return shown.file.clone();
         }
-        *shown = CoverShown { id: id.to_string(), file: None };
-        let url = self.core.cover_address(id.to_string(), nori_core::covers::cover_rendition(NOW_COVER_PX))?;
-        let (slot, media, id) = (self.shown.clone(), self.media.clone(), id.to_string());
-        crate::spawn("nori-now-cover", move || {
-            let Some(file) = read_cover(&covers, &url) else { return };
-            {
-                let mut shown = slot.lock();
-                if shown.id != id {
-                    return;
-                }
-                shown.file = Some(file);
-            }
-            if let Some(m) = media.upgrade() {
-                m.changed();
-            }
-        });
+        shown.wanted = id.map(str::to_string);
+        shown.file = None;
+        shown.next = shown.wanted.clone();
+        if shown.next.is_some() {
+            self.worker.call_once(|| {
+                let (shared, read, told) = (self.shared.clone(), read.clone(), self.told.clone());
+                crate::spawn("nori-now-cover", move || read_covers(&shared, &*read, &*told));
+            });
+            self.shared.asked.notify_one();
+        }
         None
     }
 }
 
-/// Reads the cover at `url` on this thread, fetching it into the cover cache if it is not there.
 #[cfg(feature = "desktop")]
-fn read_cover(covers: &nori_covers::loader::Loader, url: &str) -> Option<CoverFile> {
+impl Drop for NowCover {
+    fn drop(&mut self) {
+        self.shared.shown.lock().closed = true;
+        self.shared.asked.notify_one();
+    }
+}
+
+/// The worker: reads each cover asked for, converts it for the controls, and keeps it if it is still the
+/// one wanted; a cover no longer wanted is dropped as soon as that is known.
+#[cfg(feature = "desktop")]
+fn read_covers(shared: &CoverShared, read: &ReadCover, told: &(dyn Fn() + Send + Sync)) {
+    let still_wanted = |id: &str| shared.shown.lock().wanted.as_deref() == Some(id);
+    loop {
+        let id = {
+            let mut shown = shared.shown.lock();
+            loop {
+                if shown.closed {
+                    return;
+                }
+                if let Some(id) = shown.next.take() {
+                    break id;
+                }
+                shared.asked.wait(&mut shown);
+            }
+        };
+        let Some((file, path)) = read(&id) else { continue };
+        if !still_wanted(&id) {
+            continue;
+        }
+        let file = CoverFile { bytes: art(file, nori_mpris::DRAWS_ART, nori_mpris::DRAWS_WEBP), path };
+        {
+            let mut shown = shared.shown.lock();
+            if shown.wanted.as_deref() != Some(id.as_str()) {
+                continue;
+            }
+            shown.file = Some(file);
+            // Asked for again while it was read: it is in.
+            if shown.next.as_deref() == Some(id.as_str()) {
+                shown.next = None;
+            }
+        }
+        told();
+    }
+}
+
+/// Reads the cover at `url` on this thread, fetching it into the cover cache if it is not there: its
+/// bytes, and its file in the cache where the cache keeps it.
+#[cfg(feature = "desktop")]
+fn read_cover(covers: &nori_covers::loader::Loader, url: &str) -> Option<(Vec<u8>, Option<std::path::PathBuf>)> {
     let mut file = Vec::new();
     covers.read(url, &mut file).ok()?;
     let key = covers.key(url);
     let path = covers.disk().filter(|d| d.contains(key)).map(|d| d.path(key));
-    Some(CoverFile { bytes: cfg!(target_os = "macos").then(|| file.into()), path })
+    Some((file, path))
+}
+
+/// The cover `file` as the system's controls draw it: none where they take its path (`draws_art`), and
+/// where they draw no WebP (`draws_webp`), a WebP one as a PNG of at most [`NOW_COVER_PX`] a side.
+#[cfg(feature = "desktop")]
+fn art(file: Vec<u8>, draws_art: bool, draws_webp: bool) -> Option<Arc<[u8]>> {
+    if !draws_art {
+        return None;
+    }
+    if draws_webp || nori_covers::format(&file) != Some(nori_covers::Format::WebP) {
+        return Some(file.into());
+    }
+    let header = nori_covers::header(&file).ok()?;
+    let scale = (NOW_COVER_PX as f64 / header.width.max(header.height) as f64).min(1.0);
+    let side = |pixels: usize| ((pixels as f64 * scale).round() as usize).max(1);
+    let (width, height) = (side(header.width), side(header.height));
+    let rgba = nori_covers::Decoder::new().decode(&file, width, height, nori_covers::Alpha::Straight).ok()?;
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.write_header().ok()?.write_image_data(&rgba).ok()?;
+    Some(png.into())
 }
 
 /// Now Playing's cover size, in pixels.
@@ -496,14 +589,152 @@ pub(crate) mod tests {
         let dir = nori_testdir::TempDir::new("host-now-cover");
         let covers = nori_covers::loader::Loader::new(nori_covers::loader::Config::new(dir.path()), nori_core::covers::CoverNet::over(Arc::new(Png)));
         let url = "http://music.example/rest/getCoverArt?u=ann&t=token123&s=salt456&id=al-1&size=600";
-        let path = read_cover(&covers, url).unwrap().path.unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), PNG);
+        let (file, path) = read_cover(&covers, url).unwrap();
+        let path = path.unwrap();
+        assert_eq!((file.as_slice(), std::fs::read(&path).unwrap().as_slice()), (PNG, PNG));
         let name = path.to_string_lossy();
         assert!(!name.contains("token123") && !name.contains("salt456") && !name.contains("ann"), "{name}");
         assert!(path.starts_with(dir.path()));
 
         let provider = "http://music.example/rest/getCoverArt?u=ann&t=token123&s=salt456&id=ext-deezer-song-1&size=600";
-        assert!(read_cover(&covers, provider).unwrap().path.is_none());
+        assert!(read_cover(&covers, provider).unwrap().1.is_none());
+    }
+
+    /// A cover reader each read of which says which cover it reads and waits to be let go; and the
+    /// controls' word that a cover is in.
+    #[cfg(feature = "desktop")]
+    struct HeldReads {
+        cover: NowCover,
+        reading: std::sync::mpsc::Receiver<String>,
+        go: std::sync::mpsc::SyncSender<()>,
+        told: std::sync::mpsc::Receiver<()>,
+    }
+
+    #[cfg(feature = "desktop")]
+    impl HeldReads {
+        fn new() -> HeldReads {
+            let (reads, reading) = std::sync::mpsc::channel();
+            let (go, gone) = std::sync::mpsc::sync_channel(0);
+            let (tell, told) = std::sync::mpsc::channel();
+            let (reads, gone, tell) = (Mutex::new(reads), Mutex::new(gone), Mutex::new(tell));
+            let read = Arc::new(move |id: &str| {
+                reads.lock().send(id.to_string()).unwrap();
+                gone.lock().recv().ok()?;
+                Some((id.as_bytes().to_vec(), Some(std::path::PathBuf::from(id))))
+            });
+            let cover = NowCover::new(Some(read), Arc::new(move || tell.lock().send(()).unwrap()));
+            HeldReads { cover, reading, go, told }
+        }
+
+        /// The cover read now.
+        fn read(&self) -> String {
+            self.reading.recv_timeout(std::time::Duration::from_secs(5)).expect("a cover is read")
+        }
+
+        fn shown(&self, id: &str) -> Option<std::path::PathBuf> {
+            self.cover.of(Some(id)).and_then(|f| f.path)
+        }
+    }
+
+    /// Covers asked for while another is read wait, the latest only; the one read meanwhile, no longer
+    /// wanted, is dropped, and the wanted one is shown.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn covers_are_read_one_at_a_time_the_latest_only() {
+        let held = HeldReads::new();
+        assert!(held.cover.of(Some("A")).is_none());
+        assert_eq!(held.read(), "A");
+        assert!(held.cover.of(Some("B")).is_none());
+        assert!(held.cover.of(Some("C")).is_none());
+        held.go.send(()).unwrap();
+        assert_eq!(held.read(), "C", "B, skipped past while A was read, is never read");
+        assert!(held.told.try_recv().is_err(), "A, no longer wanted, is dropped");
+        held.go.send(()).unwrap();
+        held.told.recv_timeout(std::time::Duration::from_secs(5)).expect("C is in");
+        assert_eq!(held.shown("C"), Some("C".into()));
+        assert!(held.reading.try_recv().is_err() && held.told.try_recv().is_err());
+    }
+
+    /// A cover read while the song moves on to one without a cover, or playback stops, is dropped.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_cover_no_longer_wanted_is_dropped() {
+        let held = HeldReads::new();
+        held.cover.of(Some("A"));
+        assert_eq!(held.read(), "A");
+        held.cover.of(None);
+        held.go.send(()).unwrap();
+        held.cover.of(Some("D"));
+        assert_eq!(held.read(), "D");
+        held.go.send(()).unwrap();
+        held.told.recv_timeout(std::time::Duration::from_secs(5)).expect("D is in");
+        assert!(held.told.try_recv().is_err(), "one cover came in, D: A was dropped");
+        assert_eq!(held.shown("D"), Some("D".into()));
+    }
+
+    #[cfg(feature = "desktop")]
+    const WEBP: &[u8] = include_bytes!("../../covers/testdata/photo.webp");
+
+    #[cfg(feature = "desktop")]
+    fn rgba(file: &[u8], width: usize, height: usize) -> Vec<u8> {
+        nori_covers::Decoder::new().decode(file, width, height, nori_covers::Alpha::Straight).unwrap()
+    }
+
+    /// Controls that take the file get no bytes; controls that draw no WebP get a WebP cover as a PNG of
+    /// the same picture, at most the controls' size a side; any other cover, and every cover where they
+    /// draw WebP, comes as it is.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_controls_get_a_cover_they_draw() {
+        let (webp, jpeg) = (WEBP.to_vec(), include_bytes!("../../covers/testdata/photo.jpg").to_vec());
+        assert_eq!(art(webp.clone(), false, false), None);
+        assert_eq!(art(webp.clone(), true, true).as_deref(), Some(webp.as_slice()));
+        assert_eq!(art(jpeg.clone(), true, false).as_deref(), Some(jpeg.as_slice()));
+        let png = art(webp.clone(), true, false).unwrap();
+        assert_eq!(nori_covers::format(&png), Some(nori_covers::Format::Png));
+        assert_eq!(rgba(&png, 40, 30), rgba(&webp, 40, 30));
+
+        let (width, height) = (NOW_COVER_PX as usize * 2, NOW_COVER_PX as usize);
+        let mut large = Vec::new();
+        image_webp::WebPEncoder::new(&mut large).encode(&vec![128; width * height * 4], width as u32, height as u32, image_webp::ColorType::Rgba8).unwrap();
+        let header = nori_covers::header(&art(large, true, false).unwrap()).unwrap();
+        assert_eq!((header.format, header.width, header.height), (nori_covers::Format::Png, width / 2, height / 2));
+    }
+
+    /// This system's controls get the cover in a form they draw: SMTC a WebP one as a PNG its decoder
+    /// reads, Now Playing the file, MPRIS no bytes (it takes the path).
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_system_gets_the_cover_it_draws() {
+        let webp = WEBP.to_vec();
+        let art = art(webp.clone(), nori_mpris::DRAWS_ART, nori_mpris::DRAWS_WEBP);
+        #[cfg(target_os = "linux")]
+        assert_eq!(art, None);
+        #[cfg(target_os = "macos")]
+        assert_eq!(art.as_deref(), Some(webp.as_slice()));
+        #[cfg(target_os = "windows")]
+        assert_eq!(windows_decoded(&art.expect("SMTC draws the cover's bytes")), (40, 30, rgba(&webp, 40, 30)));
+    }
+
+    /// `file` read by Windows' own decoder, as the shell reads SMTC's thumbnail: its size and RGBA.
+    #[cfg(all(feature = "desktop", target_os = "windows"))]
+    fn windows_decoded(file: &[u8]) -> (u32, u32, Vec<u8>) {
+        use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode, ExifOrientationMode};
+        use windows::Storage::Streams::IRandomAccessStream;
+        use windows::Win32::System::WinRT::{CreateRandomAccessStreamOverStream, BSOS_DEFAULT};
+        use windows::Win32::UI::Shell::SHCreateMemStream;
+
+        // SAFETY: the stream copies `file`; both calls take and return owned COM references.
+        let stream: IRandomAccessStream = unsafe { CreateRandomAccessStreamOverStream(&SHCreateMemStream(Some(file)).unwrap(), BSOS_DEFAULT).unwrap() };
+        let decoder = BitmapDecoder::CreateAsync(&stream).unwrap().join().unwrap();
+        let pixels = decoder
+            .GetPixelDataTransformedAsync(BitmapPixelFormat::Rgba8, BitmapAlphaMode::Straight, &BitmapTransform::new().unwrap(), ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)
+            .unwrap()
+            .join()
+            .unwrap()
+            .DetachPixelData()
+            .unwrap();
+        (decoder.PixelWidth().unwrap(), decoder.PixelHeight().unwrap(), pixels.to_vec())
     }
 
     #[test]
