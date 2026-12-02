@@ -43,6 +43,13 @@ fn fixture_paged(dir: &nori_testdir::TempDir, page_size: u32) -> String {
     path
 }
 
+/// Held by each test: SQLite's damage log is the process's, so damage one test meets marks the files
+/// of every other running beside it.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ALONE.lock().unwrap_or_else(|failed| failed.into_inner())
+}
+
 fn texts(c: &Connection, sql: &str) -> BTreeSet<String> {
     c.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
 }
@@ -85,6 +92,7 @@ fn aside(dir: &nori_testdir::TempDir) -> Vec<String> {
 
 #[test]
 fn a_sound_database_opens_as_it_is() {
+    let _alone = alone();
     let dir = nori_testdir::TempDir::new("repair-sound");
     let path = fixture(&dir);
     let ready = ready(&path, &Disk::default()).unwrap();
@@ -95,6 +103,7 @@ fn a_sound_database_opens_as_it_is() {
 /// Whatever the page size: the browser's SQLite writes pages of 8192 bytes.
 #[test]
 fn a_garbage_header_loses_nothing() {
+    let _alone = alone();
     for page_size in [4096, 8192] {
         let dir = nori_testdir::TempDir::new("repair-header");
         let path = fixture_paged(&dir, page_size);
@@ -116,6 +125,7 @@ fn a_garbage_header_loses_nothing() {
 
 #[test]
 fn a_damaged_page_loses_only_its_rows() {
+    let _alone = alone();
     let dir = nori_testdir::TempDir::new("repair-page");
     let path = fixture(&dir);
     let pages = leaves(&path, "downloads");
@@ -135,6 +145,7 @@ fn a_damaged_page_loses_only_its_rows() {
 
 #[test]
 fn a_cut_off_file_keeps_what_came_before_the_cut() {
+    let _alone = alone();
     let dir = nori_testdir::TempDir::new("repair-cut");
     let path = fixture(&dir);
     // The plays were written last; the cut takes the end of them.
@@ -149,6 +160,7 @@ fn a_cut_off_file_keeps_what_came_before_the_cut() {
 
 #[test]
 fn rows_still_in_the_log_come_back() {
+    let _alone = alone();
     let dir = nori_testdir::TempDir::new("repair-log");
     let path = fixture(&dir);
     let copy = dir.join("copy.db").to_string_lossy().into_owned();
@@ -169,6 +181,7 @@ fn rows_still_in_the_log_come_back() {
 
 #[test]
 fn a_lost_log_leaves_the_file_as_last_checkpointed() {
+    let _alone = alone();
     let dir = nori_testdir::TempDir::new("repair-no-log");
     let path = fixture(&dir);
     let copy = dir.join("copy.db").to_string_lossy().into_owned();
@@ -184,6 +197,7 @@ fn a_lost_log_leaves_the_file_as_last_checkpointed() {
 
 #[test]
 fn damage_met_later_is_repaired_at_the_next_open() {
+    let _alone = alone();
     let dir = nori_testdir::TempDir::new("repair-later");
     let path = fixture(&dir);
     let pages = leaves(&path, "plays");
@@ -204,6 +218,7 @@ fn damage_met_later_is_repaired_at_the_next_open() {
 #[cfg(unix)]
 #[test]
 fn a_repair_that_cannot_be_written_is_kept_in_memory() {
+    let _alone = alone();
     use std::os::unix::fs::PermissionsExt;
     let dir = nori_testdir::TempDir::new("repair-readonly");
     let path = fixture(&dir);
@@ -261,6 +276,7 @@ impl Files for Storage {
 
 #[test]
 fn only_the_newest_damaged_copy_stays_where_the_user_cannot_reach_them() {
+    let _alone = alone();
     for (files, copies) in [(Storage::new(true), 2), (Storage::new(false), 1)] {
         let dir = nori_testdir::TempDir::new("repair-copies");
         let path = fixture(&dir);
@@ -277,6 +293,7 @@ fn only_the_newest_damaged_copy_stays_where_the_user_cannot_reach_them() {
 
 #[test]
 fn a_file_held_open_is_repaired_once_closed() {
+    let _alone = alone();
     let dir = nori_testdir::TempDir::new("repair-held");
     let path = fixture(&dir);
     let pages = leaves(&path, "downloads");
@@ -291,10 +308,37 @@ fn a_file_held_open_is_repaired_once_closed() {
 }
 
 
+/// A second open of a file a read marked damaged, while the app holds it: nothing moves from under the
+/// connection, what it writes after is kept, and the open after it closes repairs the file.
+#[test]
+fn a_marked_file_held_open_stays_until_closed() {
+    let _alone = alone();
+    let dir = nori_testdir::TempDir::new("repair-marked-held");
+    let path = fixture(&dir);
+    let pages = leaves(&path, "plays");
+    drop(ready(&path, &Disk::default()).unwrap());
+    let writer = nori_db::open(&path, "s").unwrap();
+    scribble(&path, (pages[pages.len() / 2] - 1) * 4096, 4096);
+    assert!(writer.prepare("SELECT song_id FROM plays").unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().any(|r| r.is_err()));
+    assert!(std::path::Path::new(&format!("{path}-check")).exists(), "the read marked it");
+
+    let second = ready(&path, &Disk::default()).unwrap();
+    assert_eq!((second.path.as_str(), said(&second.connection)), (path.as_str(), None));
+    assert!(aside(&dir).is_empty(), "nothing moved");
+    writer.execute("INSERT INTO searches VALUES('s', 'written meanwhile', 1)", []).unwrap();
+    drop((writer, second));
+
+    let next = ready(&path, &Disk::default()).unwrap();
+    assert_eq!(said(&next.connection), Some(Repair { lost: vec![UserData::History], saved: true }));
+    assert_eq!(texts(&next.connection, "SELECT query FROM searches"), ["written meanwhile".to_string()].into());
+    assert_eq!(aside(&dir).len(), 1);
+}
+
 /// A record that says it is far larger than the file, its overflow pages a loop: read no further than
 /// the loop, and left out, the rows beside it kept.
 #[test]
 fn a_record_whose_overflow_pages_loop_is_left_out() {
+    let _alone = alone();
     const PAGE: u64 = 512;
     let dir = nori_testdir::TempDir::new("repair-loop");
     let path = dir.join("nori.db").to_string_lossy().into_owned();

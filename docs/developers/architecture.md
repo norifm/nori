@@ -94,11 +94,13 @@ A damaged file is repaired before anything else opens it (`crates/db/src/repair.
 A profile's `Core` that meets damage as it opens (its migrations, its saved mix board) has it repaired
 then (`Settings::repair_now`, `nori_db::repair::now`). The settings close their connection, the whole
 file is checked and rebuilt, and the settings open again on the new file with this run's values. A
-file is moved only while no connection holds it: a connection keeps writing to the file it opened,
-and the last one to close deletes the `-wal` by its name. `nori-db` counts each file's connections
-for this. While another connection holds it, as an older profile's core can during a switch, the core
-opens an in-memory copy of what reads, and the next start repairs the file. A read that meets damage
-later fails as any database error does, and the next start repairs the file.
+file is checked and moved only while no connection holds it, whichever of `ready` and `now` asks: a
+connection keeps writing to the file it opened, and the last one to close deletes the `-wal` by its
+name. `nori-db` counts each file's connections for this. While another connection holds it, as an
+older profile's core can during a switch, the core opens an in-memory copy of what reads, and the
+next start repairs the file. Settings opened a second time over a held file, as the iPod's Profiles
+screen opens them while music plays, get the file as it is. A read that meets damage later fails as
+any database error does, and the next start repairs the file.
 
 Where no file can be written, on a full disk or in a read-only folder, what reads is kept in an
 in-memory database for the run. `Settings::database` gives the cores its name. Nothing lasts past the

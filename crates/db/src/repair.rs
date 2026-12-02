@@ -5,7 +5,8 @@
 //!
 //! Damage is looked for where it costs little: the schema and the tables read as the app opens. A read
 //! that meets damage later marks the file (`<file>-check`), and the next open checks all of it. A
-//! profile's core that meets it as it opens has it repaired then ([`now`]).
+//! profile's core that meets it as it opens has it repaired then ([`now`]). Either way a file is
+//! repaired only while no connection holds it.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -171,24 +172,48 @@ pub struct Ready {
     pub path: String,
 }
 
-/// Opens the app database at `path` (empty: in memory), repairing it first if it is damaged.
+/// Opens the app database at `path` (empty: in memory), repairing it first if it is damaged. While a
+/// connection holds it, it opens as that connection has it, and is repaired once none does.
 pub fn ready(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
     if path.is_empty() {
         return Ok(Ready { connection: crate::open_app("")?, path: String::new() });
     }
-    settle(path, files, files.exists(&format!("{path}-check")))
+    let marked = files.exists(&format!("{path}-check"));
+    if let Some(ready) = unheld(path, files, marked)? {
+        return Ok(ready);
+    }
+    if marked {
+        alog::info("db: marked damaged, and held open: repaired at the next start");
+    }
+    match crate::open_app(path) {
+        Ok(connection) => Ok(Ready { connection, path: path.into() }),
+        Err(e) => {
+            alog::info(&format!("db: cannot open: {e}"));
+            unsaved(path, files)
+        }
+    }
 }
 
-/// Repairs the database at `path`, met damaged after it opened, while no connection holds it: a file
-/// moved from under a connection would keep that connection's writes, and the last connection to close
-/// deletes the log by its name, by then the new file's. None while one holds it.
+/// Repairs the database at `path`, met damaged after it opened, while no connection holds it. None
+/// while one holds it.
 pub fn now(path: &str, files: &dyn Files) -> rusqlite::Result<Option<Ready>> {
+    let repaired = unheld(path, files, true)?;
+    if repaired.is_none() {
+        alog::info("db: damaged, and held open: repaired at the next start");
+    }
+    Ok(repaired)
+}
+
+/// Opens the database at `path` once checked (`whole`: every page), repaired if it is damaged, while no
+/// connection holds it: a file moved from under a connection would keep that connection's writes, and
+/// the last connection to close deletes the log by its name, by then the new file's. None while one
+/// holds it.
+fn unheld(path: &str, files: &dyn Files, whole: bool) -> rusqlite::Result<Option<Ready>> {
     let _moving = held::moving();
     if held::open(path) {
-        alog::info("db: damaged, and held open: repaired at the next start");
         return Ok(None);
     }
-    settle(path, files, true).map(Some)
+    settle(path, files, whole).map(Some)
 }
 
 /// Opens the database at `path` once checked (`whole`: every page), repaired if it is damaged.
