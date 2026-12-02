@@ -507,7 +507,8 @@ fn device_output() -> Result<Box<dyn AudioOutput>, String> {
     }
 }
 
-/// Opens `profile` on `output`, finding nearby devices through `discovery`.
+/// Opens `profile` on `output`, finding nearby devices through `discovery`. Its settings' writes land
+/// only where something waits for them ([`nori_core::background::Writer::held`]).
 #[cfg(test)]
 pub(crate) fn start(
     dir: &Path,
@@ -516,9 +517,9 @@ pub(crate) fn start(
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
 ) -> Result<(), String> {
-    let queue = Arc::new(nori_core::queue::Session::new(
-        nori_core::settings_store::Settings::new(),
-    ));
+    let mut settings = nori_core::settings_store::Settings::default();
+    settings.writer = nori_core::background::Writer::held();
+    let queue = Arc::new(nori_core::queue::Session::new(Arc::new(settings)));
     queue
         .settings
         .open(&nori_host::db_path(dir))
@@ -642,9 +643,11 @@ pub(crate) fn with_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
     })
 }
 
-/// Saves the queue, stops playback and empties the slot.
+/// Saves the queue, stops playback and empties the slot, the settings' writes in the database first, as
+/// [`nori_ios_reopen`] has them: the next session reads them through settings of its own.
 #[cfg(test)]
 fn close() {
+    with_session(|s| s.core.session.settings.writer.flush());
     closing(|s| s.close());
 }
 
