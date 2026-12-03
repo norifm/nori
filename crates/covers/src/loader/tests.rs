@@ -40,6 +40,14 @@ pub(super) struct Rig {
     clock: Mutex<Clock>,
     armed: Condvar,
     started: Instant,
+    starts: Mutex<Starts>,
+}
+
+/// The loader's threads the system refuses (by name), and how many it refused.
+#[derive(Default)]
+struct Starts {
+    refusing: Option<&'static str>,
+    refused: usize,
 }
 
 #[derive(Default)]
@@ -59,7 +67,7 @@ struct Clock {
 
 impl Default for Rig {
     fn default() -> Rig {
-        Rig { points: Mutex::default(), passed: Condvar::new(), clock: Mutex::default(), armed: Condvar::new(), started: Instant::now() }
+        Rig { points: Mutex::default(), passed: Condvar::new(), clock: Mutex::default(), armed: Condvar::new(), started: Instant::now(), starts: Mutex::default() }
     }
 }
 
@@ -72,6 +80,23 @@ impl Rig {
         while p.held == Some(point) {
             self.passed.wait(&mut p);
         }
+    }
+
+    /// The loader's thread start: refused while the test refuses threads of that name.
+    pub(super) fn start(&self, name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+        let mut starts = self.starts.lock();
+        if starts.refusing == Some(name) {
+            starts.refused += 1;
+            return false;
+        }
+        super::start(name, f)
+    }
+
+    /// Sets which threads are refused; how many were refused so far.
+    fn refuse(&self, refusing: Option<&'static str>) -> usize {
+        let mut starts = self.starts.lock();
+        starts.refusing = refusing;
+        starts.refused
     }
 
     pub(super) fn now(&self) -> Instant {
@@ -194,6 +219,10 @@ fn until_timers_seen<P: Paint>(loader: &Loader<P>) {
         assert!(!rig.armed.wait_until(&mut c, deadline).timed_out(), "a worker never saw its idle time up");
     }
 }
+
+/// The loader's threads.
+const WORKER: &str = "nori-covers";
+const FETCH: &str = "nori-covers-fetch";
 
 const PHOTO: &str = "http://s/rest/getCoverArt.view?u=a&t=b&s=c&id=al-1&size=320";
 
@@ -1145,4 +1174,81 @@ fn a_kept_cover_does_not_wait_behind_fetches() {
     server.release();
     assert_eq!(got, Ok(Ok(16)));
     drop(asked);
+}
+
+/// A worker that can't start a second one for the cover queued behind the one it took serves both.
+#[test]
+fn a_worker_refused_help_serves_the_covers_itself() {
+    let d = dir("refused-help");
+    let loader = Loader::with_paint(Config { memory_bytes: 0, ..config(Some(d.to_path_buf()), 2) }, CoverNet::over(Server::new(200)), Threads::new(Arc::default(), Arc::default()));
+    let rig = &loader.inner.test;
+    // Kept on disk: no fetch thread hands them back, so the worker's call for help is the one start.
+    loader.load("http://s/a", 8, 8).unwrap();
+    loader.load("http://s/b", 8, 8).unwrap();
+    let (in_callback, release) = (mpsc::channel(), mpsc::channel::<()>());
+    let (entered, go) = (in_callback.0, release.1);
+    let _first = loader.request("http://s/first", 8, 8, move |_| {
+        entered.send(()).unwrap();
+        go.recv().unwrap();
+    });
+    in_callback.1.recv_timeout(STUCK).expect("the first cover");
+    // Queued while the one worker hands out its cover: it takes one and asks for help with the other.
+    let (tx, rx) = mpsc::channel();
+    let ask = |url: &str| {
+        let tx = tx.clone();
+        loader.request(url, 8, 8, move |r| tx.send(r.is_ok()).unwrap())
+    };
+    let _waiting = [ask("http://s/a"), ask("http://s/b")];
+    rig.refuse(Some(WORKER));
+    release.0.send(()).unwrap();
+    assert_eq!([rx.recv_timeout(STUCK), rx.recv_timeout(STUCK)], [Ok(true), Ok(true)], "both covers answered");
+    assert_eq!(rig.refuse(None), 1, "help was asked for");
+}
+
+/// A cover no thread can take is answered at once, and the loader works once threads start again: no
+/// count is left behind for a thread that never ran.
+#[test]
+fn a_refused_thread_fails_its_cover_and_counts_nothing() {
+    // Where the start is refused: the worker for a request, the fetch thread a worker hands it to, or the
+    // worker a fetch thread hands the fetched file to.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Refused {
+        Worker,
+        Fetch,
+        Decode,
+    }
+    for refused in [Refused::Worker, Refused::Fetch, Refused::Decode] {
+        let server = Server::new(200);
+        let loader = Loader::with_paint(Config { memory_bytes: 0, fetches: 1, ..config(None, 1) }, CoverNet::over(server.clone()), Threads::new(Arc::default(), Arc::default()));
+        let rig = &loader.inner.test;
+        let (tx, rx) = mpsc::channel();
+        let ask = |url: &str| {
+            let tx = tx.clone();
+            loader.request(url, 8, 8, move |r| tx.send(r.map(drop)).unwrap())
+        };
+        match refused {
+            Refused::Worker => {
+                rig.refuse(Some(WORKER));
+            }
+            Refused::Fetch => {
+                rig.refuse(Some(FETCH));
+            }
+            // Hidden, the worker leaves once it handed the cover over; the fetch thread then needs a new one.
+            Refused::Decode => {
+                loader.show(false);
+                server.hold();
+            }
+        }
+        let _first = ask("http://s/first");
+        if refused == Refused::Decode {
+            rig.until(Point::Leaving, 1);
+            rig.refuse(Some(WORKER));
+            server.release();
+        }
+        assert_eq!(rx.recv_timeout(STUCK), Ok(Err(Error::NoThread)), "{refused:?}: the cover answered");
+        assert!(rig.refuse(None) > 0, "{refused:?}: a start was refused");
+        loader.show(true);
+        let _second = ask("http://s/second");
+        assert_eq!(rx.recv_timeout(STUCK), Ok(Ok(())), "{refused:?}: the next cover fetched and painted");
+    }
 }

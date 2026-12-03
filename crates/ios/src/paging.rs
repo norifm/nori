@@ -54,6 +54,11 @@ pub(crate) fn first(token: u64, start: From) {
     }
 }
 
+/// Whether list `token` is read a page at a time: its next page may still come.
+pub(crate) fn reads(token: u64) -> bool {
+    paged().iter().any(|(t, _)| *t == token)
+}
+
 fn with<T>(token: u64, f: impl FnOnce(&mut Paged<From>) -> T) -> Option<T> {
     paged().iter_mut().find(|(t, _)| *t == token).map(|(_, p)| f(p))
 }

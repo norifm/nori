@@ -27,7 +27,7 @@ pub(crate) static COVER: Class = Class {
         native!(c"seekPaceHold", c"(JFJJ)V", seek_pace_hold),
         native!(c"seekPaceStep", c"(JJJFFF)I", seek_pace_step),
         native!(c"transportGlyph", c"(ZZZ)I", transport_glyph),
-        native!(c"heroButtons", c"(ZZZZZZ)I", hero_buttons),
+        native!(c"heroButtons", c"(ZZZZZ)I", hero_buttons),
         native!(c"plain", c"([I[I)V", plain),
         native!(c"accented", c"([III[I)V", accented),
         native!(c"dyed", c"([I[IZ[ILandroid/graphics/Bitmap;)I", dyed),
@@ -303,9 +303,9 @@ extern "system" fn transport_glyph(playing: jboolean, buffering: jboolean, waite
 }
 
 /// `pages::hero_buttons`, packed by `HeroButtons::pack`.
-extern "system" fn hero_buttons(here: jboolean, shuffle: jboolean, playing: jboolean, buffering: jboolean, can_play: jboolean, can_shuffle: jboolean) -> jint {
+extern "system" fn hero_buttons(here: jboolean, playing: jboolean, buffering: jboolean, can_play: jboolean, can_shuffle: jboolean) -> jint {
     nori_core::door::door_or(0, || {
-        nori_core::pages::hero_buttons(here != 0, shuffle != 0, playing != 0, buffering != 0, can_play != 0, can_shuffle != 0).pack()
+        nori_core::pages::hero_buttons(here != 0, playing != 0, buffering != 0, can_play != 0, can_shuffle != 0).pack()
     })
 }
 

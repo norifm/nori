@@ -839,6 +839,16 @@ pub fn quality(s: &Song) -> Option<String> {
     numbers::quality(&s.suffix, s.bit_depth, s.sampling_rate, s.bit_rate)
 }
 
+/// The song waits for the server, which playback keeps asking.
+pub fn waiting_for_server() -> &'static str {
+    tr("Waiting for the server…")
+}
+
+/// The server dropped: the queue goes on with the songs downloaded.
+pub fn bridging() -> &'static str {
+    tr("Playing downloads until you’re online")
+}
+
 pub fn playback_error(kind: nori_core::model::PlaybackError) -> &'static str {
     use nori_core::model::PlaybackError as E;
     match kind {

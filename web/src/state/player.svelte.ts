@@ -307,6 +307,9 @@ class Player {
       if (s.kind === "playbackError") {
         ui.say(W.playbackFailed(s.error));
         void this.refresh().catch(unlessElsewhere);
+      } else if (s.kind === "waiting") {
+        ui.say(W.waitingForServer);
+        void this.refresh().catch(unlessElsewhere);
       } else if (s.kind === "engine" || s.kind === "remote" || s.kind === "starred") void this.refresh().catch(unlessElsewhere);
       else if (s.kind === "lyrics") {
         const now = s as unknown as LyricsNow;

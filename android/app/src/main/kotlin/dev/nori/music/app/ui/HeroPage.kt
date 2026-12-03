@@ -153,8 +153,8 @@ fun HeroPage(
     // when a new queue is set (the core's origin generation), not on every change of the player's state.
     val here = remember(queue, playerState.origin) { queue != null && player.playsFrom(queue) }
     // The core's answer (`pages::hero_buttons`) over JNI, one int, on every play and pause.
-    val bits = remember(here, playerState.shuffle, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null) {
-        CoverLook.heroButtons(here, playerState.shuffle, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null)
+    val bits = remember(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null) {
+        CoverLook.heroButtons(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null)
     }
     val pausing = bits and 4 != 0
     val buttons = remember(bits) {

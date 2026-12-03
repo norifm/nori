@@ -209,6 +209,8 @@ pub enum Data {
     Home(HomePart),
     Page(PageGot),
     Downloads(Box<nori_host::pages::Downloads>, Vec<Option<nori_core::transfers::DownloadFailure>>),
+    /// What is on its way, and why each failed song failed.
+    DownloadProgress(Box<nori_core::transfers::DownloadSections>, Vec<Option<nori_core::transfers::DownloadFailure>>),
 }
 
 /// Desktop-only settings, stored as app values in the database.
@@ -279,6 +281,10 @@ impl Session {
                         PageGot::Downloads(d) => {
                             let failures = core.download_failures(d.sections.failed.iter().map(nori_core::Keyed::key).collect());
                             Data::Downloads(d, failures)
+                        }
+                        PageGot::DownloadProgress(s) => {
+                            let failures = core.download_failures(s.failed.iter().map(nori_core::Keyed::key).collect());
+                            Data::DownloadProgress(s, failures)
                         }
                         other => Data::Page(other),
                     });

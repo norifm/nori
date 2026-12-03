@@ -2478,8 +2478,14 @@ impl App {
             // Another device playing shows its own volume.
             Msg::Volume(v) if self.devices.active.is_none() => self.volume = v,
             Msg::Volume(_) => self.dirty = false,
-            // The seals are read again as the page is drawn.
-            Msg::Starred => {}
+            // The seals are read again as the page is drawn; Favorites lists what is liked now, read again in
+            // place (the list and the cursor stay while it comes), or once it is shown again.
+            Msg::Starred if self.view == View::Favorites && self.library.favorites.ready().is_some() => self.cmds.push(Cmd::Load(Req::Favorites)),
+            Msg::Starred => {
+                if !matches!(self.library.favorites, Load::Loading) {
+                    self.library.favorites = Load::Idle;
+                }
+            }
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);
                 self.overlay = Some(Overlay::Confirm { link: None, title, lines, yes: crate::text::ANALYZE.into(), cmd: Box::new(Cmd::AnalyseDownloads) });
@@ -2628,8 +2634,10 @@ impl App {
             Event::Title(t) => self.say(format!("On air: {t}"), false),
             Event::Mixing(on) => self.now.mixing = on,
             Event::MixOut(m) => self.now.mix_out = m,
+            Event::Waiting(true) => self.say(crate::text::waiting_for_server(), true),
+            // Why playback stopped is the error before it, kept on screen; bridging shows with the queue.
             // How a jam's host is followed is the core's jam controls' to show.
-            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(_) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
+            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
         }
     }
 
@@ -2811,19 +2819,18 @@ impl App {
             (Req::Stats { .. }, Err(e)) => self.stats.page = Load::Failed(e),
             (Req::DownloadsSize, Ok(Data::DownloadsSize(bytes))) => self.library.downloads_bytes = Some(bytes),
             (Req::DownloadsSize, Err(_)) => self.dirty = false,
-            (Req::Downloads, Ok(Data::Downloads(d))) => {
+            (Req::Downloads | Req::DownloadProgress { .. }, Ok(Data::Downloads(d))) => {
                 self.downloads_at = d.refresh_at();
                 self.downloads = Load::Ready(d);
             }
-            (Req::DownloadProgress, Ok(Data::DownloadProgress(s, failures))) => match &mut self.downloads {
-                Load::Ready(d) if d.finished == s.finished.len() => {
+            (Req::DownloadProgress { .. }, Ok(Data::DownloadProgress(s, failures))) => {
+                if let Load::Ready(d) = &mut self.downloads {
                     let s = *s;
                     (d.active, d.queued, d.failed, d.failures) = (s.active, s.queued, s.failed, failures);
                     self.downloads_at = d.refresh_at();
                 }
-                _ => self.cmds.push(Cmd::Load(Req::Downloads)),
-            },
-            (Req::Downloads | Req::DownloadProgress, Err(e)) => self.downloads = Load::Failed(e),
+            }
+            (Req::Downloads | Req::DownloadProgress { .. }, Err(e)) => self.downloads = Load::Failed(e),
             (Req::Work, Ok(Data::Work(w))) => {
                 self.work_at = w.is_some().then(|| Instant::now() + WORK_EVERY);
                 self.work = w;
@@ -2961,7 +2968,8 @@ impl App {
         if self.downloads_at.is_some_and(|t| t <= now) {
             self.downloads_at = None;
             if self.view == View::Downloads {
-                self.cmds.push(Cmd::Load(Req::DownloadProgress));
+                let ask = self.downloads.ready().map_or(Req::Downloads, |d| Req::DownloadProgress { finished: d.finished });
+                self.cmds.push(Cmd::Load(ask));
             }
         }
     }
@@ -4265,7 +4273,8 @@ impl App {
         self.sought(to, now);
     }
 
-    /// Seeks to `to`, shown at once from `at` (the engine's status says it from the seek on).
+    /// Seeks to `to`, shown at once from `at`, when the seek is sent (the engine's status says it from the
+    /// seek on).
     fn sought(&mut self, to: i64, at: Instant) {
         self.now.position_ms = to;
         self.now.at = at;
@@ -4275,6 +4284,14 @@ impl App {
     /// Takes the engine's status.
     pub fn follow_now(&mut self, n: Now) {
         self.now = n;
+    }
+
+    /// Takes the queue as it stands; once the server dropped and it went on with the downloads, says so.
+    pub fn queue_now(&mut self, q: PlaylistView) {
+        if q.bridging && !self.queue.as_ref().is_some_and(|old| old.bridging) {
+            self.say(crate::text::bridging(), false);
+        }
+        self.queue = Some(q);
     }
 
     /// The session closed: nothing plays any more, and signing in is what is left.
@@ -5612,6 +5629,7 @@ impl App {
         self.hits.iter().rev().find(|(r, _)| r.contains(Position { x: col, y: row })).map(|(_, h)| *h)
     }
 
+    /// Takes mouse event `m`, read at `at`.
     fn mouse_event(&mut self, m: MouseEvent, at: Instant) {
         if !self.mouse {
             self.dirty = false;
@@ -5623,6 +5641,7 @@ impl App {
                     self.dirty = false;
                     return;
                 };
+                // Timed by when the clicks were read, however long they waited for the screen.
                 let again = self.last_click.is_some_and(|(last, t)| last == h && at.saturating_duration_since(t) < Duration::from_millis(500));
                 self.last_click = Some((h, at));
                 self.click(h, m.column, m.row, again);
@@ -5634,7 +5653,7 @@ impl App {
                 None => self.dirty = false,
             },
             MouseEventKind::Up(MouseButton::Left) => match self.drag.take() {
-                Some(Drag::Seek(s)) => self.seek_share(s, at),
+                Some(Drag::Seek(s)) => self.seek_share(s),
                 Some(Drag::Volume | Drag::Band(_)) => {}
                 None => self.dirty = false,
             },
@@ -5656,10 +5675,10 @@ impl App {
         }
     }
 
-    fn seek_share(&mut self, share: f32, at: Instant) {
+    fn seek_share(&mut self, share: f32) {
         let Some(song) = &self.song else { return };
         let to = (song.duration as f32 * 1000.0 * share) as i64;
-        self.sought(to, at);
+        self.sought(to, Instant::now());
     }
 
     fn scroll(&mut self, l: ListRef, d: isize) {

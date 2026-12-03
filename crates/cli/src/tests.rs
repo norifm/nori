@@ -1205,10 +1205,16 @@ fn seeking() {
     // A click in the middle of the seek bar.
     draw(&mut a, 160, 30);
     let bar = hit_rect(&a, Hit::Seek);
-    click(&mut a, bar.x + bar.width / 2, bar.y);
+    // Read 3 s before the screen took it: shown from when the seek is sent, not from when it was read.
+    let read = moment() - Duration::from_secs(3);
+    let press = |kind| Msg::Mouse(MouseEvent { kind, column: bar.x + bar.width / 2, row: bar.y, modifiers: KeyModifiers::NONE }, read);
+    a.handle(press(MouseEventKind::Down(MouseButton::Left)));
+    let sent = Instant::now();
+    a.handle(press(MouseEventKind::Up(MouseButton::Left)));
     let Some(&Cmd::Seek(ms)) = a.cmds.last() else { panic!("{:?}", a.cmds) };
     assert!((ms - 100_000).abs() < 3_000, "the middle of the bar: {ms}");
-    assert_eq!((a.now.position_ms, a.now.at), (ms, moment()), "shown at once, from the click");
+    assert_eq!(a.now.position_ms, ms, "shown at once");
+    assert!((sent..=Instant::now()).contains(&a.now.at), "from when the seek was sent, not {:?} before", sent - a.now.at);
     let later = moment() + Duration::from_secs(1);
     a.follow_now(crate::app::Now { state: State::Playing, position_ms: 120_000, at: later, ..Default::default() });
     assert_eq!(a.now.position(later), 120_000);
@@ -1755,14 +1761,13 @@ fn downloads_refresh_in_sight_with_progress_only() {
     let due = a.next_wake(now).expect("in sight: the refresh is due");
     a.cmds.clear();
     a.tick(due);
-    assert!(matches!(a.cmds.last(), Some(Cmd::Load(Req::DownloadProgress))), "a tick reads progress, not the stored library");
+    assert!(matches!(a.cmds.last(), Some(Cmd::Load(Req::DownloadProgress { finished: 0 }))), "a tick reads progress, not the stored library");
 
-    let sections = |finished: Vec<Song>| Box::new(DownloadSections { active: vec![song.clone()], queued: vec![], failed: vec![], finished });
+    let sections = Box::new(DownloadSections { active: vec![], queued: vec![song.clone()], failed: vec![], finished: vec![] });
     a.cmds.clear();
-    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections(vec![]), vec![]))));
-    assert!(a.cmds.is_empty() && a.downloads_at.is_some(), "same finished count: no library read, the next tick set");
-    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections(vec![song.clone()]), vec![]))));
-    assert!(matches!(a.cmds.last(), Some(Cmd::Load(Req::Downloads))), "a song finished: the stored library is read again");
+    a.handle(Msg::Data(Req::DownloadProgress { finished: 0 }, Ok(Data::DownloadProgress(sections, vec![]))));
+    assert!(a.cmds.is_empty() && a.downloads_at.is_some(), "progress shown, the next tick set");
+    assert!(a.downloads.ready().is_some_and(|d| d.queued.len() == 1 && d.active.is_empty()), "the queue as it stands");
 }
 
 #[test]
@@ -4823,7 +4828,7 @@ fn downloads_show_the_reason_for_each_failed_song() {
     a.handle(Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::default()))));
     let failed = [("1", "Blue"), ("2", "Rain")].into_iter().map(|(id, title)| Song { id: id.into(), title: title.into(), ..Default::default() }).collect();
     let sections = Box::new(DownloadSections { active: vec![], queued: vec![], failed, finished: vec![] });
-    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections, vec![Some(DownloadFailure::NotFound), Some(DownloadFailure::Storage)]))));
+    a.handle(Msg::Data(Req::DownloadProgress { finished: 0 }, Ok(Data::DownloadProgress(sections, vec![Some(DownloadFailure::NotFound), Some(DownloadFailure::Storage)]))));
     let drawn = draw(&mut a, 120, 30);
     assert!(drawn.contains("Blue · Song file missing") && drawn.contains("Rain · Could not save the file"), "{drawn}");
 }
@@ -4894,4 +4899,79 @@ fn filter_value_picker_filters_long_lists_with_slash() {
     key(&mut a, KeyCode::Enter);
     assert!(a.overlay.is_none());
     assert_eq!(a.library.albums_filter.genre.as_deref(), Some("Post-Punk"));
+}
+
+/// Two clicks are a double click by when the terminal read them, not by when the screen took them: one
+/// read 400 ms after the first is, even if both are taken at once, and one read 600 ms after is not.
+#[test]
+fn a_double_click_is_timed_by_the_clicks() {
+    for (apart, plays) in [(400, true), (600, false)] {
+        let mut a = app();
+        a.go(View::Songs);
+        a.handle(Msg::Data(songs_req(), Ok(Data::Songs((0..30).map(|i| song(&format!("s{i}"), &format!("Song {i}"), 200)).collect(), true))));
+        draw(&mut a, 160, 40);
+        // Under the four places and their gap.
+        let r = hit_rect(&a, Hit::Row(ListRef::Songs, 4 + 5));
+        let down = |at| Msg::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: r.x + 5, row: r.y, modifiers: KeyModifiers::NONE }, at);
+        a.cmds.clear();
+        a.handle(down(moment()));
+        a.handle(down(moment() + Duration::from_millis(apart)));
+        assert_eq!(a.cmds.iter().any(|c| matches!(c, Cmd::Play { .. })), plays, "clicks read {apart} ms apart: {:?}", a.cmds);
+    }
+}
+
+/// Playback waiting for the server says so, as 1.1.1 did and Android and the iPod do; so does the queue
+/// going on with the downloads once the server dropped, once, as it starts.
+#[test]
+fn the_player_says_when_it_waits_or_plays_downloads() {
+    let mut a = app();
+    a.song = Some(song("1", "One", 200));
+    a.now.state = State::Paused;
+    a.handle(Msg::Engine(nori_engine::Event::Waiting(true)));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Waiting for the server…"), "{s}");
+    dump("note-waiting", &s);
+
+    let mut a = app();
+    a.song = Some(song("1", "One", 200));
+    a.now.state = State::Playing;
+    a.now.at = moment();
+    let queue = |bridging| nori_core::playlist::PlaylistView { bridging, ..queue_of(4, 0) };
+    a.queue_now(queue(false));
+    assert!(a.note.is_none(), "nothing to say while the server answers");
+    a.queue_now(queue(true));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Playing downloads until you’re online"), "{s}");
+    dump("note-bridging", &s);
+    a.note = None;
+    a.queue_now(queue(true));
+    assert!(a.note.is_none(), "said once, as it starts");
+}
+
+/// Unfavoriting a song in Favorites, here or on another device, takes it off the list: read again in place,
+/// the list and the cursor staying while it comes. Away from Favorites, the list is read again when shown.
+#[test]
+fn an_unfavorited_song_leaves_favorites() {
+    use nori_core::client::Starrable;
+    let mut a = app();
+    let listed = |ids: &[&str]| ids.iter().map(|id| Song { starred: true, ..song(id, &format!("Song {id}"), 100) }).collect::<Vec<_>>();
+    a.go(View::Favorites);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Favorites)));
+    a.handle(Msg::Data(Req::Favorites, Ok(Data::Favorites(listed(&["1", "2", "3"])))));
+    a.library.favorites_sel.at = 1;
+    a.cmds.clear();
+    star(&mut a, Starrable::Song, ItemKey::own("2"), false);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Favorites)), "read again");
+    assert_eq!(a.library.favorites.ready().map(Vec::len), Some(3), "the list stays while it comes");
+    a.handle(Msg::Data(Req::Favorites, Ok(Data::Favorites(listed(&["1", "3"])))));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Song 3") && !s.contains("Song 2"), "{s}");
+    assert_eq!(a.library.favorites_sel.at, 1, "the cursor stays");
+
+    a.go(View::Home);
+    a.cmds.clear();
+    star(&mut a, Starrable::Song, ItemKey::own("3"), false);
+    assert!(!a.cmds.contains(&Cmd::Load(Req::Favorites)), "not shown: not read");
+    a.go(View::Favorites);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Favorites)), "read again when shown");
 }

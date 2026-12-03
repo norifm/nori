@@ -789,6 +789,7 @@ export const W = localized({
   songsFailed: "The songs could not be fetched.",
   starFailed: (error: unknown) => `${t("Couldn’t update the favorite.")} ${serverProblem(error) ?? t("Try again.")}`,
   offline: "The server cannot be reached.",
+  waitingForServer: "Waiting for the server…",
   restarted: "The player stopped and started again where it was.",
   elsewhere: "nori is open in another tab",
   useHere: "Use here",

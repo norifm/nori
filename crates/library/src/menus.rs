@@ -550,9 +550,32 @@ pub fn download_missing<'a>(songs: impl IntoIterator<Item = &'a str>, done: impl
     songs.into_iter().enumerate().filter(|(_, id)| !done(id)).map(|(i, _)| i).collect()
 }
 
+/// Where the item a menu was opened on at row `i` of `items` (the one `same` is) is now: still there, else
+/// where the list moved it since; none once it left. A menu acts on the item it was opened on, whatever the
+/// list did meanwhile.
+pub fn held_at<T>(items: &[T], i: usize, same: impl Fn(&T) -> bool) -> Option<usize> {
+    if items.get(i).is_some_and(&same) {
+        return Some(i);
+    }
+    items.iter().position(same)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_finds_its_item_where_the_list_moved_it() {
+        // (the list now, the row the menu was opened on, its item, where it is now)
+        for (items, row, item, now) in [
+            (vec!["a", "b", "c"], 1, "b", Some(1)),
+            (vec!["new", "a", "b", "c"], 1, "b", Some(2)),
+            (vec!["a", "c"], 1, "b", None),
+            (vec!["b", "x", "b"], 2, "b", Some(2)),
+        ] {
+            assert_eq!(held_at(&items, row, |s| *s == item), now, "{item} drawn at {row}");
+        }
+    }
 
     /// Adding to a playlist follows the profile's playlists, not its Subsonic account: a provider's
     /// account has them without one.

@@ -294,6 +294,8 @@ export struct SongRow {
     // new to the page (it fades in).
     shift: int,
     new: bool,
+    // The song's id: a menu acts on the song it was opened on, wherever the list moved it.
+    id: string,
 }
 
 // A row of the settings page: 0 a group's heading, 1 a switch, 2 a choice, 3 a button, 4 a fact, 5 a slider,
@@ -9426,19 +9428,21 @@ export component AppWindow inherits Window {
     // `i` of `list` (as `song` takes it), its title, line and artwork, opened by a right press at `x`, `y`.
     property <int> row-list;
     property <int> row-index;
+    property <string> row-id;
     property <string> row-title;
     property <string> row-line;
     property <string> row-art;
     property <string> row-source;
     property <[SongGo]> row-lines;
-    public function row-menu-at(list: int, i: int, title: string, line: string, art: string, source: string, x: length, y: length) {
+    public function row-menu-at(list: int, i: int, id: string, title: string, line: string, art: string, source: string, x: length, y: length) {
         root.row-list = list;
         root.row-index = i;
+        root.row-id = id;
         root.row-source = source;
         root.row-title = title;
         root.row-line = line;
         root.row-art = art;
-        root.row-lines = root.song-menu(list, i);
+        root.row-lines = root.song-menu(list, i, id);
         root.pop-from(x, y);
         row-pop.show();
     }
@@ -9787,10 +9791,11 @@ export component AppWindow inherits Window {
     callback play-album(string, string);
     callback play-playlist(string, string, bool);
     // A song of a list: 0 the page, 1 the songs, 2 search, 3 the queue (by list index), 4 a line of the
-    // search's preview, 5 the song card whose menu is open. `how`: -1 play, else a line of its menu
+    // search's preview, 5 the song card whose menu is open; at a row, with its id (`SongRow::id`, empty for
+    // 4 and 5), so it is found where it moved if the list changed. `how`: -1 play, else a line of its menu
     // (`SongGo::kind`), whose lines `song-menu` gives.
-    callback song(int, int, int);
-    callback song-menu(int, int) -> [SongGo];
+    callback song(int, int, string, int);
+    callback song-menu(int, int, string) -> [SongGo];
     callback play-page(bool);
     callback play-artist(string, string);
     // Plays card `id` (`Card::kind`) and starts a jam.
@@ -10686,9 +10691,9 @@ export component AppWindow inherits Window {
                                             time: s.time;
                                             playing: s.playing;
                                             picture: root.art(s.art, 0, root.covers-rev);
-                                            play => { root.song(2, i, -1); }
-                                            menu => { return root.song-menu(2, i); }
-                                            act(kind, id) => { root.song(2, i, kind); }
+                                            play => { root.song(2, i, s.id, -1); }
+                                            menu => { return root.song-menu(2, i, s.id); }
+                                            act(kind, id) => { root.song(2, i, s.id, kind); }
                                         }
                                     }
                                 }
@@ -10745,9 +10750,9 @@ export component AppWindow inherits Window {
                                         number: i + 1;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
-                                        play => { root.song(2, i, -1); }
-                                        menu => { return root.song-menu(2, i); }
-                                        act(kind, id) => { root.song(2, i, kind); }
+                                        play => { root.song(2, i, s.id, -1); }
+                                        menu => { return root.song-menu(2, i, s.id); }
+                                        act(kind, id) => { root.song(2, i, s.id, kind); }
                                     }
                                 }
                                 // Albums, artists or playlists picked: all of them, as a grid.
@@ -11232,9 +11237,9 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
-                                        play => { root.song(1, i, -1); }
-                                        menu => { return root.song-menu(1, i); }
-                                        act(kind, id) => { root.song(1, i, kind); }
+                                        play => { root.song(1, i, s.id, -1); }
+                                        menu => { return root.song-menu(1, i, s.id); }
+                                        act(kind, id) => { root.song(1, i, s.id, kind); }
                                     }
                                 }
                             }
@@ -11340,9 +11345,9 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
-                                        play => { root.song(1, i, -1); }
-                                        menu => { return root.song-menu(1, i); }
-                                        act(kind, id) => { root.song(1, i, kind); }
+                                        play => { root.song(1, i, s.id, -1); }
+                                        menu => { return root.song-menu(1, i, s.id); }
+                                        act(kind, id) => { root.song(1, i, s.id, kind); }
                                     }
                                 }
                             }
@@ -11448,9 +11453,9 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
-                                        play => { root.song(1, i, -1); }
-                                        menu => { return root.song-menu(1, i); }
-                                        act(kind, id) => { root.song(1, i, kind); }
+                                        play => { root.song(1, i, s.id, -1); }
+                                        menu => { return root.song-menu(1, i, s.id); }
+                                        act(kind, id) => { root.song(1, i, s.id, kind); }
                                     }
                                 }
                             }
@@ -11586,9 +11591,9 @@ export component AppWindow inherits Window {
                                         table: true;
                                         thumb: true;
                                         picture: root.art(s.art, 0, root.covers-rev);
-                                        play => { root.song(1, i, -1); }
-                                        menu => { return root.song-menu(1, i); }
-                                        act(kind, id) => { root.song(1, i, kind); }
+                                        play => { root.song(1, i, s.id, -1); }
+                                        menu => { return root.song-menu(1, i, s.id); }
+                                        act(kind, id) => { root.song(1, i, s.id, kind); }
                                     }
                                 }
                             }
@@ -11929,9 +11934,9 @@ export component AppWindow inherits Window {
                                             thumb: song-rows.mixed;
                                             picture: song-rows.mixed ? root.art(s.art, 0, root.covers-rev) : root.art("", 0, 0);
                                             menu-picture: root.art(s.art, 0, root.covers-rev);
-                                            play => { root.song(0, s.index, -1); }
-                                            menu => { return root.song-menu(0, s.index); }
-                                            act(kind, id) => { root.song(0, s.index, kind); }
+                                            play => { root.song(0, s.index, s.id, -1); }
+                                            menu => { return root.song-menu(0, s.index, s.id); }
+                                            act(kind, id) => { root.song(0, s.index, s.id, kind); }
                                         }
                                     }
                                 }
@@ -12643,7 +12648,7 @@ export component AppWindow inherits Window {
                     undo-text: root.queue-undo;
                     art(a, s, r) => { return root.art(a, s, r); }
                     jump(i) => { root.jump(i); }
-                    menu(s, x, y) => { root.row-menu-at(3, s.index, s.title, s.album != "" ? s.artist + " · " + s.album : s.artist, s.art, s.source, x, y); }
+                    menu(s, x, y) => { root.row-menu-at(3, s.index, s.id, s.title, s.album != "" ? s.artist + " · " + s.album : s.artist, s.art, s.source, x, y); }
                     clear => { root.clear-queue(); }
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
@@ -12730,13 +12735,13 @@ export component AppWindow inherits Window {
                 playable: !Jam.guest;
                 play => {
                     root.search-preview-open = false;
-                    root.song(root.row-list, root.row-index, -1);
+                    root.song(root.row-list, root.row-index, root.row-id, -1);
                     row-pop.close();
                 }
                 chosen(m, i) => {
                     if SongLines.turns(m) {
-                        root.song(root.row-list, root.row-index, m.kind);
-                        root.row-lines[i] = root.song-menu(root.row-list, root.row-index)[i];
+                        root.song(root.row-list, root.row-index, root.row-id, m.kind);
+                        root.row-lines[i] = root.song-menu(root.row-list, root.row-index, root.row-id)[i];
                         return;
                     }
                     root.search-preview-open = false;
@@ -12745,7 +12750,7 @@ export component AppWindow inherits Window {
                     } else if m.kind == 2 {
                         Go.artist(m.id, root.row-source);
                     } else {
-                        root.song(root.row-list, root.row-index, m.kind);
+                        root.song(root.row-list, root.row-index, root.row-id, m.kind);
                     }
                     row-pop.close();
                 }
@@ -13351,7 +13356,7 @@ export component AppWindow inherits Window {
                 undo-text: root.queue-undo;
                 art(a, s, r) => { return root.art(a, s, r); }
                 jump(i) => { root.jump(i); }
-                menu(s, x, y) => { root.row-menu-at(3, s.index, s.title, s.album != "" ? s.artist + " · " + s.album : s.artist, s.art, s.source, x, y); }
+                menu(s, x, y) => { root.row-menu-at(3, s.index, s.id, s.title, s.album != "" ? s.artist + " · " + s.album : s.artist, s.art, s.source, x, y); }
                 clear => { root.clear-queue(); }
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
@@ -15207,7 +15212,7 @@ export component AppWindow inherits Window {
                                 pointer-event(e) => {
                                     if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                                         if c.kind == 3 {
-                                            root.row-menu-at(4, i, c.title, c.sub, c.art, c.source, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                            root.row-menu-at(4, i, "", c.title, c.sub, c.art, c.source, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                                         } else if c.kind <= 2 {
                                             Go.card-menu(c, @image-url(""), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                                         }

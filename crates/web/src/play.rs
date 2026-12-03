@@ -444,9 +444,19 @@ impl Nori {
         self.with(|h| h.carry_on(&nori_core::ItemKey::from_text(&song), ms as i64, playing));
     }
 
-    /// Plays the queue's song at `index`.
-    pub fn jump(&self, index: usize) {
-        self.with(|h| h.jump(index));
+    /// Plays the queue's song `key` (its key's text), shown at list index `index`: where the queue holds it
+    /// now ([`nori_core::menus::held_at`]), nothing once it left. A row with no song plays by its index.
+    pub fn jump(&self, index: usize, key: Option<String>) {
+        self.with(|h| {
+            let shown = h.queue_shown(None);
+            let at = match key {
+                Some(key) => nori_core::menus::held_at(&shown.songs, index, |s| nori_core::Keyed::key(s).text() == key),
+                None => Some(index),
+            };
+            if let Some(at) = at {
+                h.jump(at);
+            }
+        });
     }
 
     /// Takes the song at `index` out; answers how long its undo is offered, ms ([`Nori::put_back`]).
@@ -894,6 +904,8 @@ fn told(s: &Said) -> Option<Value> {
             };
             json!({ "kind": "playbackError", "song": id.as_ref().map(|id| id.text()), "error": { "kind": kind, "detail": message } })
         }
+        // The song waits for the server, which the engine keeps asking.
+        Said::Engine(Event::Waiting(true)) => json!({ "kind": "waiting" }),
         Said::Engine(_) => json!({ "kind": "engine" }),
         // Told with its timing as it is kept (`Nori::show_lyrics`).
         Said::Lyrics(_) => return None,

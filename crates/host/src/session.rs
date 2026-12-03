@@ -1108,7 +1108,7 @@ impl Handle {
     /// is the one in play, `playing` or `buffering`.
     pub fn page_buttons(&self, page: &PageOrigin, playing: bool, buffering: bool) -> nori_core::pages::HeroButtons {
         let q = &self.core.session;
-        nori_core::pages::hero_buttons(q.origin().as_ref() == Some(page), q.shuffle_shown(), playing, buffering, true, true)
+        nori_core::pages::hero_buttons(q.origin().as_ref() == Some(page), playing, buffering, true, true)
     }
 
     pub fn repeat(&self, mode: u8) {

@@ -92,6 +92,8 @@ pub enum Error {
     Panicked(String),
     /// Asked from what is kept only ([`Loader::request_kept`]), and the file is not.
     NotKept,
+    /// The system refused a thread for this cover and none was running to take it; asking again may work.
+    NoThread,
 }
 
 impl fmt::Display for Error {
@@ -103,6 +105,7 @@ impl fmt::Display for Error {
             Error::Closed => f.write_str("closed"),
             Error::Panicked(why) => write!(f, "panicked: {why}"),
             Error::NotKept => f.write_str("not kept"),
+            Error::NoThread => f.write_str("no thread"),
         }
     }
 }
@@ -393,8 +396,8 @@ impl<P: Paint> Loader<P> {
     }
 
     /// Requests `url` decoded for `width` x `height` (0 x 0: own size, capped at `decode::WHOLE_SIDE`).
-    /// `done` runs on a worker thread, or synchronously on a memory hit; not after the ticket is dropped
-    /// (see [`Ticket`]).
+    /// `done` runs on a worker thread, or synchronously on a memory hit or when no thread can take it
+    /// ([`Error::NoThread`]); not after the ticket is dropped (see [`Ticket`]).
     pub fn request(&self, url: &str, width: u32, height: u32, done: impl FnOnce(Result<P::Picture, Error>) + Send + 'static) -> Ticket {
         let key = Sized { key: Key::of(&self.inner.net, url), width, height };
         self.ask(Job::Picture(key), url, Box::new(done))
@@ -470,7 +473,11 @@ impl<P: Paint> Loader<P> {
                     return Ticket::answered(job);
                 }
                 v.insert(Flight::queued(url, vec![(id, done)]));
-                inner.enqueue(&mut jobs, job, true);
+                if !inner.enqueue(&mut jobs, job, true) {
+                    drop(jobs);
+                    inner.deliver(job, Err(Error::NoThread));
+                    return Ticket::answered(job);
+                }
             }
         }
         Ticket { inner: Some(inner.clone()), job, id, stand_in: None }
@@ -493,7 +500,9 @@ impl<P: Paint> Loader<P> {
         let mut jobs = inner.jobs.lock();
         if let Entry::Vacant(v) = jobs.flights.entry(job) {
             v.insert(Flight::queued(url, Vec::new()));
-            inner.enqueue(&mut jobs, job, false);
+            if !inner.enqueue(&mut jobs, job, false) {
+                jobs.flights.remove(&job);
+            }
         }
     }
 
@@ -587,6 +596,11 @@ impl Wake for Unpark {
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.unpark();
     }
+}
+
+/// Starts thread `name` running `f`; whether the system gave one.
+fn start(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+    thread::Builder::new().name(name.into()).spawn(f).is_ok()
 }
 
 /// Polls `f` to completion, parking between polls (Android's transport completes on OkHttp threads).
@@ -702,27 +716,51 @@ impl<P: Paint> Inner<P> {
         None
     }
 
-    /// Queues flight `job` (`first`: served next, else last), waking an idle worker or spawning one
-    /// below the limit.
-    fn enqueue(self: &Arc<Self>, jobs: &mut Jobs<P::Picture>, job: Job, first: bool) {
+    /// Queues flight `job` (`first`: served next, else last), waking an idle worker or starting one
+    /// below the limit. False when no worker can take it: no thread started and none runs to come back to
+    /// the queue. The job is then off the queue and its flight the caller's to end.
+    fn enqueue(self: &Arc<Self>, jobs: &mut Jobs<P::Picture>, job: Job, first: bool) -> bool {
         if first {
             jobs.queue.push(job);
         } else {
             jobs.queue.insert(0, job);
         }
         if jobs.idle == 0 && jobs.returning == 0 && jobs.current < self.workers {
-            self.hire(jobs);
+            if !self.hire(jobs) && jobs.workers == 0 {
+                if first {
+                    jobs.queue.pop();
+                } else {
+                    jobs.queue.remove(0);
+                }
+                return false;
+            }
         } else {
             self.work.notify_one();
         }
+        true
     }
 
-    /// Starts a worker. Counted once it runs (a spawn can fail); it waits for the lock held here.
-    fn hire(self: &Arc<Self>, jobs: &mut Jobs<P::Picture>) {
+    /// Starts a worker; whether one started. Counted once it runs; it waits for the lock held here.
+    fn hire(self: &Arc<Self>, jobs: &mut Jobs<P::Picture>) -> bool {
         let (inner, generation) = (self.clone(), jobs.generation);
-        thread::Builder::new().name("nori-covers".into()).spawn(move || inner.work(generation)).expect("a thread for covers");
+        if !self.start("nori-covers", move || inner.work(generation)) {
+            return false;
+        }
         jobs.workers += 1;
         jobs.current += 1;
+        true
+    }
+
+    /// Starts thread `name` running `f`; whether the system gave one.
+    #[cfg(not(test))]
+    fn start(&self, name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+        start(name, f)
+    }
+
+    /// Starts thread `name` running `f`, unless the test refuses it.
+    #[cfg(test)]
+    fn start(&self, name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+        self.test.start(name, f)
     }
 
     fn work(self: Arc<Self>, generation: u64) {
@@ -750,7 +788,8 @@ impl<P: Paint> Inner<P> {
                     }
                     if let Some(job) = jobs.queue.pop() {
                         jobs.taken += 1;
-                        // Two covers queued while one worker waited woke only it: the other gets a worker too.
+                        // Two covers queued while one worker waited woke only it: the other gets a worker too,
+                        // else this one takes it next.
                         if !jobs.queue.is_empty() && jobs.idle == 0 && jobs.current < self.workers && jobs.generation == generation {
                             self.hire(&mut jobs);
                         }
@@ -841,32 +880,40 @@ impl<P: Paint> Inner<P> {
 
     /// Hands flight `job` to a fetch thread, starting one below the limit. A view's cover goes before the
     /// warm-ups, as on the workers' queue. The worker handing it over is `returning` from then on: the
-    /// fetch may end before it is back at the queue.
-    fn to_fetch(self: &Arc<Self>, job: Job, url: String, returning: &mut bool) {
+    /// fetch may end before it is back at the queue. [`Error::NoThread`] when no fetch thread started and
+    /// none runs: the flight stays the worker's.
+    fn to_fetch(self: &Arc<Self>, job: Job, url: String, returning: &mut bool) -> Result<(), Error> {
         let mut jobs = self.jobs.lock();
-        let Some(f) = jobs.flights.get_mut(&job) else { return };
+        let Some(f) = jobs.flights.get(&job) else { return Ok(()) };
         // Every view left while it was looked for (a warm-up has none).
         if f.waiters.is_empty() && !matches!(job, Job::Disk(_)) {
             jobs.flights.remove(&job);
-            return;
+            return Ok(());
         }
-        f.state = FlightState::ToFetch { url };
+        if jobs.fetchers < self.fetches {
+            let inner = self.clone();
+            // Counted once it runs; it waits for the lock held here.
+            if self.start("nori-covers-fetch", move || inner.fetching()) {
+                jobs.fetchers += 1;
+            }
+        }
+        if jobs.fetchers == 0 {
+            return Err(Error::NoThread);
+        }
+        if let Some(f) = jobs.flights.get_mut(&job) {
+            f.state = FlightState::ToFetch { url };
+        }
         if matches!(job, Job::Disk(_)) {
             jobs.to_fetch.insert(0, job);
         } else {
             jobs.to_fetch.push(job);
-        }
-        if jobs.fetchers < self.fetches {
-            let inner = self.clone();
-            // Counted once it runs (a spawn can fail); it waits for the lock held here.
-            thread::Builder::new().name("nori-covers-fetch".into()).spawn(move || inner.fetching()).expect("a thread for covers");
-            jobs.fetchers += 1;
         }
         jobs.returning += 1;
         *returning = true;
         drop(jobs);
         #[cfg(test)]
         self.test.at(tests::Point::Handed);
+        Ok(())
     }
 
     /// A fetch thread: fetches the newest flight to fetch until none is left, keeping each file, and hands
@@ -908,8 +955,11 @@ impl<P: Paint> Inner<P> {
                 }
                 (_, Ok(bytes)) => {
                     f.state = FlightState::Fetched { bytes };
-                    self.enqueue(&mut jobs, job, true);
+                    let queued = self.enqueue(&mut jobs, job, true);
                     drop(jobs);
+                    if !queued {
+                        self.deliver(job, Err(Error::NoThread));
+                    }
                     #[cfg(test)]
                     self.test.at(tests::Point::Fetched);
                 }
@@ -923,8 +973,8 @@ impl<P: Paint> Inner<P> {
 
     /// Has the file fetched to disk if missing, else ends the (waiter-less) flight.
     fn warm(self: &Arc<Self>, key: Key, url: String, returning: &mut bool) {
-        if self.disk().is_some_and(|d| !d.contains(key)) {
-            return self.to_fetch(Job::Disk(key), url, returning);
+        if self.disk().is_some_and(|d| !d.contains(key)) && self.to_fetch(Job::Disk(key), url, returning).is_ok() {
+            return;
         }
         self.jobs.lock().flights.remove(&Job::Disk(key));
     }
@@ -934,10 +984,7 @@ impl<P: Paint> Inner<P> {
     fn look(self: &Arc<Self>, job: Job, key: &Sized, url: String, w: &mut Worker, returning: &mut bool) -> Option<Result<P::Picture, Error>> {
         match self.bytes(key.key, &url, &mut w.bytes, &w.waker, false) {
             Ok(()) => self.decode(job, key, w),
-            Err(Error::NotKept) if matches!(job, Job::Picture(_)) => {
-                self.to_fetch(job, url, returning);
-                None
-            }
+            Err(Error::NotKept) if matches!(job, Job::Picture(_)) => self.to_fetch(job, url, returning).err().map(Err),
             Err(e) => Some(Err(e)),
         }
     }

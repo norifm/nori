@@ -55,7 +55,7 @@ const UNREADABLE: jint = 2;
 const UNKNOWN: jint = 3;
 /// Corrupt, or larger than any cover.
 const BROKEN: jint = 4;
-/// Cancelled or loader closed; asking again works.
+/// Cancelled, loader closed or no thread for it; asking again works.
 const CLOSED: jint = 5;
 /// Asked from what is kept only, and the file is not.
 const NOT_KEPT: jint = 6;
@@ -318,7 +318,7 @@ fn code(e: &nori_covers::Error) -> jint {
         nori_covers::Error::Decode(DecodeError::Unknown) => UNKNOWN,
         nori_covers::Error::Decode(DecodeError::Target) => BAD_BITMAP,
         nori_covers::Error::Decode(_) | nori_covers::Error::Panicked(_) => BROKEN,
-        nori_covers::Error::Closed => CLOSED,
+        nori_covers::Error::Closed | nori_covers::Error::NoThread => CLOSED,
         nori_covers::Error::NotKept => NOT_KEPT,
         nori_covers::Error::Transport { kind, .. } => NETWORK + *kind as jint,
         nori_covers::Error::Status(s) => HTTP + jint::from(*s),

@@ -93,9 +93,10 @@
     if (!list || !el) return;
     pinned = Math.abs(el.offsetTop - FADE_TOP - list.scrollTop) < el.offsetHeight / 2;
   }
+  /** Plays song `q` where the queue holds it now (a menu's song, wherever the queue moved it). */
   const jump = (q: QueueSong) => {
     pinned = true;
-    void player.control("jump", q.index);
+    void player.control("jump", q.index, q.key);
   };
   const move = (from: number, to: number) => player.control("move_song", from, to);
 </script>

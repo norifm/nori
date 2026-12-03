@@ -35,8 +35,13 @@
   /** Song `s` with its seal as shown, for its menu. */
   const shownAs = (s: Song) => ({ ...s, starred: seal(s) });
   const drawn = $derived(all || shown === undefined ? at : at.slice(0, shown));
-  /** What a click on row `i` does, and its menu's Play. */
-  const play = (i: number) => (one ? player.play([songs[i]], 0, false, kind, id) : player.play(songs, i, false, kind, id));
+  /** What a click on row `i` of `list` does, and its menu's Play: the list as it was when the menu opened. */
+  const play = (i: number, list = songs) => (one ? player.play([list[i]], 0, false, kind, id) : player.play(list, i, false, kind, id));
+  const menu = (e: MouseEvent, s: Song, i: number) => {
+    e.preventDefault();
+    const list = songs;
+    void songMenu(shownAs(s), pointer(e), { play: () => play(i, list), extra: extra(s, i), searched: kind === "Search" });
+  };
 </script>
 
 {#if ui.wide && !numbered && !one}
@@ -49,7 +54,7 @@
   {#each drawn as i (`${i}:${songs[i].id}`)}
     {@const s = songs[i]}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li oncontextmenu={(e) => (e.preventDefault(), void songMenu(shownAs(s), pointer(e), { play: () => play(i), extra: extra(s, i), searched: kind === "Search" }))} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i}>
+    <li oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i}>
       <button class="play" onclick={() => void play(i)}>
         {#if numbered}
           <span class="n">{#if s.key === playingKey}<span class="now-bars"><PlayingBars moving={player.advancing} w={14} h={13} /></span>{:else}{s.track || i + 1}{/if}</span>

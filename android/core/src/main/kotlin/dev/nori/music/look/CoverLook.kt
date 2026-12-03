@@ -145,7 +145,7 @@ object CoverLook {
      * Shuffle lit, 1 Shuffle enabled, 2 pausing, 3 Play enabled, bits 4-5 and 6-7 what Shuffle and Play
      * press (0 start, 1 toggle, 2 shuffle off). Primitives only: it is asked on every play and pause.
      */
-    @JvmStatic @CriticalNative external fun heroButtons(here: Boolean, shuffle: Boolean, playing: Boolean, buffering: Boolean, canPlay: Boolean, canShuffle: Boolean): Int
+    @JvmStatic @CriticalNative external fun heroButtons(here: Boolean, playing: Boolean, buffering: Boolean, canPlay: Boolean, canShuffle: Boolean): Int
 
     @JvmStatic @FastNative private external fun plain(roles: IntArray, out: IntArray)
     @JvmStatic @FastNative private external fun accented(look: IntArray, light: Int, dark: Int, out: IntArray)

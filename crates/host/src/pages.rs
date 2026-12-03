@@ -53,6 +53,9 @@ pub enum PageAsk {
     Stats { period: StatsPeriod, source: StatsSource, sync: bool },
     /// What is downloaded, and what is on its way.
     Downloads,
+    /// What is on its way, read again as the downloads go on, after the page read what is downloaded when
+    /// `finished` songs of this session were done: what is downloaded is read again only once more are.
+    DownloadProgress { finished: usize },
     /// An album or artist by id, in the source it comes from (its `source`).
     Album(String, Option<String>),
     DownloadedAlbum(String, Option<String>),
@@ -107,6 +110,8 @@ pub enum PageGot {
     /// The stats, and how the server account's plays stood when asked for (with `sync`).
     Stats { page: Box<StatsPage>, server: Option<ServerHistory> },
     Downloads(Box<Downloads>),
+    /// What is on its way, no more done than when what is downloaded was read.
+    DownloadProgress(Box<DownloadSections>),
     Album(Box<AlbumDetail>),
     Artist(Box<ArtistDetail>),
     ArtistAbout(Box<nori_core::pages::ArtistAbout>),
@@ -270,6 +275,12 @@ impl Handle {
                     .map(|d| PageGot::Downloads(Box::new(d)))
                     .map_err(PageFailed::Stored),
             ),
+            PageAsk::DownloadProgress { finished } => each(
+                self.core
+                    .download_sections()
+                    .and_then(|sections| download_progress(sections, finished, || self.core.downloaded_library()))
+                    .map_err(PageFailed::Stored),
+            ),
             PageAsk::HomeRow { row, offset } => match home_row_page(row, offset).map(|s| (s.clone(), s)) {
                 // Nothing past `offset`: the row is all here.
                 None => each(Err(PageFailed::Nothing)),
@@ -381,10 +392,35 @@ impl Handle {
     }
 }
 
+/// The Downloads page as the downloads go on, after it read what is downloaded with `finished` songs of
+/// this session done: what is on its way, and what is downloaded (`stored`) only once more are done.
+fn download_progress(sections: DownloadSections, finished: usize, stored: impl FnOnce() -> Result<DownloadedLibrary, CoreError>) -> Result<PageGot, CoreError> {
+    if sections.finished.len() == finished {
+        return Ok(PageGot::DownloadProgress(Box::new(sections)));
+    }
+    Ok(PageGot::Downloads(Box::new(Downloads { stored: stored()?, sections })))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_are_read_again_only_once_more_are_done() {
+        let song = |id: &str| Song { id: id.into(), ..Default::default() };
+        let sections = |finished: Vec<Song>| DownloadSections { active: vec![song("on-its-way")], queued: vec![], failed: vec![], finished };
+        let read = std::cell::Cell::new(0);
+        let stored = || {
+            read.set(read.get() + 1);
+            Ok(DownloadedLibrary::default())
+        };
+        let got = download_progress(sections(vec![song("a")]), 1, stored).unwrap();
+        assert!(matches!(got, PageGot::DownloadProgress(s) if s.active.len() == 1), "none more done: the queue alone");
+        assert_eq!(read.get(), 0, "what is downloaded is not read");
+        let got = download_progress(sections(vec![song("b"), song("a")]), 1, stored).unwrap();
+        assert!(matches!(got, PageGot::Downloads(d) if d.sections.finished.len() == 2), "one more done: the page whole");
+        assert_eq!(read.get(), 1, "what is downloaded is read again");
+    }
 
     #[test]
     fn only_a_first_read_is_sketched() {

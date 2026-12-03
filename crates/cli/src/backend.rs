@@ -32,7 +32,7 @@ pub use nori_core::transport::block_on;
 /// Everything that wakes the event loop.
 pub enum Msg {
     Key(KeyEvent),
-    /// A mouse event and when the terminal reported it.
+    /// A mouse event and when the input thread read it: when the user clicked, as near as it can tell.
     Mouse(MouseEvent, Instant),
     Paste(String),
     Resize,
@@ -229,8 +229,9 @@ pub enum Req {
     Row { row: nori_core::settings::HomeRow, offset: u32 },
     Favorites,
     Downloads,
-    /// The downloads screen's queue sections only, for the refresh while downloads run.
-    DownloadProgress,
+    /// The downloads screen's queue sections, for the refresh while downloads run, read when `finished`
+    /// songs were done (the whole page once more are).
+    DownloadProgress { finished: usize },
     /// What the downloads are doing, for the line along the bottom.
     Work,
     Facts,
@@ -380,10 +381,11 @@ impl Session {
             Req::History(after) => Some(PageAsk::History(after)),
             Req::Stats { period, source, sync } => Some(PageAsk::Stats { period, source, sync }),
             Req::Downloads => Some(PageAsk::Downloads),
+            Req::DownloadProgress { finished } => Some(PageAsk::DownloadProgress { finished }),
             Req::Genres => Some(PageAsk::Genres),
             Req::Genre(name) => Some(PageAsk::Genre(name)),
             Req::Decade(start) => Some(PageAsk::Decade(start)),
-            Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::DownloadProgress | Req::Work | Req::Facts | Req::PlaylistChoices(_) => None,
+            Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::Work | Req::Facts | Req::PlaylistChoices(_) => None,
         };
         if let Some(ask) = ask {
             let (client, prefs) = (self.client.clone(), self.core.session.settings.current().unwrap_or_default());
@@ -457,13 +459,6 @@ impl Session {
             Req::DownloadsSize => {
                 let core = self.core.clone();
                 nori_host::spawn("nori-read", move || send(core.downloads(true).map(|v| Data::DownloadsSize(v.iter().map(|s| s.size as i64).sum())).map_err(|e| e.to_string())));
-            }
-            Req::DownloadProgress => {
-                let core = self.core.clone();
-                nori_host::spawn("nori-read", move || send(core.download_sections().map(|s| {
-                    let failures = core.download_failures(s.failed.iter().map(nori_core::Keyed::key).collect());
-                    Data::DownloadProgress(Box::new(s), failures)
-                }).map_err(|e| e.to_string())));
             }
             Req::Work => send(Ok(Data::Work(self.host.progress().map(Box::new)))),
             Req::Facts => {
@@ -595,6 +590,10 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
             let nori_host::pages::Downloads { sections, stored } = *d;
             let failures = core.download_failures(sections.failed.iter().map(nori_core::Keyed::key).collect());
             Data::Downloads(Box::new(Downloads { finished: sections.finished.len(), active: sections.active, queued: sections.queued, failed: sections.failed, failures, stored }))
+        }
+        PageGot::DownloadProgress(s) => {
+            let failures = core.download_failures(s.failed.iter().map(nori_core::Keyed::key).collect());
+            Data::DownloadProgress(s, failures)
         }
     }
 }
