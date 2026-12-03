@@ -661,6 +661,10 @@ pub struct App {
     /// The covers whose colors the open page and Now Playing wear.
     page_cover: Option<CoverColours>,
     now_cover: Option<CoverColours>,
+    /// The cover the open page wears the colors of (`page_tint`), and a request for its colors while the
+    /// page no longer draws it.
+    page_tint: Option<nori_look::cover::PageTint>,
+    page_tint_asked: Option<Ticket>,
     /// The view a page was opened from, which back returns to.
     trail: PageTrail,
     /// The last cards opened, newest last: a page shows what its card knew until it is read.
@@ -792,7 +796,7 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
         }
         let mut found = false;
         app.with(|a| {
-            a.card_song = a.shelf_song_at(&card.id);
+            a.card_song = a.shelf_song_at(&card.id, &card.source);
             found = a.card_song.is_some();
         });
         if found {
@@ -919,7 +923,7 @@ fn filter_chips(f: &LibraryFilter) -> ModelRc<FilterChip> {
         out.push(FilterChip { field: "release_type".into(), label: r.as_str().into() });
     }
     if let Some(c) = f.compilation {
-        out.push(FilterChip { field: "compilation".into(), label: if c { "Compilations" } else { "Not compilations" }.into() });
+        out.push(FilterChip { field: "compilation".into(), label: words::compilations(c).into() });
     }
     ModelRc::new(VecModel::from(out))
 }
@@ -1044,6 +1048,20 @@ fn feed_sections(feed: Vec<nori_core::FeedShelf>) -> Vec<(String, Vec<Song>, Vec
         .collect()
 }
 
+/// The core's times and curves (`stage`) for the window's placeholders and its motion.
+fn wear_stage(ui: &AppWindow) {
+    let stage = nori_core::stage::stage();
+    let sketch = ui.global::<crate::Sketch>();
+    sketch.set_after(stage.quick_load_ms);
+    sketch.set_pass(stage.sheen_ms.into());
+    sketch.set_ease(stage.fade_ms.into());
+    let motion = ui.global::<Motion>();
+    motion.set_move(stage.move_ms.into());
+    motion.set_fade_in(stage.fade_ms.into());
+    motion.set_page(stage.page_ms.into());
+    motion.set_page_shift(stage.page_shift);
+}
+
 /// Builds the app state and wires the window. Keep the returned app alive while the window runs.
 pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefCell<App>> {
     let shelves = Rc::new(VecModel::from(Vec::new()));
@@ -1058,11 +1076,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
     ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
     ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
     ui.set_paste_guide(nori_core::providers::paste_guide().into());
-    let stage = nori_core::stage::stage();
-    let sketch = ui.global::<crate::Sketch>();
-    sketch.set_after(stage.quick_load_ms);
-    sketch.set_pass(stage.sheen_ms.into());
-    sketch.set_ease(stage.fade_ms.into());
+    wear_stage(ui);
     let (tx, inbox) = Tx::new(ui.as_weak());
     let art = Rc::new(RefCell::new(Art::default()));
     let app = Rc::new_cyclic(|me: &Weak<RefCell<App>>| {
@@ -1153,6 +1167,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             dyed_on: None,
             page_cover: None,
             now_cover: None,
+            page_tint: None,
+            page_tint_asked: None,
             trail: PageTrail { tab: View::Home, ..Default::default() },
             known: VecDeque::new(),
             look: None,
@@ -2006,6 +2022,8 @@ impl App {
                 self.filter_picking = None;
                 self.filter_query.clear();
                 ui.set_meta_filter_open(false);
+                // The last profile's pages are not this one's: Back and Forward start again.
+                self.trail = PageTrail { tab: View::Home, ..Default::default() };
                 self.session = Some(s);
                 self.update_plugins();
                 // The last profile's song leaves the screen; the new one's, if it has one, comes with follow.
@@ -2215,6 +2233,17 @@ impl App {
         if view == View::Search && self.top.as_ref().is_none_or(|t| t.get_search_text().trim().is_empty()) {
             self.search_edited("");
         }
+        // These views draw one list: the last view's goes.
+        if matches!(view, View::Songs | View::Favorites | View::History | View::Downloads) {
+            self.songs.clear();
+            self.show_songs();
+        }
+        self.read_view(view);
+    }
+
+    /// Reads what `view` shows, where it is scrolled to and narrowed by left as they are.
+    fn read_view(&mut self, view: View) {
+        let ui = self.ui();
         let req = match view {
             View::Home => {
                 self.look_for_offer();
@@ -2232,7 +2261,6 @@ impl App {
             View::Artists => Some(Req::Page(PageAsk::Artists)),
             View::Playlists => Some(Req::Page(PageAsk::Playlists)),
             View::Favorites => {
-                self.songs.clear();
                 // The favorites come whole.
                 self.song_pages.end();
                 Some(Req::Page(PageAsk::Favorites))
@@ -2242,23 +2270,17 @@ impl App {
                 self.song_sort = nori_core::browse::song_sort_saved(lists.clone());
                 self.song_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Songs);
                 self.load_facets_if_needed(false);
-                self.reload_songs();
+                self.read_songs();
                 None
             }
             View::Genres => Some(Req::Page(PageAsk::Genres)),
             View::Decades => Some(Req::Page(PageAsk::Decades)),
             View::Search => Some(Req::Page(PageAsk::Browse)),
             View::History => {
-                self.songs.clear();
-                self.show_songs();
                 self.history_pages.reset();
                 self.history_pages.ask().map(|after| Req::Page(PageAsk::History(after)))
             }
-            View::Downloads => {
-                self.songs.clear();
-                self.show_songs();
-                Some(Req::Page(PageAsk::Downloads))
-            }
+            View::Downloads => Some(Req::Page(PageAsk::Downloads)),
             View::Stats => {
                 (self.stats_period, self.stats_source, self.stats_server) = (nori_core::browse::StatsPeriod::OPENED, nori_core::browse::StatsSource::Device, None);
                 ui.set_stats_sources(words_model(nori_core::browse::StatsSource::ALL.map(words::stats_source)));
@@ -2422,6 +2444,7 @@ impl App {
         ui.set_page_bio("".into());
         ui.set_page_links(ModelRc::default());
         ui.set_page_similar(ModelRc::default());
+        (self.page_tint, self.page_tint_asked) = (None, None);
         self.page_colours(None);
         if let Some(c) = self.known.iter().rev().find(|c| card_page(c).as_ref() == Some(&ask)).cloned() {
             self.show_known(&c);
@@ -2611,8 +2634,9 @@ impl App {
         };
         match d {
             Data::Home(HomePart::Mixes(tiles)) => {
-                // A like reads the tiles again; unchanged, nothing on Home is drawn anew.
-                if tiles == self.mixes {
+                // A like reads the tiles again; unchanged, nothing on Home is drawn anew, unless "For you" is still
+                // waiting for them (the profile opened again with the same tiles).
+                if tiles == self.mixes && ui.get_picks_loaded() {
                     return;
                 }
                 keep_shown_mosaics(&mut self.art.borrow_mut(), &tiles);
@@ -2669,16 +2693,20 @@ impl App {
                 self.lists.playlists = v;
                 self.narrowed();
             }
+            // Songs, Favorites, History and Downloads draw one list: an answer is taken only by its own view.
             Data::Page(PageGot::Favorites(v)) => {
                 ui.set_favorite_albums(cards(v.albums.iter().map(album_card)));
                 ui.set_favorite_artists(cards(v.artists.iter().map(artist_card)));
+                if ui.get_view() != View::Favorites {
+                    return;
+                }
                 self.songs = v.songs;
                 ui.set_more_songs(false);
                 self.show_songs();
             }
             Data::Page(PageGot::Songs { songs: v, exhausted }) => {
                 let Req::Page(PageAsk::Songs { sort, reversed, favorites, offset, filter }) = req else { return };
-                if (sort, reversed, favorites, &filter) != (self.song_sort.clone(), self.song_reversed, self.songs_favorites, &self.songs_filter) {
+                if ui.get_view() != View::Songs || (sort, reversed, favorites, &filter) != (self.song_sort.clone(), self.song_reversed, self.songs_favorites, &self.songs_filter) {
                     return;
                 }
                 if !self.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
@@ -2823,12 +2851,23 @@ impl App {
         }
     }
 
-    /// Sets the page picture, whose colors the page wears: a mix's first cover's.
+    /// Sets the page picture (a mix's first cover). The page wears the colors of the cover `page_tint` keeps:
+    /// an album's, artist's or playlist's page keeps those of the first it showed.
     fn set_page_art(&mut self, art: Option<String>) {
-        let art = art.unwrap_or_default();
-        let ui = self.ui();
-        ui.set_page_art(art.as_str().into());
-        let c = self.art.borrow().colours.get(&art).cloned();
+        self.ui().set_page_art(art.as_deref().unwrap_or_default().into());
+        let item = match &self.page_fetch {
+            Some(Fetch::Album(id, _) | Fetch::DownloadedAlbum(id, _) | Fetch::Artist(id, _) | Fetch::Playlist(id, _)) => Some(id.clone()),
+            _ => None,
+        };
+        let tint = nori_look::cover::page_tint(self.page_tint.take(), item, art.clone());
+        let worn = tint.cover.clone().unwrap_or_default();
+        let c = self.art.borrow().colours.get(&worn).cloned();
+        if c.is_some() || tint.cover == art {
+            self.page_tint_asked = None;
+        } else if self.page_tint_asked.is_none() {
+            self.page_tint_asked = self.session.as_ref().and_then(|s| s.cover(CoverKey { id: worn, size: CoverSize::Large }, LARGE_PX, true));
+        }
+        self.page_tint = Some(tint);
         self.page_colours(c.as_deref());
     }
 
@@ -3093,6 +3132,7 @@ impl App {
     /// Re-applies the find filter to every list.
     fn narrowed(&self) {
         let ui = self.ui();
+        ui.set_find_note(words::nothing_has(&self.find).into());
         let find = nori_core::pages::Find::new(&self.find);
         let pick = |v: &[Card]| cards(v.iter().filter(|c| find.keeps(&[c.title.as_str(), c.sub.as_str()])).cloned());
         let albums: Vec<nori_core::Album> = self.lists.albums.iter().filter(|a| find.keeps(&[&a.name, &a.artist])).cloned().collect();
@@ -3215,6 +3255,11 @@ impl App {
     fn reload_songs(&mut self) {
         self.songs.clear();
         self.show_songs();
+        self.read_songs();
+    }
+
+    /// Reads the songs list from its first page, in the order and filter chosen.
+    fn read_songs(&mut self) {
         self.show_song_sorts();
         self.song_pages.reset();
         if let Some(offset) = self.song_pages.ask() {
@@ -3253,56 +3298,47 @@ impl App {
         ui.set_meta_filter_any(!filter.is_empty());
         if let Some(field) = &self.filter_picking {
             ui.set_meta_filter_picking(true);
-            let title = match field.as_str() {
-                "genre" => "Genre",
-                "year" => "Year",
-                "grouping" => "Grouping",
-                "mood" => "Mood",
-                "release_type" => "Release type",
-                "compilation" => "Compilation",
-                _ => "Filter",
-            };
-            ui.set_meta_filter_title(title.into());
+            ui.set_meta_filter_title(words::filter_field(field).into());
             let mut choices = Vec::new();
             let push = |out: &mut Vec<FilterChoice>, value: &str, label: &str, chosen: bool| {
                 out.push(FilterChoice { value: value.into(), label: label.into(), chosen });
             };
             match field.as_str() {
                 "genre" => {
-                    push(&mut choices, "", "Any", filter.genre.is_none());
+                    push(&mut choices, "", words::filter_any(), filter.genre.is_none());
                     for g in &facets.genres {
                         push(&mut choices, g, g, filter.genre.as_deref() == Some(g.as_str()));
                     }
                 }
                 "year" => {
-                    push(&mut choices, "", "Any", filter.year_from == 0);
+                    push(&mut choices, "", words::filter_any(), filter.year_from == 0);
                     for &y in &facets.years {
                         let s = y.to_string();
                         push(&mut choices, &s, &s, filter.year_from == y && filter.year_to == y);
                     }
                 }
                 "grouping" => {
-                    push(&mut choices, "", "Any", filter.grouping.is_none());
+                    push(&mut choices, "", words::filter_any(), filter.grouping.is_none());
                     for g in &facets.groupings {
                         push(&mut choices, g, g, filter.grouping.as_deref() == Some(g.as_str()));
                     }
                 }
                 "mood" => {
-                    push(&mut choices, "", "Any", filter.mood.is_none());
+                    push(&mut choices, "", words::filter_any(), filter.mood.is_none());
                     for m in &facets.moods {
                         push(&mut choices, m, m, filter.mood.as_deref() == Some(m.as_str()));
                     }
                 }
                 "release_type" => {
-                    push(&mut choices, "", "Any", filter.release_type.is_none());
+                    push(&mut choices, "", words::filter_any(), filter.release_type.is_none());
                     for r in &facets.release_types {
                         push(&mut choices, r, r, filter.release_type.as_deref() == Some(r.as_str()));
                     }
                 }
                 "compilation" => {
-                    push(&mut choices, "", "Any", filter.compilation.is_none());
-                    push(&mut choices, "1", "Compilations", filter.compilation == Some(true));
-                    push(&mut choices, "0", "Not compilations", filter.compilation == Some(false));
+                    push(&mut choices, "", words::filter_any(), filter.compilation.is_none());
+                    push(&mut choices, "1", words::compilations(true), filter.compilation == Some(true));
+                    push(&mut choices, "0", words::compilations(false), filter.compilation == Some(false));
                 }
                 _ => {}
             }
@@ -3321,34 +3357,34 @@ impl App {
             if !ui.get_meta_filter_query().is_empty() {
                 ui.set_meta_filter_query(SharedString::default());
             }
-            ui.set_meta_filter_title(if albums { "Filter albums" } else { "Filter songs" }.into());
+            ui.set_meta_filter_title(words::filter_title(albums).into());
             let mut rows = Vec::new();
-            let mut add = |field: &str, label: &str, value: Option<String>| {
+            let mut add = |field: &str, value: Option<String>| {
                 let active = value.is_some();
                 rows.push(FilterRow {
                     field: field.into(),
-                    label: label.into(),
-                    value: value.unwrap_or_else(|| "Any".into()).into(),
+                    label: words::filter_field(field).into(),
+                    value: value.unwrap_or_else(|| words::filter_any().into()).into(),
                     active,
                 });
             };
             if !facets.genres.is_empty() || filter.genre.is_some() {
-                add("genre", "Genre", filter.genre.clone());
+                add("genre", filter.genre.clone());
             }
             if !facets.years.is_empty() || filter.year_from > 0 {
-                add("year", "Year", (filter.year_from > 0).then(|| filter.year_from.to_string()));
+                add("year", (filter.year_from > 0).then(|| filter.year_from.to_string()));
             }
             if !facets.groupings.is_empty() || filter.grouping.is_some() {
-                add("grouping", "Grouping", filter.grouping.clone());
+                add("grouping", filter.grouping.clone());
             }
             if !facets.moods.is_empty() || filter.mood.is_some() {
-                add("mood", "Mood", filter.mood.clone());
+                add("mood", filter.mood.clone());
             }
             if albums && (!facets.release_types.is_empty() || filter.release_type.is_some()) {
-                add("release_type", "Release type", filter.release_type.clone());
+                add("release_type", filter.release_type.clone());
             }
             if albums && (facets.has_compilations || filter.compilation.is_some()) {
-                add("compilation", "Compilation", filter.compilation.map(|c| if c { "Compilations" } else { "Not compilations" }.into()));
+                add("compilation", filter.compilation.map(|c| words::compilations(c).into()));
             }
             ui.set_meta_filter_rows(ModelRc::new(VecModel::from(rows)));
         }
@@ -3727,7 +3763,7 @@ impl App {
             1 => self.songs.get(i),
             3 => self.queue.as_ref().and_then(|q| q.songs.get(i)),
             4 => self.preview_song(i).and_then(|at| self.search_found.songs.get(at)),
-            5 => self.card_song.and_then(|(shelf, at)| self.shelf_songs.get(shelf)?.get(at)),
+            5 => self.card_song.and_then(|(shelf, at)| self.shelf_songs_of(shelf).get(at)),
             _ => self.search_songs.get(i),
         }
         .cloned()
@@ -3904,19 +3940,28 @@ impl App {
     }
 
     fn home_song(&mut self, shelf: usize, i: usize, how: i32) {
-        let Some(songs) = self.shelf_songs.get(shelf).filter(|v| i < v.len()) else { return };
+        let songs = self.shelf_songs_of(shelf);
+        let Some(one) = songs.get(i).cloned() else { return };
         match how {
             -1 => {
-                let songs = songs.clone();
+                let songs = songs.to_vec();
                 self.on_session(|s| s.play(songs, i, false, None));
             }
-            _ => self.song_act(songs[i].clone(), how),
+            _ => self.song_act(one, how),
         }
     }
 
-    /// Song card `id`'s section and place there.
-    fn shelf_song_at(&self, id: &str) -> Option<(usize, usize)> {
-        self.shelf_songs.iter().enumerate().find_map(|(shelf, songs)| Some((shelf, songs.iter().position(|s| s.id == id)?)))
+    /// The songs of Home's shelf `shelf`: on its Show all, all its pages that have come.
+    fn shelf_songs_of(&self, shelf: usize) -> &[Song] {
+        match self.row_view.as_ref().filter(|v| v.at == shelf && self.ui().get_view() == View::Shelf) {
+            Some(v) => &v.songs,
+            None => self.shelf_songs.get(shelf).map_or(&[], Vec::as_slice),
+        }
+    }
+
+    /// Song card `id` of `source`'s shelf and place there.
+    fn shelf_song_at(&self, id: &str, source: &str) -> Option<(usize, usize)> {
+        (0..self.shelf_songs.len()).find_map(|shelf| Some((shelf, self.shelf_songs_of(shelf).iter().position(|s| s.id == id && card_source(&s.source) == source)?)))
     }
 
     fn home_song_menu(&self, shelf: usize, i: usize) -> ModelRc<SongGo> {
@@ -4466,7 +4511,11 @@ impl App {
         // The profile in use opens again with its sources as they are now.
         if matches!(part, ProfilePart::AddSource(_) | ProfilePart::SourceEarlier(_) | ProfilePart::SourceLater(_) | ProfilePart::RemoveSource(_)) {
             if settings.current().is_some_and(|p| p.active_server_id == id) {
+                // Opening again goes Home and back, which closes every dialog: the group's stays, as the
+                // terminal stays where the change was made.
+                let open = self.ui().get_source_list_open();
                 self.reopen();
+                self.ui().set_source_list_open(open);
             }
             self.profiles_shown();
             self.settings_shown();
@@ -5489,10 +5538,11 @@ impl App {
                 self.say(&text, false);
                 self.albums_facets = None;
                 self.songs_facets = None;
-                // What was read before a library of files was first scanned had nothing to show.
+                // What was read before a library of files was first scanned had nothing to show: read again,
+                // where the list is scrolled to and narrowed by kept.
                 let view = self.ui().get_view();
                 if matches!(view, View::Home | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Favorites) {
-                    self.go(view);
+                    self.read_view(view);
                 }
             }
             Msg::Playlist { text, change } => self.playlist_changed(&text, change),
@@ -5942,7 +5992,8 @@ impl App {
             if ui.get_now_art() == id.as_str() {
                 self.now_colours(&id, c.as_deref());
             }
-            if ui.get_view() == View::Page && ui.get_page_art() == id.as_str() {
+            if ui.get_view() == View::Page && self.page_tint.as_ref().is_some_and(|t| t.cover.as_ref() == Some(&id)) {
+                self.page_tint_asked = None;
                 self.page_colours(c.as_deref());
             }
         }
@@ -7613,6 +7664,10 @@ pub(crate) mod tests {
         let ui = AppWindow::new().unwrap();
         dressed().paint(&ui);
         card_menus(&ui, &AppHandle(Weak::new()));
+        wear_stage(&ui);
+        // A page stands at once: Slint builds a page on its first draw or look, and a test reading it then would
+        // read the start of its change of page. That change's own test gives it the core's time.
+        ui.global::<Motion>().set_page(0);
         ui
     }
 
@@ -10199,6 +10254,49 @@ pub(crate) mod tests {
         step(1000);
         assert!(!ui.window().has_active_animations(), "nothing runs once the answer shows");
         assert!(step(500).as_slice() == idle.as_slice(), "and the placeholders are gone");
+    }
+
+    /// The curves written in app.slint's `Curves` are the core's.
+    #[test]
+    fn the_curves_are_the_cores() {
+        let slint = include_str!("../../desktop-ui/ui/app.slint");
+        let written = |name: &str| -> Vec<f32> {
+            let line = slint.lines().find(|l| l.trim_start().starts_with(&format!("out property <easing> {name}:"))).unwrap();
+            let args = line.split("cubic-bezier(").nth(1).unwrap().split(')').next().unwrap();
+            args.split(',').map(|n| n.trim().parse().unwrap()).collect()
+        };
+        let stage = nori_core::stage::stage();
+        assert_eq!((written("move"), written("page")), (stage.move_ease, stage.page_ease));
+    }
+
+    /// A change of page, to a tab's root or a page pushed over it, moves for the core's time and then stands.
+    #[test]
+    fn a_change_of_page_takes_the_cores_time() {
+        let _ = slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        )));
+        let ui = window();
+        ui.global::<Motion>().set_page(nori_core::stage::stage().page_ms.into());
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_picks_loaded(true);
+        ui.set_albums(ModelRc::new(VecModel::from((0..6).map(|i| Card { id: i.to_string().into(), title: format!("Album {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        ui.show().unwrap();
+        let step = |ms: u64| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        let half = nori_core::stage::stage().page_ms as u64 / 2;
+        for view in [View::Albums, View::Shelf] {
+            ui.set_view(View::Home);
+            step(1000);
+            ui.set_view(view);
+            step(0);
+            let midway = step(half);
+            let done = step(half);
+            assert!(midway.as_slice() != done.as_slice(), "{view:?}: it moves");
+            assert!(step(500).as_slice() == done.as_slice(), "{view:?}: and stands once the time is up");
+        }
     }
 
     #[test]

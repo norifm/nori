@@ -40,6 +40,7 @@
 <script lang="ts">
   // Two-step metadata filter sheet matching Desktop and Android: pick a facet (Genre, Year, Grouping, Mood,
   // Release type, Compilation), then pick a value (or Any). Only facets present in the library are shown.
+  import { ask } from "../rpc";
   import Icon from "./Icon.svelte";
 
   let {
@@ -116,14 +117,25 @@
     }
   });
 
-  const FILTER_SEARCH_MIN = 10;
-  const plain = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase().replace(/\u2019/g, "'");
-  const searchable = $derived(choices.length >= FILTER_SEARCH_MIN);
-  const shownChoices = $derived.by(() => {
-    const q = plain(query);
-    if (!searchable || !q) return choices;
-    return choices.filter((c) => c.value !== "" && plain(c.label).includes(q));
+  // Whether the values offer a search, and those the query keeps, as the core decides (`filter_values`); Any
+  // stands aside while one is typed.
+  let searched = $state.raw<{ of: typeof choices; query: string; offered: boolean; kept: Set<number> } | null>(null);
+  $effect(() => {
+    const of = choices;
+    const q = query;
+    let gone = false;
+    void ask<string>("filter_values", of.map((c) => c.label), q).then((r) => {
+      if (gone) return;
+      const v = JSON.parse(r) as { offered: boolean; kept: number[] };
+      searched = { of, query: q, offered: v.offered, kept: new Set(v.kept) };
+    });
+    return () => {
+      gone = true;
+    };
   });
+  const known = $derived(searched?.of === choices ? searched : null);
+  const searchable = $derived(known?.offered ?? false);
+  const shownChoices = $derived(known?.offered && known.query.trim() ? choices.filter((c, i) => c.value !== "" && known.kept.has(i)) : choices);
 
   const title = $derived(
     picking === "genre" ? W.genre

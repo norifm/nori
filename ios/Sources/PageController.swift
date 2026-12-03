@@ -272,14 +272,14 @@ class PageController: TablePage {
 
     // MARK: the hero
 
-    /// The cover whose colors the page wears, measured once.
+    /// The cover whose colors the page wears (`nori_ios_page_tint`), measured once.
     private var measured: String?
 
     /// Builds the hero from the page's head, in the page's colors; asks for its cover's once.
     private func hero(_ a: PageAnswer) {
         let head = a.head
         let lead = (head["c"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (head["covers"] as? [String])?.first
-        if Theme.coversTint, let lead, measured != lead {
+        if Theme.coversTint, let lead, nori_ios_page_tint(kind, arg, measured ?? "", lead) != 0 {
             measured = lead
             Core.shared.coverLook(lead) { [weak self] look in
                 guard let self, let look else { return }

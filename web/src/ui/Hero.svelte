@@ -7,10 +7,10 @@
   // and the cover's own wash runs across the page's top into it, scrolling with the head, as the desktop's
   // page (not in Midnight).
   import type { Snippet } from "svelte";
-  import { coverLook } from "../state/coverLook";
+  import { lendCover } from "../state/lend.svelte";
   import type { itemMark } from "../state/menus";
   import { fade } from "svelte/transition";
-  import { looks, RECOLOR_MS } from "../state/theme.svelte";
+  import { RECOLOR_MS } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
@@ -28,38 +28,19 @@
     playable = true,
     actions,
     item,
-  }: { cover?: string; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark> } = $props();
+    record,
+  }: { cover?: string; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string } = $props();
 
-  // The cover's colors, lent to the page and the chrome while it is open; the season's until they come.
-  const me = {};
-  let own = $state.raw<ImageData | null>(null);
-  $effect(() => {
-    void looks.rev;
-    const src = cover;
-    let gone = false;
-    if (src)
-      void coverLook(src).then((l) => {
-        if (gone) return;
-        ui.tint = l ? { by: me, vars: l.vars } : null;
-        own = l?.own ?? null;
-      });
-    else {
-      ui.tint = null;
-      own = null;
-    }
-    return () => {
-      gone = true;
-    };
-  });
+  // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
+  // page of one `record` (its id) keeps those of the first cover it had.
+  const lent = lendCover(() => cover, () => record);
+  const own = $derived(lent.look?.own ?? null);
   let washed = $state<HTMLCanvasElement>();
   $effect(() => {
     if (!washed || !own) return;
     washed.width = own.width;
     washed.height = own.height;
     washed.getContext("2d")?.putImageData(own, 0, 0);
-  });
-  $effect(() => () => {
-    if (ui.tint?.by === me) ui.tint = null;
   });
 </script>
 

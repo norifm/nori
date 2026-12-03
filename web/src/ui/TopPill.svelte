@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import { href } from "../state/route.svelte";
+  import { href, startOver } from "../state/route.svelte";
 
   /** A library section's page and glyph, by the core's `LibrarySection`. */
   export const sectionPage: Record<string, [string, string]> = {
@@ -62,6 +62,7 @@
     remote.switched();
     ui.profilesRev++;
     void folder.opened();
+    startOver();
   }
   function open(e: MouseEvent) {
     const list = profiles?.list ?? [];

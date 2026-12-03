@@ -977,12 +977,46 @@ pub fn song_action(a: &nori_core::menus::SongAction) -> String {
     }
 }
 
+/// A library filter's field (`genre`, `year`, `grouping`, `mood`, `release_type`, `compilation`), as its
+/// dialog names it.
+pub fn filter_field(field: &str) -> &'static str {
+    match field {
+        "genre" => tr("Genre"),
+        "year" => tr("Year"),
+        "grouping" => tr("Grouping"),
+        "mood" => tr("Mood"),
+        "release_type" => tr("Release type"),
+        "compilation" => tr("Compilation"),
+        _ => tr("Filter"),
+    }
+}
+
+/// A library filter's field set to nothing.
+pub fn filter_any() -> &'static str {
+    tr("Any")
+}
+
+/// The compilation filter's two values.
+pub fn compilations(on: bool) -> &'static str {
+    if on { tr("Compilations") } else { tr("Not compilations") }
+}
+
+/// The library filter dialog's title.
+pub fn filter_title(albums: bool) -> &'static str {
+    if albums { tr("Filter albums") } else { tr("Filter songs") }
+}
+
+/// Under an empty list that the find field `text` left nothing of.
+pub fn nothing_has(text: &str) -> String {
+    message(tr("Nothing here has “{text}” in its name."), &[("text", text.into())])
+}
+
 /// One of the sleep timer's choices: "30 minutes", "End of track", "After 3 songs", or "Off" (all zeros).
 pub fn sleep_choice(c: &nori_core::menus::SleepChoice) -> String {
     match c {
         c if c.end_of_track => tr("End of track").into(),
-        c if c.songs > 0 => tr_plural("sleep_songs", c.songs as u64, "After 1 songs", "After %d songs"),
-        c if c.minutes > 0 => tr_plural("sleep_minutes", c.minutes as u64, "1 minutes", "%d minutes"),
+        c if c.songs > 0 => tr_plural("sleep_songs", c.songs as u64, "After 1 song", "After %d songs"),
+        c if c.minutes > 0 => tr_plural("sleep_minutes", c.minutes as u64, "1 minute", "%d minutes"),
         _ => tr("Off").into(),
     }
 }

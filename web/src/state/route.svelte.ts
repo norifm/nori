@@ -76,6 +76,14 @@ function open(to: string) {
   else location.hash = to;
 }
 
+/** Another profile opened: its Home, as a new step, so Forward finds none of the last profile's pages. */
+export function startOver() {
+  history.pushState(null, "", href("home"));
+  route.read();
+  scrollTo(0, 0);
+  document.getElementById("main")?.scrollTo(0, 0);
+}
+
 /** Opens page `top`. */
 export const go = <T extends string>(top: Plain<T>, arg = "") => open(href(top, arg));
 

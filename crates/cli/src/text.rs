@@ -1383,8 +1383,8 @@ pub const SLEEP_TIMER: &str = "Sleep timer";
 pub fn sleep_choice(c: &nori_core::menus::SleepChoice) -> String {
     match c {
         c if c.end_of_track => tr("End of track").into(),
-        c if c.songs > 0 => tr_plural("sleep_songs", c.songs as u64, "After 1 songs", "After %d songs"),
-        c if c.minutes > 0 => tr_plural("sleep_minutes", c.minutes as u64, "1 minutes", "%d minutes"),
+        c if c.songs > 0 => tr_plural("sleep_songs", c.songs as u64, "After 1 song", "After %d songs"),
+        c if c.minutes > 0 => tr_plural("sleep_minutes", c.minutes as u64, "1 minute", "%d minutes"),
         _ => tr("Off").into(),
     }
 }

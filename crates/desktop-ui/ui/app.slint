@@ -637,9 +637,24 @@ export global Type {
     out property <string> title: "Literata";
 }
 
-// Reduced motion (nori's Motion setting, app.rs fills it): every flourish is a direct change.
+// How things move (app.rs fills it). Reduced motion (nori's Motion setting): every flourish is a direct
+// change. The rest is the core's `stage`: an item a newer answer moves slides in `move` on `Curves.move`, a
+// new one fades in in `fade-in`; a change of page shifts `page-shift` and cross-fades in `page` on
+// `Curves.page`.
 export global Motion {
     in property <bool> reduced;
+    in property <duration> move;
+    in property <duration> fade-in;
+    in property <duration> page;
+    in property <length> page-shift;
+}
+
+// The core's curves (`stage`). Slint gives Rust no way to set an easing, so they are written here, and the
+// desktop's `the_curves_are_the_cores` holds them to the core's. `fade-in` is Android's (LinearOutSlowIn).
+global Curves {
+    out property <easing> move: cubic-bezier(0.25, 1, 0.5, 1);
+    out property <easing> page: cubic-bezier(0.4, 0, 0.2, 1);
+    out property <easing> fade-in: cubic-bezier(0, 0, 0.2, 1);
 }
 
 // A loading page's placeholders (the core's `sketch`), and their times (the core's `stage`, app.rs fills
@@ -1295,20 +1310,19 @@ component Seal inherits Rectangle {
     }
 }
 
-// A page as it comes on screen: a tab's root fades in; a page pushed over another (an album, a collection)
-// slides in from the right, opaque. Reduced motion shows it at once.
+// A page as it comes on screen, a change of page: a tab's root fades in; a page pushed over another (an
+// album, a collection) also shifts in from the right, opaque. Reduced motion shows it at once.
 component Fade inherits Rectangle {
     in property <bool> push;
-    // How far a push comes in from, as a share of the width; negative from the left.
-    in property <float> lead: 0.3;
-    property <bool> shown;
-    property <duration> span: Motion.reduced ? 0ms : 300ms;
-    opacity: self.shown || Motion.reduced ? 1 : 0;
-    x: self.shown || !self.push ? 0 : self.width * self.lead;
+    // The side a push comes in from: 1 the right, -1 the left.
+    in property <float> way: 1;
+    // How far it has come on, 0 to 1. Set, not bound: Slint doesn't animate a binding's first value.
+    property <float> come;
+    opacity: root.come;
+    x: root.push ? Motion.page-shift * root.way * (1 - root.come) : 0;
     background: self.push ? Theme.ground : transparent;
-    animate opacity { duration: root.span * 0.8; enabled: root.span > 0ms; easing: ease-out; }
-    animate x { duration: root.span; enabled: root.span > 0ms; easing: cubic-bezier(0.2, 0.9, 0.3, 1); }
-    init => { self.shown = true; }
+    animate come { duration: Motion.reduced ? 0ms : Motion.page; easing: Curves.page; }
+    init => { root.come = 1; }
 }
 
 // A read on its way (`reading`): once it outlasts the core's quick-load time the sketch shows, fading in;
@@ -2259,15 +2273,19 @@ component Moving inherits Rectangle {
     property <int> from: root.at + root.card.shift;
     property <int> seen: -1;
     property <float> moved: 1;
+    property <float> shown: 1;
     property <bool> jump;
-    animate moved { duration: self.jump || Motion.reduced ? 0ms : 320ms; easing: cubic-bezier(0.2, 0.8, 0.3, 1); }
-    opacity: root.card.new ? root.moved : 1;
+    animate moved { duration: self.jump || Motion.reduced ? 0ms : Motion.move; easing: Curves.move; }
+    animate shown { duration: self.jump || Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
+    opacity: root.shown;
     changed card => {
         if root.at >= 0 && root.at == root.seen && (root.card.shift != 0 || root.card.new) {
             root.jump = true;
             root.moved = 0;
+            root.shown = root.card.new ? 0 : 1;
             root.jump = false;
             root.moved = 1;
+            root.shown = 1;
         }
         root.seen = root.at;
     }
@@ -2282,14 +2300,18 @@ component SlidingRow inherits Rectangle {
     in property <length> step;
     out property <length> dy: root.song.shift * root.step * (1 - root.moved);
     property <float> moved: 1;
+    property <float> shown: 1;
     property <bool> jump;
-    animate moved { duration: self.jump || Motion.reduced ? 0ms : 320ms; easing: cubic-bezier(0.2, 0.8, 0.3, 1); }
-    opacity: root.song.new ? root.moved : 1;
+    animate moved { duration: self.jump || Motion.reduced ? 0ms : Motion.move; easing: Curves.move; }
+    animate shown { duration: self.jump || Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
+    opacity: root.shown;
     function arrive() {
         root.jump = true;
         root.moved = 0;
+        root.shown = root.song.new ? 0 : 1;
         root.jump = false;
         root.moved = 1;
+        root.shown = 1;
     }
     changed song => {
         if root.song.shift != 0 || root.song.new {
@@ -9231,8 +9253,9 @@ export component AppWindow inherits Window {
     in property <[ProfileItem]> profiles;
     in property <bool> profiles-editable;
     callback open-accounts();
-    // The text the page's list is narrowed by.
+    // The text the page's list is narrowed by, and what is said when it leaves nothing.
     in-out property <string> find-text;
+    in property <string> find-note;
     // The library pages' margins (the page is the window's width).
     property <length> page-gutter: Frame.gutter(self.width);
     // Where the page shown starts, and its back disc with it: an album's narrow column, the genres' and the
@@ -11866,12 +11889,12 @@ export component AppWindow inherits Window {
                                         height: 36px;
                                         border-radius: 18px;
                                         icon: Icons.search;
-                                        placeholder: "Filter";
+                                        placeholder: L10n.t("Filter");
                                         text <=> root.find-text;
                                         edited(t) => { root.find-edited(t); }
                                     }
                                     if root.page-songs.length == 0: Text {
-                                        text: "Nothing here has “" + root.find-text + "” in its name.";
+                                        text: root.find-note;
                                         color: Theme.dim;
                                         vertical-alignment: center;
                                     }
@@ -12219,8 +12242,8 @@ export component AppWindow inherits Window {
                     x: root.view == View.artists ? 300px + (parent.width - 300px) * 0.15 : parent.width * 0.2;
                     width: root.view == View.artists ? (parent.width - 300px) * 0.7 : parent.width * 0.6;
                     icon: root.find-text != "" ? Icons.search : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
-                    title: root.find-text != "" ? "Nothing matches" : root.view == View.albums ? "No albums" : root.view == View.artists ? "No artists" : root.view == View.playlists ? "No playlists" : root.view == View.favorites ? "No favorites" : root.view == View.genres ? "No genres" : root.view == View.history ? "Nothing played yet" : root.view == View.downloads ? "Nothing downloaded yet" : "No songs";
-                    line: root.find-text != "" ? "Nothing here has “" + root.find-text + "” in its name." : root.view == View.favorites ? "Songs you mark with the seal gather here." : root.view == View.playlists ? "Playlists you make or save gather here." : root.view == View.history ? "Or listening history is off in Settings, under Library." : root.view == View.downloads ? "Albums, playlists and songs you download gather here." : "Your library has none yet.";
+                    title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
+                    line: root.find-text != "" ? root.find-note : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
                 }
                 if root.failed != "" && !root.loading: Text {
                     width: 60%;
@@ -13497,7 +13520,7 @@ export component AppWindow inherits Window {
                             height: page.preferred-height;
                             Fade {
                                 push: true;
-                                lead: 0.08 * root.setup-way;
+                                way: root.setup-way;
                                 page := VerticalLayout {
                                     spacing: 12px;
                                     VerticalLayout {

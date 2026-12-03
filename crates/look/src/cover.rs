@@ -793,9 +793,47 @@ fn stepped(color: u32, background: u32, towards_light: bool, contrast: f64, ok: 
     None
 }
 
+/// The cover a page wears the colors of, and the record the page is of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PageTint {
+    /// The record's id (an album's, an artist's, a playlist's); none for a page of several (a mix, a genre).
+    pub item: Option<String>,
+    pub cover: Option<String>,
+}
+
+/// The cover a page wears the colors of, `kept` from before, now that it shows `cover` for `item`: a
+/// record's page keeps the first cover it had, since its answer may name that cover by another id (a larger
+/// rendition) and measured again the page would change color while read. A page of several follows its cover.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn page_tint(kept: Option<PageTint>, item: Option<String>, cover: Option<String>) -> PageTint {
+    match kept {
+        Some(kept) if item.is_some() && kept.item == item && kept.cover.is_some() => kept,
+        _ => PageTint { item, cover },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_page_keeps_its_first_cover() {
+        let tint = |item: &str, cover: Option<&str>| PageTint { item: Some(item.into()).filter(|i: &String| !i.is_empty()), cover: cover.map(Into::into) };
+        // (kept, item, cover offered, worn)
+        let cases = [
+            (None, "al", Some("small"), tint("al", Some("small"))),
+            (Some(tint("al", Some("small"))), "al", Some("large"), tint("al", Some("small"))),
+            (Some(tint("al", Some("small"))), "al", None, tint("al", Some("small"))),
+            (Some(tint("al", None)), "al", Some("large"), tint("al", Some("large"))),
+            (Some(tint("al", Some("small"))), "other", Some("large"), tint("other", Some("large"))),
+            (Some(tint("", Some("first"))), "", Some("drawn again"), tint("", Some("drawn again"))),
+        ];
+        for (kept, item, cover, worn) in cases {
+            let item = Some(item.to_string()).filter(|i| !i.is_empty());
+            assert_eq!(page_tint(kept.clone(), item, cover.map(Into::into)), worn, "{kept:?} then {cover:?}");
+        }
+    }
 
     #[test]
     fn readable_text() {

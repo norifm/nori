@@ -948,6 +948,12 @@ impl Nori {
         js_sys::Array::of3(&JsValue::from_str(&colors.to_string()), &rgba(true), &rgba(false))
     }
 
+    /// The cover a page wears the colors of, after `kept_cover` worn for `kept_item`, now that it shows `cover`
+    /// for `item` (`nori_look::cover::page_tint`): a record's page keeps its first cover.
+    pub fn page_tint(&self, kept_item: Option<String>, kept_cover: Option<String>, item: Option<String>, cover: Option<String>) -> Option<String> {
+        nori_look::cover::page_tint(Some(nori_look::cover::PageTint { item: kept_item, cover: kept_cover }), item, cover).cover
+    }
+
     /// The album grid's orders, in the order offered (`browse::album_sorts`): each by name (`newest`,
     /// `artistRows`, ...) and the way it runs (`browse::album_sort_direction`: `up`, `down`, or `` shuffled).
     pub fn album_sorts(&self) -> String {
@@ -1006,6 +1012,13 @@ impl Nori {
         }
         self.app.settings.put(prefs);
         Ok(self.song_sort())
+    }
+
+    /// Whether a filter's value picker of `labels` offers a search (`browse::filter_search_offered`), and the
+    /// values `query` keeps, by position (`browse::filter_value_matches`): `{ offered, kept }`.
+    pub fn filter_values(&self, labels: Vec<String>, query: String) -> String {
+        let kept: Vec<usize> = labels.iter().enumerate().filter(|(_, l)| nori_core::browse::filter_value_matches(l, &query)).map(|(i, _)| i).collect();
+        json!({ "offered": nori_core::browse::filter_search_offered(labels.len() as u32), "kept": kept }).to_string()
     }
 
     /// Whether a list of `songs` songs offers a filter (`pages::filter_offered`).

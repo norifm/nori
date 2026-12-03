@@ -2173,6 +2173,11 @@ impl App {
         if self.sections().contains(&view) && self.places(view).contains(&Place::Downloads) {
             self.cmds.push(Cmd::Load(Req::DownloadsSize));
         }
+        self.read_view(view);
+    }
+
+    /// Reads what `view` shows where it has nothing read, its filter left as it is.
+    fn read_view(&mut self, view: View) {
         let l = &mut self.library;
         match view {
             View::Home => {
@@ -4357,7 +4362,7 @@ impl App {
         (l.albums_facets, l.songs_facets) = (None, None);
         let reads_index = matches!(self.view, View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Favorites);
         if reads_index && self.pages.is_empty() && !self.full {
-            self.go(self.view);
+            self.read_view(self.view);
         }
     }
 

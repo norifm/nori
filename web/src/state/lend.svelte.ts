@@ -1,27 +1,44 @@
 // A page about one cover lends the page and the chrome its colors (`ui.tint`) while it is open, the
 // season's until they come, and gets the cover's look (its wash) to draw. Called while a component is made.
+import { ask } from "../rpc";
 import { coverLook, type CoverLook } from "./coverLook";
 import { looks } from "./theme.svelte";
 import { ui } from "./ui.svelte";
 
-/** Lends the colors of the cover at `cover()` while the calling component lives; its look, once read. */
-export function lendCover(cover: () => string | undefined): { readonly look: CoverLook | null } {
+/** Lends the colors of the cover at `cover()` while the calling component lives; its look, once read. The
+ * page of one record (`item()`, its id) keeps the colors of the first cover it had, as the core picks them
+ * (`page_tint`). */
+export function lendCover(cover: () => string | undefined, item: () => string | undefined = () => undefined): { readonly look: CoverLook | null } {
   const me = {};
   let look = $state.raw<CoverLook | null>(null);
+  // The tint kept, and the cover and appearance whose look is worn. Asked in turn, so each answer builds on the last.
+  let tint: { item: string | null; cover: string | null } = { item: null, cover: null };
+  let worn: { cover: string; rev: number } | null = null;
+  let asked: Promise<unknown> = Promise.resolve();
   $effect(() => {
-    void looks.rev;
-    const src = cover();
+    const rev = looks.rev;
+    const offered = cover() ?? null;
+    const of = item() ?? null;
     let gone = false;
-    if (src)
-      void coverLook(src).then((l) => {
-        if (gone) return;
-        ui.tint = l ? { by: me, vars: l.vars } : null;
-        look = l;
-      });
-    else {
-      ui.tint = null;
-      look = null;
-    }
+    asked = asked
+      .then(() => ask<string | null>("page_tint", tint.item, tint.cover, of, offered))
+      .then((src) => {
+        tint = { item: of, cover: src };
+        if (gone || (src && worn?.cover === src && worn.rev === rev)) return;
+        if (!src) {
+          ui.tint = null;
+          look = null;
+          worn = null;
+          return;
+        }
+        void coverLook(src).then((l) => {
+          if (gone) return;
+          ui.tint = l ? { by: me, vars: l.vars } : null;
+          look = l;
+          worn = { cover: src, rev };
+        });
+      })
+      .catch(() => {});
     return () => {
       gone = true;
     };

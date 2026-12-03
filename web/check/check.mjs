@@ -115,25 +115,37 @@ const profileRow = (id) => `#profiles [data-profile="${id}"]`;
 /** The server again at another address: a profile of its own. */
 const secondAddress = `${new URL(url).origin}/.`;
 
-/** Until `n` profiles are listed and drawn, `on` the one open. */
-const profilesListed = (n, on) =>
-  page.waitForFunction(
+/** Until `n` profiles are listed, `on` the one open, then drawn on Settings › Servers (a profile opened starts
+ * over at its Home); the page the app was on once they were listed. */
+async function profilesListed(n, on) {
+  await page.waitForFunction(
     async (n_, on_) => {
       const p = JSON.parse(await window.ask("profiles"));
-      return p.list.length === n_ && p.list.find((x) => x.on)?.id === on_ && document.querySelectorAll("#profiles [data-profile]").length === n_ && !!document.querySelector(`#profiles [data-profile="${on_}"] .in-use`);
+      return p.list.length === n_ && p.list.find((x) => x.on)?.id === on_;
     },
     { timeout: 30000, polling: 200 },
     n,
     on,
   );
+  // Settled: on its Home, or still on Settings with the rows drawn anew.
+  const drawn = (n_, on_) => document.querySelectorAll("#profiles [data-profile]").length === n_ && !!document.querySelector(`#profiles [data-profile="${on_}"] .in-use`);
+  await page.waitForFunction((d, n_, on_) => window.nori.page === "home" || new Function("return " + d)()(n_, on_), { timeout: 30000, polling: 200 }, drawn.toString(), n, on);
+  const landed = await page.evaluate(() => window.nori.page);
+  if (landed !== "settings") await hash("#/settings/Servers", "settings");
+  await page.waitForFunction(drawn, { timeout: 30000, polling: 200 }, n, on);
+  return landed;
+}
 
-/** Opens profile `to` from the top bar's profile menu, the page shown staying where it is. */
+/** Opens profile `to` from the top bar's profile menu, which starts over at its Home, then the page shown
+ * before again. */
 async function switchTo(to) {
   const at = (await profiles()).list.findIndex((p) => p.id === to);
+  const [was, top] = await page.evaluate(() => [location.hash, window.nori.page]);
   await page.click("#profile-mark");
   await page.waitForSelector(".popover .popover-item.profile");
   await (await page.$$(".popover .popover-item.profile"))[at].click();
-  await page.waitForFunction(async (id) => (await window.ask("open_profile")) === id, { timeout: 30000, polling: 200 }, to);
+  await page.waitForFunction(async (id) => (await window.ask("open_profile")) === id && window.nori.page === "home", { timeout: 30000, polling: 200 }, to);
+  await hash(was, top);
 }
 
 /** Picks `label` in the menu of profile `id`'s row; the menu's words. */
@@ -297,8 +309,9 @@ if (!only || only.includes("lists")) {
 if (!only || only.includes("profile")) {
   // The saved profiles as Android lists them, each entry clicked: a profile's icon picked from its mark (the
   // picker draws every icon, the one shown checked), a profile added, opened from its row, renamed, edited
-  // (its form filled from it, its scrobbling switched, Add scrobbler offering the services, Save opening
-  // it), joined with the first into a group that opens, and removed while in use (the other opens again).
+  // (its form filled from it, its scrobbling switched, Add scrobbler offering the services, Save keeping the
+  // one in use), joined with the first into a group whose dialog stays as members change, opened, and removed
+  // while in use (the other opens again).
   await hash("#/settings/Servers", "settings");
   const first = await openProfile();
   const pick = async (id, icon) => {
@@ -318,7 +331,7 @@ if (!only || only.includes("profile")) {
   const second = await addProfile();
   // Opened from its row, the first is in use again.
   await page.click(`${profileRow(first.id)} .opens`);
-  await profilesListed(2, first.id);
+  const openedOn = await profilesListed(2, first.id);
   // Renamed from the menu.
   const entries = await profileMenu(second.id, "Rename");
   await page.waitForSelector("dialog input.field");
@@ -344,7 +357,8 @@ if (!only || only.includes("profile")) {
   await page.waitForFunction(() => !document.querySelector("#add-scrobbler"));
   await page.click("#profile-save");
   await page.waitForSelector("#profiles");
-  await profilesListed(2, second.id);
+  // Saved, the profile in use stays in use.
+  await profilesListed(2, first.id);
   // A group made of both: named, its members picked one by one, listed in that order, then opened from
   // its row, reading its members' library as one; removed, the second opens again.
   await page.click("#new-group-row");
@@ -396,6 +410,7 @@ if (!only || only.includes("profile")) {
   expect(drawn.filter((d) => d.on).map((d) => d.icon).join() === first.icon, "the icon picker checks the icon shown");
   expect(drawn.every((d) => d.icon === "Letter" || d.glyph), "every face and the server's mark has its glyph in the sprite");
   expect(kept.icon === other && report.profile.back === first.icon, "a picked icon is kept, and the one before comes back");
+  expect(openedOn === "home", "a profile opened from its row starts at its Home, as Android's does");
   expect(entries.join() === "Rename,Edit,Remove", "a profile's menu is Rename, Edit, Remove");
   expect(members.join() === [first.id, second.id].join() && membersNamed === "Both Doors", "a new group lists its members in the order they were added, under its name");
   expect(movedUp === [second.id, first.id].join() && takenOut === second.id, "a member's menu, over the group's dialog, moves it and takes it out");

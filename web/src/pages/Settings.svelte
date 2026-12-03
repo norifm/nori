@@ -13,7 +13,7 @@
   import { folder } from "../state/folder.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { remote } from "../state/remote.svelte";
-  import { route, href } from "../state/route.svelte";
+  import { route, href, startOver } from "../state/route.svelte";
   import { refreshTheme, worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
   import type { GroupMembers, Member, MusicFolderSwitch, Profile, ProfileIcon, Profiles, SettingRow, SettingsSection } from "../state/types";
@@ -95,7 +95,7 @@
   async function memberChange(id: string, call: string, ...args: unknown[]) {
     // The group in use opens again with its members as they are now; one that does not shows why.
     if (!(await ui.opening(() => ask(call, id, ...args)))) return;
-    opened();
+    reopened();
     await openGroup(id);
   }
 
@@ -108,11 +108,16 @@
     await openGroup(id, true);
   }
 
-  /** The library and the player are another profile's now. */
-  function opened() {
+  /** The profile in use as the settings keep it now (a group's members changed): the page stays. */
+  function reopened() {
     remote.switched();
     ui.profilesRev++;
     void folder.opened();
+  }
+  /** The library and the player are another profile's now. */
+  function opened() {
+    reopened();
+    startOver();
   }
   async function open(p: Profile) {
     if (await ui.opening(() => ask("profile_open", p.id))) opened();
@@ -297,7 +302,7 @@
       close={() => (signingInFor = null)}
       added={() => {
         signingInFor = null;
-        opened();
+        reopened();
         void openGroup(target);
       }}
     />

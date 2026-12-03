@@ -355,6 +355,8 @@ wholly in its client. What it shows still comes from the core.
   itself, as Android keeps Bitmaps, asks `nori_covers::stand_in` which of them stands in.
 - A page opened from a tile shows what the tile knew (its title, cover, colors and counts) until the page
   is read. The client keeps the last few tiles opened, as Android's `Nav` does.
+- An album's, artist's or playlist's page keeps the colors of the first cover it showed, even when its
+  answer names the cover by another id (`nori_look::cover::page_tint`); a mix's or a list's follows its cover.
 - Page colors come from `nori_look::cover::derive` (`nori_host::derive` on `nori-host`). Draw them and
   never compute them again.
 - nori does not decode HEIF or AVIF. The view keeps its placeholder.

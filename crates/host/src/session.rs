@@ -2305,6 +2305,52 @@ mod tests {
         }
     }
 
+    /// A Home shelf with nothing stored whose read fails comes empty, so the page stops waiting for it.
+    #[test]
+    fn a_home_shelf_that_cannot_be_read_comes_empty() {
+        struct Refused;
+        #[async_trait::async_trait]
+        impl Transport for Refused {
+            async fn get(&self, _: String, _: u32) -> Result<TransportResponse, TransportError> {
+                Ok(TransportResponse { status: 500, body: Vec::new(), headers: Vec::new() })
+            }
+            async fn send(&self, e: Exchange) -> Result<TransportResponse, TransportError> {
+                self.get(e.url, e.timeout_ms).await
+            }
+            fn address_changed(&self) {}
+            fn network(&self) -> nori_core::transport::Network {
+                nori_core::transport::Network::Unmetered
+            }
+        }
+        impl ByteSource for Refused {
+            fn open(&self, _: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
+                Err("refused".into())
+            }
+        }
+        let dir = nori_testdir::TempDir::new("host-home-refused-shelf");
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir.path())).unwrap();
+        prefs.remote_control = false;
+        settings.put(prefs);
+        let queue = Arc::new(nori_core::queue::Session::new(settings));
+        let profile = SavedServer { id: "own".into(), url: "http://music.invalid".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+        let s = Session::open(Open { http: Arc::new(Refused), ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let (part, parts) = std::sync::mpsc::channel();
+        let part = parking_lot::Mutex::new(part);
+        s.read_home(vec![nori_core::settings::HomeRow::Recent], true, move |p| {
+            let _ = part.lock().send(p);
+        });
+        let mut shelves = None;
+        // The read is over when its sender goes.
+        while let Ok(p) = parts.recv_timeout(nori_testdir::STUCK) {
+            if let Ok(crate::pages::HomePart::Shelves(home)) = p {
+                shelves = Some(home.rows);
+            }
+        }
+        assert!(matches!(shelves.as_deref(), Some([Some(nori_core::home::ShelfItems::Albums { v })]) if v.is_empty()), "{shelves:?}");
+        s.close();
+    }
+
     /// A group's member reads through its own door where the platform keeps one, and through the group's
     /// where it keeps none.
     #[test]

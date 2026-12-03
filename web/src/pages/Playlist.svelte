@@ -103,6 +103,7 @@
   {#if pl}
     <Hero
       cover={pl.cover}
+      record={id}
       title={pl.name}
       fallback="playlist"
       item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable && page.profile !== undefined, page.profile)}

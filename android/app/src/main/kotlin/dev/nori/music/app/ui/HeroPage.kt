@@ -139,8 +139,12 @@ fun HeroPage(
     // provider's too, whose file the core keeps in memory): the full one is a download away, and the
     // page wore the theme's colours until it came.
     val context = androidx.compose.ui.platform.LocalContext.current
-    val pick = { lead?.let { dev.nori.music.data.CoverLoader.get(context).standIn(listOf(it) + coverStandIns)?.url } ?: lead }
-    val measured = if (item != null) remember(item, lead != null, pick) else remember(lead, coverStandIns, pick)
+    // A record's page keeps the first it measured (the core's `page_tint`).
+    val kept = remember { java.util.concurrent.atomic.AtomicReference<dev.nori.music.ffi.look.PageTint?>(null) }
+    val measured = remember(item, lead, coverStandIns) {
+        val offered = lead?.let { dev.nori.music.data.CoverLoader.get(context).standIn(listOf(it) + coverStandIns)?.url } ?: lead
+        dev.nori.music.ffi.look.pageTint(kept.get(), item, offered).also(kept::set).cover
+    }
     val palette = if (tinted) rememberCoverPalette(measured) else null
     // Shuffle stays labelled Shuffle (never Pause); it lights while this page's queue is shuffling.
     val player: PlayerViewModel = viewModel()

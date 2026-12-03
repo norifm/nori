@@ -16,7 +16,7 @@
   // A right click on the name opens the artist's menu.
   let { id, name, cover, picture, source, onplay, actions }: { id: string; name: string; cover?: string; picture?: string; source: string | null | undefined; onplay: (shuffle: boolean) => void; actions?: Snippet } = $props();
 
-  const lent = lendCover(() => cover);
+  const lent = lendCover(() => cover, () => id);
   let loaded = $state(false);
   $effect(() => {
     void picture;

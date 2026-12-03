@@ -178,6 +178,23 @@ pub unsafe extern "C" fn nori_ios_cover_look(token: u64, id: *const c_char, ligh
     })
 }
 
+/// Whether page `kind` (NORI_PAGE_*) of `arg`, wearing cover `kept`'s colors (empty for none yet), takes
+/// `cover`'s now (`nori_look::cover::page_tint`): an album's, artist's or playlist's page keeps the first.
+///
+/// # Safety
+/// `arg`, `kept` and `cover` are NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_page_tint(kind: i32, arg: *const c_char, kept: *const c_char, cover: *const c_char) -> i32 {
+    nori_core::door::door(|| {
+        use crate::pages::{PAGE_ALBUM, PAGE_ARTIST, PAGE_DOWNLOADED_ALBUM, PAGE_PLAYLIST};
+        let item = matches!(kind, PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_ARTIST | PAGE_PLAYLIST).then(|| c_text(arg));
+        let given = |p| Some(c_text(p)).filter(|c| !c.is_empty());
+        let was = given(kept);
+        let tint = nori_look::cover::page_tint(was.is_some().then(|| nori_look::cover::PageTint { item: item.clone(), cover: was.clone() }), item, given(cover));
+        i32::from(tint.cover.is_some() && tint.cover != was)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +281,16 @@ mod tests {
         unsafe { nori_ios_mix_card(id.as_ptr(), &light, &dark, 1, &mut out) };
         let want = nori_core::mixes::board::mix_card_colours("favourites".into(), (&light).into(), (&dark).into(), true);
         assert_eq!(out, want.into());
+    }
+
+    #[test]
+    fn an_album_page_keeps_the_colors_it_opened_with() {
+        let tint = |kind, kept: &str, cover: &str| {
+            let (arg, kept, cover) = (CString::new("al").unwrap(), CString::new(kept).unwrap(), CString::new(cover).unwrap());
+            unsafe { nori_ios_page_tint(kind, arg.as_ptr(), kept.as_ptr(), cover.as_ptr()) }
+        };
+        assert_eq!(tint(crate::pages::PAGE_ALBUM, "", "small"), 1, "the first cover");
+        assert_eq!(tint(crate::pages::PAGE_ALBUM, "small", "large"), 0, "the album's own, by another id");
+        assert_eq!(tint(crate::pages::PAGE_MIX, "first", "drawn again"), 1, "a mix follows its covers");
     }
 }

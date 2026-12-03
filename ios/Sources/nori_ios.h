@@ -423,6 +423,9 @@ void nori_ios_mix_card(const char *id, const NoriPalette *light, const NoriPalet
 /// A cover's page colors, measured off the main thread: JSON {page, surface, ink, quiet, accent, hairline,
 /// edge, mid, stops} on the page callback with `token`; nothing for a cover that does not load.
 void nori_ios_cover_look(uint64_t token, const char *id, const NoriPalette *light, const NoriPalette *dark, int32_t dark_theme);
+/// Whether page `kind` (NORI_PAGE_*) of `arg`, wearing cover `kept`'s colors ("" for none yet), takes `cover`'s
+/// now: an album's, artist's or playlist's page keeps the first cover it had.
+int32_t nori_ios_page_tint(int32_t kind, const char *arg, const char *kept, const char *cover);
 /// The calendar's season (0 spring to 3 winter), the next one and the date it starts.
 typedef struct NoriSeasonNow {
     int32_t season, next;

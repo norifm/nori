@@ -302,7 +302,7 @@ impl Handle {
     /// Reads Home on a thread of its own: with `mixes`, "For you" first; then a source's own (its feed),
     /// else the shelves of `rows` (some of [`Handle::home_rows`]). Everything stored comes at once, then the
     /// server's answers where they differ; a shelf with nothing stored comes once the server answers, empty
-    /// if it has nothing. `each` gets every part as it comes; an error only while nothing has come.
+    /// if it has nothing or cannot be read. `each` gets every part as it comes; an error only while nothing has come.
     pub fn read_home(&self, rows: Vec<HomeRow>, mixes: bool, each: impl Fn(Result<HomePart, NetError>) + Send + 'static) {
         let me = self.clone();
         crate::spawn("nori-home", move || me.home(rows, mixes, &each));
@@ -344,18 +344,21 @@ impl Handle {
         let rows = if client.library_home() { rows } else { Vec::new() };
         for (at, shelf) in home_shelves(rows).iter().enumerate() {
             let Some(read) = shelf_read(shelf) else { continue };
-            let r = block_on(client.read_refreshed(read)).map(|page| {
-                let Some(kept) = home.rows.get_mut(at) else { return };
-                match page.and_then(|p| shelf_items(shelf, p, &self.core)) {
-                    Some(items) => *kept = Some(items),
-                    None if kept.is_none() => *kept = Some(ShelfItems::Albums { v: Vec::new() }),
-                    None => return,
-                }
-                each(Ok(HomePart::Shelves(home.clone())));
-            });
+            let (page, r) = match block_on(client.read_refreshed(read)) {
+                Ok(page) => (page, Ok(())),
+                Err(e) => (None, Err(e)),
+            };
             if !answered(r) {
                 return;
             }
+            // A shelf with nothing stored ends with the server's answer: empty when it has none or the read failed.
+            let Some(kept) = home.rows.get_mut(at) else { continue };
+            match page.and_then(|p| shelf_items(shelf, p, &self.core)) {
+                Some(items) => *kept = Some(items),
+                None if kept.is_none() => *kept = Some(ShelfItems::Albums { v: Vec::new() }),
+                None => continue,
+            }
+            each(Ok(HomePart::Shelves(home.clone())));
         }
         let woven = home_woven(&home.rows, &home.feed);
         if woven != home.places {

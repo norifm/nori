@@ -74,14 +74,14 @@
     <string name="sort">Ordenar</string>
     <string name="filter">Filtro</string>
     <string name="filter_values">Filtrar valores</string>
-    <string name="filter_albums">Filtros álbumes</string>
-    <string name="filter_songs">Canciones de filtro</string>
+    <string name="filter_albums">Filtrar álbumes</string>
+    <string name="filter_songs">Filtrar canciones</string>
     <string name="filter_any">Cualquiera</string>
     <string name="filter_genre">Género</string>
     <string name="filter_year">Año</string>
     <string name="filter_grouping">Agrupación</string>
     <string name="filter_mood">Estado de ánimo</string>
-    <string name="filter_release_type">Tipo de liberación</string>
+    <string name="filter_release_type">Tipo de lanzamiento</string>
     <string name="filter_compilation">Recopilación</string>
     <string name="filter_compilations">Recopilaciones</string>
     <string name="filter_not_compilations">No compilaciones</string>

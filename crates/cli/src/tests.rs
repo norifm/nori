@@ -4699,6 +4699,23 @@ fn artists_filter_as_typed() {
     assert_eq!(a.view, View::Search);
 }
 
+/// The offline index filled reads the artists again, the filter typed kept.
+#[test]
+fn a_filled_index_keeps_the_artists_filter() {
+    let mut a = app();
+    a.go(View::Artists);
+    let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), ..Default::default() };
+    a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(vec![artist("1", "Alpha Waves"), artist("2", "Kestrel")]))));
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "wave");
+    a.cmds.clear();
+    a.handle(Msg::Indexed("indexed".into()));
+    assert!(a.cmds.contains(&Cmd::Load(Req::Artists)), "{:?}", a.cmds);
+    a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(vec![artist("1", "Alpha Waves"), artist("2", "Kestrel"), artist("3", "Waveform")]))));
+    let s = draw(&mut a, 120, 36);
+    assert!(s.contains("Alpha Waves") && s.contains("Waveform") && !s.contains("Kestrel"), "{s}");
+}
+
 /// A year of listening, as the core counts it.
 fn stats_page(source: nori_core::browse::StatsSource) -> nori_core::browse::StatsPage {
     use nori_core::{ListeningStats, TopEntry, TopSong};
