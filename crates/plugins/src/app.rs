@@ -38,8 +38,9 @@ pub trait Client: Send + Sync {
     fn pressed(&self, press: nori_model::deciders::Press);
     /// A plugin asks the player to do `control`, as a press of the client's own would.
     fn control(&self, control: Control);
-    /// Opens the sign-in page of plugin `id`'s provider at `url`; false where the client has none.
-    fn sign_in(&self, id: String, url: String) -> bool;
+    /// Opens the sign-in page of plugin `id`'s provider at `url`, for its account of saved profile
+    /// `profile` (the one open, or a member of the group open); false where the client has none.
+    fn sign_in(&self, id: String, profile: String, url: String) -> bool;
     /// Keep on only the receivers that start nori for these.
     fn wake(&self, events: Vec<WakeEvent>);
     /// The commands other apps may run now; with none, no receiver or bus name.
@@ -145,8 +146,8 @@ impl Side for App {
         self.client.control(c);
     }
 
-    fn sign_in(&self, id: &str, url: &str) -> bool {
-        self.client.sign_in(id.into(), url.into())
+    fn sign_in(&self, id: &str, profile: &str, url: &str) -> bool {
+        self.client.sign_in(id.into(), profile.into(), url.into())
     }
 
     fn wake(&self, events: &[WakeEvent]) {

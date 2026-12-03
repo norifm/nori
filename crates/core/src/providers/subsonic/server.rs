@@ -368,8 +368,11 @@ impl Client {
         changed
     }
 
-    /// The changes made here the server has not taken.
+    /// The changes made here the server has not taken; a group's, its members'.
     pub fn unsent(&self) -> NetResult<Unsent> {
+        if self.core.is_group() {
+            return self.members_unsent();
+        }
         Ok(Unsent { waiting: self.core.pending_count()?, dropped: self.dropped.load(Ordering::Relaxed) })
     }
 
@@ -378,6 +381,9 @@ impl Client {
     /// (see `Core::pending_put_off`). While one replay runs, another returns at once: the running one sends
     /// what was queued meanwhile too.
     pub async fn flush_pending(&self) -> NetResult<()> {
+        if self.core.is_group() {
+            return self.members_flushed().await;
+        }
         self.replay(None).await.map(drop)
     }
 }

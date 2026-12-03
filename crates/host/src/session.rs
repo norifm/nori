@@ -546,7 +546,7 @@ impl Session {
         #[cfg(feature = "desktop")]
         let media = o.mpris.map(|m| crate::remote::Media::new(m, covers.clone(), core.clone()));
         let pictured = o.out.clone();
-        let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(), Box::new(move || pictured(Said::Pictured)), None);
+        let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(), Box::new(move || pictured(Said::Pictured)));
         let parts = Parts {
             account,
             core,
@@ -1173,7 +1173,7 @@ impl Handle {
     /// changes (`Core::download_playlist`).
     pub fn download_later(&self, what: Fetch) {
         match what {
-            Fetch::Playlist(id, crate::PlaylistAt::Source { source: None }) => self.fetched(Fetch::Playlist(id.clone(), crate::PlaylistAt::Source { source: None }), move |me, songs| me.download_playlist(id, songs)),
+            Fetch::Playlist(id, at @ crate::PlaylistAt::Source { .. }) => self.fetched(Fetch::Playlist(id.clone(), at), move |me, songs| me.download_playlist(id, songs)),
             what => self.fetched(what, |me, songs| me.download(songs)),
         }
     }
@@ -1527,6 +1527,18 @@ impl Handle {
     /// The profile's account: signing it in and out, who it acts as.
     pub fn account(&self) -> &crate::account::Account {
         &self.account
+    }
+
+    /// The account a plugin's sign-in page signs in for saved profile `profile`: this session's own, or a
+    /// member's of its group, through the member's own client; None for any other profile.
+    pub fn sign_in_account(&self, profile: &str) -> Option<crate::account::Account> {
+        let settings = &self.core.session.settings;
+        if settings.current()?.active_server_id == profile {
+            return Some(self.account.clone());
+        }
+        let member = self.client.in_source(&Some(profile.into())).ok()?;
+        let out = self.out.clone();
+        Some(crate::account::Account::new(member, settings.clone(), profile.into(), Box::new(move || out(Said::Pictured))))
     }
 
     /// What the app offers over the profile (a guest's: the host's library, read only), as the core
@@ -1964,15 +1976,15 @@ impl Handle {
     /// `set` keeps its entry). A search's song plays alone: its results are no album. Sent to the active
     /// device while it is another one.
     fn play_kept(&self, songs: Vec<Song>, start: usize, shuffle: bool, from: Option<PageOrigin>, keep: bool) {
-        let picked = songs.get(start).map(|s| s.id.clone());
-        let songs: Vec<Song> = match from.as_ref().map(|o| o.kind) {
-            Some(nori_core::OriginKind::Search) => songs.into_iter().nth(start).into_iter().collect(),
-            _ => songs.into_iter().filter(|s| !s.is_provider() || Some(&s.id) == picked.as_ref()).collect(),
+        let songs: Vec<(usize, Song)> = match from.as_ref().map(|o| o.kind) {
+            Some(nori_core::OriginKind::Search) => songs.into_iter().enumerate().nth(start).into_iter().collect(),
+            _ => songs.into_iter().enumerate().filter(|(i, s)| !s.is_provider() || *i == start).collect(),
         };
         if songs.is_empty() {
             return;
         }
-        let start = picked.and_then(|id| songs.iter().position(|s| s.id == id)).unwrap_or(0);
+        let start = songs.iter().position(|(i, _)| *i == start).unwrap_or(0);
+        let songs: Vec<Song> = songs.into_iter().map(|(_, s)| s).collect();
         if self.guest {
             if let Some(r) = self.remotes.get() {
                 r.jam_play(songs, start as u32, shuffle);
@@ -2317,6 +2329,18 @@ mod tests {
         let (a, b) = (ItemKey { source: Some("nd1".into()), id: "a".into() }, ItemKey { source: Some("nd2".into()), id: "b".into() });
         assert_eq!(s.core.session.playlist(|p| p.ids().to_vec()), [a, b.clone()], "kept with the group's queue");
         assert!(s.core.session.song(&b).is_some() && s.core.session.song(&ItemKey::own("b")).is_none(), "b is nd2's");
+        s.close();
+    }
+
+    /// Two members' songs of one id in a list: the one picked plays, not the other member's.
+    #[test]
+    fn the_picked_one_of_two_members_songs_of_one_id_plays() {
+        let dir = nori_testdir::TempDir::new("host-picked-member");
+        let (queue, home) = saved_group(dir.path());
+        let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), home, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let songs = vec![Song { id: "x".into(), source: Some("nd1".into()), ..Default::default() }, Song { id: "x".into(), source: Some("nd2".into()), ..Default::default() }];
+        s.play(songs, 1, false, None);
+        assert_eq!(s.core.session.playlist(|p| p.current_id().cloned()), Some(ItemKey { source: Some("nd2".into()), id: "x".into() }));
         s.close();
     }
 

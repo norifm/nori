@@ -52,7 +52,7 @@ impl Library for Opened {
         let c = self.0.upgrade()?;
         let p = c.core.session.settings.current()?;
         let s = p.servers.iter().find(|s| s.id == p.active_server_id)?;
-        Some(Profile { id: s.id.clone(), kind: s.kind.id().to_string(), name: s.name.clone() })
+        Some(Profile { id: s.id.clone(), kind: s.kind.id().to_string(), name: s.name.clone(), members: s.members.clone() })
     }
 
     fn queue(&self, start: u32, count: u32) -> Vec<Song> {

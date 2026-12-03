@@ -274,8 +274,8 @@ impl PageQueue {
 }
 
 impl PageQueue {
-    pub(crate) fn of(kind: OriginKind, id: &str) -> std::sync::Arc<Self> {
-        PageQueue::new(PageOrigin::new(kind, id))
+    pub(crate) fn of(kind: OriginKind, id: &str, source: Option<String>) -> std::sync::Arc<Self> {
+        PageQueue::new(PageOrigin::of(kind, id, source))
     }
 
     pub fn origin_ref(&self) -> &PageOrigin {
@@ -440,7 +440,7 @@ impl AlbumDetail {
     pub fn new(album: Album, songs: Vec<Song>, disc_titles: Vec<DiscTitle>) -> Self {
         let discs = album_discs(&album, &songs, &disc_titles);
         let seconds = total_seconds(&songs);
-        let queue = PageQueue::of(OriginKind::Album, &album.id);
+        let queue = PageQueue::of(OriginKind::Album, &album.id, album.source.clone());
         AlbumDetail { album, songs, disc_titles, discs, seconds, queue }
     }
 }
@@ -469,7 +469,7 @@ impl ArtistDetail {
         }
         let groups = release_groups(&albums);
         let release_songs = albums.iter().try_fold(0u32, |n, a| (a.song_count > 0).then(|| n.saturating_add(a.song_count)));
-        let queue = PageQueue::of(OriginKind::Artist, &artist.id);
+        let queue = PageQueue::of(OriginKind::Artist, &artist.id, artist.source.clone());
         ArtistDetail { artist, albums, songs, groups, release_songs, queue }
     }
 }
@@ -490,7 +490,7 @@ pub struct PlaylistDetail {
 impl PlaylistDetail {
     pub fn new(playlist: Playlist, songs: Vec<Song>) -> Self {
         let seconds = total_seconds(&songs);
-        let queue = PageQueue::of(OriginKind::Playlist, &playlist.id);
+        let queue = PageQueue::of(OriginKind::Playlist, &playlist.id, playlist.source.clone());
         PlaylistDetail { playlist, songs, seconds, queue, filling: false }
     }
 }

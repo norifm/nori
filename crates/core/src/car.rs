@@ -460,7 +460,7 @@ pub(crate) mod tests {
         fake.answer(ALBUM);
         let q = block(c.car_voice(VoiceAsk { query: "monster".into(), focus: VoiceFocus::Album, album: Some("Monster".into()), ..Default::default() }));
         assert_eq!(q.songs.len(), 2);
-        assert_eq!(q.origin, Some(nori_model::PageOrigin { kind: nori_model::OriginKind::Album, id: "a1".into() }));
+        assert_eq!(q.origin, Some(nori_model::PageOrigin::new(nori_model::OriginKind::Album, "a1")));
         assert!(!q.shuffle);
     }
 

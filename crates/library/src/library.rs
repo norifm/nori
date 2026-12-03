@@ -1,7 +1,7 @@
 //! Small decisions every client shares: the local day, the random-songs fallback of a mix, and what
 //! resuming the server's queue plays.
 
-use nori_model::{Album, ItemKey, PlayQueue, Song};
+use nori_model::{Album, ItemKey, Keyed, PlayQueue, Song};
 
 /// Finished downloads, grouped by album in newest-download order, with unfiled songs kept separately.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -20,7 +20,7 @@ impl DownloadedAlbum {
     fn detail(mut self) -> crate::pages::AlbumDetail {
         self.songs.sort_by_key(|s| (s.disc_number, s.track));
         let mut detail = crate::pages::AlbumDetail::new(self.album, self.songs, Vec::new());
-        detail.queue = crate::pages::PageQueue::of(nori_model::OriginKind::Downloads, &detail.album.id);
+        detail.queue = crate::pages::PageQueue::of(nori_model::OriginKind::Downloads, &detail.album.id, detail.album.source.clone());
         detail
     }
 }
@@ -129,8 +129,9 @@ pub struct QueuePlace {
     pub position_ms: u64,
 }
 
+/// Where `songs` stand at `index`: the song by its key's text (its id for the profile's own).
 fn place(songs: &[Song], index: u32, position_ms: u64) -> Option<QueuePlace> {
-    songs.get(index as usize).map(|s| QueuePlace { song: s.id.clone(), position_ms })
+    songs.get(index as usize).map(|s| QueuePlace { song: s.key().text().into_owned(), position_ms })
 }
 
 /// The queue `saved` on the server by the app named `by`, offered to a device showing its song `here`
@@ -138,7 +139,8 @@ fn place(songs: &[Song], index: u32, position_ms: u64) -> Option<QueuePlace> {
 /// (`ours`), or its song was offered before (`seen`), wherever it has got to since.
 pub fn queue_offer(saved: PlayQueue, by: &str, here: Option<&ItemKey>, playing: bool, ours: Option<&QueuePlace>, seen: Option<&QueuePlace>) -> Option<QueueOffer> {
     let at = place(&saved.songs, saved.index, saved.position_ms)?;
-    if !offer_stands(&at.song, here, playing) || ours == Some(&at) || seen.is_some_and(|s| s.song == at.song) {
+    let offered = saved.songs.get(saved.index as usize)?.key();
+    if !offer_stands(&offered, here, playing) || ours == Some(&at) || seen.is_some_and(|s| s.song == at.song) {
         return None;
     }
     let by = if by == nori_net::api::CLIENT { QueueBy::Nori } else { QueueBy::App { name: by.to_string() } };
@@ -147,9 +149,9 @@ pub fn queue_offer(saved: PlayQueue, by: &str, here: Option<&ItemKey>, playing: 
 
 /// Whether an offer of a queue at the server's song `offered` is still worth showing on a device that shows
 /// the song `here` (its own, or another device's it controls) and is `playing` or not. Another source's
-/// song is none of the server's, whatever its id.
-pub(crate) fn offer_stands(offered: &str, here: Option<&ItemKey>, playing: bool) -> bool {
-    !playing && here.and_then(ItemKey::own_id) != Some(offered)
+/// song is not the offered one, whatever its id.
+pub(crate) fn offer_stands(offered: &ItemKey, here: Option<&ItemKey>, playing: bool) -> bool {
+    !playing && here != Some(offered)
 }
 
 /// The favourites handed to the mixes from the stored answer, and what `mix_favourites_refresh` needs.

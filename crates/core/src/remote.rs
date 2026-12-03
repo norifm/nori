@@ -3253,7 +3253,7 @@ impl Remote {
             let members = weak.clone();
             let asks = weak.clone();
             door.open_jam(secret, Box::new(move |from, body| {
-                if let (Some(remote), Body::Command { id, op }) = (weak.upgrade(), body) { remote.obey(Via::LanJam, from.into(), id, *op, remote.now()); }
+                if let (Some(remote), Body::Command { id, op }) = (weak.upgrade(), body) { remote.obey(Via::LanJam, from.into(), id, songs_of_host(*op), remote.now()); }
             }), Box::new(move |listed| {
                 if let Some(remote) = members.upgrade() {
                     if let Some(hosted) = remote.inner.lock().hosted_mut() { hosted.jam.present(&listed); }
@@ -3290,11 +3290,12 @@ impl Remote {
                 page.ok_or(lan::Unanswered::Failed)?.map(|p| lan::Told::Page(Box::new(p))).map_err(failed)
             }
             lan::Ask::Source { id, kbps, anew } => {
-                let plays = self.inner.lock().hosts_along() && self.client.core.session.playlist(|p| p.ids().iter().any(|k| k.own_id() == Some(id.as_str())));
+                let key = crate::ItemKey::from_text(&id);
+                let plays = self.inner.lock().hosts_along() && self.client.core.session.playlist(|p| p.ids().contains(&key));
                 if !plays {
                     return Err(lan::Unanswered::NotAllowed);
                 }
-                hosted::answer_source(&self.client, id, kbps, anew).map(lan::Told::Source).map_err(failed)
+                hosted::answer_source(&self.client, key, kbps, anew).map(lan::Told::Source).map_err(failed)
             }
         }
     }
@@ -3594,6 +3595,9 @@ impl Remote {
 
     /// A relay poll's answer, received at `received` (this device's clock).
     fn took(self: &Arc<Self>, mut a: Answer, received: i64) {
+        if self.client.core.lan_jam.read().is_some() {
+            songs_of_guest(&mut a);
+        }
         // A request from before this device served, reaching the relay late, takes it off the list.
         let unlisted = !a.rooms.iter().filter(|r| !r.jam).flat_map(|r| &r.members).any(|m| m.id == self.id && m.state.is_some());
         // The relay may still list this device from before it restarted: it is never one of the others.
@@ -4448,6 +4452,44 @@ fn heard(i: &mut Inner, from: &str, body: Body, received: i64) -> Option<(u64, O
     None
 }
 
+/// A LAN jam's host's songs as its guest has them: each of the host's own, named by its source too
+/// ([`hosted::guest_song`]), the lyrics of the song it plays included.
+fn songs_of_guest(a: &mut Answer) {
+    let guest = |e: &mut Entry| {
+        let song = crate::providers::hosted::guest_song(e.song());
+        (e.id, e.album_id, e.artist_id, e.source) = (song.id, song.album_id, song.artist_id, None);
+    };
+    for s in a.rooms.iter_mut().flat_map(|r| &mut r.members).filter_map(|m| m.state.as_mut()) {
+        let playing = s.index.and_then(|at| s.entries.iter().find(|e| e.index == at));
+        if let Some((was, now)) = playing.map(|e| (e.id.clone(), crate::providers::hosted::guest_song(e.song()).id)) {
+            for song in s.lyrics.iter_mut().map(|l| &mut l.song).chain(s.jam.iter_mut().filter_map(|j| j.lyrics.as_mut()).map(|l| &mut l.song)) {
+                if *song == was {
+                    song.clone_from(&now);
+                }
+            }
+        }
+        s.entries.iter_mut().for_each(guest);
+    }
+    for e in &mut a.events {
+        if let Body::Page { entries, .. } = &mut e.body {
+            entries.iter_mut().for_each(guest);
+        }
+    }
+}
+
+/// A LAN jam guest's command with the songs it names of their sources here ([`hosted::host_song`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn songs_of_host(op: Op) -> Op {
+    let host = |songs: Vec<Song>| songs.into_iter().map(crate::providers::hosted::host_song).collect();
+    match op {
+        Op::Add { songs, next } => Op::Add { songs: host(songs), next },
+        Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, transfer, listen, mix } => Op::Replace { songs: host(songs), index, position_ms, play, order, shuffle, repeat, transfer, listen, mix },
+        Op::Restore { song, index } => Op::Restore { song: crate::providers::hosted::host_song(song), index },
+        Op::Request { song } => Op::Request { song: crate::providers::hosted::host_song(song) },
+        op => op,
+    }
+}
+
 /// A page of the queue of device `from` arrived.
 fn paged(i: &mut Inner, from: &str, rev: u64, turn: u32, entries: Vec<Entry>) {
     if let Some(m) = i.active.mirror_mut().filter(|m| m.id == from) {
@@ -4566,6 +4608,25 @@ pub(crate) fn songs_refused(here: &crate::settings::ServerKind, there: &str) -> 
 
 #[cfg(test)]
 mod tests {
+    /// A group host's queue reaches its LAN guest with ids naming each song's member, and a song the
+    /// guest adds from it reaches the host as that member's.
+    #[test]
+    fn a_lan_guest_names_its_group_hosts_songs_by_member() {
+        use nori_remote::wire::{Answer, DeviceState, Entry, Member, Op, Room};
+        use nori_remote::wire::{JamLyrics, JamState};
+        let entry = Entry { id: "1".into(), album_id: Some("al".into()), source: Some("a".into()), ..Default::default() };
+        let jam = JamState { lyrics: Some(JamLyrics { song: "1".into(), service: "lrclib".into() }), ..Default::default() };
+        let state = DeviceState { entries: vec![entry], index: Some(0), jam: Some(jam), ..Default::default() };
+        let mut heard = Answer { rooms: vec![Room { members: vec![Member { state: Some(state), ..Default::default() }], ..Default::default() }], ..Default::default() };
+        super::songs_of_guest(&mut heard);
+        let state = heard.rooms[0].members[0].state.as_ref().expect("its state");
+        let guest = state.entries[0].song();
+        assert_eq!((guest.id.as_str(), guest.album_id.as_deref(), guest.source.as_deref()), ("1\u{1f}a", Some("al\u{1f}a"), None));
+        assert_eq!(state.jam.as_ref().and_then(|j| j.lyrics.as_ref()).map(|l| l.song.as_str()), Some("1\u{1f}a"), "the lyrics of the song it plays");
+        let Op::Add { songs, .. } = super::songs_of_host(Op::Add { songs: vec![guest], next: false }) else { panic!("an add") };
+        assert_eq!(songs.iter().map(|s| (s.id.as_str(), s.album_id.as_deref(), s.source.as_deref())).collect::<Vec<_>>(), [("1", Some("al"), Some("a"))]);
+    }
+
     #[test]
     fn each_output_shows_once_through_the_device_playing_and_none_this_one_reaches() {
         use nori_remote::wire::CastOutput;

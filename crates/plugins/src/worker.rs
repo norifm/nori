@@ -26,8 +26,28 @@ type Job = Box<dyn FnOnce(&mut Option<Running>) + Send>;
 /// Where a call shows the parts of its answer that come before the whole.
 pub(crate) type Parts = Box<dyn Fn(types::PlaylistPage) + Send>;
 
-/// What an instance is told before its calls ([`Worker::opens`]).
-type Opening = Arc<dyn Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + Sync>;
+/// What tells an instance a profile is the one open.
+type Opens = Box<dyn Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + Sync>;
+
+/// A profile a provider's calls are made for ([`Worker::serving`]): its id, and what tells the instance
+/// it is the one open.
+pub struct Opening {
+    profile: String,
+    open: Opens,
+}
+
+impl Opening {
+    /// Opens it in `running` unless it is open there already.
+    fn open(&self, running: &mut Option<Running>) {
+        if running.as_ref().is_none_or(|r| r.store.data().opened.as_deref() == Some(self.profile.as_str())) {
+            return;
+        }
+        attempt(running, |store, plugin| (self.open)(store, plugin));
+        if let Some(r) = running.as_mut() {
+            r.store.data_mut().opened = Some(self.profile.clone());
+        }
+    }
+}
 
 type ProviderAnswer = Option<Option<ProviderInfo>>;
 
@@ -80,7 +100,12 @@ impl Drop for InfoReply {
 #[derive(Clone)]
 pub struct Worker {
     jobs: mpsc::Sender<Job>,
-    opening: Arc<Mutex<Option<Opening>>>,
+    /// The profile the instance served last: a fresh one opens it before its calls.
+    opening: Arc<Mutex<Option<Arc<Opening>>>>,
+    /// The profile this handle's calls are made for ([`Worker::serving`]).
+    serves: Option<Arc<Opening>>,
+    /// The connections this handle's calls' requests go through ([`Worker::through`]).
+    through: Option<Arc<dyn nori_net::transport::Transport>>,
     /// A provider's info, asked as its first call and again after it didn't answer; None for a plugin
     /// that is no provider.
     info: Arc<Mutex<Option<Arc<InfoAsked>>>>,
@@ -93,7 +118,7 @@ impl Worker {
         let provider = manifest.extends("provider");
         let (jobs, rx) = mpsc::channel::<Job>();
         let name = format!("plugin {}", manifest.id);
-        let opening: Arc<Mutex<Option<Opening>>> = Arc::default();
+        let opening: Arc<Mutex<Option<Arc<Opening>>>> = Arc::default();
         let told = opening.clone();
         std::thread::Builder::new()
             .name(name)
@@ -123,7 +148,7 @@ impl Worker {
                             running = make().map_err(|e| nori_model::alog::info(&format!("plugin {}: can't start: {e}", manifest.id))).ok();
                             let open = told.lock().expect("not poisoned").clone();
                             if let Some(open) = open {
-                                attempt(&mut running, |store, plugin| open(store, plugin));
+                                open.open(&mut running);
                             }
                         }
                         if let Some(r) = running.as_mut() {
@@ -134,7 +159,7 @@ impl Worker {
                 }
             })
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
-        let worker = Worker { jobs, opening, info: Arc::default() };
+        let worker = Worker { jobs, opening, serves: None, through: None, info: Arc::default() };
         if provider {
             *worker.info.lock().expect("not poisoned") = Some(worker.ask_info(false));
         }
@@ -172,19 +197,41 @@ impl Worker {
         again.wait().flatten()
     }
 
-    /// Tells the instance `f` now, and each fresh one (started after a failed call) before its calls:
-    /// what a plugin keeps in memory, such as the profile open.
-    pub fn opens(&self, f: impl Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + Sync + 'static) {
-        let (f, opening): (Opening, _) = (Arc::new(f), self.opening.clone());
-        let _ = self.jobs.send(Box::new(move |running| {
-            *opening.lock().expect("not poisoned") = Some(f.clone());
-            attempt(running, |store, plugin| f(store, plugin));
-        }));
+    /// This handle with its calls made for profile `profile`: one plugin serves every profile of its
+    /// kind (a group's members among them), so before a call the instance is told `open` (the profile's
+    /// open, which a plugin keeps in memory) when it last served another. A fresh instance (started
+    /// after a failed call) opens the profile it served last before its calls.
+    pub fn serving(&self, profile: String, open: impl Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + Sync + 'static) -> Worker {
+        Worker { serves: Some(Arc::new(Opening { profile, open: Box::new(open) })), ..self.clone() }
+    }
+
+    /// This handle with its calls' requests sent through `transport` (a profile's own connections), not
+    /// the open profile's.
+    pub fn through(&self, transport: Arc<dyn nori_net::transport::Transport>) -> Worker {
+        Worker { through: Some(transport), ..self.clone() }
+    }
+
+    /// `job` as this handle runs it: as the profile it serves, its requests through its connections.
+    fn job(&self, job: impl FnOnce(&mut Option<Running>) + Send + 'static) -> Job {
+        let (serves, through, opening) = (self.serves.clone(), self.through.clone(), self.opening.clone());
+        Box::new(move |running| {
+            if let Some(serves) = serves {
+                serves.open(running);
+                *opening.lock().expect("not poisoned") = Some(serves);
+            }
+            if let Some(r) = running.as_mut() {
+                r.store.data_mut().through = through;
+            }
+            job(running);
+            if let Some(r) = running.as_mut() {
+                r.store.data_mut().through = None;
+            }
+        })
     }
 
     /// Runs `f` on the plugin's thread without waiting for it.
     pub fn post(&self, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + 'static) {
-        let _ = self.jobs.send(Box::new(move |running| {
+        let _ = self.jobs.send(self.job(move |running| {
             attempt(running, f);
         }));
     }
@@ -206,7 +253,7 @@ impl Worker {
         let (tx, rx) = futures_channel::oneshot::channel();
         let caller = Arc::new(Caller::default());
         let answering = caller.clone();
-        let job: Job = Box::new(move |running| {
+        let job = self.job(move |running| {
             // Its caller has gone (a search typed over): the thread goes on to what is still awaited.
             if tx.is_canceled() {
                 return;

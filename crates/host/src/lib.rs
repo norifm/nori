@@ -332,10 +332,13 @@ impl Fetch {
     /// The page these songs are the list of.
     pub fn origin(&self) -> PageOrigin {
         match self {
-            Fetch::Album(id, _) => PageOrigin::new(OriginKind::Album, id.as_str()),
-            Fetch::DownloadedAlbum(id, _) => PageOrigin::new(OriginKind::Downloads, id.as_str()),
-            Fetch::Playlist(id, _) => PageOrigin::new(OriginKind::Playlist, id.as_str()),
-            Fetch::Artist(id, _) => PageOrigin::new(OriginKind::Artist, id.as_str()),
+            Fetch::Album(id, source) => PageOrigin::of(OriginKind::Album, id.as_str(), source.clone()),
+            Fetch::DownloadedAlbum(id, source) => PageOrigin::of(OriginKind::Downloads, id.as_str(), source.clone()),
+            Fetch::Playlist(id, at) => PageOrigin::of(OriginKind::Playlist, id.as_str(), match at {
+                crate::PlaylistAt::Source { source } => source.clone(),
+                crate::PlaylistAt::Device => None,
+            }),
+            Fetch::Artist(id, source) => PageOrigin::of(OriginKind::Artist, id.as_str(), source.clone()),
             Fetch::Radio(id, _) => PageOrigin::new(OriginKind::Songs, id.as_str()),
             Fetch::Mix(id) => PageOrigin::new(OriginKind::Mix, id.as_str()),
             Fetch::Genre(name) => PageOrigin::new(OriginKind::Genre, name.as_str()),

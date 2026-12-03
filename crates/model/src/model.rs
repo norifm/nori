@@ -741,11 +741,21 @@ pub enum OriginKind {
 pub struct PageOrigin {
     pub kind: OriginKind,
     pub id: String,
+    /// The source of the item the page is of (a group's member); None for the profile's own, or a page
+    /// of no one item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub source: Option<String>,
 }
 
 impl PageOrigin {
     pub fn new(kind: OriginKind, id: impl Into<String>) -> Self {
-        PageOrigin { kind, id: id.into() }
+        PageOrigin { kind, id: id.into(), source: None }
+    }
+
+    /// The page of item `id` of `source`.
+    pub fn of(kind: OriginKind, id: impl Into<String>, source: Option<String>) -> Self {
+        PageOrigin { kind, id: id.into(), source }
     }
 }
 

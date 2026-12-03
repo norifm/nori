@@ -79,9 +79,10 @@ impl Core {
         Ok(())
     }
 
-    /// Whether this is a group's core, which holds no music of its own: every item is a member's.
+    /// Whether this is a group's core, which holds no music of its own: every item is a member's. A LAN
+    /// jam guest of a group's host is none: what it plays is its host's.
     pub(crate) fn is_group(&self) -> bool {
-        self.kind() == crate::settings::ServerKind::Group
+        self.kind() == crate::settings::ServerKind::Group && self.lan_jam.read().is_none()
     }
 
     /// What the profile's own source holds.
@@ -121,7 +122,7 @@ impl Core {
     /// profile names now, whatever it opened with: one removed since, or taken out of the group, is
     /// neither read nor written again, though the group stays open. Before the settings are open nothing
     /// is saved to say otherwise.
-    fn still_has(&self, id: &str) -> bool {
+    pub(crate) fn still_has(&self, id: &str) -> bool {
         if !self.is_group() {
             return true;
         }
@@ -191,6 +192,7 @@ fn lists(read: &Read) -> bool {
             | Read::SongPage { .. }
             | Read::RandomSongs { .. }
             | Read::SongsByGenre { .. }
+            | Read::Ping
     )
 }
 
@@ -213,7 +215,12 @@ pub(crate) fn stamped(mut page: Page, source: &str) -> Page {
         Page::Playlists { v } => v.iter_mut().for_each(|p| p.of_source(source)),
         Page::Found { v } => v.playlists.iter_mut().for_each(|p| p.of_source(source)),
         Page::Feed { v } => v.iter_mut().flat_map(|f| &mut f.playlists).for_each(|p| p.of_source(source)),
-        Page::PlaylistPage { v } => v.playlist.of_source(source),
+        Page::PlaylistPage { v } => {
+            v.playlist.of_source(source);
+            v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Playlist, v.playlist.id.as_str(), Some(source.into())));
+        }
+        Page::AlbumPage { v } => v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Album, v.album.id.as_str(), Some(source.into()))),
+        Page::ArtistPage { v } => v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Artist, v.artist.id.as_str(), Some(source.into()))),
         _ => {}
     }
     page
@@ -507,6 +514,31 @@ impl Client {
         id.is_none_or(|id| self.core.still_has(id))
     }
 
+    /// A group's members' changes their servers have not taken, together.
+    pub(crate) fn members_unsent(&self) -> NetResult<crate::client::Unsent> {
+        let mut all = crate::client::Unsent::default();
+        for (_, c) in self.core.others() {
+            let u = c.unsent()?;
+            (all.waiting, all.dropped) = (all.waiting + u.waiting, all.dropped + u.dropped);
+        }
+        Ok(all)
+    }
+
+    /// Each member of a group replays the changes it queued while its server could not be reached; the
+    /// first failure once all were tried.
+    /// Boxed: a member's flush is the same function as the group's.
+    pub(crate) fn members_flushed(&self) -> futures_util::future::BoxFuture<'_, NetResult<()>> {
+        Box::pin(async move {
+            let mut failed = None;
+            for (_, c) in self.core.others() {
+                if let Err(e) = c.flush_pending().await {
+                    failed.get_or_insert(e);
+                }
+            }
+            failed.map_or(Ok(()), Err)
+        })
+    }
+
     /// The other sources a list read asks besides the profile's own; none for a profile of one source,
     /// or a read of one source's.
     pub(crate) fn others_for(&self, read: &Read) -> Vec<(String, Arc<Client>)> {
@@ -592,7 +624,7 @@ impl Client {
         match source {
             None if lists(&read) => self.read_each(read, each).await,
             None => self.in_source(&None)?.read_each(read, each).await,
-            Some(id) => self.in_source(&Some(id.clone()))?.read_each(read, |p| each(stamped(p, &id))).await,
+            Some(id) => self.in_source(&Some(id.clone()))?.read_each_for(read, &self.core.session, Some(&id), |p| each(stamped(p, &id))).await,
         }
     }
 }
@@ -793,7 +825,7 @@ impl Client {
         let c = self.in_source(&playlist.source)?;
         c.write(write.clone()).await?;
         // The write stands; a kept playlist not brought up to date now is at the next look.
-        let kept = c.kept_playlist_written(write).await.unwrap_or_default();
+        let kept = self.kept_written_in(playlist.source.as_deref().map(|m| (m, &*c)), write).await.unwrap_or_default();
         Ok(PlaylistChanged::Done { kept })
     }
 }
@@ -898,7 +930,7 @@ impl ResolveStream for Resolvers {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ItemKey;
     use crate::client::tests::{block, client, Fake};
@@ -1363,7 +1395,7 @@ mod tests {
     }
 
     /// A group in use, saved with its members: two accounts, `a` and `b`, each on a wire of its own.
-    fn saved_group() -> (nori_testdir::TempDir, Arc<Client>, Arc<Fake>, Arc<Fake>) {
+    pub(crate) fn saved_group() -> (nori_testdir::TempDir, Arc<Client>, Arc<Fake>, Arc<Fake>) {
         let dir = nori_testdir::TempDir::new("sources-saved-group");
         let db = dir.join("nori.db").display().to_string();
         let (g, _) = client(NetProfile::default());
@@ -1414,6 +1446,145 @@ mod tests {
             let list = crate::settings::servers_removed(crate::settings::ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, "b".into());
             crate::settings::StoredPrefs { servers: list.servers, ..p.clone() }
         }).expect("removed");
+    }
+
+    /// One album id in two members is two pages: a queue started from one is not the other's.
+    #[test]
+    fn a_members_page_names_its_member_in_its_queue() {
+        let (_dir, g, a, b) = saved_group();
+        let album = r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"Same","song":[{"id":"1","title":"One","isDir":false}]}}}"#;
+        let origin = |member: &str| {
+            let mut got = None;
+            block(g.clone().read_each_in(Some(member.into()), Read::AlbumById { id: "al".into() }, |p| {
+                if let Page::AlbumPage { v } = p {
+                    got = Some(v.queue.origin());
+                }
+            }))
+            .unwrap();
+            got.expect("the album")
+        };
+        a.answer(album);
+        b.answer(album);
+        let (of_a, of_b) = (origin("a"), origin("b"));
+        assert_ne!(of_a, of_b);
+        assert_eq!(of_a.source.as_deref(), Some("a"));
+    }
+
+    /// A group reaches its members' servers: its ping answers when one of theirs does, and its flush
+    /// replays the changes each member queued while away.
+    #[test]
+    fn a_group_pings_and_flushes_through_its_members() {
+        let (_dir, g, a, b) = saved_group();
+        assert!(block(g.read_now(Read::Ping)).is_err(), "no member answers");
+        b.answer(crate::client::tests::OK);
+        assert!(block(g.read_now(Read::Ping)).is_ok(), "one member answers");
+        g.core.source("a").unwrap().core.pending_add("star", &[("id".into(), "s1".into())]).unwrap();
+        assert_eq!(g.unsent().unwrap().waiting, 1, "a member's change waiting");
+        a.answer(crate::client::tests::OK);
+        block(g.flush_pending()).unwrap();
+        assert!(a.asked().iter().any(|u| u.contains("/rest/star")), "a was sent its change: {:?}", a.asked());
+        assert_eq!(g.unsent().unwrap().waiting, 0);
+    }
+
+    /// A group's offline bridge asks the server of the parked song's member whether it is back, not
+    /// another member's.
+    #[test]
+    fn a_groups_bridge_waits_for_the_parked_songs_member() {
+        let (_dir, g, a, b) = saved_group();
+        let key = |source: &str, id: &str| ItemKey { source: Some(source.into()), id: id.into() };
+        let s = &g.core.session;
+        s.set(vec![key("a", "1"), key("a", "2")], Some(0), false, None);
+        s.edit_splice(|p| p.bridge(vec![key("b", "dl")]), vec![]);
+        assert_eq!(s.bridge_state().parked, Some(key("a", "1")));
+        b.answer(crate::client::tests::OK);
+        assert!(block(g.bridge_network_changed()).is_none(), "a is still gone");
+        assert!(a.asked().iter().any(|u| u.contains("/rest/ping")), "a asked: {:?}", a.asked());
+        a.answer(crate::client::tests::OK);
+        assert!(block(g.bridge_network_changed()).is_some(), "a is back");
+    }
+
+    /// Autofill by artist in a group plays the artist's top songs from the seed's member.
+    #[test]
+    fn artist_autofill_asks_the_seeds_member_for_top_songs() {
+        let (_dir, g, a, _b) = saved_group();
+        let seed = crate::Song { id: "s".into(), title: "S".into(), artist: "Ann".into(), artist_id: Some("ar".into()), source: Some("a".into()), ..Default::default() };
+        g.core.session.register(vec![seed.clone()]);
+        g.core.session.set(vec![crate::Keyed::key(&seed)], Some(0), false, None);
+        a.answer(r#"{"subsonic-response":{"status":"ok","topSongs":{"song":[{"id":"t1","title":"T1","artist":"Ann","isDir":false}]}}}"#);
+        let got = block(g.autofill_as(Some(crate::settings::AutoFillKind::Songs), crate::settings::AutoFillBasis::Artist, false));
+        assert_eq!(ids(&got.songs), [("t1", Some("a"))], "asked: {:?}", a.asked());
+    }
+
+    /// A refresh drops the pages a group's members keep for it: Home's shelves ask their servers again.
+    #[test]
+    fn a_refresh_drops_the_pages_members_keep() {
+        let (_dir, g, a, _b) = saved_group();
+        let albums = |names: &[&str]| {
+            let v: Vec<String> = names.iter().map(|n| format!(r#"{{"id":"{n}","name":"{n}","artist":"Ann"}}"#)).collect();
+            format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{}]}}}}}}"#, v.join(","))
+        };
+        let shown = || match block(g.cached_or_fetched_merged(Read::AlbumList { kind: crate::browse::AlbumSort::Newest, size: 10, offset: 0, genre: None })) {
+            Ok(Some(Page::Albums { v })) => v.into_iter().map(|a| a.name).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        a.answer(&albums(&["x-1"]));
+        assert_eq!(shown(), ["x-1"], "{:?}", a.asked());
+        a.answer(&albums(&["x-1", "x-2"]));
+        g.drop_cached(crate::browse::home_refresh_drops()).unwrap();
+        assert_eq!(shown(), ["x-1", "x-2"], "asked again: {:?}", a.asked());
+    }
+
+    /// Download Library in a group queues the songs of its members' indexes, each from its member; a
+    /// service's rows a page showed are no library.
+    #[test]
+    fn download_library_queues_every_members_index() {
+        let (_dir, g) = indexed_group();
+        let mut queued: Vec<String> = g.core.download_queue_library().unwrap().fresh.iter().map(|k| k.text().into_owned()).collect();
+        queued.sort();
+        let key = |source: &str, id: &str| ItemKey { source: Some(source.into()), id: id.into() }.text().into_owned();
+        let mut want = vec![key("a", "1"), key("a", "2"), key("b", "1"), key("b", "9")];
+        want.sort();
+        assert_eq!(queued, want);
+    }
+
+    /// A playlist a member keeps downloaded stays kept through its group: the group's look finds the songs
+    /// added to it, and a song taken out of it in the group goes, named by its member.
+    #[test]
+    fn a_members_kept_playlist_is_kept_through_its_group() {
+        let (_dir, g, a, _b) = saved_group();
+        let playlist = |ids: &[&str]| {
+            let v: Vec<String> = ids.iter().map(|id| format!(r#"{{"id":"{id}","title":"{id}","isDir":false}}"#)).collect();
+            format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"pl","name":"P","entry":[{}]}}}}}}"#, v.join(","))
+        };
+        let key = |id: &str| ItemKey { source: Some("a".into()), id: id.into() };
+        g.core.source("a").unwrap().core.download_playlist("pl".into(), vec![crate::Song { id: "s1".into(), ..Default::default() }]).unwrap();
+        a.answer(r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl","name":"P"}]}}}"#);
+        a.answer(&playlist(&["s1", "s2"]));
+        let change = block(g.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap();
+        assert!(change.queued.fresh.contains(&key("s2")), "{change:?}");
+        a.answer(crate::client::tests::OK);
+        a.answer(&playlist(&["s2"]));
+        let listed = crate::Playlist { id: "pl".into(), source: Some("a".into()), ..Default::default() };
+        let taken_out = PlaylistChange::Edit { songs: vec!["s1".into(), "s2".into()], index: 0, edit: crate::menus::PlaylistEdit::Remove };
+        let Ok(PlaylistChanged::Done { kept }) = block(g.clone().playlist_change(listed, taken_out)) else { panic!("changed") };
+        assert_eq!(kept.gone, [key("s1")]);
+    }
+
+    /// A queue saved with a member's songs restores without them once that member is removed: the place
+    /// goes to the next song kept in play order, from its start; the order and the marks follow.
+    #[test]
+    fn a_saved_queue_restores_without_a_member_removed() {
+        let (_dir, g, _a, _b) = saved_group();
+        b_removed(&g);
+        let song = |source: &str, id: &str| crate::Song { id: id.into(), source: Some(source.into()), ..Default::default() };
+        let songs = vec![song("a", "1"), song("b", "1"), song("a", "2"), song("b", "2")];
+        for (order, index, kept_order) in [(None, 1, None), (Some(vec![1, 3, 0, 2]), 0, Some(vec![0, 1]))] {
+            g.core.save_queue(crate::PlayQueue { songs: songs.clone(), index: 1, position_ms: 5000, order, queued: vec![2, 3], ..Default::default() }).unwrap();
+            let q = g.core.load_queue().unwrap();
+            let keys: Vec<ItemKey> = q.songs.iter().map(crate::Keyed::key).collect();
+            assert_eq!(keys, [ItemKey { source: Some("a".into()), id: "1".into() }, ItemKey { source: Some("a".into()), id: "2".into() }]);
+            assert_eq!((q.index, q.position_ms, q.order, q.queued), (index, 0, kept_order, vec![1]));
+        }
     }
 
     /// A list of albums read a page at a time goes on without a member removed between its pages: it
@@ -1474,6 +1645,50 @@ mod tests {
         b.release();
         let Page::Found { v } = block(read).unwrap() else { panic!("found") };
         assert_eq!(ids(&v.songs), [("in-a", Some("a"))]);
+    }
+
+    /// A group's search shows what its members found though one of them fails, finds nothing, or
+    /// answers with an error or with what is no answer.
+    #[test]
+    fn a_groups_search_shows_what_answering_members_found() {
+        let found = r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"in-a","title":"One","artist":"Fay","album":"Fakes","duration":61}]}}}"#;
+        type Answer = fn(&Fake);
+        let b_answers: [(&str, Answer); 4] = [
+            ("fails", |b| b.fail(nori_net::transport::FailureKind::Connect)),
+            ("finds nothing", |b| b.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#)),
+            ("errs", |b| b.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"no"}}}"#)),
+            ("garbles", |b| b.answer("<html>")),
+        ];
+        for (what, b_answers) in b_answers {
+            let (_dir, g, a, b) = saved_group();
+            a.answer(found);
+            b_answers(&b);
+            let search = crate::search::SearchSession::new();
+            search.typed("one".into());
+            let view = block(search.ask(g.clone(), "one".into())).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let crate::search::SearchShown::Found { result } = view.expect("still the query").answer else { panic!("{what}: not answered") };
+            assert_eq!(result.songs.iter().map(|s| (s.id.as_str(), s.source.as_deref())).collect::<Vec<_>>(), [("in-a", Some("a"))], "{what}");
+        }
+    }
+
+    /// A group's search typed over while a member is slow shows nothing of the member's late answer.
+    #[test]
+    fn a_groups_search_typed_over_drops_a_slow_members_answer() {
+        let (_dir, g, a, b) = saved_group();
+        let found = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"id":"{id}","title":"One {id}","artist":"Fay","album":"Fakes","duration":61}}]}}}}}}"#);
+        a.answer(&found("in-a"));
+        b.answer(&found("in-b"));
+        *b.held.lock() = true;
+        let search = crate::search::SearchSession::new();
+        search.typed("one".into());
+        let mut ask = std::pin::pin!(search.ask(g.clone(), "one".into()));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(ask.as_mut(), &mut cx).is_pending(), "waiting on b");
+        search.typed("two".into());
+        b.release();
+        assert!(block(ask).unwrap().is_none(), "the answer to what was typed over is not applied");
+        let view = search.typed("two".into());
+        assert!(matches!(view.answer, crate::search::SearchShown::Asking { .. }), "{view:?}");
     }
 
     /// A member removed from the saved profiles, or taken out of the group, while the group is in use is

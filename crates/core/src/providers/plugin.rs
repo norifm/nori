@@ -24,17 +24,26 @@ use crate::{Album, AlbumDetail, ArtistDetail, ArtistInfo, Core, FeedShelf, Playl
 /// An artist's picture on its about page, px.
 const ABOUT_PX: u32 = 800;
 
-/// What a plugin's stream addresses start with; the song's id follows.
+/// What a plugin's stream addresses start with; the profile's id and `|` follow, then the bit rate
+/// and the song's id ([`resolved_stream`]).
 const ADDRESS: &str = "plugin-song:";
+
+/// The stream addresses of profile `profile`'s songs start with this: each source of a profile (a
+/// group's members, two accounts of one plugin among them) resolves only its own.
+fn address(profile: &str) -> String {
+    format!("{ADDRESS}{profile}|")
+}
 
 pub(crate) struct PluginProvider {
     id: String,
-    plugins: Arc<Plugins>,
     worker: Worker,
+    /// The plugin as it serves the profile open ([`Worker::serving`]): one instance serves every profile
+    /// of its kind.
+    serves: Arc<RwLock<Worker>>,
     /// Its rules as it last said, for the profile open, and how far ahead songs may be fetched.
     rules: RwLock<Option<(ProfileRules, Option<usize>)>>,
     /// The profile open, as [`Provider::configure`] was given it.
-    open: RwLock<SavedServer>,
+    open: Arc<RwLock<SavedServer>>,
     /// Where its account stands, as it last said (asked with its rules).
     account: RwLock<AccountState>,
     /// The kinds of favorite the account said it has nowhere for, since its rules were last asked.
@@ -47,26 +56,38 @@ impl PluginProvider {
     pub(crate) fn new(id: &str, plugins: Arc<Plugins>) -> Option<PluginProvider> {
         let worker = plugins.worker(id)?;
         let cover_sizes = plugins.running().into_iter().find(|i| i.manifest.id == id).map(|i| i.manifest.cover_sizes.clone()).unwrap_or_default();
-        Some(PluginProvider { id: id.to_string(), plugins, worker, rules: RwLock::new(None), open: RwLock::default(), account: RwLock::new(AccountState::SignedOut), unkept: RwLock::default(), cover_sizes })
+        let serves = Arc::new(RwLock::new(worker.clone()));
+        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), unkept: RwLock::default(), cover_sizes })
+    }
+
+    /// The plugin as it serves `profile`.
+    fn serving(&self, profile: &SavedServer) -> Worker {
+        let p = profile_of(profile);
+        self.worker.serving(profile.id.clone(), move |s, x| x.nori_plugin_provider().call_open(s, &p))
+    }
+
+    /// The plugin as it serves the profile open, its requests through `client`'s connections.
+    fn calls(&self, client: &Client) -> Worker {
+        self.serves.read().through(client.transport.clone())
     }
 
     fn kind(&self) -> ServerKind {
         ServerKind::Plugin { id: self.id.clone() }
     }
 
-    /// Runs `f` on the plugin's thread and waits for it here.
+    /// Runs `f` on the plugin's thread as it serves the profile open, and waits for it here.
     fn now<R: Send + 'static>(&self, f: impl FnOnce(&mut Store, &nori_plugins::wit::Plugin) -> CallResult<R> + Send + 'static) -> Option<R> {
-        block_on(self.worker.call(f))
+        let serves = self.serves.read().clone();
+        block_on(serves.call(f))
     }
 
     /// Its rules for `profile`, and where its account stands, asked anew and kept.
     fn ask_rules(&self, profile: &SavedServer, guest: bool) -> ProfileRules {
         let p = profile_of(profile);
-        let (said, account) = self
-            .now(move |s, x| {
+        let (said, account) = block_on(self.serving(profile).call(move |s, x| {
                 let rules = x.nori_plugin_provider().call_rules(&mut *s, &p, guest)?;
                 Ok((rules, x.nori_plugin_provider().call_account(s)?))
-            })
+            }))
             .unwrap_or((None, None));
         *self.account.write() = match account {
             Some(w::AccountState::SignedIn) => AccountState::SignedIn,
@@ -288,16 +309,13 @@ impl Provider for PluginProvider {
     /// asking for fields it doesn't show.
     fn ready(&self, profile: &SavedServer) -> bool {
         let p = profile_of(profile);
-        self.now(move |s, x| x.nori_plugin_provider().call_ready(s, &p)).unwrap_or(true)
+        block_on(self.worker.call(move |s, x| x.nori_plugin_provider().call_ready(s, &p))).unwrap_or(true)
     }
 
-    /// Over `transport` (the profile's own connections) for the check alone: the profile open now gets its
-    /// plugins' requests back after it, whether or not the profile checked is opened next.
+    /// Over `transport` (the profile's own connections) for the check alone.
     async fn check(&self, transport: Arc<dyn Transport>, profile: SavedServer) -> NetResult<SavedServer> {
-        let open = self.plugins.set_transport(Some(transport));
         let p = profile_of(&profile);
-        let checked = self.worker.call(move |s, x| x.nori_plugin_provider().call_check(s, &p)).await;
-        self.plugins.set_transport(open);
+        let checked = self.worker.through(transport).call(move |s, x| x.nori_plugin_provider().call_check(s, &p)).await;
         let checked = checked.ok_or_else(stopped)?.map_err(net_error)?;
         Ok(SavedServer { name: checked.name, url: checked.address, user: checked.user, password: checked.password, api_key: checked.api_key, ..profile })
     }
@@ -313,8 +331,10 @@ impl Provider for PluginProvider {
         core.serves(&format!("plugin:{}", self.id))?;
         *core.server.write() = crate::api::Server::default();
         *self.open.write() = profile.clone();
-        let p = profile_of(profile);
-        self.worker.opens(move |s, x| x.nori_plugin_provider().call_open(s, &p));
+        let serves = self.serving(profile);
+        // Opened at once: what else the plugin does (its other extension points) is for the profile open.
+        serves.post(|_, _| Ok(()));
+        *self.serves.write() = serves;
         let guest = nori_remote::is_guest_key(&profile.api_key);
         core.set_rules(self.ask_rules(profile, guest));
         *core.account.write() = None;
@@ -344,7 +364,7 @@ impl Provider for PluginProvider {
             _ => None,
         };
         let Some(c) = change(c) else { return Err(super::nowhere("place for this change")) };
-        let said = self.worker.call(move |s, x| x.nori_plugin_provider().call_write(s, &c)).await.ok_or_else(stopped)?;
+        let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_write(s, &c)).await.ok_or_else(stopped)?;
         if let (Some(kind), Err(t::Error { kind: t::ErrorKind::Unsupported, .. })) = (star, &said) {
             let mut unkept = self.unkept.write();
             if !unkept.contains(&kind) {
@@ -356,7 +376,7 @@ impl Provider for PluginProvider {
 
     /// The plugin resolves its songs where they open; the bytes are kept by song and bit rate.
     fn stream(&self, _: &Client, id: String, q: StreamQuality) -> Stream {
-        resolved_stream(ADDRESS, &id, &q)
+        resolved_stream(&address(&self.open.read().id), &id, &q)
     }
 
     fn ahead(&self) -> Option<usize> {
@@ -372,8 +392,8 @@ impl Provider for PluginProvider {
         &self.cover_sizes
     }
 
-    fn resolver(&self, _client: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
-        Some(Arc::new(Resolver { worker: self.worker.clone(), parts: Default::default() }))
+    fn resolver(&self, client: &Arc<Client>) -> Option<Arc<dyn ResolveStream>> {
+        Some(Arc::new(Resolver { serves: self.serves.clone(), open: self.open.clone(), transport: client.transport.clone(), parts: Default::default() }))
     }
 
     fn sign_in_done(&self, address: &str, cookies: &str) -> bool {
@@ -382,21 +402,19 @@ impl Provider for PluginProvider {
     }
 
     async fn sign_in(&self, client: &Client, answer: String) -> SignInResult {
-        self.plugins.set_transport(Some(client.transport.clone()));
-        let said = self.worker.call(move |s, x| x.nori_plugin_provider().call_sign_in(s, &answer)).await.flatten();
+        let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_sign_in(s, &answer)).await.flatten();
         self.signed_in(client, said)
     }
 
     async fn start_code(&self, client: &Client) -> NetResult<StartedCode> {
-        self.plugins.set_transport(Some(client.transport.clone()));
-        let c = self.worker.call(|s, x| x.nori_plugin_provider().call_start_code(s)).await.ok_or_else(stopped)?.map_err(net_error)?;
+        let c = self.calls(client).call(|s, x| x.nori_plugin_provider().call_start_code(s)).await.ok_or_else(stopped)?.map_err(net_error)?;
         let seconds = |n: u32| std::time::Duration::from_secs(n.into());
         Ok(StartedCode { shown: SignInCode { code: c.code, url: c.url }, every: seconds(c.every), lasts: c.lasts.map(seconds), state: c.state })
     }
 
     async fn check_code(&self, client: &Client, code: &StartedCode) -> CodeCheck {
         let c = w::SignInCode { code: code.shown.code.clone(), url: code.shown.url.clone(), every: code.every.as_secs() as u32, lasts: code.lasts.map(|l| l.as_secs() as u32), state: code.state.clone() };
-        match self.worker.call(move |s, x| x.nori_plugin_provider().call_check_code(s, &c)).await.flatten() {
+        match self.calls(client).call(move |s, x| x.nori_plugin_provider().call_check_code(s, &c)).await.flatten() {
             Some(w::CodeCheck::Waiting) => CodeCheck::Waiting,
             Some(w::CodeCheck::Expired) => CodeCheck::Expired,
             Some(w::CodeCheck::Done(said)) => CodeCheck::Done(self.signed_in(client, Some(said))),
@@ -405,7 +423,7 @@ impl Provider for PluginProvider {
     }
 
     fn sign_out(&self, client: &Client) {
-        self.now(|s, x| x.nori_plugin_provider().call_sign_out(s));
+        block_on(self.calls(client).call(|s, x| x.nori_plugin_provider().call_sign_out(s)));
         let profile = self.open.read().clone();
         client.core.set_rules(self.ask_rules(&profile, false));
     }
@@ -419,21 +437,21 @@ impl Provider for PluginProvider {
     }
 
     fn stop_reminding(&self, _client: &Client) {
-        self.worker.post(|s, x| x.nori_plugin_provider().call_stop_reminding(s));
+        self.serves.read().post(|s, x| x.nori_plugin_provider().call_stop_reminding(s));
     }
 
-    async fn account_picture(&self, _client: &Client) -> Option<String> {
-        self.worker.call(|s, x| x.nori_plugin_provider().call_account_picture(s)).await.flatten()
+    async fn account_picture(&self, client: &Client) -> Option<String> {
+        self.calls(client).call(|s, x| x.nori_plugin_provider().call_account_picture(s)).await.flatten()
     }
 
     async fn identities(&self, client: &Client) -> NetResult<Vec<Identity>> {
-        let said = self.worker.call(|s, x| x.nori_plugin_provider().call_identities(s)).await.ok_or_else(stopped)?;
+        let said = self.calls(client).call(|s, x| x.nori_plugin_provider().call_identities(s)).await.ok_or_else(stopped)?;
         let said = self.heard(client, said)?;
         Ok(said.into_iter().map(|i| Identity { name: i.name, detail: i.detail, picture: i.picture, chosen: i.chosen }).collect())
     }
 
     async fn choose_identity(&self, client: &Client, index: u32) -> NetResult<()> {
-        let said = self.worker.call(move |s, x| x.nori_plugin_provider().call_choose_identity(s, index)).await.ok_or_else(stopped)?;
+        let said = self.calls(client).call(move |s, x| x.nori_plugin_provider().call_choose_identity(s, index)).await.ok_or_else(stopped)?;
         self.heard(client, said)?;
         client.core.set_rules(self.ask_rules(&self.open.read().clone(), false));
         Ok(())
@@ -456,9 +474,9 @@ impl PluginProvider {
                         let _ = parts.unbounded_send(page);
                     }
                 };
-                self.worker.call_in_parts(show, call).await
+                self.calls(client).call_in_parts(show, call).await
             }
-            None => self.worker.call(call).await,
+            None => self.calls(client).call(call).await,
         };
         let said = self.heard(client, said.ok_or_else(stopped)?)?;
         Ok(page(&read, said, &self.cover_sizes).map(|p| Answer::Page(Box::new(p))))
@@ -493,18 +511,27 @@ impl PluginProvider {
     }
 }
 
-/// Opens a plugin's stream addresses at the URLs the plugin says, on a loader's thread.
+/// Opens a plugin's stream addresses at the URLs the plugin says, on a loader's thread: those of its
+/// profile alone, as the plugin serves it, through its client's connections.
 struct Resolver {
-    worker: Worker,
+    serves: Arc<RwLock<Worker>>,
+    open: Arc<RwLock<SavedServer>>,
+    transport: Arc<dyn Transport>,
     /// How the last stream resolved is asked for, by address ([`ResolveStream::parts`]).
     parts: parking_lot::Mutex<std::collections::HashMap<String, super::StreamParts>>,
 }
 
 impl Resolver {
+    /// The bit rate and song of stream address `at`, one of its profile's.
+    fn song(&self, at: &str) -> Option<(u32, String)> {
+        resolved_song(&address(&self.open.read().id), at)
+    }
+
     fn source(&self, address: &str, used: w::StreamUse) -> Option<NetResult<String>> {
-        let (kbps, id) = resolved_song(ADDRESS, address)?;
+        let (kbps, id) = self.song(address)?;
         let kbps = (kbps > 0).then_some(kbps);
-        let said = block_on(self.worker.call(move |s, x| x.nori_plugin_provider().call_source(s, &id, kbps, used)));
+        let calls = self.serves.read().through(self.transport.clone());
+        let said = block_on(calls.call(move |s, x| x.nori_plugin_provider().call_source(s, &id, kbps, used)));
         let src = match said.ok_or_else(stopped).and_then(|r| r.map_err(net_error)) {
             Ok(src) => src,
             Err(e) => return Some(Err(e)),
@@ -532,8 +559,8 @@ impl ResolveStream for Resolver {
     }
 
     fn refused(&self, address: &str) {
-        if let Some((_, id)) = resolved_song(ADDRESS, address) {
-            self.worker.post(move |s, x| x.nori_plugin_provider().call_refused(s, &id));
+        if let Some((_, id)) = self.song(address) {
+            self.serves.read().post(move |s, x| x.nori_plugin_provider().call_refused(s, &id));
         }
     }
 }

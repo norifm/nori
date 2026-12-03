@@ -111,6 +111,8 @@ pub struct Profile {
     /// "subsonic", or a plugin's id.
     pub kind: String,
     pub name: String,
+    /// A group's members' profiles; none for a profile of one source.
+    pub members: Vec<String>,
 }
 
 /// One item the library found.
@@ -352,20 +354,23 @@ impl subsonic::Host for Host {
 }
 
 impl sign_in::Host for Host {
-    /// Only a provider's, for its profile while that is open: the page's cookies go to its
+    /// Only a provider's, for the profile it serves while that is open or a member of the group open
+    /// (outside a call for one, the open profile when it is its): the page's cookies go to its
     /// `sign-in-done`, as its own sign-in page's do.
     fn open(&mut self, start_url: String) -> Result<(), t::Error> {
         if !self.manifest.extends("provider") {
             return Err(error(t::ErrorKind::Unsupported, "a sign-in page hands its cookies to a provider"));
         }
-        if !self.library()?.profile().is_some_and(|p| p.kind == self.id) {
-            return Err(error(t::ErrorKind::Refused, "its profile is not the one open"));
-        }
+        let profile = match (&self.opened, self.library()?.profile()) {
+            (Some(served), Some(open)) if open.id == *served || open.members.contains(served) => served.clone(),
+            (None, Some(open)) if open.kind == self.id => open.id,
+            _ => return Err(error(t::ErrorKind::Refused, "its profile is not the one open")),
+        };
         let host = start_url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#', ':']).next()).unwrap_or_default();
         if !self.manifest.signs_in(host) {
             return Err(error(t::ErrorKind::Refused, format!("{host} is not among its signin hosts")));
         }
-        match self.side.sign_in(&self.id, &start_url) {
+        match self.side.sign_in(&self.id, &profile, &start_url) {
             true => Ok(()),
             false => Err(error(t::ErrorKind::Unsupported, "this client has no sign-in page")),
         }

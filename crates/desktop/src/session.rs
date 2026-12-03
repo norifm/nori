@@ -86,8 +86,8 @@ pub enum Msg {
     SignInBrowserFailed(String),
     /// The `code`th code sign-in's code came, or expired.
     CodeStep { code: u32, event: nori_core::providers::flow::SignInEvent },
-    /// A provider's plugin asks for its sign-in page at `url`.
-    PluginSignIn { plugin: String, url: String },
+    /// Provider plugin `plugin` asks for its sign-in page at `url`, for its account of profile `profile`.
+    PluginSignIn { plugin: String, profile: String, url: String },
     /// A headphone's AutoEQ curve as preset text (None: AutoEQ has none for it), by the headphone's name.
     AutoEqCurve(String, Result<Option<String>, String>),
     /// The AutoEQ list was fetched again, or could not be.

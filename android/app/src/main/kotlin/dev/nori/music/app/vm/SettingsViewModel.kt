@@ -616,10 +616,14 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         super.onCleared()
     }
 
-    // A provider's plugin asks for its sign-in page (its `sign-in.open`): the page opens at that address.
+    // A provider's plugin asks for its sign-in page (its `sign-in.open`): the page opens at that address, on the
+    // account of the profile it serves (a group's member is looked at apart from the profile open).
     init {
         viewModelScope.launch {
-            nori.plugins.signIns.collect { (_, url) -> logged("plugin sign-in page") { signInOn(dev.nori.music.ffi.SignInEvent.Open(url)) } }
+            nori.plugins.signIns.collect { (profile, url) ->
+                prefs.value.servers.firstOrNull { it.id == profile && it.id != prefs.value.activeServerId }?.let { accountOf(it).join() }
+                logged("plugin sign-in page") { signInOn(dev.nori.music.ffi.SignInEvent.Open(url)) }
+            }
         }
     }
 

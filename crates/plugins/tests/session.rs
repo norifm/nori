@@ -20,7 +20,8 @@ struct Client {
     wakes: Mutex<Vec<Vec<WakeEvent>>>,
     commands: Mutex<Vec<Vec<Command>>>,
     assets: Mutex<Vec<AssetState>>,
-    sign_ins: Mutex<Vec<String>>,
+    /// Each sign-in page opened: the profile whose account it signs in, and its address.
+    sign_ins: Mutex<Vec<(String, String)>>,
     screen_watched: Mutex<Vec<bool>>,
     allows_provider_songs: bool,
     /// Its platform throws (a panic, through uniffi) when next told the wakes.
@@ -43,8 +44,8 @@ impl Side for Client {
     fn control(&self, c: Control) {
         self.controls.lock().unwrap().push(c);
     }
-    fn sign_in(&self, _: &str, url: &str) -> bool {
-        self.sign_ins.lock().unwrap().push(url.to_string());
+    fn sign_in(&self, _: &str, profile: &str, url: &str) -> bool {
+        self.sign_ins.lock().unwrap().push((profile.to_string(), url.to_string()));
         true
     }
     fn wake(&self, events: &[WakeEvent]) {
@@ -82,6 +83,8 @@ fn song(id: &str) -> Song {
 #[derive(Default)]
 struct Shelf {
     rev: Mutex<u64>,
+    /// The profile open in place of the plugin's own "p".
+    open: Mutex<Option<Profile>>,
     /// Lyrics are held back while this is set, until [`Shelf::give_lyrics`].
     lyrics_held: Mutex<bool>,
     lyrics_given: Condvar,
@@ -96,7 +99,7 @@ impl Shelf {
 
 impl Library for Shelf {
     fn profile(&self) -> Option<Profile> {
-        Some(Profile { id: "p".into(), kind: ID.into(), name: "Home".into() })
+        Some(self.open.lock().unwrap().clone().unwrap_or(Profile { id: "p".into(), kind: ID.into(), name: "Home".into(), members: Vec::new() }))
     }
     fn queue(&self, start: u32, count: u32) -> Vec<Song> {
         ["a", "b", "c", "d", "e"].iter().skip(start as usize).take(count as usize).map(|i| song(i)).collect()
@@ -241,12 +244,23 @@ fn the_session_reads_the_player_and_library_and_controls_through_the_client() {
     assert_eq!(r.client.said("subsonic-path"), ["Err(\"Refused\")"]);
     r.act("sign-in");
     assert_eq!(r.client.said("sign-in"), ["Ok(()) Err(\"Refused\")"], "only at its signin hosts");
-    assert_eq!(*r.client.sign_ins.lock().unwrap(), ["https://accounts.example/start"]);
+    assert_eq!(*r.client.sign_ins.lock().unwrap(), [("p".to_string(), "https://accounts.example/start".to_string())]);
 
     let allowed = Rig::new("plugins-session-provider", Client { allows_provider_songs: true, ..Default::default() }, Web::default());
     allowed.plugins.turn(ID.into(), true);
     allowed.act("add-provider");
     assert_eq!(allowed.client.said("add-provider"), ["Ok(())"], "the user's switch lets autofill add them");
+}
+
+/// A provider serving a member of the group open opens its sign-in page for that member's account.
+#[test]
+fn a_members_sign_in_page_is_for_its_account() {
+    let r = Rig::on("plugins-session-member-sign-in");
+    *r.shelf.open.lock().unwrap() = Some(Profile { id: "g".into(), kind: "group".into(), name: "Both".into(), members: vec!["m".into()] });
+    let member = r.plugins.worker(ID).unwrap().serving("m".into(), |_, _| Ok(()));
+    assert_eq!(nori_tasks::block_on(member.call(|_, _| Ok(1))), Some(1));
+    r.act("sign-in");
+    assert_eq!(*r.client.sign_ins.lock().unwrap(), [("m".to_string(), "https://accounts.example/start".to_string())]);
 }
 
 #[test]

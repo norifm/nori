@@ -154,17 +154,16 @@ impl Root {
         }
     }
 
-    /// `profile`'s account apart from the session open on `open` (its client and profile), with a core and
-    /// client of its own over the profile's own connections, so editing it opens nothing else; `pictured`
-    /// hears its picture change.
-    pub fn account(&self, profile: &SavedServer, open: Option<(Arc<nori_core::client::Client>, SavedServer)>, pictured: Box<dyn Fn() + Send + Sync>) -> Result<crate::account::Account, String> {
+    /// `profile`'s account apart from the session open, with a core and client of its own over the
+    /// profile's own connections, so editing it opens nothing else; `pictured` hears its picture change.
+    pub fn account(&self, profile: &SavedServer, pictured: Box<dyn Fn() + Send + Sync>) -> Result<crate::account::Account, String> {
         let core = nori_core::Core::new(crate::db_path(&self.data), nori_core::settings::server_db_id(&profile.id), self.app.clone()).map_err(|e| format!("the database: {e}"))?;
         core.use_kinds(self.plugins().kinds.clone());
         core.configure_profile(profile.clone()).map_err(|e| format!("the server: {e}"))?;
         let http = Http::for_profile(profile, &self.data);
         let client = nori_core::client::Client::new(core, http.clone(), nori_core::covers::CoverNet::over(http));
         client.set_profile(crate::net(profile));
-        Ok(crate::account::Account::new(client, self.app.settings.clone(), profile.id.clone(), pictured, open))
+        Ok(crate::account::Account::new(client, self.app.settings.clone(), profile.id.clone(), pictured))
     }
 
     /// Removes saved profile `id` and, off this thread (a library is many rows), its rows in the database.
@@ -318,7 +317,7 @@ pub struct Notice {
 type Hears = Box<dyn Fn(Notice) + Send + Sync>;
 
 /// Where a client opens a plugin's sign-in page: the plugin's id and the page's address.
-type SignsIn = Box<dyn Fn(String, String) + Send + Sync>;
+type SignsIn = Box<dyn Fn(String, String, String) + Send + Sync>;
 
 /// What a desktop client does with what plugins say: the open session takes the settings laid anew and
 /// the plugins' controls; notices go to the client that hears them ([`Watched::hear`]), sign-in pages
@@ -402,8 +401,9 @@ impl Watched {
         *self.casts.lock().expect("not poisoned") = Some(Box::new(to));
     }
 
-    /// Opens plugins' sign-in pages with `open`, from whatever thread a plugin runs on.
-    pub fn sign_in_with(&self, open: impl Fn(String, String) + Send + Sync + 'static) {
+    /// Opens plugins' sign-in pages with `open` (the plugin, the profile whose account it signs in, the
+    /// page; see [`crate::session::Handle::sign_in_account`]), from whatever thread a plugin runs on.
+    pub fn sign_in_with(&self, open: impl Fn(String, String, String) + Send + Sync + 'static) {
         *self.signs_in.lock().expect("not poisoned") = Some(Box::new(open));
     }
 
@@ -509,10 +509,10 @@ impl nori_plugins::Client for Watched {
             s.pressed(press);
         }
     }
-    fn sign_in(&self, id: String, url: String) -> bool {
+    fn sign_in(&self, id: String, profile: String, url: String) -> bool {
         let opens = self.signs_in.lock().expect("not poisoned");
         if let Some(open) = opens.as_ref() {
-            open(id, url);
+            open(id, profile, url);
         }
         opens.is_some()
     }

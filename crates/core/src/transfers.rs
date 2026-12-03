@@ -134,25 +134,41 @@ impl Core {
 
     /// Downloads playlist `id`'s `songs` and keeps it downloaded: songs added to it later are downloaded
     /// as [`Client::kept_playlists_sync`] finds them, and those leaving it go when keeping it brought them.
-    /// Removing all its downloads stops keeping it.
+    /// Removing all its downloads stops keeping it. Another source's playlist (its songs' one source, a
+    /// group's member) is kept in that source's rows, as when its profile is open alone.
     pub fn download_playlist(&self, id: String, songs: Vec<crate::Song>) -> crate::Result<KeptChange> {
-        let held: Vec<String> = songs.iter().filter(|s| s.source.is_none()).map(|s| s.id.clone()).collect();
-        let queued = self.download_queue(songs)?;
-        let brought: Vec<String> = queued.fresh.iter().filter(|k| k.source.is_none()).map(|k| k.id.clone()).collect();
-        let gone = nori_transfers::kept::keep(&mut self.db.lock(), &id, &held, &brought)?;
-        Ok(KeptChange { queued, gone: gone.into_iter().map(ItemKey::own).collect() })
+        let member = crate::sources::one_source(&songs).flatten().map(|m| {
+            let c = self.source(&m);
+            (m, c)
+        });
+        match member {
+            None if !self.is_group() => self.keep_playlist(None, id, songs),
+            Some((m, Some(c))) => self.keep_playlist(Some((&m, &c.core)), id, songs),
+            // Songs of no one source the profile has: no playlist of its to keep.
+            _ => Ok(KeptChange { queued: self.download_queue(songs)?, gone: Vec::new() }),
+        }
     }
 
-    /// Queues every indexed song, in index order ([`Core::download_queue`]).
+    /// Queues every indexed song, in index order ([`Core::download_queue`]); a group's, its members'.
     pub fn download_queue_library(&self) -> crate::Result<DownloadQueued> {
+        if self.is_group() {
+            let mut songs = Vec::new();
+            for (id, member) in self.others().into_iter().filter(|(_, c)| c.core.rules().indexed) {
+                songs.extend(member.core.indexed_songs()?.into_iter().map(|s| crate::Song { source: Some(id.clone()), ..s }));
+            }
+            return self.download_queue(songs);
+        }
         self.downloads.with(|t| t.follow_quality(self.download_kbps()));
-        let rows: Vec<crate::Song> = {
-            let c = self.db.lock();
-            let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
-            let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
+        let rows = self.indexed_songs()?;
         self.queue_downloads(rows)
+    }
+
+    /// Every song of this profile's index, in index order.
+    fn indexed_songs(&self) -> crate::Result<Vec<crate::Song>> {
+        let c = self.db.lock();
+        let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
+        let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Downloaded songs lacking a current analysis or, with AutoMix on, the beat model's read, newest first.
@@ -209,6 +225,17 @@ impl Core {
 }
 
 impl Core {
+    /// [`Core::download_playlist`] kept in the rows of `member` (its id and core; None: this profile's
+    /// own), its songs queued here.
+    pub(crate) fn keep_playlist(&self, member: Option<(&str, &Core)>, id: String, songs: Vec<crate::Song>) -> crate::Result<KeptChange> {
+        let source = member.map(|(m, _)| m.to_string());
+        let held: Vec<String> = songs.iter().filter(|s| s.source == source).map(|s| s.id.clone()).collect();
+        let queued = self.download_queue(songs)?;
+        let brought: Vec<String> = queued.fresh.iter().filter(|k| k.source == source).map(|k| k.id.clone()).collect();
+        let keeper = member.map_or(self, |(_, c)| c);
+        let gone = nori_transfers::kept::keep(&mut keeper.db.lock(), &id, &held, &brought)?;
+        Ok(KeptChange { queued, gone: gone.into_iter().map(|id| ItemKey { source: source.clone(), id }).collect() })
+    }
 
     /// The songs being or waiting to be downloaded (not failed), by id, without reading the songs.
     pub fn download_waiting(&self) -> crate::Result<std::collections::HashSet<ItemKey>> {
@@ -351,7 +378,8 @@ impl Client {
     /// Brings the playlists kept downloaded up to date with the source, when `check` is due
     /// ([`nori_transfers::kept::check_due`]): songs added are queued, the songs that left them go when
     /// keeping brought them, and a playlist no longer listed, or whose downloads were all removed, is let
-    /// go. Asks nothing while no playlist is kept.
+    /// go. Asks nothing while no playlist is kept. A group keeps none of its own: its members' are looked
+    /// at, each in its member.
     pub async fn kept_playlists_sync(&self, check: KeptCheck) -> NetResult<KeptChange> {
         let mut change = KeptChange::default();
         let now = crate::db::now_ms();
@@ -362,45 +390,75 @@ impl Client {
             }
             last.replace(now)
         };
-        let kept = nori_transfers::kept::kept(&mut self.core.db.lock())?;
-        if kept.is_empty() {
-            return Ok(change);
-        }
-        let listed = match self.read_now(Read::PlaylistList).await {
-            Ok(Page::Playlists { v }) => v,
-            Ok(_) => return Ok(change),
-            // Not looked at: coming back in sight tries again.
-            Err(e) => {
-                *self.kept_checked_ms.lock() = last;
-                return Err(e);
+        let failed = if self.core.is_group() {
+            let mut failed = None;
+            for (id, member) in self.core.others() {
+                if let Err(e) = self.kept_sync_in(Some((&id, &member)), &mut change).await {
+                    failed = Some(e);
+                }
             }
+            failed
+        } else {
+            self.kept_sync_in(None, &mut change).await.err()
         };
-        for id in kept {
-            if listed.iter().any(|p| p.id == id) {
-                // One that fails to come is looked at again next time; what the others changed stands.
-                let Ok(songs) = self.playlist_songs_of(id.clone()).await else { continue };
-                change.add(self.core.download_playlist(id, songs)?);
-            } else {
-                change.gone.extend(nori_transfers::kept::vanished(&mut self.core.db.lock(), &id)?.into_iter().map(ItemKey::own));
+        match failed {
+            None => Ok(change),
+            Some(e) => {
+                // Not looked at: coming back in sight tries again.
+                *self.kept_checked_ms.lock() = last;
+                if change == KeptChange::default() { Err(e) } else { Ok(change) }
             }
         }
-        Ok(change)
     }
 
     /// After this device's write `w` was taken: a kept playlist it changed (songs added, moved or removed,
     /// or the playlist deleted) is brought up to date now, not at the next look.
     pub async fn kept_playlist_written(&self, w: Write) -> NetResult<KeptChange> {
+        self.kept_written_in(None, w).await
+    }
+}
+
+impl Client {
+    /// [`Client::kept_playlists_sync`] of the playlists kept in `member`'s rows (its id and client; None:
+    /// this profile's own), their songs queued here.
+    async fn kept_sync_in(&self, member: Option<(&str, &Client)>, change: &mut KeptChange) -> NetResult<()> {
+        let c = member.map_or(self, |(_, c)| c);
+        let source = member.map(|(m, _)| m.to_string());
+        let kept = nori_transfers::kept::kept(&mut c.core.db.lock())?;
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let Page::Playlists { v: listed } = c.read_now(Read::PlaylistList).await? else { return Ok(()) };
+        for id in kept {
+            if listed.iter().any(|p| p.id == id) {
+                // One that fails to come is looked at again next time; what the others changed stands.
+                let Ok(songs) = c.playlist_songs_of(id.clone()).await else { continue };
+                let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
+                change.add(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id, songs)?);
+            } else {
+                change.gone.extend(nori_transfers::kept::vanished(&mut c.core.db.lock(), &id)?.into_iter().map(|id| ItemKey { source: source.clone(), id }));
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Client::kept_playlist_written`] of a playlist of `member` (its id and client; None: this
+    /// profile's own), kept in its rows, its songs queued here.
+    pub(crate) async fn kept_written_in(&self, member: Option<(&str, &Client)>, w: Write) -> NetResult<KeptChange> {
         let (Write::AddToPlaylist { id, .. } | Write::RemoveFromPlaylist { id, .. } | Write::ReplacePlaylist { id, .. } | Write::DeletePlaylist { id }) = &w else {
             return Ok(KeptChange::default());
         };
-        if !nori_transfers::kept::kept(&mut self.core.db.lock())?.contains(id) {
+        let c = member.map_or(self, |(_, c)| c);
+        let source = member.map(|(m, _)| m.to_string());
+        if !nori_transfers::kept::kept(&mut c.core.db.lock())?.contains(id) {
             return Ok(KeptChange::default());
         }
         if matches!(w, Write::DeletePlaylist { .. }) {
-            return Ok(KeptChange { gone: nori_transfers::kept::vanished(&mut self.core.db.lock(), id)?.into_iter().map(ItemKey::own).collect(), ..Default::default() });
+            let gone = nori_transfers::kept::vanished(&mut c.core.db.lock(), id)?;
+            return Ok(KeptChange { gone: gone.into_iter().map(|id| ItemKey { source: source.clone(), id }).collect(), ..Default::default() });
         }
-        let songs = self.playlist_songs_of(id.clone()).await?;
-        Ok(self.core.download_playlist(id.clone(), songs)?)
+        let songs = c.playlist_songs_of(id.clone()).await?.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
+        Ok(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id.clone(), songs)?)
     }
 }
 

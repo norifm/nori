@@ -7,7 +7,7 @@
 //! the FFI (Android).
 
 use crate::library::{offer_stands, QueueOffer};
-use nori_model::ItemKey;
+use nori_model::{ItemKey, Keyed};
 
 /// The offer Home shows, if any.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -31,7 +31,7 @@ impl Offered {
     /// The player shows `here` and is `playing` or not: an offer that no longer stands (music started,
     /// or the player came to show its song) is let go. Whether one is still shown.
     pub fn still(&mut self, here: Option<ItemKey>, playing: bool) -> bool {
-        let stands = self.offer.as_ref().is_some_and(|o| o.songs.get(o.index as usize).is_some_and(|s| offer_stands(&s.id, here.as_ref(), playing)));
+        let stands = self.offer.as_ref().is_some_and(|o| o.songs.get(o.index as usize).is_some_and(|s| offer_stands(&s.key(), here.as_ref(), playing)));
         if !stands {
             self.offer = None;
         }

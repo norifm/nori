@@ -115,6 +115,11 @@ pub struct Host {
     pub(crate) side: Arc<dyn Side>,
     /// The open profile's transport, shared with the plugin host.
     pub(crate) transport: crate::Transported,
+    /// The connections the call running now sends its requests through, in place of `transport`
+    /// ([`crate::Worker::through`]).
+    pub(crate) through: Option<Arc<dyn nori_net::transport::Transport>>,
+    /// The profile it was told is open last ([`crate::Worker::serving`]).
+    pub(crate) opened: Option<String>,
     /// Its requests on their way.
     pub(crate) started: crate::host::Started,
     /// Where the call running now shows parts of its answer ([`crate::Worker::call_in_parts`]).
@@ -171,6 +176,8 @@ pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: c
         manifest,
         side,
         transport,
+        through: None,
+        opened: None,
         started: Default::default(),
         parts: None,
         table: Default::default(),

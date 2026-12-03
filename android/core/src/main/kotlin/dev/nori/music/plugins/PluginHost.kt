@@ -120,9 +120,9 @@ class PluginHost(
     /** The last line a plugin showed. */
     val notice: StateFlow<PluginNotice?> = _notice
 
-    private val _signIns = MutableSharedFlow<Pair<ServerKind, String>>(extraBufferCapacity = 1)
-    /** A provider's plugin asks for its sign-in page: its kind and the page's address. */
-    val signIns: SharedFlow<Pair<ServerKind, String>> = _signIns
+    private val _signIns = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 1)
+    /** A provider's plugin asks for its sign-in page: the profile whose account it signs in, and the page's address. */
+    val signIns: SharedFlow<Pair<String, String>> = _signIns
 
     private val _assets = MutableStateFlow<Map<String, List<AssetLine>>>(emptyMap())
     /** Each plugin's assets and where they stand, by plugin; read with the cards, then as they change. */
@@ -192,7 +192,7 @@ class PluginHost(
         override fun control(control: Control) = this@PluginHost.control(control)
         override fun streaming(on: Boolean) = lan.streaming(on)
         override fun pressed(press: dev.nori.music.ffi.model.Press) = this@PluginHost.pressed(press)
-        override fun signIn(id: String, url: String): Boolean = _signIns.tryEmit(ServerKind.Plugin(id) to url)
+        override fun signIn(id: String, profile: String, url: String): Boolean = _signIns.tryEmit(profile to url)
         override fun wake(events: List<WakeEvent>) = PluginReceivers.wake(context, events)
         override fun commands(commands: List<Command>) = PluginReceivers.commands(context, commands.isNotEmpty())
         override fun watchScreen(on: Boolean) {

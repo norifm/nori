@@ -468,16 +468,14 @@ class Nori private constructor(private val context: Context) {
     /**
      * The account calls below act on [profile]'s account from now on, through a client of its own over its own
      * connections (its proxy) when it is not the profile in use, so editing it opens nothing else; null goes
-     * back to the one in use. Plugins serve one profile at a time: they are handed back to the profile in use.
+     * back to the one in use.
      */
     fun lookAtAccountOf(profile: SavedServer?) {
         val active = settings.value.server
-        val was = apart
         apart = if (profile == null || profile.id == active?.id) null else {
             val own = http.transportOf(profile)
             Client(openCore(dev.nori.music.ffi.settings.serverDb(profile.id), profile), own, CoverNet().also { it.setTransport(own) }).also { it.setProfile(profile.net()) }.let { profile.id to it }
         }
-        if (was != null && active != null) runCatching { client.takePluginsBack(active, was.second) }
     }
 
     /** The client the account calls go through, and the profile whose account it is. */

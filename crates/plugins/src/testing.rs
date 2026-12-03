@@ -28,7 +28,7 @@ impl crate::Client for Quiet {
     fn pressed(&self, _: nori_model::deciders::Press) {}
     fn cast(&self, _: Option<crate::Cast>) {}
     fn control(&self, _: crate::Control) {}
-    fn sign_in(&self, _: String, _: String) -> bool {
+    fn sign_in(&self, _: String, _: String, _: String) -> bool {
         false
     }
     fn wake(&self, _: Vec<crate::WakeEvent>) {}

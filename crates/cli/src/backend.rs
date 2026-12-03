@@ -112,8 +112,8 @@ pub enum Msg {
     /// What a plugin's page shows (its rows' lines, its assets), or the devices plugins control,
     /// changed: read them again.
     PluginsChanged,
-    /// A provider's plugin asks for its sign-in page at `url`.
-    PluginSignIn { plugin: String, url: String },
+    /// Provider plugin `plugin` asks for its sign-in page at `url`, for its account of profile `profile`.
+    PluginSignIn { plugin: String, profile: String, url: String },
     /// A backup saved, or why not.
     BackedUp(Result<(), nori_host::desktop::BackupFailure>),
     /// What a backup restored, or why it couldn't.

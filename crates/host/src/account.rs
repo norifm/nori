@@ -20,25 +20,12 @@ struct Parts {
     profile: String,
     /// Told when the profile's picture changed.
     pictured: Box<dyn Fn() + Send + Sync>,
-    /// Plugins serve one profile at a time: the open session's client and profile, handed them back once
-    /// this account, made apart from it, is done with them.
-    give_back: Option<(Arc<Client>, SavedServer)>,
-}
-
-impl Drop for Parts {
-    fn drop(&mut self) {
-        if let Some((open, profile)) = self.give_back.take() {
-            let _ = open.take_plugins_back(profile, self.client.clone());
-        }
-    }
 }
 
 impl Account {
-    /// `profile`'s account through `client`; `pictured` hears its picture change. Made apart from the open
-    /// session, `give_back` is that session's client and profile, handed the plugins back once this account
-    /// is dropped.
-    pub(crate) fn new(client: Arc<Client>, settings: Arc<Settings>, profile: String, pictured: Box<dyn Fn() + Send + Sync>, give_back: Option<(Arc<Client>, SavedServer)>) -> Account {
-        Account(Arc::new(Parts { client, settings, profile, pictured, give_back }))
+    /// `profile`'s account through `client`; `pictured` hears its picture change.
+    pub(crate) fn new(client: Arc<Client>, settings: Arc<Settings>, profile: String, pictured: Box<dyn Fn() + Send + Sync>) -> Account {
+        Account(Arc::new(Parts { client, settings, profile, pictured }))
     }
 
     pub fn client(&self) -> &Arc<Client> {

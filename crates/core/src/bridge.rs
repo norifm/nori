@@ -72,8 +72,14 @@ impl Client {
 }
 
 impl Client {
+    /// Whether the server of the parked song (in a group, its member's) answers.
     async fn server_answers(&self) -> bool {
-        self.read_now(Read::Ping).await.is_ok()
+        let parked = self.core.session.bridge_state().parked;
+        match parked.map(|song| self.other_source(&song)) {
+            Some(Ok(Some(member))) => member.read_now(Read::Ping).await.is_ok(),
+            Some(Err(_)) => false,
+            _ => self.read_now(Read::Ping).await.is_ok(),
+        }
     }
 }
 

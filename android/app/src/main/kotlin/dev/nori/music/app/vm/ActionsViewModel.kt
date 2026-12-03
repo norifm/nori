@@ -187,7 +187,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     // By id: the core has the artist's albums from reading the page, so they need not be handed back.
     /** Artist [artist]'s songs, from the source it comes from. */
     fun playArtist(artist: Artist, shuffle: Boolean = false) = attempt(null) {
-        start(nori.library.artistSongs(artist.id, artist.source), shuffle = shuffle, from = PageOrigin(OriginKind.ARTIST, artist.id))
+        start(nori.library.artistSongs(artist.id, artist.source), shuffle = shuffle, from = PageOrigin(OriginKind.ARTIST, artist.id, artist.source))
     }
     fun queueArtist(artist: Artist) = attempt(null) { enqueue(nori.library.artistSongs(artist.id, artist.source)) }
     fun downloadArtist(artist: Artist) = attempt(null) { download(nori.library.artistSongs(artist.id, artist.source)) }
@@ -202,9 +202,9 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         is CardItem.OfMix -> MixStore.songs(nori, c.mix.id)
     }
     private fun originOf(c: CardItem) = when (c) {
-        is CardItem.OfAlbum -> PageOrigin(OriginKind.ALBUM, c.album.id)
-        is CardItem.OfPlaylist -> PageOrigin(OriginKind.PLAYLIST, c.playlist.id)
-        is CardItem.OfArtist -> PageOrigin(OriginKind.ARTIST, c.artist.id)
+        is CardItem.OfAlbum -> PageOrigin(OriginKind.ALBUM, c.album.id, c.album.source)
+        is CardItem.OfPlaylist -> PageOrigin(OriginKind.PLAYLIST, c.playlist.id, c.playlist.source)
+        is CardItem.OfArtist -> PageOrigin(OriginKind.ARTIST, c.artist.id, c.artist.source)
         is CardItem.OfMix -> PageOrigin(OriginKind.MIX, c.mix.id)
     }
 

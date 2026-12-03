@@ -74,7 +74,7 @@ impl Client {
         Ok(match basis {
             // Top songs, else songs of the artist's first three albums.
             AutoFillBasis::Artist => {
-                let top = self.first(Read::TopSongs { name: seed.artist.clone(), id: seed.artist_id.clone() }).await?.songs();
+                let top = self.first_in_source(&seed.key(), Read::TopSongs { name: seed.artist.clone(), id: seed.artist_id.clone() }).await?.songs();
                 if !top.is_empty() {
                     return Ok(top);
                 }
@@ -236,7 +236,7 @@ impl Client {
 }
 
 impl Client {
-    async fn autofill_as(&self, kind: Option<AutoFillKind>, basis: AutoFillBasis, remote: bool) -> Refill {
+    pub(crate) async fn autofill_as(&self, kind: Option<AutoFillKind>, basis: AutoFillBasis, remote: bool) -> Refill {
         let began = nori_time::Instant::now();
         let after = self.core.session.end_entry();
         let fresh = Refill { after, ..self.autofill_from(kind, basis, remote).await };

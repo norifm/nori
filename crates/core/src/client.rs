@@ -48,7 +48,7 @@ pub struct Client {
 }
 
 /// Changes made here the server has not taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Unsent {
     /// Queued until the server takes them.
@@ -129,10 +129,14 @@ impl Client {
         self.second.load(Ordering::Relaxed)
     }
 
-    /// Evicts kept pages whose key starts with one of `prefixes` ([`crate::browse::home_refresh_drops`]):
-    /// a manual refresh.
+    /// Evicts kept pages whose key starts with one of `prefixes` ([`crate::browse::home_refresh_drops`]),
+    /// here and in each of a group's members, which keep the pages a group shows: a manual refresh.
     pub fn drop_cached(&self, prefixes: Vec<String>) -> NetResult<()> {
+        let members = self.core.others();
         for p in prefixes {
+            for (_, c) in &members {
+                c.core.cache_evict(p.clone())?;
+            }
             self.core.cache_evict(p)?;
         }
         Ok(())

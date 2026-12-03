@@ -217,7 +217,7 @@ private fun rememberPageQueue(from: PageOrigin, read: dev.nori.music.ffi.library
     read ?: remember(from) { dev.nori.music.ffi.library.PageQueue(from) }
 
 @Composable
-private fun rememberOrigin(kind: OriginKind, id: String): PageOrigin = remember(kind, id) { PageOrigin(kind, id) }
+private fun rememberOrigin(kind: OriginKind, id: String, source: String? = null): PageOrigin = remember(kind, id, source) { PageOrigin(kind, id, source) }
 
 /** Each of [songs]' key in the page's newer answers (the core's `row_keys`). */
 @Composable
@@ -275,7 +275,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
     // The list head's year, count, length and quality once the songs are read; until then what the row that opened the page knew.
     val head = remember(detail, album) { detail?.let(say::albumCaption) ?: say.albumHintCaption(album.year.toInt(), album.songCount.toInt(), album.duration.toLong()) }
     // A queue started here - its Play, Shuffle or a row - is the album's; its song played from anywhere else is not.
-    val from = remember(detail?.queue, album.id) { detail?.queue?.origin() ?: PageOrigin(OriginKind.ALBUM, album.id) }
+    val from = remember(detail?.queue, album.id, album.source) { detail?.queue?.origin() ?: PageOrigin(OriginKind.ALBUM, album.id, album.source) }
     val queue = rememberPageQueue(from, detail?.queue)
     val whole = rememberPageWhole(detail?.songs.orEmpty(), list.downloaded)
     val keys = rememberRowKeys(detail?.songs.orEmpty())
@@ -374,7 +374,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
     val arrival = rememberArrival(ui != null)
     val groups = remember(ui?.detail) { ui?.detail?.let(::groupsOf).orEmpty() }
     val similar = remember(ui?.info) { ui?.info?.similar?.let { dev.nori.music.ffi.library.similarArtists(it) }.orEmpty() }
-    val topFrom = rememberOrigin(OriginKind.ARTIST_TOP, artist.id)
+    val topFrom = rememberOrigin(OriginKind.ARTIST_TOP, artist.id, artist.source)
     var allSongs by remember(artist.id) { mutableStateOf(false) }
     // "14 releases · 162 songs"; until the albums are read, the count the row that opened the page knew.
     val head = remember(ui?.detail, artist.albumCount) {
@@ -400,7 +400,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
         onShuffle = ui?.let { ready -> { actions.playArtist(ready.detail.artist, shuffle = true) } },
         awaitingPlay = ui == null && failed == null,
         // Only a queue this page's Play or Shuffle started (all the artist's songs), not any song by them.
-        queue = rememberPageQueue(rememberOrigin(OriginKind.ARTIST, artist.id), ui?.detail?.queue),
+        queue = rememberPageQueue(rememberOrigin(OriginKind.ARTIST, artist.id, artist.source), ui?.detail?.queue),
         actions = {
             if (stars) FavoriteButton(artistStarred) { actions.starArtist(artist, !artistStarred) }
         },
@@ -503,7 +503,7 @@ private fun PlaylistPage(
         if (count > 0) say.listCaption(count, detail?.seconds?.toLong() ?: playlist.duration.toLong()) else ""
     }
     val shown = rememberMatching(detail?.songs.orEmpty(), filter)
-    val from = rememberOrigin(OriginKind.PLAYLIST, id)
+    val from = rememberOrigin(OriginKind.PLAYLIST, id, playlist.source)
     val whole = rememberPageWhole(detail?.songs.orEmpty(), list.downloaded)
     val keys = rememberRowKeys(detail?.songs.orEmpty())
     val sealed = rememberSealed(detail?.songs.orEmpty(), actions)
@@ -527,8 +527,8 @@ private fun PlaylistPage(
         },
         headLabel = head,
         headActions = {
-            // Kept downloaded as it changes where the profile's own source keeps it, as the core keeps playlists (`download_playlist`).
-            PageActionGlyphs(PageKind.Playlist, detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { playlist.source == null && !playlist.mixed })
+            // Kept downloaded as it changes where a source of the profile keeps it, as the core keeps playlists (`download_playlist`).
+            PageActionGlyphs(PageKind.Playlist, detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed })
         },
     ) {
         when {

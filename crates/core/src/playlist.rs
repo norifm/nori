@@ -55,7 +55,15 @@ impl Client {
     /// queue started meanwhile, or the page could not be read.
     pub async fn queue_follow(&self) -> Option<crate::follow::Followed> {
         let follow = self.core.session.follows()?;
-        match self.read_whole(crate::cache_policy::Read::PlaylistById { id: follow.origin.id.clone() }).await {
+        let read = crate::cache_policy::Read::PlaylistById { id: follow.origin.id.clone() };
+        let whole = match follow.origin.source.as_deref() {
+            None => self.read_whole(read).await,
+            Some(member) => match self.core.source(member) {
+                Some(c) => c.read_whole(read).await.map(|p| crate::sources::stamped(p, member)),
+                None => Err(crate::providers::nowhere("such source")),
+            },
+        };
+        match whole {
             Ok(page) => self.core.session.follow_landed(&follow, page.songs()),
             Err(_) => {
                 self.core.session.follow_dropped(&follow);

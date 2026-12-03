@@ -43,8 +43,12 @@ impl Provider for Group {
         Ok(())
     }
 
-    async fn read(&self, _: &Client, _: Read) -> NetResult<Option<Answer>> {
-        Ok(None)
+    /// A ping reaches no server of its own: whether a group's servers answer is its members' to say.
+    async fn read(&self, _: &Client, read: Read) -> NetResult<Option<Answer>> {
+        match read {
+            Read::Ping => Err(nowhere("server of its own to ask")),
+            _ => Ok(None),
+        }
     }
 
     async fn write(&self, _: &Client, _: Write) -> NetResult<()> {

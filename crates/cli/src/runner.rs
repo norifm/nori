@@ -153,6 +153,20 @@ struct Runner {
     /// have run.
     code: Option<(u32, Arc<nori_core::providers::code::CodeSignIn>)>,
     codes: u32,
+    /// The account the account sheet signs in when not the session's own: a group member's whose plugin
+    /// asked for its sign-in page (`Handle::sign_in_account`).
+    member: Option<nori_host::account::Account>,
+}
+
+/// The account sheet over `profile`, as its provider has the account, opened by `offer`.
+fn offer_sign_in_of(app: &mut App, profile: nori_core::settings::SavedServer, offer: SignInEvent) {
+    let Some(ways) = app.settings.own.kinds.providers().into_iter().find(|i| i.kind == profile.kind).map(|i| i.sign_in).filter(|w| !w.is_empty()) else { return };
+    let mut flow = nori_core::providers::flow::SignInFlow::default();
+    flow.on(offer);
+    let ended = flow.shown == (nori_core::providers::flow::SignInShown::Offered { ended: true });
+    let user = if ended { String::new() } else { profile.user };
+    app.overlay = Some(crate::app::Overlay::Account { kind: profile.kind, ways, user, pasting: false, text: String::new(), flow, no_window: None });
+    app.dirty = true;
 }
 
 fn copy(app: &mut App, text: String, copied: &str) {
@@ -220,7 +234,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.settings.own.device = own::text(&root.app.settings, own::DEVICE).unwrap_or_default();
     let art = picker.clone().map(Art::new);
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
-    let mut r = Runner { root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, o };
+    let mut r = Runner { root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
     let notices = r.tx.clone();
@@ -238,8 +252,8 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
         let _ = casts.send(Msg::PluginsChanged);
     });
     let asks = r.tx.clone();
-    r.root.plugins().watched.sign_in_with(move |plugin, url| {
-        let _ = asks.send(Msg::PluginSignIn { plugin, url });
+    r.root.plugins().watched.sign_in_with(move |plugin, profile, url| {
+        let _ = asks.send(Msg::PluginSignIn { plugin, profile, url });
     });
     if let Some((safe, names)) = r.root.safe_start() {
         app.say(crate::text::plugins_safe(&safe, &names), true);
@@ -394,7 +408,7 @@ impl Runner {
 
     /// The screens follow the account when it changed under the profile; a session the source ended
     /// says so.
-    fn account_changed(&self, app: &mut App) {
+    fn account_changed(&mut self, app: &mut App) {
         let Some(s) = &self.session else { return };
         let Some(state) = s.account_changed() else { return };
         app.rules = s.rules();
@@ -406,15 +420,15 @@ impl Runner {
     }
 
     /// The account sheet over the profile in use, as its provider has the account, opened by `offer`.
-    fn offer_sign_in(&self, app: &mut App, offer: SignInEvent) {
+    fn offer_sign_in(&mut self, app: &mut App, offer: SignInEvent) {
         let Some(profile) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
-        let Some(ways) = app.settings.own.kinds.providers().into_iter().find(|i| i.kind == profile.kind).map(|i| i.sign_in).filter(|w| !w.is_empty()) else { return };
-        let mut flow = nori_core::providers::flow::SignInFlow::default();
-        flow.on(offer);
-        let ended = flow.shown == (nori_core::providers::flow::SignInShown::Offered { ended: true });
-        let user = if ended { String::new() } else { profile.user };
-        app.overlay = Some(crate::app::Overlay::Account { kind: profile.kind, ways, user, pasting: false, text: String::new(), flow, no_window: None });
-        app.dirty = true;
+        self.member = None;
+        offer_sign_in_of(app, profile, offer);
+    }
+
+    /// The account the account sheet signs in: a member's it was opened for, else the session's.
+    fn signing(&self) -> Option<nori_host::account::Account> {
+        self.member.clone().or_else(|| self.session.as_ref().map(|s| s.account().clone()))
     }
 
     /// Updates the plugins once a day. Called once the session (or the sign-in) is up, which ends the
@@ -678,11 +692,14 @@ impl Runner {
                 app.settings.own.shelf = crate::settings_view::Shelf::Read(o.clone());
                 return self.plugin(app, crate::app::PluginCmd::Read);
             }
-            Msg::PluginSignIn { plugin, url } => {
-                if app.prefs.active_server().is_some_and(|p| p.kind == (nori_core::settings::ServerKind::Plugin { id: plugin.clone() })) {
-                    self.offer_sign_in(app, SignInEvent::Open { start: Some(url.clone()) });
-                    self.carry(app, Cmd::SignInWindow);
-                }
+            Msg::PluginSignIn { profile, url, .. } => {
+                // The account of the profile the plugin serves: the session's, or a member's of its group.
+                let Some(account) = self.session.as_ref().and_then(|s| s.sign_in_account(profile)) else { return };
+                let Some(saved) = app.prefs.servers.iter().find(|p| p.id == *profile).cloned() else { return };
+                let own = app.prefs.active_server_id == *profile;
+                offer_sign_in_of(app, saved, SignInEvent::Open { start: Some(url.clone()) });
+                self.member = (!own).then_some(account);
+                self.carry(app, Cmd::SignInWindow);
                 return;
             }
             #[cfg(feature = "sign-in-window")]
@@ -969,7 +986,7 @@ impl Runner {
             Cmd::SignInWindow => {
                 #[cfg(feature = "sign-in-window")]
                 {
-                    let (Some(s), Some(crate::app::Overlay::Account { kind, ways, flow, .. })) = (&self.session, &mut app.overlay) else { return };
+                    let (Some(account), Some(crate::app::Overlay::Account { kind, ways, flow, .. })) = (self.signing(), &mut app.overlay) else { return };
                     if self.sign_in_window.as_mut().is_some_and(|w| w.open_now()) {
                         return;
                     }
@@ -977,11 +994,11 @@ impl Runner {
                         app.sign_in_window_failed(crate::app::NoWindow::Unavailable);
                         return;
                     };
-                    let (h, tx) = ((**s).clone(), self.tx.clone());
+                    let tx = self.tx.clone();
                     let title = format!("Sign in to {}", crate::text::provider_of(&app.settings.own.kinds, kind).name);
                     let proxy = app.prefs.active_server().and_then(|p| p.proxy.clone());
                     let opened = nori_sign_in_window::SignInWindow::open(app.settings.own.kinds.clone(), kind.clone(), title, start, proxy, move |id, result| {
-                        let result = result.map(|cookies| cookies.map(|cookies| h.account().sign_in(cookies)));
+                        let result = result.map(|cookies| cookies.map(|cookies| account.sign_in(cookies)));
                         let _ = tx.send(Msg::SignInWindowDone { id, result });
                     });
                     match opened {
@@ -997,23 +1014,23 @@ impl Runner {
                 return;
             }
             Cmd::SignInCode => {
-                let Some(s) = &self.session else { return };
+                let Some(account) = self.signing() else { return };
                 self.codes += 1;
-                let heard = Heard { session: (**s).clone(), tx: self.tx.clone(), code: self.codes };
-                self.code = Some((self.codes, s.client.clone().sign_in_with_code(Arc::new(heard))));
+                let client = account.client().clone();
+                let heard = Heard { account, tx: self.tx.clone(), code: self.codes };
+                self.code = Some((self.codes, client.sign_in_with_code(Arc::new(heard))));
                 return;
             }
             Cmd::SignIn(cookies) => {
-                let (Some(s), tx) = (&self.session, self.tx.clone()) else { return };
-                let h = (**s).clone();
+                let (Some(account), tx) = (self.signing(), self.tx.clone()) else { return };
                 nori_host::spawn("nori-sign-in", move || {
-                    let _ = tx.send(Msg::SignedIn(h.account().sign_in(cookies)));
+                    let _ = tx.send(Msg::SignedIn(account.sign_in(cookies)));
                 });
                 return;
             }
             Cmd::SignOut => {
-                if let Some(s) = &self.session {
-                    s.account().sign_out();
+                if let Some(account) = self.signing() {
+                    account.sign_out();
                 }
                 return self.reopen(app);
             }
@@ -1157,10 +1174,9 @@ impl Runner {
                 return;
             }
             Cmd::ChooseIdentity(index) => {
-                let (Some(s), tx) = (&self.session, self.tx.clone()) else { return };
-                let h = (**s).clone();
+                let (Some(account), tx) = (self.signing(), self.tx.clone()) else { return };
                 nori_host::spawn("nori-identity", move || {
-                    let _ = tx.send(Msg::IdentityChosen(h.account().choose_identity(index).map_err(|e| crate::text::net_error(&e))));
+                    let _ = tx.send(Msg::IdentityChosen(account.choose_identity(index).map_err(|e| crate::text::net_error(&e))));
                 });
                 return;
             }
@@ -1500,7 +1516,7 @@ fn current(open: Option<u64>, m: Msg) -> Option<Msg> {
 /// What the runner's `code`th code sign-in says, as its messages; signed in, the session finishes it as
 /// any sign-in.
 struct Heard {
-    session: nori_host::session::Handle,
+    account: nori_host::account::Account,
     tx: Sender<Msg>,
     code: u32,
 }
@@ -1509,7 +1525,7 @@ impl nori_core::providers::code::CodeHeard for Heard {
     fn heard(&self, event: SignInEvent) {
         let _ = self.tx.send(match event {
             SignInEvent::Answered { result } => {
-                self.session.account().signed_in(&result);
+                self.account.signed_in(&result);
                 Msg::SignedIn(result)
             }
             event => Msg::CodeStep { code: self.code, event },
@@ -1545,7 +1561,7 @@ mod tests {
         root.app.settings.put(prefs.clone());
         let o = Options { data: dir.path().into(), output: Some(Output::Silent), images: Some(false), mouse: Some(false), login: None, provider: None, install_plugin: None, offline: true, mpris: false, paint: Some(false) };
         let (tx, rx) = channel();
-        let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0 };
+        let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);

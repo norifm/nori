@@ -67,6 +67,11 @@ The client shows the wait in place of the profile and opens the profile once its
 A LAN jam's guest profile never waits. It keeps the host's kind, because its songs are that provider's,
 but it plays through the host. `Core::configure_profile` gives it a `HostedProvider`.
 
+A group's guest keeps the kind `group`, but its core is no group: it has no members, and every item is
+its host's. The pages the host gives it name each member's item by an id that carries the member
+(`ItemKey::text`), and the guest names the songs of the host's queue the same way. The host takes each
+id a guest sends back to that member (`hosted::guest_song`, `hosted::host_song`).
+
 `ServerKind::from_id` reads the stored kind `youtubeMusic` as a profile of the `fm.nori.youtube-music`
 plugin, without its user name. The user signs in again through the plugin.
 

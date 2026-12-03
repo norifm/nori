@@ -112,12 +112,17 @@ class MixesViewModel(app: Application) : NoriViewModel(app) {
 
     // Starts with the tiles it can name right away, so the row is there from the first frame and only
     // the covers arrive later (the tile cross-fades to them).
+    // Each core has a row of its own: handed its favourites and drawn as the profile opens (a group once its
+    // members are open, and again after one is added or removed).
     val cards: StateFlow<List<MixCard>> = combine(
-        nori.favouritesHanded()
-            .catch { logged("mix favourites") { withContext(Dispatchers.IO) { nori.core.mixFavourites(emptyList()) } }; emit(Unit) }
-            .onStart { emit(Unit) },
+        eachOpening {
+            nori.favouritesHanded()
+                .catch { logged("mix favourites") { withContext(Dispatchers.IO) { nori.core.mixFavourites(emptyList()) } }; emit(Unit) }
+                .onStart { emit(Unit) }
+        },
         // The mixes are the taste model's: switched off, it draws nothing and offers only favourites.
-        nori.settings.effective.map { it.tasteModel }.distinctUntilChanged().onEach { if (it) warm() },
+        combine(nori.opens.map { it.second }.distinctUntilChanged(), nori.settings.effective.map { it.tasteModel }.distinctUntilChanged()) { _, taste -> taste }
+            .onEach { if (it) warm() },
         MixStore.version,
     ) { _, taste, _ ->
         val server = nori.settings.value.activeServerId

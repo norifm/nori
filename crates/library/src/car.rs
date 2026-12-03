@@ -487,8 +487,8 @@ pub fn origin_of(parent: &str) -> Option<PageOrigin> {
         "genre" => OriginKind::Genre,
         _ => return None,
     };
-    // A page names its item by its id alone, whatever its source.
-    Some(PageOrigin { kind, id: ItemKey::from_text(id).id })
+    let item = ItemKey::from_text(id);
+    Some(PageOrigin::of(kind, item.id, item.source))
 }
 
 /// Whether folder `id`, picked as it is listed, plays whole: an album, an artist, a playlist, a mix, a genre.
@@ -737,7 +737,7 @@ mod tests {
         let songs = vec![song("a", "A"), song("b", "B"), song("c", "C")];
         let q = queue_for(&car_row("in|album:x|b".into()).unwrap(), songs.clone(), 0);
         assert_eq!((q.index, q.shuffle), (1, false));
-        assert_eq!(q.origin, Some(PageOrigin { kind: OriginKind::Album, id: "x".into() }));
+        assert_eq!(q.origin, Some(PageOrigin::new(OriginKind::Album, "x")));
         let q = queue_for(&car_row("shuffle|mix:discover".into()).unwrap(), songs.clone(), 0);
         assert_eq!((q.index, q.shuffle), (0, true));
         assert_eq!(q.origin.unwrap().kind, OriginKind::Mix);
@@ -751,7 +751,7 @@ mod tests {
         let row = car_row(car_song_row("search:a".into(), theirs.key().text().into_owned())).unwrap();
         assert_eq!(queue_for(&row, both, 0).index, 1);
         assert_eq!(album_folder(&Album { id: "al".into(), source: Some("acct2".into()), ..Default::default() }, None).id, "album:al\u{1f}acct2");
-        assert_eq!(origin_of("album:al\u{1f}acct2"), Some(PageOrigin { kind: OriginKind::Album, id: "al".into() }), "the page's origin names the album by its id");
+        assert_eq!(origin_of("album:al\u{1f}acct2"), Some(PageOrigin::of(OriginKind::Album, "al", Some("acct2".into()))), "the page's origin names the album and its source");
         assert!(!car_plays_whole("albums:newest".into()) && !car_plays_whole("starred".into()), "a list of folders is not played whole");
 
         // A spoken request plays what it names best.

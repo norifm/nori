@@ -57,6 +57,33 @@ pub use nori_devices::{autoeq, outputs};
 pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, stars};
 pub use nori_lyrics::{follow as lyrics_follow, formats, look, lrclib, lyrics, services};
 pub use nori_net::{api, transport};
+
+/// `q` without the songs `gone` names: the place goes to the next song kept in play order, from its
+/// start, and the shuffled order and the songs' marks follow the songs kept.
+fn queue_without(mut q: PlayQueue, gone: impl Fn(&Song) -> bool) -> PlayQueue {
+    let kept: Vec<bool> = q.songs.iter().map(|s| !gone(s)).collect();
+    if kept.iter().all(|k| *k) {
+        return q;
+    }
+    let mut places = Vec::with_capacity(kept.len());
+    let mut n = 0;
+    for &k in &kept {
+        places.push(k.then_some(n));
+        n += u32::from(k);
+    }
+    let moved = |i: u32| places.get(i as usize).copied().flatten();
+    let plays: Vec<u32> = q.order.clone().unwrap_or_else(|| (0..kept.len() as u32).collect());
+    let from = plays.iter().position(|&i| i == q.index).unwrap_or(0);
+    if moved(q.index).is_none() {
+        q.position_ms = 0;
+    }
+    q.index = plays.iter().cycle().skip(from).take(plays.len()).find_map(|&i| moved(i)).unwrap_or(0);
+    q.order = q.order.map(|o| o.into_iter().filter_map(moved).collect());
+    q.queued = q.queued.into_iter().filter_map(moved).collect();
+    q.auto = q.auto.into_iter().filter_map(moved).collect();
+    q.songs = q.songs.into_iter().zip(kept).filter_map(|(s, k)| k.then_some(s)).collect();
+    q
+}
 pub use nori_perf::perf_log;
 pub use nori_queue::{follow, heard, rules, scrobble, sleep, tuning, undo};
 pub use nori_queue::deciders::button_act;
@@ -388,9 +415,12 @@ impl Core {
             (q.index, q.position) = (p.index, p.position);
         }
         let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
-        self.session.register(q.songs.clone());
         let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
-        Ok(PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto })
+        let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
+        // A group's member removed since: its songs can no longer play.
+        let q = queue_without(saved, |s| s.source.as_deref().is_some_and(|id| !self.still_has(id)));
+        self.session.register(q.songs.clone());
+        Ok(q)
     }
 
     /// A sorted, filtered page of indexed songs. `sort`: title, artist, album, year, duration, created,

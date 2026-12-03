@@ -3186,7 +3186,7 @@ impl nori_plugins::Client for Heard {
     fn pressed(&self, _: nori_core::deciders::Press) {}
     fn cast(&self, _: Option<nori_plugins::Cast>) {}
     fn control(&self, _: nori_plugins::Control) {}
-    fn sign_in(&self, _: String, _: String) -> bool {
+    fn sign_in(&self, _: String, _: String, _: String) -> bool {
         false
     }
     fn wake(&self, _: Vec<nori_plugins::WakeEvent>) {}

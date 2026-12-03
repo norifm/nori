@@ -233,9 +233,12 @@ The clients apply the rule as follows:
 
 Plugins' sockets, the cast sinks, the LAN door and mDNS never use the proxy: they open their own
 sockets. Plugins' HTTP requests, remote-control polls, a provider's streams and a moving cover use the
-profile's transport, so the rule above applies to them. Plugins serve one profile at a time. A check
-of another profile (`check_profile`) borrows them only for the check, and an account looked at apart
-gives them back with `Client::take_plugins_back`.
+profile's transport, so the rule above applies to them. One instance of a plugin serves every profile
+of its kind, a group's members and an account looked at apart among them: each call a provider makes
+opens its own profile in the instance first when another was open (`Worker::serving`), and the call's
+requests go through that profile's own connections (`Worker::through`). A check of another profile
+(`check_profile`) goes through that profile's connections alone. What else a plugin does (its other
+extension points) goes over the open profile's transport.
 
 A proxy's failure has a `FailureKind` of its own, which each client words:
 

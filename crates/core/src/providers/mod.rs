@@ -1040,17 +1040,6 @@ impl Client {
         self.core.provider().sign_in(self, pasted::sign_in_answer(&answer)).await
     }
 
-    /// Takes the plugins back from `apart`, the client of an account opened apart from this profile (even
-    /// one since removed): their requests go through this client's transport again, and a plugin both
-    /// play from serves `profile` (this client's) again.
-    pub fn take_plugins_back(&self, profile: SavedServer, apart: Arc<Client>) -> nori_model::Result<()> {
-        self.core.kinds.read().set_transport(self.transport.clone());
-        match apart.core.kind() == profile.kind {
-            true => self.core.configure_profile(profile),
-            false => Ok(()),
-        }
-    }
-
     /// Signs the profile's account out here (a browser's session is not ended); the account's pages saved
     /// on disk go.
     pub fn sign_out(&self) {

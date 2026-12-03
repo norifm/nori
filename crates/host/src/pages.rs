@@ -315,79 +315,83 @@ impl Handle {
     /// server's answers where they differ; a shelf with nothing stored comes once the server answers, empty
     /// if it has nothing or cannot be read. `each` gets every part as it comes; an error only while nothing has come.
     pub fn read_home(&self, rows: Vec<HomeRow>, mixes: bool, each: impl Fn(Result<HomePart, NetError>) + Send + 'static) {
-        let me = self.clone();
-        crate::spawn("nori-home", move || me.home(rows, mixes, &each));
+        let client = self.client.clone();
+        crate::spawn("nori-home", move || home(&client, rows, mixes, &each));
     }
+}
 
-    fn home(&self, rows: Vec<HomeRow>, mixes: bool, each: &dyn Fn(Result<HomePart, NetError>)) {
-        let client = &self.client;
-        let kept = match client.home_kept(rows.clone(), mixes) {
-            Ok(kept) => kept,
-            Err(e) => return each(Err(e)),
-        };
-        if mixes {
-            each(Ok(HomePart::Mixes(kept.mixes.clone())));
+/// [`Handle::read_home`] on the calling thread.
+fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, mixes: bool, each: &dyn Fn(Result<HomePart, NetError>)) {
+    let core = client.core();
+    let kept = match client.home_kept(rows.clone(), mixes) {
+        Ok(kept) => kept,
+        Err(e) => return each(Err(e)),
+    };
+    if mixes {
+        each(Ok(HomePart::Mixes(kept.mixes.clone())));
+    }
+    let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone() };
+    each(Ok(HomePart::Shelves(home.clone())));
+    let mut any = mixes || kept.feed.is_some() || kept.shelves.iter().any(Option::is_some);
+    let mut answered = |r: Result<(), NetError>| match r {
+        Ok(()) => {
+            any = true;
+            true
         }
-        let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone() };
-        each(Ok(HomePart::Shelves(home.clone())));
-        let mut any = mixes || kept.feed.is_some() || kept.shelves.iter().any(Option::is_some);
-        let mut answered = |r: Result<(), NetError>| match r {
-            Ok(()) => {
-                any = true;
-                true
-            }
-            Err(e) if !any => {
-                each(Err(e));
-                false
-            }
-            Err(_) => true,
+        Err(e) if !any => {
+            each(Err(e));
+            false
+        }
+        Err(_) => true,
+    };
+    let r = block_on(client.clone().home_feed_refreshed()).map(|fresh| {
+        if let Some(v) = fresh {
+            home.places = home_woven(&home.rows, &v);
+            home.feed = v;
+            each(Ok(HomePart::Shelves(home.clone())));
+        }
+    });
+    let shelves = home_shelves(if client.library_home() { rows } else { Vec::new() });
+    // A feed that failed ends Home only when no shelf of the library follows: a group's other members
+    // still have theirs, and say so if they fail too.
+    let library = shelves.iter().any(|s| shelf_read(s).is_some());
+    if !(r.is_err() && library) && !answered(r) {
+        return;
+    }
+    for (at, shelf) in shelves.iter().enumerate() {
+        let Some(read) = shelf_read(shelf) else { continue };
+        let (page, r) = match block_on(client.read_refreshed(read)) {
+            Ok(page) => (page, Ok(())),
+            Err(e) => (None, Err(e)),
         };
-        let r = block_on(client.clone().home_feed_refreshed()).map(|fresh| {
-            if let Some(v) = fresh {
-                home.places = home_woven(&home.rows, &v);
-                home.feed = v;
-                each(Ok(HomePart::Shelves(home.clone())));
-            }
-        });
         if !answered(r) {
             return;
         }
-        let rows = if client.library_home() { rows } else { Vec::new() };
-        for (at, shelf) in home_shelves(rows).iter().enumerate() {
-            let Some(read) = shelf_read(shelf) else { continue };
-            let (page, r) = match block_on(client.read_refreshed(read)) {
-                Ok(page) => (page, Ok(())),
-                Err(e) => (None, Err(e)),
-            };
-            if !answered(r) {
-                return;
-            }
-            // A shelf with nothing stored ends with the server's answer: empty when it has none or the read failed.
-            let Some(kept) = home.rows.get_mut(at) else { continue };
-            match page.and_then(|p| shelf_items(shelf, p, &self.core)) {
-                Some(items) => *kept = Some(items),
-                None if kept.is_none() => *kept = Some(ShelfItems::Albums { v: Vec::new() }),
-                None => continue,
-            }
-            each(Ok(HomePart::Shelves(home.clone())));
+        // A shelf with nothing stored ends with the server's answer: empty when it has none or the read failed.
+        let Some(kept) = home.rows.get_mut(at) else { continue };
+        match page.and_then(|p| shelf_items(shelf, p, core)) {
+            Some(items) => *kept = Some(items),
+            None if kept.is_none() => *kept = Some(ShelfItems::Albums { v: Vec::new() }),
+            None => continue,
         }
-        let woven = home_woven(&home.rows, &home.feed);
-        if woven != home.places {
-            home.places = woven;
-            each(Ok(HomePart::Shelves(home.clone())));
+        each(Ok(HomePart::Shelves(home.clone())));
+    }
+    let woven = home_woven(&home.rows, &home.feed);
+    if woven != home.places {
+        home.places = woven;
+        each(Ok(HomePart::Shelves(home.clone())));
+    }
+    if mixes && client.mixes_anywhere() {
+        match client.mix_favourites_stored() {
+            Ok(f) if f.fresh => {}
+            stored => {
+                let _ = block_on(client.mix_favourites_refresh(stored.ok().and_then(|f| f.digest)));
+            }
         }
-        if mixes && client.mixes_anywhere() {
-            match client.mix_favourites_stored() {
-                Ok(f) if f.fresh => {}
-                stored => {
-                    let _ = block_on(client.mix_favourites_refresh(stored.ok().and_then(|f| f.digest)));
-                }
-            }
-            block_on(client.mix_warm_all());
-            let now = self.core.mix_cards(self.core.session.settings.in_effect(|p| p.taste_model));
-            if now != kept.mixes {
-                each(Ok(HomePart::Mixes(now)));
-            }
+        block_on(client.mix_warm_all());
+        let now = core.mix_cards(core.session.settings.in_effect(|p| p.taste_model));
+        if now != kept.mixes {
+            each(Ok(HomePart::Mixes(now)));
         }
     }
 }
@@ -404,6 +408,70 @@ fn download_progress(sections: DownloadSections, finished: usize, stored: impl F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group's Home whose member with a Home of its own fails still shows its other members' shelves,
+    /// those kept nothing of yet too.
+    #[test]
+    fn a_groups_shelves_come_though_its_feed_fails() {
+        use nori_core::client::Client;
+        use nori_core::Core;
+        use std::sync::Arc;
+        use nori_core::settings::{SavedServer, ServerKind, StoredPrefs};
+        use nori_plugins::testing::FIXTURE;
+        let dir = nori_testdir::TempDir::new("home-group-feed-fails");
+        let settings = nori_core::settings_store::Settings::new();
+        let path = crate::db_path(dir.path());
+        settings.open(&path).unwrap();
+        let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), Arc::new(nori_plugins::testing::Quiet));
+        plugins.install(&nori_plugins::testing::fixture("")).unwrap();
+        plugins.turn(FIXTURE.into(), true);
+        let feed = SavedServer { id: "f".into(), name: "feed".into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default() };
+        let library = SavedServer { id: "s".into(), url: "http://s".into(), user: "u".into(), password: "p".into(), ..Default::default() };
+        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["f".into(), "s".into()], ..Default::default() };
+        settings.put(StoredPrefs { servers: vec![feed.clone(), library.clone(), group.clone()], active_server_id: "g".into(), ..settings.current().unwrap() });
+        let core = Core::new(path.clone(), "g".into(), Arc::new(nori_core::queue::Session::new(settings))).unwrap();
+        core.use_kinds(nori_core::providers::Kinds::with_plugins(plugins));
+        core.configure_profile(group).unwrap();
+        let client = Client::new(core, Arc::new(Lists), Default::default());
+        client.core().open_source(path.clone(), feed, Arc::new(Lists), Default::default()).unwrap();
+        client.core().open_source(path, library, Arc::new(Lists), Default::default()).unwrap();
+        assert_eq!(client.home_feeds().len(), 1, "the plugin's member has a Home of its own");
+        let parts = std::sync::Mutex::new(Vec::new());
+        home(&client, vec![HomeRow::Playlists], false, &|p| parts.lock().unwrap().push(p));
+        let parts = parts.into_inner().unwrap();
+        let mut shown = parts.iter().filter_map(|p| match p {
+            Ok(HomePart::Shelves(h)) => Some(h.rows.clone()),
+            _ => None,
+        });
+        let failed: Vec<String> = parts.iter().filter_map(|p| p.as_ref().err()).map(|e| format!("{e:?}")).collect();
+        let Some(Some(ShelfItems::Playlists { v })) = shown.next_back().and_then(|rows| rows.into_iter().next()) else { panic!("no playlists; failed: {failed:?}") };
+        assert!(v.iter().any(|p| p.name == "Mine"), "the server member's playlist: {:?}", v.iter().map(|p| &p.name).collect::<Vec<_>>());
+        assert!(failed.is_empty(), "no error once a shelf came: {failed:?}");
+    }
+
+    /// A member's server: its playlists are "Mine", anything else an empty answer.
+    struct Lists;
+
+    #[async_trait::async_trait]
+    impl nori_core::transport::Transport for Lists {
+        async fn get(&self, url: String, _: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+            let body = match url.contains("getPlaylists") {
+                true => r#"{"subsonic-response":{"status":"ok","version":"1.16.1","playlists":{"playlist":[{"id":"m1","name":"Mine","songCount":1}]}}}"#,
+                false => r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#,
+            };
+            Ok(nori_core::transport::TransportResponse { status: 200, body: body.into(), headers: Vec::new() })
+        }
+
+        async fn send(&self, e: nori_core::transport::Exchange) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+            self.get(e.url, e.timeout_ms).await
+        }
+
+        fn address_changed(&self) {}
+
+        fn network(&self) -> nori_core::transport::Network {
+            nori_core::transport::Network::Unmetered
+        }
+    }
 
     #[test]
     fn downloads_are_read_again_only_once_more_are_done() {

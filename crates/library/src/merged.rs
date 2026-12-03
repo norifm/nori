@@ -3,7 +3,7 @@
 //! anything less shows both copies, each marked with its source.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use nori_model::{Album, Artist, Playlist, SearchResult, Song};
 
@@ -40,6 +40,9 @@ pub trait OneItem: Clone {
     /// What two items that are [`OneItem::same`] have alike, so a long list finds the candidates at once;
     /// two items alike but not the same are look-alikes ([`source_marks`]).
     fn likeness(&self) -> String;
+
+    /// Its id in its source.
+    fn id(&self) -> &str;
 
     /// The source it comes from (None: the profile's own).
     fn source(&self) -> &Option<String>;
@@ -88,6 +91,10 @@ impl OneItem for Song {
         format!("{}\0{}", plain(&self.title), plain(&self.artist))
     }
 
+    fn id(&self) -> &str {
+        &self.id
+    }
+
     fn source(&self) -> &Option<String> {
         &self.source
     }
@@ -115,6 +122,10 @@ impl OneItem for Album {
         format!("{}\0{}", plain(&self.name), plain(&self.artist))
     }
 
+    fn id(&self) -> &str {
+        &self.id
+    }
+
     fn source(&self) -> &Option<String> {
         &self.source
     }
@@ -138,6 +149,10 @@ impl OneItem for Artist {
         plain(&self.name)
     }
 
+    fn id(&self) -> &str {
+        &self.id
+    }
+
     fn source(&self) -> &Option<String> {
         &self.source
     }
@@ -159,6 +174,10 @@ impl OneItem for Playlist {
 
     fn likeness(&self) -> String {
         plain(&self.name)
+    }
+
+    fn id(&self) -> &str {
+        &self.id
     }
 
     fn source(&self) -> &Option<String> {
@@ -234,11 +253,12 @@ pub fn album_order(sort: AlbumSort) -> Option<fn(&Album, &Album) -> Ordering> {
     }
 }
 
-/// One source's part of a [`ListMerge`]: its items read but not shown yet, how many it was asked for,
-/// and whether it has no more.
+/// One source's part of a [`ListMerge`]: its items read but not shown yet, the ids it gave, how many
+/// it was asked for, and whether it has no more.
 struct Lane<T> {
     kind: SourceKind,
     waiting: VecDeque<T>,
+    given: HashSet<String>,
     asked: u32,
     ended: bool,
 }
@@ -258,7 +278,7 @@ pub struct ListMerge<T> {
 impl<T: OneItem> ListMerge<T> {
     /// A list over sources holding `kinds`, in their order.
     pub fn new(kinds: Vec<SourceKind>, order: Option<fn(&T, &T) -> Ordering>) -> Self {
-        let lanes = kinds.into_iter().map(|kind| Lane { kind, waiting: VecDeque::new(), asked: 0, ended: false }).collect();
+        let lanes = kinds.into_iter().map(|kind| Lane { kind, waiting: VecDeque::new(), given: HashSet::new(), asked: 0, ended: false }).collect();
         ListMerge { lanes, order, shown: Vec::new(), by_likeness: HashMap::new(), turn: 0 }
     }
 
@@ -279,13 +299,16 @@ impl<T: OneItem> ListMerge<T> {
         }
     }
 
-    /// Source `at`'s items from where it was read up to, `size` asked: fewer means it has no more. A
+    /// Source `at`'s items from where it was read up to, `size` asked: fewer means it has no more, and
+    /// so does a page with nothing it had not given before (a server answering every offset alike). A
     /// source that could not be read is `ended` with none.
     pub fn got(&mut self, at: usize, items: Vec<T>, size: u32) {
         let lane = &mut self.lanes[at];
-        lane.ended = (items.len() as u32) < size;
-        lane.asked += items.len() as u32;
-        lane.waiting.extend(items);
+        let read = items.len() as u32;
+        let new: Vec<T> = items.into_iter().filter(|i| lane.given.insert(i.id().to_string())).collect();
+        lane.ended = read < size || new.is_empty();
+        lane.asked += read;
+        lane.waiting.extend(new);
     }
 
     /// Items `from..from + n`, as far as they show, each marked as that page shows it ([`marked`]).
@@ -425,6 +448,23 @@ mod tests {
         assert_eq!(reads, [(0, 0), (1, 0), (0, 2), (1, 2)], "each source read on from where it stopped, until a short page ends it");
         let (shown, _) = pages(album_order(AlbumSort::Random), 3, 2);
         assert_eq!(shown, [vec!["l1", "s1", "l2"], vec!["l3", "s3"]], "no order: turns, the service's Delta its library twin");
+    }
+
+    /// A source that answers every offset with the same page ends there: the list still ends.
+    #[test]
+    fn a_source_repeating_its_page_ends() {
+        let album = |id: &str, name: &str| Album { id: id.into(), name: name.into(), artist: "A".into(), ..Default::default() };
+        let repeated = [album("r1", "Alpha"), album("r2", "Bravo")];
+        let short = [album("s1", "Charlie")];
+        let mut m = ListMerge::new(vec![Library, Service], album_order(AlbumSort::ByName));
+        let mut reads = 0;
+        while let Some((at, _)) = m.wants(4) {
+            reads += 1;
+            assert!(reads < 10, "still reading");
+            let page: Vec<Album> = if at == 0 { repeated.to_vec() } else { short.to_vec() };
+            m.got(at, page, 2);
+        }
+        assert_eq!(m.page(0, 4).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["r1", "r2", "s1"]);
     }
 
     /// Only look-alikes of two sources in one list show their sources' marks.

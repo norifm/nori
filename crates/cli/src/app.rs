@@ -5033,10 +5033,10 @@ impl App {
         }
         if let Some(page) = self.page() {
             return Some(match page {
-                Page::Album { id, .. } => PageOrigin::new(OriginKind::Album, id.as_str()),
-                Page::DownloadedAlbum { id, .. } => PageOrigin::new(OriginKind::Downloads, id.as_str()),
-                Page::Artist { id, .. } => PageOrigin::new(OriginKind::Artist, id.as_str()),
-                Page::Playlist { id, .. } => PageOrigin::new(OriginKind::Playlist, id.as_str()),
+                Page::Album { id, source, .. } => PageOrigin::of(OriginKind::Album, id.as_str(), source.clone()),
+                Page::DownloadedAlbum { id, source, .. } => PageOrigin::of(OriginKind::Downloads, id.as_str(), source.clone()),
+                Page::Artist { id, source, .. } => PageOrigin::of(OriginKind::Artist, id.as_str(), source.clone()),
+                Page::Playlist { id, at, .. } => Fetch::Playlist(id.clone(), at.clone()).origin(),
                 Page::Mix { id, .. } => PageOrigin::new(OriginKind::Mix, id.as_str()),
                 Page::Genre { name, .. } => PageOrigin::new(OriginKind::Genre, name.as_str()),
                 Page::Decade { .. } => PageOrigin::new(OriginKind::Songs, ""),
@@ -5197,7 +5197,7 @@ impl App {
                 self.ask_remove(songs.iter().map(nori_core::Keyed::key).collect());
             }
             // A playlist is downloaded whole, so it is kept downloaded as it changes.
-            PageAction::Download { act: DownloadAct::Missing } if matches!(fetch, Some(Fetch::Playlist(_, PlaylistAt::Source { source: None }))) => self.cmds.extend(fetch.map(Cmd::DownloadFetch)),
+            PageAction::Download { act: DownloadAct::Missing } if matches!(fetch, Some(Fetch::Playlist(_, PlaylistAt::Source { .. }))) => self.cmds.extend(fetch.map(Cmd::DownloadFetch)),
             PageAction::Download { act: DownloadAct::Missing } => {
                 let missing: Vec<Song> = songs.into_iter().filter(|s| self.downloaded.get(&nori_core::Keyed::key(s)) != Some(&SongDownload::Done)).collect();
                 self.cmds.push(Cmd::Download(missing));

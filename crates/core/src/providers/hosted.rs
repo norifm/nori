@@ -15,7 +15,7 @@ use crate::client::{Client, NetResult, Write};
 use crate::settings::{SavedServer, ServerKind};
 use crate::stream::{Stream, StreamQuality};
 use crate::transport::{block_on, Exchange, NetError, Transport, TransportResponse};
-use crate::{AlbumDetail, ArtistDetail, Core, PlaylistDetail, SearchResult};
+use crate::{AlbumDetail, ArtistDetail, Core, ItemKey, PlaylistDetail, SearchResult, Song};
 
 /// What a guest's stream addresses start with; the bit rate and song follow ([`resolved_stream`]).
 const ADDRESS: &str = "jam-song:";
@@ -195,38 +195,75 @@ impl ResolveStream for HostedResolver {
     }
 }
 
-/// The page the host's provider gives for a guest's `read`.
+/// An item's id as the host's guests know it: one that names its source too, a group's member
+/// ([`ItemKey::text`]); a host's own item keeps its id.
+fn guest_id(id: String, source: &Option<String>) -> String {
+    ItemKey { source: source.clone(), id }.text().into_owned()
+}
+
+/// Song `s` of the host as its guests have it: of no source, its ids naming its member ([`guest_id`]).
+pub(crate) fn guest_song(s: Song) -> Song {
+    let of = |id: String| guest_id(id, &s.source);
+    Song { id: of(s.id.clone()), album_id: s.album_id.clone().map(of), artist_id: s.artist_id.clone().map(of), source: None, ..s }
+}
+
+/// The host's song a guest names ([`guest_song`]), of its member again.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn answer_read(client: &Client, read: HostRead) -> NetResult<HostPage> {
+pub(crate) fn host_song(s: Song) -> Song {
+    let key = ItemKey::from_text(&s.id);
+    let id = |id: String| ItemKey::from_text(&id).id;
+    Song { id: key.id, album_id: s.album_id.map(id), artist_id: s.artist_id.map(id), source: key.source, ..s }
+}
+
+/// The page the host gives for a guest's `read`: each item read from the source it names, each it lists
+/// named by its source ([`guest_id`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResult<HostPage> {
     let n = |v: u32| v.min(i32::MAX as u32) as i32;
-    let read = match read {
-        HostRead::Search { query, songs, albums, artists } => Read::Search { query, songs: n(songs), albums: n(albums), artists: n(artists) },
-        HostRead::Album { id } => Read::AlbumById { id },
-        HostRead::Artist { id } => Read::ArtistById { id },
-        HostRead::Playlist { id } => Read::PlaylistById { id },
-        HostRead::Song { id } => Read::SongById { id },
+    let of = |id: String, read: fn(String) -> Read| {
+        let key = ItemKey::from_text(&id);
+        (key.source, read(key.id))
     };
-    use crate::{Album, Artist, Song};
+    let (source, read) = match read {
+        HostRead::Search { query, songs, albums, artists } => (None, Read::Search { query, songs: n(songs), albums: n(albums), artists: n(artists) }),
+        HostRead::Album { id } => of(id, |id| Read::AlbumById { id }),
+        HostRead::Artist { id } => of(id, |id| Read::ArtistById { id }),
+        HostRead::Playlist { id } => of(id, |id| Read::PlaylistById { id }),
+        HostRead::Song { id } => of(id, |id| Read::SongById { id }),
+    };
+    let page = match (&read, &source) {
+        // A group's search is its members'.
+        (Read::Search { .. }, _) => client.read_now(read).await?,
+        (_, None) => client.cached_or_fetched(read).await?.ok_or_else(|| NetError::Parse { reason: "no guest page".into() })?,
+        (_, Some(member)) => {
+            let page = client.in_source(&source)?.cached_or_fetched(read).await?.ok_or_else(|| NetError::Parse { reason: "no guest page".into() })?;
+            crate::sources::stamped(page, member)
+        }
+    };
+    use crate::{Album, Artist, Playlist};
     // The host's favorites are its own: a guest sees none of them.
-    let songs = |v: Vec<Song>| v.into_iter().map(|s| Song { starred: false, ..s }).collect::<Vec<_>>();
-    let albums = |v: Vec<Album>| v.into_iter().map(|a| Album { starred: false, ..a }).collect::<Vec<_>>();
-    let artist = |a: Artist| Artist { starred: false, ..a };
-    Ok(match client.cached_or_fetched(read).await? {
-        Some(Page::Found { v }) => HostPage::Found { songs: songs(v.songs), albums: albums(v.albums), artists: v.artists.into_iter().map(artist).collect(), playlists: v.playlists },
-        Some(Page::AlbumPage { v }) => HostPage::Album { album: Box::new(Album { starred: false, ..v.album }), songs: songs(v.songs) },
-        Some(Page::ArtistPage { v }) => HostPage::Artist { artist: artist(v.artist), albums: albums(v.albums), top_songs: songs(v.songs) },
-        Some(Page::PlaylistPage { v }) => HostPage::Playlist { playlist: v.playlist, songs: songs(v.songs) },
-        Some(Page::OneSong { v }) => HostPage::Song { song: v.map(|s| Box::new(Song { starred: false, ..s })) },
+    let songs = |v: Vec<Song>| v.into_iter().map(|s| guest_song(Song { starred: false, ..s })).collect::<Vec<_>>();
+    let album = |a: Album| Album { id: guest_id(a.id.clone(), &a.source), artist_id: a.artist_id.clone().map(|id| guest_id(id, &a.source)), starred: false, source: None, ..a };
+    let albums = |v: Vec<Album>| v.into_iter().map(album).collect::<Vec<_>>();
+    let artist = |a: Artist| Artist { id: guest_id(a.id.clone(), &a.source), starred: false, source: None, ..a };
+    let playlist = |p: Playlist| Playlist { id: guest_id(p.id.clone(), &p.source), source: None, ..p };
+    Ok(match page {
+        Page::Found { v } => HostPage::Found { songs: songs(v.songs), albums: albums(v.albums), artists: v.artists.into_iter().map(artist).collect(), playlists: v.playlists.into_iter().map(playlist).collect() },
+        Page::AlbumPage { v } => HostPage::Album { album: Box::new(album(v.album)), songs: songs(v.songs) },
+        Page::ArtistPage { v } => HostPage::Artist { artist: artist(v.artist), albums: albums(v.albums), top_songs: songs(v.songs) },
+        Page::PlaylistPage { v } => HostPage::Playlist { playlist: playlist(v.playlist), songs: songs(v.songs) },
+        Page::OneSong { v } => HostPage::Song { song: v.map(|s| Box::new(guest_song(Song { starred: false, ..s }))) },
         page => return Err(NetError::Parse { reason: format!("no guest page in {page:?}") }),
     })
 }
 
-/// Where song `id` streams from at most `kbps` (0: as it is), as the host's provider resolves it; `anew`
-/// when the guest's last URL was refused. Only a provider that resolves its addresses hands one out: an
-/// address that is a URL already may carry the account.
+/// Where song `key` streams from at most `kbps` (0: as it is), as its source's provider resolves it;
+/// `anew` when the guest's last URL was refused. Only a provider that resolves its addresses hands one
+/// out: an address that is a URL already may carry the account.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn answer_source(client: &Arc<Client>, id: String, kbps: u32, anew: bool) -> NetResult<HostSource> {
-    let address = client.core.provider().stream(client, id, StreamQuality { bit_rate: kbps, format: String::new() }).url;
+pub(crate) fn answer_source(client: &Arc<Client>, key: ItemKey, kbps: u32, anew: bool) -> NetResult<HostSource> {
+    let client = client.in_source(&key.source)?;
+    let address = client.core.provider().stream(&client, key.id, StreamQuality { bit_rate: kbps, format: String::new() }).url;
     let resolver = client.stream_resolver().ok_or_else(|| nowhere("stream a guest may fetch"))?;
     if anew {
         resolver.refused(&address);
@@ -239,6 +276,32 @@ pub(crate) fn answer_source(client: &Arc<Client>, id: String, kbps: u32, anew: b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::tests::block;
+    use crate::Keyed;
+
+    /// A group host reads its guest's album from the member it names, and the guest knows each item by
+    /// an id naming that member, which the host takes back to it.
+    #[test]
+    fn a_group_host_reads_its_guests_items_from_their_members() {
+        let (_dir, g, a, b) = crate::sources::tests::saved_group();
+        a.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"Same","artistId":"ar","song":[{"id":"1","title":"One","isDir":false,"albumId":"al","artistId":"ar"}]}}}"#);
+        let HostPage::Album { album, songs } = block(answer_read(&g, HostRead::Album { id: "al\u{1f}a".into() })).unwrap() else { panic!("an album") };
+        assert_eq!((album.id.as_str(), album.source.as_deref()), ("al\u{1f}a", None));
+        let ids: Vec<_> = songs.iter().map(|s| (s.id.as_str(), s.album_id.as_deref(), s.source.as_deref())).collect();
+        assert_eq!(ids, [("1\u{1f}a", Some("al\u{1f}a"), None)]);
+        let back: Vec<_> = songs.into_iter().map(host_song).map(|s| (s.key(), s.album_id, s.artist_id)).collect();
+        assert_eq!(back, [(ItemKey { source: Some("a".into()), id: "1".into() }, Some("al".into()), Some("ar".into()))], "the guest's songs are the member's");
+        assert!(b.asked().is_empty(), "{:?}", b.asked());
+    }
+
+    /// A LAN jam guest of a group's host plays the host's songs as its own: it is no group itself.
+    #[test]
+    fn a_guest_of_a_group_host_plays_its_hosts_songs() {
+        let (c, _) = crate::client::tests::client(crate::client::NetProfile::default());
+        let guest = SavedServer { id: "j".into(), kind: ServerKind::Group, url: "http://10.0.0.2:4100".into(), api_key: nori_remote::guest_key("lan-s3cret"), ..Default::default() };
+        c.core.configure_profile(guest).unwrap();
+        assert!(c.in_source(&None).is_ok(), "the host's song plays here");
+    }
 
     #[test]
     fn a_refused_url_is_asked_anew_and_refused_fresh_means_not_here() {
