@@ -2195,7 +2195,14 @@ mod tests {
         settings.put(prefs);
         let queue = Arc::new(nori_core::queue::Session::new(settings));
         let profile = SavedServer { id: "t".into(), user: "Ann".into(), ..Default::default() };
-        let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        // The engine's word that a Play landed: the queue shows its song only then.
+        let (landed, lands) = std::sync::mpsc::channel();
+        let out: Out = Arc::new(move |said| {
+            if let Said::Engine(nori_engine::Event::Position { jumps, .. }) = said {
+                let _ = landed.send(jumps);
+            }
+        });
+        let s = Session::open(Open { offline: true, out, ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
         let album = PageOrigin::new(nori_core::OriginKind::Album, "al");
         let songs: Vec<Song> = (0..20).map(|i| Song { id: format!("s{i}"), artist: format!("ar{}", i % 5), ..Default::default() }).collect();
         s.play(songs.clone(), 0, true, Some(album.clone()));
@@ -2209,6 +2216,7 @@ mod tests {
         assert_ne!(second_order, first_order, "re-shuffling produces a new order");
         // The player's own Shuffle still toggles the existing queue without changing the playing song.
         let playing = || s.core.session.playlist(|p| p.current_id().map(|k| k.id.clone()));
+        while lands.recv_timeout(Duration::from_secs(10)).expect("the second Play lands") < 2 {}
         let started = playing();
         s.shuffle(false);
         assert!(!s.core.session.shuffle_shown());
