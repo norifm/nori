@@ -6,14 +6,13 @@ cd "$here/.."
 case "${1:-}" in
   rust) shift; exec python3 "$here/with-resource.py" build cargo nextest run --build-jobs 4 --test-threads 4 "$@" ;;
   # Tests and clippy of the crates this worktree's change reaches (tools/affected.py), against where it
-  # left master; the whole workspace when the change reaches every crate.
+  # left master; the whole workspace when the change reaches every crate. Builds with --workspace so
+  # dependency features match the warm workspace build instead of recompiling dependencies.
   changed)
     base=$(git merge-base origin/master HEAD)
-    crates=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | python3 "$here/affected.py")
-    # shellcheck disable=SC2086 # one word per flag
-    python3 "$here/with-resource.py" build cargo nextest run --build-jobs 4 --test-threads 4 ${crates:---workspace}
-    # shellcheck disable=SC2086
-    exec python3 "$here/with-resource.py" build cargo clippy -j4 ${crates:---workspace} --all-targets -- -D warnings ;;
+    tests=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | python3 "$here/affected.py" --tests)
+    python3 "$here/with-resource.py" build cargo nextest run --build-jobs 4 --test-threads 4 --workspace --no-tests=pass ${tests:+-E "$tests"}
+    exec python3 "$here/with-resource.py" build cargo clippy -j4 --workspace --all-targets -- -D warnings ;;
   clippy) shift; exec python3 "$here/with-resource.py" build cargo clippy -j4 --all-targets "$@" -- -D warnings ;;
   rust-doc) shift; exec python3 "$here/with-resource.py" build cargo test -j4 --doc "$@" ;;
   web)

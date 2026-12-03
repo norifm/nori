@@ -3,11 +3,26 @@ name = "nori-plugins"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 description = "The plugin host: loading and compiling plugins (WebAssembly components), their permissions, stores and overrides, and their sound stages"
 publish = false
 
 [lib]
 name = "nori_plugins"
+
+[[test]]
+name = "plugins"
+path = "tests/main.rs"
+
+# Keeps its own #[global_allocator] for allocation assertions.
+[[test]]
+name = "host"
+path = "tests/host.rs"
+
+# Named in docs/developers/perf.md (`--test deciders`).
+[[test]]
+name = "deciders"
+path = "tests/deciders.rs"
 
 [features]
 # The test plugin, built for other crates' tests (testing.rs).

@@ -218,5 +218,5 @@ workspace_crate({'name': 'nori-desktop',
                'macro': False,
                'systems': ['macos'],
                'profiles': ['tests', 'desktop', 'desktop-tests']}],
- 'resources': [],
+ 'resources': ['//crates/desktop-ui:resources'],
  'aliases': {}})

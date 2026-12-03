@@ -1,6 +1,6 @@
 //! A plugin's lyrics service over the test plugin (fixture/src/lyrics.rs).
 
-mod common;
+use crate::common;
 
 use nori_lyrics::services::Lookup;
 use nori_model::Song;

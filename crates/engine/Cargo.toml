@@ -19,10 +19,6 @@ path = "tests/main.rs"
 name = "core"
 path = "tests/core.rs"
 
-[[test]]
-name = "one_fetch"
-path = "tests/one_fetch.rs"
-
 [features]
 default = ["rust-codecs"]
 # Vorbis, ALAC and Opus decoded here (nori-player's feature).

@@ -17,37 +17,171 @@ uniffi = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183af
 uniffi-bindgen-kotlin-jni = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183afba665372c991420253cbe56e" }
 uniffi-bindgen-kotlin-jni-runtime = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183afba665372c991420253cbe56e" }
 
-# Line tables only, none for dependencies: panics and backtraces keep their lines, while compiling,
-# linking and the target directory shrink. CARGO_PROFILE_DEV_DEBUG=true brings back a debugger's variables.
+# No debuginfo or incremental cache by default: panic messages still print file:line via #[track_caller],
+# sccache caches every workspace crate across worktrees, and target/ stays several times smaller. Set
+# CARGO_PROFILE_DEV_DEBUG=line-tables-only (or =true) when a backtrace or debugger needs DWARF.
 [profile.dev]
-debug = "line-tables-only"
-
-[profile.dev.package."*"]
 debug = false
+incremental = false
 
-# The time-stretch (crates/stretch) is many times slower unoptimized; keep it fast in debug builds and tests too.
+# Targeted optimization for audio, DSP, codecs, image decoding, crypto, and SQLite so tests and debug APKs
+# stay fast without compiling Slint, Cranelift, wgpu, or bindgen at -O2. Because profile.test inherits
+# profile.dev, clippy, doctests, and nextest share one set of dependency artifacts.
 [profile.dev.package.nori-stretch]
 opt-level = 3
 
-# `cargo test` only (debug builds and the APK are untouched): the sound chain, AutoMix and the decoders
-# make minutes of music per test, and unoptimised they were most of the suite's time. Debug assertions
-# and overflow checks stay on.
-[profile.test.package.nori-player]
+[profile.dev.package.nori-player]
 opt-level = 2
 
-[profile.test.package.nori-engine]
+[profile.dev.package.nori-engine]
 opt-level = 2
 
-[profile.test.package.nori-android]
+[profile.dev.package.nori-automix]
 opt-level = 2
 
-[profile.test.package.nori-ios]
+[profile.dev.package.nori-covers]
 opt-level = 2
 
-[profile.test.package."*"]
+[profile.dev.package.nori-look]
 opt-level = 2
 
-# Local optimized builds (`cargo run --release`, debug APKs): fast code, rebuilt in seconds after an edit.
+[profile.dev.package.nori-lyrics]
+opt-level = 2
+
+[profile.dev.package.symphonia]
+opt-level = 2
+
+[profile.dev.package.symphonia-bundle-flac]
+opt-level = 2
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 2
+
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 2
+
+[profile.dev.package.symphonia-codec-alac]
+opt-level = 2
+
+[profile.dev.package.symphonia-codec-pcm]
+opt-level = 2
+
+[profile.dev.package.symphonia-codec-vorbis]
+opt-level = 2
+
+[profile.dev.package.symphonia-common]
+opt-level = 2
+
+[profile.dev.package.symphonia-core]
+opt-level = 2
+
+[profile.dev.package.symphonia-format-isomp4]
+opt-level = 2
+
+[profile.dev.package.symphonia-format-mkv]
+opt-level = 2
+
+[profile.dev.package.symphonia-format-ogg]
+opt-level = 2
+
+[profile.dev.package.symphonia-format-riff]
+opt-level = 2
+
+[profile.dev.package.symphonia-metadata]
+opt-level = 2
+
+[profile.dev.package.opus-rs]
+opt-level = 2
+
+[profile.dev.package.rustfft]
+opt-level = 2
+
+[profile.dev.package.primal-check]
+opt-level = 2
+
+[profile.dev.package.strength_reduce]
+opt-level = 2
+
+[profile.dev.package.transpose]
+opt-level = 2
+
+[profile.dev.package.ebur128]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.image-webp]
+opt-level = 2
+
+[profile.dev.package.jpeg-decoder]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.gif]
+opt-level = 2
+
+[profile.dev.package.zune-core]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.quantette]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.simd-adler32]
+opt-level = 2
+
+[profile.dev.package.crc32fast]
+opt-level = 2
+
+[profile.dev.package.weezl]
+opt-level = 2
+
+[profile.dev.package.argon2]
+opt-level = 2
+
+[profile.dev.package.blake2]
+opt-level = 2
+
+[profile.dev.package.chacha20]
+opt-level = 2
+
+[profile.dev.package.chacha20poly1305]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.md-5]
+opt-level = 2
+
+[profile.dev.package.ring]
+opt-level = 2
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
+# Debug APKs (android/core/build.gradle.kts): inherits dev's targeted DSP/codec/image optimization while
+# keeping UniFFI glue, Cranelift, and tract unoptimized so debug APKs compile and link quickly.
+[profile.android-dev]
+inherits = "dev"
+debug = false
+incremental = false
+
+# Local optimized builds (`cargo run --release`): fast code, rebuilt in seconds after an edit.
 [profile.release]
 opt-level = 3
 incremental = true

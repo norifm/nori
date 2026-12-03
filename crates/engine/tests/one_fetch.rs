@@ -1,9 +1,8 @@
 //! Each song crosses the network once with AutoMix measuring ahead: songs fetched ahead
 //! ([`nori_engine::ahead`]) are measured as they arrive, and a song the player takes mid-fetch resumes
 //! where the fetch got to.
-#![cfg(feature = "core")]
 
-mod common;
+use crate::common;
 
 use nori_core::ItemKey;
 use std::collections::HashMap;
