@@ -2096,8 +2096,7 @@ jam_checks() {
     check "the devices sheet offers the invite" wait_until 10 on_screen 'text="Invite"'
     tapnode text Invite
     check "Invite shows the code and the link" wait_until 10 on_screen 'text="Copy link"'
-    ui > "$here/../build/e2e/$ANDROID_SERIAL/jam-invite.xml"
-    link=$(cat "$here/../build/e2e/$ANDROID_SERIAL/jam-invite.xml" | grep -oE 'text="https?://[^"]*/nori/jam#[^"]*"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
+    link=$(ui | grep -oE 'text="https?://[^"]*/nori/jam#[^"]*"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
     adb shell input keyevent KEYCODE_BACK
     check "back returns from the invite to the room drawer" wait_until 10 on_screen 'text="Your jam"'
     check "the invite content is replaced" off_screen 'text="Copy link"'
