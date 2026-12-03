@@ -44,6 +44,12 @@ impl Gate {
             self.1.wait(&mut open);
         }
     }
+
+    /// Holds a server's thread until the gate opens or the test ends, `clock` moving meanwhile.
+    pub fn hold(self: &Arc<Self>, clock: &Virtual) {
+        let gate = self.clone();
+        drop(clock.hang_while(move || !*gate.0.lock(), std::time::Duration::MAX));
+    }
 }
 
 pub use nori_engine::testing::{wav, wav_bits, sine};

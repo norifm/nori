@@ -105,6 +105,11 @@ impl Ahead {
         Arc::new(Ahead::default())
     }
 
+    /// Fetching among `fetching`'s, on whose clock its requests stall.
+    pub fn within(fetching: Arc<Fetching>) -> Arc<Ahead> {
+        Arc::new(Ahead { fetching, ..Ahead::default() })
+    }
+
     /// Fetches `songs` whole into `keeping` through `bytes`. A new list replaces the old; the same list
     /// changes nothing; an empty one stops.
     pub fn ask(self: &Arc<Self>, keeping: Arc<dyn Keeping>, bytes: Arc<dyn ByteSource>, songs: Vec<AheadSong>, takers: Option<Takers>) {
@@ -307,6 +312,8 @@ mod tests {
     use super::*;
     use crate::source::Body;
     use crate::store::Store;
+    use crate::testing::Still;
+    use nori_testdir::STUCK;
 
     const LEN: usize = 600_000;
 
@@ -322,9 +329,10 @@ mod tests {
 
         /// Waits for the next bump, and takes it.
         fn take(&self) {
+            let until = std::time::Instant::now() + STUCK;
             let mut n = self.0.lock();
             while *n == 0 {
-                self.1.wait(&mut n);
+                assert!(!self.1.wait_until(&mut n, until).timed_out() || *n > 0, "never bumped");
             }
             *n -= 1;
         }
@@ -373,10 +381,15 @@ mod tests {
         }
     }
 
+    /// Fetches on a clock that never moves: only the test calls a request off.
+    fn still() -> Arc<Fetching> {
+        Arc::new(Fetching::timed(Still))
+    }
+
     /// A store in a temporary directory.
     fn store(name: &str) -> (nori_testdir::TempDir, Arc<Store>) {
         let d = nori_testdir::TempDir::new(&format!("ahead-{name}"));
-        let s = Store::open(d.path(), 64 << 20).unwrap();
+        let s = Store::open_within(d.path(), 64 << 20, still()).unwrap();
         (d, s)
     }
 
@@ -416,7 +429,7 @@ mod tests {
     fn songs_that_do_not_fit_together_are_fetched_once() {
         let d = nori_testdir::TempDir::new("ahead-overfull");
         // Two songs fit; each fetched pushes the oldest out.
-        let s = Store::open(d.path(), 2 * LEN as u64 + LEN as u64 / 2).unwrap();
+        let s = Store::open_within(d.path(), 2 * LEN as u64 + LEN as u64 / 2, still()).unwrap();
         let net = Arc::new(Net::default());
         let (done, finished) = channel();
         let (ahead, asked) = (s.clone(), net.clone());
@@ -425,7 +438,7 @@ mod tests {
             ahead.wait_ahead();
             let _ = done.send(());
         });
-        assert!(finished.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "{} requests", net.asked.lock().len());
+        assert!(finished.recv_timeout(nori_testdir::STUCK).is_ok(), "{} requests", net.asked.lock().len());
         assert_eq!(*net.asked.lock(), ["http://m/a", "http://m/b", "http://m/c"]);
     }
 
@@ -547,7 +560,7 @@ mod tests {
         slow.kept.lock().insert("a:0".into());
         let (go, wait) = channel();
         *slow.gate.lock() = Some(wait);
-        let ahead = Ahead::new();
+        let ahead = Ahead::within(still());
         let net: Arc<dyn ByteSource> = Arc::new(Net::default());
         ahead.ask(slow.clone(), net.clone(), songs(&["a"]), None);
         // While the thread asks whether a (kept) is, a new list comes.

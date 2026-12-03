@@ -28,7 +28,9 @@ mod tuning;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use nori_time::{Duration, Instant};
+use nori_time::Duration;
+#[cfg(feature = "desktop")]
+use nori_time::Instant;
 
 use nori_core::client::Client;
 pub use nori_core::sources::PlaylistAt;
@@ -335,7 +337,7 @@ pub fn save(core: &Core, engine: &Engine) {
 }
 
 /// Debounced queue saves (`rules::queue_keep`): a task that sleeps until a save is due, alive while one
-/// is.
+/// is; due times are kept on the tasks' clock.
 pub struct Keeper {
     save: Box<dyn Fn() + Send + Sync>,
     tasks: Arc<dyn Tasks>,
@@ -348,8 +350,8 @@ enum Due {
     /// None is due, and no task waits.
     #[default]
     Idle,
-    /// Due then; the task waits for it.
-    At(Instant),
+    /// Due then, µs on the tasks' clock; the task waits for it.
+    At(i64),
     /// The task saves, nothing due after it yet.
     Saving,
     /// Nothing is saved again.
@@ -370,7 +372,7 @@ impl Keeper {
             Due::Idle => false,
             Due::At(_) | Due::Saving => true,
         };
-        *due = Due::At(Instant::now() + Duration::from_millis(ms.max(0) as u64));
+        *due = Due::At(self.tasks.now_us() + ms.max(0) * 1000);
         if waiting {
             return;
         }
@@ -379,8 +381,9 @@ impl Keeper {
             loop {
                 let wait = {
                     let mut due = me.due.lock();
+                    let now = me.tasks.now_us();
                     match *due {
-                        Due::At(at) if Instant::now() < at => at.saturating_duration_since(Instant::now()),
+                        Due::At(at) if now < at => Duration::from_micros((at - now) as u64),
                         Due::At(_) => {
                             *due = Due::Saving;
                             Duration::ZERO
@@ -493,23 +496,18 @@ mod tests {
     /// Saves are put off until the last one asked for is due; none after the stop.
     #[test]
     fn queue_saves_wait_for_the_last_one_asked() {
+        let sim = Arc::new(nori_tasks::Native::simulated("keeper", 0).unwrap());
         let saves = Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let (seen, started) = (saves.clone(), Instant::now());
-        let keeper = Keeper::start(move || seen.lock().push(started.elapsed()), tasks());
+        let (seen, clock) = (saves.clone(), sim.clone());
+        let keeper = Keeper::start(move || seen.lock().push(clock.now_us() / 1000), sim.clone());
         keeper.later(150);
-        std::thread::sleep(Duration::from_millis(50));
+        sim.pass(Duration::from_millis(50));
         keeper.later(150);
-        let until = Instant::now() + Duration::from_secs(10);
-        while saves.lock().is_empty() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(300));
-        let at = saves.lock().clone();
-        assert_eq!(at.len(), 1, "one save for both: {at:?}");
-        assert!(at[0] >= Duration::from_millis(200), "150 ms after the second ask: {:?}", at[0]);
+        sim.pass(Duration::from_secs(10));
+        assert_eq!(*saves.lock(), [200], "one save, 150 ms after the second ask");
         keeper.stop();
         keeper.later(0);
-        std::thread::sleep(Duration::from_millis(100));
+        sim.pass(Duration::from_secs(10));
         assert_eq!(saves.lock().len(), 1, "nothing saved once stopped");
     }
 

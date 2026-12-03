@@ -720,6 +720,43 @@ pub(crate) mod sim {
     #[derive(Clone)]
     pub(crate) struct Sim(Arc<Mutex<State>>);
 
+    /// A clock the test sets.
+    #[derive(Clone, Default)]
+    pub(crate) struct Manual(pub Arc<AtomicU64>);
+
+    impl Clock for Manual {
+        fn now_us(&self) -> u64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    /// The test's clock as the output reads it.
+    pub(crate) struct Ticks(pub nori_engine::testing::Virtual);
+
+    impl Clock for Ticks {
+        fn now_us(&self) -> u64 {
+            (self.0.now_ns() / 1_000) as u64
+        }
+    }
+
+    /// The audio unit calling back on the test's clock.
+    pub(crate) struct Unit {
+        pub sim: Sim,
+        pub render: Arc<Render>,
+        pub next_ns: i64,
+    }
+
+    impl nori_engine::testing::Device for Unit {
+        fn due_ns(&self) -> i64 {
+            self.next_ns
+        }
+
+        fn tick(&mut self, now_ns: i64) -> bool {
+            self.next_ns = now_ns + self.sim.period_us(&self.render) as i64 * 1_000;
+            self.sim.callback(&self.render, (now_ns / 1_000) as u64)
+        }
+    }
+
     impl Sim {
         pub(crate) fn new() -> Sim {
             Sim(Arc::new(Mutex::new(State {
@@ -861,22 +898,13 @@ pub(crate) mod sim {
 
 #[cfg(test)]
 mod tests {
-    use super::sim::Sim;
+    use super::sim::{Manual, Sim, Ticks, Unit};
     use super::*;
     use nori_core::ItemKey;
     use std::sync::atomic::AtomicU64;
     use std::time::Duration;
 
     use nori_engine::AudioOutput;
-
-    #[derive(Clone)]
-    struct Manual(Arc<AtomicU64>);
-
-    impl Clock for Manual {
-        fn now_us(&self) -> u64 {
-            self.0.load(Ordering::Relaxed)
-        }
-    }
 
     fn stereo(rate: u32) -> OutputFormat {
         OutputFormat {
@@ -1077,33 +1105,6 @@ mod tests {
         fn about(&self, id_key: &ItemKey) -> nori_player::transitions::WindowSong {
             let id = id_key.id.as_str();
             nori_player::transitions::WindowSong { id: ItemKey::own(id), duration_ms: 60_000, ..Default::default() }
-        }
-    }
-
-    /// The test's clock as the output reads it.
-    struct Ticks(nori_engine::testing::Virtual);
-
-    impl Clock for Ticks {
-        fn now_us(&self) -> u64 {
-            (self.0.now_ns() / 1_000) as u64
-        }
-    }
-
-    /// The audio unit calling back on the test's clock.
-    struct Unit {
-        sim: Sim,
-        render: Arc<Render>,
-        next_ns: i64,
-    }
-
-    impl nori_engine::testing::Device for Unit {
-        fn due_ns(&self) -> i64 {
-            self.next_ns
-        }
-
-        fn tick(&mut self, now_ns: i64) -> bool {
-            self.next_ns = now_ns + self.sim.period_us(&self.render) as i64 * 1_000;
-            self.sim.callback(&self.render, (now_ns / 1_000) as u64)
         }
     }
 

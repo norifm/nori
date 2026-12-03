@@ -189,7 +189,7 @@ fn downloads_and_measuring_over_core() {
     let ahead = core.session.measure();
     assert!(ahead.contains(&ItemKey::own("ext-3")), "a provider's song is measured once on the disk: {ahead:?}");
     let measurer = Measurer::new(analyses.clone(), store.clone());
-    measurer.update(ahead, std::thread::current());
+    measurer.ask(ahead);
     measurer.wait();
     let a = core.analysis_get(ItemKey::own("m-1")).unwrap().expect("m-1 was measured");
     assert!((a.bpm - 120.0).abs() < 2.0 || (a.bpm - 60.0).abs() < 1.0 || (a.bpm - 240.0).abs() < 4.0, "the beat heard: {}", a.bpm);
@@ -532,7 +532,7 @@ fn provider_next_fetched_ahead(client: &Arc<Client>, store: &Arc<Store>, analyse
     let mut sources = nori_engine::Sources::new(library, nori_player::transport::load_control(256), Default::default(), Default::default(), std::thread::current(), Default::default());
     let _playing = sources.open(&ItemKey::own("q-1"), 0, Patience::Full).unwrap();
     sources.upcoming(&ItemKey::own(ids[1]));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + nori_testdir::STUCK;
     let mut asked = net.0.lock();
     while !asked.iter().any(|u| u.contains(&format!("&id={}", ids[1]))) && !net.1.wait_until(&mut asked, deadline).timed_out() {}
     assert!(asked.iter().any(|u| u.contains(&format!("&id={}", ids[1]))), "the provider's song is not fetched until it plays: {asked:?}");

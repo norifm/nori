@@ -29,9 +29,9 @@ fn read_input(tx: Sender<Msg>) {
         let mut replies = Replies::default();
         loop {
         let msg = match event::read() {
-            Ok(TermEvent::Key(k)) if replies.swallows(&k) => continue,
+            Ok(TermEvent::Key(k)) if replies.swallows(&k, Instant::now()) => continue,
             Ok(TermEvent::Key(k)) => Msg::Key(k),
-            Ok(TermEvent::Mouse(m)) => Msg::Mouse(m),
+            Ok(TermEvent::Mouse(m)) => Msg::Mouse(m, Instant::now()),
             Ok(TermEvent::Paste(p)) => Msg::Paste(p),
             Ok(TermEvent::Resize(..)) => Msg::Resize,
             Ok(TermEvent::FocusGained) => Msg::Focus(true),
@@ -54,12 +54,13 @@ pub(crate) struct Replies {
 }
 
 impl Replies {
-    pub(crate) fn swallows(&mut self, k: &ratatui::crossterm::event::KeyEvent) -> bool {
+    /// Whether `k`, read at `at`, belongs to a reply.
+    pub(crate) fn swallows(&mut self, k: &ratatui::crossterm::event::KeyEvent, at: Instant) -> bool {
         use ratatui::crossterm::event::{KeyCode, KeyModifiers};
         let alt = k.modifiers.contains(KeyModifiers::ALT);
-        if let Some((at, n)) = &mut self.since {
+        if let Some((since, n)) = &mut self.since {
             *n += 1;
-            let over = at.elapsed() > std::time::Duration::from_millis(300) || *n > 512;
+            let over = at.saturating_duration_since(*since) > std::time::Duration::from_millis(300) || *n > 512;
             let end = (alt && k.code == KeyCode::Char('\\')) || k.code == KeyCode::Char('\x07') || (k.code == KeyCode::Char('g') && k.modifiers.contains(KeyModifiers::CONTROL));
             if end || over {
                 self.since = None;
@@ -67,7 +68,7 @@ impl Replies {
             return !over || end;
         }
         if alt && matches!(k.code, KeyCode::Char('_' | 'P' | ']')) {
-            self.since = Some((Instant::now(), 0));
+            self.since = Some((at, 0));
             return true;
         }
         false
@@ -366,8 +367,9 @@ impl Runner {
                     crate::term::repaint(terminal).map_err(|e| e.to_string())?;
                 }
                 let art = self.art.as_mut();
-                terminal.draw(|f| crate::ui::draw(f, app, art)).map_err(|e| e.to_string())?;
-                app.drew(Instant::now());
+                let now = Instant::now();
+                terminal.draw(|f| crate::ui::draw(f, app, art, now)).map_err(|e| e.to_string())?;
+                app.drew(now);
                 // Request card covers drawing found missing.
                 self.carry_out(app);
                 crate::term::debug!("drew {:?}: {:?} {:?} at {} ms, song {:?}", app.view, app.now.state, self.heard, app.now.position_ms, app.song.as_ref().map(|s| &s.title));
@@ -1523,7 +1525,7 @@ mod tests {
     fn answered(r: &mut Runner, app: &mut App, rx: &Receiver<Msg>, wanted: impl Fn(&Msg) -> bool) {
         r.carry_out(app);
         loop {
-            let m = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("an answer");
+            let m = rx.recv_timeout(nori_testdir::STUCK).expect("an answer");
             let open = r.session.as_ref().map(|s| s.id);
             let found = matches!(&m, Msg::From(id, inner) if wanted(inner) && Some(*id) == open);
             r.take(app, m);

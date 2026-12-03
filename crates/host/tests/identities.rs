@@ -75,13 +75,17 @@ fn a_providers_info_never_waits_behind_its_calls() {
     let call = std::thread::spawn(move || {
         block_on(worker.call(move |_, _| {
             began.send(()).unwrap();
-            let _ = released.recv_timeout(std::time::Duration::from_secs(30));
+            let _ = released.recv();
             Ok(())
         }))
     });
     busy.recv().unwrap();
-    let fixture = kinds.providers().into_iter().find(|p| p.kind == ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }).unwrap();
-    assert!(!call.is_finished(), "the info waited for the call");
+    // The call ends only once the test lets it go, after the info came.
+    let (info, came) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = info.send(kinds.providers().into_iter().find(|p| p.kind == ServerKind::Plugin { id: nori_plugins::testing::FIXTURE.into() }).unwrap());
+    });
+    let fixture = came.recv_timeout(nori_testdir::STUCK).expect("the info waited for the call");
     release.send(()).unwrap();
     call.join().unwrap();
     assert_eq!(fixture.identities, Some(IdentityKind::Channel));

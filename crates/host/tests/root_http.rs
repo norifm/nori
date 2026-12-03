@@ -5,7 +5,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::channel;
-use std::time::Duration;
 
 use nori_core::settings::{SavedServer, ServerKind, StoredPrefs};
 use nori_core::transport::{block_on, Transport};
@@ -28,7 +27,7 @@ fn outside_a_session_the_active_profiles_connections_are_used() {
     root.open_settings().unwrap();
     let ask = |root: &nori_host::desktop::Root| {
         block_on(root.http().get(format!("{server}/rest/ping"), 0)).unwrap();
-        heard.recv_timeout(Duration::from_secs(10)).unwrap()
+        heard.recv_timeout(nori_testdir::STUCK).unwrap()
     };
     assert_eq!(ask(&root), None, "no profile, plain");
     let profile = SavedServer { id: "p".into(), url: server.clone(), headers: [("X-Token".to_string(), "t0ken".to_string())].into(), ..Default::default() };

@@ -39,3 +39,7 @@ getrandom = { version = "0.4", optional = true }
 # Reading a pairing QR code from a camera's frames (Android's scanner), without a platform library; a
 # browser has no scanner.
 rqrr = { version = "0.11", optional = true }
+
+# The longest a test waits for what must happen (the door tests).
+[dev-dependencies]
+nori-testdir = { path = "../testdir" }

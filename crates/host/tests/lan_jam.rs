@@ -1,7 +1,11 @@
 //! A native LAN jam uses the same room rules and temporary profiles as a relayed jam.
 
+#[path = "common/patient.rs"]
+mod patient;
+
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
+use patient::{nowhere, Patient};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::client::Client;
 use nori_core::providers::StreamParts;
@@ -23,7 +27,7 @@ impl RemoteShown for Shown {
     fn jam_ended(&self, _: Option<String>) { *self.1.lock().unwrap() = true; let _ = self.0.send(()); }
 }
 fn wait(changed: &mpsc::Receiver<()>, ready: impl Fn() -> bool) {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + nori_testdir::STUCK;
     while !ready() { changed.recv_timeout(until.saturating_duration_since(Instant::now())).expect("LAN state changed before deadline"); }
 }
 /// A provider without a Subsonic server, whose jams are hosted on the LAN: the test plugin's.
@@ -40,7 +44,7 @@ fn kinds(dir: &std::path::Path, settings: Arc<Settings>) -> Arc<nori_core::provi
 /// A device's client of `profile`, with the test plugin.
 fn client(path: String, profile: SavedServer, settings: Arc<Settings>) -> Arc<Client> {
     let dir = std::path::Path::new(&path).parent().unwrap().join(format!("device-{}", profile.id));
-    client_with(kinds(&dir, settings.clone()), path, profile, settings, nori_http::Http::new())
+    client_with(kinds(&dir, settings.clone()), path, profile, settings, Patient::new())
 }
 fn client_with(kinds: Arc<nori_core::providers::Kinds>, path: String, profile: SavedServer, settings: Arc<Settings>, net: Arc<dyn Transport>) -> Arc<Client> {
     let core = Core::new(path, profile.id.clone(), Arc::new(nori_core::queue::Session::new(settings.clone()))).unwrap();
@@ -76,19 +80,18 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     let (servers, invite) = nori_remote::parse_invite(&link).unwrap();
     let port = servers[0].rsplit(':').next().unwrap();
     // The host on two networks: the guest joins at the address that answers, and keeps it.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let here = format!("http://127.0.0.1:{port}");
-    let link = nori_remote::app_invite_link(&[format!("http://{closed}"), here.clone()], &invite);
+    let link = nori_remote::app_invite_link(&[format!("http://{}", nowhere()), here.clone()], &invite);
     let guest_settings = Settings::new();
     let guest_path = nori_host::db_path(guest_dir.path());
     guest_settings.open(&guest_path).unwrap();
-    let joined = block_on(remote::jam_join(nori_http::Http::new(), guest_settings.clone(), None, link.clone(), "Guest".into())).unwrap();
+    let joined = block_on(remote::jam_join(Patient::new(), guest_settings.clone(), None, link.clone(), "Guest".into())).unwrap();
     let JamJoin::Joined { pass } = joined else { panic!("guest joined: {joined:?}") };
     assert_eq!(pass.url, here);
     let guest_profile = remote::jam_profile(pass, None, "guest".into(), "Jam".into());
     assert_eq!(guest_profile.kind, music_plugin(), "the songs are the host's provider's");
     assert!(guest_profile.user.is_empty() && guest_profile.password.is_empty());
-    let guest_client = client_with(nori_core::providers::Kinds::builtin(), guest_path, guest_profile, guest_settings.clone(), nori_http::Http::new());
+    let guest_client = client_with(nori_core::providers::Kinds::builtin(), guest_path, guest_profile, guest_settings.clone(), Patient::new());
     assert_eq!(guest_client.core().kind(), music_plugin());
     let (ops, _) = mpsc::channel();
     let (changes, guest_changed) = mpsc::channel();
@@ -112,7 +115,7 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     wait(&host_changed, || host.jam_view().is_some_and(|v| v.pending.len() == 1));
     let request = host.jam_view().unwrap().pending[0].request;
     host.clone().jam_act(Op::Decide { request, accept: true });
-    let Op::Add { songs, .. } = received.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("the host adds the song") };
+    let Op::Add { songs, .. } = received.recv_timeout(nori_testdir::STUCK).unwrap() else { panic!("the host adds the song") };
     assert_eq!(songs, std::slice::from_ref(&song));
     host_session.register(songs);
     host_session.set(vec![nori_core::Keyed::key(&song)], Some(0), false, None);
@@ -121,7 +124,7 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     assert_eq!(resolver.parts(&target.url), Some(StreamParts { len: 1000, most: 100 }));
     host.clone().jam_close();
     wait(&guest_changed, || *guest_shown.1.lock().unwrap());
-    assert!(matches!(block_on(remote::jam_join(nori_http::Http::new(), guest_settings, None, link, "Later".into())).unwrap(), JamJoin::Ended));
+    assert!(matches!(block_on(remote::jam_join(Patient::new(), guest_settings, None, link, "Later".into())).unwrap(), JamJoin::Ended));
     guest.stop();
     host.stop();
 }
@@ -166,8 +169,7 @@ fn paired_devices_control_each_other_and_can_be_forgotten() {
     a.clone().serve(true);
     let mut code = nori_remote::lan::parse_pairing(&here(a.pairing_link().unwrap())).unwrap();
     // A on two networks, the first of its addresses not reached from B's.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    code.doors.insert(0, closed);
+    code.doors.insert(0, nowhere());
     let pairing = nori_remote::lan::pairing_link(&code);
     let invite = code.invite;
     assert_eq!(remote::pairing_name(pairing.clone()).as_deref(), Some("A"));
@@ -181,8 +183,7 @@ fn paired_devices_control_each_other_and_can_be_forgotten() {
     b.clone().watch(true);
     assert_eq!(b.paired()[0].reach, remote::PairedReach::Away);
     // Found where its door does not answer: it is not offered to pick.
-    let shut = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    b.clone().lan_found("shut".into(), vec!["127.0.0.1".into()], shut, announced.txt.clone());
+    b.clone().lan_found("shut".into(), vec!["127.0.0.1".into()], nowhere().port(), announced.txt.clone());
     assert_ne!(b.paired()[0].reach, remote::PairedReach::Answers, "found, not answering");
     wait(&b_changed, || b.paired()[0].reach == remote::PairedReach::Away);
     // Found at each of its addresses: its link-local IPv6 one, where its door does not listen, is passed over.
@@ -194,7 +195,7 @@ fn paired_devices_control_each_other_and_can_be_forgotten() {
     b.clone().pick(Some(b.paired()[0].id.clone()));
     assert!(b.paired()[0].active, "the device this one follows");
     b.clone().send(a.id(), Op::Pause);
-    assert!(matches!(a_commands.recv_timeout(Duration::from_secs(5)).unwrap(), Op::Pause));
+    assert!(matches!(a_commands.recv_timeout(nori_testdir::STUCK).unwrap(), Op::Pause));
     b.clone().forget(a.id());
     assert!(b.paired().is_empty() && b.devices().is_empty());
     wait(&a_changed, || a.paired().is_empty());
@@ -222,9 +223,8 @@ fn pairing_says_why_it_failed() {
     let (a, guest) = (&devices[0], &devices[1]);
     a.clone().serve(true);
     let own = here(a.pairing_link().unwrap());
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let mut gone = nori_remote::lan::parse_pairing(&own).unwrap();
-    gone.doors = vec![closed];
+    gone.doors = vec![nowhere()];
     assert_eq!(pair(a, "hello".into()), Err(remote::PairError::NotACode));
     assert_eq!(pair(a, own.clone()), Err(remote::PairError::Own));
     gone.id = "elsewhere".into();
@@ -273,7 +273,7 @@ fn a_speaker_reached_through_a_device_is_cast_to_there() {
     let reached = b.outputs().remove(0);
     assert_eq!((reached.via.as_str(), &reached.output), ("A", &speaker));
     b.clone().cast_on(reached);
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + nori_testdir::STUCK;
     loop {
         match a_commands.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the cast asked for") {
             Op::CastTo { output } => break assert_eq!(output, speaker),
@@ -331,7 +331,7 @@ impl remote::Discovery for Port {
 
 /// Runs a check before the scanner sees its pairing response.
 struct PairReply {
-    http: Arc<nori_http::Http>,
+    http: Arc<Patient>,
     before: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
@@ -363,7 +363,7 @@ fn scanning_a_code_pairs_both_devices() {
     for scanner in [1, 0] {
         let dirs = [nori_testdir::TempDir::new("lan-scan-a"), nori_testdir::TempDir::new("lan-scan-b")];
         let lan = Arc::new(Lan::default());
-        let reply = Arc::new(PairReply { http: nori_http::Http::new(), before: Mutex::default() });
+        let reply = Arc::new(PairReply { http: Patient::new(), before: Mutex::default() });
         let mut devices: Vec<_> = [("Desk", DeviceKind::Desktop), ("Phone", DeviceKind::Phone)]
             .into_iter()
             .enumerate()
@@ -371,7 +371,7 @@ fn scanning_a_code_pairs_both_devices() {
                 let settings = Settings::new();
                 let path = nori_host::db_path(dirs[i].path());
                 settings.open(&path).unwrap();
-                let net: Arc<dyn Transport> = if i == scanner { reply.clone() } else { nori_http::Http::new() };
+                let net: Arc<dyn Transport> = if i == scanner { reply.clone() } else { Patient::new() };
                 let profile = SavedServer { id: name.into(), kind: music_plugin(), ..Default::default() };
                 let client = client_with(kinds(&dirs[i], settings.clone()), path, profile, settings, net);
                 lan.0.lock().unwrap().push(Seat::default());

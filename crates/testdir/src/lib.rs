@@ -1,9 +1,15 @@
 //! `TempDir`: a unique test directory under the system temp directory, removed on drop (also on panic).
+//! `STUCK`: how long a test waits for what must happen.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How long a test waits for something that must happen before it calls the code stuck. Only a deadlock
+/// runs it out, never a slow or busy machine: it is no measure of speed, and nothing in a test may
+/// depend on a shorter real-time wait.
+pub const STUCK: Duration = Duration::from_secs(120);
 
 /// A directory removed with its contents when dropped.
 #[derive(Debug)]

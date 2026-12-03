@@ -455,8 +455,9 @@ impl Session {
         Ok((s, Driven { engine, player, analyses, measured: 0 }))
     }
 
-    #[cfg(test)]
-    fn open_on<C: nori_engine::Clock + Sync>(o: Open, clock: C) -> Result<Session, OpenError> {
+    /// [`Session::open`] with the engine on `clock`: a test's, which moves only when the test moves it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn open_on<C: nori_engine::Clock + Sync>(o: Open, clock: C) -> Result<Session, OpenError> {
         Self::open_with(o, false, |library, app, queue, output, config, events| Engine::start_on(library, app, queue, output, None, config, clock, events))
     }
 
@@ -2100,6 +2101,10 @@ use nori_engine::testing::Device;
 #[allow(dead_code)]
 #[path = "../../engine/tests/common/card.rs"]
 mod test_card;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/common/patient.rs"]
+mod patient;
 
 /// The volume a client shows: a cast's while it says one, else this device's `level`.
 #[cfg(feature = "desktop")]
@@ -2111,7 +2116,6 @@ fn shown_level(cast: Option<&nori_plugins::Cast>, level: f32) -> f32 {
 mod tests {
     use std::io::Read as _;
     use std::net::TcpListener;
-    use std::time::Duration;
 
     use nori_engine::Loader;
 
@@ -2216,7 +2220,7 @@ mod tests {
         assert_ne!(second_order, first_order, "re-shuffling produces a new order");
         // The player's own Shuffle still toggles the existing queue without changing the playing song.
         let playing = || s.core.session.playlist(|p| p.current_id().map(|k| k.id.clone()));
-        while lands.recv_timeout(Duration::from_secs(10)).expect("the second Play lands") < 2 {}
+        while lands.recv_timeout(nori_testdir::STUCK).expect("the second Play lands") < 2 {}
         let started = playing();
         s.shuffle(false);
         assert!(!s.core.session.shuffle_shown());
@@ -2567,7 +2571,7 @@ mod tests {
                 let _ = said.lock().send(());
             }
         }));
-        starred.recv_timeout(Duration::from_secs(10)).expect("told to read the seals again");
+        starred.recv_timeout(nori_testdir::STUCK).expect("told to read the seals again");
         let seal = |id: &str| s.starred(&s.core.session.song(&ItemKey::own(id)).unwrap(), None);
         assert_eq!((seal("a"), seal("b")), (false, true));
         s.close();
@@ -2588,14 +2592,14 @@ mod tests {
                 got.extend_from_slice(&buf[..n]);
             }
             asked.0.send(()).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            s.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
             let _ = closed.0.send(s.read(&mut buf).ok());
         });
         let audio = Arc::new(Audio::new(nori_http::Http::new(), false));
         let loader = Loader::start(audio, url, [1_000, 4_000, 0, 0, 1 << 30], None, None);
-        asked.1.recv_timeout(Duration::from_secs(10)).expect("the request came");
+        asked.1.recv_timeout(nori_testdir::STUCK).expect("the request came");
         drop(loader);
-        assert_eq!(closed.1.recv_timeout(Duration::from_secs(5)), Ok(Some(0)), "the client hung up");
+        assert_eq!(closed.1.recv_timeout(nori_testdir::STUCK), Ok(Some(0)), "the client hung up");
     }
 }
 

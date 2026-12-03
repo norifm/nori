@@ -16,8 +16,10 @@ use nori_plugins::testing::{fixture, FIXTURE};
 struct Connections(Mutex<Vec<String>>);
 
 impl Connections {
+    /// The test plugin's puts asked through them. Its other requests are left out: each of its instances
+    /// fetches as it starts, and the preparation's starts on a thread of its own whenever plugins change.
     fn asked(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.0.lock().unwrap()).into_iter().filter(|url| url == PUT).collect()
     }
 }
 

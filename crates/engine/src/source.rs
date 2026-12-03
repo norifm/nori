@@ -92,19 +92,22 @@ impl std::fmt::Display for OpenError {
 
 // ---- requests called off ----
 
-/// Real-time limits of a song's fetch ([`crate::Clock::waits`]).
+/// Time limits of a song's fetch ([`crate::Clock::waits`]), on its [`Fetching`]'s clock but for a reader's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Waits {
     /// A request with no answer, or no next byte, for this long is called off ([`OpenError::TimedOut`]).
-    /// Well under [`READ_TIMEOUT`], so a server that never answers fails as the network's failure.
+    /// Well under `read_ms`, so a server that never answers fails as the network's failure.
     pub stall_ms: u64,
     /// A dropped connection is tried again after twice this, doubled for each retry after it.
     pub retry_ms: u64,
+    /// A read waiting this long of real time for bytes fails; None: it waits until they come or the song
+    /// fails (a test's clock, which cannot see real time).
+    pub read_ms: Option<u64>,
 }
 
 impl Default for Waits {
     fn default() -> Self {
-        Waits { stall_ms: 20_000, retry_ms: 500 }
+        Waits { stall_ms: 20_000, retry_ms: 500, read_ms: Some(30_000) }
     }
 }
 
@@ -211,7 +214,8 @@ impl Cancel {
     /// cancellation cannot land on it.
     fn stalls(&self, anew: bool) {
         let mut s = self.0.lock();
-        let at = Instant::now() + Duration::from_millis(s.stall_ms);
+        let fetching = s.fetching.upgrade();
+        let at = fetching.as_ref().map_or_else(Instant::now, |f| f.now()) + Duration::from_millis(s.stall_ms);
         match &mut s.request {
             Request::Asking { deadline, .. } if !anew => *deadline = Some(at),
             // Called off already: nothing more to stall.
@@ -219,7 +223,7 @@ impl Cancel {
             _ => s.request = Request::Asking { hook: None, deadline: Some(at) },
         }
         if !s.watched {
-            let Some(fetching) = s.fetching.upgrade() else { return };
+            let Some(fetching) = fetching else { return };
             s.watched = true;
             drop(s);
             fetching.watch(Arc::downgrade(&self.0));
@@ -393,7 +397,7 @@ impl Fetching {
     fn watching(&self) {
         let mut w = self.watch.lock();
         loop {
-            let now = Instant::now();
+            let now = self.now();
             let mut due = Vec::new();
             let mut next: Option<Instant> = None;
             w.calls.retain(|c| {
@@ -425,7 +429,7 @@ impl Fetching {
             }
             match next {
                 Some(at) => {
-                    self.watch_cv.wait_for(&mut w, at.saturating_duration_since(Instant::now()));
+                    self.watch_cv.wait_for(&mut w, at.saturating_duration_since(self.now()));
                 }
                 None => {
                     w.running = false;
@@ -631,8 +635,6 @@ const ANSWERED_RETRIES: u32 = 1;
 fn passes(status: u16) -> bool {
     status >= 500 || matches!(status, 408 | 429)
 }
-/// How long a read waits for bytes before failing.
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// A live stream is ready with this much: two seconds at 128 kbps.
 const LIVE_READY: u64 = 32 * 1024;
 /// Live read size, below [`LIVE_READY`]: a reader that fills the whole buffer (Android's) returns as
@@ -1157,6 +1159,8 @@ struct Loaded {
     /// Its running request, cancelled when the song is let go.
     cancel: Cancel,
     retry_ms: u64,
+    /// How long a read waits for bytes ([`Waits::read_ms`]).
+    read_timeout: Option<Duration>,
     /// Whose watch its requests are under, and whose clock times their arrival.
     fetching: Arc<Fetching>,
 }
@@ -1497,9 +1501,10 @@ impl Loader {
     /// Blocks until `n` readers wait for bytes (a reader that blocks signals the loader's condvar).
     #[cfg(test)]
     pub(crate) fn wait_blocked(&self, n: u32) {
+        let until = Instant::now() + nori_testdir::STUCK;
         let mut s = self.0.state.lock();
         while s.blocked < n {
-            self.0.cv.wait(&mut s);
+            assert!(!self.0.cv.wait_until(&mut s, until).timed_out() || s.blocked >= n, "{} readers wait, not {n}", s.blocked);
         }
     }
 }
@@ -1517,7 +1522,7 @@ impl Drop for Loader {
 
 impl Loaded {
     fn new(fetching: &Arc<Fetching>, state: State, waits: Waits) -> Loaded {
-        Loaded { state: Mutex::new(state), cv: Condvar::new(), cancel: Cancel::stalling_after(fetching, waits.stall_ms), retry_ms: waits.retry_ms, fetching: fetching.clone() }
+        Loaded { state: Mutex::new(state), cv: Condvar::new(), cancel: Cancel::stalling_after(fetching, waits.stall_ms), retry_ms: waits.retry_ms, read_timeout: waits.read_ms.map(Duration::from_millis), fetching: fetching.clone() }
     }
 
     fn now(&self) -> Instant {
@@ -2105,7 +2110,7 @@ impl Read for LoadedReader {
                 }
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            if l.wait_reader(&mut s, Some(READ_TIMEOUT), self.stop.is_some().then_some(Awaits::Bytes)) {
+            if l.wait_reader(&mut s, l.read_timeout, self.stop.is_some().then_some(Awaits::Bytes)) {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "the song's bytes did not come"));
             }
         }
@@ -2231,6 +2236,8 @@ impl MediaSource for LoadedReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{Still, Virtual};
+    use nori_testdir::STUCK;
     use std::sync::atomic::AtomicU64;
 
     /// A count a test waits on.
@@ -2244,7 +2251,7 @@ mod tests {
         }
 
         fn reach(&self, n: u64) {
-            let until = Instant::now() + Duration::from_secs(10);
+            let until = Instant::now() + STUCK;
             let mut c = self.0.lock();
             while *c < n {
                 assert!(!self.1.wait_until(&mut c, until).timed_out() || *c >= n, "{} of {n}", *c);
@@ -2254,7 +2261,7 @@ mod tests {
 
     /// Waits as a blocked reader (counted in `blocked`) until `f` holds of the loader.
     fn until(l: &Loader, what: &str, f: impl Fn(&State) -> bool) {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + STUCK;
         let mut s = l.0.state.lock();
         s.blocked += 1;
         while !f(&s) {
@@ -2262,6 +2269,53 @@ mod tests {
         }
         s.blocked -= 1;
     }
+
+    /// Fetches on a clock that never moves ([`Still`]).
+    fn still() -> Arc<Fetching> {
+        Arc::new(Fetching::timed(Still))
+    }
+
+    /// Starts loading `url` on a still clock: only the test ends a request or a read's wait.
+    fn start(source: Arc<dyn ByteSource>, url: &str, load: [i64; 5], duration_ms: Option<i64>) -> Arc<Loader> {
+        Loader::start_within(&still(), source, url.into(), load, duration_ms, None, None, None, Still.waits(), Patience::Full)
+    }
+
+    /// Fetches on a clock of their own, moved to each time a loader rests until by a thread of its own
+    /// until dropped: nothing waits for real time.
+    struct Driven {
+        fetching: Arc<Fetching>,
+        clock: Virtual,
+        stop: Arc<AtomicBool>,
+        driver: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Driven {
+        fn new() -> Driven {
+            let clock = Virtual::default();
+            let stop = Arc::new(AtomicBool::new(false));
+            let (c, s) = (clock.clone(), stop.clone());
+            let driver = std::thread::spawn(move || {
+                while let Some(t) = c.next_due(|| s.load(Ordering::Acquire)) {
+                    c.move_to(t);
+                }
+            });
+            Driven { fetching: Arc::new(Fetching::timed(clock.clone())), clock, stop, driver: Some(driver) }
+        }
+    }
+
+    impl Drop for Driven {
+        /// Loaders still resting go on at once.
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(d) = self.driver.take() {
+                d.join().unwrap();
+            }
+            self.clock.move_to(i64::MAX);
+        }
+    }
+
+    /// Retries a moment apart; reads wait for their bytes however long they take.
+    const RETRYING: Waits = Waits { stall_ms: 20_000, retry_ms: 1, read_ms: None };
 
     /// Bytes served and connections closed.
     #[derive(Default)]
@@ -2330,7 +2384,7 @@ mod tests {
     #[test]
     fn fetches_to_high_waits_for_low() {
         let s = server(1_000_000);
-        let l = Loader::start(s.clone(), "song".into(), LOAD, Some(10_000), None);
+        let l = start(s.clone(), "song", LOAD, Some(10_000));
         let mut r = l.reader();
         let first = settled(&s, 1);
         assert!((400_000..400_000 + CHUNK as u64).contains(&first), "one burst to the high mark: {first}");
@@ -2353,7 +2407,7 @@ mod tests {
     #[test]
     fn small_song_fetched_in_one_request() {
         let s = server(300_000);
-        let l = Loader::start(s.clone(), "song".into(), LOAD, Some(3_000), None);
+        let l = start(s.clone(), "song", LOAD, Some(3_000));
         assert_eq!(settled(&s, 1), 300_000);
         let mut r = l.reader();
         let all = read(&mut r, 300_000);
@@ -2408,7 +2462,7 @@ mod tests {
     #[test]
     fn ahead_holds_budget_then_rest() {
         let s = server(600_000);
-        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(6_000), None, Some(200_000), None, Waits::default(), Patience::Full);
+        let l = Loader::start_within(&still(), s.clone(), "song".into(), LOAD, Some(6_000), None, Some(200_000), None, Still.waits(), Patience::Full);
         let ahead = settled(&s, 1);
         assert!(ahead <= 200_000 + CHUNK as u64, "no more than its budget while it waits: {ahead}");
         assert!(l.held() >= 100_000, "but its start is at hand: {}", l.held());
@@ -2426,7 +2480,7 @@ mod tests {
         // Bursts of 400 kB within 500 kB: what the reader left behind goes as new bytes come.
         let load = [1_000, 4_000, 0, 0, 500_000];
         let s = server(3_000_000);
-        let l = Loader::start(s.clone(), "song".into(), load, Some(30_000), None);
+        let l = start(s.clone(), "song", load, Some(30_000));
         let mut r = l.reader();
         let all = read(&mut r, 3_000_000);
         assert!(all.iter().enumerate().all(|(i, &b)| b == i as u8), "every byte, in order");
@@ -2438,9 +2492,9 @@ mod tests {
         let d = nori_testdir::TempDir::new("source-disk");
         let store = Arc::new(crate::store::Store::open(d.path(), 1 << 22).unwrap());
         let s = server(300_000);
-        let fetching = Arc::new(Fetching::default());
+        let fetching = still();
         let keep = store.writer("song:0").map(|w| Box::new(move || Some(w)) as Keep);
-        let l = Loader::start_within(&fetching, s.clone(), "song".into(), LOAD, Some(3_000), keep, None, None, Waits::default(), Patience::Full);
+        let l = Loader::start_within(&fetching, s.clone(), "song".into(), LOAD, Some(3_000), keep, None, None, Still.waits(), Patience::Full);
         let mut r = l.reader();
         let all = read(&mut r, 300_000);
         assert!(all.iter().enumerate().all(|(i, &b)| b == i as u8));
@@ -2460,7 +2514,7 @@ mod tests {
     #[test]
     fn bytes_reserved() {
         let s = server(300_000);
-        let l = Loader::start(s.clone(), "song".into(), LOAD, Some(3_000), None);
+        let l = start(s.clone(), "song", LOAD, Some(3_000));
         settled(&s, 1);
         assert_eq!(l.0.state.lock().data.capacity(), 300_000, "made once, not grown by doubling");
 
@@ -2468,7 +2522,7 @@ mod tests {
         // 100 bytes/ms: bursts of 4 MB, the next once 1 MB is left.
         let load = [10_000, 40_000, 0, 0, 1 << 30];
         let s = server(10_000_000);
-        let l = Loader::start(s.clone(), "song".into(), load, Some(100_000), None);
+        let l = start(s.clone(), "song", load, Some(100_000));
         let first = settled(&s, 1);
         read(&mut l.reader(), first as usize - 900_000);
         settled(&s, 2);
@@ -2479,7 +2533,7 @@ mod tests {
     #[test]
     fn seek_past_loaded_fetches_from_there() {
         let s = server(5_000_000);
-        let l = Loader::start(s.clone(), "song".into(), LOAD, Some(50_000), None);
+        let l = start(s.clone(), "song", LOAD, Some(50_000));
         settled(&s, 1);
         let mut r = l.reader();
         r.seek(SeekFrom::Start(4_000_000)).unwrap();
@@ -2536,7 +2590,7 @@ mod tests {
     #[test]
     fn ends_found() {
         let s = Arc::new(estimating(300_000, 320_000, true));
-        let l = Loader::start(s.clone(), "song".into(), LOAD, Some(3_000), None);
+        let l = start(s.clone(), "song", LOAD, Some(3_000));
         let mut r = l.reader();
         let all = read(&mut r, 300_000);
         assert!(all.iter().enumerate().all(|(i, &b)| b == i as u8));
@@ -2550,7 +2604,7 @@ mod tests {
         // Read past real end is end.
         for says in [true, false] {
             let s = Arc::new(estimating(3_000_000, 3_200_000, says));
-            let l = Loader::start(s.clone(), "song".into(), LOAD, Some(30_000), None);
+            let l = start(s.clone(), "song", LOAD, Some(30_000));
             let mut r = l.reader();
             read(&mut r, 1000);
             // Where an Ogg reader looks for the last page.
@@ -2573,7 +2627,7 @@ mod tests {
         let mut e = estimating(300_000, 320_000, false);
         e.breaks_at_end = true;
         let s = Arc::new(e);
-        let l = Loader::start(s.clone(), "song".into(), LOAD, Some(3_000), None);
+        let l = start(s.clone(), "song", LOAD, Some(3_000));
         let mut r = l.reader();
         read(&mut r, 300_000);
         assert_eq!(r.read(&mut [0u8; 16]).unwrap(), 0);
@@ -2590,7 +2644,7 @@ mod tests {
             }
         }
         let s = Arc::new(Whole(2_000_000, Mutex::new(Vec::new())));
-        let l = Loader::start(s.clone(), "song".into(), LOAD, Some(20_000), None);
+        let l = start(s.clone(), "song", LOAD, Some(20_000));
         let mut r = l.reader();
         read(&mut r, 1000);
         r.seek(SeekFrom::Start(2_020_000)).unwrap();
@@ -2604,7 +2658,7 @@ mod tests {
         let e = estimating(600_000, 640_000, true);
         *e.cut.lock() = Some(150_000);
         let s = Arc::new(e);
-        let l = Loader::start(s.clone(), "song".into(), LOAD, Some(6_000), None);
+        let l = start(s.clone(), "song", LOAD, Some(6_000));
         let mut r = l.reader();
         let all = read(&mut r, 600_000);
         assert!(all.iter().enumerate().all(|(i, &b)| b == i as u8), "every byte, in order");
@@ -2628,61 +2682,100 @@ mod tests {
         }
         let blocked = |l: &Loader| l.0.state.lock().blocked;
         let answer = Arc::new(Signal::default());
-        let l = Loader::start(Arc::new(Late(server(2_000_000), answer.clone())), "song".into(), LOAD, Some(20_000), None);
+        let l = start(Arc::new(Late(server(2_000_000), answer.clone())), "song", LOAD, Some(20_000));
         let mut wanted = l.reader();
-        let player = std::thread::spawn(move || {
-            let mut b = [0u8; 16];
-            let n = wanted.read(&mut b);
-            (n, Instant::now())
-        });
+        let (said, player) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(wanted.read(&mut [0u8; 16]).ok()));
         let stop = Arc::new(AtomicBool::new(false));
-        let others: Vec<_> = (0..8)
-            .map(|_| {
-                let mut r = l.reader_until(stop.clone());
-                std::thread::spawn(move || r.read(&mut [0u8; 16]).is_err())
-            })
-            .collect();
+        let (gave, gave_up) = std::sync::mpsc::channel();
+        for _ in 0..8 {
+            let (mut r, gave) = (l.reader_until(stop.clone()), gave.clone());
+            std::thread::spawn(move || gave.send(r.read(&mut [0u8; 16]).is_err()));
+        }
         // Ten with this wait.
         until(&l, "the player's reader and eight opened for nothing all wait on the bytes", |s| s.blocked == 10);
         stop.store(true, Ordering::Release);
         l.nudge();
-        let gave_up = others.into_iter().map(|o| o.join().unwrap()).filter(|&e| e).count();
+        let gave_up = (0..8).filter(|_| gave_up.recv_timeout(STUCK).expect("the readers nobody wants wake")).count();
         assert_eq!(gave_up, 8, "the readers nobody wants give up");
         assert_eq!(blocked(&l), 1, "the player's reader still waits, and is counted as waiting");
-        let answered = Instant::now();
         answer.bump();
-        let (n, at) = player.join().unwrap();
-        assert_eq!(n.expect("the bytes"), 16);
-        let took = at - answered;
-        assert!(took < Duration::from_secs(3), "read as the bytes came, not after the {READ_TIMEOUT:?} timeout: {took:?}");
+        assert_eq!(player.recv_timeout(STUCK).expect("the bytes wake the wanted reader"), Some(16), "read as the bytes came");
 
         // Unwanted reader stops waiting.
-        /// Answers from past the start only when let.
-        struct Slow(Arc<Counting>, Arc<Signal>);
+        /// Answers from past the start only when let; says when it is asked.
+        struct Slow(Arc<Counting>, Arc<Signal>, Signal);
         impl ByteSource for Slow {
             fn open(&self, url: &str, from: u64) -> Result<Body, OpenError> {
                 if from > 0 {
+                    self.2.bump();
                     self.1.reach(1);
                 }
                 self.0.open(url, from)
             }
         }
         let answer = Arc::new(Signal::default());
-        let l = Loader::start(Arc::new(Slow(server(5_000_000), answer.clone())), "song".into(), LOAD, Some(50_000), None);
+        let s = Arc::new(Slow(server(5_000_000), answer.clone(), Signal::default()));
+        let l = start(s.clone(), "song", LOAD, Some(50_000));
         let stop = Arc::new(AtomicBool::new(false));
         let mut r = l.reader_until(stop.clone());
         read(&mut r, 1000);
         r.seek(SeekFrom::Start(4_000_000)).unwrap();
-        let (l2, stop2) = (l.clone(), stop.clone());
-        std::thread::spawn(move || {
-            until(&l2, "the reader waits", |s| s.blocked == 2);
-            stop2.store(true, Ordering::Release);
-            l2.nudge();
-        });
-        assert!(r.read(&mut [0u8; 16]).is_err(), "given up");
-        assert!(r.read(&mut [0u8; 16]).is_err(), "and for good");
+        let (said, reading) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send([r.read(&mut [0u8; 16]).is_err(), r.read(&mut [0u8; 16]).is_err()]));
+        // The loader waits on the server: only the nudge wakes the reader.
+        s.2.reach(1);
+        until(&l, "the reader waits", |s| s.blocked == 2);
+        stop.store(true, Ordering::Release);
+        l.nudge();
+        assert_eq!(reading.recv_timeout(STUCK).expect("the nudge wakes the reader"), [true, true], "given up, and for good");
         assert_eq!(l.0.state.lock().bursts, 1, "given up before the bytes came");
         answer.bump();
+    }
+
+    /// A seek far from what is loaded calls off the request still running, though its server sends
+    /// nothing more: the bytes come from the new request at once.
+    #[test]
+    fn far_seek_calls_off_a_hung_request() {
+        /// Sends its first 1000 bytes, then holds until called off; answers from further on whole.
+        struct Stops(Arc<Counting>, Arc<Signal>);
+        /// Holds until its request is called off, saying so first.
+        struct Hold(Arc<Signal>, Arc<Signal>);
+        impl Read for Hold {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                self.0.bump();
+                self.1.reach(1);
+                Err(io::Error::other("Canceled"))
+            }
+        }
+        impl ByteSource for Stops {
+            fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
+                unreachable!("asked as a request that may be called off")
+            }
+
+            fn open_cancellable(&self, url: &str, _: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
+                let body = self.0.open(url, from)?;
+                if from > 0 {
+                    return Ok(body);
+                }
+                let off = Arc::new(Signal::default());
+                let o = off.clone();
+                cancel.on_cancel(move || o.bump());
+                Ok(Body { reader: Box::new(body.reader.take(1000).chain(Hold(self.1.clone(), off))), ..body })
+            }
+        }
+        let held = Arc::new(Signal::default());
+        let s = Arc::new(Stops(server(5_000_000), held.clone()));
+        let l = start(s.clone(), "song", LOAD, Some(50_000));
+        let mut r = l.reader();
+        read(&mut r, 1000);
+        held.reach(1);
+        r.seek(SeekFrom::Start(4_000_000)).unwrap();
+        let (said, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(read(&mut r, 1000)));
+        let got = got.recv_timeout(STUCK).expect("the far seek calls the held request off");
+        assert!(got.iter().enumerate().all(|(i, &b)| b == (4_000_000 + i) as u8), "the bytes from there");
+        assert_eq!(*s.0.opens.lock(), vec![0, 4_000_000]);
     }
 
     // ---- requests called off ----
@@ -2728,21 +2821,32 @@ mod tests {
         }
     }
 
+    /// Moves `clock` to `ms`, past the stalls due by then, and has `fetching`'s stall watch look.
+    fn stall_out(fetching: &Fetching, clock: &Virtual, ms: i64) {
+        clock.move_to(ms * 1_000_000);
+        let _watch = fetching.watch.lock();
+        fetching.watch_cv.notify_all();
+    }
+
     #[test]
     fn timeouts() {
-        let fetching = Arc::new(Fetching::default());
-        let s = Silent { headers: true, ..Silent::default() };
+        // Headers that never come: called off once the stall runs out on the fetches' clock.
+        let clock = Virtual::default();
+        let fetching = Arc::new(Fetching::timed(clock.clone()));
+        let s = Arc::new(Silent { headers: true, ..Silent::default() });
         let cancel = Cancel::stalling_after(&fetching, 100);
-        let t = Instant::now();
-        let got = open_watched(&s, "ext-1", None, 0, &cancel);
-        assert_eq!(got.err(), Some(OpenError::TimedOut));
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        let (asked, called) = (s.clone(), cancel.clone());
+        let opening = std::thread::spawn(move || open_watched(&*asked, "ext-1", None, 0, &called).err());
+        s.asked.reach(1);
+        stall_out(&fetching, &clock, 100);
+        assert_eq!(opening.join().unwrap(), Some(OpenError::TimedOut));
         // A body whose bytes stop fails its read as timed out.
         let s = Silent { headers: false, ..Silent::default() };
         let cancel = Cancel::stalling_after(&fetching, 100);
         let Ok(mut b) = open_watched(&s, "ext-1", None, 0, &cancel) else { panic!("the headers came") };
-        let e = b.reader.read(&mut [0u8; 16]).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        let reading = std::thread::spawn(move || b.reader.read(&mut [0u8; 16]).unwrap_err().kind());
+        stall_out(&fetching, &clock, 200);
+        assert_eq!(reading.join().unwrap(), io::ErrorKind::TimedOut);
 
         // Timeout fails song at once.
         struct Late(Mutex<u32>);
@@ -2753,7 +2857,7 @@ mod tests {
             }
         }
         let s = Arc::new(Late(Mutex::new(0)));
-        let l = Loader::start(s.clone(), "ext-1".into(), LOAD, Some(3_000), None);
+        let l = start(s.clone(), "ext-1", LOAD, Some(3_000));
         let mut r = l.reader();
         assert!(r.read(&mut [0u8; 16]).is_err());
         assert_eq!(l.error(), Some(OpenError::TimedOut.to_string()));
@@ -2771,7 +2875,7 @@ mod tests {
             }
         }
         let s = Arc::new(No(Mutex::new(0)));
-        let l = Loader::start(s.clone(), "addr:1".into(), LOAD, Some(3_000), None);
+        let l = start(s.clone(), "addr:1", LOAD, Some(3_000));
         assert!(l.reader().read(&mut [0u8; 16]).is_err());
         assert_eq!(l.error().as_deref(), Some("a preview only"));
         assert_eq!(l.playback_failure(), Some((PlaybackError::Source, "a preview only".into())));
@@ -2804,7 +2908,8 @@ mod tests {
             (410, Patience::Full, short, PlaybackError::MissingFile),
         ] {
             let s = Arc::new(Answers(status, Mutex::new(0)));
-            let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 1 }, patience);
+            let d = Driven::new();
+            let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, patience);
             until(&l, "the song fails", State::done);
             assert_eq!(l.playback_failure(), Some((kind, format!("HTTP {status}"))));
             assert_eq!(*s.1.lock(), asked, "{status} with {patience:?}");
@@ -2841,7 +2946,8 @@ mod tests {
             }
         }
         let s = Arc::new(NoThereThenDown(Mutex::new(Vec::new())));
-        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 1 }, Patience::Full);
+        let d = Driven::new();
+        let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Full);
         let mut r = l.reader();
         read(&mut r, 16);
         let far = 1 << 40;
@@ -2870,7 +2976,9 @@ mod tests {
         }
         let gone = Arc::new(Signal::default());
         let s = Arc::new(Down(Signal::default(), gone.clone()));
-        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 60_000 }, Patience::Full);
+        // A rest far longer than the test waits: only letting go ends it.
+        let waits = Waits { retry_ms: 3_600_000, ..Still.waits() };
+        let l = Loader::start_within(&still(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, waits, Patience::Full);
         s.0.reach(1);
         drop((s, l));
         gone.reach(1);
@@ -2878,7 +2986,7 @@ mod tests {
         // Dropped song cancels hung request.
         for headers in [true, false] {
             let s = Arc::new(Silent { headers, ..Silent::default() });
-            let l = Loader::start(s.clone(), "ext-1".into(), LOAD, Some(3_000), None);
+            let l = start(s.clone(), "ext-1", LOAD, Some(3_000));
             s.asked.reach(1);
             drop(l);
             s.called_off.reach(1);
@@ -2904,7 +3012,8 @@ mod tests {
             }
         }
         let s = Arc::new(Resets(Mutex::new(0)));
-        let l = Loader::start_within(&Arc::default(), s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, Waits { stall_ms: 20_000, retry_ms: 1 }, Patience::Full);
+        let d = Driven::new();
+        let l = Loader::start_within(&d.fetching, s.clone(), "song".into(), LOAD, Some(3_000), None, None, None, RETRYING, Patience::Full);
         until(&l, "the song fails", State::done);
         assert!(l.error().is_some(), "failed");
         assert_eq!(*s.0.lock(), RETRIES + 1, "asked once and again {RETRIES} times");
@@ -2941,7 +3050,8 @@ mod tests {
         // Closed, reset, or closed after a byte: none of them a connection to play on.
         for (bytes, breaks) in [(0, false), (0, true), (1, false)] {
             let s = Arc::new(Closes(Mutex::new(0), bytes, breaks));
-            let l = Loader::live(&Arc::default(), s.clone(), "radio".into(), Waits { stall_ms: 20_000, retry_ms: 1 });
+            let d = Driven::new();
+            let l = Loader::live(&d.fetching, s.clone(), "radio".into(), RETRYING);
             until(&l, "the station fails", State::done);
             assert!(l.error().is_some(), "failed ({bytes} bytes, breaks {breaks})");
             assert_eq!(*s.0.lock(), RETRIES + 1, "asked once and again {RETRIES} times ({bytes} bytes, breaks {breaks})");

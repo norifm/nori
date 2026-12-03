@@ -790,7 +790,7 @@ mod tests {
             HOOKED.engine_seen(&EngineLook { playing: true, id: Some("hooked"), quiet_ms: SILENT_MS, state: "Playing", ..EngineLook::default() }, &disk);
             tx.send(()).unwrap();
         });
-        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("engine_seen deadlocked on its own hook");
+        rx.recv_timeout(nori_testdir::STUCK).expect("engine_seen deadlocked on its own hook");
         assert!(HOOKED.breaks().iter().any(|l| l.contains("hooked stood still") && l.contains("the stream cache: hooked: ")));
 
         // A panic under the watch lock is reported.

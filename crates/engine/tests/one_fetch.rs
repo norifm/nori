@@ -15,7 +15,8 @@ use common::card::{Card, Pull};
 use common::{Stepper, Virtual};
 use nori_core::{Core, Song};
 use nori_engine::core::{settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Measurer};
-use nori_engine::{Body, ByteSource, Config, Engine, Store};
+use nori_engine::testing::Still;
+use nori_engine::{Body, ByteSource, Config, Engine, Fetching, Store};
 use parking_lot::Mutex;
 
 
@@ -110,7 +111,9 @@ impl Rig {
         let dir = nori_testdir::TempDir::new(name);
         let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
         let prefs = core.session.settings.current().unwrap();
-        let store = Store::open(dir.join("music"), 512 << 20).unwrap();
+        // Its fetching ahead on a clock that never moves: only the player taking a song over calls its
+        // request off.
+        let store = Store::open_within(dir.join("music"), 512 << 20, Arc::new(Fetching::timed(Still))).unwrap();
         let whole = Arc::new(common::Signal::default());
         let w = whole.clone();
         store.on_whole(Box::new(move || w.bump()));

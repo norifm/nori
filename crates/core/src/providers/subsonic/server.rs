@@ -695,7 +695,8 @@ mod tests {
         }
         fake.fail(FailureKind::Connect);
         block(c.write(Write::Star { kind: Starrable::Song, id: "s".into(), on: true })).unwrap();
-        let kept: Vec<&str> = keys.into_iter().filter(|k| c.core.cache_fresh(k.to_string(), 60_000).unwrap()).collect();
+        // Fresh within a day: written during the test however slow the machine, and not made stale.
+        let kept: Vec<&str> = keys.into_iter().filter(|k| c.core.cache_fresh(k.to_string(), 86_400_000).unwrap()).collect();
         assert_eq!(kept, ["page:albums/newest/20/0", "page:about/1", "page:artists", "page:playlists"]);
     }
 

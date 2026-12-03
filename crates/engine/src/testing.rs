@@ -1,8 +1,10 @@
 //! A virtual clock for tests: time moves only while the engine sleeps, and the test's device pulls on that
 //! time, so results do not depend on machine load and minutes of music run in moments. [`Stepper`]
-//! waits for the engine to sleep, then advances to the next engine timer or device pull. While the engine
-//! waits for a song's bytes, or a loader takes bytes in, time stands still (up to [`BYTES_WAIT`] of real
-//! time without either moving on).
+//! waits for the engine to sleep, then advances to the next engine timer or device pull. Time moves only
+//! once every thread the clock counts has done its work or said what it waits for: the engine its next
+//! timer, a loader this clock's time ([`Virtual::wait_until`], [`Clock::rest`]) or a server's hold
+//! ([`Virtual::hang_while`]), however slowly the machine runs them. The long bound ([`STUCK`]) is only a hang
+//! diagnostic.
 
 use std::sync::Arc;
 use std::thread::Thread;
@@ -14,27 +16,21 @@ use crate::Clock;
 
 pub use nori_player::files::{flac, sine, wav, wav_bits};
 
-/// Real time the clock waits for bytes the engine awaits, or a loader takes in, without either moving on;
-/// longer than any in-memory server takes.
-pub(crate) const BYTES_WAIT: Duration = Duration::from_millis(2_000);
-/// The shorter wait while a server itself waits for the clock (a paced transcode).
-pub(crate) const TIME_WAIT: Duration = Duration::from_millis(20);
-/// Real time after which an engine that never sleeps is taken as stuck.
+/// Real time after which a thread the clock waits for is taken as stuck.
 const STUCK: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
 struct State {
     now_ns: i64,
-    engine: Option<Thread>,
-    /// The engine sleeps (until `deadline_ns`, if any), awaiting bytes if `bytes`.
+    /// The engine has slept once: wakes from the test reach it from then on.
+    running: bool,
+    /// The engine sleeps (until `deadline_ns`, if any).
     parked: bool,
     deadline_ns: Option<i64>,
-    bytes: bool,
-    /// Sleeps so far, and the one whose byte wait was given up.
+    /// Sleeps so far.
     sleeps: u64,
     /// Each sleep: when (ms) and for how long it asked (ms; `None` until a command).
     naps: Vec<(i64, Option<u64>)>,
-    gave_up: u64,
     /// Servers waiting for the clock ([`Virtual::wait_until`]), and the times they wait for: the clock
     /// stops at each until its server ran.
     time_waiters: u32,
@@ -46,39 +42,40 @@ struct State {
     handing: u32,
     /// Woken by the test and no turn taken since.
     woken: bool,
-    /// Loader threads taking bytes in, their changes so far, and the count at which waiting for them was
-    /// given up.
+    /// Loader threads taking bytes in.
     loading: u32,
-    loads: u64,
-    loads_gave_up: u64,
-    /// Servers hanging while a condition holds ([`Virtual::hang_while`]), and those let go that have yet to
-    /// finish ([`Hang`]): the clock waits for them.
-    hangs: Vec<(u64, Arc<dyn Fn() -> bool + Send + Sync>)>,
+    /// Servers hanging while a condition holds ([`Virtual::hang_while`], [`Virtual::hold_until`]), and
+    /// those let go that have yet to finish ([`Hang`]): the clock waits for them.
+    hangs: Vec<Hanging>,
     next_hang: u64,
     leaving: u32,
+    /// The test is over ([`Stepper`] dropped): servers still hanging let go.
+    over: bool,
+}
+
+/// A server hanging while `on` holds, until `until_ns` of the clock if given.
+#[derive(Clone)]
+struct Hanging {
+    id: u64,
+    on: Arc<dyn Fn() -> bool + Send + Sync>,
+    until_ns: Option<i64>,
+}
+
+impl Hanging {
+    fn holds(&self, now_ns: i64) -> bool {
+        (self.on)() && self.until_ns.is_none_or(|t| now_ns < t)
+    }
 }
 
 impl State {
-    /// A loader takes bytes in, not counting one in a server waiting for this clock or resting, nor those
-    /// given up on.
+    /// A loader takes bytes in, not counting one in a server waiting for this clock or resting.
     fn loaders_busy(&self) -> bool {
-        self.loading > self.time_waiters + self.resting && self.loads_gave_up != self.loads
+        self.loading > self.time_waiters + self.resting
     }
 
     /// A hanging server was let go and has not finished.
     fn hang_ended(&self) -> bool {
-        self.leaving > 0 || self.hangs.iter().any(|(_, on)| !on())
-    }
-
-    /// Real time to wait for bytes or loaders that do not move on: a loader taking bytes in works in real
-    /// time, while the bytes the engine awaits may wait for a server waiting for this clock, or for a
-    /// resting loader, which brings nothing before the clock moves.
-    fn hold(&self) -> Duration {
-        match (self.loaders_busy(), self.time_waiters, self.resting) {
-            (false, 0, 1..) => Duration::ZERO,
-            (false, 1.., _) => TIME_WAIT,
-            _ => BYTES_WAIT,
-        }
+        self.leaving > 0 || self.hangs.iter().any(|h| !h.holds(self.now_ns))
     }
 }
 
@@ -92,15 +89,16 @@ struct Shared {
 pub struct Virtual(Arc<Shared>);
 
 impl Clock for Virtual {
-    /// A request never stalls: this clock cannot see real time, and a server paced on it takes far longer
-    /// in real time than any stall on a phone. Retries rest on this clock ([`Clock::rest`]), as long as on one.
+    /// A request stalls after ten minutes of this clock, longer than any test plays; a read waits for its
+    /// bytes however long the machine takes to bring them. Retries rest on this clock ([`Clock::rest`]), as
+    /// long as on one.
     fn waits(&self) -> crate::Waits {
-        crate::Waits { stall_ms: 600_000, ..crate::Waits::default() }
+        crate::Waits { stall_ms: 600_000, read_ms: None, ..crate::Waits::default() }
     }
 
     fn rest(&self, ms: u64) -> bool {
         let mut s = self.0.s.lock();
-        let ns = s.now_ns + ms as i64 * 1_000_000;
+        let ns = s.now_ns.saturating_add(ms as i64 * 1_000_000);
         s.resting += 1;
         self.wait_for_time(s, ns, |s| s.resting -= 1);
         true
@@ -114,55 +112,46 @@ impl Clock for Virtual {
         self.0.s.lock().now_ns / 1_000
     }
 
-    fn sleep(&self, ms: Option<u64>, waiting: impl FnOnce() -> bool) {
-        let bytes = waiting();
+    /// Waits on this clock's own condition, never the thread's park token: a device's pull that reaches
+    /// the ring's low mark unparks the engine itself, and the test's device delivers that wake through
+    /// [`Virtual::woke_engine`] when its tick ends, so one pull is one wake however the threads run.
+    fn sleep(&self, ms: Option<u64>) {
         let mut s = self.0.s.lock();
-        s.engine.get_or_insert_with(std::thread::current);
+        s.running = true;
         if s.woken {
             // Woken during the turn: turn again.
             return;
         }
         s.parked = true;
-        s.deadline_ns = ms.map(|ms| s.now_ns + ms as i64 * 1_000_000);
-        s.bytes = bytes;
+        s.deadline_ns = ms.map(|ms| s.now_ns.saturating_add(ms as i64 * 1_000_000));
         s.sleeps += 1;
         let at = s.now_ns / 1_000_000;
         s.naps.push((at, ms));
         self.0.cv.notify_all();
-        drop(s);
-        std::thread::park();
-        let mut s = self.0.s.lock();
+        while !s.woken {
+            self.0.cv.wait(&mut s);
+        }
         s.parked = false;
         s.deadline_ns = None;
     }
 
     fn woke(&self) {
-        let mut s = self.0.s.lock();
-        if std::mem::take(&mut s.woken) {
-            // Consume the wake's unpark so it cannot cut the next sleep short.
-            std::thread::park_timeout(Duration::ZERO);
-        }
+        self.0.s.lock().woken = false;
     }
 
-    fn wake(&self, engine: &Thread) {
+    /// Wakes the engine; `thread` is unparked too, being another thread waiting for a song's bytes.
+    fn wake(&self, thread: &Thread) {
         let mut s = self.0.s.lock();
         s.woken = true;
-        engine.unpark();
+        self.0.cv.notify_all();
+        thread.unpark();
     }
 
     fn let_loaders_run(&self) {
+        let started = Instant::now();
         let mut s = self.0.s.lock();
-        let mut still_since: Option<(u64, Instant)> = None;
         while s.loaders_busy() {
-            match still_since {
-                Some((n, t)) if n == s.loads => {
-                    if t.elapsed() >= s.hold() {
-                        s.loads_gave_up = s.loads;
-                        return;
-                    }
-                }
-                _ => still_since = Some((s.loads, Instant::now())),
-            }
+            assert!(started.elapsed() < STUCK, "a loader never finished taking bytes in");
             self.0.cv.wait_for(&mut s, Duration::from_millis(1));
         }
     }
@@ -174,7 +163,6 @@ impl Clock for Virtual {
         } else {
             s.loading -= 1;
         }
-        s.loads += 1;
         self.0.cv.notify_all();
     }
 }
@@ -189,29 +177,13 @@ impl Virtual {
     pub fn settle(&self) {
         let started = Instant::now();
         let mut s = self.0.s.lock();
-        let mut still_since: Option<((u64, u64), Instant)> = None;
-        loop {
-            if s.parked && !s.woken && !s.hang_ended() {
-                if !(s.bytes && s.gave_up != s.sleeps) && !s.loaders_busy() {
-                    return;
-                }
-                match still_since {
-                    Some((n, t)) if n == (s.sleeps, s.loads) => {
-                        if t.elapsed() >= s.hold() {
-                            s.gave_up = s.sleeps;
-                            s.loads_gave_up = s.loads;
-                            return;
-                        }
-                    }
-                    _ => still_since = Some(((s.sleeps, s.loads), Instant::now())),
-                }
-            }
-            assert!(started.elapsed() < STUCK, "the engine did not go to sleep");
+        while !(s.parked && !s.woken && !s.hang_ended() && !s.loaders_busy()) {
+            assert!(started.elapsed() < STUCK, "the engine did not go to sleep, or a loader never finished taking bytes in");
             self.0.cv.wait_for(&mut s, Duration::from_millis(1));
         }
     }
 
-    /// Blocks a server thread until the clock reaches `ns`; meanwhile byte waits are [`TIME_WAIT`].
+    /// Blocks a server thread until the clock reaches `ns`.
     pub fn wait_until(&self, ns: i64) {
         self.wait_then(ns, &mut false, false);
     }
@@ -257,6 +229,21 @@ impl Virtual {
         }
     }
 
+    /// Blocks until a server or loader waits for a time of this clock still to come, or `done` holds; that
+    /// time, the earliest, unless done. For a test with no engine, which moves the clock to it.
+    pub fn next_due(&self, done: impl Fn() -> bool) -> Option<i64> {
+        loop {
+            if done() {
+                return None;
+            }
+            let mut s = self.0.s.lock();
+            if let Some(&t) = s.due_ns.iter().filter(|&&d| d > s.now_ns).min() {
+                return Some(t);
+            }
+            self.0.cv.wait_for(&mut s, Duration::from_millis(1));
+        }
+    }
+
     /// The earliest time a server waits for.
     fn server_due_ns(&self) -> Option<i64> {
         self.0.s.lock().due_ns.iter().min().copied()
@@ -273,26 +260,42 @@ impl Virtual {
         }
     }
 
-    /// Blocks a server thread while `on` holds (a hung request), at most `limit`. Meanwhile byte waits are
-    /// [`TIME_WAIT`]; once `on` no longer holds, the clock waits until the [`Hang`] is dropped.
+    /// Blocks a server thread while `on` holds (a hung request), at most `limit` of real time; the clock
+    /// moves meanwhile. Once `on` no longer holds, the clock waits until the [`Hang`] is dropped.
     pub fn hang_while(&self, on: impl Fn() -> bool + Send + Sync + 'static, limit: Duration) -> Hang {
+        self.hang(Arc::new(on), None, limit)
+    }
+
+    /// Blocks a server thread while `on` holds, until the clock reaches `ns` (stopping there); the clock
+    /// moves meanwhile. Let go, the clock waits until the [`Hang`] is dropped.
+    pub fn hold_until(&self, ns: i64, on: impl Fn() -> bool + Send + Sync + 'static) -> Hang {
+        let hang = self.hang(Arc::new(on), Some(ns), STUCK);
+        assert!(!hang.held, "the test's clock never reached {ns} ns");
+        hang
+    }
+
+    fn hang(&self, on: Arc<dyn Fn() -> bool + Send + Sync>, until_ns: Option<i64>, limit: Duration) -> Hang {
         let started = Instant::now();
-        let on: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(on);
         let mut s = self.0.s.lock();
         let id = s.next_hang;
         s.next_hang += 1;
-        s.hangs.push((id, on.clone()));
+        let hanging = Hanging { id, on, until_ns };
+        s.hangs.push(hanging.clone());
+        s.due_ns.extend(until_ns);
         s.time_waiters += 1;
         let held = loop {
-            if !on() {
+            if !hanging.holds(s.now_ns) {
                 break false;
             }
-            if started.elapsed() >= limit {
+            if s.over || started.elapsed() >= limit {
                 break true;
             }
             self.0.cv.wait_for(&mut s, Duration::from_millis(1));
         };
-        s.hangs.retain(|(h, _)| *h != id);
+        s.hangs.retain(|g| g.id != id);
+        if let Some(k) = until_ns.and_then(|t| s.due_ns.iter().position(|&d| d == t)) {
+            s.due_ns.remove(k);
+        }
         s.time_waiters -= 1;
         s.leaving += !held as u32;
         self.0.cv.notify_all();
@@ -316,24 +319,27 @@ impl Virtual {
 
     /// Advances to `ns`, waking the engine if its timer ran out.
     pub fn move_to(&self, ns: i64) {
-        let mut s = self.0.s.lock();
+        self.advance(&mut self.0.s.lock(), ns);
+    }
+
+    fn advance(&self, s: &mut State, ns: i64) {
         s.now_ns = s.now_ns.max(ns);
         self.0.cv.notify_all();
         if s.deadline_ns.is_some_and(|d| d <= s.now_ns) {
             s.deadline_ns = None;
-            Self::poke(&mut s);
+            self.poke(s);
         }
     }
 
     /// The test woke the engine (e.g. a pull reached the ring's low mark).
     pub fn woke_engine(&self) {
-        Self::poke(&mut self.0.s.lock());
+        self.poke(&mut self.0.s.lock());
     }
 
-    fn poke(s: &mut State) {
-        if let Some(t) = &s.engine {
+    fn poke(&self, s: &mut State) {
+        if s.running {
             s.woken = true;
-            t.unpark();
+            self.0.cv.notify_all();
         }
     }
 }
@@ -365,7 +371,7 @@ pub struct Hang {
 }
 
 impl Hang {
-    /// It ran out of real time while its condition still held.
+    /// It ran out of real time while its condition still held, or the test ended first.
     pub fn held(&self) -> bool {
         self.held
     }
@@ -447,10 +453,33 @@ impl<D: Device> Stepper<D> {
     }
 }
 
-/// The test is over: servers still waiting for its clock run on, so their threads end.
+/// The test is over: servers still waiting for its clock or hanging run on, so their threads end.
 impl<D: Device> Drop for Stepper<D> {
     fn drop(&mut self) {
-        self.clock.move_to(i64::MAX);
+        // Under one lock: a server holding until a time finds it reached whenever it finds the test over.
+        let mut s = self.clock.0.s.lock();
+        s.over = true;
+        self.clock.advance(&mut s, i64::MAX);
+    }
+}
+
+/// A clock that never moves, for fetches a test starts without an engine: no request stalls and no read
+/// gives up however slowly the machine runs, so only the test ends either; a seek is far by its bytes
+/// alone, no arrival rate being measured; a retry rests in real time, cut short when its song is let go.
+#[derive(Clone, Copy)]
+pub struct Still;
+
+impl Clock for Still {
+    fn now_ms(&self) -> i64 {
+        0
+    }
+
+    fn sleep(&self, _: Option<u64>) {
+        unreachable!("no engine runs on a still clock")
+    }
+
+    fn waits(&self) -> crate::Waits {
+        crate::Waits { read_ms: None, ..crate::Waits::default() }
     }
 }
 

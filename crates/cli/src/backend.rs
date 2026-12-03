@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::time::Instant;
 
 use nori_core::cache_policy::{Page, Read};
 use nori_core::lyrics_follow::LyricsNow;
@@ -31,7 +32,8 @@ pub use nori_core::transport::block_on;
 /// Everything that wakes the event loop.
 pub enum Msg {
     Key(KeyEvent),
-    Mouse(MouseEvent),
+    /// A mouse event and when the terminal reported it.
+    Mouse(MouseEvent, Instant),
     Paste(String),
     Resize,
     /// Terminal (or tmux pane) focus gained or lost.
@@ -136,7 +138,7 @@ impl Msg {
     pub fn brief(&self) -> String {
         match self {
             Msg::Key(k) => format!("key {:?} {:?} {:?}", k.code, k.modifiers, k.kind),
-            Msg::Mouse(m) => format!("mouse {:?} at {},{}", m.kind, m.column, m.row),
+            Msg::Mouse(m, _) => format!("mouse {:?} at {},{}", m.kind, m.column, m.row),
             Msg::Paste(p) => format!("paste of {} bytes", p.len()),
             Msg::Resize => "resize".into(),
             Msg::Focus(on) => format!("focus {}", if *on { "gained" } else { "lost" }),

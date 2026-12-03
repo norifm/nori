@@ -2459,7 +2459,7 @@ mod tests {
         *lock(&COVER_HOOK) = Some(got);
         nori_ios_setup_cover(1, 0, 8);
         nori_ios_setup_cover(2, nori_ios_setup_covers(), 8);
-        let mut got: Vec<_> = (0..2).filter_map(|_| came.recv_timeout(std::time::Duration::from_secs(10)).ok()).collect();
+        let mut got: Vec<_> = (0..2).filter_map(|_| came.recv_timeout(nori_testdir::STUCK).ok()).collect();
         *lock(&COVER_HOOK) = hook;
         got.sort();
         assert_eq!(got, [(1, 8, 8, 8 * 8 * 4), (2, 0, 0, 0)]);

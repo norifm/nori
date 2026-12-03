@@ -655,19 +655,28 @@ async fn off_thread<T: Send + 'static>(busy: Option<Busy>, f: impl FnOnce() -> T
 /// One HTTP/1.1 exchange with a door on this machine; refused where no door listens, failed where the
 /// door closed meanwhile.
 impl Relay {
-    /// `request` to a door over a kept connection, or a new one.
+    /// `request` to a door over a kept connection, or a new one. A kept connection the door closed
+    /// meanwhile (its idle time ran out) fails, and the request goes again on a new one, as a platform's
+    /// HTTP client does: the door closes only a connection that sent it nothing.
     fn lan_exchange(&self, request: &Exchange) -> Result<TransportResponse, TransportError> {
         let rest = request.url.strip_prefix("http://127.0.0.1:").unwrap();
         let (port, target) = rest.split_at(rest.find('/').unwrap());
         let port: u16 = port.parse().unwrap();
-        let failed = |kind| move |e: std::io::Error| TransportError::Failed { kind, detail: Some(e.to_string()) };
+        if port == nowhere().port() {
+            return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("nothing listens".into()) });
+        }
         let kept = std::iter::from_fn(|| self.lan.lock().get_mut(&port).and_then(Vec::pop)).find(open);
-        let mut r = match kept {
-            Some(r) => r,
-            None => BufReader::new(std::net::TcpStream::connect(("127.0.0.1", port)).map_err(failed(FailureKind::Connect))?),
-        };
+        if let Some(Ok(answer)) = kept.map(|r| self.exchange_on(r, port, target, request)) {
+            return Ok(answer);
+        }
+        let r = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| TransportError::Failed { kind: FailureKind::Connect, detail: Some(e.to_string()) })?;
+        self.exchange_on(BufReader::new(r), port, target, request)
+    }
+
+    /// `request` for `target` over `r`, kept for the next once answered.
+    fn exchange_on(&self, mut r: BufReader<std::net::TcpStream>, port: u16, target: &str, request: &Exchange) -> Result<TransportResponse, TransportError> {
         let (method, body) = request.json.as_deref().map_or(("GET", ""), |b| ("POST", b));
-        let read = failed(FailureKind::Interrupted);
+        let read = |e: std::io::Error| TransportError::Failed { kind: FailureKind::Interrupted, detail: Some(e.to_string()) };
         write!(r.get_mut(), "{method} {target} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).map_err(read)?;
         let mut line = String::new();
         r.read_line(&mut line).map_err(read)?;
@@ -688,6 +697,13 @@ impl Relay {
         self.lan.lock().entry(port).or_default().push(r);
         Ok(TransportResponse { status, body, headers: Vec::new() })
     }
+}
+
+/// A port of this machine where nothing answers: bound by this process for its whole run, never
+/// accepting, so no test's door takes it; the relay meets a refused connection there.
+fn nowhere() -> std::net::SocketAddr {
+    static HELD: std::sync::OnceLock<std::net::TcpListener> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| std::net::TcpListener::bind("127.0.0.1:0").unwrap()).local_addr().unwrap()
 }
 
 /// Whether a kept connection is still open: nothing to read yet, and not ended by the door.
@@ -1555,8 +1571,7 @@ fn nearby_devices_need_no_relay() {
 
     // Seen at an address of this machine's no door answers at (another network interface): the phone is
     // still followed where it answers.
-    let nowhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    desk.remote.clone().lan_found(door.name.clone(), vec!["127.0.0.1".into()], nowhere, txt());
+    desk.remote.clone().lan_found(door.name.clone(), vec!["127.0.0.1".into()], nowhere().port(), txt());
     phone.remote.clone().played(Playing { playing: false, position_ms: 3_000, index: None, volume: None, ..Default::default() });
     desk.until("the phone paused", |r| r.active().filter(|m| !m.playing));
     phone.remote.clone().played(Playing { playing: true, position_ms: 4_000, index: None, volume: None, ..Default::default() });

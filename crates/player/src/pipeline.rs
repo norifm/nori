@@ -95,6 +95,9 @@ pub trait App: Host {
     fn window<S: Songs>(&mut self, songs: &S, ids: &[ItemKey], shuffling: bool);
     /// Measures the unmeasured songs among `ids`.
     fn measure_ahead<S: Songs>(&mut self, _songs: &mut S, _ids: &[ItemKey]) {}
+    /// How work the app does on threads of its own wakes the player's thread (through its clock, which a
+    /// test moves); given before the first call.
+    fn wakes_with(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
     /// Output moved to a device: its key and its bound sound, if any. `None` when the app does not
     /// track devices.
     fn output_changed(&mut self, _kind: crate::outputs::OutputKind, _name: &str) -> Option<(String, Option<Sound>)> {

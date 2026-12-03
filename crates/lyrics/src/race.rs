@@ -616,7 +616,7 @@ pub async fn lookup(
         Asked::Service(s) => memory.failures.lock().resting(s, &keys[rank], now),
         Asked::Plugin(_) => false,
     };
-    let now = Instant::now();
+    let now = memory.clock.now();
     for (rank, key) in keys.iter().enumerate() {
         if race.answered(rank) || race.entries[rank].best <= server_timing {
             continue;
@@ -704,7 +704,7 @@ async fn ask(transport: &dyn Transport, cache: &dyn LyricsCache, lookup: &Lyrics
             None
         }
         (Lookup::Failed, Asked::Service(service)) => {
-            shared.memory.failures.lock().failed(service, key.to_string(), Instant::now());
+            shared.memory.failures.lock().failed(service, key.to_string(), shared.memory.clock.now());
             None
         }
         // The device was offline (or a plugin's call failed): asked again the next time, not rested.
@@ -1054,7 +1054,7 @@ mod tests {
     }
 
     fn run_saying(web: &Web, cache: &Kept, s: &Song, server: (bool, bool), l: &LyricsLookup) -> (Vec<LyricsPick>, Option<String>) {
-        run_remembering(web, cache, s, server, l, &LyricsMemory::default())
+        run_remembering(web, cache, s, server, l, &web.memory())
     }
 
     /// A lookup by a client that remembers `memory` of its lookups before.
@@ -1090,7 +1090,7 @@ mod tests {
         let run_with = |p: &Arc<Plugged>, l: &LyricsLookup| {
             let screen = Screen::default();
             let plugins: [Arc<dyn PluginLyrics>; 1] = [p.clone()];
-            block(lookup(&web, &cache, &s, false, false, l, &screen, &LyricsMemory::default(), &plugins));
+            block(lookup(&web, &cache, &s, false, false, l, &screen, &web.memory(), &plugins));
             screen.0.into_inner()
         };
         let run = |p: &Arc<Plugged>| run_with(p, &asked(&[]));
@@ -1207,7 +1207,8 @@ mod tests {
     /// A device offline for a while rests no service: back online, the songs it missed are asked again.
     #[test]
     fn offline_rests_no_service() {
-        let (web, cache, memory) = (Web::default(), Kept::default(), LyricsMemory::default());
+        let (web, cache) = (Web::default(), Kept::default());
+        let memory = web.memory();
         let l = asked(&[LyricsService::Unison]);
         let s = Song { title: "Glass Harbour".into(), id: "offline".into(), ..song() };
         for _ in 0..4 {
@@ -1256,14 +1257,17 @@ mod tests {
         let s = Song { title: "Failing".into(), ..song() };
         let l = asked(&[LyricsService::Unison]);
         web.answer("https://unison.boidu.dev/", 503, "busy");
-        let memory = LyricsMemory::default();
+        let memory = web.memory();
         assert_eq!(run_remembering(&web, &cache, &s, (false, false), &l, &memory).0[0].origin, LyricsOrigin::Server);
         assert!(cache.0.lock().is_empty(), "a failure is never an answer");
         run_remembering(&web, &cache, &s, (false, false), &l, &memory);
         assert_eq!(web.asked().len(), 1, "the same song is not asked again straight away");
         // Another client's lookups remember nothing of it.
-        run_remembering(&web, &cache, &s, (false, false), &l, &LyricsMemory::default());
+        run_remembering(&web, &cache, &s, (false, false), &l, &web.memory());
         assert_eq!(web.asked().len(), 2, "each client its own memory");
+        web.pass(FAILED_REST);
+        run_remembering(&web, &cache, &s, (false, false), &l, &memory);
+        assert_eq!(web.asked().len(), 3, "asked again once the song's rest is over");
     }
 
     #[test]

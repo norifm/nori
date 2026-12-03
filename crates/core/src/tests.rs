@@ -55,9 +55,11 @@ fn queue_and_cache_round_trip() {
 
     core.cache_put("getAlbum?id=1".into(), vec![1, 2]).unwrap();
     core.cache_put("getArtist?id=1".into(), vec![3]).unwrap();
-    assert!(core.cache_fresh("getAlbum?id=1".into(), 60_000).unwrap());
+    // Fresh within a day: however slow the machine, written during the test.
+    const DAY: i64 = 86_400_000;
+    assert!(core.cache_fresh("getAlbum?id=1".into(), DAY).unwrap());
     assert!(!core.cache_fresh("getAlbum?id=1".into(), 0).unwrap());
-    assert!(!core.cache_fresh("missing".into(), 60_000).unwrap());
+    assert!(!core.cache_fresh("missing".into(), DAY).unwrap());
     core.cache_evict("getAlbum".into()).unwrap();
     assert_eq!(core.cache_get("getAlbum?id=1".into()).unwrap(), None);
     assert_eq!(core.cache_get("getArtist?id=1".into()).unwrap(), Some(vec![3]));

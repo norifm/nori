@@ -214,7 +214,7 @@ impl common::Device for Pull {
         let asked = self.chip.as_ref().is_some_and(|c| c.0.lock().sync(now_ns));
         let Some(feed) = self.feed.as_mut() else { return asked };
         if !self.playing || (feed.available() < BLOCK && !feed.ending()) {
-            return false;
+            return asked;
         }
         let ch = feed.format().channels;
         self.block.resize(BLOCK * ch, 0.0);
@@ -1344,6 +1344,39 @@ fn offload_opus_in_ogg_pages() {
     rig.engine.stop();
 }
 
+/// An MP4's track length in frames of `rate`, priming and padding included: its `mdhd` duration.
+fn track_frames(m4a: &[u8], rate: u64) -> u64 {
+    let mdhd = mp4_box(m4a, &[b"moov", b"trak", b"mdia", b"mdhd"]);
+    let be = |at: usize, n: usize| mdhd[at..at + n].iter().fold(0u64, |v, &b| v << 8 | b as u64);
+    let (timescale, duration) = match mdhd[0] {
+        0 => (be(12, 4), be(16, 4)),
+        _ => (be(20, 4), be(24, 8)),
+    };
+    duration * rate / timescale
+}
+
+/// The body of the box at `path` in `mp4`, each name one level further in; the first of that name.
+fn mp4_box<'a>(mut mp4: &'a [u8], path: &[&[u8; 4]]) -> &'a [u8] {
+    for name in path {
+        loop {
+            assert!(mp4.len() >= 8, "a {} box", String::from_utf8_lossy(&name[..]));
+            let size = u32::from_be_bytes(mp4[..4].try_into().unwrap()) as usize;
+            let (head, size) = match size {
+                0 => (8, mp4.len()),
+                1 => (16, u64::from_be_bytes(mp4[8..16].try_into().unwrap()) as usize),
+                n => (8, n),
+            };
+            let (this, rest) = mp4.split_at(size);
+            if this[4..8] == name[..] {
+                mp4 = &this[head..];
+                break;
+            }
+            mp4 = rest;
+        }
+    }
+    mp4
+}
+
 #[test]
 fn offload_mp4_edit_list() {
     let Some(d) = encoder() else { return };
@@ -1357,9 +1390,9 @@ fn offload_mp4_edit_list() {
     let calls = fake.calls();
     assert!(matches!(calls[0], Call::Open(Coded { coding: Coding::Aac, rate: 44_100, channels: 2 })), "{calls:?}");
     let Some(Call::DelayPadding(delay, padding)) = calls.iter().find(|c| matches!(c, Call::DelayPadding(..))) else { panic!("{calls:?}") };
-    // ffmpeg primes 1024 frames (the edit start) and trims the last block in the sample table: no
-    // padding, as media3 reads it.
-    assert_eq!((*delay, *padding), (1024, 0));
+    // ffmpeg primes 1024 frames (the edit's start); the padding is what the track holds past the edit's
+    // end, as media3 reads it: none where ffmpeg trims the last block, the rest of that block where not.
+    assert_eq!((*delay, *padding), (1024, (track_frames(&a, 44_100) - 1024 - 3 * 44_100) as u32));
     assert_eq!(fake.written(), 3 * 44_100, "the frames heard");
     rig.engine.stop();
 }
@@ -2793,6 +2826,7 @@ struct Unsized {
     files: Vec<(String, Arc<Vec<u8>>)>,
     hold: usize,
     gate: Arc<common::Gate>,
+    clock: Virtual,
 }
 
 struct Trickle {
@@ -2800,12 +2834,13 @@ struct Trickle {
     at: usize,
     hold: usize,
     gate: Arc<common::Gate>,
+    clock: Virtual,
 }
 
 impl Read for Trickle {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.at >= self.hold {
-            self.gate.wait();
+            self.gate.hold(&self.clock);
         }
         let n = buf.len().min(self.file.len() - self.at);
         buf[..n].copy_from_slice(&self.file[self.at..self.at + n]);
@@ -2817,7 +2852,7 @@ impl Read for Trickle {
 impl ByteSource for Unsized {
     fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
         let f = self.files.iter().find(|(u, _)| u == url).map(|(_, f)| f.clone()).ok_or("404")?;
-        Ok(Body { start: from, len: None, reader: Box::new(Trickle { file: f, at: from as usize, hold: self.hold, gate: self.gate.clone() }) })
+        Ok(Body { start: from, len: None, reader: Box::new(Trickle { file: f, at: from as usize, hold: self.hold, gate: self.gate.clone(), clock: self.clock.clone() }) })
     }
 }
 
@@ -2845,14 +2880,14 @@ fn unsized_rig(d: &Path, secs: u32, fake: Option<Fake>, settings: Settings) -> O
     let (a, b) = (mp3(d, "a", secs, 440), mp3(d, "b", secs, 660));
     let gate = Arc::new(common::Gate::default());
     let hold = a.len() * 9 / 10;
-    let server = Arc::new(Unsized { files: vec![("a".into(), Arc::new(a)), ("b".into(), Arc::new(b))], hold, gate: gate.clone() });
+    let clock = Virtual::default();
+    let server = Arc::new(Unsized { files: vec![("a".into(), Arc::new(a)), ("b".into(), Arc::new(b))], hold, gate: gate.clone(), clock: clock.clone() });
     let songs = vec![("a".to_string(), "mp3".to_string(), secs as i64 * 1000), ("b".to_string(), "mp3".to_string(), secs as i64 * 1000)];
     let queue = SharedQueue::default();
     queue.0.lock().set(songs.iter().map(|s| s.0.clone()).map(ItemKey::own).collect(), Some(0), false, 0);
     let card = Card::new();
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
-    let clock = Virtual::default();
     if let Some(f) = &fake {
         f.0.lock().clock = Some(clock.clone());
         card.pull.lock().chip = Some(f.clone());

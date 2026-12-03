@@ -3,7 +3,7 @@
 
 use nori_core::ItemKey;
 use std::sync::{mpsc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use nori_core::remote::{Announcement, Discovery, Playing, Remote, RemoteMe, RemotePlayer, RemoteShown};
 use nori_core::settings::ServerKind;
@@ -11,6 +11,7 @@ use nori_core::settings_store::Settings;
 use nori_engine::testing::Virtual;
 use nori_remote::wire::DeviceKind;
 
+use super::patient::Patient;
 use super::test_card::Card;
 use super::*;
 use crate::player::Playback;
@@ -60,7 +61,7 @@ fn phone(dir: &Path) -> (Arc<Remote>, Announcement) {
     let core = Core::new(path, profile.id.clone(), Arc::new(nori_core::queue::Session::new(settings.clone()))).unwrap();
     core.use_kinds(kinds(dir, settings));
     core.configure_profile(profile.clone()).unwrap();
-    let client = Client::new(core, nori_http::Http::new(), Default::default());
+    let client = Client::new(core, Patient::new(), Default::default());
     client.set_profile(nori_core::net_profile(&profile));
     client.session().register(vec![Song { id: "a".into(), title: "A".into(), duration: 200, ..Default::default() }]);
     client.session().set(vec![ItemKey::own("a")], Some(0), false, None);
@@ -93,7 +94,7 @@ fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
         }
     });
     let profile = SavedServer { id: "mac".into(), kind: plugin(), ..Default::default() };
-    let open = Open { kinds: kinds(mac_dir.path(), settings), discovery: Some(Arc::new(Announced::default())), out, ..test_open(queue, mac_dir.path(), profile, Box::new(Card::new())) };
+    let open = Open { http: Patient::new(), kinds: kinds(mac_dir.path(), settings), discovery: Some(Arc::new(Announced::default())), out, ..test_open(queue, mac_dir.path(), profile, Box::new(Card::new())) };
     let mac = Session::open_on(open, Virtual::default()).unwrap();
     let remote = mac.remote().expect("remote control is on");
     let mut code = nori_remote::lan::parse_pairing(&phone.pairing_link().unwrap()).unwrap();
@@ -101,7 +102,7 @@ fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
     nori_core::transport::block_on(remote.clone().pair(nori_remote::lan::pairing_link(&code))).unwrap();
     mac.in_sight(true);
     remote.lan_found("phone".into(), vec!["127.0.0.1".into()], door.port, door.txt);
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + nori_testdir::STUCK;
     while !matches!(mac.playback(), Playback::There(_)) {
         heard.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the Mac finds the phone playing");
     }

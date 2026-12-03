@@ -6,15 +6,14 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Duration;
 
 use nori_core::proxy::{ProxyLogin, SavedProxy};
 use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::transport::{block_on, FailureKind, Transport, TransportError};
 use nori_engine::{ByteSource, Cancel};
 use nori_http::Http;
+use nori_testdir::STUCK;
 
-const WAIT: Duration = Duration::from_secs(10);
 
 /// The host the in-test proxy cannot reach.
 const UNREACHABLE: &str = "unreachable.example";
@@ -171,8 +170,8 @@ fn api_requests_and_streams_go_through_the_proxy() {
     let mut song = String::new();
     http.open_part("http://music.example:4533/rest/stream", None, 0, 10, &Cancel::new()).unwrap().reader.read_to_string(&mut song).unwrap();
     assert_eq!(song, "GET /rest/stream HTTP/1.1");
-    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("music.example:80", "GET /rest/ping HTTP/1.1"));
-    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("music.example:4533", "GET /rest/stream HTTP/1.1"));
+    assert_eq!(heard.recv_timeout(STUCK).unwrap(), carried("music.example:80", "GET /rest/ping HTTP/1.1"));
+    assert_eq!(heard.recv_timeout(STUCK).unwrap(), carried("music.example:4533", "GET /rest/stream HTTP/1.1"));
 }
 
 /// The proxy is signed in to when it asks, with the profile's login; a login it refuses, or none,
@@ -189,7 +188,7 @@ fn the_proxy_is_signed_in_to_when_it_asks() {
         let (port, heard) = proxy(asked);
         let got = get(&Http::for_profile(&profile(port, given), std::path::Path::new("")), "http://music.example/rest/ping");
         let case = format!("asked {asked:?}, given {given:?}");
-        match heard.recv_timeout(WAIT).unwrap() {
+        match heard.recv_timeout(STUCK).unwrap() {
             Heard::Carried { login, .. } if carried => {
                 assert_eq!(got.unwrap(), "GET /rest/ping HTTP/1.1", "{case}");
                 assert_eq!(login, asked.map(|(u, p)| (u.to_string(), p.to_string())), "{case}");
@@ -203,7 +202,8 @@ fn the_proxy_is_signed_in_to_when_it_asks() {
 /// A proxy that is down fails the request, saying so: nothing goes around it to the server.
 #[test]
 fn a_proxy_that_is_down_is_not_gone_around() {
-    let down = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // The discard port: below the ports handed out to listeners, and no test listens there.
+    let down = 9;
     assert_eq!(failure(get(&Http::for_profile(&profile(down, None), std::path::Path::new("")), "http://music.example/rest/ping")), FailureKind::ProxyUnreachable);
 }
 
@@ -212,7 +212,7 @@ fn a_proxy_that_is_down_is_not_gone_around() {
 fn a_server_the_proxy_cannot_reach_says_so() {
     let (port, heard) = proxy(None);
     assert_eq!(failure(get(&Http::for_profile(&profile(port, None), std::path::Path::new("")), &format!("http://{UNREACHABLE}/rest/ping"))), FailureKind::ProxyNoRoute);
-    assert_eq!(heard.recv_timeout(WAIT).unwrap(), Heard::NotReached);
+    assert_eq!(heard.recv_timeout(STUCK).unwrap(), Heard::NotReached);
 }
 
 /// A local address, or `localhost`, is reached directly, since a proxy elsewhere cannot reach the
@@ -227,7 +227,7 @@ fn local_destinations_are_reached_directly() {
     }
     for (url, to) in [("http://music.example/rest/ping", "music.example:80"), ("http://203.0.113.5:4533/rest/ping", "203.0.113.5:4533")] {
         assert_eq!(get(&http, url).unwrap(), "GET /rest/ping HTTP/1.1", "{url}");
-        assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried(to, "GET /rest/ping HTTP/1.1"));
+        assert_eq!(heard.recv_timeout(STUCK).unwrap(), carried(to, "GET /rest/ping HTTP/1.1"));
     }
     assert!(heard.try_recv().is_err(), "a local destination went through the proxy");
 }
@@ -247,7 +247,7 @@ fn a_jam_guest_goes_through_the_joining_profiles_proxy() {
     let pass = nori_core::remote::JamPass { url: "http://relay.example".into(), api_key: "k".into(), kind: Default::default() };
     let guest = nori_core::remote::jam_profile(pass, Some(profile(port, None)), "guest".into(), "Jam".into());
     assert_eq!(get(&Http::for_profile(&guest, std::path::Path::new("")), "http://relay.example/rest/ping").unwrap(), "GET /rest/ping HTTP/1.1");
-    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("relay.example:80", "GET /rest/ping HTTP/1.1"));
+    assert_eq!(heard.recv_timeout(STUCK).unwrap(), carried("relay.example:80", "GET /rest/ping HTTP/1.1"));
 }
 
 /// In a group, a member's server is reached through that member's proxy, by the API and a song, and
@@ -267,8 +267,8 @@ fn a_groups_member_goes_through_its_own_proxy() {
     assert_eq!(get(&http, &format!("{}/rest/ping", b.url)).unwrap(), "GET /rest/ping HTTP/1.1");
     assert_eq!(get(&http.member("a").unwrap(), "http://lyrics.example/api/get").unwrap(), "GET /api/get HTTP/1.1");
     assert!(get(&http, "http://lyrics.example/api/get").is_err(), "looked up here, a reserved name is no one's");
-    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("a.example:4533", "GET /rest/ping HTTP/1.1"));
-    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("a.example:4533", "GET /rest/stream?id=1 HTTP/1.1"));
-    assert_eq!(heard.recv_timeout(WAIT).unwrap(), carried("lyrics.example:80", "GET /api/get HTTP/1.1"));
+    assert_eq!(heard.recv_timeout(STUCK).unwrap(), carried("a.example:4533", "GET /rest/ping HTTP/1.1"));
+    assert_eq!(heard.recv_timeout(STUCK).unwrap(), carried("a.example:4533", "GET /rest/stream?id=1 HTTP/1.1"));
+    assert_eq!(heard.recv_timeout(STUCK).unwrap(), carried("lyrics.example:80", "GET /api/get HTTP/1.1"));
     assert!(heard.try_recv().is_err(), "b's server and the group's own door went around the proxy");
 }

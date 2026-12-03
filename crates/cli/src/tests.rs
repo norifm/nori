@@ -98,10 +98,18 @@ pub(crate) fn draw(a: &mut App, w: u16, h: u16) -> String {
     draw_with(a, w, h, None)
 }
 
+/// The instant every test draws and clicks at, so a draw shows the place the test set.
+pub(crate) fn moment() -> Instant {
+    thread_local! {
+        static AT: Instant = Instant::now();
+    }
+    AT.with(|at| *at)
+}
+
 fn draw_with(a: &mut App, w: u16, h: u16, art: Option<&mut crate::art::Art>) -> String {
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
-    t.draw(|f| crate::ui::draw(f, a, art)).unwrap();
-    a.drew(std::time::Instant::now());
+    t.draw(|f| crate::ui::draw(f, a, art, moment())).unwrap();
+    a.drew(moment());
     let buf = t.backend().buffer();
     LAST.with(|l| *l.borrow_mut() = Some(buf.clone()));
     let mut out = String::new();
@@ -202,8 +210,8 @@ fn downloads_open_saved_album_tracks() {
 
 fn click(a: &mut App, x: u16, y: u16) {
     let m = |kind| MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE };
-    a.handle(Msg::Mouse(m(MouseEventKind::Down(MouseButton::Left))));
-    a.handle(Msg::Mouse(m(MouseEventKind::Up(MouseButton::Left))));
+    a.handle(Msg::Mouse(m(MouseEventKind::Down(MouseButton::Left)), moment()));
+    a.handle(Msg::Mouse(m(MouseEventKind::Up(MouseButton::Left)), moment()));
 }
 
 /// Whether the seal of `button`, as last drawn, is filled: the symbol on the accent.
@@ -539,7 +547,7 @@ fn album_list_keys_and_clicks() {
     let list = hit_rect(&a, Hit::List(ListRef::Albums));
     let at = a.library.albums_sel.at;
     let wheel = MouseEvent { kind: MouseEventKind::ScrollDown, column: list.x + 1, row: list.y + 1, modifiers: KeyModifiers::NONE };
-    a.handle(Msg::Mouse(wheel));
+    a.handle(Msg::Mouse(wheel, moment()));
     assert_eq!(a.library.albums_sel.at, at + 3);
     // The sections are clicked, and ] goes to the next.
     let r = hit_rect(&a, Hit::Tab(View::Songs));
@@ -737,13 +745,13 @@ fn mouse() {
     let mut a = app();
     a.song = Some(song("1", "One", 200));
     a.now.state = State::Playing;
-    a.now.at = Instant::now();
+    a.now.at = moment();
     let s = draw(&mut a, 160, 30);
     assert!(s.contains("One") && s.contains("3:20"), "{s}");
     dump("player", &s);
     let bar = hit_rect(&a, Hit::Seek);
     let at = |share: f32| bar.x + ((bar.width - 1) as f32 * share) as u16;
-    let m = |kind, x| Msg::Mouse(MouseEvent { kind, column: x, row: bar.y, modifiers: KeyModifiers::NONE });
+    let m = |kind, x| Msg::Mouse(MouseEvent { kind, column: x, row: bar.y, modifiers: KeyModifiers::NONE }, moment());
     a.handle(m(MouseEventKind::Down(MouseButton::Left), at(0.25)));
     a.handle(m(MouseEventKind::Drag(MouseButton::Left), at(0.5)));
     assert!(matches!(a.drag, Some(crate::app::Drag::Seek(s)) if (s - 0.5).abs() < 0.02), "the bar follows the drag");
@@ -1125,7 +1133,7 @@ fn equalizer_screen() {
     // A band's point dragged to the top of the curve is at the top of the range; it stays at its frequency.
     draw(&mut a, 160, 44);
     let point = hit_rect(&a, Hit::Row(ListRef::Eq, first + 3));
-    let m = |kind, x, y| Msg::Mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
+    let m = |kind, x, y| Msg::Mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE }, moment());
     a.handle(m(MouseEventKind::Down(MouseButton::Left), point.x + 1, point.y));
     assert_eq!(a.eq_sel.at, first + 3, "pressed, the point is chosen");
     a.handle(m(MouseEventKind::Drag(MouseButton::Left), point.x + 30, a.eq_plot.y));
@@ -1193,16 +1201,17 @@ fn seeking() {
     let mut a = app();
     a.go(View::Songs);
     a.song = Some(song("1", "One", 200));
-    let now = Instant::now();
-    a.now = crate::app::Now { state: State::Playing, position_ms: 10_000, at: now, ..Default::default() };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 10_000, at: moment() - Duration::from_secs(5), ..Default::default() };
     // A click in the middle of the seek bar.
     draw(&mut a, 160, 30);
     let bar = hit_rect(&a, Hit::Seek);
     click(&mut a, bar.x + bar.width / 2, bar.y);
-    assert!(matches!(a.cmds.last(), Some(Cmd::Seek(ms)) if (ms - 100_000).abs() < 3_000));
-    assert!((a.now.position(Instant::now()) - 100_000).abs() < 3_000, "shown at once: {}", a.now.position(Instant::now()));
-    a.follow_now(crate::app::Now { state: State::Playing, position_ms: 120_000, at: Instant::now(), ..Default::default() });
-    assert!((a.now.position(Instant::now()) - 120_000).abs() < 500);
+    let Some(&Cmd::Seek(ms)) = a.cmds.last() else { panic!("{:?}", a.cmds) };
+    assert!((ms - 100_000).abs() < 3_000, "the middle of the bar: {ms}");
+    assert_eq!((a.now.position_ms, a.now.at), (ms, moment()), "shown at once, from the click");
+    let later = moment() + Duration::from_secs(1);
+    a.follow_now(crate::app::Now { state: State::Playing, position_ms: 120_000, at: later, ..Default::default() });
+    assert_eq!(a.now.position(later), 120_000);
 
     // Seek bounds.
     let mut a = app();
@@ -1487,7 +1496,7 @@ fn buttons() {
     // Play button follows state.
     let mut t = Terminal::new(TestBackend::new(100, 20)).unwrap();
     let mut frame = |a: &mut App| {
-        t.draw(|f| crate::ui::draw(f, a, None)).unwrap();
+        t.draw(|f| crate::ui::draw(f, a, None, moment())).unwrap();
         a.dirty = false;
         let buf = t.backend().buffer();
         (0..buf.area.height).map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect::<String>()
@@ -1527,7 +1536,7 @@ fn covers_sent_once() {
         // What the terminal is sent in a frame: ratatui's diff, as written to it.
         fn sent(t: &mut Terminal<TestBackend>, a: &mut App, art: &mut crate::art::Art) -> usize {
             let before = t.backend().buffer().clone();
-            t.draw(|f| crate::ui::draw(f, a, Some(art))).unwrap();
+            t.draw(|f| crate::ui::draw(f, a, Some(art), moment())).unwrap();
             let after = t.backend().buffer();
             before.diff(after).into_iter().filter(|(_, _, c)| c.symbol().starts_with('\x1b')).count()
         }
@@ -1704,16 +1713,20 @@ fn idle() {
     let mut a = app();
     let start = Instant::now() - Duration::from_secs(5);
     a.now = crate::app::Now { state: State::Playing, position_ms: 10_000, at: start, ..Default::default() };
+    let before = Instant::now();
     a.handle(Msg::Engine(nori_engine::Event::State(State::Paused)));
-    let at = a.now.position(Instant::now());
-    assert!((14_900..16_000).contains(&at), "stopped about 15 s in, not back at 10 s: {at}");
+    let after = Instant::now();
+    let at = a.now.position(after);
+    // Where it played to by the time it paused, read on either side of the pause.
+    let ran = |t: Instant| 10_000 + t.duration_since(start).as_millis() as i64;
+    assert!((ran(before) - 1..=ran(after) + 1).contains(&at), "stopped about 15 s in, not back at 10 s: {at}");
     assert_eq!(a.now.position(Instant::now() + Duration::from_secs(60)), at, "paused: the clock stands, a minute on too");
 }
 
 #[test]
 fn clock_wakes_only_where_drawn() {
     let mut a = app();
-    let now = Instant::now();
+    let now = moment();
     a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
     a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 200, ..Default::default() });
     // Home is still read: past the quick-load time its placeholders are drawn, and nothing more wakes for them.
@@ -1770,7 +1783,7 @@ fn terminal_replies() {
     keys.push(k('\\', KeyModifiers::ALT));
     keys.push(k('n', KeyModifiers::NONE));
     for key in keys {
-        if !r.swallows(&key) {
+        if !r.swallows(&key, moment()) {
             taken.push(key.code);
         }
     }
@@ -1900,7 +1913,7 @@ fn seek_bar_marks_the_mix_out() {
     let mut a = app();
     a.heard(Some(song("s1", "First", 40)));
     let mix_out = Some(nori_engine::MixSpan { start_ms: 30_000, length_ms: 10_000 });
-    a.now = crate::app::Now { state: State::Playing, position_ms: 10_000, at: Instant::now(), mix_out, ..Default::default() };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 10_000, at: moment(), mix_out, ..Default::default() };
     draw(&mut a, 160, 30);
     let r = a.seek_rect;
     let buf = LAST.with(|l| l.borrow().clone()).unwrap();
@@ -1917,7 +1930,7 @@ fn another_device_playing_shows_in_the_player_bar() {
     a.devices.on = true;
     a.devices.active = Some(("desk".into(), "Desk".into()));
     a.heard(Some(song("s1", "First", 200)));
-    a.now = crate::app::Now { state: State::Playing, position_ms: 61_000, at: Instant::now(), ..Default::default() };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 61_000, at: moment(), ..Default::default() };
     a.volume = 0.4;
     // The device shows the song unstarred, though this session marked it.
     star(&mut a, nori_core::client::Starrable::Song, nori_core::ItemKey::own("s1"), true);
@@ -2058,7 +2071,7 @@ fn the_invite_code_scans_from_the_screen() {
     let mut a = app();
     a.overlay = Some(Overlay::Invite { link: link.clone() });
     let mut t = Terminal::new(TestBackend::new(120, 40)).unwrap();
-    t.draw(|f| crate::ui::draw(f, &mut a, None)).unwrap();
+    t.draw(|f| crate::ui::draw(f, &mut a, None, moment())).unwrap();
     let buf = t.backend().buffer().clone();
     let s: String = (0..buf.area.height).map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect();
     dump("invite", &s);
@@ -2321,7 +2334,7 @@ fn the_main_screens() {
         in_use(&mut a, "music.example");
         a.heard(Some(tracks[1].clone()));
         a.queue = Some(nori_core::playlist::PlaylistView { songs: tracks.clone(), len: 5, list_rev: 1, order: (0..5).collect(), queued: vec![], index: 1, shuffle: false, repeat: 0, bridging: false, rev: 1 });
-        a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: Instant::now(), fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
+        a.now = crate::app::Now { state: State::Playing, position_ms: 95_000, at: moment(), fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
         for (name, s) in screens(&mut a, w, h, mode) {
             let want = match name {
                 "home" => "Kind of Blue",
@@ -3517,7 +3530,7 @@ fn the_first_screen_opens_the_plugins() {
     let s = draw(&mut a, 100, 40);
     assert!(s.contains("Plugins ›") && s.contains("p plugins") && !s.contains(crate::text::WELCOME_TITLE), "adding another profile chooses plainly:\n{s}");
     let r = hit_rect(&a, Hit::Button(Button::LoginPlugins));
-    a.handle(Msg::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: r.x, row: r.y, modifiers: KeyModifiers::NONE }));
+    a.handle(Msg::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: r.x, row: r.y, modifiers: KeyModifiers::NONE }, moment()));
     assert_eq!(a.view, View::Settings);
     assert!(a.cmds.contains(&Cmd::Plugin(crate::app::PluginCmd::Read)));
     let s = draw(&mut a, 140, 40);

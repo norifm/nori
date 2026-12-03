@@ -14,9 +14,8 @@ pub trait Clock: Clone + Send + 'static {
     fn now_us(&self) -> i64 {
         self.now_ms() * 1000
     }
-    /// Sleeps until unparked or `ms` passed (`None`: until unparked). `waiting` says whether the engine
-    /// awaits a song's bytes; a test clock holds time still then, as if the network were instant.
-    fn sleep(&self, ms: Option<u64>, waiting: impl FnOnce() -> bool);
+    /// Sleeps until unparked or `ms` passed (`None`: until unparked).
+    fn sleep(&self, ms: Option<u64>);
     /// The thread woke and is about to take its commands.
     fn woke(&self) {}
     /// Wakes `engine` for a command or a song's bytes; called on the waker's thread.
@@ -67,7 +66,7 @@ impl Clock for Monotonic {
     }
 
     #[inline]
-    fn sleep(&self, ms: Option<u64>, _waiting: impl FnOnce() -> bool) {
+    fn sleep(&self, ms: Option<u64>) {
         match ms {
             Some(ms) => std::thread::park_timeout(Duration::from_millis(ms)),
             None => std::thread::park(),

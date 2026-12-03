@@ -37,7 +37,7 @@ fn a_plugins_code_is_shown_and_its_check_signs_in() {
     let tasks = Arc::new(nori_tasks::Native::simulated("code", 0).unwrap());
     let (tx, heard) = mpsc::channel();
     let _code = CodeSignIn::with_tasks(client, Arc::new(Heard(Mutex::new(tx))), tasks.clone());
-    let next = || heard.recv_timeout(Duration::from_secs(30)).expect("the plugin answered");
+    let next = || heard.recv_timeout(nori_testdir::STUCK).expect("the plugin answered");
     assert_eq!(next(), SignInEvent::CodeShown { code: SignInCode { code: "TEST-1".into(), url: "https://allowed.example/activate/TEST-1".into() } });
     tasks.settle();
     assert_eq!(tasks.waits(), [Duration::from_secs(2)], "checked at the plugin's pace");

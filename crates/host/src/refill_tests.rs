@@ -57,7 +57,8 @@ fn late_autofill_respects_playback_and_new_queues() {
         let time = Stepper::new(clock.clone(), card.pull.clone());
         let (url, asked) = holding_server();
         let profile = SavedServer { id: "test".into(), url, user: "ann".into(), password: "pw".into(), ..Default::default() };
-        let s = Session::open_on(test_open(queue, dir.path(), profile, Box::new(card.clone())), clock).unwrap();
+        // The held request is answered by the test alone (`filled`), never by a timeout.
+        let s = Session::open_on(Open { http: super::patient::Patient::new(), ..test_open(queue, dir.path(), profile, Box::new(card.clone())) }, clock).unwrap();
         let songs: Vec<_> = ["a", "b", "c", "d"].into_iter().enumerate().map(|(i, id)| Song {
             id: id.into(), title: id.into(), duration: 1, suffix: "wav".into(), album_id: Some(if i < 2 { "album" } else { id }.into()), ..Default::default()
         }).collect();
@@ -72,7 +73,7 @@ fn late_autofill_respects_playback_and_new_queues() {
         s.play(songs[..2].to_vec(), 0, false, Some(PageOrigin::new(nori_core::OriginKind::Album, "album")));
         time.clock.settle();
         // The session's own request, which this test answers itself (`filled`) once the queue has moved on.
-        assert!(asked.recv_timeout(Duration::from_secs(60)).is_ok(), "the album begins its autofill request");
+        assert!(asked.recv_timeout(nori_testdir::STUCK).is_ok(), "the album begins its autofill request");
         let previous_end = s.core.session.playlist(|p| p.seqs()[1]);
         if action == "paused" {
             time.run(Duration::from_millis(1_200));
@@ -134,7 +135,10 @@ fn session_opening(dir: &nori_testdir::TempDir, url: &str, card: &Card, clock: V
     prefs.put(p);
     let queue = Arc::new(nori_core::queue::Session::new(prefs));
     let profile = SavedServer { id: "test".into(), url: url.into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
-    let s = Session::open_on(Open { kinds, ..test_open(queue, dir.path(), profile, Box::new(card.clone())) }, clock).unwrap();
+    let tasks = Arc::new(nori_tasks::Native::new("host-test").unwrap());
+    let s = Session::open_on(Open { kinds, tasks: tasks.clone(), ..test_open(queue, dir.path(), profile, Box::new(card.clone())) }, clock).unwrap();
+    // The opening's look at kept playlists is over before a test keeps one.
+    tasks.settle();
     let songs: Vec<Song> = ["a", "b", "c", "d"].into_iter().map(|id| Song { id: id.into(), title: id.into(), duration: 1, suffix: "wav".into(), album_id: Some("album".into()), ..Default::default() }).collect();
     s.core.download_queue(songs.clone()).unwrap();
     s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
@@ -172,7 +176,7 @@ fn media_keys_start_a_restored_queue_and_fill_at_its_end() {
     // Switched on only now: the songs arriving asked for nothing, so the press is what asks.
     s.setting("autoFill", "songs").expect("a setting");
     nori_mpris::Controls::next(&*s);
-    assert!(asked.recv_timeout(Duration::from_secs(60)).is_ok(), "next at the end asks for more songs");
+    assert!(asked.recv_timeout(nori_testdir::STUCK).is_ok(), "next at the end asks for more songs");
     s.close();
 }
 
@@ -344,7 +348,7 @@ fn a_radio_from_the_song_playing_keeps_it_playing() {
     s.play_later(Fetch::Radio("a".into(), None), false);
     // The answer comes on the network's own time, with the card's clock held.
     let core = s.core.clone();
-    assert!(!time.clock.hang_while(move || core.session.playlist(|p| p.len()) != 3, Duration::from_secs(10)).held(), "the radio is queued");
+    assert!(!time.clock.hang_while(move || core.session.playlist(|p| p.len()) != 3, nori_testdir::STUCK).held(), "the radio is queued");
     assert!(time.until(Duration::from_secs(10), || (card.last_second_hz() - 440.0).abs() <= 1.0), "b follows a");
     let heard = card.secs();
     s.close();

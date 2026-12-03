@@ -23,8 +23,8 @@ const RATE: u32 = 44_100;
 const SECS: u32 = 6;
 /// Concurrent requests the client allows per host.
 const SLOTS: usize = 6;
-/// Real time a hung request waits for cancellation: far past any test.
-const FOREVER: Duration = Duration::from_secs(300);
+/// A hung request waits for cancellation, or the test's end.
+const FOREVER: Duration = Duration::MAX;
 
 fn wav(hz: f64) -> Arc<Vec<u8>> {
     Arc::new(common::wav(RATE, &common::sine(RATE, hz, SECS as f64, 12_000.0)))
@@ -265,9 +265,10 @@ fn hung_songs_skipped() {
     let r = rig(Hang::Headers, 12, 3);
     r.skip_through_the_album();
     r.playlist_plays(1);
-    r.engine.next();
     let seen = r.events.lock().len();
-    assert!(r.time.until(Duration::from_secs(10), || r.heard_since(seen, "n2")), "next plays on: {}", r.state());
+    r.engine.next();
+    // Long before n1, a second in, runs out into n2 by itself.
+    assert!(r.time.until(Duration::from_secs(2), || r.heard_since(seen, "n2")), "next plays on: {}", r.state());
     r.album_let_go();
 
     // Stalled bodies skipped leave playlist playing.

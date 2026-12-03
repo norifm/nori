@@ -26,3 +26,5 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
+# A song's loader started with the patience it takes.
+nori-player = { path = "../player" }

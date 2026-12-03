@@ -4784,15 +4784,18 @@ mod tests {
     fn stop_returns_at_once_and_its_last_sends_go_after() {
         let (client, fake) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
         *fake.held.lock() = true;
-        let remote = Remote::new(client, RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None);
+        let sim = Arc::new(nori_tasks::Native::simulated("remote-test", 0).unwrap());
+        let remote = Remote::with_tasks(client, RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, sim.clone());
         remote.out(Out::send(Link::Relay, Outgoing { room: Some("room".into()), to: None, body: None, state: None }));
+        sim.settle();
+        // The send is held until the test lets it go: a stop that waited for it would never return.
         let (stopped, returned) = std::sync::mpsc::channel();
         let stopping = remote.clone();
         std::thread::spawn(move || {
             stopping.stop();
             let _ = stopped.send(());
         });
-        assert_eq!(returned.recv_timeout(Duration::from_secs(1)), Ok(()), "stop waited for a send to a slow server");
+        assert_eq!(returned.recv_timeout(nori_testdir::STUCK), Ok(()), "stop waited for a send to a slow server");
         let ended = || remote.sends.queue.lock().sender == Sending::Ended;
         assert!(!ended(), "the send is still under way");
         fake.release();
@@ -4804,7 +4807,8 @@ mod tests {
     #[test]
     fn stop_returns_while_a_task_starts_another() {
         let (client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
-        let remote = Remote::new(client, RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None);
+        let sim = Arc::new(nori_tasks::Native::simulated("remote-test", 0).unwrap());
+        let remote = Remote::with_tasks(client, RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, sim.clone());
         let late = remote.clone();
         let (started, running) = std::sync::mpsc::channel();
         remote.spawn(async move {
@@ -4819,14 +4823,15 @@ mod tests {
             }
             late.spawn(async {});
         });
-        running.recv_timeout(Duration::from_secs(10)).unwrap();
+        sim.settle();
+        assert!(running.try_recv().is_ok(), "the task waits for stop");
         let (sent, stopped) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             remote.clone().stop();
             remote.sent();
             let _ = sent.send(*remote.running.count.lock());
         });
-        assert_eq!(stopped.recv_timeout(Duration::from_secs(10)), Ok(0), "stop waited for a task waiting on it, or a task started after it");
+        assert_eq!(stopped.recv_timeout(nori_testdir::STUCK), Ok(0), "stop waited for a task waiting on it, or a task started after it");
     }
 
     #[test]

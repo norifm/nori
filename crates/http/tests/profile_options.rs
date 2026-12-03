@@ -9,15 +9,14 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
-use std::time::Duration;
 
 use nori_core::settings::{SavedServer, ServerKind};
 use nori_core::transport::{block_on, Transport};
 use nori_engine::ByteSource;
 use nori_http::Http;
+use nori_testdir::STUCK;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
-const WAIT: Duration = Duration::from_secs(10);
 const SERVER_CERT: &[u8] = include_bytes!("data/proxy-cert.der");
 const SERVER_KEY: &[u8] = include_bytes!("data/proxy-key.der");
 const CLIENT_CA: &[u8] = include_bytes!("../../cert/tests/data/client-ca.der");
@@ -149,10 +148,10 @@ fn headers_go_to_the_server_only() {
     get(&http, &format!("{other}/api/get")).unwrap();
     opened(&http, &format!("{other}/song.mp3")).unwrap();
     for heard in [&at_first, &at_second] {
-        assert_eq!(heard.recv_timeout(WAIT).unwrap().headers.get("x-token").map(String::as_str), Some("t0ken"));
+        assert_eq!(heard.recv_timeout(STUCK).unwrap().headers.get("x-token").map(String::as_str), Some("t0ken"));
     }
     for _ in 0..2 {
-        assert_eq!(at_other.recv_timeout(WAIT).unwrap().headers.get("x-token"), None, "a third party gets none");
+        assert_eq!(at_other.recv_timeout(STUCK).unwrap().headers.get("x-token"), None, "a third party gets none");
     }
 }
 
@@ -170,11 +169,11 @@ fn a_redirect_takes_the_headers_only_to_the_server() {
     assert_eq!(opened(&http, &format!("{first}/rest/stream")).as_deref(), Ok("c"));
     assert_eq!(get(&http, &format!("{third_party}/rest/ping")).as_deref(), Ok("b"));
     for _ in 0..2 {
-        assert_eq!(at_first.recv_timeout(WAIT).unwrap().headers.get("x-token").map(String::as_str), Some("t0ken"));
-        assert_eq!(at_other.recv_timeout(WAIT).unwrap().headers.get("x-token"), None, "redirected away, none");
+        assert_eq!(at_first.recv_timeout(STUCK).unwrap().headers.get("x-token").map(String::as_str), Some("t0ken"));
+        assert_eq!(at_other.recv_timeout(STUCK).unwrap().headers.get("x-token"), None, "redirected away, none");
     }
-    assert_eq!(at_third_party.recv_timeout(WAIT).unwrap().headers.get("x-token"), None);
-    assert_eq!(at_second.recv_timeout(WAIT).unwrap().headers.get("x-token").map(String::as_str), Some("t0ken"), "redirected to the server, carried");
+    assert_eq!(at_third_party.recv_timeout(STUCK).unwrap().headers.get("x-token"), None);
+    assert_eq!(at_second.recv_timeout(STUCK).unwrap().headers.get("x-token").map(String::as_str), Some("t0ken"), "redirected to the server, carried");
 }
 
 /// A self-signed certificate is refused unless the profile accepts one, and then only its server's.
@@ -200,9 +199,9 @@ fn a_client_certificate_is_sent_to_its_server() {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cert/tests/data/client-aes.p12");
     let with = nori_core::cert::import_client_cert_file(data.path(), base.clone(), &from, "secret".into()).unwrap();
     assert_eq!(get(&Http::for_profile(&with, data.path()), &format!("{server}/rest/ping")).as_deref(), Ok("hello"));
-    assert_eq!(seen.recv_timeout(WAIT).unwrap().as_deref(), Some(CLIENT_CERT));
+    assert_eq!(seen.recv_timeout(STUCK).unwrap().as_deref(), Some(CLIENT_CERT));
     assert!(get(&Http::for_profile(&base, data.path()), &format!("{server}/rest/ping")).is_err());
-    assert_eq!(seen.recv_timeout(WAIT).unwrap(), None);
+    assert_eq!(seen.recv_timeout(STUCK).unwrap(), None);
 }
 
 /// A group's members reach their servers each with their own headers, by the core's requests (the API,
@@ -225,7 +224,7 @@ fn a_groups_members_send_their_own_headers() {
             assert_eq!(opened(&http, &format!("{server}/rest/stream?id=1")).as_deref(), Ok(answer), "{door}: {answer}'s song");
         }
         assert_eq!(get(&http, &format!("{other}/api/get")).as_deref(), Ok("c"));
-        assert_eq!(at_other.recv_timeout(WAIT).unwrap().headers.get("x-token"), None, "{door}: a third party gets none");
+        assert_eq!(at_other.recv_timeout(STUCK).unwrap().headers.get("x-token"), None, "{door}: a third party gets none");
     }
 }
 
@@ -247,7 +246,7 @@ fn members_at_one_address_each_send_their_own_through_their_door() {
     ];
     for (door, path, sent) in asks {
         get(&door, &format!("{address}{path}")).unwrap();
-        assert_eq!(heard.recv_timeout(WAIT).unwrap().headers.get("x-token").map(String::as_str), Some(sent), "{path}");
+        assert_eq!(heard.recv_timeout(STUCK).unwrap().headers.get("x-token").map(String::as_str), Some(sent), "{path}");
     }
 }
 
@@ -263,9 +262,9 @@ fn a_groups_members_use_their_own_tls() {
     let b = SavedServer { id: "b".into(), allow_self_signed: true, ..profile(&plain, "") };
     let http = Http::in_use(&group(&["a", "b"]), &[a, b], data.path());
     assert_eq!(get(&http, &format!("{asking}/rest/ping")).as_deref(), Ok("hello"));
-    assert_eq!(seen_asking.recv_timeout(WAIT).unwrap().as_deref(), Some(CLIENT_CERT));
+    assert_eq!(seen_asking.recv_timeout(STUCK).unwrap().as_deref(), Some(CLIENT_CERT));
     assert_eq!(opened(&http, &format!("{plain}/rest/stream?id=1")).as_deref(), Ok("hello"));
-    assert_eq!(seen_plain.recv_timeout(WAIT).unwrap(), None);
+    assert_eq!(seen_plain.recv_timeout(STUCK).unwrap(), None);
 }
 
 /// The core's sign-in check over this transport: a first address that does not answer gives way to the
@@ -273,20 +272,21 @@ fn a_groups_members_use_their_own_tls() {
 /// in to the legacy way.
 #[test]
 fn the_core_signs_in_through_it() {
-    let dead = format!("http://127.0.0.1:{}", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+    // The discard port: below the ports handed out to listeners, and no test listens there.
+    let dead = "http://127.0.0.1:9".to_string();
     let (live, heard) = server(|_| OK.into());
     let http: Arc<dyn Transport> = Http::for_profile(&profile(&dead, &live), Path::new(""));
     let config = |api_key: Option<&str>| nori_core::ServerConfig { url: dead.clone(), user: "ann".into(), password: "pw".into(), api_key: api_key.map(str::to_string), legacy_auth: false };
     assert!(!block_on(nori_core::providers::login_check(http.clone(), config(None), live.clone())).unwrap());
-    assert!(heard.recv_timeout(WAIT).unwrap().line.contains("u=ann&t="), "by the second address, with a token");
+    assert!(heard.recv_timeout(STUCK).unwrap().line.contains("u=ann&t="), "by the second address, with a token");
     block_on(nori_core::providers::login_check(http, config(Some("k3y")), live.clone())).unwrap();
-    let line = heard.recv_timeout(WAIT).unwrap().line;
+    let line = heard.recv_timeout(STUCK).unwrap().line;
     assert!(line.contains("apiKey=k3y") && !line.contains("u=ann"), "{line}");
 
     let (old, heard) = server(|line| if line.contains("&t=") { r#"{"subsonic-response":{"status":"failed","error":{"code":41,"message":"token auth not supported"}}}"#.into() } else { OK.into() });
     let http: Arc<dyn Transport> = Http::for_profile(&profile(&old, ""), Path::new(""));
     let legacy = nori_core::ServerConfig { url: old.clone(), ..config(None) };
     assert!(block_on(nori_core::providers::login_check(http, legacy, String::new())).unwrap(), "kept as legacy");
-    heard.recv_timeout(WAIT).unwrap();
-    assert!(heard.recv_timeout(WAIT).unwrap().line.contains("u=ann&p=enc:7077"), "the password, hex-encoded");
+    heard.recv_timeout(STUCK).unwrap();
+    assert!(heard.recv_timeout(STUCK).unwrap().line.contains("u=ann&p=enc:7077"), "the password, hex-encoded");
 }

@@ -7589,6 +7589,21 @@ pub(crate) mod tests {
         assert_eq!(rows.iter().map(|r| r.button.to_string()).collect::<Vec<_>>(), ["", "0.5"], "the slider's value at its end");
     }
 
+    /// The target of the request `stream` sends, read once its whole head is in; empty when the stream
+    /// ends before.
+    fn request_target(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read as _;
+        let mut head = Vec::new();
+        let mut b = [0u8];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut b).ok() != Some(1) {
+                return String::new();
+            }
+            head.push(b[0]);
+        }
+        String::from_utf8_lossy(&head).lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("").to_string()
+    }
+
     fn dressed() -> crate::look::Look {
         crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), true, crate::look::Today { month: 10, day: 19, southern: false })
     }
@@ -8023,9 +8038,8 @@ pub(crate) mod tests {
     #[test]
     fn music_folder_toggles_work_end_to_end_in_settings() {
         use i_slint_backend_testing::ElementHandle;
-        use std::io::{Read as _, Write as _};
+        use std::io::Write as _;
         use std::net::TcpListener;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Mutex;
 
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -8034,22 +8048,12 @@ pub(crate) mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (stop_srv, seen_srv) = (stop.clone(), seen.clone());
-        let srv = std::thread::spawn(move || {
-            while !stop_srv.load(Ordering::Relaxed) {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    std::thread::sleep(Duration::from_millis(5));
-                    continue;
-                };
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let target = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("").to_string();
+        let seen_srv = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let target = request_target(&mut stream);
                 seen_srv.lock().unwrap().push(target.clone());
                 let body = if target.contains("/rest/getMusicFolders") {
                     r#"{"subsonic-response":{"status":"ok","version":"1.16.1","musicFolders":{"musicFolder":[{"id":1,"name":"Music"},{"id":2,"name":"Other"}]}}}"#
@@ -8179,8 +8183,6 @@ pub(crate) mod tests {
         assert!(settings.current().unwrap().active_server().unwrap().music_folder_ids.is_empty());
 
         session.close();
-        stop.store(true, Ordering::Relaxed);
-        let _ = srv.join();
     }
 
     /// A long description wraps inside its row, whatever the row's kind: the row grows, and the next row
@@ -11667,15 +11669,13 @@ pub(crate) mod tests {
     /// refills the same way. The engine writes to a file: nothing is heard.
     #[test]
     fn shuffle_plays_random_songs_or_albums() {
-        use std::io::{Read as _, Write as _};
+        use std::io::Write as _;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let target = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+                let target = request_target(&mut stream);
                 let songs = |ids: &[&str]| ids.iter().map(|i| format!(r#"{{"id":"{i}","title":"{i}","isDir":false}}"#)).collect::<Vec<_>>().join(",");
                 let body = if target.contains("/rest/getRandomSongs") {
                     format!(r#"{{"subsonic-response":{{"status":"ok","randomSongs":{{"song":[{}]}}}}}}"#, songs(&["r1", "r2", "r3"]))

@@ -832,7 +832,9 @@ mod tests {
     }
 
     /// A server that answers a page's head and then stalls: the request fails on its stall wait, as
-    /// Android's read timeout fails it, rather than hold the page forever.
+    /// Android's read timeout fails it, rather than hold the page forever. The head waits the agent's
+    /// answer wait (30 s) and only the body's reads the stall, so a machine too slow to send the head
+    /// within that fails the same way, a timeout that hangs up.
     #[test]
     fn a_stalled_answer_times_out() {
         use std::io::{BufRead, BufReader, Write};
@@ -846,7 +848,8 @@ mod tests {
                     break;
                 }
             }
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{{\"subsonic").unwrap();
+            // The client may have given up on the head already.
+            let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{{\"subsonic");
             // Holds the rest until the client hangs up.
             while socket.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
             let _ = hung_up.send(());
@@ -854,9 +857,85 @@ mod tests {
         let http = Http { stall: Duration::from_millis(200), ..Arc::into_inner(Http::new()).unwrap() };
         let (answered, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || answered.send(nori_core::transport::block_on(http.get(url, 0))));
-        let answer = answer.recv_timeout(Duration::from_secs(10)).expect("an answer");
+        let answer = answer.recv_timeout(nori_testdir::STUCK).expect("an answer");
         assert!(matches!(answer, Err(TransportError::Failed { kind: FailureKind::Timeout, .. })), "{answer:?}");
-        heard.recv_timeout(Duration::from_secs(10)).unwrap();
+        heard.recv_timeout(nori_testdir::STUCK).expect("the client hung up");
+    }
+
+    /// A song let go while its request waits on a server that sends nothing more: letting go hangs up
+    /// at once, before the answer's head (`answers` false) and in the body's read. The agent waits for
+    /// an answer without end, and the loader's stall is longer than the test waits, so only letting go
+    /// can end the request.
+    #[test]
+    fn letting_a_song_go_ends_its_blocked_request_at_once() {
+        use nori_engine::{Loader, Waits};
+        use nori_testdir::STUCK;
+        use std::sync::mpsc::{channel, Sender};
+
+        /// Answers with a head (when `answers`) and no body bytes, says so, then holds until the client
+        /// hangs up and says that.
+        fn server(answers: bool, holding: Sender<()>, hung_up: Sender<()>) -> u16 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let (mut c, _) = listener.accept().unwrap();
+                head(&mut c);
+                if answers {
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
+                }
+                let _ = holding.send(());
+                while c.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+                let _ = hung_up.send(());
+            });
+            port
+        }
+
+        /// [`Http`] saying when the loader begins reading a body it opened.
+        struct Reading(Arc<Http>, Mutex<Sender<()>>);
+
+        struct Said(Box<dyn Read + Send>, Option<Sender<()>>);
+
+        impl Read for Said {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if let Some(to) = self.1.take() {
+                    let _ = to.send(());
+                }
+                self.0.read(buf)
+            }
+        }
+
+        impl ByteSource for Reading {
+            fn open(&self, url: &str, from: u64) -> Result<Body, OpenError> {
+                self.0.open(url, from)
+            }
+
+            fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
+                let mut body = self.0.open_cancellable(url, key, from, cancel)?;
+                body.reader = Box::new(Said(body.reader, Some(lock(&self.1).clone())));
+                Ok(body)
+            }
+        }
+
+        let config = Agent::config_builder().http_status_as_error(false).timeout_recv_response(None).build();
+        let agent = Agent::with_parts(config, ().chain(Sockets), DefaultResolver::default());
+        let http = Arc::new(Http { agents: Agents { plain: agent, server: None, proxy_error: None }, members: Arc::default(), stall: stall() });
+        /// The loader's window (min ms, max ms, .., .., byte cap): it reads ahead as soon as the body opens.
+        const AHEAD: [i64; 5] = [1_000, 4_000, 0, 0, 1 << 30];
+        for answers in [false, true] {
+            let (holding_to, holding) = channel();
+            let (hung_up_to, hung_up) = channel();
+            let (reading_to, reading) = channel();
+            let url = format!("http://127.0.0.1:{}/song", server(answers, holding_to, hung_up_to));
+            let waits = Waits { stall_ms: 10 * STUCK.as_millis() as u64, ..Waits::default() };
+            let source: Arc<dyn ByteSource> = Arc::new(Reading(http.clone(), Mutex::new(reading_to)));
+            let loader = Loader::start_within(&Arc::default(), source, url, AHEAD, Some(60_000), None, None, None, waits, nori_player::pipeline::Patience::Full);
+            assert_eq!(holding.recv_timeout(STUCK), Ok(()), "the server has the request");
+            if answers {
+                assert_eq!(reading.recv_timeout(STUCK), Ok(()), "the body's read begins");
+            }
+            drop(loader);
+            assert_eq!(hung_up.recv_timeout(STUCK), Ok(()), "answers: {answers}");
+        }
     }
 
     /// A connection at rest whose own address is no longer the one the server is reached from (the

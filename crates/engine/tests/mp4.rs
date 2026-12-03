@@ -6,20 +6,20 @@ use std::path::{Path, PathBuf};
 use std::io::{Cursor, Read};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use nori_engine::{Body, ByteSource, Cancel, Loader, OpenError};
-use parking_lot::{Condvar, Mutex};
+use nori_engine::{Body, ByteSource, Cancel, Clock, Fetching, Loader, OpenError};
+use parking_lot::Mutex;
 
 use nori_engine::demux::Demuxed;
 use nori_player::decode::{Codec, Decoder, Fault, Platform, PlatformAac, PlatformDecoder};
 use nori_player::pcm::Encoding;
-use nori_player::pipeline::Reading;
+use nori_player::pipeline::{Patience, Reading};
 
 const RATE: usize = 44_100;
 const FRAMES: usize = RATE * 3 + 317;
 
-use crate::common::ffmpeg;
+use crate::common::{ffmpeg, Virtual};
 
 fn run(args: &[&str]) {
     let ok = Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).status().is_ok_and(|s| s.success());
@@ -122,30 +122,31 @@ fn lagging_he_aac_ends_whole() {
     assert!(worst <= 4, "the same samples: {worst}");
 }
 
-/// Serves `song` with ranges. The first `holds` answers from before its last 128 KB send `each` bytes and
-/// then hold until called off, as a slow link would while the song opens.
+/// Serves `song` with ranges, on `clock`. The first `holds` answers from before its last 128 KB come a
+/// second after they were asked, send `each` bytes and then hold until called off, as a slow link would
+/// while the song opens.
 struct Holding {
     song: Vec<u8>,
     each: u64,
     holds: Mutex<u32>,
     asked: Mutex<Vec<u64>>,
+    clock: Virtual,
 }
 
 /// A body that stops at `stop` until `off` is set.
 struct Held {
     song: Cursor<Vec<u8>>,
     stop: u64,
-    off: Arc<(Mutex<bool>, Condvar)>,
+    off: Arc<Mutex<bool>>,
+    clock: Virtual,
 }
 
 impl Read for Held {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.song.position() >= self.stop {
-            let (off, cv) = &*self.off;
-            let mut off = off.lock();
-            while !*off {
-                cv.wait(&mut off);
-            }
+            let off = self.off.clone();
+            let hang = self.clock.hang_while(move || !*off.lock(), nori_testdir::STUCK);
+            assert!(!hang.held(), "the held request was never called off");
             return Err(std::io::Error::other("called off"));
         }
         let n = buf.len().min((self.stop - self.song.position()) as usize);
@@ -160,19 +161,19 @@ impl ByteSource for Holding {
 
     fn open_cancellable(&self, _: &str, _: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
         self.asked.lock().push(from);
-        let off = Arc::new((Mutex::new(false), Condvar::new()));
+        let off = Arc::new(Mutex::new(false));
         let o = off.clone();
-        cancel.on_cancel(move || {
-            *o.0.lock() = true;
-            o.1.notify_all();
-        });
+        cancel.on_cancel(move || *o.lock() = true);
         let mut song = Cursor::new(self.song.clone());
         song.set_position(from);
         let len = self.song.len() as u64;
         let mut holds = self.holds.lock();
         let stop = if *holds > 0 && from + (128 << 10) < len { from + self.each } else { len };
         *holds = holds.saturating_sub((stop < len) as u32);
-        Ok(Body { start: from, len: Some(self.song.len() as u64), reader: Box::new(Held { song, stop, off }) })
+        if stop < len {
+            self.clock.move_to(self.clock.now_ns() + 1_000_000_000);
+        }
+        Ok(Body { start: from, len: Some(self.song.len() as u64), reader: Box::new(Held { song, stop, off, clock: self.clock.clone() }) })
     }
 }
 
@@ -195,10 +196,13 @@ fn mp4_plays_before_it_is_whole() {
     let (m4a, reference) = made(&dir, frames);
     let reference = &reference[..frames * 2];
     // Its index (moov) is after the music, as ffmpeg writes it; the answers while it opens never get there.
-    let source = Arc::new(Holding { song: std::fs::read(&m4a).unwrap(), each: 16 << 10, holds: Mutex::new(1), asked: Mutex::default() });
-    let loader = Loader::start(source.clone(), "song".into(), [1_000, 4_000, 0, 0, 1 << 30], Some(20_000), None);
+    let clock = Virtual::default();
+    let source = Arc::new(Holding { song: std::fs::read(&m4a).unwrap(), each: 16 << 10, holds: Mutex::new(1), asked: Mutex::default(), clock: clock.clone() });
+    // On the test's clock, which only the server moves: nothing but the far seek ends the held request.
+    let fetching = Arc::new(Fetching::timed(clock.clone()));
+    let loader = Loader::start_within(&fetching, source.clone(), "song".into(), [1_000, 4_000, 0, 0, 1 << 30], Some(20_000), None, None, None, clock.waits(), Patience::Full);
     let mut d = Demuxed::load(loader, std::thread::current(), Some("m4a"), 0, Some(20_000), false, Encoding::Pcm16, Platform::default());
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + nori_testdir::STUCK;
     wait_ready(&mut d, until, || format!("opened with its index asked for where it is: {:?}", source.asked.lock()));
     let mut ours = Vec::new();
     while d.fill() {

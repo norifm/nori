@@ -1583,7 +1583,11 @@ impl Reading for Demuxed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{Body, ByteSource, OpenError};
+    use crate::source::{Body, ByteSource, Fetching, OpenError};
+    use crate::testing::Still;
+    use crate::Clock;
+    use nori_player::pipeline::Patience;
+    use nori_time::Instant;
     use parking_lot::Condvar;
 
     const MP3: &[u8] = include_bytes!("../../player/testdata/tone440.mp3");
@@ -1604,8 +1608,10 @@ mod tests {
 
     /// Waits for `d`'s opening, which wakes this thread.
     fn opened(d: &mut Demuxed) {
+        let until = Instant::now() + nori_testdir::STUCK;
         while !d.ready() {
-            std::thread::park();
+            assert!(Instant::now() < until, "never opened");
+            std::thread::park_timeout(until.saturating_duration_since(Instant::now()));
         }
     }
 
@@ -1622,7 +1628,8 @@ mod tests {
     #[test]
     fn opened_early_reads_as_file() {
         let gate = Arc::new(Gated::default());
-        let loader = Loader::start(gate.clone(), "tone".into(), [1_000, 4_000, 0, 0, 1 << 30], None, None);
+        // On a still clock: the request waits for the gate however long the machine takes to open it.
+        let loader = Loader::start_within(&Arc::new(Fetching::timed(Still)), gate.clone(), "tone".into(), [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, Still.waits(), Patience::Full);
         let arriving = Demuxed::load(loader.clone(), std::thread::current(), Some("mp3"), 0, None, false, Encoding::Pcm16, Platform::default());
         let mut packets = Demuxed::load_packets(loader.clone(), std::thread::current(), Some("mp3"), 0, None, false);
         // The bytes come once both openings wait for them.

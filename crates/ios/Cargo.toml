@@ -28,5 +28,7 @@ nori-testdir = { path = "../testdir" }
 nori-remote = { path = "../remote" }
 # The virtual clock the output's engine test runs on.
 nori-engine = { path = "../engine", features = ["core", "testing"] }
+# The session's engine on that clock.
+nori-host = { path = "../host", default-features = false, features = ["testing"] }
 nori-player = { path = "../player", features = ["synth"] }
 parking_lot = "0.12"

@@ -1786,7 +1786,8 @@ pub enum Button {
     CloseRepair,
 }
 
-/// Layout facts from the last frame: the full player's panel width, and whether a clock shows.
+/// Layout facts from the last frame: the full player's panel width, whether a clock shows, and the
+/// playhead it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shown {
     /// The panel's width inside its margins.
@@ -1797,11 +1798,13 @@ pub struct Shown {
     /// the quick-load time, so they are drawn.
     pub sketched: bool,
     pub sketch_due: bool,
+    /// Where the song is at the frame's time, ms.
+    pub position_ms: i64,
 }
 
 impl Default for Shown {
     fn default() -> Self {
-        Shown { panel_w: 37, clock: true, sketched: false, sketch_due: false }
+        Shown { panel_w: 37, clock: true, sketched: false, sketch_due: false, position_ms: 0 }
     }
 }
 
@@ -2390,7 +2393,7 @@ impl App {
     fn take(&mut self, msg: Msg) {
         match msg {
             Msg::Key(k) => self.key(k),
-            Msg::Mouse(m) => self.mouse_event(m),
+            Msg::Mouse(m, at) => self.mouse_event(m, at),
             Msg::Paste(text) => self.paste(&text),
             Msg::Resize => {}
             // Regaining focus redraws; the runner decides whether fully.
@@ -4254,13 +4257,13 @@ impl App {
         let Some(song) = &self.song else { return };
         let len = song.duration as i64 * 1000;
         let to = (self.now.position(now) + delta).clamp(0, (len - 1000).max(0));
-        self.sought(to);
+        self.sought(to, now);
     }
 
-    /// Seeks to `to`, shown at once (the engine's status says it from the seek on).
-    fn sought(&mut self, to: i64) {
+    /// Seeks to `to`, shown at once from `at` (the engine's status says it from the seek on).
+    fn sought(&mut self, to: i64, at: Instant) {
         self.now.position_ms = to;
-        self.now.at = Instant::now();
+        self.now.at = at;
         self.cmds.push(Cmd::Seek(to));
     }
 
@@ -5474,9 +5477,10 @@ impl App {
             Action::Bottom => self.lyrics_sel = Some(len.saturating_sub(1)),
             Action::Open if l.pick.lyrics.synced => {
                 let to = l.clock.tap(at);
+                let now = Instant::now();
                 self.lyrics_sel = None;
-                self.sought(to);
-                self.lyrics_wake = Some(Instant::now());
+                self.sought(to, now);
+                self.lyrics_wake = Some(now);
             }
             _ => {}
         }
@@ -5603,7 +5607,7 @@ impl App {
         self.hits.iter().rev().find(|(r, _)| r.contains(Position { x: col, y: row })).map(|(_, h)| *h)
     }
 
-    fn mouse_event(&mut self, m: MouseEvent) {
+    fn mouse_event(&mut self, m: MouseEvent, at: Instant) {
         if !self.mouse {
             self.dirty = false;
             return;
@@ -5614,8 +5618,8 @@ impl App {
                     self.dirty = false;
                     return;
                 };
-                let again = self.last_click.is_some_and(|(last, t)| last == h && t.elapsed() < Duration::from_millis(500));
-                self.last_click = Some((h, Instant::now()));
+                let again = self.last_click.is_some_and(|(last, t)| last == h && at.saturating_duration_since(t) < Duration::from_millis(500));
+                self.last_click = Some((h, at));
                 self.click(h, m.column, m.row, again);
             }
             MouseEventKind::Drag(MouseButton::Left) => match self.drag {
@@ -5625,7 +5629,7 @@ impl App {
                 None => self.dirty = false,
             },
             MouseEventKind::Up(MouseButton::Left) => match self.drag.take() {
-                Some(Drag::Seek(s)) => self.seek_share(s),
+                Some(Drag::Seek(s)) => self.seek_share(s, at),
                 Some(Drag::Volume | Drag::Band(_)) => {}
                 None => self.dirty = false,
             },
@@ -5647,10 +5651,10 @@ impl App {
         }
     }
 
-    fn seek_share(&mut self, share: f32) {
+    fn seek_share(&mut self, share: f32, at: Instant) {
         let Some(song) = &self.song else { return };
         let to = (song.duration as f32 * 1000.0 * share) as i64;
-        self.sought(to);
+        self.sought(to, at);
     }
 
     fn scroll(&mut self, l: ListRef, d: isize) {

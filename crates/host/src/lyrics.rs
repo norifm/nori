@@ -123,7 +123,6 @@ impl Handle {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use nori_core::settings::SavedServer;
 
@@ -146,7 +145,7 @@ mod tests {
         let s = Session::open(Open { offline: true, out, ..test_open(queue, dir.path(), profile, card) }).unwrap();
         assert_eq!(s.lyrics_heard(Some(ItemKey::own("a"))), LyricsNow::Looking { song: ItemKey::own("a") });
         s.lyrics_view(true);
-        let now = rx.recv_timeout(Duration::from_secs(10)).expect("the lookup ends");
+        let now = rx.recv_timeout(nori_testdir::STUCK).expect("the lookup ends");
         assert_eq!(now.song(), Some(&ItemKey::own("a")));
         assert!(!matches!(now, LyricsNow::Looking { .. }), "{now:?}");
         s.close();

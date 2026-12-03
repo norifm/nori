@@ -302,12 +302,14 @@ fn item_line(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool, tag
 
 // ---- the frame ----
 
+/// Draws the frame showing the app at `now`.
 #[allow(clippy::needless_option_as_deref)]
-pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>) {
+pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instant) {
     app.hits.clear();
     app.shown.clock = false;
     app.shown.sketched = false;
-    app.shown.sketch_due = app.sketch_from.is_some_and(|at| at.elapsed() >= crate::app::QUICK_LOAD);
+    app.shown.sketch_due = app.sketch_from.is_some_and(|at| now.saturating_duration_since(at) >= crate::app::QUICK_LOAD);
+    app.shown.position_ms = app.now.position(now);
     let area = f.area();
     let t = app.look;
     put(f, Block::default().style(t.ground()), area);
@@ -2263,7 +2265,7 @@ fn seek_line(f: &mut Frame, app: &mut App, t: &Theme, [a, track, b]: [Rect; 3]) 
     let len = app.song.as_ref().map_or(0, |s| s.duration as i64 * 1000);
     let pos = match app.drag {
         Some(crate::app::Drag::Seek(share)) => (share * len as f32) as i64,
-        _ => app.now.position(Instant::now()).clamp(0, len.max(0)),
+        _ => app.shown.position_ms.clamp(0, len.max(0)),
     };
     app.shown.clock = true;
     text(f, a, &format!("{:>5}", clock(pos)), t.dim());

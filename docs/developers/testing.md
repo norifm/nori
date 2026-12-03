@@ -109,9 +109,13 @@ Engine tests run on a clock that only the test moves:
 - Move time with the rig: `run`, `wait_for` and `until`. Never call `thread::sleep`.
 - Anything that wakes the engine outside a command goes through `Virtual::woke_engine`.
 - Assert on what the test card heard, not on the engine's status.
-- The clock stands still while the engine waits for bytes, up to `BYTES_WAIT` (2 s of real time)
-  without progress. An in-memory server acts as an instant network, however the threads are scheduled.
-- A server paced on the clock stops it at each time it waits for (`Virtual::wait_until`).
+- The clock stands still while the engine waits for bytes or a loader works, however long the machine
+  takes. An in-memory server acts as an instant network, however the threads are scheduled.
+- A fixture thread that waits tells the clock how: until a time (`Virtual::wait_until`), holding until
+  a time or a condition (`hold_until`), or until a condition, letting time move (`hang_while`,
+  `Gate::hold`). A wait the clock doesn't know about either stops it or lets it run past.
+- Wait for what must happen up to `nori_testdir::STUCK`. It only reports a hang. No test asserts on
+  real time elapsed.
 
 ### Keep the suite fast
 

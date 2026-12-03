@@ -1034,7 +1034,7 @@ where
     C: Clock,
 {
     let woken: Arc<dyn Fn() + Send + Sync> = Arc::from(woken);
-    let (told, wake) = (devices.clone(), woken.clone());
+    let (told, wake, wake_app) = (devices.clone(), woken.clone(), woken.clone());
     // Plugins' data comes from their own threads.
     let prepared: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         if told.send(Command::Prepared).is_ok() {
@@ -1049,6 +1049,8 @@ where
         }
     }));
     let songs = Sources::new(library, load_control(config.memory_mb), config.platform, clock.waits(), std::thread::current(), fetching);
+    let mut app = app;
+    app.wakes_with(wake_app);
     let player = Player::build(songs, queue, app, track);
     Worker::new(player, offload.map(Offload::new), rx, events, status, config, clock, prepared)
 }
@@ -1183,7 +1185,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         while let Some(wake) = self.step() {
             match wake {
                 Some(0) => continue,
-                w => self.clock.sleep(w.map(|ms| ms as u64), || self.waiting_for_bytes()),
+                w => self.clock.sleep(w.map(|ms| ms as u64)),
             }
         }
     }

@@ -155,6 +155,11 @@ def main():
             included_files = re.findall(r'include(?:_(?:bytes|str))?!\("([^"]+)"\)', text) + re.findall(r'#\[path\s*=\s*"([^"]+)"\]', text)
             for included in included_files:
                 path = (source.parent / included).resolve()
+                # A source of the crate's own outside src/ that the library includes (a test helper its
+                # unit tests share with its integration tests) is not among the library's sources.
+                own = ROOT / folder / "src"
+                if path.suffix == ".rs" and source.is_relative_to(own) and path.is_relative_to(ROOT / folder) and not path.is_relative_to(own):
+                    resources.add(f"//{folder}:{path.relative_to(ROOT / folder)}")
                 for other in packages.values():
                     other_folder = Path(other["manifest_path"]).parent
                     if other_folder != ROOT / folder and path.is_relative_to(other_folder):

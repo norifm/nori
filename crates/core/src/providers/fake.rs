@@ -425,7 +425,7 @@ mod tests {
             let c = c.clone();
             std::thread::spawn(move || block(c.read_each(Read::PlaylistById { id: "f-long".into() }, |p| if let Page::PlaylistPage { v } = p { shown.send(v).unwrap() })))
         };
-        let wait = std::time::Duration::from_secs(10);
+        let wait = nori_testdir::STUCK;
         let part = pages.recv_timeout(wait).unwrap();
         assert!(part.filling && part.songs.len() == 1, "the first part, marked");
         c.session().register(part.songs.clone());

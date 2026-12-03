@@ -305,11 +305,12 @@ impl Steps {
     /// Decodes a slice of the songs arriving if one is due: ms until the next is due, None while every
     /// song waits for bytes (their fetch wakes the caller).
     pub fn turn(&self) -> Option<i64> {
-        self.turn_at(Instant::now())
+        self.turn_on(&Instant::now)
     }
 
-    /// [`Steps::turn`] at `now` (a test's, past the gap); the slice is timed on the clock.
-    fn turn_at(&self, now: Instant) -> Option<i64> {
+    /// [`Steps::turn`] on `clock` (a test's), which times the gap and the slice.
+    fn turn_on(&self, clock: &dyn Fn() -> Instant) -> Option<i64> {
+        let now = clock();
         if let Some((began, ended)) = *self.last.lock() {
             let due = ended + (ended - began);
             if due > now {
@@ -320,11 +321,11 @@ impl Steps {
         if songs.is_empty() {
             return None;
         }
-        let began = Instant::now();
+        let began = clock();
         let mut ready = false;
         let mut k = 0;
         while k < songs.len() {
-            match songs[k].step(began + SLICE) {
+            match songs[k].step(began + SLICE, clock) {
                 Turn::Over => {
                     songs.remove(k);
                     continue;
@@ -335,15 +336,15 @@ impl Steps {
             k += 1;
         }
         drop(songs);
-        let ended = Instant::now();
+        let ended = clock();
         *self.last.lock() = Some((began, ended));
         ready.then(|| (ended - began).as_millis() as i64 + 1)
     }
 }
 
 impl Turned {
-    /// Decodes until `until` or the bytes run short.
-    fn step(&mut self, until: Instant) -> Turn {
+    /// Decodes until `until` on `clock` or the bytes run short.
+    fn step(&mut self, until: Instant, clock: &dyn Fn() -> Instant) -> Turn {
         loop {
             let (waiting, ended) = {
                 let s = self.pipe.s.lock();
@@ -370,7 +371,7 @@ impl Turned {
                     if waiting < OPEN_AFTER && ended.is_none() {
                         return Turn::Waits;
                     }
-                    if Instant::now() >= until {
+                    if clock() >= until {
                         return Turn::Ready;
                     }
                     let reader = Reader { pipe: self.pipe.clone(), at: 0, taken: 0, head: Vec::with_capacity(HEAD) };
@@ -385,7 +386,7 @@ impl Turned {
             if waiting < READ_AFTER && ended.is_none() {
                 return Turn::Waits;
             }
-            if Instant::now() >= until {
+            if clock() >= until {
                 return Turn::Ready;
             }
             match d.next() {
@@ -528,28 +529,44 @@ mod tests {
         assert!(!rx.recv().unwrap().1);
     }
 
+    /// The turns' clock: each reading a millisecond of work after the last.
+    struct Ticking(std::cell::Cell<Instant>);
+
+    impl Ticking {
+        fn new() -> Ticking {
+            Ticking(std::cell::Cell::new(Instant::now()))
+        }
+
+        /// A turn on this clock, past the last slice's gap.
+        fn turn(&self, steps: &Steps) -> Option<i64> {
+            self.0.set(self.0.get() + Duration::from_secs(3600));
+            steps.turn_on(&|| {
+                self.0.set(self.0.get() + Duration::from_millis(1));
+                self.0.get()
+            })
+        }
+    }
+
     /// `bytes` fed to a song decoded on turns in `piece`s, a turn after each and then until it is
     /// done: what it heard, how it ended, and the turns that found something to do.
     fn fed_on_turns(bytes: &[u8], piece: usize, whole: bool) -> ((u64, bool), u32) {
         let steps = Steps::default();
+        let clock = Ticking::new();
         let (tx, rx) = channel();
         let mut l = Listening::on_turns(Some("wav".into()), Box::new(Count(0, tx)), &steps);
-        // Past each slice's gap.
-        let later = |k: u64| Instant::now() + Duration::from_secs(3600 * (k + 1));
         let mut busy = 0;
-        let mut k = 0;
         for p in bytes.chunks(piece) {
             l.take(p);
-            k += 1;
-            busy += steps.turn_at(later(k)).is_some() as u32;
+            busy += clock.turn(&steps).is_some() as u32;
         }
         l.end(whole);
+        let mut k = 0;
         loop {
             if let Ok(heard) = rx.try_recv() {
                 return (heard, busy);
             }
             k += 1;
-            busy += steps.turn_at(later(k)).is_some() as u32;
+            busy += clock.turn(&steps).is_some() as u32;
             assert!(k < 100_000, "never done");
         }
     }
@@ -570,25 +587,27 @@ mod tests {
     #[test]
     fn decoded_on_turns_waits_for_a_header() {
         let steps = Steps::default();
+        let clock = Ticking::new();
         let (tx, rx) = channel();
         let song = wav(44_100 * 60);
         let mut l = Listening::on_turns(Some("wav".into()), Box::new(Count(0, tx)), &steps);
         l.take(&song[..OPEN_AFTER - 1]);
-        assert_eq!(steps.turn(), None, "too little to open: waits for the fetch's wake");
+        assert_eq!(clock.turn(&steps), None, "too little to open: waits for the fetch's wake");
         assert!(rx.try_recv().is_err());
         drop(l);
-        assert_eq!(steps.turn_at(Instant::now() + Duration::from_secs(60)), None);
+        assert_eq!(clock.turn(&steps), None);
         assert!(!rx.try_recv().unwrap().1, "dropped: not whole");
     }
 
     #[test]
     fn non_waiting_fetch_abandons_decoding() {
         let song = wav(44_100 * 20);
+        assert!(song.len() > PIPE, "more than the pipe holds");
         let (tx, rx) = channel();
         let mut l = Box::new(Listening::start(Some("wav".into()), false, Box::new(Count(0, tx))).unwrap());
-        let started = nori_time::Instant::now();
+        // The pipe stays locked through the whole take: only a fetch that never waits gives up.
         l.take(&song);
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "never waited on the decoder");
+        assert!(l.pipe.s.lock().overflowed, "gave up rather than wait on the decoder");
         l.end(true);
         assert!(!rx.recv().unwrap().1, "given up: not kept as measured");
     }

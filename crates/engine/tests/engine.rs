@@ -424,7 +424,8 @@ impl Card {
     fn held_tick(&mut self) -> bool {
         let Some(feed) = self.feed.as_mut() else { return false };
         let ch = feed.format().channels;
-        let mut woke = false;
+        // The engine sleeps through the tick: only a pull clears its wait.
+        let waits = feed.engine_waits();
         // An empty pull surfaces a flush the device was told of, as Android's writer does on each wake.
         feed.pull_i16(&mut []);
         if feed.flushed() {
@@ -432,10 +433,8 @@ impl Card {
             self.held.clear();
         }
         while self.held.len() / ch < self.hold && feed.available() > 0 {
-            let waits = feed.engine_waits();
             self.block.resize(BLOCK * ch, 0);
             let got = feed.pull_i16(&mut self.block);
-            woke |= waits && !feed.engine_waits();
             if feed.flushed() {
                 let back = self.held.len() / ch + got;
                 self.held.clear();
@@ -449,7 +448,7 @@ impl Card {
             self.underruns.fetch_add(1, Ordering::Relaxed);
         }
         self.heard.lock().extend(self.held.drain(..n));
-        woke
+        waits && !feed.engine_waits()
     }
 }
 
@@ -1398,8 +1397,10 @@ fn new_queue_at_same_index_says_song() {
         rig.queue.lock().set(vec![ItemKey::own("b"), ItemKey::own("c")], Some(0), false, 0);
         rig.engine.queue_changed();
         let jump = rig.engine.go_to(0, 0);
-        let said = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Song { index: 0, id, jumps, .. } if id.id == "b" && *jumps >= jump));
-        assert!(rig.wait_for(5, said), "paused {paused}: {:?}", &rig.events.lock()[from..]);
+        // The song may be said in a turn of its own, before the jump is taken; the jump then lands on it.
+        let said = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Song { index: 0, id, .. } if id.id == "b"));
+        let landed = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Position { index: 0, jumps, .. } if *jumps >= jump));
+        assert!(rig.wait_for(5, |r| said(r) && landed(r)), "paused {paused}: {:?}", &rig.events.lock()[from..]);
         assert_eq!(rig.engine.status().id.map(|k| k.id).as_deref(), Some("b"), "paused {paused}");
         rig.engine.play();
         rig.run(2_000);

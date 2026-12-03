@@ -246,14 +246,15 @@ mod tests {
     /// to it.
     #[test]
     fn plays_again_once_opened_for_another_format() {
-        let mut t = RingTrack::new(Box::new(WavOutput::to(None, 1_000.0)));
+        // Unpaced: each period is pulled as soon as the last, so no real time passes between them.
+        let mut t = RingTrack::new(Box::new(WavOutput::to(None, f64::INFINITY)));
         t.play();
         for channels in [2, 1] {
             t.open(Format { rate: 44_100, channels, encoding: Encoding::Pcm16 });
             t.write(&vec![0u8; 44_100 * channels * 2], 1_000.0);
             // The pull that leaves half a second wakes this thread, the track's engine.
             t.wake_at(500_000);
-            let until = Instant::now() + Duration::from_secs(10);
+            let until = Instant::now() + nori_testdir::STUCK;
             while t.filled_us() > 500_000 {
                 assert!(Instant::now() < until, "{channels} channels: {} µs never played", t.filled_us());
                 std::thread::park_timeout(until.saturating_duration_since(Instant::now()));

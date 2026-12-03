@@ -628,7 +628,7 @@ pub(crate) mod tests {
 
         /// The cover read now.
         fn read(&self) -> String {
-            self.reading.recv_timeout(std::time::Duration::from_secs(5)).expect("a cover is read")
+            self.reading.recv_timeout(nori_testdir::STUCK).expect("a cover is read")
         }
 
         fn shown(&self, id: &str) -> Option<std::path::PathBuf> {
@@ -650,7 +650,7 @@ pub(crate) mod tests {
         assert_eq!(held.read(), "C", "B, skipped past while A was read, is never read");
         assert!(held.told.try_recv().is_err(), "A, no longer wanted, is dropped");
         held.go.send(()).unwrap();
-        held.told.recv_timeout(std::time::Duration::from_secs(5)).expect("C is in");
+        held.told.recv_timeout(nori_testdir::STUCK).expect("C is in");
         assert_eq!(held.shown("C"), Some("C".into()));
         assert!(held.reading.try_recv().is_err() && held.told.try_recv().is_err());
     }
@@ -667,7 +667,7 @@ pub(crate) mod tests {
         held.cover.of(Some("D"));
         assert_eq!(held.read(), "D");
         held.go.send(()).unwrap();
-        held.told.recv_timeout(std::time::Duration::from_secs(5)).expect("D is in");
+        held.told.recv_timeout(nori_testdir::STUCK).expect("D is in");
         assert!(held.told.try_recv().is_err(), "one cover came in, D: A was dropped");
         assert_eq!(held.shown("D"), Some("D".into()));
     }

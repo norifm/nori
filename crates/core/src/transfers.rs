@@ -589,7 +589,7 @@ mod tests {
             }))
             .unwrap();
         });
-        let fraction = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("answered while the database was busy");
+        let fraction = rx.recv_timeout(nori_testdir::STUCK).expect("answered while the database was busy");
         drop(busy);
         assert_eq!(fraction, 0.0, "its size known from the queue");
     }

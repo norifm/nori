@@ -5,8 +5,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use nori_tasks::Tasks;
-use nori_time::{Duration, Instant};
+use std::task::{Poll, Waker};
+use nori_tasks::{Sleep, Tasks};
+use nori_time::Duration;
 
 use parking_lot::{Mutex, MutexGuard};
 
@@ -22,10 +23,6 @@ const HEAD_MOST: u64 = 16 << 10;
 /// Replies a door keeps for controllers that have not polled them yet.
 const KEPT_EVENTS: usize = 64;
 
-fn now_ms() -> i64 {
-    nori_time::unix_ms()
-}
-
 /// What a door does with a command that came through it: (the sending device's id, the body).
 pub type Handler = Box<dyn Fn(&str, Body) + Send + Sync>;
 
@@ -40,11 +37,11 @@ pub enum Access {
 }
 
 impl Access {
-    /// Whether device `dev` signed `target` as this access admits.
-    fn admits(&self, dev: &str, method: &str, target: &str, body: &[u8]) -> bool {
+    /// Whether device `dev` signed `target` as this access admits at `now_ms`.
+    fn admits(&self, dev: &str, method: &str, target: &str, body: &[u8], now_ms: i64) -> bool {
         match self {
-            Access::Account(secret) => verified(secret, method, target, body, now_ms()),
-            Access::Paired { keys, .. } => keys.iter().any(|(id, key)| id == dev && verified(key, method, target, body, now_ms())),
+            Access::Account(secret) => verified(secret, method, target, body, now_ms),
+            Access::Paired { keys, .. } => keys.iter().any(|(id, key)| id == dev && verified(key, method, target, body, now_ms)),
         }
     }
 }
@@ -94,11 +91,13 @@ struct Inside {
     me: Member,
     /// Replies by sequence, each to one controller.
     events: VecDeque<(u64, String, Body)>,
-    /// The bells of the polls held now, by hold number, each with its [`Tasks::waiting`] guard; the
-    /// next change rings and drops them.
-    holds: HashMap<u64, (Bell, Option<Box<dyn Send>>)>,
+    /// The polls held now, by hold number; the next change rings and drops them.
+    holds: HashMap<u64, Hold>,
     holds_opened: u64,
 }
+
+/// A held poll's bell, with its [`Tasks::waiting`] guard.
+type Hold = (Arc<Bell>, Option<Box<dyn Send>>);
 
 impl Inside {
     /// Wakes every held poll.
@@ -120,18 +119,26 @@ struct Shared {
     inside: Mutex<Inside>,
     handler: Handler,
     jam: Mutex<Option<LanJam>>,
-    /// Keeps this device's clock ([`crate::clock::now_us`] but where a test simulates it).
+    /// Keeps this device's clock ([`crate::clock::now_us`] but where a test simulates it) and the
+    /// door's timers.
     tasks: Arc<dyn Tasks>,
+    /// The wall clock requests are signed by, ms since the epoch.
+    wall_ms: fn() -> i64,
 }
 
 impl Shared {
     fn admits(&self, dev: &str, method: &str, target: &str, body: &[u8], poll: bool) -> bool {
         let access = self.access.lock();
-        access.admits(dev, method, target, body)
+        access.admits(dev, method, target, body, (self.wall_ms)())
             || poll && matches!(*access, Access::Paired { .. }) && self.pairing.lock().iter().any(|pair| {
                 let (id, key) = pair.as_ref();
-                id == dev && verified(key, method, target, body, now_ms())
+                id == dev && verified(key, method, target, body, (self.wall_ms)())
             })
+    }
+
+    /// Whether `target` was signed with `secret` within the signature's window of now.
+    fn signed_with(&self, secret: &str, method: &str, target: &str, body: &[u8]) -> bool {
+        verified(secret, method, target, body, (self.wall_ms)())
     }
 }
 
@@ -165,11 +172,17 @@ pub struct Door {
 }
 
 impl Door {
-    /// Listens on every interface, on a port the system picks; stamps time exchanges on `tasks`' clock.
+    /// Listens on every interface, on a port the system picks; stamps time exchanges and keeps its timers
+    /// on `tasks`' clock.
     pub fn open(me: Member, access: Access, handler: Handler, pairs: Pairs, tasks: Arc<dyn Tasks>) -> std::io::Result<Door> {
+        Door::opened(me, access, handler, pairs, tasks, nori_time::unix_ms)
+    }
+
+    /// [`Door::open`], checking signatures against `wall_ms`.
+    fn opened(me: Member, access: Access, handler: Handler, pairs: Pairs, tasks: Arc<dyn Tasks>, wall_ms: fn() -> i64) -> std::io::Result<Door> {
         let listener = TcpListener::bind(("0.0.0.0", 0))?;
         let port = listener.local_addr()?.port();
-        let shared = Arc::new(Shared { access: Mutex::new(access), pairing: Mutex::default(), pairs, closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0 }), handler, jam: Mutex::new(None), tasks });
+        let shared = Arc::new(Shared { access: Mutex::new(access), pairing: Mutex::default(), pairs, closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0 }), handler, jam: Mutex::new(None), tasks, wall_ms });
         let s = shared.clone();
         std::thread::Builder::new().name("nori-door".into()).spawn(move || accept_each(&s, listener.incoming()))?;
         Ok(Door { port, shared })
@@ -247,8 +260,8 @@ impl Drop for Door {
     }
 }
 
-/// How long the door waits after an accept that failed without taking a connection (the process is out of
-/// descriptors): accepting again at once would fail the same way.
+/// How long the door waits, on its tasks' clock, after an accept that failed without taking a connection
+/// (the process is out of descriptors): accepting again at once would fail the same way.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// Serves each accepted connection on a thread of its own, until the door closes.
@@ -263,7 +276,7 @@ fn accept_each(s: &Arc<Shared>, accepted: impl Iterator<Item = std::io::Result<T
             // That connection is gone; the next is accepted at once.
             Err(e) if matches!(e.kind(), ConnectionAborted | ConnectionReset | Interrupted) => continue,
             Err(_) => {
-                std::thread::sleep(ACCEPT_PAUSE);
+                nori_tasks::block_on(s.tasks.sleep(ACCEPT_PAUSE));
                 continue;
             }
         };
@@ -339,7 +352,7 @@ fn answer(s: &Shared, conn: &TcpStream, method: &str, target: &str, body: &[u8],
     if path == "/rest/noriRemote.join" {
         let mut jams = s.jam.lock();
         let Some(jam) = jams.as_mut() else { return Some(("401 Unauthorized", "{}".into())) };
-        if !verified(&jam.invite, method, target, body, now_ms()) || jam.members.len() >= 32 {
+        if !s.signed_with(&jam.invite, method, target, body) || jam.members.len() >= 32 {
             return Some(("401 Unauthorized", "{}".into()));
         }
         let Some(nonce) = query(target, "nonce").filter(|nonce| nonce.len() == 64 && nonce.bytes().all(|b| b.is_ascii_hexdigit())) else { return Some(("400 Bad Request", "{}".into())) };
@@ -363,7 +376,7 @@ fn answer(s: &Shared, conn: &TcpStream, method: &str, target: &str, body: &[u8],
     let owner = dev.is_some_and(|dev| s.admits(dev, method, target, body, poll));
     let guest = if owner { None } else {
         let jam = s.jam.lock();
-        let member = jam.as_ref().and_then(|j| j.members.iter().find(|(key, _)| verified(key, method, target, body, now_ms()))).map(|(_, m)| m.id.clone());
+        let member = jam.as_ref().and_then(|j| j.members.iter().find(|(key, _)| s.signed_with(key, method, target, body))).map(|(_, m)| m.id.clone());
         match member { Some(id) => Some(id), None => return Some(("401 Unauthorized", "{}".into())) }
     };
     let Some(dev) = guest.clone().or_else(|| dev.map(str::to_string)) else { return Some(("400 Bad Request", "{}".into())) };
@@ -388,7 +401,7 @@ fn answer(s: &Shared, conn: &TcpStream, method: &str, target: &str, body: &[u8],
             let (room, members) = if guest.is_some() {
                 let jam = s.jam.lock();
                 let Some(jam) = jam.as_ref() else { return Some(("401 Unauthorized", "{}".into())) };
-                if !jam.members.iter().any(|(key, member)| member.id == dev && verified(key, method, target, body, now_ms())) {
+                if !jam.members.iter().any(|(key, member)| member.id == dev && s.signed_with(key, method, target, body)) {
                     return Some(("401 Unauthorized", "{}".into()));
                 }
                 ("lan-jam", std::iter::once(i.me.clone()).chain(jam.members.iter().map(|(_, m)| m.clone())).collect())
@@ -453,7 +466,7 @@ fn pair(s: &Shared, target: &str, body: &[u8]) -> (&'static str, String) {
     let me = Member { state: None, ..s.inside.lock().me.clone() };
     let mut access = s.access.lock();
     let Access::Paired { invite, keys } = &mut *access else { return ("404 Not Found", "{}".into()) };
-    if !verified(invite, "POST", target, body, now_ms()) {
+    if !s.signed_with(invite, "POST", target, body) {
         return ("401 Unauthorized", "{}".into());
     }
     let nonce = query(target, "nonce").filter(|nonce| nonce.len() == 64 && nonce.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -479,35 +492,68 @@ fn asked(s: &Shared, ask: Ask) -> (&'static str, String) {
     }
 }
 
-/// Holds a poll while the door has nothing past `since`, until it changes, closes, [`HOLD_MS`] pass or
-/// the controller speaks again; None when it hung up.
+/// Holds a poll while the door has nothing past `since`, until it changes, closes, [`HOLD_MS`] pass on
+/// its tasks' clock or the controller speaks again; None when it hung up.
 fn hold_poll(s: &Shared, i: &mut MutexGuard<Inside>, conn: &TcpStream, since: u64) -> Option<()> {
     // Checked and held under one lock, so a change or close after this rings the hold.
     if i.seq > since || s.closed.load(Ordering::Acquire) {
         return Some(());
     }
-    let until = Instant::now() + Duration::from_millis(HOLD_MS as u64);
     let Ok((bell, ear)) = alarm() else { return Some(()) };
+    let bell = Arc::new(bell);
+    let _expiry = Expiry::start(&*s.tasks, bell.clone());
     let hold = i.holds_opened;
     i.holds_opened += 1;
     i.holds.insert(hold, (bell, s.tasks.waiting()));
     let mut woke = Woke::Interrupted;
     while woke == Woke::Interrupted {
-        woke = MutexGuard::unlocked(i, || wait(conn, &ear, until));
+        woke = MutexGuard::unlocked(i, || wait(conn, &ear));
     }
     i.holds.remove(&hold);
     (woke != Woke::HungUp).then_some(())
 }
 
+/// Rings a held poll's bell once [`HOLD_MS`] pass on the door's tasks' clock; dropped before, it
+/// cancels the timer.
+struct Expiry(Arc<Mutex<(Option<Sleep>, Option<Waker>)>>);
+
+impl Expiry {
+    fn start(tasks: &dyn Tasks, bell: Arc<Bell>) -> Expiry {
+        let timer = Arc::new(Mutex::new((Some(tasks.sleep(Duration::from_millis(HOLD_MS as u64))), None)));
+        let running = timer.clone();
+        tasks.spawn(Box::pin(std::future::poll_fn(move |cx| {
+            let mut t = running.lock();
+            let Some(sleep) = t.0.as_mut() else { return Poll::Ready(()) };
+            if sleep.as_mut().poll(cx).is_ready() {
+                ring(&bell);
+                return Poll::Ready(());
+            }
+            t.1 = Some(cx.waker().clone());
+            Poll::Pending
+        })));
+        Expiry(timer)
+    }
+}
+
+impl Drop for Expiry {
+    fn drop(&mut self) {
+        let mut t = self.0.lock();
+        t.0 = None;
+        if let Some(task) = t.1.take() {
+            task.wake();
+        }
+    }
+}
+
 /// Why a held poll woke.
 #[derive(PartialEq)]
 enum Woke {
-    /// The door changed or closed: a ring drops the hold's bell, so it is heard once.
+    /// The door changed or closed, or the hold's time passed: a ring drops the hold's bell, so it is
+    /// heard once.
     Rung,
     /// A signal cut the wait short: waited again.
     #[cfg_attr(not(unix), allow(dead_code))]
     Interrupted,
-    TimedOut,
     /// The controller sent more: answered now. Heard only where a hold polls the socket (unix).
     #[cfg_attr(not(unix), allow(dead_code))]
     Spoke,
@@ -534,16 +580,14 @@ fn ring(mut bell: &Bell) {
     let _ = bell.write(&[1]);
 }
 
-/// Waits for the ear to ring or `conn` to become readable (more sent, or hung up), until `until`.
+/// Waits for the ear to ring or `conn` to become readable (more sent, or hung up).
 #[cfg(unix)]
-fn wait(conn: &TcpStream, mut ear: &Ear, until: Instant) -> Woke {
+fn wait(conn: &TcpStream, mut ear: &Ear) -> Woke {
     use std::io::Read;
     use std::os::fd::AsRawFd;
     let mut fds = [conn.as_raw_fd(), ear.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-    let ms = until.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as libc::c_int;
     // SAFETY: `fds` is a valid array of two pollfds for the call's length.
-    match unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) } {
-        0 => Woke::TimedOut,
+    match unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } {
         n if n < 0 => Woke::Interrupted,
         _ if fds[0].revents != 0 => match conn.peek(&mut [0]) {
             Ok(n) if n > 0 => Woke::Spoke,
@@ -573,11 +617,9 @@ fn ring(bell: &Bell) {
 }
 
 #[cfg(not(unix))]
-fn wait(_: &TcpStream, ear: &Ear, until: Instant) -> Woke {
-    match ear.recv_timeout(until.saturating_duration_since(Instant::now())) {
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Woke::TimedOut,
-        _ => Woke::Rung,
-    }
+fn wait(_: &TcpStream, ear: &Ear) -> Woke {
+    let _ = ear.recv();
+    Woke::Rung
 }
 
 #[cfg(test)]
@@ -585,15 +627,59 @@ mod tests {
     use super::*;
     use super::super::signed;
     use crate::wire::Op;
+    use nori_tasks::{Busy, Native};
     use std::io::Read;
 
-    fn opened(me: Member, access: Access, handler: Handler) -> Door {
-        Door::open(me, access, handler, Box::new(|_| {}), Arc::new(nori_tasks::Native::new("door-test").unwrap())).unwrap()
+    /// The wall clock the tests sign requests by and their doors check signatures by.
+    const WALL_MS: i64 = 1_700_000_000_000;
+
+    fn wall() -> i64 {
+        WALL_MS
+    }
+
+    /// A test's door: its timers (a hold's end) on a clock that stands still, the test's requests
+    /// counted as work the door hears of.
+    struct Opened {
+        door: Door,
+        sim: Arc<Native>,
+        _requests: Busy,
+    }
+
+    impl std::ops::Deref for Opened {
+        type Target = Door;
+
+        fn deref(&self) -> &Door {
+            &self.door
+        }
+    }
+
+    fn opened_with(me: Member, access: Access, handler: Handler, pairs: Pairs) -> Opened {
+        let sim = Arc::new(Native::simulated("door-test", 5_000_000).unwrap());
+        let door = Door::opened(me, access, handler, pairs, sim.clone(), wall).unwrap();
+        Opened { door, _requests: sim.busy(), sim }
+    }
+
+    fn opened(me: Member, access: Access, handler: Handler) -> Opened {
+        opened_with(me, access, handler, Box::new(|_| {}))
+    }
+
+    /// Waits until `ready`, which another thread makes so.
+    fn eventually(what: &str, ready: impl Fn() -> bool) {
+        let until = std::time::Instant::now() + nori_testdir::STUCK;
+        while !ready() {
+            assert!(std::time::Instant::now() < until, "{what}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// Waits until `holds` polls are held at `door`.
+    fn held(door: &Door, holds: usize) {
+        eventually(&format!("{holds} polls reached their holds"), || door.shared.inside.lock().holds.len() >= holds);
     }
 
     fn request(port: u16, secret: &str, method: &str, path_query: &str, body: &str) -> (u16, String) {
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let target = signed(secret, method, path_query, body.as_bytes(), now_ms());
+        let target = signed(secret, method, path_query, body.as_bytes(), WALL_MS);
         write!(c, "{method} {target} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         let mut r = BufReader::new(c);
         let mut status = String::new();
@@ -627,11 +713,22 @@ mod tests {
     #[test]
     fn connections_past_the_cap_are_closed_at_once() {
         let door = opened(Member { id: "host".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| {}));
-        let held: Vec<_> = (0..MAX_CONNECTIONS).map(|_| TcpStream::connect(("127.0.0.1", door.port())).unwrap()).collect();
+        // Every place taken by a poll held until the door changes, each the door's outside work.
+        let target = signed("pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={}&hold=1", u64::MAX), b"", WALL_MS);
+        let polls: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| {
+                let mut c = TcpStream::connect(("127.0.0.1", door.port())).unwrap();
+                write!(c, "GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+                (c, door.sim.busy())
+            })
+            .collect();
+        held(&door, MAX_CONNECTIONS);
         let mut over = TcpStream::connect(("127.0.0.1", door.port())).unwrap();
-        over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        over.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
         assert_eq!(over.read(&mut [0; 1]).map_err(|e| e.kind()), Ok(0));
-        drop(held);
+        // The holds end before the work they were counted as.
+        door.publish(DeviceState::default());
+        drop(polls);
     }
 
     #[test]
@@ -648,20 +745,17 @@ mod tests {
             let (_, body) = request(door.port(), &secret, "GET", "/rest/noriRemote.poll?dev=own", "");
             let first: Answer = serde_json::from_str(&body).unwrap();
             let port = door.port();
-            let held = std::thread::spawn(move || request(port, &secret, "GET", &format!("/rest/noriRemote.poll?dev=own&since={}&hold=1", first.seq), ""));
-            let until = Instant::now() + Duration::from_secs(5);
-            while door.shared.inside.lock().holds.is_empty() {
-                assert!(Instant::now() < until, "poll reached its hold");
-                std::thread::yield_now();
-            }
+            let polled = std::thread::spawn(move || request(port, &secret, "GET", &format!("/rest/noriRemote.poll?dev=own&since={}&hold=1", first.seq), ""));
+            held(&door, 1);
             if guest { door.kick(&first.you); } else { door.set_access(Access::Account("new-paired-secret".into())); }
-            assert_eq!(held.join().unwrap().0, 401, "held poll is revoked, guest={guest}");
+            assert_eq!(polled.join().unwrap().0, 401, "held poll is revoked, guest={guest}");
         }
     }
 
     #[test]
     fn failing_accepts_wait_and_end_with_the_door() {
-        let door = opened(Member::default(), Access::Account("pw".into()), Box::new(|_, _| {}));
+        let sim = Arc::new(Native::simulated("door-test", 0).unwrap());
+        let door = Door::opened(Member::default(), Access::Account("pw".into()), Box::new(|_, _| {}), Box::new(|_| {}), sim.clone(), wall).unwrap();
         let shared = door.shared.clone();
         let tries = Arc::new(AtomicUsize::new(0));
         let counted = tries.clone();
@@ -670,10 +764,18 @@ mod tests {
             Some(Err(std::io::Error::other("too many open files")))
         });
         let accepting = std::thread::spawn(move || accept_each(&shared, out_of_files));
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // Each failed accept waits its pause on the door's clock before the next.
+        let waiting_after = |accepts: usize| {
+            eventually("the accept loop waits", || !sim.waits().is_empty());
+            assert_eq!((tries.load(Ordering::Relaxed), sim.waits()), (accepts, vec![ACCEPT_PAUSE]));
+        };
+        waiting_after(1);
+        sim.pass(ACCEPT_PAUSE);
+        waiting_after(2);
         drop(door);
+        sim.pass(ACCEPT_PAUSE);
         accepting.join().unwrap();
-        assert!(tries.load(Ordering::Relaxed) <= 5, "{} accepts", tries.load(Ordering::Relaxed));
+        assert_eq!(tries.load(Ordering::Relaxed), 3, "the door closed: no accept after the pause");
     }
 
     #[test]
@@ -683,13 +785,12 @@ mod tests {
         // A cursor past the door's own: no change reaches it.
         let (answered, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || answered.send(request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={}&hold=1", u64::MAX), "").0));
-        let until = Instant::now() + Duration::from_secs(5);
-        while door.shared.inside.lock().holds.is_empty() {
-            assert!(Instant::now() < until, "poll reached its hold");
-            std::thread::yield_now();
-        }
+        held(&door, 1);
+        eventually("the hold's end is timed", || !door.sim.waits().is_empty());
+        assert_eq!(door.sim.waits(), [Duration::from_millis(HOLD_MS as u64)], "held until the door's clock says");
         door.publish(DeviceState { playing: true, ..Default::default() });
-        assert_eq!(answer.recv_timeout(Duration::from_secs(5)), Ok(200), "answered at the change");
+        assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(200), "answered at the change");
+        assert!(door.sim.waits().is_empty(), "the hold's timer went with it");
     }
 
     #[test]
@@ -770,7 +871,7 @@ mod tests {
     #[test]
     fn a_pending_pair_can_only_poll() {
         let access = Access::Paired { invite: "invite".into(), keys: Vec::new() };
-        let door = Door::open(Member::default(), access, Box::new(|_, _| panic!("a command got through")), Box::new(|_| {}), Arc::new(nori_tasks::Native::new("door-test").unwrap())).unwrap();
+        let door = opened(Member::default(), access, Box::new(|_, _| panic!("a command got through")));
         let key = "pair-key";
         let poll = |dev| request(door.port(), key, "GET", &format!("/rest/noriRemote.poll?dev={dev}"), "").0;
         let pairing = door.pairing("phone".into(), key.into());
@@ -786,7 +887,7 @@ mod tests {
         let heard = changes.clone();
         let invite = "c".repeat(64);
         let me = Member { id: "desk".into(), name: "Desk".into(), state: Some(DeviceState::default()), ..Default::default() };
-        let door = Door::open(me, Access::Paired { invite: invite.clone(), keys: Vec::new() }, Box::new(|_, _| {}), Box::new(move |c| heard.lock().push(c)), Arc::new(nori_tasks::Native::new("door-test").unwrap())).unwrap();
+        let door = opened_with(me, Access::Paired { invite: invite.clone(), keys: Vec::new() }, Box::new(|_, _| {}), Box::new(move |c| heard.lock().push(c)));
         let port = door.port();
         let paired = |id: &str, nonce: &str| {
             let device = Member { id: id.into(), name: id.to_uppercase(), kind: crate::wire::DeviceKind::Phone, state: None };
@@ -840,28 +941,25 @@ mod tests {
         // A held poll comes back with the reply as soon as there is one.
         let port = door.port();
         let since = first.seq;
-        let held = std::thread::spawn(move || request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={since}&hold=1"), "").1);
+        let polled = std::thread::spawn(move || request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={since}&hold=1"), "").1);
         door.reply("phone", Body::Ack { id: 1, refusal: None });
-        let a: Answer = serde_json::from_str(&held.join().unwrap()).unwrap();
+        let a: Answer = serde_json::from_str(&polled.join().unwrap()).unwrap();
         let bodies: Vec<&Body> = a.events.iter().map(|e| &e.body).collect();
         assert_eq!(bodies, [&Body::Ack { id: 1, refusal: None }], "only its own replies");
 
         // A controller hanging up ends its held poll at once: the door closes its end without answering.
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let target = signed("pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={}&hold=1", a.seq), b"", now_ms());
+        let target = signed("pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={}&hold=1", a.seq), b"", WALL_MS);
         write!(c, "GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        held(&door, 1);
         c.shutdown(Shutdown::Write).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
         let mut rest = Vec::new();
         assert_eq!(c.read_to_end(&mut rest).map_err(|e| e.kind()), Ok(0), "closed unanswered, before the hold's end");
 
-        // A time exchange is stamped on this machine's clock, between the request and its answer.
-        let t1 = crate::clock::now_us();
-        let (status, times) = request(door.port(), "pw", "GET", &format!("/rest/noriRemote.time?dev=phone&t1={t1}"), "");
-        let t4 = crate::clock::now_us();
-        match serde_json::from_str::<Body>(&times).unwrap() {
-            Body::Clock { t1: echoed, t2, t3 } => assert!(status == 200 && echoed == t1 && t1 <= t2 && t2 <= t3 && t3 <= t4, "{t1} {t2} {t3} {t4}"),
-            b => panic!("{b:?}"),
-        }
+        // A time exchange is stamped on the door's clock.
+        let (status, times) = request(door.port(), "pw", "GET", "/rest/noriRemote.time?dev=phone&t1=17", "");
+        let now = door.sim.now_us();
+        assert_eq!((status, serde_json::from_str::<Body>(&times).unwrap()), (200, Body::Clock { t1: 17, t2: now, t3: now }));
     }
 }

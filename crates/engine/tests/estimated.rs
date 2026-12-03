@@ -99,7 +99,7 @@ struct Sent {
 /// Bytes a read of an arriving transcode waits for.
 const ARRIVING_READ: usize = 16 * 1024;
 
-/// Real time a held body waits for the reader to look past it.
+/// Clock time a held body waits for the reader to look past it.
 const HOLD: Duration = Duration::from_millis(300);
 
 impl Read for Sent {
@@ -107,7 +107,7 @@ impl Read for Sent {
         if self.hold.is_some_and(|h| self.at >= h) {
             // Hold until the reader looks further on, or HOLD passes.
             let probed = self.probed.clone();
-            self.clock.hang_while(move || !probed.load(Ordering::Acquire), HOLD);
+            self.clock.hold_until(self.clock.now_ns() + HOLD.as_nanos() as i64, move || !probed.load(Ordering::Acquire));
             self.hold = None;
         }
         // Wait until the transcode has come as far as a read takes.

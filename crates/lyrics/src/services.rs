@@ -106,6 +106,27 @@ pub struct LyricsMemory {
     youtube: Arc<Mutex<Vec<YoutubeMatch>>>,
     /// The LyricsPlus server that answered last, asked alone first.
     lyrics_plus_host: Arc<Mutex<Option<&'static str>>>,
+    /// What a service's time and a song's rest are read on.
+    pub(crate) clock: Clock,
+}
+
+/// The clock lookups read: the machine's, or in tests one held still that the test moves.
+#[derive(Clone, Default)]
+pub(crate) enum Clock {
+    #[default]
+    Machine,
+    #[cfg(test)]
+    Held(Arc<Mutex<Instant>>),
+}
+
+impl Clock {
+    pub(crate) fn now(&self) -> Instant {
+        match self {
+            Clock::Machine => Instant::now(),
+            #[cfg(test)]
+            Clock::Held(at) => *at.lock(),
+        }
+    }
 }
 
 /// A song key (artist, title, length) and its YouTube video, if any.
@@ -122,13 +143,13 @@ pub struct Ask<'a> {
 
 impl<'a> Ask<'a> {
     pub fn new(transport: &'a dyn Transport, lookup: &'a LyricsLookup, shared: &'a Shared, service: LyricsService) -> Self {
-        Ask { transport, lookup, shared, started: Instant::now(), budget_ms: deadline_ms(service) }
+        Ask { transport, lookup, shared, started: shared.memory.clock.now(), budget_ms: deadline_ms(service) }
     }
 
     /// One request with whatever status came: a JSON body is POSTed, and it takes no longer than
     /// `request_ms` or the service's time left.
     async fn fetch(&self, url: &str, headers: &[(&str, &str)], json: Option<String>, request_ms: u32) -> Asked<(u16, String)> {
-        let left = self.budget_ms.saturating_sub(self.started.elapsed().as_millis() as u64);
+        let left = self.budget_ms.saturating_sub(self.shared.memory.clock.now().saturating_duration_since(self.started).as_millis() as u64);
         if left < LEAST_MS {
             return Err(Fail::Late);
         }
@@ -717,15 +738,32 @@ pub(crate) mod tests {
     use std::task::{Context, Poll, Waker};
 
     use nori_net::transport::{TransportError, TransportResponse};
+    use nori_time::Duration;
 
-    /// Answers by address, and remembers every request.
-    #[derive(Default)]
+    /// Answers by address, each answer taking `takes` on its clock, and remembers every request. Its
+    /// clock stands still unless the test or an answer moves it.
     pub(crate) struct Web {
         pub(crate) pages: Mutex<Vec<(String, u16, String)>>,
         pub(crate) sent: Mutex<Vec<Exchange>>,
+        pub(crate) takes: Mutex<Duration>,
+        at: Arc<Mutex<Instant>>,
+    }
+
+    impl Default for Web {
+        fn default() -> Web {
+            Web { pages: Mutex::default(), sent: Mutex::default(), takes: Mutex::default(), at: Arc::new(Mutex::new(Instant::now())) }
+        }
     }
 
     impl Web {
+        /// A client's memory over this web's clock.
+        pub(crate) fn memory(&self) -> LyricsMemory {
+            LyricsMemory { clock: Clock::Held(self.at.clone()), ..LyricsMemory::default() }
+        }
+        /// Moves the clock on by `time`.
+        pub(crate) fn pass(&self, time: Duration) {
+            *self.at.lock() += time;
+        }
         pub(crate) fn answer(&self, starts: &str, status: u16, body: &str) {
             self.pages.lock().push((starts.to_string(), status, body.to_string()));
         }
@@ -741,6 +779,7 @@ pub(crate) mod tests {
         }
         async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
             self.sent.lock().push(request.clone());
+            self.pass(*self.takes.lock());
             let pages = self.pages.lock();
             match pages.iter().find(|(p, _, _)| request.url.starts_with(p.as_str())) {
                 Some((_, status, body)) => Ok(TransportResponse { status: *status, body: body.as_bytes().to_vec(), headers: Vec::new() }),
@@ -774,9 +813,23 @@ pub(crate) mod tests {
     }
 
     fn asking(web: &Web, service: LyricsService) -> Lookup {
-        let (k, shared) = (keys(), Shared::default());
+        let (k, shared) = (keys(), Shared::over(&web.memory()));
         let a = Ask::new(web, &k, &shared, service);
         block(ask(service, &a, &song()))
+    }
+
+    /// A service's requests together take no longer than its time: each waits only what is left of it,
+    /// and one with too little left is not sent.
+    #[test]
+    fn a_service_has_its_time_and_no_more() {
+        for (takes, timeouts, found) in [(4_200, vec![3_000, 300], Lookup::Missing), (4_300, vec![3_000], Lookup::Failed)] {
+            let web = Web::default();
+            web.answer("https://lrclib.net/api/get", 404, "");
+            web.answer("https://lrclib.net/api/search", 200, "[]");
+            *web.takes.lock() = Duration::from_millis(takes);
+            assert_eq!(asking(&web, LyricsService::Lrclib), found, "an answer taking {takes} ms");
+            assert_eq!(web.sent.lock().iter().map(|e| e.timeout_ms).collect::<Vec<_>>(), timeouts, "an answer taking {takes} ms");
+        }
     }
 
     #[test]
@@ -878,7 +931,7 @@ pub(crate) mod tests {
         let web = Web::default();
         web.answer("https://api.paxsenix.org/lyrics/musixmatch", 200, include_str!("../testdata/musixmatch-richsync.json"));
         let k = LyricsLookup { paxsenix_key: "abc".into(), ..keys() };
-        let shared = Shared::default();
+        let shared = Shared::over(&web.memory());
         let got = block(ask(LyricsService::PaxsenixMusixmatch, &Ask::new(&web, &k, &shared, LyricsService::PaxsenixMusixmatch), &song()));
         assert!(matches!(got, Lookup::Found(l, _) if l.word_timed));
         assert_eq!(web.sent.lock()[0].headers["Authorization"], "Bearer abc");
@@ -924,14 +977,14 @@ pub(crate) mod tests {
         web.answer("https://music.youtube.com/youtubei/v1/search", 200, include_str!("../testdata/youtube-search.json"));
         web.answer("https://music.youtube.com/youtubei/v1/next", 404, "");
         let s = Song { title: "Glass Harbour".into(), ..song() };
-        assert_eq!(block(ask(LyricsService::YoutubeMusic, &Ask::new(&web, &keys(), &Shared::default(), LyricsService::YoutubeMusic), &s)), Lookup::Missing, "no lyrics tab");
+        assert_eq!(block(ask(LyricsService::YoutubeMusic, &Ask::new(&web, &keys(), &Shared::over(&web.memory()), LyricsService::YoutubeMusic), &s)), Lookup::Missing, "no lyrics tab");
         assert!(web.asked().iter().any(|u| u.contains("/next")), "the song's video was found and asked about: {:?}", web.asked());
         let body: Value = serde_json::from_str(web.sent.lock()[0].json.as_deref().unwrap()).unwrap();
         assert_eq!(body["context"]["client"]["clientName"], "WEB_REMIX");
 
         let web = Web::default();
         web.answer("https://music.youtube.com/youtubei/v1/search", 200, "<html>");
-        let memory = LyricsMemory::default();
+        let memory = web.memory();
         for _ in 0..2 {
             let shared = Shared::over(&memory);
             assert_eq!(block(ask(LyricsService::YoutubeMusic, &Ask::new(&web, &keys(), &shared, LyricsService::YoutubeMusic), &s)), Lookup::Failed, "a search not read is a failure");

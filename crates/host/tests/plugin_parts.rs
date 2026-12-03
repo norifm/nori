@@ -26,7 +26,7 @@ impl Transport for Held {
         // The fixture's lifecycle fetches this before serving playlist pages.
         if url != "https://allowed.example/a" {
             self.asked.lock().unwrap().send(url).unwrap();
-            let _ = self.go.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            let _ = self.go.lock().unwrap().recv();
         }
         Ok(TransportResponse { status: 200, body: Vec::new(), headers: Vec::new() })
     }
@@ -73,7 +73,7 @@ fn open(dir: &nori_testdir::TempDir) -> (Arc<Client>, Receiver<String>, Sender<(
     (Client::new(core, net, Default::default()), requests, go)
 }
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = nori_testdir::STUCK;
 
 fn titles(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()

@@ -11,7 +11,7 @@ use crate::common;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -55,8 +55,8 @@ fn song(secs: f64, seed: u64, quiet: Option<(i64, i64)>) -> Vec<i16> {
     out
 }
 
-/// Songs as WAV files in a temporary directory, fetched as from a server that holds back its answers
-/// until [`Net::stalled_until`] on the rig's clock, or downloaded ([`Net::downloaded`]).
+/// Songs as WAV files in a temporary directory, fetched from memory as from a server that holds back its
+/// answers until [`Net::stalled_until`] on the rig's clock, or downloaded ([`Net::downloaded`]).
 struct Songs(Vec<(String, PathBuf, i64)>, Arc<Net>);
 
 struct Net {
@@ -64,8 +64,10 @@ struct Net {
     stalled_until: AtomicI64,
     /// The songs are read from disk.
     downloaded: AtomicBool,
-    /// Real time each read of a body takes, ms: a busy machine's fetching.
-    read_ms: AtomicU64,
+    /// Each file's bytes, by its path.
+    files: Vec<(String, Arc<Vec<u8>>)>,
+    /// Each read of a body waits its turn: a busy machine's fetching.
+    turns: Mutex<Option<Arc<Turns>>>,
     dir: nori_testdir::TempDir,
 }
 
@@ -75,38 +77,87 @@ impl ByteSource for Net {
         if self.clock.now_ns() < until {
             self.clock.wait_until(until);
         }
-        let file = std::fs::read(url).map_err(|e| OpenError::from(e.to_string()))?;
+        let file = self.files.iter().find(|(u, _)| u == url).map(|(_, f)| f.clone()).ok_or("404")?;
         let len = file.len() as u64;
-        let mut c = std::io::Cursor::new(file);
-        c.set_position(from);
-        let read_ms = self.read_ms.load(Ordering::Relaxed);
-        Ok(Body { start: from, len: Some(len), reader: Box::new(Slow(c, read_ms)) })
+        Ok(Body { start: from, len: Some(len), reader: Box::new(Sent { file, at: from as usize, turns: self.turns.lock().clone() }) })
     }
 }
 
-/// A body each read of which takes `.1` ms of real time.
-struct Slow(std::io::Cursor<Vec<u8>>, u64);
+/// A body from memory, each read waiting its turn if `turns`.
+struct Sent {
+    file: Arc<Vec<u8>>,
+    at: usize,
+    turns: Option<Arc<Turns>>,
+}
 
-impl std::io::Read for Slow {
+impl std::io::Read for Sent {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        // A thread of a loaded machine: the read takes real time, which the test's clock must not see.
-        std::thread::sleep(Duration::from_millis(self.1));
-        self.0.read(buf)
+        if let Some(t) = &self.turns {
+            t.wait();
+        }
+        let n = buf.len().min(self.file.len().saturating_sub(self.at));
+        buf[..n].copy_from_slice(&self.file[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// Reads let through one at a time by another thread ([`Turns::serve`]), each once its reader waits: a
+/// thread of a loaded machine, which the test's clock must not see.
+#[derive(Default)]
+struct Turns {
+    /// Reads asked for and let through, and whether the server stopped.
+    s: Mutex<(u64, u64, bool)>,
+    cv: parking_lot::Condvar,
+}
+
+impl Turns {
+    fn wait(&self) {
+        let mut s = self.s.lock();
+        s.0 += 1;
+        let me = s.0;
+        self.cv.notify_all();
+        while s.1 < me && !s.2 {
+            self.cv.wait(&mut s);
+        }
+    }
+
+    /// Lets each read through once it waits, until [`Turns::stop`].
+    fn serve(&self) {
+        let mut s = self.s.lock();
+        loop {
+            while s.1 == s.0 && !s.2 {
+                self.cv.wait(&mut s);
+            }
+            if s.2 {
+                return;
+            }
+            s.1 += 1;
+            self.cv.notify_all();
+        }
+    }
+
+    fn stop(&self) {
+        self.s.lock().2 = true;
+        self.cv.notify_all();
     }
 }
 
 impl Songs {
     fn new(songs: &[(&str, &[i16])], clock: Virtual) -> Songs {
         let dir = nori_testdir::TempDir::new("along");
+        let mut bytes = Vec::new();
         let files = songs
             .iter()
             .map(|(id, s)| {
                 let path = dir.join(format!("{id}.wav"));
-                std::fs::write(&path, common::wav(RATE, s)).unwrap();
+                let wav = Arc::new(common::wav(RATE, s));
+                std::fs::write(&path, &*wav).unwrap();
+                bytes.push((path.to_string_lossy().into_owned(), wav));
                 (id.to_string(), path, (s.len() / 2) as i64 * 1000 / RATE as i64)
             })
             .collect();
-        Songs(files, Arc::new(Net { clock, stalled_until: AtomicI64::new(0), downloaded: AtomicBool::new(false), read_ms: AtomicU64::new(0), dir }))
+        Songs(files, Arc::new(Net { clock, stalled_until: AtomicI64::new(0), downloaded: AtomicBool::new(false), files: bytes, turns: Mutex::new(None), dir }))
     }
 }
 
@@ -1366,21 +1417,28 @@ fn guests_resume_a_paused_mix() {
 }
 
 /// The clock stands still while a song's bytes come in, however long the machine takes to fetch them:
-/// a mix sounds the same whether each read is instant or takes real time.
+/// a mix sounds the same whether each read is instant or waits its turn on another thread.
 #[test]
 fn a_mix_is_heard_the_same_however_slowly_bytes_come() {
     let (a, b) = (song(30.0, 1, None), song(40.0, 2, None));
-    let heard = |read_ms: u64| {
+    let heard = |slow: bool| {
         let rig = Rig::new(&[("a", &a), ("b", &b)], Some(mix(20_000, 4.0, 1.0, 0.0)), Settings::default());
-        rig.net.read_ms.store(read_ms, Ordering::Relaxed);
+        let turns = slow.then(|| Arc::new(Turns::default()));
+        *rig.net.turns.lock() = turns.clone();
+        let server = turns.clone().map(|t| std::thread::spawn(move || t.serve()));
         rig.engine.play_at(0, 12_000);
         rig.run(14_000);
         assert!(rig.logs.lock().iter().any(|l| l.starts_with("mixing: the next track arrived")), "{:?}", rig.logs.lock());
         let logs = rig.logs.lock().clone();
         let p = rig.card.0.lock();
-        (p.heard.clone(), p.pulls.clone(), logs)
+        let got = (p.heard.clone(), p.pulls.clone(), logs);
+        if let (Some(t), Some(server)) = (turns, server) {
+            t.stop();
+            server.join().unwrap();
+        }
+        got
     };
-    let (fast, slow) = (heard(0), heard(20));
+    let (fast, slow) = (heard(false), heard(true));
     assert_eq!(fast.2, slow.2, "the same log");
     assert_eq!(fast.1, slow.1, "the same pulls");
     assert!(fast.0 == slow.0, "the same sound");

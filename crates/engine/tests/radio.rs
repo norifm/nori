@@ -337,7 +337,7 @@ fn mp3_stations() {
     // Mp3 station format change.
     // Three songs of different formats, each its own tone, joined mid-frame with noise between. The card
     // keeps the first format; the others are converted at their own pitch.
-    within(120, || {
+    within(|| {
         let mut bytes = mp3_bare(1000, 3.0, 44_100, 2)[1001..].to_vec();
         bytes.extend_from_slice(&junk(3000, 7));
         bytes.extend_from_slice(&mp3_bare(1500, 3.0, 48_000, 1));
@@ -359,7 +359,7 @@ fn mp3_stations() {
     // Noisy mp3 station never hangs.
     // Long noise, a cut frame, a second song at another rate, and a mid-frame end: plays what music
     // there is within the real time allowed.
-    within(120, || {
+    within(|| {
         let first = mp3_bare(1000, 2.0, 44_100, 2);
         let second = mp3_bare(1500, 2.0, 32_000, 1);
         let mut bytes = first[1001..].to_vec();
@@ -531,18 +531,18 @@ fn he_aac_station_decoding() {
     assert!(high > 1e-3, "the band above the core's is heard: {high:.2e} of the energy");
 }
 
-/// Runs `test` on a thread and fails if it takes more than `secs` of real time.
-fn within(secs: u64, test: impl FnOnce() + Send + 'static) {
+/// Runs `test` on a thread and fails if it hangs ([`nori_testdir::STUCK`]).
+fn within(test: impl FnOnce() + Send + 'static) {
     let (tx, rx) = std::sync::mpsc::channel();
     let t = std::thread::spawn(move || {
         test();
         let _ = tx.send(());
     });
-    match rx.recv_timeout(Duration::from_secs(secs)) {
+    match rx.recv_timeout(nori_testdir::STUCK) {
         Ok(()) => t.join().unwrap(),
 
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::panic::resume_unwind(t.join().unwrap_err()),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("hung: not done in {secs} s"),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("hung: not done in {:?}", nori_testdir::STUCK),
     }
 }
 

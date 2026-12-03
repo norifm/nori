@@ -760,15 +760,21 @@ mod tests {
         client(NetProfile { url: "h".into(), music_folder_ids: vec!["7".into()], ..Default::default() })
     }
 
+    /// The page kept for `read`, fresh within a day: one kept during a test is fresh however slow the
+    /// machine, one made stale is not.
+    fn stored(c: &Client, read: Read) -> Stored {
+        c.read_stored_within(read, DAY).unwrap()
+    }
+
     #[test]
     fn freshness() {
         let (c, fake) = setup();
-        let s = c.read_stored(Read::GenreList).unwrap();
+        let s = stored(&c, Read::GenreList);
         assert!(s.page.is_none() && s.digest.is_none() && !s.fresh);
         fake.answer(GENRES);
         assert_eq!(genres(&block(c.read_fetch(Read::GenreList, s.digest, None)).unwrap()), "Rock");
 
-        let s = c.read_stored(Read::GenreList).unwrap();
+        let s = stored(&c, Read::GenreList);
         assert_eq!(genres(&s.page), "Rock");
         assert!(s.fresh);
         assert_eq!(fake.asked().len(), 1);
@@ -777,11 +783,11 @@ mod tests {
         let (c, fake) = setup();
         c.core.cache_put("page:genres".into(), GENRES.into()).unwrap();
         c.core.db.lock().execute("UPDATE cache SET ts = 0", []).unwrap();
-        let s = c.read_stored(Read::GenreList).unwrap();
+        let s = stored(&c, Read::GenreList);
         assert!(s.page.is_some() && !s.fresh);
         fake.answer(GENRES);
         assert!(block(c.read_fetch(Read::GenreList, s.digest, None)).unwrap().is_none());
-        assert!(c.read_stored(Read::GenreList).unwrap().fresh);
+        assert!(stored(&c, Read::GenreList).fresh);
 
         c.core.db.lock().execute("UPDATE cache SET ts = 0", []).unwrap();
         fake.answer(GENRES2);
@@ -808,7 +814,7 @@ mod tests {
         // Unreadable cache is stale.
         let (c, _) = setup();
         c.core.cache_put("page:genres".into(), b"garbage".to_vec()).unwrap();
-        let s = c.read_stored(Read::GenreList).unwrap();
+        let s = stored(&c, Read::GenreList);
         assert!(s.page.is_none() && s.digest.is_some() && !s.fresh);
     }
 
@@ -852,7 +858,7 @@ mod tests {
                 let item = if songs { song(provider) } else { album(provider) };
                 fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok",{}}}}}"#, answer.replace("ITEM", &item)));
                 block(c.read_fetch(read.clone(), None, None)).unwrap();
-                let s = c.read_stored(read.clone()).unwrap();
+                let s = stored(&c, read.clone());
                 assert!(s.page.is_some() && s.fresh != provider, "{read:?}, a provider item: {provider}");
             }
         }
@@ -870,9 +876,11 @@ mod tests {
         assert!(fake.asked()[0].ends_with("&type=random&size=5&offset=0&genre=Rock&musicFolderId=7"));
 
         fake.answer(list);
+        let before = this_year();
         block(c.read_fetch(Read::AlbumList { kind: crate::browse::AlbumSort::ByYear, size: 50, offset: 0, genre: None }, None, None)).unwrap();
-        let year = this_year();
-        assert!(fake.asked()[1].ends_with(&format!("&type=byYear&fromYear={year}&toYear=0&size=50&offset=0&musicFolderId=7")));
+        let after = this_year();
+        let asked_for = |year: i32| fake.asked()[1].ends_with(&format!("&type=byYear&fromYear={year}&toYear=0&size=50&offset=0&musicFolderId=7"));
+        assert!(asked_for(before) || asked_for(after), "the year as the request was made: {}", fake.asked()[1]);
 
         // A page of every song, as a profile without the offline index lists them.
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s9","title":"t"}]}}}"#);

@@ -63,6 +63,8 @@ pub struct CoreApp {
     /// The clock the engine's last call was made at.
     now_ms: i64,
     measurer: Option<Arc<Measurer>>,
+    /// Wakes the engine's thread through its clock ([`App::wakes_with`]).
+    wake: Arc<dyn Fn() + Send + Sync>,
     /// Per-device sound: the core holding the profiles, the outputs seen, and the current one.
     devices: Option<Arc<Core>>,
     known: Vec<String>,
@@ -80,6 +82,7 @@ impl CoreApp {
             analyses,
             now_ms: 0,
             measurer: None,
+            wake: Arc::new(|| {}),
             devices: None,
             known: Vec::new(),
             output: None,
@@ -148,8 +151,12 @@ impl App for CoreApp {
     /// The session picks the songs (`Session::measure`); the measurer takes those on disk.
     fn measure_ahead<S: nori_player::pipeline::Songs>(&mut self, _songs: &mut S, _ids: &[ItemKey]) {
         if let Some(m) = &self.measurer {
-            m.update(self.session.measure(), std::thread::current());
+            m.update(self.session.measure(), self.wake.clone());
         }
+    }
+
+    fn wakes_with(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.wake = wake;
     }
 
     /// The core names the device and applies its sound (`Core::device_arrive`), stored in the settings;
@@ -817,7 +824,7 @@ struct Schedule {
     /// The news last looked at.
     seen: u64,
     running: bool,
-    engine: Option<std::thread::Thread>,
+    engine: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Songs tried, with their bytes on disk then and whether the beat model had them.
     tried: HashMap<ItemKey, (u64, bool)>,
 }
@@ -902,18 +909,23 @@ impl Measurer {
     /// A song was measured elsewhere: replan.
     pub(crate) fn stored_elsewhere(&self) {
         self.measured.store(true, Ordering::Release);
-        if let Some(t) = &self.plan.lock().engine {
-            t.unpark();
-        }
+        self.wake_engine();
         if let Some(told) = &self.told {
             told();
         }
     }
 
-    /// Measures `ids` from now on; `engine` is woken when something is stored.
-    pub fn update(self: &Arc<Self>, ids: Vec<ItemKey>, engine: std::thread::Thread) {
-        self.plan.lock().engine = Some(engine);
+    /// Measures `ids` from now on; `wake` wakes the engine when something is stored.
+    pub fn update(self: &Arc<Self>, ids: Vec<ItemKey>, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.plan.lock().engine = Some(wake);
         self.ask(ids);
+    }
+
+    fn wake_engine(&self) {
+        let wake = self.plan.lock().engine.clone();
+        if let Some(w) = wake {
+            w();
+        }
     }
 
     /// Measures `ids` (current song first), replacing the old list; an empty one stops.
@@ -1009,9 +1021,7 @@ impl Measurer {
                 self.plan.lock().tried(id, bytes, listen);
                 if stored {
                     self.measured.store(true, Ordering::Release);
-                    if let Some(t) = &self.plan.lock().engine {
-                        t.unpark();
-                    }
+                    self.wake_engine();
                     if let Some(told) = &self.told {
                         told();
                     }
