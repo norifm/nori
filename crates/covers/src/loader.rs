@@ -232,11 +232,12 @@ struct Jobs<P> {
     flights: HashMap<Job, Flight<P>>,
     /// Unstarted flights, newest last. Cancelled ones stay until a worker skips them.
     queue: Vec<Job>,
-    /// Running worker threads, how many of them are waiting, and how many are handing a cover to its
-    /// callbacks (free for the next job as soon as they return).
+    /// Running worker threads, how many of them are waiting, and how many are on their way back to the
+    /// queue: handing a cover to its callbacks, or done with one they gave to a fetch thread. A cover
+    /// queued meanwhile is theirs to take.
     workers: usize,
     idle: usize,
-    delivering: usize,
+    returning: usize,
     /// Bumped on each rest; workers from an older generation exit when out of work.
     generation: u64,
     /// Workers of the current generation (counted against the limit).
@@ -250,7 +251,7 @@ struct Jobs<P> {
 
 impl<P> Default for Jobs<P> {
     fn default() -> Jobs<P> {
-        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, delivering: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0 }
+        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, returning: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0 }
     }
 }
 
@@ -642,7 +643,7 @@ impl<P: Paint> Inner<P> {
         } else {
             jobs.queue.insert(0, job);
         }
-        if jobs.idle == 0 && jobs.delivering == 0 && jobs.current < self.workers {
+        if jobs.idle == 0 && jobs.returning == 0 && jobs.current < self.workers {
             self.hire(jobs);
         } else {
             self.work.notify_one();
@@ -659,12 +660,12 @@ impl<P: Paint> Inner<P> {
     fn work(self: Arc<Self>, generation: u64) {
         let _leaving = Leaving(&self, generation);
         let mut w = Worker::new();
-        let mut delivered = false;
+        let mut returning = false;
         loop {
             let (job, work) = {
                 let mut jobs = self.jobs.lock();
-                if std::mem::take(&mut delivered) {
-                    jobs.delivering -= 1;
+                if std::mem::take(&mut returning) {
+                    jobs.returning -= 1;
                 }
                 loop {
                     if jobs.pool == Pool::Closed {
@@ -716,11 +717,11 @@ impl<P: Paint> Inner<P> {
             // A panic fails only this cover.
             let made = panic::catch_unwind(AssertUnwindSafe(|| match (job, work) {
                 (Job::Disk(key), Work::Look(url)) => {
-                    self.warm(key, url, &mut w);
+                    self.warm(key, url, &mut returning);
                     None
                 }
                 (Job::Disk(_), Work::Decode(_)) => None,
-                (Job::Picture(sized) | Job::Kept(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w),
+                (Job::Picture(sized) | Job::Kept(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w, &mut returning),
                 (Job::Picture(sized) | Job::Kept(sized), Work::Decode(bytes)) => {
                     w.bytes = bytes;
                     self.decode(job, &sized, &mut w)
@@ -740,9 +741,9 @@ impl<P: Paint> Inner<P> {
                 }
             };
             {
-                self.jobs.lock().delivering += 1;
+                self.jobs.lock().returning += 1;
             }
-            delivered = true;
+            returning = true;
             self.deliver(job, result);
         }
     }
@@ -762,8 +763,9 @@ impl<P: Paint> Inner<P> {
     }
 
     /// Hands flight `job` to a fetch thread, starting one below the limit. A view's cover goes before the
-    /// warm-ups, as on the workers' queue.
-    fn to_fetch(self: &Arc<Self>, job: Job, url: String) {
+    /// warm-ups, as on the workers' queue. The worker handing it over is `returning` from then on: the
+    /// fetch may end before it is back at the queue.
+    fn to_fetch(self: &Arc<Self>, job: Job, url: String, returning: &mut bool) {
         let mut jobs = self.jobs.lock();
         let Some(f) = jobs.flights.get_mut(&job) else { return };
         // Every view left while it was looked for (a warm-up has none).
@@ -782,6 +784,8 @@ impl<P: Paint> Inner<P> {
             let inner = self.clone();
             thread::Builder::new().name("nori-covers-fetch".into()).spawn(move || inner.fetching()).expect("a thread for covers");
         }
+        jobs.returning += 1;
+        *returning = true;
     }
 
     /// A fetch thread: fetches the newest flight to fetch until none is left, keeping each file, and hands
@@ -834,20 +838,20 @@ impl<P: Paint> Inner<P> {
     }
 
     /// Has the file fetched to disk if missing, else ends the (waiter-less) flight.
-    fn warm(self: &Arc<Self>, key: Key, url: String, _: &mut Worker) {
+    fn warm(self: &Arc<Self>, key: Key, url: String, returning: &mut bool) {
         if self.disk().is_some_and(|d| !d.contains(key)) {
-            return self.to_fetch(Job::Disk(key), url);
+            return self.to_fetch(Job::Disk(key), url, returning);
         }
         self.jobs.lock().flights.remove(&Job::Disk(key));
     }
 
     /// Reads the kept file and decodes it; a file not kept is handed to a fetch thread for a
     /// [`Job::Picture`] (None: the flight goes on there) and is [`Error::NotKept`] for a [`Job::Kept`].
-    fn look(self: &Arc<Self>, job: Job, key: &Sized, url: String, w: &mut Worker) -> Option<Result<P::Picture, Error>> {
+    fn look(self: &Arc<Self>, job: Job, key: &Sized, url: String, w: &mut Worker, returning: &mut bool) -> Option<Result<P::Picture, Error>> {
         match self.bytes(key.key, &url, &mut w.bytes, &w.waker, false) {
             Ok(()) => self.decode(job, key, w),
             Err(Error::NotKept) if matches!(job, Job::Picture(_)) => {
-                self.to_fetch(job, url);
+                self.to_fetch(job, url, returning);
                 None
             }
             Err(e) => Some(Err(e)),
