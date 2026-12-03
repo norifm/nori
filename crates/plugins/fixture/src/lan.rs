@@ -26,7 +26,7 @@ fn setup(action: &str) -> Vec<u8> {
     r.map(|r| r.body).unwrap_or_default()
 }
 
-fn said<T>(r: Result<T, nori_plugin_sdk::types::Error>, ok: impl FnOnce(T) -> String) -> String {
+pub(crate) fn said<T>(r: Result<T, nori_plugin_sdk::types::Error>, ok: impl FnOnce(T) -> String) -> String {
     match r {
         Ok(v) => ok(v),
         Err(e) => format!("{:?}", e.kind),

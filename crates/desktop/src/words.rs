@@ -198,6 +198,9 @@ pub fn move_down() -> &'static str {
 pub fn remove() -> &'static str {
     tr("Remove")
 }
+pub fn allow() -> &'static str {
+    tr("Allow")
+}
 // A profile's Edit page, under its form: its account, and where its plays go.
 pub fn new_group() -> &'static str {
     tr("New group")
@@ -396,6 +399,16 @@ pub fn remove_plugin(name: &str) -> String {
     tr("Remove {name}?").replace("{name}", name)
 }
 
+/// Asks before plugin `name` opens the pipes it asks for: Discord's, the only ones a plugin may open.
+pub fn allow_pipes(name: &str) -> String {
+    tr("Let {name} talk to Discord on this computer?").replace("{name}", name)
+}
+
+/// What talking to Discord lets a plugin do, under [`allow_pipes`].
+pub fn pipes_reach() -> &'static str {
+    tr("It sees your Discord name and sets your activity there.")
+}
+
 /// Asks before installing `name` at `version`.
 pub fn install_version(name: &str, version: &str) -> String {
     message(tr("Install {name} {version}?"), &[("name", name.to_string()), ("version", version.to_string())])
@@ -499,6 +512,12 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         (false, true) => said.push(tr("Connects to {value} and devices on your network.").replace("{value}", &(c.net.join(", ")).to_string())),
         (true, true) => said.push(tr("Connects to devices on your network.").into()),
         (true, false) => {}
+    }
+    if !c.pipes.is_empty() {
+        said.push(tr("Talks to Discord on this computer: sees your Discord name and sets your activity.").into());
+    }
+    if !c.pipes_asked.is_empty() {
+        said.push(tr("Asks to talk to Discord on this computer, to see your Discord name and set your activity.").into());
     }
     if !c.overrides.is_empty() {
         said.push(tr("Changes {value}.").replace("{value}", &(c.overrides.join(", ")).to_string()));
@@ -2089,6 +2108,9 @@ mod tests {
             overrides: Vec::new(),
             net: vec!["a.example".into()],
             lan: true,
+            pipes: vec![nori_plugins::PipeGrant { name: "discord-ipc-".into(), prefix: true }, nori_plugins::PipeGrant { name: "discord-ipc-0".into(), prefix: false }],
+            pipes_asked: Vec::new(),
+            package_id: None,
             bluetooth: false,
             permissions: Vec::new(),
             hooks: vec![nori_plugins::Hook::LyricLine],
@@ -2098,8 +2120,8 @@ mod tests {
             asset_bytes: 3 << 20,
             rows: Vec::new(),
         };
-        let mut p = nori_plugins::PluginPreview { card, file: String::new(), repo: Some(nori_plugins::OFFICIAL.into()), key: Some("ab".into()) };
-        assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
+        let mut p = nori_plugins::PluginPreview { card, file: String::new(), repo: Some(nori_plugins::OFFICIAL.into()), key: Some("ab".into()), digest: String::new() };
+        assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Talks to Discord on this computer: sees your Discord name and sets your activity. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
         p.key = None;
         assert!(preview_note(&p, false, &[]).contains(&"Unsigned".to_string()));
         let last = |turns_on| preview_note(&p, turns_on, &[]).last().cloned();

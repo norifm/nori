@@ -1,9 +1,18 @@
 //! A plugin's `nori:plugin` custom section, as the SDK's `plugin!` writes it: the one reader of those
 //! bytes, in plain fields. The host maps them to its own kinds; the web client reads them as they are.
 
-/// The plugin API major version this host speaks. A component's types must match exactly, so a plugin
-/// built for another can't run: any change to a type in `wit/` raises it.
-pub const API: u32 = 7;
+/// The newest plugin API major version this host speaks. A component's types must match exactly, so a
+/// plugin built for another can't run: any change to a type in `wit/` raises it.
+pub const API: u32 = 8;
+
+/// The API a plugin opening no pipes is built for: 8 is 7 with the `pipes` import, which a nori speaking
+/// only 7 lacks, so only a plugin importing it says 8.
+pub const API_WITHOUT_PIPES: u32 = 7;
+
+/// Whether this host runs a plugin built for `api`.
+pub fn runs(api: u32) -> bool {
+    api == API || api == API_WITHOUT_PIPES
+}
 
 /// The extension points in the order of `wit/`'s `plugin` world exports: a section's bits, in turn.
 pub const POINTS: [&str; 12] = ["lifecycle", "hooks", "provider", "sound-stage", "preparation", "automix", "deciders", "slots", "device-control", "lyrics", "scrobbler", "notification"];
@@ -99,6 +108,8 @@ pub struct Section {
     pub later: Option<Later>,
     /// The sizes its cover addresses' image server keeps ready; empty from a plugin built before them.
     pub cover_sizes: Vec<u32>,
+    /// The pipes it may open, a trailing `*` taking in any ending; empty from a plugin built before them.
+    pub pipes: Vec<String>,
 }
 
 /// Reads the section's fields in order.
@@ -200,7 +211,8 @@ impl Section {
             Some(_) if !i.0.is_empty() => (0..i.u16()?).map(|_| i.u32()).collect::<Option<Vec<_>>>()?,
             _ => Vec::new(),
         };
-        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes })
+        let pipes = if i.0.is_empty() { Vec::new() } else { i.strs()? };
+        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes })
     }
 
     /// Its extension points, by name.

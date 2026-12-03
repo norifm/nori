@@ -6,11 +6,132 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::manifest::{Manifest, Refusal};
+use serde::{Deserialize, Serialize};
+
+use crate::manifest::{Manifest, PipeGrant, Refusal};
 use crate::runtime;
 
 /// The manifest kept beside an installed plugin.
 pub(crate) const MANIFEST: &str = "manifest.bin";
+/// The [`Record`] kept beside an installed plugin.
+const RECORD: &str = "package.json";
+
+/// A package of a plugin's: its files' [`digest`], and the key that signed it (hex; None: unsigned).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PackageId {
+    pub digest: String,
+    pub key: Option<String>,
+}
+
+/// What an installed plugin's folder says of the package in it (`package.json`): written into the folder
+/// an install puts in place, so it goes when the package does, and rewritten only by an approval checked
+/// against it ([`allow`]). The one place the pipes a plugin may open are kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Record {
+    #[serde(flatten)]
+    pub(crate) package: PackageId,
+    /// The repo it came from; None: a file.
+    #[serde(default)]
+    pub(crate) repo: Option<String>,
+    /// The pipes its manifest names.
+    #[serde(default)]
+    pub(crate) pipes: Vec<PipeGrant>,
+    /// Those of them the user let this package open.
+    #[serde(default)]
+    pub(crate) allowed: Vec<PipeGrant>,
+    /// This install's own mark: the same package installed again is another install.
+    #[serde(default)]
+    pub(crate) installed: String,
+}
+
+/// Who an installed package is by, as its folder says: the package, the repo it came from (None: a file),
+/// and the install that put it in place ("" for a folder from before records).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Identity {
+    pub(crate) package: PackageId,
+    pub(crate) repo: Option<String>,
+    pub(crate) installed: String,
+}
+
+/// The install whose code an instance runs: its package, and the mark of the install that put it in place.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Code {
+    pub(crate) package: PackageId,
+    pub(crate) installed: String,
+}
+
+impl Record {
+    pub(crate) fn identity(&self) -> Identity {
+        Identity { package: self.package.clone(), repo: self.repo.clone(), installed: self.installed.clone() }
+    }
+
+    pub(crate) fn code(&self) -> Code {
+        Code { package: self.package.clone(), installed: self.installed.clone() }
+    }
+
+    /// Whether code `code` may open pipe `name`: the user allowed it to this very install.
+    pub(crate) fn opens(&self, code: &Code, name: &str) -> bool {
+        self.code() == *code && crate::manifest::opens(&self.allowed, name)
+    }
+
+    /// The pipes it names that wait to be allowed.
+    pub(crate) fn asked(&self) -> Vec<PipeGrant> {
+        self.pipes.iter().filter(|p| !self.allowed.contains(p)).cloned().collect()
+    }
+}
+
+/// The record of the plugin installed in `folder`; None for one installed before nori kept it, or none.
+pub(crate) fn record(folder: &Path) -> Option<Record> {
+    read_record(folder).ok().flatten()
+}
+
+/// [`record`], a record that can't be read an error.
+pub(crate) fn read_record(folder: &Path) -> std::io::Result<Option<Record>> {
+    match fs::read(folder.join(RECORD)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether install `mark` (`Record::installed`) is the one in plugin folder `folder`; "" stands for a folder
+/// from before records.
+pub(crate) fn installs(folder: &Path, mark: &str) -> bool {
+    match fs::read(folder.join(RECORD)) {
+        Ok(bytes) => serde_json::from_slice::<Record>(&bytes).is_ok_and(|r| r.installed == mark),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => mark.is_empty() && folder.join(MANIFEST).exists(),
+        Err(_) => false,
+    }
+}
+
+/// `r` written whole as `folder`'s record: it takes the place of the one there at once.
+fn keep_record(folder: &Path, r: &Record) -> std::io::Result<()> {
+    let part = folder.join(format!("{RECORD}.part"));
+    fs::write(&part, serde_json::to_vec(r).expect("a record serializes"))?;
+    fs::rename(&part, folder.join(RECORD))
+}
+
+fn changed() -> Refusal {
+    Refusal::Unreadable("The plugin package changed after its sheet showed it".into())
+}
+
+/// Lets plugin `id`, installed under `root`, open those of `pipes` its manifest names, besides those it
+/// may already, while its package is `shown`, the one the sheet asking for them showed (a backup's, for a
+/// restore): another, or the same bytes signed by another key, is refused. The plugins folder is held, so
+/// no install comes between the look and the write. Whether more are allowed now.
+pub(crate) fn allow(root: &Path, id: &str, shown: &PackageId, pipes: &[PipeGrant]) -> Result<bool, Refusal> {
+    let _installing = installing(root).map_err(unwritable)?;
+    let folder = root.join(id);
+    let mut r = record(&folder).filter(|r| r.package == *shown).ok_or_else(changed)?;
+    let allowed: Vec<PipeGrant> = r.pipes.iter().filter(|p| r.allowed.contains(p) || pipes.contains(p)).cloned().collect();
+    if allowed == r.allowed {
+        return Ok(false);
+    }
+    r.allowed = allowed;
+    keep_record(&folder, &r).map_err(unwritable)?;
+    Ok(true)
+}
 
 /// The files a package may hold: their names are ASCII, so a volume that ignores case folds them as
 /// [`str::to_ascii_lowercase`] does.
@@ -93,11 +214,27 @@ fn listed(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
     Ok(out)
 }
 
-/// Installs the plugin at `from` into its folder under `root`, replacing an older version but its
-/// store, cache and assets, once `admits` lets its manifest in. The plugins folder stays held while the
-/// result lives, from before `admits` until the caller has published what it installed.
-pub(crate) fn install(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), Refusal>) -> Result<Swapped, Refusal> {
-    stage(from, root, admits)?.promote()
+/// The sha256 of a package's files ([`files`]), whatever their order, as lowercase hex.
+pub(crate) fn digest(files: &[(String, Vec<u8>)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut sorted: Vec<&(String, Vec<u8>)> = files.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hash = Sha256::new();
+    for (name, bytes) in sorted {
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Installs the plugin at `from`, signed by `key` (None: unsigned) and from `repo` (None: a file), into its folder under `root`, replacing
+/// an older version but its store, cache and assets, once `admits` lets its manifest in; with `shown`, only
+/// when its files' digest is that (the install sheet's). The plugins folder stays held while the result
+/// lives, from before `admits` until the caller has published what it installed.
+pub(crate) fn install(from: &Path, root: &Path, key: Option<&str>, repo: Option<&str>, shown: Option<&str>, admits: impl FnOnce(&Manifest, &PackageId) -> Result<(), Refusal>) -> Result<Swapped, Refusal> {
+    stage(from, root, key, repo, shown, admits)?.promote()
 }
 
 /// A plugin put in place, the plugins folder still held.
@@ -108,6 +245,12 @@ pub(crate) struct Swapped {
 
 /// What a plugin keeps across its versions.
 const KEPT: [&str; 3] = ["store", "cache", "assets"];
+
+/// `then` run with the plugins folder held: no install comes between what it reads and what it does.
+pub(crate) fn holding<T>(root: &Path, then: impl FnOnce() -> T) -> Result<T, Refusal> {
+    let _installing = installing(root).map_err(unwritable)?;
+    Ok(then())
+}
 
 /// Held over an install, an uninstall and [`recover`], by every nori sharing the plugins folder `root`
 /// (the terminal and the desktop share one): while it is free, what an install leaves beside the plugins
@@ -135,10 +278,16 @@ fn unwritable(e: std::io::Error) -> Refusal {
     Refusal::Unreadable(format!("Could not save the plugin files: {e}"))
 }
 
-/// Writes the plugin at `from` beside the installed version and checks it there, the plugins folder
-/// held from before `admits` reads what is installed.
-fn stage(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), Refusal>) -> Result<Staged, Refusal> {
+/// Writes the plugin at `from`, signed by `key`, beside the installed version and checks it there, the
+/// plugins folder held from before `admits` reads what is installed. Its record lets it open the pipes its
+/// install sheet showed (`shown`); without one, an update signed by the key that signed the package it
+/// replaces keeps the pipes allowed that one that it still names, and any other install allows none.
+fn stage(from: &Path, root: &Path, key: Option<&str>, repo: Option<&str>, shown: Option<&str>, admits: impl FnOnce(&Manifest, &PackageId) -> Result<(), Refusal>) -> Result<Staged, Refusal> {
     let files = files(from)?;
+    let package = PackageId { digest: digest(&files), key: key.map(str::to_string) };
+    if shown.is_some_and(|d| d != package.digest) {
+        return Err(changed());
+    }
     let get = |n: &str| files.iter().find(|(name, _)| name == n).map(|(_, b)| b);
     let wasm = get("plugin.wasm").ok_or_else(|| Refusal::Unreadable("The plugin package is missing plugin.wasm".into()))?;
     let section = Manifest::section(wasm)?;
@@ -147,10 +296,17 @@ fn stage(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), 
         return Err(Refusal::Unreadable("The plugin manifest is missing the sound stage slot".into()));
     }
     let installing = installing(root).map_err(unwritable)?;
-    admits(&manifest)?;
+    // A version a stopped install set aside goes back first: `admits` reads the key that signed it.
     recovered(root);
+    admits(&manifest, &package)?;
     let at = |what: &str| root.join(format!(".{}.{what}", manifest.id));
     let (staging, old, folder) = (at("staged"), at("old"), root.join(&manifest.id));
+    let carried = |before: Record| manifest.pipes.iter().filter(|p| before.allowed.contains(p)).cloned().collect();
+    let allowed = match shown {
+        Some(_) => manifest.pipes.clone(),
+        None => record(&folder).filter(|before| before.package.key.is_some() && before.package.key == package.key).map(carried).unwrap_or_default(),
+    };
+    let record = Record { package, repo: repo.map(str::to_string), pipes: manifest.pipes.clone(), allowed, installed: install_mark() };
     let staged = Staged { manifest, staging, folder, old, installing: Some(installing) };
     fs::create_dir_all(staged.staging.join("strings")).map_err(unwritable)?;
     for (name, bytes) in &files {
@@ -158,11 +314,19 @@ fn stage(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), 
     }
     // Read at every start in place of the wasm.
     fs::write(staged.staging.join(MANIFEST), &section).map_err(unwritable)?;
-    let missing = runtime::missing(&runtime::component(&staged.staging)?);
+    keep_record(&staged.staging, &record).map_err(unwritable)?;
+    let missing = runtime::missing(&runtime::component(&staged.staging)?.0, staged.manifest.api);
     if !missing.is_empty() {
         return Err(Refusal::Needs(missing));
     }
     Ok(staged)
+}
+
+/// A mark no other install has: the time, this process and a count of the installs it made.
+fn install_mark() -> String {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    format!("{now:x}-{:x}-{:x}", std::process::id(), MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The steps that put a staged plugin in place, in order. Stopped after any of them, [`recover`] leaves
@@ -298,7 +462,7 @@ mod tests {
 
     /// A plugin installed under `root` with a value in its store.
     fn installed(root: &Path) -> PathBuf {
-        install(&fixture(""), root, |_| Ok(())).unwrap();
+        install(&fixture(""), root, None, None, None, |_, _| Ok(())).unwrap();
         let folder = root.join(FIXTURE);
         fs::create_dir_all(folder.join("store")).unwrap();
         fs::write(folder.join("store/kept"), b"value").unwrap();
@@ -308,6 +472,16 @@ mod tests {
     fn kept(folder: &Path) {
         assert!(folder.join(MANIFEST).exists() && folder.join("plugin.wasm").exists(), "the plugin is there");
         assert_eq!(fs::read(folder.join("store/kept")).unwrap(), b"value", "with its data");
+    }
+
+    /// A store restore stopped with the store set aside keeps it across the next update.
+    #[test]
+    fn an_update_keeps_a_store_a_stopped_restore_set_aside() {
+        let root = nori_testdir::TempDir::new("pkg-aside");
+        let folder = installed(root.path());
+        fs::rename(folder.join("store"), folder.join(".store.old")).unwrap();
+        install(&fixture(""), root.path(), None, None, None, |_, _| Ok(())).unwrap();
+        kept(&folder);
     }
 
     /// The folders under `root`.
@@ -323,8 +497,8 @@ mod tests {
         let folder = installed(root.path());
         // A local install and a repo update.
         let other = root.path().to_path_buf();
-        let second = std::thread::spawn(move || install(&fixture(""), &other, |_| Ok(())).map(|_| ()));
-        install(&fixture(""), root.path(), |_| Ok(())).unwrap();
+        let second = std::thread::spawn(move || install(&fixture(""), &other, None, None, None, |_, _| Ok(())).map(|_| ()));
+        install(&fixture(""), root.path(), None, None, None, |_, _| Ok(())).unwrap();
         assert_eq!(second.join().unwrap(), Ok(()));
         kept(&folder);
         assert_eq!(left(root.path()), [FIXTURE], "nothing staged is left");
@@ -339,7 +513,7 @@ mod tests {
         for stop in 0..=STEPS.len() {
             let root = nori_testdir::TempDir::new("plugins-install-stopped");
             let folder = installed(root.path());
-            let mut staged = stage(&fixture(""), root.path(), |_| Ok(())).unwrap();
+            let mut staged = stage(&fixture(""), root.path(), None, None, None, |_, _| Ok(())).unwrap();
             for step in &STEPS[..stop] {
                 staged.take(*step).unwrap();
             }
@@ -353,12 +527,49 @@ mod tests {
     }
 
     #[test]
+    fn an_install_is_admitted_against_the_version_a_stopped_install_set_aside() {
+        let root = nori_testdir::TempDir::new("plugins-admit-set-aside");
+        let folder = installed(root.path());
+        fs::rename(&folder, root.path().join(format!(".{FIXTURE}.old"))).unwrap();
+        let mut read = None;
+        install(&fixture(""), root.path(), None, None, None, |m, _| {
+            read = Some(record(&root.path().join(&m.id)));
+            Ok(())
+        })
+        .unwrap();
+        assert!(read.flatten().is_some(), "admitted against the set-aside version's record");
+    }
+
+    #[test]
+    fn an_install_that_turns_a_plugin_off_does_so_before_its_package_goes_in() {
+        let root = nori_testdir::TempDir::new("plugins-off-before-in");
+        let plugins = open(root.path());
+        plugins.install(&fixture("")).unwrap();
+        let folder = root.path().join(FIXTURE);
+        // Its data held: the install waits before putting the new package in.
+        let held = crate::store::Store::new(&folder).lock().unwrap();
+        let installing = plugins.clone();
+        let install = std::thread::spawn(move || installing.install_as(&fixture(""), None, None, crate::Turned::Off, None, None).map(|_| ()));
+        // Staged, the install waits on the data held; one that failed before says why.
+        let until = std::time::Instant::now() + nori_testdir::STUCK;
+        while !root.path().join(format!(".{FIXTURE}.staged")).join(RECORD).exists() {
+            assert!(!install.is_finished(), "the install ended before it was staged: {:?}", install.join());
+            assert!(std::time::Instant::now() < until, "never staged");
+            std::thread::yield_now();
+        }
+        let index: serde_json::Value = serde_json::from_slice(&fs::read(root.path().join("index.json")).unwrap()).unwrap();
+        assert_eq!(index["plugin"][0]["enabled"], false, "another nori reading the folder now finds it off");
+        drop(held);
+        assert_eq!(install.join().unwrap(), Ok(()));
+    }
+
+    #[test]
     fn plugins_opened_at_any_step_of_an_install_wait_for_it() {
         for at in 0..=STEPS.len() {
             let root = nori_testdir::TempDir::new("plugins-open-beside");
             let folder = installed(root.path());
             // The desktop installs while the terminal opens the same folder.
-            let staged = stage(&fixture(""), root.path(), |_| Ok(())).unwrap();
+            let staged = stage(&fixture(""), root.path(), None, None, None, |_, _| Ok(())).unwrap();
             for step in &STEPS[..at] {
                 staged.take(*step).unwrap();
             }
@@ -378,7 +589,7 @@ mod tests {
     fn a_failure_after_the_new_version_is_in_place_still_installs_it() {
         let root = nori_testdir::TempDir::new("plugins-late-failure");
         let folder = installed(root.path());
-        let staged = stage(&fixture(""), root.path(), |_| Ok(())).unwrap();
+        let staged = stage(&fixture(""), root.path(), None, None, None, |_, _| Ok(())).unwrap();
         // The old version's store can't move into the new one.
         fs::write(staged.staging.join("store"), b"").unwrap();
         assert!(staged.promote().is_ok(), "the new version is in");
@@ -460,7 +671,7 @@ mod tests {
         let root = dir.path().join("a/b/plugins");
         fs::create_dir_all(&root).unwrap();
         let package = zipped(dir.path(), &[("plugin.wasm", &manifest_only("fm.nori.escape")), ("strings/..\\..\\..\\escaped.toml", b"k = \"v\"")]);
-        assert!(install(&package, &root, |_| Ok(())).is_err());
+        assert!(install(&package, &root, None, None, None, |_, _| Ok(())).is_err());
         assert!(!dir.path().join("a/escaped.toml").exists() && !dir.path().join("a/b/escaped.toml").exists(), "nothing written beside the plugins");
     }
 }

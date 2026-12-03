@@ -8,6 +8,7 @@ mod devices;
 mod lan;
 mod lyrics;
 mod notification;
+mod pipes;
 mod preparation;
 mod repos;
 mod scrobbler;

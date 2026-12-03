@@ -23,6 +23,8 @@ second = []
 fails-to-start = []
 # Its rows and lifecycle alone, as a plugin that only shows a switch.
 rows-only = []
+# Names Discord's first pipe alone, as an older version naming fewer pipes (src/pipes.rs).
+fewer-pipes = []
 
 [dependencies]
 nori-plugin-sdk = { path = "../../plugin-sdk" }

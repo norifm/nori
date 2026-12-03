@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Hook, Manifest, Permission, Plugins, Refusal, RowKind, Stopped, Value, WakeEvent};
+use crate::{Hook, Manifest, Permission, PipeGrant, Plugins, Refusal, RowKind, Stopped, Value, WakeEvent};
 
 /// A plugin as Settings › Plugins lists it, in the user's plugin order.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +34,15 @@ pub struct PluginCard {
     pub bluetooth: bool,
     /// It reaches devices on the LAN (`lan` among its hosts).
     pub lan: bool,
+    /// The pipes of other programs it may open: allowed, or on an install sheet, all it names.
+    pub pipes: Vec<PipeGrant>,
+    /// The pipes it names that wait to be allowed (a version installed without its sheet added them),
+    /// which the client asks for in a sheet of their own ([`Plugins::allow_pipes`]). None where no pipe
+    /// opens (Android).
+    pub pipes_asked: Vec<PipeGrant>,
+    /// The package installed, which the sheet asking for its pipes hands back with them; None on an
+    /// install sheet, and for a plugin installed before nori kept it.
+    pub package_id: Option<crate::PackageId>,
     pub permissions: Vec<Permission>,
     /// The events it hears; a lyric line's brings a wake per line while music plays.
     pub hooks: Vec<Hook>,
@@ -146,6 +155,8 @@ pub struct PluginPreview {
     /// Its author's key (hex), its signature checked; None for an unsigned package (a file, or a
     /// version its repo lists unsigned), which the sheet says.
     pub key: Option<String>,
+    /// Its files' digest: Install installs these bytes alone, never others put in the package's place.
+    pub digest: String,
 }
 
 /// A plugin's words in `lang` (`en` for what that lacks), each language's strings file read by `read`.
@@ -162,6 +173,17 @@ pub(crate) fn words(dir: &std::path::Path, lang: &str) -> BTreeMap<String, Strin
     words_by(|l| std::fs::read_to_string(dir.join("strings").join(format!("{l}.toml"))).ok(), lang)
 }
 
+/// The most characters of a plugin's own `about` shown: what it may do, listed after it, stays in view.
+const ABOUT_CHARS: usize = 280;
+
+/// `about` cut to [`ABOUT_CHARS`], an ellipsis marking the cut.
+fn shortened(about: String) -> String {
+    match about.char_indices().nth(ABOUT_CHARS) {
+        Some((at, _)) => format!("{}…", about[..at].trim_end()),
+        None => about,
+    }
+}
+
 /// What a client shows of a plugin of manifest `m`, in its words `w`, with its rows' `stored` values.
 fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Value>, enabled: bool, repo: Option<String>, held: bool, stopped: Option<Stopped>) -> PluginCard {
     let said = |k: &str| w.get(k).cloned();
@@ -169,7 +191,7 @@ fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Va
         id: m.id.clone(),
         version: m.version.clone(),
         name: said("name").unwrap_or_else(|| m.id.clone()),
-        about: said("about"),
+        about: said("about").map(shortened),
         enabled,
         repo,
         held,
@@ -178,6 +200,9 @@ fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Va
         overrides: m.overrides.clone(),
         net: m.net.iter().filter(|h| *h != crate::lan::LAN).cloned().collect(),
         lan: m.lan(),
+        pipes: m.pipes.clone(),
+        pipes_asked: Vec::new(),
+        package_id: None,
         bluetooth: m.reaches_devices(),
         permissions: m.permissions.clone(),
         hooks: m.hooks.clone(),
@@ -215,9 +240,9 @@ impl Plugins {
         let files = crate::package::files(std::path::Path::new(&path))?;
         let get = |n: &str| files.iter().find(|(name, _)| name == n).map(|(_, b)| b);
         let m = Manifest::of_wasm(get("plugin.wasm").ok_or_else(|| Refusal::Unreadable("The plugin package is missing plugin.wasm".into()))?)?;
-        self.admits(&m.id, key.as_deref(), crate::WhenNew::On)?;
+        self.admits(&m.id, key.as_deref(), crate::Turned::Usual)?;
         let w = words_by(|l| get(&format!("strings/{l}.toml")).map(|b| String::from_utf8_lossy(b).into_owned()), lang);
-        Ok(PluginPreview { card: card(&m, &w, &BTreeMap::new(), false, None, false, None), file: path, repo, key })
+        Ok(PluginPreview { card: card(&m, &w, &BTreeMap::new(), false, None, false, None), file: path, repo, key, digest: crate::package::digest(&files) })
     }
 }
 
@@ -234,7 +259,15 @@ impl Plugins {
                 } else {
                     paused.contains(&i.manifest.id).then_some(Stopped::ThisStart)
                 };
-                card(&i.manifest, &words(&self.folder(&i.manifest.id), &lang), &self.rows(&i.manifest.id), i.enabled, i.repo.clone(), i.held, stopped)
+                let folder = self.folder(&i.manifest.id);
+                let shown = card(&i.manifest, &words(&folder, &lang), &self.rows(&i.manifest.id), i.enabled, i.repo.clone(), i.held, stopped);
+                match crate::package::record(&folder) {
+                    Some(r) => {
+                        let pipes_asked = if crate::pipes::OPEN_HERE { r.asked() } else { Vec::new() };
+                        PluginCard { pipes: r.allowed, pipes_asked, package_id: Some(r.package), ..shown }
+                    }
+                    None => PluginCard { pipes: Vec::new(), ..shown },
+                }
             })
             .collect()
     }
@@ -256,10 +289,11 @@ impl Plugins {
         shown
     }
 
-    /// Installs what `preview` showed, on when new; its id. A package fetched for it is let go.
+    /// Installs what `preview` showed, the very bytes, on when new, letting it open the pipes it listed;
+    /// its id. A package fetched for it is let go.
     pub fn install_preview(&self, preview: PluginPreview) -> Result<String, Refusal> {
         let file = std::path::PathBuf::from(&preview.file);
-        let installed = self.install_as(&file, preview.repo, preview.key, crate::WhenNew::On).map(|m| m.id.clone());
+        let installed = self.install_as(&file, preview.repo, preview.key, crate::Turned::Usual, Some(&preview.digest), None).map(|m| m.id.clone());
         if file.parent() == Some(self.dir.as_path()) {
             let _ = std::fs::remove_file(&file);
         }
@@ -269,6 +303,20 @@ impl Plugins {
     /// Installs the `.noriplugin` or plugin folder at `path`, on when new; its id.
     pub fn install_from(&self, path: String) -> Result<String, Refusal> {
         self.install(std::path::Path::new(&path)).map(|m| m.id.clone())
+    }
+
+    /// Lets plugin `id` open `pipes`, its card's `pipes_asked` as the sheet asking for them showed them,
+    /// while its package is still `package`, the card's `package_id`: another put in its place since, or the
+    /// same bytes signed by another key, is refused. One running starts again, so its start opens them.
+    pub fn allow_pipes(&self, id: String, package: crate::PackageId, pipes: Vec<PipeGrant>) -> Result<(), Refusal> {
+        if crate::package::allow(&self.dir, &id, &package, &pipes)? {
+            self.forget_made();
+            self.stop(&id);
+            if self.installed().iter().any(|i| i.manifest.id == id && i.manifest.extends("lifecycle")) {
+                self.worker(&id);
+            }
+        }
+        Ok(())
     }
 
     /// Runs action row `row` of plugin `id`.
@@ -290,6 +338,13 @@ mod tests {
 
     fn row(id: &str, kind: RowKind, page: Option<&str>) -> PluginRow {
         PluginRow { id: id.into(), kind, label: id.into(), options: Vec::new(), min: None, max: None, step: None, value: None, hint: None, unit: None, decimals: 0, url: None, page: page.map(Into::into), glyph: None }
+    }
+
+    #[test]
+    fn a_long_about_is_cut_so_what_the_plugin_may_do_stays_in_view() {
+        let long = "é".repeat(ABOUT_CHARS + 5);
+        assert_eq!(shortened(long).chars().count(), ABOUT_CHARS + 1, "cut, with its ellipsis");
+        assert_eq!(shortened("Counts letters".into()), "Counts letters");
     }
 
     #[test]

@@ -207,7 +207,7 @@ fn a_restore_keeps_the_repo_failure() {
     device.serve(&[]);
     assert!(matches!(nori_tasks::block_on(device.plugins.add_repo(REPO.into())), nori_plugins::RepoAdd::Added { .. }));
     let kept = KeptPlugins {
-        plugins: vec![KeptPlugin { id: FIXTURE.into(), version: "0.1.0".into(), repo: Some(REPO.into()), enabled: true, held: false, key: None, store: Default::default() }],
+        plugins: vec![KeptPlugin { id: FIXTURE.into(), version: "0.1.0".into(), repo: Some(REPO.into()), enabled: true, held: false, key: None, package: None, store: Default::default() }],
         repos: device.plugins.kept().repos,
     };
     let contents = Contents { settings: device.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new() };

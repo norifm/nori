@@ -488,10 +488,9 @@ impl Runner {
                 let installed: Vec<String> = app.settings.own.plugins.iter().map(|c| c.id.clone()).collect();
                 nori_host::spawn("nori-plugin-picked", move || {
                     for id in ids {
-                        // One installed but off is only turned on.
-                        let got = installed.contains(&id) || offers.iter().find(|o| o.id == id).and_then(|o| o.versions.first().cloned()).is_some_and(|v| {
-                            block_on(host.preview_version(v, crate::i18n_gen::language().into())).and_then(|p| host.install_preview(p)).is_ok()
-                        });
+                        // One installed but off is only turned on. Installed without its sheet, the pipes it
+                        // names wait until its page allows them.
+                        let got = installed.contains(&id) || offers.iter().find(|o| o.id == id).and_then(|o| o.versions.first().cloned()).is_some_and(|v| block_on(host.install_version(v)).is_ok());
                         if got {
                             host.turn(id.clone(), true);
                         }
@@ -562,6 +561,11 @@ impl Runner {
             }
             PluginCmd::Noise(device, noise) => return host.set_noise(device, noise),
             PluginCmd::AllowMobileAssets(id) => host.allow_mobile_assets(id),
+            PluginCmd::AllowPipes(id, package, pipes) => {
+                if let Err(e) = host.allow_pipes(id, package, pipes) {
+                    nori_core::alog::info(&format!("plugins: pipes not allowed: {e}"));
+                }
+            }
         }
         let plugged = self.root.plugins();
         let host = &plugged.host;

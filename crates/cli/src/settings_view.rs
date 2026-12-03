@@ -137,6 +137,8 @@ pub enum Act {
     AddRepo,
     /// Lets a plugin fetch its assets on mobile data.
     AllowMobileAssets(String),
+    /// Asks before a plugin (its id and name) opens the pipes it asks for, these, its package being this.
+    AllowPipes { plugin: String, name: String, package: nori_plugins::PackageId, pipes: Vec<nori_plugins::PipeGrant> },
     /// Turns on a plugin safe mode stopped.
     Restart(String),
     /// Asks where to save a backup, or which one to restore.
@@ -695,13 +697,13 @@ impl SettingsView {
 
     /// Asks before removing plugin `c`.
     fn remove_sheet(c: &PluginCard) -> Overlay {
-        Overlay::Confirm { link: None, title: text::remove_asked(&c.name), lines: vec![tr("Its settings go with it.").into()], yes: tr("Remove").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))) }
+        Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title: text::remove_asked(&c.name), lines: vec![tr("Its settings go with it.").into()], yes: tr("Remove").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))) }
     }
 
     /// d on a plugin, a repo the user added, or a profile or a group that may be changed: asks before
     /// removing it. A group's members stay profiles of their own.
     pub fn remove_key(&self) -> Option<Overlay> {
-        let ask = |title: &str, line: String, cmd: Cmd| Overlay::Confirm { link: None, title: text::remove_asked(title), lines: vec![line], yes: tr("Remove").into(), cmd: Box::new(cmd) };
+        let ask = |title: &str, line: String, cmd: Cmd| Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title: text::remove_asked(title), lines: vec![line], yes: tr("Remove").into(), cmd: Box::new(cmd) };
         match self.selected() {
             Some(Row::Repo { url, title, removable: true, .. }) => Some(ask(title, url.clone(), Cmd::Plugin(PluginCmd::RemoveRepo(url.clone())))),
             Some(Row::Server { id, label, name: Some(_), .. }) => Some(ask(label, tr("What nori keeps for it on this computer goes with it.").into(), Cmd::RemoveProfile(id.clone()))),
@@ -1083,7 +1085,11 @@ fn plugin_page(own: &Own, id: &str) -> Page {
     if let Some(c) = card {
         let may = text::plugin_may(c);
         if !may.is_empty() {
-            sections.push(section(tr("What it may do"), may.iter().flat_map(|l| prose(l, own.wrap)).collect()));
+            let mut rows: Vec<Row> = may.iter().flat_map(|l| prose(l, own.wrap)).collect();
+            if let Some(package) = c.package_id.clone().filter(|_| !c.pipes_asked.is_empty()) {
+                rows.push(Row::Button { title: tr("Allow Discord").into(), action: Act::AllowPipes { plugin: c.id.clone(), name: c.name.clone(), package, pipes: c.pipes_asked.clone() } });
+            }
+            sections.push(section(tr("What it may do"), rows));
         }
     }
     if let Some((at, o)) = found {
@@ -1156,6 +1162,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::GetPlugin { offer, version } => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Get(offer, version))]),
             Act::AddRepo => Opened::Overlay(Overlay::AddRepo { text: String::new(), problem: None, busy: false }),
             Act::AllowMobileAssets(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::AllowMobileAssets(id))]),
+            Act::AllowPipes { plugin, name, package, pipes } => Opened::Overlay(Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title: text::allow_pipes(&name), lines: vec![text::pipes_reach().to_string()], yes: tr("Allow").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::AllowPipes(plugin, package, pipes)))}),
             Act::Restart(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Turn(id, true))]),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
         },

@@ -5,7 +5,7 @@
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (7, "822304673f3ad6f7fa4813cf96768ed87a87a87a2f7d271dffd287fc960f8fe4");
+const PINNED: (u32, &str) = (8, "2fe36c8e081f86a504763d2e0af6e1546a037d5e35b056578ef87427268bc1f3");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -28,7 +28,9 @@ fn fingerprint() -> String {
 
 /// Changing the WIT: a plugin already built for this API must still start. Only a new host import
 /// keeps that; a changed record, function or export doesn't, and takes a new API (`section::API`,
-/// the SDK's `API`, and the plugins rebuilt). Either way the fingerprint here follows.
+/// the SDK's `API`, and the plugins rebuilt). An import an older nori lacks takes a new API too, written
+/// only by the plugins importing it, the API before still run (`pipes`, API 8 over 7). Either way the
+/// fingerprint here follows.
 #[test]
 fn the_wit_is_pinned_to_its_api() {
     let (api, pinned) = PINNED;

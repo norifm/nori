@@ -58,18 +58,18 @@ pub(crate) fn error(kind: types::ErrorKind, detail: impl Into<String>) -> types:
     types::Error { kind, detail: detail.into() }
 }
 
-fn failed(e: std::io::Error) -> types::Error {
+pub(crate) fn failed(e: std::io::Error) -> types::Error {
     match e.kind() {
         ErrorKind::WouldBlock | ErrorKind::TimedOut => error(types::ErrorKind::Timeout, "timed out"),
         _ => error(types::ErrorKind::Network, e.to_string()),
     }
 }
 
-fn wait(ms: u32) -> Option<Duration> {
-    Some(Duration::from_millis(ms.max(1) as u64))
+pub(crate) fn wait(ms: u32) -> Duration {
+    Duration::from_millis(ms.max(1) as u64)
 }
 
-fn table(e: wasmtime::component::ResourceTableError) -> types::Error {
+pub(crate) fn table(e: wasmtime::component::ResourceTableError) -> types::Error {
     error(types::ErrorKind::Other, e.to_string())
 }
 
@@ -100,7 +100,7 @@ impl sockets::HostTcp for Host {
     fn connect(&mut self, host: String, port: u16, timeout_ms: u32) -> Result<Resource<Tcp>, types::Error> {
         let mut last = error(types::ErrorKind::Network, format!("{host} has no address"));
         for address in self.reachable(&host, port)? {
-            match self.mark.waiting(|| TcpStream::connect_timeout(&address, wait(timeout_ms).expect("some"))) {
+            match self.mark.waiting(|| TcpStream::connect_timeout(&address, wait(timeout_ms))) {
                 Ok(stream) => {
                     let _ = stream.set_nodelay(true);
                     return self.table.push(Tcp { stream: Some(Stream::Plain(stream)), peer: address }).map_err(table);
@@ -114,7 +114,7 @@ impl sockets::HostTcp for Host {
     fn read(&mut self, s: Resource<Tcp>, max: u32, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
         let mark = self.mark.clone();
         let tcp = self.tcp(&s)?;
-        tcp.socket().ok_or_else(|| error(types::ErrorKind::Network, "closed"))?.set_read_timeout(wait(timeout_ms)).map_err(failed)?;
+        tcp.socket().ok_or_else(|| error(types::ErrorKind::Network, "closed"))?.set_read_timeout(Some(wait(timeout_ms))).map_err(failed)?;
         let mut got = vec![0; max.min(READ_MOST) as usize];
         let n = mark
             .waiting(|| match tcp.stream.as_mut() {
@@ -291,7 +291,7 @@ impl sockets::HostUdp for Host {
 
     fn receive(&mut self, s: Resource<Udp>, timeout_ms: u32) -> Result<Option<(String, u16, Vec<u8>)>, types::Error> {
         let udp = self.table.get(&s).map_err(table)?;
-        udp.socket.set_read_timeout(wait(timeout_ms)).map_err(failed)?;
+        udp.socket.set_read_timeout(Some(wait(timeout_ms))).map_err(failed)?;
         let mut got = vec![0; READ_MOST as usize];
         match self.mark.waiting(|| udp.socket.recv_from(&mut got)) {
             Ok((n, from)) => {

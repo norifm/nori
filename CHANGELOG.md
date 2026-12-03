@@ -6,6 +6,10 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- Plugins can talk to Discord on the same computer, once you allow it (#211)
+
 ## [1.3.0] - 2026-12-03
 
 ### Added

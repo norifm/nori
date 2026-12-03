@@ -1,7 +1,7 @@
 # Plugin reference
 
 This page lists the manifest, rows, strings, the package, the extension points, the host interfaces,
-permissions, limits and repos of plugin API 7. For what a plugin is, see [Plugins](plugins.md).
+permissions, limits and repos of plugin API 8. For what a plugin is, see [Plugins](plugins.md).
 
 The API is the WIT in `wit/`. `types.wit`, `host.wit` and `net.wit` hold what a plugin calls.
 `plugin.wit` holds what it exports, and the `plugin` world. The SDK, `crates/plugin-sdk`, is that WIT as
@@ -41,6 +41,7 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 | `assets` | `&[Asset]` | Empty | Large files nori downloads for it |
 | `category` | `Category` | `Other` | The page of Get plugins it is listed on |
 | `cover_sizes` | `&[u32]` | Empty | The sizes, in pixels, at which its covers' image server keeps pictures ready |
+| `pipes` | `&[&str]` | Empty | Discord's pipes on the computer it may open: `discord-ipc-*`, or one, such as `discord-ipc-0` |
 
 `category` is `Category::Service` for a music service to play from, `Device` for headphones, speakers and
 other devices, `Playback` for how music plays and sounds, and `Other` for the rest. Get plugins shows a
@@ -48,6 +49,13 @@ page per category, from the `category` its repo's index repeats. A plugin built 
 `Other`.
 
 In `net`, a leading `*.` takes in a host's subdomains, and `lan` opens private addresses.
+
+In `pipes`, each entry names one of Discord's pipes, never a path: `discord-ipc-*` (any of
+`discord-ipc-0`, `discord-ipc-12` and so on), or one of them. Any other entry keeps the plugin from
+installing, so a plugin never reaches a system service's socket, nor a program that runs what it is told.
+The install sheet names each pipe and asks. An update signed by the author's pinned key keeps the pipes
+allowed that it still names; any other version installed without its sheet installs, and its pipes wait
+until the user allows them on the plugin's page. A manifest that names pipes makes the package API 8.
 
 `cover_sizes` is for a provider whose cover URLs hold `{size}`. Some image servers keep a few sizes ready
 and make every other size when it is asked for, which is slower. nori fills `{size}` with the smallest
@@ -279,6 +287,7 @@ with `refused`, and nori logs why.
 | `parts` | A page shown before its read ends: a long playlist as far as it came | A `provider.read` running |
 | `wake` | Its wake receivers on or off | `wake` |
 | `sockets` | TCP with optional TLS, and UDP | `net`, and `lan` for private addresses and multicast |
+| `pipes` | A stream to another program on the computer, by its pipe's name | `pipes` |
 | `discovery` | mDNS browsing, found services coming to `hooks` | `lan` |
 | `lan-serve` | HTTP endpoints at `/p/<id>/` on nori's LAN address | `lan` |
 | `audio-out` | nori's audio into a socket, or served at a LAN URL | A socket it opened, or `lan` to serve |
@@ -288,6 +297,25 @@ with `refused`, and nori logs why.
 
 A Rust plugin's standard library also imports WASI. nori answers randomness, the clocks and an empty
 environment. Files, sockets and standard input and output trap.
+
+`pipes.pipe.connect` takes a name its manifest's `pipes` lists, never a path. On Windows it opens the
+named pipe `\\.\pipe\<name>`, served by a program that runs as the user. On Linux and macOS it opens
+the Unix stream socket `<name>` in the first of these folders where a program listens on one:
+`$XDG_RUNTIME_DIR`, `$TMPDIR`, `$TMP`, `$TEMP` and `/tmp`. In each folder it looks in the folder itself,
+then in each Flatpak app's folder `app/<id>/`, then in each Snap's `snap.<name>/`. A sandboxed program
+keeps its socket there, as Discord's Flatpak and Snap do. It takes only a socket of the user's, in
+folders no other user can change, served by a program that runs as the user. A name the user hasn't
+allowed, or a socket that fails those checks, fails as `refused`. A name no program serves fails as
+`not-found`. On Android every connect fails as `unsupported`, and the web client doesn't install a
+plugin that imports `pipes`.
+
+Every wait is bounded. A connect and a read wait at most their `timeout-ms`, and never more than 30 s; a
+write waits at most 10 s in all for the app to take its bytes. A read returns what has come, at least 1 and at
+most `max` bytes, and `max` may be at most 64 KiB: a message can come in parts, so a plugin frames its
+own messages and reads until one is whole. A `max` of 0 fails. A write takes at most 64 KiB. An empty
+read is the end of the stream. A plugin holds at most 8 pipes open at once, over all its instances, and
+every one of them closes when the plugin is turned off, removed or updated, or every plugin is turned
+off, ending any read or write waiting on it.
 
 The SDK's `fetching` module runs `http.start` requests from async code: `fetching::send` makes a request
 future, and `fetching::run` waits for it. Requests polled together, as by a `join_all`, are on their way
@@ -392,11 +420,13 @@ seek or song.
 
 ## API version
 
-A plugin runs only on a nori with the same plugin API version. The API is 7: `API` in the SDK, and the
-`nori:plugin@7.0.0` package in `wit/`. A changed record, function or export makes a new API. A new host
-interface does not, since a plugin built before it still runs. An older nori refuses a plugin that calls
-the new interface, as `Needs`. A new manifest field, such as `cover_sizes`, does not make a new API
-either. An older nori reads the manifest up to the fields it knows and ignores the rest.
+A plugin runs only on a nori with the same plugin API version. The API is 8: `API` in the SDK. The WIT
+is the `nori:plugin@7.0.0` package in `wit/`. A changed record, function or export makes a new API. A
+new host interface does not, since a plugin built before it still runs; an older nori refuses a plugin
+that calls it, as `Needs`. `pipes` is the exception: a package that names pipes is API 8, which a nori
+before 1.3.1 doesn't list, and one that doesn't is still API 7 (`API_WITHOUT_PIPES`), which this nori
+runs too. A new manifest field, such as `cover_sizes`, does not make a new API either. An older nori
+reads the manifest up to the fields it knows and ignores the rest.
 
 A plugin built for an older API stays installed with its store, but it runs nothing. Its profile waits,
 and nori looks for its update at once, even when the user keeps its version. A repo lists the versions

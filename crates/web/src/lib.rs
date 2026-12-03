@@ -1370,7 +1370,7 @@ impl Nori {
             .plugins
             .iter()
             .map(|l| {
-                let mut versions: Vec<_> = l.versions.iter().filter(|v| v.api == nori_plugin_index::section::API).collect();
+                let mut versions: Vec<_> = l.versions.iter().filter(|v| nori_plugin_index::section::runs(v.api)).collect();
                 versions.sort_by_cached_key(|v| std::cmp::Reverse(nori_plugin_index::version_numbers(&v.version)));
                 let here = installed.iter().find(|h| h.id == l.id);
                 let update = here.is_some_and(|h| !h.from_file && versions.first().is_some_and(|v| nori_plugin_index::older(&h.version, &v.version)));

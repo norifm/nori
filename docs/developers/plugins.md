@@ -67,6 +67,7 @@ in its manifest, and the install sheet says so.
 - The local network: TCP and UDP sockets, mDNS browsing, and HTTP endpoints at nori's LAN address. A
   cast sends nori's audio to a device, or has a device play the songs itself.
 - Bluetooth links over RFCOMM or GATT, to the devices its manifest's filters match.
+- Pipes to Discord on the same computer, once the user allows them.
 - Notices, which are short lines shown to the user in the plugin's own words, and lines in nori's log.
 
 ## What a plugin cannot do
@@ -76,6 +77,8 @@ The sandbox holds these rules for every plugin:
 - It reads and writes no files. Its data goes in its store, its cache and its assets.
 - It reaches no host that its manifest does not name. Private addresses are open only to a plugin that
   names `lan`.
+- It opens no pipe but Discord's, only those its manifest names and the user allowed for that very
+  package, and names a pipe, never a path. It holds at most 8 open, and they close when it stops.
 - It never writes the user's settings. It overrides only the keys its manifest lists.
 - It never sees the server's password or token. nori signs its Subsonic calls.
 - It draws no screen of its own. nori draws its rows and slots.
@@ -97,7 +100,7 @@ Every client except the iPod app runs plugins. Some parts need what only some pl
 
 | Client | Runs plugins | What it leaves out |
 |---|---|---|
-| Android | Yes | Nothing |
+| Android | Yes | Pipes to other programs |
 | The desktop app | Yes | Notification buttons, wakes, and Bluetooth on Windows |
 | The terminal app | Yes | The same as the desktop app |
 | The web client | Some | Most extension points and host interfaces |
@@ -123,8 +126,9 @@ A repo can sign each version with its author's ed25519 key. The first signed ver
 pins that key, and every later version must be signed with it. nori updates each plugin from the repo it
 came from, at most once a day, unless the user keeps its version.
 
-A plugin is built for one plugin API version, which is 7 in this nori. A nori with another API version
-lists the plugin but does not run it until its repo has a build for that API.
+A plugin is built for one plugin API version, which is 8 in this nori. A plugin that opens no pipes is
+built for API 7, which this nori also runs. A nori with another API version lists the plugin but does
+not run it until its repo has a build for that API.
 
 ## Next steps
 

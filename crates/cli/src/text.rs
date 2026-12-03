@@ -370,6 +370,16 @@ pub fn install() -> &'static str {
     tr("Install")
 }
 
+/// Asks before plugin `name` opens the pipes it asks for: Discord's, the only ones a plugin may open.
+pub fn allow_pipes(name: &str) -> String {
+    tr("Let {name} talk to Discord on this computer?").replace("{name}", name)
+}
+
+/// What talking to Discord lets a plugin do, under [`allow_pipes`].
+pub fn pipes_reach() -> &'static str {
+    tr("It sees your Discord name and sets your activity there.")
+}
+
 /// Plugins updated on their own: each one's name and new version.
 pub fn update_to(version: &str) -> String {
     tr("Update to {version}").replace("{version}", version)
@@ -558,6 +568,11 @@ pub fn confirm_keys(yes: &str) -> String {
     tr("enter {value} · esc cancel").replace("{value}", &(yes.to_lowercase()).to_string())
 }
 
+/// The keys of a sheet whose text goes on below what shows.
+pub fn confirm_rest_keys() -> &'static str {
+    tr("enter shows the rest · esc cancel")
+}
+
 pub fn remove() -> &'static str {
     tr("Remove")
 }
@@ -675,6 +690,12 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         (false, true) => said.push(tr("Connects to {value} and devices on your network.").replace("{value}", &(c.net.join(", ")).to_string())),
         (true, true) => said.push(tr("Connects to devices on your network.").into()),
         (true, false) => {}
+    }
+    if !c.pipes.is_empty() {
+        said.push(tr("Talks to Discord on this computer: sees your Discord name and sets your activity.").into());
+    }
+    if !c.pipes_asked.is_empty() {
+        said.push(tr("Asks to talk to Discord on this computer, to see your Discord name and set your activity.").into());
     }
     if !c.overrides.is_empty() {
         said.push(tr("Changes {value}.").replace("{value}", &(c.overrides.join(", ")).to_string()));
@@ -914,7 +935,7 @@ pub fn scrobbler_field(profile: String, form: Box<nori_core::scrobblers::Scrobbl
 /// The page to allow nori on for a `kind` account, then Done runs `cmd`, which signs in.
 pub fn scrobbler_allow(kind: nori_core::settings::ScrobblerKind, page: &str, cmd: Box<crate::app::Cmd>) -> crate::app::Overlay {
     let lines = vec![tr("Allow nori on {value} in your browser, then press enter.").replace("{value}", scrobbler(kind))];
-    crate::app::Overlay::Confirm { title: tr("Sign in on {value}").replace("{value}", scrobbler(kind)), lines, yes: tr("Done").into(), cmd, link: Some(page.into()) }
+    crate::app::Overlay::Confirm { scroll: 0, seen: Default::default(), title: tr("Sign in on {value}").replace("{value}", scrobbler(kind)), lines, yes: tr("Done").into(), cmd, link: Some(page.into()) }
 }
 
 /// Why a scrobbling service gave no page to allow nori on.

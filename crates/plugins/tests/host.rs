@@ -93,12 +93,17 @@ impl Transport for Web {
     }
 }
 
+/// What a test hears with, called with a plugin's id.
+type Told = Box<dyn Fn(&str) + Send>;
+
 #[derive(Default)]
 struct Session {
     web: Arc<Web>,
     /// Notices shown: words and args.
     notices: Mutex<Vec<(String, Vec<String>)>>,
     laid: Mutex<Vec<String>>,
+    /// Told each time a plugin's layer is laid again, as what then asks the plugin something.
+    on_laid: Mutex<Option<Told>>,
     all_off: Mutex<bool>,
     last_exit: Option<nori_plugins::LastExit>,
 }
@@ -112,6 +117,9 @@ impl Side for Session {
     }
     fn laid(&self, id: &str) {
         self.laid.lock().unwrap().push(id.to_string());
+        if let Some(told) = self.on_laid.lock().unwrap().as_ref() {
+            told(id);
+        }
     }
     fn status(&self, _: &str, _: &str, _: &str, _: &[String]) {}
     fn shown(&self, _: &str, _: &str, _: bool, _: bool) {}
@@ -656,6 +664,175 @@ fn a_preview_shows_a_plugin_without_installing_it() {
     assert!(matches!(plugins.preview_file("/no/such/plugin".into(), "en".into()), Err(Refusal::Unreadable(_))));
 }
 
+/// Install installs the bytes its sheet showed: a package changed meanwhile is refused.
+#[test]
+fn a_preview_installs_only_what_it_showed() {
+    let dir = nori_testdir::TempDir::new("plugins-preview-changed");
+    let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default()));
+    let folder = fixture("fewer-pipes");
+    let p = plugins.preview_file(folder.to_string_lossy().into_owned(), "en".into()).unwrap();
+    std::fs::copy(fixture("").join("plugin.wasm"), folder.join("plugin.wasm")).unwrap();
+    assert!(matches!(plugins.install_preview(p), Err(Refusal::Unreadable(_))), "its wasm replaced, naming more pipes");
+    assert!(plugins.installed().is_empty());
+}
+
+/// The test plugin's folder, as another build of the same version: the same manifest, other bytes.
+fn rebuilt() -> std::path::PathBuf {
+    let folder = fixture("");
+    std::fs::write(folder.join("README.md"), "another build").unwrap();
+    folder
+}
+
+/// The plugin folder `folder` as a `.noriplugin`.
+fn zipped(folder: std::path::PathBuf) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in ["plugin.wasm", "strings/en.toml", "README.md"] {
+        if let Ok(bytes) = std::fs::read(folder.join(name)) {
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(&bytes).unwrap();
+        }
+    }
+    z.finish().unwrap().into_inner()
+}
+
+/// Version `v` of the test plugin as a repo's index lists it, its package `pkg` signed by the key made
+/// from `seed`, or unsigned.
+fn listed(v: &str, pkg: &[u8], seed: Option<u8>) -> String {
+    let (sha, key, signature) = signed(pkg, seed.unwrap_or(0));
+    let signed = seed.map(|_| format!(r#", "key": "{key}", "signature": "{signature}""#)).unwrap_or_default();
+    format!(r#"{{"version": "{v}", "api": {}, "url": "t-{v}.noriplugin", "sha256": "{sha}"{signed}}}"#, nori_plugins::API)
+}
+
+/// A restore allows no pipe: the user allows them again, even for the very package backed up.
+#[test]
+fn a_restore_allows_no_pipes() {
+    let dir = nori_testdir::TempDir::new("plugins-pipes-kept");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    let p = plugins.preview_file(fixture("").to_string_lossy().into_owned(), "en".into()).unwrap();
+    plugins.install_preview(p).unwrap();
+    assert!(!plugins.cards("en".into())[0].pipes.is_empty(), "allowed by its sheet");
+    let kept = plugins.kept();
+    let elsewhere = nori_testdir::TempDir::new("plugins-pipes-restored");
+    let restored = Plugins::open(elsewhere.path().to_path_buf(), session.clone());
+    restored.install(&fixture("")).unwrap();
+    let back = nori_tasks::block_on(restored.restore(kept));
+    assert_eq!(back[0].outcome, nori_plugins::PluginReturn::AsKept);
+    assert_eq!(restored.cards("en".into())[0].pipes, vec![]);
+}
+
+/// A restore of a plugin kept off never starts it, though it was on here.
+#[test]
+fn a_restore_starts_no_plugin_kept_off() {
+    let dir = nori_testdir::TempDir::new("plugins-pipes-off");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    let p = plugins.preview_file(fixture("").to_string_lossy().into_owned(), "en".into()).unwrap();
+    plugins.install_preview(p).unwrap();
+    let mut kept = plugins.kept();
+    (kept.plugins[0].enabled, kept.plugins[0].store) = (false, Default::default());
+    drop(plugins);
+
+    let elsewhere = nori_testdir::TempDir::new("plugins-pipes-off-restored");
+    let restored = Plugins::open(elsewhere.path().to_path_buf(), session.clone());
+    restored.install(&fixture("")).unwrap();
+    assert_eq!(nori_tasks::block_on(restored.worker(ID).unwrap().call(|_, _| Ok(()))), Some(()), "on here, started");
+    nori_tasks::block_on(restored.restore(kept));
+    drop(restored);
+    nori_plugins::testing::marks_released(elsewhere.path());
+    let reopened = Plugins::open(elsewhere.path().to_path_buf(), session.clone());
+    let back = reopened.kept().plugins.remove(0);
+    assert!(!back.enabled);
+    assert!(!back.store.contains_key("heard"), "its lifecycle never started over the store restored");
+}
+
+/// An update signed by the key pinned keeps the pipes allowed that it still names: the same author made it.
+#[test]
+fn an_update_signed_by_the_pinned_key_keeps_its_pipes() {
+    let dir = nori_testdir::TempDir::new("plugins-pipes-signed");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    let repo = "https://friend.example/index.json";
+    add_repo(&session, &plugins, repo);
+    let (first, second) = (zipped(fixture("")), zipped(rebuilt()));
+    let index = format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}, {}]}}]}}"#, listed("0.1.0", &first, Some(1)), listed("0.2.0", &second, Some(1)));
+    *session.web.serves.lock().unwrap() = vec![(repo.to_string(), index.into_bytes()), ("https://friend.example/t-0.1.0.noriplugin".into(), first), ("https://friend.example/t-0.2.0.noriplugin".into(), second)];
+    let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap();
+    let version = |v: &str| offer.versions.iter().find(|x| x.version == v).unwrap().clone();
+    let sheet = nori_tasks::block_on(plugins.preview_version(version("0.1.0"), "en".into())).unwrap();
+    plugins.install_preview(sheet).unwrap();
+    let discord = vec![nori_plugins::PipeGrant { name: "discord-ipc-".into(), prefix: true }];
+    assert_eq!(plugins.cards("en".into())[0].pipes, discord);
+    nori_tasks::block_on(plugins.install_version(version("0.2.0"))).unwrap();
+    let card = plugins.cards("en".into()).remove(0);
+    assert_eq!((card.pipes, card.pipes_asked), (discord, vec![]));
+}
+
+/// A restore puts a plugin's store back only over a package of the author it was backed up from: the same
+/// files signed by another key don't take it.
+#[test]
+fn a_restore_gives_another_authors_package_no_store() {
+    let dir = nori_testdir::TempDir::new("plugins-pipes-author");
+    let session = Arc::new(Session::default());
+    let repo = "https://friend.example/index.json";
+    let pkg = zipped(fixture(""));
+    let serve = |seed: u8| {
+        let index = format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}]}}]}}"#, listed("0.1.0", &pkg, Some(seed)));
+        *session.web.serves.lock().unwrap() = vec![(repo.into(), index.into_bytes()), ("https://friend.example/t-0.1.0.noriplugin".into(), pkg.clone())];
+    };
+    let offered = |plugins: &Plugins| nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap().versions.remove(0);
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    add_repo(&session, &plugins, repo);
+    serve(1);
+    let sheet = nori_tasks::block_on(plugins.preview_version(offered(&plugins), "en".into())).unwrap();
+    plugins.install_preview(sheet).unwrap();
+    plugins.set(ID.into(), "gain".into(), Value::Level(0.9));
+    let kept = plugins.kept();
+
+    let elsewhere = nori_testdir::TempDir::new("plugins-pipes-author-restored");
+    let restored = Plugins::open(elsewhere.path().to_path_buf(), session.clone());
+    restored.set_transport(Some(session.web.clone()));
+    add_repo(&session, &restored, repo);
+    serve(2);
+    nori_tasks::block_on(restored.install_version(offered(&restored))).unwrap();
+    serve(1);
+    let back = nori_tasks::block_on(restored.restore(kept));
+    assert_eq!(back[0].outcome, nori_plugins::PluginReturn::Unavailable { reason: Refusal::OtherKey.to_string() });
+    assert_eq!(restored.rows(ID).get("gain"), None);
+}
+
+/// A restore that brings a plugin back off at another version than the one on here never lets it run:
+/// what asks the plugins something while its package is replaced finds it off.
+#[test]
+fn a_restore_replacing_a_plugin_kept_off_never_lets_it_run() {
+    let dir = nori_testdir::TempDir::new("plugins-restore-replacing");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    let repo = "https://friend.example/index.json";
+    add_repo(&session, &plugins, repo);
+    let (first, second) = (zipped(fixture("")), zipped(rebuilt()));
+    let index = format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}, {}]}}]}}"#, listed("0.1.0", &first, None), listed("0.2.0", &second, None));
+    *session.web.serves.lock().unwrap() = vec![(repo.to_string(), index.into_bytes()), ("https://friend.example/t-0.1.0.noriplugin".into(), first), ("https://friend.example/t-0.2.0.noriplugin".into(), second)];
+    let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap();
+    nori_tasks::block_on(plugins.install_version(offer.versions.iter().find(|v| v.version == "0.1.0").unwrap().clone())).unwrap();
+    // Its start, which lays its overrides, over before the restore.
+    assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), Some(1));
+    let mut kept = plugins.kept();
+    (kept.plugins[0].version, kept.plugins[0].enabled) = ("0.2.0".into(), false);
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let (me, running) = (Arc::downgrade(&plugins), ran.clone());
+    *session.on_laid.lock().unwrap() = Some(Box::new(move |id| running.lock().unwrap().extend(me.upgrade().and_then(|p| p.worker(id)).map(|_| id.to_string()))));
+    let back = nori_tasks::block_on(plugins.restore(kept));
+    *session.on_laid.lock().unwrap() = None;
+    assert_eq!(back[0].outcome, nori_plugins::PluginReturn::Other { version: "0.1.0".into() }, "fetched again: the package says its version");
+    assert_eq!(*ran.lock().unwrap(), Vec::<String>::new());
+    assert!(!plugins.installed()[0].enabled);
+}
+
 #[test]
 fn slots_ask_the_plugins_that_fill_them() {
     use nori_plugins::{Items, ItemKind, MenuEntry};
@@ -804,6 +981,155 @@ fn a_restore_leaves_another_authors_plugin_as_it_is() {
     let i = &plugins.installed()[0];
     assert_eq!((i.key.as_deref(), i.enabled), (Some(b.as_str()), false), "the other author's, still off");
     assert_eq!(plugins.rows(ID).get("gain"), Some(&Value::Level(-0.5)), "with its own store");
+}
+
+/// A backup names the author of the package its store came from, though another nori sharing the
+/// folder replaced the one this nori listed.
+#[test]
+fn a_backup_names_the_author_of_the_package_it_read() {
+    let dir = nori_testdir::TempDir::new("plugins-kept-author");
+    let session = Arc::new(Session::default());
+    let repo = "https://friend.example/index.json";
+    let pkg = package();
+    let ((sha, a, by_a), (_, b, by_b)) = (signed(&pkg, 1), signed(&pkg, 2));
+    let listed = |v: &str, key: &str, signature: &str| format!(r#"{{"version": "{v}", "api": 7, "url": "t-{v}.noriplugin", "sha256": "{sha}", "key": "{key}", "signature": "{signature}"}}"#);
+    let index = format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}, {}]}}]}}"#, listed("0.3.0", &b, &by_b), listed("0.1.0", &a, &by_a));
+    let mut serves = vec![(repo.to_string(), index.into_bytes())];
+    serves.extend(["0.1.0", "0.3.0"].map(|v| (format!("https://friend.example/t-{v}.noriplugin"), pkg.clone())));
+    *session.web.serves.lock().unwrap() = serves;
+    let open = || {
+        let p = Plugins::open(dir.path().to_path_buf(), session.clone());
+        p.set_transport(Some(session.web.clone()));
+        p
+    };
+    let install = |plugins: &Plugins, v: &str| {
+        let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap();
+        nori_tasks::block_on(plugins.install_version(offer.versions.iter().find(|x| x.version == v).unwrap().clone())).unwrap()
+    };
+    let desktop = open();
+    add_repo(&session, &desktop, repo);
+    install(&desktop, "0.1.0");
+    let terminal = open();
+    terminal.uninstall(ID.into());
+    install(&terminal, "0.3.0");
+    assert_eq!(desktop.installed()[0].key.as_deref(), Some(a.as_str()), "the desktop still lists the first author's");
+    assert_eq!(desktop.kept().plugins[0].key.as_deref(), Some(b.as_str()));
+}
+
+/// A restore of a plugin from a repo fetches nothing over another author's unsigned plugin of the same id,
+/// from a file: its package stays in place, with its own store.
+#[test]
+fn a_restore_fetches_nothing_over_another_authors_unsigned_plugin() {
+    let dir = nori_testdir::TempDir::new("plugins-restore-over-file");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    let repo = "https://friend.example/index.json";
+    add_repo(&session, &plugins, repo);
+    let pkg = zipped(fixture(""));
+    let index = format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}, {}]}}]}}"#, listed("0.1.0", &pkg, None), listed("0.2.0", &pkg, None));
+    *session.web.serves.lock().unwrap() = vec![(repo.to_string(), index.into_bytes()), ("https://friend.example/t-0.1.0.noriplugin".into(), pkg.clone()), ("https://friend.example/t-0.2.0.noriplugin".into(), pkg)];
+    let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap();
+    nori_tasks::block_on(plugins.install_version(offer.versions.iter().find(|v| v.version == "0.1.0").unwrap().clone())).unwrap();
+    plugins.set(ID.into(), "gain".into(), Value::Level(1.5));
+    let mut kept = plugins.kept();
+    // Not the version here: a restore fetches it.
+    kept.plugins[0].version = "0.2.0".into();
+
+    let elsewhere = nori_testdir::TempDir::new("plugins-restore-over-file-here");
+    let restored = Plugins::open(elsewhere.path().to_path_buf(), session.clone());
+    restored.set_transport(Some(session.web.clone()));
+    restored.install(&rebuilt()).unwrap();
+    restored.set(ID.into(), "gain".into(), Value::Level(-0.5));
+    let package = restored.cards("en".into())[0].package_id.clone();
+    session.web.asked.lock().unwrap().clear();
+    let back = nori_tasks::block_on(restored.restore(kept));
+    assert_eq!(back[0].outcome, nori_plugins::PluginReturn::Unavailable { reason: Refusal::OtherKey.to_string() });
+    assert!(!session.web.asked.lock().unwrap().iter().any(|u| u.ends_with(".noriplugin")), "nothing fetched");
+    assert_eq!(restored.cards("en".into())[0].package_id, package, "its package in place");
+    assert_eq!(restored.rows(ID).get("gain"), Some(&Value::Level(-0.5)), "with its own store");
+}
+
+/// A restore installs only a package the backup's plugin could be: never one naming another plugin, nor
+/// one signed when the plugin kept was unsigned.
+#[test]
+fn a_restore_installs_no_package_but_the_kept_plugins_by_its_author() {
+    use nori_plugins::testing::package as packaged;
+    let pkg = zipped(fixture(""));
+    for (case, served, seed) in [("another plugin", packaged("second"), None), ("signed", pkg.clone(), Some(1))] {
+        let dir = nori_testdir::TempDir::new("plugins-restore-what");
+        let session = Arc::new(Session::default());
+        let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+        plugins.set_transport(Some(session.web.clone()));
+        let repo = "https://friend.example/index.json";
+        add_repo(&session, &plugins, repo);
+        let index = |pkg: &[u8], seed| format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}]}}]}}"#, listed("0.1.0", pkg, seed));
+        *session.web.serves.lock().unwrap() = vec![(repo.to_string(), index(&pkg, None).into_bytes()), ("https://friend.example/t-0.1.0.noriplugin".into(), pkg.clone())];
+        let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap();
+        nori_tasks::block_on(plugins.install_version(offer.versions[0].clone())).unwrap();
+        let kept = plugins.kept();
+        *session.web.serves.lock().unwrap() = vec![(repo.to_string(), index(&served, seed).into_bytes()), ("https://friend.example/t-0.1.0.noriplugin".into(), served)];
+
+        let elsewhere = nori_testdir::TempDir::new("plugins-restore-what-here");
+        let restored = Plugins::open(elsewhere.path().to_path_buf(), session.clone());
+        restored.set_transport(Some(session.web.clone()));
+        let back = nori_tasks::block_on(restored.restore(kept));
+        assert!(matches!(back[0].outcome, nori_plugins::PluginReturn::Unavailable { .. }), "{case}: {:?}", back[0].outcome);
+        assert!(restored.installed().is_empty(), "{case}: nothing installed");
+    }
+}
+
+/// What a restore turns on as kept is the install it put the store back into: another package put in its
+/// place meanwhile keeps its own switch.
+#[test]
+fn a_restore_turns_on_only_the_install_it_put_back() {
+    use nori_plugins::testing::package as packaged;
+    let dir = nori_testdir::TempDir::new("plugins-restore-cas");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    let repo = "https://friend.example/index.json";
+    add_repo(&session, &plugins, repo);
+    let second = packaged("second");
+    let index = format!(r#"{{"plugins": [{{"id": "{SECOND}", "name": "Second", "versions": [{}]}}]}}"#, listed("0.1.0", &second, None));
+    *session.web.serves.lock().unwrap() = vec![(repo.to_string(), index.into_bytes()), ("https://friend.example/t-0.1.0.noriplugin".into(), second)];
+    plugins.install(&fixture("")).unwrap();
+    let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == SECOND).unwrap();
+    nori_tasks::block_on(plugins.install_version(offer.versions[0].clone())).unwrap();
+    let kept = plugins.kept();
+    assert!(kept.plugins.iter().all(|k| k.enabled));
+
+    let elsewhere = nori_testdir::TempDir::new("plugins-restore-cas-here");
+    let restored = Plugins::open(elsewhere.path().to_path_buf(), session.clone());
+    restored.set_transport(Some(session.web.clone()));
+    restored.install(&fixture("")).unwrap();
+    // While the second plugin is fetched, another build of the first takes its place.
+    let me = Arc::downgrade(&restored);
+    *session.web.on_package.lock().unwrap() = Some(Box::new(move || drop(me.upgrade().unwrap().install(&rebuilt()).unwrap())));
+    nori_tasks::block_on(restored.restore(kept));
+    let first = restored.installed().into_iter().find(|i| i.manifest.id == ID).unwrap();
+    assert!(!first.enabled, "the build put in its place keeps its own switch");
+}
+
+/// An unsigned plugin's store goes back only to the package backed up, or one from its repo: another
+/// unsigned plugin of the same id, from a file, takes neither the store nor its being on.
+#[test]
+fn a_restore_gives_an_unrelated_unsigned_plugin_nothing() {
+    let dir = nori_testdir::TempDir::new("plugins-restore-unsigned");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.install(&fixture("")).unwrap();
+    plugins.set(ID.into(), "gain".into(), Value::Level(1.5));
+    let kept = plugins.kept();
+    for (here, back) in [(fixture(""), Some(Value::Level(1.5))), (rebuilt(), None)] {
+        let elsewhere = nori_testdir::TempDir::new("plugins-restore-unsigned-here");
+        let restored = Plugins::open(elsewhere.path().to_path_buf(), session.clone());
+        restored.install(&here).unwrap();
+        restored.turn(ID.into(), false);
+        nori_tasks::block_on(restored.restore(kept.clone()));
+        assert_eq!(restored.rows(ID).get("gain"), back.as_ref(), "{here:?}");
+        assert_eq!(restored.installed()[0].enabled, back.is_some(), "{here:?}");
+    }
 }
 
 /// Turns plugin `id` on in `dir`'s index without starting it, as a run before left it.

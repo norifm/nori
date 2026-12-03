@@ -13897,11 +13897,18 @@ export component AppWindow inherits Window {
             title: root.ask-title;
             sheet-width: 420px;
             dismissed => { root.ask-open = false; }
-            if root.ask-note != "": Text {
-                text: root.ask-note;
-                color: Theme.dim;
-                font-size: 13px;
-                wrap: word-wrap;
+            // Scrolls when long: the buttons under it stay in the sheet, and every line can be read first.
+            if root.ask-note != "": Flickable {
+                content-width: self.width;
+                height: min(note-text.preferred-height, 320px);
+                content-height: note-text.preferred-height;
+                note-text := Text {
+                    width: parent.width;
+                    text: root.ask-note;
+                    color: Theme.dim;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
             }
             if root.ask-field: Field {
                 height: 34px;

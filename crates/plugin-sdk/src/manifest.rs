@@ -234,11 +234,15 @@ pub struct Manifest {
     /// pictures ready; nori fills each address with the smallest at least the size it wants (the largest past
     /// them all). Empty: any size.
     pub cover_sizes: &'static [u32],
+    /// The pipes of apps on this computer it may open (`pipes`), by name: Discord's (`"discord-ipc-*"`,
+    /// any of them, or one, `"discord-ipc-0"`). nori installs no plugin naming another. A plugin naming
+    /// any is written for API 8, which nori before 1.3.1 lacks.
+    pub pipes: &'static [&'static str],
 }
 
 impl Manifest {
     pub const fn new(id: &'static str) -> Manifest {
-        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[] }
+        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[] }
     }
 }
 
@@ -300,7 +304,10 @@ pub struct Asset {
 }
 
 /// The plugin API this SDK speaks.
-pub const API: u32 = 7;
+pub const API: u32 = 8;
+/// The API a manifest naming no pipes is written for: 8 adds only the `pipes` import, so a plugin that
+/// opens none still runs in a nori speaking 7.
+pub const API_WITHOUT_PIPES: u32 = 7;
 /// The section's own format.
 const FORMAT: u8 = 2;
 
@@ -373,7 +380,7 @@ impl<const N: usize> Out<N> {
 /// Writes `m` with its version and extension points, or with `N` = 0 only counts the bytes.
 const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<N> {
     let mut o = Out { bytes: [0; N], at: 0 };
-    o = o.byte(FORMAT).str(m.id).str(version).u32(API).u32(points);
+    o = o.byte(FORMAT).str(m.id).str(version).u32(if m.pipes.is_empty() { API_WITHOUT_PIPES } else { API }).u32(points);
     o = o.byte(match m.stage {
         None => 0,
         Some(Slot::Song) => 1,
@@ -459,7 +466,7 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
         o = o.u32(m.cover_sizes[k]);
         k += 1;
     }
-    o
+    o.strs(m.pipes)
 }
 
 /// The section's bytes (`N` from [`encoded_len`]).

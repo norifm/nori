@@ -2690,7 +2690,7 @@ fn official() -> nori_plugins::Repo {
 }
 
 fn card(id: &str, name: &str, rows: Vec<nori_plugins::PluginRow>) -> nori_plugins::PluginCard {
-    nori_plugins::PluginCard { id: id.into(), version: "1.2.0".into(), name: name.into(), about: Some(format!("{name} does things")), enabled: false, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: vec!["api.example.com".into()], lan: false, bluetooth: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
+    nori_plugins::PluginCard { id: id.into(), version: "1.2.0".into(), name: name.into(), about: Some(format!("{name} does things")), enabled: false, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: vec!["api.example.com".into()], lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
 }
 
 fn plugin_row(id: &str, kind: nori_plugins::RowKind, value: Option<nori_plugins::Value>) -> nori_plugins::PluginRow {
@@ -2923,6 +2923,7 @@ fn a_plugins_menu_moves_and_removes_it() {
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     assert!(matches!(&a.overlay, Some(Overlay::Confirm { title, .. }) if title == "Remove B?"), "asked first");
+    draw(&mut a, 140, 40);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(PluginCmd::Uninstall("dev.example.b".into()))));
     a.settings.plugin_gone("dev.example.b");
@@ -3008,6 +3009,7 @@ fn the_browser_searches_narrows_and_opens_the_offer_shown() {
     dump("plugins-repos-renamed", &s);
     assert!(s.contains("Friend ") && !s.contains("friend.example "), "called as the core names it:\n{s}");
     key(&mut a, KeyCode::Char('d'));
+    draw(&mut a, 140, 40);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(PluginCmd::RemoveRepo(friend.url.clone()))));
     assert_eq!(a.cmds, [Cmd::SoundPage(nori_core::tuning::SoundPage::Plugin, false)], "the plugin's page left");
@@ -3219,7 +3221,7 @@ fn a_plugin_says_what_it_is_before_it_is_installed() {
     dump("plugins-preview", &s);
     assert!(s.contains(&format!("Install Test {}?", preview.card.version)) && s.contains("enter install · esc cancel"), "{s}");
     let Some(Overlay::Confirm { lines, .. }) = &a.overlay else { panic!("no sheet") };
-    assert_eq!(lines, &["It's a playback helper, a music source, a sound effect, a mixer, a lyrics source, a scrobbler, a notification control. It changes playback values.", "Connects to allowed.example and devices on your network. Changes playback.speed. Sees what plays and the queue. Controls playback and the queue. Searches your library. Uses your server's API as you. Wakes at each lyric line while music plays. Starts nori while it is closed (on a phone). Lets other apps run: ping. Keeps up to 1 MB of cache. Downloads 1 MB of files.", "Unsigned", "It turns on once installed."]);
+    assert_eq!(lines, &["It's a playback helper, a music source, a sound effect, a mixer, a lyrics source, a scrobbler, a notification control. It changes playback values.", "Connects to allowed.example and devices on your network. Talks to Discord on this computer: sees your Discord name and sets your activity. Changes playback.speed. Sees what plays and the queue. Controls playback and the queue. Searches your library. Uses your server's API as you. Wakes at each lyric line while music plays. Starts nori while it is closed (on a phone). Lets other apps run: ping. Keeps up to 1 MB of cache. Downloads 1 MB of files.", "Unsigned", "It turns on once installed."]);
     key(&mut a, KeyCode::Enter);
     let Some(Cmd::Plugin(crate::app::PluginCmd::InstallPreview(p))) = a.cmds.pop() else { panic!("not installed") };
     assert_eq!(plugins.install_preview(*p), Ok(nori_plugins::testing::FIXTURE.into()));
@@ -3228,6 +3230,58 @@ fn a_plugin_says_what_it_is_before_it_is_installed() {
     assert!(matches!(&a.note, Some((t, false, _)) if t == "Plugin installed"), "{:?}", a.note);
     drop(plugins);
     nori_plugins::testing::marks_released(&dir.join("plugins"));
+}
+
+/// Enter installs only from a sheet drawn with its end showing: an Enter that came before its first draw
+/// does nothing, and on a terminal too small for the whole sheet, Enter first shows its last lines.
+#[test]
+fn a_plugin_sheet_shows_every_line_before_enter_installs() {
+    let dir = nori_testdir::TempDir::new("cli-plugin-preview-small");
+    let plugins = nori_plugins::open(dir.join("plugins"), nori_core::settings_store::Settings::new(), std::sync::Arc::new(Heard::default()));
+    let preview = plugins.preview_file(nori_plugins::testing::fixture("").to_string_lossy().into_owned(), "en".into()).unwrap();
+    let mut a = plugins_app(Vec::new(), vec![official()], Default::default());
+    a.handle(Msg::Preview(Ok(preview)));
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.is_empty(), "installed before the sheet was drawn");
+    let s = draw(&mut a, 60, 16);
+    assert!(s.contains("enter shows the rest") && !s.contains("It turns on once installed."), "{s}");
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.is_empty(), "installed before the sheet was read");
+    let s = draw(&mut a, 60, 16);
+    assert!(s.contains("enter install · esc cancel") && s.contains("It turns on once installed."), "{s}");
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.pop(), Some(Cmd::Plugin(crate::app::PluginCmd::InstallPreview(_)))));
+    drop(plugins);
+    nori_plugins::testing::marks_released(&dir.join("plugins"));
+}
+
+/// Enter goes ahead only once every row of a sheet was on screen: on a terminal far shorter than the sheet,
+/// it shows the rows not drawn yet, those in the middle too, before it confirms.
+#[test]
+fn enter_confirms_only_once_every_row_of_a_sheet_was_drawn() {
+    use crate::app::PluginCmd;
+    let lines: Vec<String> = (0..12).map(|n| format!("line {n}")).collect();
+    let mut a = plugins_app(Vec::new(), vec![official()], Default::default());
+    a.overlay = Some(Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title: "Allow?".into(), lines: lines.clone(), yes: "Allow".into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))) });
+    let mut drawn = String::new();
+    for _ in 0..lines.len() {
+        drawn += &draw(&mut a, 60, 12);
+        key(&mut a, KeyCode::Enter);
+        if !a.cmds.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))));
+    let unseen: Vec<&String> = lines.iter().filter(|l| !drawn.contains(&format!("{l} "))).collect();
+    assert!(unseen.is_empty(), "confirmed with {unseen:?} never drawn");
+
+    // Too narrow for any text: nothing is drawn, so nothing confirms.
+    a.overlay = Some(Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title: "Allow?".into(), lines: lines.clone(), yes: "Allow".into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))) });
+    for _ in 0..lines.len() * 2 {
+        draw(&mut a, 4, 40);
+        key(&mut a, KeyCode::Enter);
+    }
+    assert!(a.cmds.is_empty(), "confirmed what was never drawn");
 }
 
 /// A plugin's action comes after nori's own in a song's menu, and runs on that song.

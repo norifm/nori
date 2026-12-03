@@ -1388,6 +1388,8 @@ pub enum PluginAct {
     DialogBack,
     /// Lets a plugin fetch its assets on mobile data.
     AllowMobile(String),
+    /// Lets a plugin open the pipes it asks for, once its sheet says which.
+    AllowPipes(String),
     /// The first screen's choice: this kind's form.
     Choose(ServerKind),
     /// Turns an installed plugin on: the first screen's choice of one that is off, or a restart of one
@@ -1456,6 +1458,7 @@ impl PluginAct {
             }
             "device-back" => PluginAct::DialogBack,
             "plugin-mobile" => PluginAct::AllowMobile(id()),
+            "plugin-pipes" => PluginAct::AllowPipes(id()),
             "provider-own" => PluginAct::Choose(ServerKind::Subsonic),
             "provider-local" => PluginAct::Choose(ServerKind::Local),
             "provider" => PluginAct::Choose(ServerKind::Plugin { id: id() }),
@@ -1501,6 +1504,7 @@ impl PluginAct {
             PluginAct::DialogPage(plugin, page) => format!("device-page:{plugin}:{page}"),
             PluginAct::DialogBack => "device-back".into(),
             PluginAct::AllowMobile(id) => format!("plugin-mobile:{id}"),
+            PluginAct::AllowPipes(id) => format!("plugin-pipes:{id}"),
             PluginAct::Choose(ServerKind::Subsonic) => "provider-own".into(),
             PluginAct::Choose(ServerKind::Local) => "provider-local".into(),
             PluginAct::Choose(ServerKind::Plugin { id }) => format!("provider:{id}"),
@@ -1876,7 +1880,10 @@ fn plugin_page(p: &Plugged, id: &str) -> Vec<(String, Vec<Row>)> {
     }
     groups.push((tr("About").to_string(), p.readme.iter().map(readme_row).collect()));
     if let Some(c) = card {
-        let may: Vec<Row> = words::plugin_may(c).iter().map(|l| info(l, String::new())).collect();
+        let mut may: Vec<Row> = words::plugin_may(c).iter().map(|l| info(l, String::new())).collect();
+        if !c.pipes_asked.is_empty() {
+            may.push(Row { kind: BUTTON, name: PluginAct::AllowPipes(c.id.clone()).name(), title: tr("Allow Discord").into(), enabled: true, ..Default::default() });
+        }
         if !may.is_empty() {
             groups.push((tr("What it may do").to_string(), may));
         }
@@ -2524,7 +2531,7 @@ mod tests {
     use nori_plugins::{Offer, Version};
 
     fn plugin_card(id: &str, rows: Vec<PluginRow>) -> PluginCard {
-        PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: Some("Does it".into()), enabled: true, repo: Some(nori_plugins::OFFICIAL.into()), held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), lan: false, bluetooth: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
+        PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: Some("Does it".into()), enabled: true, repo: Some(nori_plugins::OFFICIAL.into()), held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
     }
 
     fn official() -> Repo {
@@ -2964,7 +2971,7 @@ mod tests {
     fn a_controlled_device_is_a_card_of_its_name_its_noise_chips_and_its_settings() {
         use nori_plugins::{Battery, Noise};
         use slint::Model;
-        let card = |id: &str| PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), lan: false, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![PluginRow { id: "wear".into(), kind: RowKind::Switch, label: "Wear detection".into(), options: Vec::new(), min: None, max: None, step: None, value: Some(Value::Switch(true)), hint: None, unit: None, decimals: 0, url: None, page: None, glyph: None }] };
+        let card = |id: &str| PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![PluginRow { id: "wear".into(), kind: RowKind::Switch, label: "Wear detection".into(), options: Vec::new(), min: None, max: None, step: None, value: Some(Value::Switch(true)), hint: None, unit: None, decimals: 0, url: None, page: None, glyph: None }] };
         let d = ControlledDevice { id: "AA".into(), name: "WH-1000XM5".into(), battery: Battery { single: Some(80), ..Default::default() }, level: Some(80), noise: Some(Noise::Canceling), noise_modes: vec![Noise::Off, Noise::Canceling], noise_cycle: vec![Noise::Off, Noise::Canceling], card: card("dev.sony") };
         let on = PluginRow { id: "on".into(), label: "Touch".into(), kind: RowKind::Switch, ..row_blank() };
         let d = ControlledDevice { card: PluginCard { rows: vec![on], ..d.card.clone() }, ..d };

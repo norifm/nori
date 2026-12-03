@@ -35,6 +35,25 @@ interface sockets {
     }
 }
 
+/// An app on this computer, by the name of its pipe: a named pipe on Windows, a Unix socket elsewhere
+/// (Discord's "discord-ipc-0"). Only the names the manifest's `pipes` takes in and the user allowed; none
+/// on Android. A plugin holds at most 8 at once. Each closes when its handle is dropped, and every one of
+/// the plugin's closes when it is turned off, removed or updated, or every plugin is. Needs plugin API 8.
+interface pipes {
+    use types.{error};
+
+    resource pipe {
+        /// A name, never a path. Waits at most `timeout-ms`, and never more than 30 s.
+        connect: static func(name: string, timeout-ms: u32) -> result<pipe, error>;
+        /// What has come, up to `max` bytes (at least 1, at most 64 KiB): a message may come in parts, so
+        /// a plugin frames its own and reads until one is whole. Empty at the end of the stream, after
+        /// which the plugin connects again. Waits at most `timeout-ms`, and never more than 30 s.
+        read: func(max: u32, timeout-ms: u32) -> result<list<u8>, error>;
+        /// All of `bytes`, at most 64 KiB, waiting at most 10 s in all for the app to take them.
+        write: func(bytes: list<u8>) -> result<_, error>;
+    }
+}
+
 /// mDNS browsing (Android's NSD, the desktop's mDNS), only while the plugin asks (an output picker open).
 interface discovery {
     /// Starts browsing `kind` ("_googlecast._tcp"); services found come to the `discovered` hook.

@@ -38,6 +38,7 @@ In `crates/plugins`, each file holds one part. These are the ones most changes t
 - `stage.rs` runs a sound stage on the audio path.
 - `safe.rs` is safe mode, and `view.rs` is what clients draw.
 - `lan.rs`, `sockets.rs`, `door.rs`, `cast.rs`, `sink.rs` and `deep.rs` are the LAN and casts.
+- `pipes.rs` opens other programs' pipes.
 - `bluetooth.rs` and `devices.rs` are Bluetooth and device control.
 
 ## What is on disk
@@ -64,8 +65,10 @@ work, in this order:
 2. It checks the manifest's API version, lowercase id, override keys
    (`nori_settings::overrides::overridable`), assets and stage slot.
 3. It takes the plugins folder's install lock (`.install.lock`, which every nori sharing the folder
-   takes, the terminal and the desktop alike), then `Plugins::admits` checks the pinned key (and, for
-   an update, that the plugin is still installed), and it writes the files to `.<id>.staged/` beside
+   takes, the terminal and the desktop alike) and finishes what a stopped install left
+   (`package::recover`), so a version set aside is back in place first. Then `Plugins::admits` checks
+   the pinned key, read from the folder's record, from this nori's list only for a folder from before
+   records (and, for an update, that the plugin is still installed), and it writes the files to `.<id>.staged/` beside
    the installed version, with `manifest.bin`. The lock is held until `install_as` has listed the new
    version with its repo and key, so two installs of one plugin each admit, swap and list in turn.
 4. It compiles the component there (`runtime::component`). A component that imports a call of an
@@ -82,6 +85,8 @@ nothing else removes it.
 
 A package from a repo is fetched first, and `nori_plugin_index::package::checked` compares its sha256
 and verifies its signature before step 1. The install sheet runs steps 1 and 2 only.
+The sheet's `PluginPreview::digest` is a sha256 over the package's files (`package::digest`);
+`install_preview` installs only a package with that digest, so what installs is what the sheet showed.
 
 What an install keeps of the version it replaces is one rule for both hosts,
 `nori_plugin_index::standing::installed_over`. An update keeps its switch, its place and whether it is
@@ -137,7 +142,17 @@ write them.
 
 `store.rs` locks each plugin's store while it checks the cap and renames a staged value into place.
 Backup snapshots and restores use the same lock. The lock lives beside the plugin folder so updates
-can move the store while reads and writes wait.
+can move the store while reads and writes wait. A restore writes the whole store beside it
+(`.store.new/`), sets the old one aside (`.store.old/`) and swaps the new one in. If a write fails it
+returns the error and leaves the store as it was. If nori stops between the two renames, the next taker
+of the store lock puts the old store back, an update before it moves the folder.
+
+An instance reaches its store and cache only while the install it runs is the one in its folder
+(`Store::of_install`). Each use takes the store lock and compares the install mark in the folder's record
+(`package::installs`) with the one its code was compiled from. An install or a removal takes the same lock
+to put another package in place or remove it. So a worker that outlives its install, like a provider's
+handle the core still holds, reads and writes nothing of the plugin installed after it, even one of the
+same id by another author.
 
 The cache is a file per key in `cache/`, up to the manifest's quota. A put over the quota drops the
 keys used longest ago. Assets are fetched through the open profile's transport in 4 MB range requests,
@@ -148,7 +163,7 @@ An update keeps the store, the cache and the assets. Removing the plugin removes
 install lock: an install under way finishes first, and an update that comes after finds its plugin gone
 and installs nothing.
 
-## HTTP, sockets and the proxy
+## HTTP, sockets, pipes and the proxy
 
 `http.fetch` checks the URL's host against the manifest's `net`, and private addresses against `lan`.
 It sends the request through the open profile's `Transport`, nori's one connection pool. `http.start`
@@ -164,6 +179,134 @@ proxies there.
 Sockets never go through a proxy: a socket is mostly for the LAN, and an HTTP proxy carries no UDP. TLS
 on a socket is rustls with ring. It checks against webpki's roots or one pinned certificate, and only a
 private address may skip the check.
+
+A pipe is another program's local stream (`pipes.rs`). Only Discord's is reached: `manifest::app_pipe`
+takes `discord-ipc-<n>`, and a manifest naming any other pipe doesn't install. Discord's RPC tells the
+plugin who the user is on Discord and lets it set their activity. Anything more, Discord asks the user
+about itself. The words every client shows for the permission say so. No plugin reaches a program that runs what it is told (mpv's IPC), nor an agent's, a
+keyring's or a shell's socket. `pipes::Reach` checks each connect, read and write against the pipes the
+user allowed (see below).
+
+- **Windows.** The host opens `\\.\pipe\<name>` for overlapped I/O, so a wait can end, and with
+  identification only, so the program can't act as the user. The program serving it must run as the
+  user: its process's token user (`GetNamedPipeServerProcessId`) is compared with nori's, since another
+  account's program may have taken the name first. That process must have started before the host
+  opened the pipe (`GetProcessTimes`), so a process that took the id of a server that ended can't
+  stand in for it. While every instance of the pipe is taken, the connect waits in steps of 100 ms and
+  gives up once the plugin stops.
+- **Linux and macOS.** It looks for a Unix socket in the folders `Side::pipe_folders` gives
+  (`$XDG_RUNTIME_DIR`, `$TMPDIR`, `$TMP`, `$TEMP`, `/tmp`; a relative one is left out), and in the
+  Flatpak (`app/<id>/`) and Snap (`snap.<name>/`) folders in each. A folder counts only when it and every
+  folder above it is the user's or root's, is no link, and no other user may change it (`/tmp` may, being
+  sticky). The socket itself must be a socket of the user's, not a link to one, and once connected, the
+  program at the other end must run as the user (`SO_PEERCRED`, `getpeereid`). Anything else fails as
+  `refused`. Searching every sandboxed app's folder widens nothing: the plugin still reaches only the
+  names it was allowed.
+- **Android.** A connect fails as `unsupported`: an app can't reach another app's socket there.
+
+Every wait is bounded: a connect or a read waits at most 30 s (`MOST_WAIT`), whatever the plugin asks,
+and a write 10 s for all its bytes (a write moves what fits whenever there is room, so a program taking a
+little at a time doesn't stretch it). A read returns at most 64 KiB and a write takes at most 64 KiB
+(`MOST_BYTES`). A plugin holds at most 8 pipes open over all its instances (`MOST_OPEN`).
+
+`Plugins::stop` is the one way a plugin's pipes are taken from it. It runs whenever a plugin is turned
+off, removed, installed, restored or allowed pipes, and for every plugin when the switch over them all
+(`pluginsOff`) turns off, by the user or by a restore. An install and a removal run it before the
+package goes in place or the folder goes. It closes the plugin's pipes through `pipes::Open` before
+it returns, under any read or write waiting on one. On Windows it cancels the I/O on its way. On Linux and
+macOS it shuts the socket down, which wakes the `poll` a read or write waits in. Either way it waits
+until that I/O has returned, then closes the plugin's own handle or socket, so no byte moves after it. Each
+stop counts. It is counted with the workers lock held (`Open::stop`), before another worker can be made.
+A worker reads `Open::now` before it reads the plugin. Its instances, even one it makes fresh after a
+failed call, open nothing once the plugin has stopped since. A stop closes only the pipes of workers made
+before it (`Open::close`), so a worker made just after it, like the restart after `allow_pipes`, keeps
+what it opens. A connect checks for a stop before each place it tries, on Windows before each open. All
+its places share one wait. A refusal that closes a pipe (`Open::end`) runs its closer before the place
+counts as closed, so a stop overlapping it waits for it. A connect takes its place
+among the plugin's pipes under the lock the stop takes, and only while the plugin runs (`Plugins::runs`):
+a stop after that ends the place, and the stop waits until the connect under way has returned and the
+pipe it opened is closed. Two stops at once both wait until every close is done. A pipe a stop closed
+reads and writes nothing more, and a read under way when it stopped returns `refused`, never bytes still
+queued in the socket. A place counts toward the 8 from its connect until its pipe is let go. Nothing runs
+until a plugin connects.
+
+### Allowing pipes
+
+The pipes a plugin may open are the user's to grant, for one package. The grant is kept in one place:
+the plugin's folder's `package.json` (`package::Record`). It holds the package (`PackageId`: the sha256
+of its files, `package::digest`, and the key that signed it), the pipes its manifest names, those the
+user allowed, and the install's own mark (`installed`): the same package installed again is another
+install. An install writes the record into the folder it puts in place, so a package that
+replaces another replaces its grant too, in every nori sharing the folder. The key it names is the
+pinned one `admits` checks.
+
+The record is read again at every connect, read and write. A pipe opens only if the record names the
+install whose code the instance runs (`package::Code`: package, key and mark) and allows that name, and
+while the shared `index.json` says the plugin is on, so a plugin another nori turned off opens nothing
+here. `runtime::component` keeps compiled code under a name made of the engine and the package's digest
+(`compiled-<sha256>.cwasm`), so the install an instance runs is known. A worker still running another
+install's code opens nothing, even the same files reinstalled or signed by another key, and a pipe open
+when another nori replaces the package closes at its next read or write. An I/O call that passed its check
+before another nori replaced the package still finishes, within its wait. A worker compiles the plugin
+with the plugins folder held, and only while its folder's manifest is the one this nori read: code
+another nori put in place never runs with the reach of the manifest before it.
+
+- The install sheet asks. `install_preview` installs only the bytes the sheet showed, its digest checked,
+  and its record allows every pipe the sheet listed.
+- An update signed by the key that signed the package it replaces keeps the pipes allowed before that it
+  still names. Any other install without its sheet allows none: a file, an unsigned update, the same
+  bytes again, the first run's picks (`install_version`).
+- `package::allow` is the one other writer. It writes only while the record names the package the asking
+  sheet or backup carries, digest and key, under the install lock.
+- A pipe not yet allowed is in the card's `pipes_asked`, with the card's `package_id`. The plugin's page
+  offers a row that shows them and asks. `allow_pipes(id, package, shown)` allows only what that sheet
+  showed, is refused once another package is in place, and restarts the plugin if it runs. On Android
+  `pipes_asked` is always empty, since no pipe opens there.
+- A restore first stops every plugin if the restored settings turn them all off. Before it fetches
+  anything for a plugin, it reads who the package installed under that id is by (`Plugins::identity`).
+  That comes from the folder's record: the package, its signer, the repo it came from (`Record::repo`)
+  and its install mark. A folder from before records gives its files' digest and its row in the index
+  on disk. If the package is by another author, the restore fetches nothing, puts nothing in its place
+  and leaves its store and switch alone. An author's package is signed by the backup's key, or, both
+  unsigned, is the very package backed up or one from the same repo. It fetches only versions signed as
+  the plugin was backed up, or unsigned as it was. A version it fetches installs only if its manifest
+  names the plugin and its package is by the backup's author, both checked in `admits` before it goes
+  in, and only while the package it checked is still the one in place. It is turned off before its new package goes
+  in (in `admits`, the plugins folder held), or before its store comes back. Its store is replaced with
+  the install lock held, only into a package by the backup's author, and only into the install it
+  checked when it fetched nothing. A backup keeps no pipes: after a restore the user allows them again.
+  Then the order, being held and being on are set as kept, the install lock held, only for the
+  plugins whose install is still the one their store went back into. A backup labels each store with the
+  package it read it from, both read with the plugins folder held.
+
+### The trust model
+
+One nori process owns a data folder, and so a plugins folder: each client has its own folder, and each
+process, script mode included, claims it. The host's guarantees hold within that process: installs,
+removals, restores, stops and grants come one before another under its locks. Two processes over one
+folder are outside them. The install lock and the shared `index.json` checks only narrow that case.
+
+What the host can't tell apart, and doesn't try to:
+
+- **Another program of the same account.** A pipe is checked to be served by a program of the user's own
+  account (a Unix socket's owner and peer, a named pipe's server process). Any program of that account
+  can serve the name first, and the plugin then talks to it as if it were Discord. That program already
+  runs as the user and reaches what Discord holds.
+- **The compiled code in a plugin's folder.** `compiled-<sha256>.cwasm` is native code wasmtime loads
+  without checking it again. Its name ties it to a package's digest and this engine, which tells which
+  install an instance runs. It doesn't prove where the bytes came from. Anyone who can write the
+  plugins folder, the same account, can run native code in nori. nori never downloads native code.
+
+nori's Flatpak shows the app only its own `$XDG_RUNTIME_DIR`. A user who wants a plugin to reach Discord
+there grants the folder Discord's Flatpak uses, or the socket a native Discord makes:
+
+```sh
+flatpak override --user --filesystem=xdg-run/app/com.discordapp.Discord:create com.norifm.nori
+flatpak override --user --filesystem=xdg-run/discord-ipc-0 com.norifm.nori
+```
+
+Flatpak shares a single file only if it exists when nori starts, so the second line needs Discord to
+start first.
 
 ## Sound stages on the audio path
 
@@ -443,6 +586,9 @@ installed, none of this loads: `nori-plugins` in `localStorage` says one is.
   `tools/pack.py`. Then release every plugin for the new API.
 - **A new row kind.** Add it at the end of `RowKind` in the SDK, in `crates/plugins/src/manifest.rs`
   and in `ROW_KINDS`, then draw it in every client that runs plugins.
+- **A host interface an older nori lacks.** `pipes` came after API 7. A package that imports it is
+  API 8 (the SDK writes 8 only when the manifest names pipes); one that doesn't stays API 7, and
+  `section::runs` accepts both. `runtime::missing` treats `pipes` as unlinked for an API 7 package.
 - **A new manifest field.** Write it after the last group in the SDK's `manifest::write`, so a manifest
   written before it reads as declaring none. Read it in `crates/plugin-index/src/section.rs` and
   `crates/plugins/src/manifest.rs`.

@@ -522,6 +522,7 @@ export const W = localized({
     Bluetooth: "Needs Bluetooth",
     DeviceControl: "Needs to control your headphones",
     Wake: "Needs to start while nori is closed",
+    LocalApps: "Needs apps on this computer",
     SignIn: "Needs a sign-in page browsers don't allow",
     OtherSites: "Needs sites that block web pages",
     Provider: "Needs streams browsers don't allow",

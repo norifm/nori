@@ -172,8 +172,10 @@ fn a_decider_still_being_compiled_keeps_noris_answer() {
     plugins.turn(FIXTURE.into(), false);
     let folder = dir.path().join(FIXTURE);
     let wasm = std::fs::read(folder.join("plugin.wasm")).unwrap();
-    for f in ["plugin.wasm", "compiled.key", "compiled.cwasm"] {
-        std::fs::remove_file(folder.join(f)).unwrap();
+    for f in std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()) {
+        if f == "plugin.wasm" || f.starts_with("compiled") {
+            std::fs::remove_file(folder.join(f)).unwrap();
+        }
     }
     assert!(std::process::Command::new("mkfifo").arg(folder.join("plugin.wasm")).status().unwrap().success());
     let turning = plugins.clone();

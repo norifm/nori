@@ -25,6 +25,7 @@ mod lyrics;
 mod manifest;
 mod notification;
 mod package;
+mod pipes;
 mod prepare;
 mod readme;
 mod repo;
@@ -66,7 +67,8 @@ pub use lan::{Cast, CastButton, CastKind, CastLook, CastTarget};
 pub use lan::PeerWaits;
 pub use sink::{Encoding, Sink};
 pub use notification::{ButtonPress, NotificationButton};
-pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, Hook, ItemKind, Manifest, MenuSpec, Permission, Place, Refusal, RowKind, RowSpec, Slot, WakeEvent, API, POINTS};
+pub use package::PackageId;
+pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, Hook, ItemKind, Manifest, MenuSpec, Permission, PipeGrant, Place, Refusal, RowKind, RowSpec, Slot, WakeEvent, API, POINTS};
 pub use session::{Control, Found, Library, Moment, Profile, Repeat, Route};
 pub use wake::Command;
 pub use runtime::{Host, LINKED};
@@ -105,9 +107,9 @@ pub struct Installed {
 }
 
 impl Installed {
-    /// Built for this host's plugin API. One left by an older nori runs nothing until its update.
+    /// Built for an API this host speaks. One left by an older nori runs nothing until its update.
     pub fn runs_here(&self) -> bool {
-        self.manifest.api == API
+        nori_plugin_index::section::runs(self.manifest.api)
     }
 }
 
@@ -144,13 +146,14 @@ struct IndexEntry {
     crashed: bool,
 }
 
-/// What an install does with a plugin not installed when it takes the plugins folder.
+/// Whether a plugin is on once installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WhenNew {
-    On,
-    /// Installed off: a restore sets its being on itself, after its store.
+pub(crate) enum Turned {
+    /// A new one turns on, an update keeps its being on.
+    Usual,
+    /// Off, new or not, from the moment it is in place: a restore turns it on itself, once its store is back.
     Off,
-    /// Not installed: an update's plugin was removed since it was looked for.
+    /// An update: refused once its plugin was removed since it was looked for, else as [`Turned::Usual`].
     Refused,
 }
 
@@ -165,6 +168,8 @@ pub struct Plugins {
     workers: Arc<lan::Workers>,
     /// What they hold on the LAN.
     lan: Arc<lan::Lan>,
+    /// The pipes they hold open.
+    pipes: Arc<pipes::Open>,
     pub(crate) transport: Transported,
     /// The repos the user added, as the index keeps them.
     repos: Mutex<AddedRepos>,
@@ -220,6 +225,12 @@ pub(crate) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+
+/// Whether plugin `id` is on in the index under `dir`, as the nori sharing the folder that last wrote it left it.
+pub(crate) fn on_in_index(dir: &Path, id: &str) -> bool {
+    std::fs::read(dir.join("index.json")).ok().and_then(|b| serde_json::from_slice::<Index>(&b).ok()).is_some_and(|i| i.plugin.iter().any(|p| p.id == id && p.enabled))
+}
+
 impl Plugins {
     /// The plugins installed under `dir`, as its index lists them. One the last run stopped in a call
     /// of is turned off; a last start that never finished with none marked starts this one with every
@@ -268,6 +279,7 @@ impl Plugins {
             stages: Mutex::new(None),
             workers,
             lan,
+            pipes: Arc::default(),
             transport: Arc::default(),
             repos: Mutex::new(index.repos),
             checked_ms: Mutex::new(index.checked_ms),
@@ -328,9 +340,17 @@ impl Plugins {
         self.paused.lock().expect("not poisoned").clone()
     }
 
-    /// What an instance's imports reach beyond its folder.
-    fn shared(&self) -> runtime::Shared {
-        runtime::Shared { side: self.side.clone(), transport: self.transport.clone(), radio: self.radio.clone(), lan: self.lan.clone(), plugins: self.me.clone() }
+    /// Whether plugin `id` runs now: it is on, built for this API, not paused, and the switch over every
+    /// plugin is on.
+    pub(crate) fn runs(&self, id: &str) -> bool {
+        self.running().iter().any(|i| i.manifest.id == id)
+    }
+
+    /// What the imports of plugin `id`'s instances reach beyond its folder, for a worker made from what was
+    /// read after `made` ([`pipes::Open::now`]).
+    fn shared(&self, id: &str, made: u64) -> runtime::Shared {
+        let pipes = pipes::Reach::new(&self.pipes, id, self.folder(id), made);
+        runtime::Shared { side: self.side.clone(), transport: self.transport.clone(), radio: self.radio.clone(), lan: self.lan.clone(), pipes, plugins: self.me.clone() }
     }
 
     /// How the open profile's songs are found by id.
@@ -347,6 +367,7 @@ impl Plugins {
     /// The enabled plugins exporting `preparation` or `automix`, hearing songs as they are read;
     /// None, with nothing made, while there are none.
     pub(crate) fn preparation(&self) -> Option<Arc<prepare::Preparation>> {
+        let since = self.pipes.now();
         let hearing: Vec<Installed> = self.running().into_iter().filter(|i| i.manifest.extends("preparation") || i.manifest.extends("automix")).collect();
         if hearing.is_empty() {
             return None;
@@ -359,7 +380,7 @@ impl Plugins {
                     let folder = self.folder(&i.manifest.id);
                     let mark = self.marks.mark(&i.manifest.id, safe::Caller::Preparation);
                     // An instance of its own: preparing a song takes long, and its other calls go on meanwhile.
-                    let worker = Worker::start(i.manifest.clone(), folder, self.shared(), mark).ok()?;
+                    let worker = Worker::start(i.manifest.clone(), folder, self.shared(&i.manifest.id, since), mark).ok()?;
                     Some(prepare::Hearer { id: i.manifest.id.clone(), worker, prepares: i.manifest.extends("preparation"), analyses: i.manifest.extends("automix") })
                 })
                 .collect();
@@ -432,40 +453,92 @@ impl Plugins {
     /// Installs (or updates) the `.noriplugin` package or plugin folder at `from`, on when new. A file
     /// is unsigned: it can't update a plugin whose author's key is pinned.
     pub fn install(&self, from: &Path) -> Result<Arc<Manifest>, Refusal> {
-        self.install_as(from, None, None, WhenNew::On)
+        self.install_as(from, None, None, Turned::Usual, None, None)
     }
 
     /// Whether a version of plugin `id` signed by `key` (None: unsigned) may replace the one installed:
-    /// any may while none is, unless `when_new` refuses a new one, or while the one installed has no
-    /// pinned key.
-    pub(crate) fn admits(&self, id: &str, key: Option<&str>, when_new: WhenNew) -> Result<(), Refusal> {
-        let list = self.installed.lock().expect("not poisoned");
-        let Some(had) = list.iter().find(|i| i.manifest.id == id) else {
-            return match when_new {
-                WhenNew::Refused => Err(Refusal::Unreadable("The plugin was removed before its update".into())),
-                WhenNew::On | WhenNew::Off => Ok(()),
-            };
+    /// any may while none is, unless `turned` refuses a new one, or while the one installed is unsigned
+    /// ([`Plugins::signer`]).
+    pub(crate) fn admits(&self, id: &str, key: Option<&str>, turned: Turned) -> Result<(), Refusal> {
+        if turned == Turned::Refused && !self.installed.lock().expect("not poisoned").iter().any(|i| i.manifest.id == id) {
+            return Err(Refusal::Unreadable("The plugin was removed before its update".into()));
+        }
+        if nori_plugin_index::package::admits(self.signer(id).as_deref(), key) { Ok(()) } else { Err(Refusal::OtherKey) }
+    }
+
+    /// Who the package installed as plugin `id` is by, read now from its folder: its record, or, for a folder
+    /// from before records, its files and the index's row for it.
+    pub(crate) fn identity(&self, id: &str) -> Result<Option<package::Identity>, Refusal> {
+        let folder = self.folder(id);
+        let unreadable = |e: std::io::Error| Refusal::Unreadable(format!("Could not read the installed plugin: {e}"));
+        if let Some(r) = package::read_record(&folder).map_err(unreadable)? {
+            return Ok(Some(r.identity()));
+        }
+        if !folder.join(package::MANIFEST).exists() {
+            return Ok(None);
+        }
+        let index: Index = match std::fs::read(self.dir.join("index.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| unreadable(std::io::Error::other(e)))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Index::default(),
+            Err(e) => return Err(unreadable(e)),
         };
-        if nori_plugin_index::package::admits(had.key.as_deref(), key) { Ok(()) } else { Err(Refusal::OtherKey) }
+        let row = index.plugin.into_iter().find(|e| e.id == id);
+        let files = package::files(&folder)?;
+        let package = PackageId { digest: package::digest(&files), key: row.as_ref().and_then(|r| r.key.clone()) };
+        Ok(Some(package::Identity { package, repo: row.and_then(|r| r.repo), installed: String::new() }))
+    }
+
+    /// The key that signed plugin `id`'s package installed, which every later version must be signed by;
+    /// None for an unsigned one, or none. Its folder's record says it; this nori's list, only for a package
+    /// installed before its folder kept one.
+    pub(crate) fn signer(&self, id: &str) -> Option<String> {
+        let folder = self.folder(id);
+        match package::record(&folder) {
+            Some(r) => r.package.key,
+            None if folder.exists() => self.installed.lock().expect("not poisoned").iter().find(|i| i.manifest.id == id).and_then(|i| i.key.clone()),
+            None => None,
+        }
     }
 
     /// [`Plugins::install`] of a package from `repo`, which it is updated from from now on, signed by
     /// `key` (already checked). An update keeps its place, its being on and its being held; the first
     /// signed version pins its key. A plugin that can't start stays installed: its start only logs.
-    pub(crate) fn install_as(&self, from: &Path, repo: Option<String>, key: Option<String>, when_new: WhenNew) -> Result<Arc<Manifest>, Refusal> {
+    /// `shown`: the digest of the package its install sheet showed, which installs only those bytes and
+    /// lets them open the pipes the sheet listed (`package::stage` says which pipes any other install allows).
+    /// `over`: a restore's, which installs only its plugin by its author over the package checked.
+    pub(crate) fn install_as(&self, from: &Path, repo: Option<String>, key: Option<String>, turned: Turned, shown: Option<&str>, over: Option<kept::Over>) -> Result<Arc<Manifest>, Refusal> {
         // Held until what is installed is published: another install's admission and publication
         // come before or after this one's, never between.
-        let swapped = package::install(from, &self.dir, |m| self.admits(&m.id, key.as_deref(), when_new))?;
+        let swapped = package::install(from, &self.dir, key.as_deref(), repo.as_deref(), shown, |m, package_id| {
+            self.admits(&m.id, key.as_deref(), turned)?;
+            if let Some(over) = &over {
+                let incoming = package::Identity { package: package_id.clone(), repo: repo.clone(), installed: String::new() };
+                if m.id != over.kept.id || !over.kept.by_author_of(&incoming) {
+                    return Err(Refusal::OtherKey);
+                }
+                if self.identity(&m.id)?.as_ref() != over.before {
+                    return Err(Refusal::Unreadable("Another package was put in the plugin's place meanwhile".into()));
+                }
+            }
+            // Off before its new package is in place: no nori sharing the folder starts it between the two.
+            if turned == Turned::Off && self.installed().iter().any(|i| i.manifest.id == m.id && i.enabled) {
+                self.turn(m.id.clone(), false);
+            }
+            // Its instances gone, and their pipes closed, before another package takes their place.
+            self.stop(&m.id);
+            Ok(())
+        })?;
         let manifest = Arc::new(swapped.manifest.clone());
         let mut list = self.installed.lock().expect("not poisoned");
         let at = list.iter().position(|i| i.manifest.id == manifest.id);
         let had = at.map(|p| Standing { on: list[p].enabled, held: list[p].held, place: p as u32 });
-        let standing = installed_over(had, list.len() as u32, when_new == WhenNew::On);
+        let standing = installed_over(had, list.len() as u32, turned != Turned::Off);
         match at {
             Some(p) => {
                 let i = &mut list[p];
                 (i.manifest, i.repo) = (manifest.clone(), repo);
                 i.key = i.key.take().or(key);
+                i.enabled &= turned != Turned::Off;
             }
             // Turned on below, which starts it.
             None => list.push(Installed { manifest: manifest.clone(), enabled: false, repo, held: standing.held, key, crashed: false }),
@@ -475,10 +548,10 @@ impl Plugins {
         drop(list);
         drop(swapped);
         self.forget_made();
-        held(&self.workers).remove(&manifest.id);
-        self.lan.forget(&manifest.id);
+        // One made while it was put in place read the manifest before.
+        self.stop(&manifest.id);
         assets::prune(&self.folder(&manifest.id), &manifest.assets);
-        if on {
+        if on || had.is_some_and(|h| h.on) {
             self.side.laid(&manifest.id);
         }
         self.refresh();
@@ -517,7 +590,38 @@ impl Plugins {
         let plugin = list.iter().map(|i| IndexEntry { id: i.manifest.id.clone(), enabled: i.enabled, repo: i.repo.clone(), held: i.held, key: i.key.clone(), crashed: i.crashed }).collect();
         let index = Index { plugin, repos: self.added_repos(), checked_ms: self.checked_ms() };
         let _ = std::fs::create_dir_all(&self.dir);
-        let _ = std::fs::write(self.dir.join("index.json"), serde_json::to_vec(&index).unwrap_or_default());
+        // Whole, at once: another nori sharing the folder reads it at any time (`on_in_index`).
+        let part = self.dir.join("index.json.part");
+        if std::fs::write(&part, serde_json::to_vec(&index).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(part, self.dir.join("index.json"));
+        }
+    }
+
+    /// Plugin `id`'s instances go, and what they hold with them: on the LAN, and its pipes, closed before
+    /// this returns even under a read or a write waiting on one. The one way a plugin's pipes are taken
+    /// from it in this nori: turning it off, removing, installing, restoring or allowing it, and the switch
+    /// over every plugin, all stop it here.
+    pub(crate) fn stop(&self, id: &str) {
+        self.stop_with(id, || ());
+    }
+
+    /// [`Plugins::stop`], `change` made with the workers held: no worker is made from what was before it.
+    /// The stop is counted before they are let go, so a worker made after it opens what is allowed then.
+    fn stop_with<T>(&self, id: &str, change: impl FnOnce() -> T) -> T {
+        let mut workers = held(&self.workers);
+        let changed = change();
+        workers.remove(id);
+        let at = self.pipes.stop(id);
+        drop(workers);
+        self.lan.forget(id);
+        self.pipes.close(id, at);
+        changed
+    }
+
+    /// Whether a read or a write is on its way on one of plugin `id`'s pipes.
+    #[cfg(feature = "testing")]
+    pub fn pipe_busy(&self, id: &str) -> bool {
+        self.pipes.busy(id)
     }
 
     /// Plugin `id`'s stored row values.
@@ -533,14 +637,17 @@ impl Plugins {
 
     /// Running plugin `id`'s own instance.
     pub fn worker(&self, id: &str) -> Option<Worker> {
-        let i = self.running().into_iter().find(|i| i.manifest.id == id)?;
+        // Held from before the plugin is read, as a stop holds it: a stop comes before, or after the worker
+        // is in place, which it then removes.
         let mut workers = held(&self.workers);
+        let made = self.pipes.now();
+        let i = self.running().into_iter().find(|i| i.manifest.id == id)?;
         if let Some(w) = workers.get(id) {
             return Some(w.clone());
         }
         let folder = self.folder(id);
         let mark = self.marks.mark(id, safe::Caller::Worker);
-        let w = Worker::start(i.manifest.clone(), folder, self.shared(), mark).ok()?;
+        let w = Worker::start(i.manifest.clone(), folder, self.shared(id, made), mark).ok()?;
         // Started at once, so its overrides are in effect without waiting for a first call.
         w.post(|_, _| Ok(()));
         workers.insert(id.to_string(), w.clone());
@@ -584,7 +691,7 @@ impl Plugins {
                 .iter()
                 .filter_map(|i| {
                     let mark = self.marks.mark(&i.manifest.id, safe::Caller::Stage);
-                    let c = mark.calling(|| runtime::component(&self.folder(&i.manifest.id))).map_err(|e| nori_model::alog::info(&format!("plugin {}: {e:?}", i.manifest.id))).ok()?;
+                    let (c, _) = mark.calling(|| runtime::component(&self.folder(&i.manifest.id))).map_err(|e| nori_model::alog::info(&format!("plugin {}: {e:?}", i.manifest.id))).ok()?;
                     Some((i.manifest.id.clone(), Arc::new(stage::Maker { id: i.manifest.id.clone(), component: c, mark })))
                 })
                 .collect()
@@ -641,8 +748,7 @@ impl Plugins {
         self.keep(&list);
         drop(list);
         if !on {
-            held(&self.workers).remove(id);
-            self.lan.forget(id);
+            self.stop(id);
         }
         self.forget_made();
         self.side.laid(id);
@@ -706,12 +812,13 @@ impl Plugins {
         let id = id.as_str();
         // As an install holds it: one under way is in place first, and an update after finds it gone.
         let _installing = package::installing(&self.dir).inspect_err(|e| nori_model::alog::info(&format!("plugin {id}: removed without the plugins folder held: {e}")));
-        let mut list = self.installed.lock().expect("not poisoned");
-        list.retain(|i| i.manifest.id != id);
+        // Its instances stopped before it is gone from the index and its folder: no worker of it outlives it.
+        let list = self.stop_with(id, || {
+            let mut list = self.installed.lock().expect("not poisoned");
+            list.retain(|i| i.manifest.id != id);
+            list.clone()
+        });
         self.keep(&list);
-        drop(list);
-        held(&self.workers).remove(id);
-        self.lan.forget(id);
         let folder = self.folder(id);
         if let Ok(_lock) = store::Store::new(&folder).lock() {
             let _ = std::fs::remove_dir_all(folder);
@@ -738,9 +845,14 @@ impl Plugins {
         self.marks.starting(false);
     }
 
-    /// The switch over every plugin (`pluginsOff`) changed: what the running plugins hear and want
-    /// is read again.
+    /// The switch over every plugin (`pluginsOff`) changed, by the user or a restore: what the running
+    /// plugins hear and want is read again. Off, every plugin stops as turning it off stops it, its pipes
+    /// closed.
     pub fn switched(&self) {
+        if self.side.all_off() {
+            self.forget_made();
+            self.installed().iter().for_each(|i| self.stop(&i.manifest.id));
+        }
         self.refresh();
     }
 
@@ -773,5 +885,38 @@ impl Plugins {
             out.push_str(&format!("{off} more installed, off\n"));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::nori::plugin::store::Host as _;
+    use crate::testing::{fixture, FIXTURE};
+
+    fn open(root: &Path) -> Arc<Plugins> {
+        crate::open(root.to_path_buf(), nori_settings::settings_store::Settings::new(), Arc::new(crate::testing::Quiet))
+    }
+
+    /// A worker of a plugin removed since reaches nothing of the store of a plugin of the same id installed
+    /// after it, another author's.
+    #[test]
+    fn a_worker_of_a_removed_install_reaches_no_store_of_the_next() {
+        let root = nori_testdir::TempDir::new("plugins-worker-outlives");
+        let plugins = open(root.path());
+        plugins.install(&fixture("")).unwrap();
+        let w = plugins.worker(FIXTURE).unwrap();
+        let get = |w: &Worker| nori_tasks::block_on(w.call(|s, _| Ok(s.data_mut().get("secret".into()))));
+        assert_eq!(get(&w), Some(None), "started");
+        plugins.uninstall(FIXTURE.into());
+        let other = fixture("");
+        std::fs::write(other.join("README.md"), "another author").unwrap();
+        plugins.install(&other).unwrap();
+        let folder = root.path().join(FIXTURE);
+        assert!(store::Store::new(&folder).set("secret", b"theirs"));
+        assert_eq!(get(&w), Some(None), "reads none of it");
+        let set = nori_tasks::block_on(w.call(|s, _| Ok(s.data_mut().set("mine".into(), b"x".to_vec()).is_ok())));
+        assert_eq!(set, Some(false), "nor writes into it");
+        assert_eq!(store::Store::new(&folder).get("mine"), None);
     }
 }

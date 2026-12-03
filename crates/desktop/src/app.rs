@@ -704,6 +704,8 @@ pub struct App {
     plugged: crate::settings::Plugged,
     /// The plugin its install sheet shows.
     preview: Option<nori_plugins::PluginPreview>,
+    /// The pipes the sheet asking for them shows, their plugin, and the package they are asked for.
+    pipes_shown: Option<(String, nori_plugins::PackageId, Vec<nori_plugins::PipeGrant>)>,
     /// The page adding a profile shows and the profile on its way (the core's).
     add: AddFlow,
     /// The account sheet and the last sign-in (the core's).
@@ -1218,6 +1220,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             facts: crate::settings::Facts::default(),
             plugged,
             preview: None,
+            pipes_shown: None,
             add: AddFlow::default(),
             sign_in: SignInFlow::default(),
             waiting: None,
@@ -5045,6 +5048,13 @@ impl App {
                 host.place(id, (at as i32 + by).max(0) as u32);
             }
             PluginAct::Remove(id) => return self.confirm(&words::remove_plugin(&self.plugin_name(&id)), words::remove_plugin_note(), words::remove(), PluginAct::Remove(id)),
+            PluginAct::AllowPipes(id) => {
+                let Some(c) = self.plugged.cards.iter().find(|c| c.id == id) else { return };
+                let Some(package) = c.package_id.clone() else { return };
+                let (title, note) = (words::allow_pipes(&c.name), words::pipes_reach().to_string());
+                self.pipes_shown = Some((id.clone(), package, c.pipes_asked.clone()));
+                return self.confirm(&title, &note, words::allow(), PluginAct::AllowPipes(id));
+            }
             PluginAct::Install => return ask(words::plugin_path(), PluginAct::Install.name(), false),
             PluginAct::AddRepo => {
                 self.ask_sheet(words::add_repo(), words::trust_repo(), &PluginAct::AddRepo.name(), words::add(), Some(""), false);
@@ -5149,6 +5159,13 @@ impl App {
                 self.plugged.gone(&id);
                 // It waits for an install under way, so off the window's thread.
                 nori_host::spawn("nori-plugin-remove", move || host.uninstall(id));
+            }
+            PluginAct::AllowPipes(id) => {
+                let Some((_, package, shown)) = self.pipes_shown.take().filter(|(of, ..)| *of == id) else { return };
+                // Refused once another package is in its place: its card, read again, asks for that one's.
+                if let Err(e) = host.allow_pipes(id, package, shown) {
+                    nori_core::alog::info(&format!("plugins: pipes not allowed: {e}"));
+                }
             }
             PluginAct::RemoveRepo(url) => {
                 host.remove_repo(url);
@@ -6630,8 +6647,8 @@ impl App {
         nori_host::spawn("nori-welcome-install", move || {
             for plugin in plugins {
                 let version = offers.iter().find(|o| o.id == plugin).and_then(|o| o.versions.first().cloned());
-                let on = installed.contains(&plugin)
-                    || version.and_then(|v| nori_core::transport::block_on(host.preview_version(v, crate::i18n_gen::language().into())).ok()).is_some_and(|p| host.install_preview(p).is_ok());
+                // Installed without its sheet: the pipes it names wait until its page allows them.
+                let on = installed.contains(&plugin) || version.is_some_and(|v| nori_core::transport::block_on(host.install_version(v)).is_ok());
                 if on {
                     host.turn(plugin.clone(), true);
                 }
@@ -9348,7 +9365,7 @@ pub(crate) mod tests {
             PluginRow { options: vec!["Small".into(), "Large".into()], value: Some(Value::Choice(0)), ..row("room_size", RowKind::Segments, "Room size", Some("room")) },
             PluginRow { value: Some(Value::Switch(true)), ..row("auto_pause", RowKind::Switch, "Pause when taken off", None) },
         ];
-        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), lan: false, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
+        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
         nori_plugins::ControlledDevice { id: "AA".into(), name: "WH-1000XM5".into(), battery: Battery { single: Some(80), ..Default::default() }, level: Some(80), noise: Some(Noise::Canceling), noise_modes: vec![Noise::Off, Noise::Canceling], noise_cycle: Vec::new(), card }
     }
 

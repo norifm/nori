@@ -147,6 +147,10 @@ pub trait Side: Send + Sync {
     fn all_off(&self) -> bool {
         false
     }
+    /// The folders a plugin's pipes are looked for in, in order, on Linux and macOS.
+    fn pipe_folders(&self) -> Vec<std::path::PathBuf> {
+        crate::pipes::folders()
+    }
 }
 
 /// Where a plugin's overrides are kept in its store.

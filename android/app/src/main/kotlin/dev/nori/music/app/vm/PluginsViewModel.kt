@@ -184,7 +184,7 @@ class PluginsViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun installPicked(offer: Offer): Boolean {
         if (cards.value.none { it.id == offer.id }) {
             val version = offer.versions.firstOrNull() ?: return false
-            refusing { host.installPreview(host.previewVersion(version)) } ?: return false
+            refusing { host.installVersion(version) } ?: return false
         }
         return logged("plugins: turning ${offer.id} on") { host.turn(offer.id, true) } != null
     }

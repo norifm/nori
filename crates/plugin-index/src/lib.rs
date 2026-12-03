@@ -126,6 +126,8 @@ pub enum WebBlock {
     DeviceControl,
     /// Starting while nori is closed.
     Wake,
+    /// Other programs on the same computer, over their pipes.
+    LocalApps,
     /// A sign-in page handing back another site's cookies.
     SignIn,
     /// Requests to sites that don't allow a web page's, with no proxy to send them through.
@@ -178,6 +180,7 @@ pub fn web_blocks(points: &[String], net: &[String], imports: &[String], proxied
             "audio-out" | "cast" | "media" => add(Casting),
             "bluetooth" => add(Bluetooth),
             "wake" => add(Wake),
+            "pipes" => add(LocalApps),
             "sign-in" => add(SignIn),
             "http" if !proxied && net.iter().any(|h| h != "lan") => add(OtherSites),
             "types" => {}
@@ -299,7 +302,7 @@ pub fn web_plugin(section: &Section, imports: &[String], strings: &str, proxied:
 pub fn read_web_plugin(wasm: &[u8], strings: &str, proxied: bool) -> Result<WebPlugin, String> {
     let bytes = section::custom_section(wasm, "nori:plugin").ok_or("no manifest")?;
     let section = Section::read(&bytes).ok_or("unreadable manifest")?;
-    if section.api != section::API {
+    if !section::runs(section.api) {
         return Err(format!("built for plugin API {}", section.api));
     }
     Ok(web_plugin(&section, &imports(wasm)?, strings, proxied))
@@ -342,6 +345,7 @@ mod tests {
             (vec!["provider"], vec!["music.youtube.com"], vec!["http", "sign-in", "wake"], true, vec![Provider, SignIn, Wake]),
             (vec!["lifecycle"], vec!["lan"], vec!["http"], false, vec![LocalNetwork]),
             (vec!["lifecycle"], vec![], vec!["cast", "audio-out", "media"], false, vec![Casting]),
+            (vec!["hooks"], vec![], vec!["pipes", "log"], false, vec![LocalApps]),
             (vec!["slots"], vec!["amp-api.music.apple.com"], vec!["http", "log", "store"], false, vec![OtherSites]),
             (vec!["slots"], vec!["amp-api.music.apple.com"], vec!["http", "log", "store"], true, vec![]),
             (vec!["lifecycle", "preparation"], vec![], vec!["log"], false, vec![NotYet]),
@@ -438,6 +442,7 @@ mod tests {
             devices: vec![],
             later: None,
             cover_sizes: vec![],
+            pipes: vec![],
         };
         let p = web_plugin(&section, &[], "name = \"Orbit\"\nround = \"Round\"\nshape_hint = \"How\"\n", false);
         assert_eq!((p.name.as_str(), p.about), ("Orbit", None));

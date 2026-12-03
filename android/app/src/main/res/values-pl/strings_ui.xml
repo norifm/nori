@@ -1022,6 +1022,7 @@
     <string name="plugins_not_set">Nie ustawiono</string>
     <string name="plugins_may_reach">Połącz się z %1$s</string>
     <string name="plugins_may_reach_lan">Łącz się z urządzeniami w sieci</string>
+    <string name="plugins_may_pipes">Łącz się z Discordem na komputerze (nie na telefonie): widzi Twoją nazwę na Discordzie i ustawia Twoją aktywność</string>
     <string name="plugins_may_play">Odtwarzaj jako źródło muzyki</string>
     <string name="plugins_may_sound">Zmień dźwięk</string>
     <string name="plugins_may_bluetooth">Łącz się z urządzeniami Bluetooth</string>

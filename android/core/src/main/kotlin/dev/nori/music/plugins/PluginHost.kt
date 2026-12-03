@@ -325,6 +325,9 @@ class PluginHost(
     /** Installs what [preview] showed, off when new; its id. Throws [dev.nori.music.ffi.plugins.Refusal]. */
     suspend fun installPreview(preview: PluginPreview): String = withContext(Dispatchers.IO) { plugins.installPreview(preview).also { refresh() } }
 
+    /** Fetches and installs [version], on when new, with no sheet: pipes it names wait to be allowed. Its id. Throws [dev.nori.music.ffi.plugins.Refusal]. */
+    suspend fun installVersion(version: Version): String = withContext(Dispatchers.IO) { plugins.installVersion(version).also { refresh() } }
+
     suspend fun turn(id: String, on: Boolean) = withContext(Dispatchers.IO) { plugins.turn(id, on); refresh() }
 
     suspend fun place(id: String, index: Int) = withContext(Dispatchers.IO) { plugins.place(id, index.toUInt()); refresh() }

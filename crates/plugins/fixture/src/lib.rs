@@ -13,6 +13,7 @@ mod deciders;
 mod lan;
 mod lyrics;
 mod notification;
+mod pipes;
 mod preparation;
 mod scrobbler;
 
@@ -118,6 +119,7 @@ impl Lifecycle for Test {
             nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "together", &[heard]);
         }
         lan::action(&id);
+        pipes::action(&id);
     }
 
     fn start(&mut self) {
@@ -354,6 +356,7 @@ const MANIFEST: Manifest = Manifest {
     commands: hooked::COMMANDS,
     cache_mb: hooked::CACHE_MB,
     assets: hooked::ASSETS,
+    pipes: pipes::PIPES,
     ..Manifest::new(if cfg!(feature = "second") { "fm.nori.test.second" } else { "fm.nori.test" })
 };
 

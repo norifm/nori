@@ -69,6 +69,15 @@ if-addrs = "0.15"
 # Safe mode's marks of the plugin being called: a file a crash leaves as it was.
 memmap2 = "0.9"
 
+# Whose a plugin's Unix socket is, and who serves it (pipes.rs).
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
+libc = "0.2"
+
+# A plugin's named pipe on Windows (pipes.rs), opened for overlapped I/O so a read can time out and its
+# plugin stopping can cancel it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
 [dev-dependencies]
 # tests/lan.rs: a deep sink's side of the protocol.
 nori-sink-protocol = { path = "../sink-protocol" }

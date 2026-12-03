@@ -123,15 +123,15 @@ impl Worker {
         std::thread::Builder::new()
             .name(name)
             .spawn(move || {
-                // Compiled once it can be.
-                let mut compiled: Option<(Component, Linker<Host>)> = None;
+                // Compiled once it can be, with the install it was compiled from.
+                let mut compiled: Option<(Component, Linker<Host>, crate::package::Code)> = None;
                 // A fresh instance (the first, or one after a call failed), started when it has a lifecycle.
                 let mut make = || -> wasmtime::Result<Running> {
-                    let (component, linker) = match compiled.as_ref() {
+                    let (component, linker, code) = match compiled.as_ref() {
                         Some(c) => c,
-                        None => compiled.insert(compile(&dir).map_err(wasmtime::Error::msg)?),
+                        None => compiled.insert(compile(&dir, &manifest).map_err(wasmtime::Error::msg)?),
                     };
-                    let mut store = runtime::store(manifest.clone(), &dir, shared.clone(), mark.clone());
+                    let mut store = runtime::store(manifest.clone(), &dir, shared.clone(), mark.clone(), code.clone());
                     store.set_fuel(runtime::CALL_FUEL)?;
                     let plugin = Plugin::instantiate(&mut store, component, linker)?;
                     if manifest.extends("lifecycle") {
@@ -277,11 +277,20 @@ impl Worker {
     }
 }
 
-/// The plugin in `dir`, compiled and linked.
-fn compile(dir: &std::path::Path) -> Result<(Component, Linker<Host>), Refusal> {
-    let component = runtime::component(dir)?;
+/// The plugin in `dir`, compiled and linked, and the digest of the package it was compiled from.
+/// The plugin at `dir` compiled, while its package is still the one `manifest` was read from: another nori
+/// sharing the plugins folder may have replaced it, whose code then never runs with this manifest's reach.
+fn compile(dir: &std::path::Path, manifest: &Manifest) -> Result<(Component, Linker<Host>, crate::package::Code), Refusal> {
+    let root = dir.parent().unwrap_or(dir);
+    let (component, code) = crate::package::holding(root, || {
+        let section = std::fs::read(dir.join(crate::package::MANIFEST)).map_err(|e| Refusal::Unreadable(format!("Could not read the plugin manifest: {e}")))?;
+        if Manifest::of_section(&section)? != *manifest {
+            return Err(Refusal::Unreadable("The plugin was replaced by another nori sharing its folder".into()));
+        }
+        runtime::component(dir)
+    })??;
     let linker = runtime::linker(&component)?;
-    Ok((component, linker))
+    Ok((component, linker, code))
 }
 
 /// Lets the call go when its caller does.

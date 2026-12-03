@@ -565,7 +565,7 @@
     <string name="playback_error_source">El servidor no envió esta canción</string>
     <string name="playback_error_audio">El audio de esta canción no es compatible o está dañado</string>
     <string name="playback_error_missing_file">Falta el archivo de la canción</string>
-    <string name="playback_error_other">Esta canción no se pudo reproducir</string>
+    <string name="playback_error_other">Esta canción no tocaría.</string>
     <string name="up_next">A continuación</string>
     <string name="sleep_end_of_track">Apagado · al final de la canción</string>
     <string name="sleep_minutes">Dormir · %1$d min</string>
@@ -996,6 +996,7 @@
     <string name="plugins_not_set">Sin configurar</string>
     <string name="plugins_may_reach">Alcance %1$s</string>
     <string name="plugins_may_reach_lan">Alcance dispositivos en su red</string>
+    <string name="plugins_may_pipes">Comunicarse con Discord en un equipo (no en un teléfono): ver tu nombre de Discord y fijar tu actividad</string>
     <string name="plugins_may_play">Reproducir música como fuente de audio</string>
     <string name="plugins_may_sound">Cambiar el sonido</string>
     <string name="plugins_may_bluetooth">Alcance dispositivos Bluetooth</string>

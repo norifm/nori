@@ -12,7 +12,7 @@ use nori_plugin_index::package::{checked, Listed, PackageRefusal};
 use nori_plugin_index::{address, older, resolved, Index};
 use serde::{Deserialize, Serialize};
 
-use crate::{PluginCard, Plugins, Refusal, WhenNew, API};
+use crate::{PluginCard, Plugins, Refusal, Turned};
 
 pub use nori_plugin_index::OFFICIAL;
 
@@ -212,7 +212,7 @@ fn offers(repo: &Repo, index: Index) -> Vec<Offer> {
             let mut versions: Vec<Version> = l
                 .versions
                 .into_iter()
-                .filter(|r| r.api == API)
+                .filter(|r| nori_plugin_index::section::runs(r.api))
                 .map(|r| Version {
                     repo: repo.url.clone(),
                     url: resolved(&repo.url, &r.url),
@@ -351,9 +351,10 @@ pub fn offers_found(offers: Vec<Offer>, query: String, repo: Option<String>) -> 
 }
 
 impl Plugins {
-    pub(crate) async fn fetch_and_install(&self, version: Version, when_new: WhenNew) -> Result<String, Refusal> {
+    /// `over`: as [`Plugins::install_as`] takes it.
+    pub(crate) async fn fetch_and_install(&self, version: Version, turned: Turned, over: Option<crate::kept::Over<'_>>) -> Result<String, Refusal> {
         let file = self.fetch(&version).await?;
-        let installed = self.install_as(&file, Some(version.repo.clone()), version.key.clone(), when_new).map(|m| m.id.clone());
+        let installed = self.install_as(&file, Some(version.repo.clone()), version.key.clone(), turned, None, over).map(|m| m.id.clone());
         let _ = std::fs::remove_file(&file);
         installed
     }
@@ -428,7 +429,7 @@ impl Plugins {
     /// Fetches and installs `version` of a plugin a repo offers, newer or older than the one here (its
     /// store and its being on are kept), on when new; its id.
     pub async fn install_version(&self, version: Version) -> Result<String, Refusal> {
-        self.fetch_and_install(version, WhenNew::On).await
+        self.fetch_and_install(version, Turned::Usual, None).await
     }
 
     /// Whether a day has passed since updates were last looked for, at `now_ms` (device ms), or a plugin
@@ -447,7 +448,7 @@ impl Plugins {
             let Some(repo) = &i.repo else { continue };
             let newest = offers.offers.iter().find(|o| o.id == i.manifest.id && o.repo.url == *repo).and_then(|o| o.versions.first());
             let Some(v) = newest.filter(|v| !i.runs_here() || older(&i.manifest.version, &v.version)) else { continue };
-            match self.fetch_and_install(v.clone(), WhenNew::Refused).await {
+            match self.fetch_and_install(v.clone(), Turned::Refused, None).await {
                 Ok(_) => done.push(Updated { id: i.manifest.id.clone(), from: i.manifest.version.clone(), to: v.version.clone() }),
                 Err(e) => nori_model::alog::info(&format!("plugin {}: not updated to {}: {e}", i.manifest.id, v.version)),
             }
@@ -466,7 +467,7 @@ mod tests {
         let text = br#"{"plugins": [
             {"id": "a.b", "name": "A", "source": "https://git.example/a", "versions": [
                 {"version": "0.9.0", "api": 7, "url": "a-0.9.0.noriplugin", "sha256": "AB"},
-                {"version": "0.10.0", "api": 7, "url": "https://cdn.example/a-0.10.0.noriplugin", "sha256": "cd", "released": "2026-11-02"},
+                {"version": "0.10.0", "api": 8, "url": "https://cdn.example/a-0.10.0.noriplugin", "sha256": "cd", "released": "2026-11-02"},
                 {"version": "2.0.0", "api": 6, "url": "a-2.0.0.noriplugin", "sha256": "ef"}
             ]},
             {"id": "c.d", "name": "C", "versions": [{"version": "1.0.0", "api": 9, "url": "c.noriplugin", "sha256": "00"}]}
@@ -474,7 +475,7 @@ mod tests {
         let o = offers(&repo, nori_plugin_index::parse(text).unwrap());
         assert_eq!(o.len(), 1, "a plugin with no version this host runs isn't offered");
         let v: Vec<(&str, &str, &str)> = o[0].versions.iter().map(|v| (v.version.as_str(), v.url.as_str(), v.sha256.as_str())).collect();
-        assert_eq!(v, vec![("0.10.0", "https://cdn.example/a-0.10.0.noriplugin", "cd"), ("0.9.0", "https://example.com/nori/a-0.9.0.noriplugin", "ab")], "newest first, as numbers; another API's left out");
+        assert_eq!(v, vec![("0.10.0", "https://cdn.example/a-0.10.0.noriplugin", "cd"), ("0.9.0", "https://example.com/nori/a-0.9.0.noriplugin", "ab")], "newest first, as numbers, of either API this host runs; another API's left out");
         assert_eq!(o[0].source.as_deref(), Some("https://git.example/a"));
     }
 }

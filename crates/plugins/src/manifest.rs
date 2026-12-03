@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use nori_plugin_index::section::{custom_section, Section};
+use serde::{Deserialize, Serialize};
 pub use nori_plugin_index::section::{API, POINTS};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +41,57 @@ pub struct Manifest {
     pub assets: Vec<AssetSpec>,
     /// The sizes, px square, at which its cover addresses' image server keeps pictures ready; empty: any.
     pub cover_sizes: Vec<u32>,
+    /// The pipes of other programs it may open.
+    pub pipes: Vec<PipeGrant>,
+}
+
+/// A pipe a plugin may open: one name, or every name that starts with it (a manifest's `discord-ipc-*`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct PipeGrant {
+    pub name: String,
+    pub prefix: bool,
+}
+
+/// Discord's pipes, `discord-ipc-<n>`: its desktop app takes the first free one.
+const DISCORD: &str = "discord-ipc-";
+
+impl PipeGrant {
+    /// As a manifest writes it: a prefix with a trailing `*`.
+    fn read(entry: &str) -> PipeGrant {
+        match entry.strip_suffix('*') {
+            Some(start) => PipeGrant { name: start.to_string(), prefix: true },
+            None => PipeGrant { name: entry.to_string(), prefix: false },
+        }
+    }
+
+    /// Whether a plugin may be granted it: one of Discord's pipes ([`app_pipe`]), or every one of them.
+    fn admitted(&self) -> bool {
+        match self.prefix {
+            true => self.name == DISCORD,
+            false => app_pipe(&self.name),
+        }
+    }
+
+    /// Whether it takes in the pipe named `name`.
+    fn covers(&self, name: &str) -> bool {
+        match self.prefix {
+            true => name.starts_with(&self.name),
+            false => name == self.name,
+        }
+    }
+}
+
+/// Whether `name` is the pipe of an app plugins may talk to: Discord's (`discord-ipc-<n>`), whose RPC
+/// tells who the user is there and sets their activity, and asks the user itself for more. Never one whose program runs what it is told (mpv's IPC), nor the
+/// system's own services (the D-Bus session bus, Docker, the compositor, PipeWire).
+fn app_pipe(name: &str) -> bool {
+    name.strip_prefix(DISCORD).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `pipes` let a plugin open the pipe named `name`: an app's pipe one of them takes in.
+pub(crate) fn opens(pipes: &[PipeGrant], name: &str) -> bool {
+    app_pipe(name) && pipes.iter().any(|p| p.covers(name))
 }
 
 /// The page of Get plugins a plugin is listed on, as its manifest says and its repo's index repeats.
@@ -365,7 +417,7 @@ impl Manifest {
     /// The manifest in a `nori:plugin` section's bytes.
     pub(crate) fn of_section(section: &[u8]) -> Result<Manifest, Refusal> {
         let m = Manifest::decode(section).ok_or_else(|| Refusal::Unreadable("The plugin manifest section is malformed".into()))?;
-        if m.api != API {
+        if !nori_plugin_index::section::runs(m.api) {
             return Err(Refusal::Api(m.api));
         }
         // Lowercase: its folder's name, which a volume that ignores case would share with another id's.
@@ -380,6 +432,9 @@ impl Manifest {
         let hex = |s: &str| s.len() == 64 && s.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
         if let Some(a) = m.assets.iter().find(|a| !hex(&a.sha256) || a.name.is_empty() || !a.name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || a.name.starts_with('.')) {
             return Err(Refusal::Unreadable(format!("asset {:?} needs a plain name and a sha256", a.name)));
+        }
+        if let Some(p) = m.pipes.iter().find(|p| !p.admitted()) {
+            return Err(Refusal::Unreadable(format!("pipe {:?} is no app's that plugins may open", p.name)));
         }
         Ok(m)
     }
@@ -423,7 +478,7 @@ impl Manifest {
         let places = w.places.iter().map(|p| PLACES.get(*p as usize).copied()).collect::<Option<Vec<_>>>()?;
         let devices = w.devices.iter().map(|d| DeviceFilter { name: d.name.clone(), service: d.service.clone(), vendor: u16::try_from(d.vendor).ok() }).collect();
         let points = w.points();
-        let mut m = Manifest { points, stage, rows, menu, places, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes };
+        let mut m = Manifest { points, stage, rows, menu, places, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect() };
         let Some(later) = w.later else { return Some(m) };
         const PERMISSIONS: [Permission; 6] = [Permission::PlaybackRead, Permission::PlaybackControl, Permission::LibraryRead, Permission::LibraryWrite, Permission::Subsonic, Permission::Schedule];
         // Kinds a newer SDK adds are skipped.
@@ -513,7 +568,7 @@ mod tests {
         const MENU: [sdk::MenuAction; 1] = [sdk::MenuAction { id: "look_up", glyph: sdk::Glyph::Search, kinds: &[sdk::ItemKind::Song, sdk::ItemKind::Album] }];
         let m = sdk::Manifest { stage: Some(sdk::Slot::Master), net: &["music.youtube.com"], overrides: &["playback.speed"], rows: &ROWS, menu: &MENU, places: &[sdk::Place::Artwork, sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.orbit") };
         let read = written(&m, 1 << 3);
-        assert_eq!((read.id.as_str(), read.version.as_str(), read.api, read.stage), ("fm.nori.orbit", "1.2.3", API, Some(Slot::Master)));
+        assert_eq!((read.id.as_str(), read.version.as_str(), read.api, read.stage), ("fm.nori.orbit", "1.2.3", nori_plugin_index::section::API_WITHOUT_PIPES, Some(Slot::Master)));
         assert_eq!(read.points, vec!["sound-stage"]);
         assert_eq!((&read.net, &read.overrides), (&vec!["music.youtube.com".to_string()], &vec!["playback.speed".to_string()]));
         assert_eq!(read.rows[0], RowSpec { id: "speed".into(), kind: RowKind::Level, options: Vec::new(), min: Some(0.02), max: Some(1.0), step: Some(0.01), default: Some(0.12), hint: Some("speed_hint".into()), unit: Some("turns".into()), decimals: 2, url: None, page: None, glyph: None });
@@ -538,13 +593,13 @@ mod tests {
     }
 
     /// The SDK writes the category after the rows' pages, as its byte in `CATEGORIES`' order: what a repo's
-    /// `pack.py` reads into its index. Only the cover sizes follow it.
+    /// `pack.py` reads into its index. Only the cover sizes and the pipes follow it.
     #[test]
     fn the_category_is_a_byte_in_the_indexs_order() {
         for (said, read) in [(sdk::Category::Service, Category::Service), (sdk::Category::Device, Category::Device), (sdk::Category::Playback, Category::Playback), (sdk::Category::Other, Category::Other)] {
             let m = sdk::Manifest { category: said, cover_sizes: &[226, 544], ..sdk::Manifest::new("fm.nori.c") };
             let bytes: [u8; 256] = sdk::encode::<256>(&m, "1.2.3", 0);
-            let at = bytes[sdk::encoded_len(&m, "1.2.3") - 2 - 2 * 4 - 1] as usize;
+            let at = bytes[sdk::encoded_len(&m, "1.2.3") - 2 - 2 - 2 * 4 - 1] as usize;
             assert_eq!(Category::named(nori_plugin_index::section::CATEGORIES.get(at).copied()), read);
         }
         assert_eq!((Category::named(Some("lyrics")), Category::named(None)), (Category::Other, Category::Other), "one this nori doesn't know, or none");
@@ -618,20 +673,22 @@ mod tests {
         const FILTERS: [sdk::DeviceFilter; 1] = [sdk::DeviceFilter::ANY.name("WH-*")];
         // The bytes an empty group takes: the devices' count, then the permissions', hooks' and wakes'
         // counts, the commands' count, the cache quota and the assets' count; the rows' pages' count; the
-        // category; the cover sizes' count.
-        let (devices, session, pages, category, covers) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2);
+        // category; the cover sizes' count; the pipes' count.
+        let (devices, session, pages, category, covers, pipes) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2);
         let full = sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, hooks: &[sdk::Hook::SongChanged], ..sdk::Manifest::new("fm.nori.new") };
         for (m, cut, has_devices, has_hooks) in [
             // Released plugins: nothing after the places.
-            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers, false, false),
+            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers + pipes, false, false),
             // Built with devices, before the session's fields.
-            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers, true, false),
+            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers + pipes, true, false),
             // Built before the rows' pages.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers + pipes, true, true),
             // Built before categories.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers + pipes, true, true),
             // Built before cover sizes.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers + pipes, true, true),
+            // Built before pipes.
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pipes, true, true),
             (full, 0, true, true),
         ] {
             let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 1 << 1);
@@ -639,19 +696,21 @@ mod tests {
             assert_eq!(read.places, vec![Place::Devices], "{}", m.id);
             assert_eq!(read.reaches_devices(), has_devices, "{}", m.id);
             assert_eq!(read.hears(Hook::SongChanged), has_hooks, "{}", m.id);
-            assert!(read.permissions.is_empty() && read.assets.is_empty() && read.cache_bytes == 0 && read.cover_sizes.is_empty(), "{}", m.id);
+            assert!(read.permissions.is_empty() && read.assets.is_empty() && read.cache_bytes == 0 && read.cover_sizes.is_empty() && read.pipes.is_empty(), "{}", m.id);
         }
     }
 
-    /// The cover sizes come last, after the category: a host that reads only up to the category (every
-    /// nori before them, and a repo's `pack.py`) reads the rest of the manifest as before.
+    /// The cover sizes come after the category, and the pipes after them: a host that reads only up to the
+    /// category (every nori before them, and a repo's `pack.py`) reads the rest of the manifest as before.
     #[test]
-    fn cover_sizes_follow_the_category() {
-        let m = sdk::Manifest { cover_sizes: &[226, 544, 1200], ..sdk::Manifest::new("fm.nori.covers") };
+    fn cover_sizes_and_pipes_follow_the_category() {
+        let m = sdk::Manifest { cover_sizes: &[226, 544, 1200], pipes: &["discord-ipc-*"], ..sdk::Manifest::new("fm.nori.covers") };
         let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 0);
         let len = sdk::encoded_len(&m, "1.0.0");
-        assert_eq!(Manifest::decode(&bytes[..len]).unwrap().cover_sizes, [226, 544, 1200]);
-        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
+        let read = Manifest::decode(&bytes[..len]).unwrap();
+        assert_eq!((read.cover_sizes, read.pipes), (vec![226, 544, 1200], vec![PipeGrant { name: "discord-ipc-".into(), prefix: true }]));
+        let pipes = 2 + 2 + "discord-ipc-*".len();
+        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - pipes - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
     }
 
     #[test]
@@ -659,6 +718,52 @@ mod tests {
         for (p, t, ok) in [("a*c", "abbc", true), ("a*c", "ab", false), ("*", "", true), ("ab", "abc", false), ("*b*", "abc", true), ("a*a", "a", false)] {
             assert_eq!(glob(p, t), ok, "{p} {t}");
         }
+    }
+
+    #[test]
+    fn pipes_open_only_the_apps_names_they_list() {
+        let m = written(&sdk::Manifest { pipes: &["discord-ipc-*"], ..sdk::Manifest::new("fm.nori.rpc") }, 0);
+        for (name, ok) in [
+            ("discord-ipc-0", true),
+            ("discord-ipc-12", true),
+            ("discord-ipc-", false),
+            ("discord-ipc-0x", false),
+            ("mpvsocket", false),
+            ("other-ipc-0", false),
+            ("discord-ipc-0/../../bus", false),
+            ("discord-ipc-0\\x", false),
+            ("discord-ipc-*", false),
+            ("", false),
+        ] {
+            assert_eq!(opens(&m.pipes, name), ok, "{name}");
+        }
+        let one = written(&sdk::Manifest { pipes: &["discord-ipc-1"], ..sdk::Manifest::new("fm.nori.one") }, 0);
+        assert_eq!((opens(&one.pipes, "discord-ipc-1"), opens(&one.pipes, "discord-ipc-10")), (true, false), "a name without a * is that name alone");
+        assert!(!opens(&written(&sdk::Manifest::new("fm.nori.none"), 0).pipes, "discord-ipc-0"), "none listed");
+    }
+
+    /// A pipe of the system's (the session bus, Docker's daemon), one of a program that runs what it is
+    /// told (mpv's), or no name at all keeps a plugin from installing.
+    #[test]
+    fn a_pipe_no_app_of_nori_s_list_keeps_the_plugin_from_installing() {
+        let install = |pipes: &'static [&'static str]| {
+            let m = sdk::Manifest { pipes, ..sdk::Manifest::new("fm.nori.rpc") };
+            let bytes: [u8; 256] = sdk::encode::<256>(&m, "1.0.0", 0);
+            Manifest::of_section(&bytes[..sdk::encoded_len(&m, "1.0.0")]).map(|m| m.pipes)
+        };
+        let grant = |name: &str, prefix| PipeGrant { name: name.into(), prefix };
+        assert_eq!(install(&["discord-ipc-*", "discord-ipc-0"]), Ok(vec![grant("discord-ipc-", true), grant("discord-ipc-0", false)]));
+        for pipes in [&["bus"][..], &["mpvsocket"], &["docker.sock"], &["docker_engine"], &["wayland-0"], &["pipewire-0"], &["discord-*"], &["discord-ipc-1*"], &["mpv*"], &["*"], &["disc*rd-ipc-0"], &["../bus"], &["app/discord-ipc-0"], &[r"\\.\pipe\discord-ipc-0"], &[""]] {
+            assert!(matches!(install(pipes), Err(Refusal::Unreadable(_))), "{pipes:?}");
+        }
+    }
+
+    /// A manifest naming pipes is written for the API that has them; one naming none, for the API before,
+    /// which every nori since 7 runs.
+    #[test]
+    fn only_a_manifest_naming_pipes_needs_their_api() {
+        let api = |pipes| written(&sdk::Manifest { pipes, ..sdk::Manifest::new("fm.nori.a") }, 0).api;
+        assert_eq!((api(&[]), api(&["discord-ipc-*"])), (nori_plugin_index::section::API_WITHOUT_PIPES, API));
     }
 
     #[test]

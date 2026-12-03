@@ -659,6 +659,7 @@ world plugin {
     import wake;
     import rows;
     import sockets;
+    import pipes;
     import discovery;
     import lan-serve;
     import audio-out;

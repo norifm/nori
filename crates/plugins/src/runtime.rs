@@ -18,6 +18,7 @@ wasmtime::component::bindgen!({
     with: {
         "nori:plugin/sockets.tcp": crate::sockets::Tcp,
         "nori:plugin/sockets.udp": crate::sockets::Udp,
+        "nori:plugin/pipes.pipe": crate::pipes::Pipe,
         "nori:plugin/bluetooth.rfcomm": crate::bluetooth::Rfcomm,
         "nori:plugin/bluetooth.gatt": crate::bluetooth::Gatt,
     },
@@ -27,7 +28,7 @@ pub use exports::nori::plugin as points;
 pub use nori::plugin::types;
 
 /// The host interfaces linked for a plugin; a plugin importing another can't be installed here.
-pub const LINKED: [&str; 21] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "bluetooth", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts"];
+pub const LINKED: [&str; 22] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "pipes", "bluetooth", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts"];
 
 /// Fuel for one call that isn't a sound stage's (about a few seconds of work).
 pub(crate) const CALL_FUEL: u64 = 20_000_000_000;
@@ -46,25 +47,66 @@ pub(crate) fn engine() -> &'static Engine {
     })
 }
 
-/// The plugin at `dir` (its `plugin.wasm`), compiled once and kept as `compiled.cwasm` for this
-/// engine. Installing replaces the folder, compiled code and all, so a load reads only the compiled
-/// code and the engine it was made by, never the wasm.
-pub(crate) fn component(dir: &Path) -> Result<Component, Refusal> {
-    let mut hash = Sha256::new();
-    std::hash::Hash::hash(&engine().precompile_compatibility_hash(), &mut HashInto(&mut hash));
-    let key: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let (compiled, key_file) = (dir.join("compiled.cwasm"), dir.join("compiled.key"));
-    if std::fs::read_to_string(&key_file).is_ok_and(|k| k == key) {
-        // SAFETY: written by this host's `precompile_component` for an engine like this one (the key says so).
-        if let Ok(c) = unsafe { Component::deserialize_file(engine(), &compiled) } {
-            return Ok(c);
+/// The plugin at `dir`, compiled for this engine, and the install it was compiled from: the record's when
+/// its package is the one compiled, else that package's digest alone, which no record lets open a pipe. The compiled code is kept in the folder under a name made of this engine and that
+/// digest ([`compiled`]): code loaded by that name is that package's, whatever was put in the folder
+/// since, so a load reads only the compiled code and the record naming the package, never the wasm.
+pub(crate) fn component(dir: &Path) -> Result<(Component, crate::package::Code), Refusal> {
+    let load = |digest: &str| {
+        // SAFETY: written by this host's `precompile_component` for an engine like this one (its name says so).
+        unsafe { Component::deserialize_file(engine(), dir.join(compiled(digest))) }.ok()
+    };
+    let record = crate::package::record(dir);
+    if let Some(r) = &record {
+        if let Some(c) = load(&r.package.digest) {
+            return Ok((c, r.code()));
         }
     }
-    let wasm = std::fs::read(dir.join("plugin.wasm")).map_err(|e| Refusal::Unreadable(format!("Could not read the plugin component: {e}")))?;
-    let bytes = precompile(&key, &wasm)?;
-    let _ = written_over(&compiled, &bytes).and_then(|_| written_over(&key_file, key.as_bytes()));
+    let files = crate::package::files(dir)?;
+    let digest = crate::package::digest(&files);
+    let code = match record.filter(|r| r.package.digest == digest) {
+        Some(r) => r.code(),
+        None => crate::package::Code { package: crate::PackageId { digest: digest.clone(), key: None }, installed: String::new() },
+    };
+    if let Some(c) = load(&digest) {
+        return Ok((c, code));
+    }
+    let wasm = files.iter().find(|(n, _)| n == "plugin.wasm").map(|(_, b)| b).ok_or_else(|| Refusal::Unreadable("The plugin package is missing plugin.wasm".into()))?;
+    let bytes = precompile(&engine_key(), wasm)?;
+    let name = compiled(&digest);
+    if written_over(&dir.join(&name), &bytes).is_ok() {
+        prune(dir, &name);
+    }
     // SAFETY: just made by this engine.
-    unsafe { Component::deserialize(engine(), &bytes) }.map_err(|e| Refusal::Unreadable(format!("Could not load the compiled plugin component: {e}")))
+    let c = unsafe { Component::deserialize(engine(), &bytes) }.map_err(|e| Refusal::Unreadable(format!("Could not load the compiled plugin component: {e}")))?;
+    Ok((c, code))
+}
+
+/// This engine's compatibility, as lowercase hex: code compiled by an engine of another key won't load here.
+fn engine_key() -> String {
+    let mut hash = Sha256::new();
+    std::hash::Hash::hash(&engine().precompile_compatibility_hash(), &mut HashInto(&mut hash));
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The file the code compiled by this engine from the package of digest `digest` is kept in.
+fn compiled(digest: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(engine_key().as_bytes());
+    hash.update(digest.as_bytes());
+    let name: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    format!("compiled-{name}.cwasm")
+}
+
+/// Removes the compiled code in `dir` but `kept`'s: another engine's or another package's, and the single
+/// file an older nori kept it in. One a running instance maps stays where the system won't let it go.
+fn prune(dir: &Path, kept: &str) {
+    let old = |n: &str| n != kept && ((n.starts_with("compiled-") && n.ends_with(".cwasm")) || n == "compiled.cwasm" || n == "compiled.key");
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if old(&entry.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Precompiles `wasm` for the current engine; test builds reuse cached `.cwasm` artifacts across temp dirs.
@@ -128,8 +170,9 @@ impl std::hash::Hasher for HashInto<'_> {
     }
 }
 
-/// The nori interfaces whose calls `component` imports that this host doesn't link.
-pub(crate) fn missing(component: &Component) -> Vec<String> {
+/// The nori interfaces whose calls `component`, built for plugin API `api`, imports that this host doesn't
+/// link for it: `pipes` came with API 8.
+pub(crate) fn missing(component: &Component, api: u32) -> Vec<String> {
     use wasmtime::component::types::ComponentItem;
     let ty = component.component_type();
     ty.imports(engine())
@@ -139,7 +182,8 @@ pub(crate) fn missing(component: &Component) -> Vec<String> {
                 ComponentItem::ComponentInstance(i) => i.exports(engine()).any(|(_, e)| matches!(e.ty, ComponentItem::ComponentFunc(_))),
                 _ => true,
             };
-            (calls && !LINKED.contains(&iface)).then(|| iface.to_string())
+            let linked = LINKED.contains(&iface) && (iface != "pipes" || api != nori_plugin_index::section::API_WITHOUT_PIPES);
+            (calls && !linked).then(|| iface.to_string())
         })
         .collect()
 }
@@ -162,12 +206,14 @@ pub struct Host {
     pub(crate) started: crate::host::Started,
     /// Where the call running now shows parts of its answer ([`crate::Worker::call_in_parts`]).
     pub(crate) parts: Option<crate::worker::Parts>,
-    /// Its sockets.
+    /// Its sockets and pipes.
     pub(crate) table: wasmtime::component::ResourceTable,
     /// The platform's Bluetooth, shared with the plugin host.
     pub(crate) radio: Arc<crate::bluetooth::Radio>,
     /// What the plugins hold on the LAN.
     pub(crate) lan: Arc<crate::lan::Lan>,
+    /// What its pipes may reach, and those it holds open among the plugins'.
+    pub(crate) pipes: crate::pipes::Reach,
     /// Its folder.
     pub(crate) dir: std::path::PathBuf,
     pub(crate) cache: crate::cache::Cache,
@@ -198,19 +244,25 @@ pub(crate) struct Shared {
     pub(crate) transport: crate::Transported,
     pub(crate) radio: Arc<crate::bluetooth::Radio>,
     pub(crate) lan: Arc<crate::lan::Lan>,
+    /// What the plugin's pipes may reach.
+    pub(crate) pipes: crate::pipes::Reach,
     pub(crate) plugins: std::sync::Weak<crate::Plugins>,
 }
 
-/// A store for a plugin instance whose imports reach the host, with its memory capped, its calls
-/// marked by `mark`.
-pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: crate::safe::Mark) -> Store<Host> {
-    let Shared { side, transport, radio, lan, plugins } = shared;
+/// A store for an instance of install `code` whose imports reach the host, with its memory capped, its calls
+/// marked by `mark`. Its store, cache and pipes reach only what that install may: none once another
+/// install is in its folder.
+pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: crate::safe::Mark, code: crate::package::Code) -> Store<Host> {
+    let Shared { side, transport, radio, lan, mut pipes, plugins } = shared;
+    let kept = store::Store::of_install(dir, code.installed.clone());
+    pipes.code = Some(code);
     let host = Host {
+        pipes,
         mark,
         limits: StoreLimitsBuilder::new().memory_size(MEMORY_CAP).instances(16).build(),
         id: manifest.id.clone(),
-        store: store::Store::new(dir),
-        cache: crate::cache::Cache::new(dir, manifest.cache_bytes),
+        cache: crate::cache::Cache::new(dir, manifest.cache_bytes, kept.clone()),
+        store: kept,
         manifest,
         side,
         transport,
@@ -304,6 +356,7 @@ pub(crate) fn linker(component: &Component) -> Result<Linker<Host>, Refusal> {
     nori::plugin::rows::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::notices::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::sockets::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
+    nori::plugin::pipes::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::bluetooth::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::discovery::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::lan_serve::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
@@ -326,16 +379,17 @@ pub(crate) fn linker(component: &Component) -> Result<Linker<Host>, Refusal> {
 mod tests {
     use super::*;
 
-    /// A component loaded from the kept compiled code maps that file: compiling again (another engine's
-    /// key) must leave the file it maps as it was.
+    /// A component loaded from the kept compiled code maps that file: compiling another package in its
+    /// place, which removes it, must leave what it maps as it was.
     #[test]
     fn compiling_again_leaves_the_loaded_code_as_it_was() {
         let dir = crate::testing::fixture("");
-        let made = component(&dir).unwrap().serialize().unwrap();
-        let loaded = component(&dir).unwrap();
+        let (made, digest) = component(&dir).unwrap();
+        let (loaded, again) = component(&dir).unwrap();
+        assert_eq!(again, digest, "loaded from what the first compile kept");
         std::fs::copy(crate::testing::fixture("second").join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
-        std::fs::write(dir.join("compiled.key"), "another engine's").unwrap();
-        component(&dir).unwrap();
-        assert!(loaded.serialize().unwrap() == made, "the loaded component still holds its own code");
+        let (_, other) = component(&dir).unwrap();
+        assert_ne!(other, digest, "named by the package it was compiled from");
+        assert!(loaded.serialize().unwrap() == made.serialize().unwrap(), "the loaded component still holds its own code");
     }
 }

@@ -1051,6 +1051,7 @@
     <string name="plugins_not_set">Not set</string>
     <string name="plugins_may_reach">Reach %1$s</string>
     <string name="plugins_may_reach_lan">Reach devices on your network</string>
+    <string name="plugins_may_pipes">Talk to Discord on a computer (not on a phone): see your Discord name and set your activity</string>
     <string name="plugins_may_play">Play music as a music source</string>
     <string name="plugins_may_sound">Change the sound</string>
     <string name="plugins_may_bluetooth">Reach Bluetooth devices</string>

@@ -8,12 +8,18 @@ use std::path::{Path, PathBuf};
 /// The most a plugin's store holds, bytes.
 pub const STORE_CAP: u64 = 1 << 20;
 
+#[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
     lock: PathBuf,
+    /// The install whose instances use it ([`Store::of_install`]): the mark its folder's record keeps.
+    install: Option<String>,
 }
 
 const STAGED_VALUE: &str = ".value";
+/// A replacement written beside the store, and the store it replaces set aside ([`Store::replace`]).
+const STAGED_STORE: &str = ".store.new";
+const SET_ASIDE: &str = ".store.old";
 
 /// A key as a file name: hex, so any key is one.
 fn file(key: &str) -> String {
@@ -25,39 +31,85 @@ fn key(file: &str) -> Option<String> {
     String::from_utf8(bytes?).ok()
 }
 
+fn removed(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl Store {
     pub fn new(folder: &Path) -> Store {
         let id = folder.file_name().expect("a plugin folder").to_string_lossy();
-        Store { dir: folder.join("store"), lock: folder.with_file_name(format!(".{id}.store.lock")) }
+        Store { dir: folder.join("store"), lock: folder.with_file_name(format!(".{id}.store.lock")), install: None }
     }
 
-    /// The lock lives beside the plugin folder, which install and uninstall can replace or remove.
+    /// The store of plugin folder `folder` as the instances of install `mark` reach it (`package::Code`): only
+    /// while that install is the one in the folder. An install or a removal takes the store's lock to put
+    /// another in place, so each value is read or written whole before it, or not at all.
+    pub(crate) fn of_install(folder: &Path, mark: String) -> Store {
+        Store { install: Some(mark), ..Store::new(folder) }
+    }
+
+    fn folder(&self) -> &Path {
+        self.dir.parent().expect("a store in a plugin folder")
+    }
+
+    /// The lock, a replacement stopped midway undone first: nothing reads or moves the folder before.
+    /// It lives beside the plugin folder, which install and uninstall can replace or remove.
     pub(crate) fn lock(&self) -> io::Result<File> {
         let file = File::options().read(true).write(true).create(true).truncate(false).open(&self.lock)?;
         file.lock()?;
+        self.recovered()?;
         Ok(file)
     }
 
+    /// The lock, while the install this store is of is in its folder.
+    fn held(&self) -> Option<File> {
+        let lock = self.lock().ok()?;
+        match &self.install {
+            Some(mark) if !crate::package::installs(self.folder(), mark) => None,
+            _ => Some(lock),
+        }
+    }
+
+    /// `f` with the lock held, while the install this store is of is in its folder; None once another is.
+    pub(crate) fn within<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        self.held().map(|_lock| f())
+    }
+
+    /// A store set aside by a replacement that stopped goes back, unless the new one is in place.
+    fn recovered(&self) -> io::Result<()> {
+        let aside = self.folder().join(SET_ASIDE);
+        if fs::symlink_metadata(&aside).is_err() {
+            return Ok(());
+        }
+        match self.dir.exists() {
+            true => removed(&aside),
+            false => fs::rename(&aside, &self.dir),
+        }
+    }
+
     pub fn get(&self, k: &str) -> Option<Vec<u8>> {
-        let _lock = self.lock().ok()?;
+        let _lock = self.held()?;
         fs::read(self.dir.join(file(k))).ok()
     }
 
     /// False when it would take the store over [`STORE_CAP`], or can't be written.
     pub fn set(&self, k: &str, value: &[u8]) -> bool {
-        let Ok(_lock) = self.lock() else { return false };
+        let Some(_lock) = self.held() else { return false };
         let name = file(k);
         let Ok(bytes) = self.size_except(&name) else { return false };
         bytes + value.len() as u64 <= STORE_CAP && self.write(&name, value).is_ok()
     }
 
     pub fn remove(&self, k: &str) {
-        let Ok(_lock) = self.lock() else { return };
+        let Some(_lock) = self.held() else { return };
         let _ = fs::remove_file(self.dir.join(file(k)));
     }
 
     pub fn keys(&self, prefix: &str) -> Vec<String> {
-        let Ok(_lock) = self.lock() else { return Vec::new() };
+        let Some(_lock) = self.held() else { return Vec::new() };
         self.keys_locked(prefix)
     }
 
@@ -70,25 +122,41 @@ impl Store {
 
     /// A snapshot of the keys and their values, taken together.
     pub fn values(&self, prefix: &str) -> BTreeMap<String, Vec<u8>> {
-        let Ok(_lock) = self.lock() else { return BTreeMap::new() };
+        let Some(_lock) = self.held() else { return BTreeMap::new() };
         self.keys_locked(prefix).into_iter().filter_map(|k| fs::read(self.dir.join(file(&k))).ok().map(|value| (k, value))).collect()
     }
 
-    /// Replaces the store as one operation for concurrent readers and writers.
-    pub fn replace(&self, values: &BTreeMap<String, Vec<u8>>) {
-        let Ok(_lock) = self.lock() else { return };
-        match fs::remove_dir_all(&self.dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(_) => return,
-        }
-        let mut bytes = 0;
-        for (k, value) in values {
-            let len = value.len() as u64;
-            if bytes + len <= STORE_CAP && self.write(&file(k), value).is_ok() {
-                bytes += len;
+    /// Replaces the store as one operation for concurrent readers and writers: the new values are written
+    /// beside it and swapped in, so a failure, or nori stopping, leaves the store as it was or as replaced.
+    pub fn replace(&self, values: &BTreeMap<String, Vec<u8>>) -> io::Result<()> {
+        let _lock = self.lock()?;
+        let (staged, aside) = (self.folder().join(STAGED_STORE), self.folder().join(SET_ASIDE));
+        removed(&staged)?;
+        let written = (|| {
+            fs::create_dir(&staged)?;
+            let mut bytes = 0;
+            for (k, value) in values {
+                let len = value.len() as u64;
+                if bytes + len <= STORE_CAP {
+                    fs::write(staged.join(file(k)), value)?;
+                    bytes += len;
+                }
             }
+            match fs::rename(&self.dir, &aside) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            fs::rename(&staged, &self.dir).inspect_err(|_| {
+                let _ = fs::rename(&aside, &self.dir);
+            })
+        })();
+        if written.is_err() {
+            let _ = removed(&staged);
         }
+        written?;
+        // Left behind, the next look removes it.
+        let _ = removed(&aside);
+        Ok(())
     }
 
     fn size_except(&self, name: &str) -> io::Result<u64> {
@@ -198,6 +266,37 @@ mod tests {
         }
     }
 
+    /// A replacement that fails leaves the store as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_that_fails_keeps_the_store() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = nori_testdir::TempDir::new("plugin-store");
+        let path = dir.join("plugin");
+        fs::create_dir(&path).unwrap();
+        let s = Store::new(&path);
+        assert!(s.set("a", b"kept"));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).unwrap();
+        let replaced = s.replace(&BTreeMap::from([("b".into(), vec![2])]));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(replaced.is_err());
+        assert_eq!(s.values(""), BTreeMap::from([("a".into(), b"kept".to_vec())]));
+    }
+
+    /// A replacement stopped between setting the store aside and putting the new one in leaves the store
+    /// as it was at the next look.
+    #[test]
+    fn a_replacement_stopped_midway_leaves_the_store_as_it_was() {
+        let dir = nori_testdir::TempDir::new("plugin-store");
+        let path = dir.join("plugin");
+        fs::create_dir(&path).unwrap();
+        let s = Store::new(&path);
+        assert!(s.set("a", b"kept"));
+        fs::rename(path.join("store"), path.join(".store.old")).unwrap();
+        fs::create_dir(path.join(".store.new")).unwrap();
+        assert_eq!(s.values(""), BTreeMap::from([("a".into(), b"kept".to_vec())]));
+    }
+
     #[test]
     fn snapshots_see_whole_replacements() {
         let dir = nori_testdir::TempDir::new("plugin-store");
@@ -207,13 +306,13 @@ mod tests {
         let other = Store::new(&path);
         let first = BTreeMap::from([("a".into(), vec![1]), ("b".into(), vec![1])]);
         let second = BTreeMap::from([("b".into(), vec![2]), ("c".into(), vec![2])]);
-        s.replace(&first);
+        s.replace(&first).unwrap();
         let start = Barrier::new(2);
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 start.wait();
                 for values in [&second, &first].into_iter().cycle().take(128) {
-                    other.replace(values);
+                    other.replace(values).unwrap();
                 }
             });
             start.wait();
