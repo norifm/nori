@@ -314,10 +314,12 @@ fun SettingsScreen(vm: SettingsViewModel) {
     var query by remember { mutableStateOf("") }
     val res = androidx.compose.ui.platform.LocalResources.current
     val config = LocalConfiguration.current
+    // The parts the profile's rules open, which grow as a group's members open.
+    val reported by vm.reportedRules.collectAsStateWithLifecycle()
     // Titles first, then anything whose explanation mentions it, asked once per change of the query (or
     // of the language).
-    val hits = remember(query, config) { if (query.isBlank()) emptyList() else vm.searchSettings(query, res) }
-    val groups = remember(config) { vm.settingsGroups(res) }
+    val hits = remember(query, config, reported) { if (query.isBlank()) emptyList() else vm.searchSettings(query, res) }
+    val groups = remember(config, reported) { vm.settingsGroups(res) }
     val perf = dev.nori.music.app.PerfHooks.recorder != null
     val supported = remember { dev.nori.music.ffi.supportService() != null }
     Column {
@@ -375,8 +377,9 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
     LaunchedEffect(id, p.activeServerId) { if (id == "servers") vm.loadMusicFolders() }
     val res = androidx.compose.ui.platform.LocalResources.current
     val config = LocalConfiguration.current
-    // Built once for the whole page, again only when the settings, its facts or the language change.
-    val page = remember(id, p, facts, config) { vm.settingsPage(id, p, facts, res) } ?: return
+    val reported by vm.reportedRules.collectAsStateWithLifecycle()
+    // Built once for the whole page, again only when the settings, its facts, the profile's rules or the language change.
+    val page = remember(id, p, facts, config, reported) { vm.settingsPage(id, p, facts, res) } ?: return
     val scroll = rememberScrollState()
     var target by remember { mutableIntStateOf(-1) }
     LaunchedEffect(target) { if (target >= 0) scroll.animateScrollTo((scroll.value + target - 400).coerceAtLeast(0)) }
@@ -448,15 +451,16 @@ private fun KeyDialog(row: SettingRow.Ranked, onDismiss: () -> Unit, onSave: (St
 internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection, actions: dev.nori.music.app.vm.ActionsViewModel?) {
     val nav = LocalNav.current
     val context = LocalContext.current
+    val res = androidx.compose.ui.platform.LocalResources.current
     val p by vm.prefs.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<SavedServer?>(null) }
+    var editing by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = ProfileOpen) { mutableStateOf<SavedServer?>(null) }
     var asking by remember { mutableStateOf<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(null) }
     // Android tells an app of a Bluetooth device connecting only with this permission: asked as the switch turns on.
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.set("playOnBluetooth", "true") }
     val bluetoothAllowed = { android.os.Build.VERSION.SDK_INT < 31 || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED }
     NoriDialog(editing, { editing = null }, DialogStyle.Page) { e -> LoginScreen(vm, e) { editing = null } }
     // A group's sheet, by its id, and whether it opens on its picker of profiles to add (a group just made).
-    var group by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var group by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Pair<String, Boolean>?>(null) }
     var naming by remember { mutableStateOf(false) }
     group?.let { (id, adding) -> GroupSheet(vm, id, open = true, adding = adding, onDismiss = { group = null }) { s -> group = null; editing = s.also(vm::openLogin) } }
     NoriDialog(naming, { naming = false }) { RenameDialog("", say.newGroup, { naming = false }, title = say.newGroup) { name -> naming = false; if (name.isNotBlank()) group = vm.newGroup(name.trim()) to true } }
@@ -490,7 +494,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             else -> when {
                 action.startsWith("page:") -> nav.settingsGroup(action.removePrefix("page:"))
                 // Whether it asks first, and what it says (`settingsActionAsks`).
-                else -> vm.actionAsks(action, context.resources)?.let { asking = action to it } ?: vm.act(action, onDownload)
+                else -> vm.actionAsks(action, res)?.let { asking = action to it } ?: vm.act(action, onDownload)
             }
         }
     }

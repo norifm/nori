@@ -264,10 +264,10 @@ impl Root {
         Some((safe, names))
     }
 
-    /// Logs `draft` in, over its own connections, and keeps it as the active profile, blocking
+    /// Logs `draft` in, over its own connections, and keeps it, in use as `how` says, blocking
     /// ([`nori_core::providers::log_in`]).
-    pub fn log_in(&self, draft: SavedServer) -> Result<SavedServer, NetError> {
-        block_on(nori_core::providers::log_in(&self.plugins().kinds, Http::for_profile(&draft, &self.data), &self.app.settings, draft))
+    pub fn log_in(&self, draft: SavedServer, how: nori_core::settings::SignIn) -> Result<SavedServer, NetError> {
+        block_on(nori_core::providers::log_in(&self.plugins().kinds, Http::for_profile(&draft, &self.data), &self.app.settings, draft, how))
     }
 }
 

@@ -516,8 +516,8 @@ fn proxy_error(e: ProxyError) -> i32 {
     }
 }
 
-/// Checks the profile with its provider (a server is pinged) and, when it passes, saves it as the
-/// active one.
+/// Checks the profile with its provider (a server is pinged) and, when it passes, saves it: a new one as
+/// the active one, a saved one in place.
 pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
     let draft = match draft(form) {
         Ok(draft) => draft,
@@ -527,7 +527,9 @@ pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
         Ok(v) => v,
         Err(e) => return (LOGIN_DATABASE, Some(e)),
     };
-    match block_on(log_in(&crate::kinds(), Http::for_profile(&draft, dir), &settings, draft)) {
+    // A form opened on a saved profile changes it in place: what is in use stays in use.
+    let how = if form.id.is_empty() { nori_core::settings::SignIn::Added } else { nori_core::settings::SignIn::Edited };
+    match block_on(log_in(&crate::kinds(), Http::for_profile(&draft, dir), &settings, draft, how)) {
         Ok(_) => {
             settings.writer.flush();
             (LOGIN_OK, None)

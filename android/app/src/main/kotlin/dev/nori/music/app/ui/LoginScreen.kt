@@ -32,6 +32,7 @@ import dev.nori.music.ffi.settings.ServerKind
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,7 @@ import dev.nori.music.ffi.SignIn
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.settings.label
 import dev.nori.music.settings.server
+import kotlinx.coroutines.launch
 
 /** [kind]'s words, a plugin kind's name and about from its plugin as the view model has them. */
 @Composable
@@ -162,6 +164,24 @@ private fun IdentityLine(vm: SettingsViewModel, name: String, detail: String?, p
 
 private val IDENTITY_PICTURE = 40.dp
 
+/** The form's profile in saved state, as the core keeps it. */
+private val ProfileForm = androidx.compose.runtime.saveable.Saver<SavedServer, String>(
+    save = { dev.nori.music.ffi.settings.serverFormKept(it) },
+    restore = { dev.nori.music.ffi.settings.serverFormRestored(it) },
+)
+
+/** The profile a form is open on, or none, in saved state. */
+internal val ProfileOpen = androidx.compose.runtime.saveable.Saver<SavedServer?, String>(
+    save = { it?.let { p -> dev.nori.music.ffi.settings.serverFormKept(p) } },
+    restore = { dev.nori.music.ffi.settings.serverFormRestored(it) },
+)
+
+/** The kind a form is open on, or none, in saved state. */
+internal val KindOpen = androidx.compose.runtime.saveable.Saver<ServerKind?, String>(
+    save = { it?.let { k -> dev.nori.music.ffi.settings.serverKindKept(k) } },
+    restore = { dev.nori.music.ffi.settings.serverKindRestored(it) },
+)
+
 /** A kind as tests tag it: `subsonic`, or `plugin:<id>`. */
 fun kindTag(kind: dev.nori.music.ffi.settings.ServerKind): String = when (kind) {
     dev.nori.music.ffi.settings.ServerKind.Subsonic -> "subsonic"
@@ -184,7 +204,9 @@ private fun Check(title: String, detail: String, value: Boolean, divider: Boolea
 @Composable
 fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: ServerKind? = null, onClose: (() -> Unit)? = null) {
     val add by vm.add.collectAsStateWithLifecycle()
-    var p by remember { mutableStateOf(initial ?: vm.newProfile().let { n -> kind?.let { n.copy(kind = it) } ?: n }) }
+    // What the form holds outlives the screen being made anew behind a picker or a permission (the core's
+    // `server_form_kept`). The certificate sheet's password field does not: it comes back empty.
+    var p by rememberSaveable(stateSaver = ProfileForm) { mutableStateOf(initial ?: vm.newProfile().let { n -> kind?.let { n.copy(kind = it) } ?: n }) }
     val adding = remember { initial == null || vm.prefs.value.servers.none { it.id == initial.id } }
     val providers by vm.providers.collectAsStateWithLifecycle()
     val info = providers.firstOrNull { it.kind == p.kind }
@@ -194,23 +216,32 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     val shown = remember(info, p.apiKey, adding) { info?.let { dev.nori.music.ffi.formFields(it, dev.nori.music.ffi.Platform.PHONE, p, adding) }.orEmpty() }
     // A saved profile with a value under Advanced opens with it shown.
     var advanced by remember(info != null) { mutableStateOf(!adding && dev.nori.music.ffi.advancedShown(shown, p)) }
-    var proxySheet by remember { mutableStateOf(false) }
-    var certSheet by remember { mutableStateOf(false) }
-    var headers by remember { mutableStateOf(dev.nori.music.ffi.settings.serverHeadersText(p.headers)) }
+    var proxySheet by rememberSaveable { mutableStateOf(false) }
+    var certSheet by rememberSaveable { mutableStateOf(false) }
+    var headers by rememberSaveable { mutableStateOf(dev.nori.music.ffi.settings.serverHeadersText(p.headers)) }
     LaunchedEffect(vm) { vm.added.collect { onClose?.invoke() } }
     // Local files read the device's music: its permission is asked as the kind is chosen, and it goes on once granted.
-    var awaitingMusic by remember { mutableStateOf<ServerKind?>(null) }
+    // Saved: the activity may be made anew behind the permission dialog.
+    var awaitingMusic by rememberSaveable { mutableStateOf(false) }
     val askMusic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val chosen = awaitingMusic.also { awaitingMusic = null }
-        if (granted && chosen != null) vm.chooseKind(chosen) { dev.nori.music.ffi.settings.serverFromForm(p, headers) }
+        val chosen = awaitingMusic.also { awaitingMusic = false }
+        if (granted && chosen) vm.chooseKind(ServerKind.Local) { dev.nori.music.ffi.settings.serverFromForm(p, headers) }
     }
     val choose = { chosen: ServerKind ->
         if (chosen == ServerKind.Local && !vm.musicAllowed()) {
-            awaitingMusic = chosen
+            awaitingMusic = true
             askMusic.launch(vm.musicPermission)
         } else vm.chooseKind(chosen) { dev.nori.music.ffi.settings.serverFromForm(p, headers) }
     }
     LaunchedEffect(kind) { if (kind != null) choose(kind) }
+    // The form was open when the screen was made anew, and its flow started over (the process was gone, or the
+    // screen turned): it opens again on its kind.
+    var onForm by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(add.page) { if (add.page is dev.nori.music.ffi.AddPage.Provider) onForm = true }
+    LaunchedEffect(Unit) {
+        if (kind != null || !onForm || add.page is dev.nori.music.ffi.AddPage.Provider) return@LaunchedEffect
+        if (adding) choose(p.kind) else vm.openLogin(p)
+    }
     // Gone, the next form starts afresh (the core's `AddFlow`).
     androidx.compose.runtime.DisposableEffect(vm) { onDispose { vm.addOn(dev.nori.music.ffi.AddEvent.Start) } }
     val busy = add.send is dev.nori.music.ffi.AddSend.Sending
@@ -347,11 +378,12 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
  * it can't; Remove, offered while one is [set], takes it off. Cancel keeps what is set.
  */
 @Composable
-private fun CertSheet(set: Boolean, close: () -> Unit, import: (android.net.Uri, String) -> dev.nori.music.ffi.cert.CertException?, removed: () -> Unit) {
+private fun CertSheet(set: Boolean, close: () -> Unit, import: suspend (android.net.Uri, String) -> dev.nori.music.ffi.cert.CertException?, removed: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf<dev.nori.music.ffi.cert.CertException?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+        if (uri != null) scope.launch {
             failed = import(uri, password)
             if (failed == null) close()
         }
@@ -560,7 +592,7 @@ fun UnopenedProfile(vm: SettingsViewModel, message: String) {
 @Composable
 private fun OtherProfiles(vm: SettingsViewModel, profile: SavedServer) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
-    var adding by remember { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf(false) }
     var removing by remember(profile.id) { mutableStateOf(false) }
     NoriDialog(adding, { adding = false }, DialogStyle.Page) { LoginScreen(vm) { adding = false } }
     NoriDialog(removing, { removing = false }) {
@@ -620,7 +652,7 @@ private fun MembersCard(
 /** Sheet picking a saved profile to add to group [groupId], or signing in to a new one. */
 @Composable
 private fun MemberPickerSheet(vm: SettingsViewModel, groupId: String, offered: List<SavedServer>, open: Boolean, onDismiss: () -> Unit) {
-    var signingIn by remember(groupId) { mutableStateOf(false) }
+    var signingIn by rememberSaveable(groupId) { mutableStateOf(false) }
     NoriSheet(open, onDismiss) {
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
             SheetTitle(say.addMember)

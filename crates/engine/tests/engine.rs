@@ -1143,6 +1143,45 @@ fn seeks_land() {
 }
 
 /// A seek's place is the status's at once, and through the switch's dip.
+/// A jump to another song says the song before it says it landed, however it is asked: Android counts the
+/// landing as the jump's arrival, so a song said after it would read as the jumped song played to its end.
+#[test]
+fn a_jump_says_its_song_before_it_lands() {
+    let (a, b, c) = (music(20.0, 64), music(20.0, 65), music(20.0, 66));
+    let cases: [(&str, bool, fn(&Engine) -> u64); 5] = [
+        ("a skip playing", false, |e| e.skip_to(2, 0)),
+        ("a skip paused", true, |e| e.skip_to(2, 0)),
+        ("a tap", false, |e| e.go_to(2, 0)),
+        ("a play at", false, |e| e.play_at(2, 0)),
+        ("a skip to a song waiting for the network", false, |e| e.skip_to(2, 0)),
+    ];
+    for (i, (what, paused, jump)) in cases.into_iter().enumerate() {
+        let rig = Rig::new(&[("a", &a), ("b", &b), ("c", &c)], prefs_off(), Settings::default());
+        let waits = i == 4;
+        if waits {
+            rig.server.cut.lock().push(("c".into(), 0));
+        }
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2), "{what}");
+        if paused {
+            rig.engine.pause();
+            assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused), "{what}");
+        }
+        let n = jump(&rig.engine);
+        if waits {
+            assert!(rig.wait_for(30, |r| r.engine.status().waiting), "{what}: {:?}", rig.events.lock());
+            rig.server.cut.lock().clear();
+            rig.engine.network_back();
+        }
+        let landing = |e: &Event| matches!(e, Event::Position { jumps, .. } if *jumps == n);
+        assert!(rig.wait_for(10, |r| r.events.lock().iter().any(landing)), "{what}: landed: {:?}", rig.events.lock());
+        let events = rig.events.lock();
+        let song = events.iter().position(|e| matches!(e, Event::Song { index: 2, jumps, .. } if *jumps == n));
+        let landed = events.iter().position(landing);
+        assert!(song.is_some_and(|s| Some(s) < landed), "{what}: the song before the landing: {events:?}");
+    }
+}
+
 #[test]
 fn a_seek_shows_its_place_at_once() {
     let a = music(30.0, 22);

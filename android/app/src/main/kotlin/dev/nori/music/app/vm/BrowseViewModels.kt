@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -106,6 +107,15 @@ private fun itemsOf(shelf: Shelf, pinned: List<Playlist>): dev.nori.music.ffi.Sh
     is Shelf.Playlists -> dev.nori.music.ffi.ShelfItems.Playlists(if (shelf.row == HomeRow.PINNED) pinned else shelf.playlists)
     is Shelf.Songs -> dev.nori.music.ffi.ShelfItems.Songs(shelf.songs)
 }
+
+/** What Home is built from: the rows kept and the playlists pinned, of [profile] as [core] opened it, under [rules]. */
+private data class HomeKey(
+    val rows: List<HomeRow>,
+    val pins: List<dev.nori.music.ffi.model.ItemKey>,
+    val profile: String,
+    val core: dev.nori.music.ffi.Core,
+    val rules: dev.nori.music.ffi.library.ProfileRules,
+)
 
 /** How much of Home its first screen shows: mix tiles, shelves under them, and prints of each shelf. */
 private const val FIRST_TILES = 3
@@ -219,8 +229,11 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
      * mixes' covers and the queue offered. Only then are the server's answers asked for, each moving only
      * what it changes. Only the rows the user kept are requested at all; a hidden shelf costs no request.
      */
-    val ui: StateFlow<Load<HomeUi>> = nori.settings.prefs.map { Triple(it.homeRows, it.pinnedPlaylists to dev.nori.music.ffi.settings.serverDb(it.activeServerId), nori.rules) }.distinctUntilChanged().flatMapLatest { (rows, pinsIn, rules) ->
-        val (pins, profile) = pinsIn
+    val ui: StateFlow<Load<HomeUi>> = combine(nori.settings.prefs, nori.opens, nori.reportedRules) { p, (key, core), _ ->
+        // Built anew as the profile opens (a group once its members are open), as its rules change and as a
+        // member is added or removed (the group opens again with another core).
+        HomeKey(p.homeRows, p.pinnedPlaylists, dev.nori.music.ffi.settings.serverDb(key), core, nori.rules).takeIf { key == p.activeServerId }
+    }.filterNotNull().distinctUntilChanged().flatMapLatest { (rows, pins, profile, _, rules) ->
         val shown = homeRowsShown(rows, rules.account)
         val shelves = homeShelves(shown)
         flow {
@@ -444,10 +457,9 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
 
     init {
         loadMore()
-        if (nori.rules.indexed) viewModelScope.launch {
-            nori.library.indexVersion.collect {
-                _facets.value = runCatching { nori.library.libraryFacets(albums = true) }.getOrNull()
-            }
+        viewModelScope.launch { reopened.collect { reset() } }
+        viewModelScope.launch {
+            whileIndexed { nori.library.indexVersion.map { runCatching { nori.library.libraryFacets(albums = true) }.getOrNull() } }.collect { _facets.value = it }
         }
     }
 
@@ -532,12 +544,12 @@ class AlbumsViewModel(app: Application) : NoriViewModel(app) {
 }
 
 class ArtistsViewModel(app: Application) : NoriViewModel(app) {
-    val artists: StateFlow<Load<List<Artist>>> = nori.library.artists().asLoad()
+    val artists: StateFlow<Load<List<Artist>>> = eachOpening { nori.library.artists() }.asLoad()
 }
 
 class PlaylistsViewModel(app: Application) : NoriViewModel(app) {
     @OptIn(ExperimentalCoroutinesApi::class)
-    val playlists: StateFlow<Load<dev.nori.music.ffi.library.SplitPlaylists>> = nori.library.playlistsVersion
+    val playlists: StateFlow<Load<dev.nori.music.ffi.library.SplitPlaylists>> = combine(nori.library.playlistsVersion, nori.opens) { v, _ -> v }
         // Split by the core off the main thread: asking it there would open the profile on it.
         .flatMapLatest { nori.library.playlists().map { nori.core.splitPlaylists(it) }.flowOn(Dispatchers.IO) }
         .asLoad()
@@ -551,11 +563,11 @@ class StarredViewModel(app: Application) : NoriViewModel(app) {
     // This session's marks are laid over it by the core as it is read, so an unstarred item leaves the
     // list at once rather than when the server's new answer arrives.
     @OptIn(ExperimentalCoroutinesApi::class)
-    val starred: StateFlow<Load<Starred>> = nori.library.starsVersion.flatMapLatest { nori.library.starred() }.asLoad()
+    val starred: StateFlow<Load<Starred>> = eachOpening { nori.library.starsVersion.flatMapLatest { nori.library.starred() } }.asLoad()
 }
 
 class GenresViewModel(app: Application) : NoriViewModel(app) {
-    val genres: StateFlow<Load<List<Genre>>> = nori.library.genres().asLoad()
+    val genres: StateFlow<Load<List<Genre>>> = eachOpening { nori.library.genres() }.asLoad()
 }
 
 /** The Library page's own: what the downloads weigh, for its row of places. */
@@ -660,10 +672,9 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
 
     init {
         loadMore()
-        if (nori.rules.indexed) viewModelScope.launch {
-            nori.library.indexVersion.collect {
-                _facets.value = runCatching { nori.library.libraryFacets(albums = false) }.getOrNull()
-            }
+        viewModelScope.launch { reopened.collect { reset() } }
+        viewModelScope.launch {
+            whileIndexed { nori.library.indexVersion.map { runCatching { nori.library.libraryFacets(albums = false) }.getOrNull() } }.collect { _facets.value = it }
         }
     }
 

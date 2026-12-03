@@ -444,10 +444,12 @@ impl ServerHosts {
     }
 
     /// The policy for a request to `url`. Third parties (LRCLIB, AutoEQ) get neither the server's headers
-    /// nor its Wi-Fi-only rule.
+    /// nor its Wi-Fi-only rule, nor its certificate exceptions.
     pub fn policy(&self, url: &str) -> RequestPolicy {
-        let server = !self.hosts.is_empty() && parse_host(url).is_some_and(|h| self.hosts.contains(&h));
-        RequestPolicy { server, unmetered_only: server && self.wifi_only }
+        let at = parse_host(url);
+        let server = at.as_ref().is_some_and(|h| self.hosts.contains(h));
+        let tls = at.is_some_and(|h| self.hosts.iter().any(|s| s.host.trim_end_matches('.') == h.host.trim_end_matches('.')));
+        RequestPolicy { server, tls, unmetered_only: server && self.wifi_only }
     }
 }
 
@@ -501,6 +503,10 @@ impl MemberHosts {
 pub struct RequestPolicy {
     /// Goes to the music server, so it carries the profile's headers (e.g. a reverse proxy's token).
     pub server: bool,
+    /// Goes to a host name of the profile's addresses, on any port (a server redirecting to https on another
+    /// port): its "accept any certificate" and its client certificate apply. Every other host is checked as
+    /// usual and is never offered the client certificate.
+    pub tls: bool,
     /// Must not use a metered network. The platform checks the network only for these.
     pub unmetered_only: bool,
 }
@@ -566,18 +572,44 @@ mod tests {
         assert!(matches!(subsonic_answer(response), Err(NetError::Http { status: 429 })));
     }
 
+    /// A profile's certificate exceptions reach its addresses' host names on any port, and no other host.
+    #[test]
+    fn certificate_exceptions_follow_the_host_name() {
+        let s = ServerHosts::new(Some("http://music.lan:4533".into()), Some("https://Home.Example.org.".into()), false);
+        for (url, tls) in [
+            ("https://music.lan/rest/ping", true),
+            ("https://MUSIC.lan:8443/rest/stream", true),
+            ("http://music.lan:4533/", true),
+            ("https://music.lan./", true),
+            ("https://home.example.org/cover", true),
+            ("https://home.example.org:9000/", true),
+            ("https://covers.music.lan/", false),
+            ("https://music.lan.evil.net/", false),
+            ("https://lrclib.net/api/get", false),
+            ("https://192.168.1.2/", false),
+            ("not a url", false),
+        ] {
+            assert_eq!(s.policy(url).tls, tls, "{url}");
+        }
+        let ip = ServerHosts::new(Some("http://192.168.1.2:4533".into()), Some("[::1]:4533".into()), false);
+        for (url, tls) in [("https://192.168.1.2/", true), ("https://192.168.1.20/", false), ("https://[::1]:8443/", true), ("https://[::2]/", false)] {
+            assert_eq!(ip.policy(url).tls, tls, "{url}");
+        }
+        assert!(!ServerHosts::default().policy("https://music.lan/").tls, "no profile, no exceptions");
+    }
+
     #[test]
     fn hosts() {
         let s = ServerHosts::new(Some("http://10.0.2.2:4533/".into()), Some("music.example.com".into()), true);
-        let server = RequestPolicy { server: true, unmetered_only: true };
-        let other = RequestPolicy { server: false, unmetered_only: false };
+        let server = RequestPolicy { server: true, tls: true, unmetered_only: true };
+        let other = RequestPolicy { server: false, tls: false, unmetered_only: false };
         assert_eq!(s.policy("http://10.0.2.2:4533/rest/stream?id=1"), server);
         assert_eq!(s.policy("https://MUSIC.example.com/rest/ping"), server, "the second address");
         assert_eq!(s.policy("https://lrclib.net/api/get"), other);
-        assert_eq!(s.policy("http://10.0.2.2:8080/"), other, "another port is another service");
+        assert_eq!(s.policy("http://10.0.2.2:8080/"), RequestPolicy { tls: true, ..other }, "another port is another service, on the server's name");
         assert_eq!(s.policy("https://music.example.com.evil.net/"), other);
         let s = ServerHosts::new(Some("http://10.0.2.2:4533".into()), None, false);
-        assert_eq!(s.policy("http://10.0.2.2:4533/x"), RequestPolicy { server: true, unmetered_only: false });
+        assert_eq!(s.policy("http://10.0.2.2:4533/x"), RequestPolicy { server: true, tls: true, unmetered_only: false });
         assert_eq!(ServerHosts::new(Some(" ".into()), None, true).policy("https://music.example.com/"), other);
 
         // A group's members: a request is the member's whose server it is at, no member's elsewhere; of two

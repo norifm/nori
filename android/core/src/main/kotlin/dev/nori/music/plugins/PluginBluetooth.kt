@@ -172,7 +172,7 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
 
     override fun gattMtu(link: ULong): UShort = ((links[link] as? Gatt)?.mtu ?: 23).toUShort()
 
-    override fun gattServices(link: ULong): List<String> = (links[link] as? Gatt)?.gatt?.services.orEmpty().map { it.uuid.toString().lowercase() }
+    override fun gattServices(link: ULong): List<String> = servicesOf { (links[link] as? Gatt)?.gatt?.services?.map { it.uuid.toString().lowercase() } }
 
     override fun gattRead(link: ULong, service: String, characteristic: String): ByteArray = gattOf(link).read(service, characteristic)
 
@@ -303,9 +303,15 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
 
     private enum class Phase { CONNECTING, DISCOVERING, NEGOTIATING_MTU, READY, FAILED }
 
-    private companion object {
-        val CLIENT_CONFIG: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    internal companion object {
+        /**
+         * The services [read] names from Android's own list, which a discovery under way fills as it is read:
+         * none when reading it fails. A Kotlin answer, so nothing may throw.
+         */
+        fun servicesOf(read: () -> List<String>?): List<String> = runCatching(read).getOrNull().orEmpty()
+
+        private val CLIENT_CONFIG: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         /** The longest a connection or one GATT call takes. */
-        const val SLOWEST_S = 10L
+        private const val SLOWEST_S = 10L
     }
 }

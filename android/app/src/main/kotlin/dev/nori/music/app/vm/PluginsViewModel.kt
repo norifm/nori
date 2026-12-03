@@ -44,7 +44,7 @@ data class OffersUi(val loading: Boolean = false, val offers: List<Offer> = empt
 class PluginsViewModel(app: Application) : AndroidViewModel(app) {
     private val nori = Nori.get(app)
     private val host = nori.plugins
-    private val res get() = getApplication<Application>().resources
+    private val res get() = dev.nori.music.app.ui.say.resources
 
     val cards = host.cards
     val repos = host.repos

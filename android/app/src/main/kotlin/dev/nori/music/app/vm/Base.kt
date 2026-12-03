@@ -15,6 +15,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
@@ -79,6 +84,22 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
                 emit(Load.Failed(say.pageFailure(it)))
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Load.Loading)
+
+    /** [read] anew each time the profile in use opens: a group once its members are open, again after one is added or removed. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    protected fun <T> eachOpening(read: () -> Flow<T>): Flow<T> = nori.opens.map { it.second }.distinctUntilChanged().flatMapLatest { read() }
+
+    /** Each time the profile in use opens anew after this view model began (a group's member added or removed). */
+    protected val reopened: Flow<Any> get() = nori.opens.map { it.second }.distinctUntilChanged().drop(1)
+
+    /**
+     * [read] while the profile in use keeps an offline index (its rules, as they are once it is open and as
+     * they change), anew each time it opens; null while it keeps none.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    protected fun <T> whileIndexed(read: () -> Flow<T>): Flow<T?> =
+        combine(nori.opens, nori.reportedRules) { (_, core), _ -> core to nori.rules.indexed }.distinctUntilChanged()
+            .flatMapLatest { (_, indexed) -> if (indexed) read() else flowOf(null) }
 
     /** The profile's client for a suspend call made from the main thread: opened, if it is not yet, on an IO thread. */
     protected suspend fun client(): dev.nori.music.ffi.Client = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { nori.client }

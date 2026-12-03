@@ -735,7 +735,6 @@ impl Runner {
                 };
                 if let Some(to) = app.login.member_of.take() {
                     let settings = &self.root.app.settings;
-                    nori_host::member_signed_in(settings, &to, &p.id);
                     prefs_changed(app);
                     match settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == to) {
                         Some(active) => self.open(app, active, None, View::Settings),
@@ -1022,8 +1021,9 @@ impl Runner {
             }
             Cmd::Login(draft) => {
                 let (root, tx) = (self.root.clone(), self.tx.clone());
+                let how = app.login.member_of.clone().map_or(nori_core::settings::SignIn::Added, |group| nori_core::settings::SignIn::Member { group });
                 std::thread::spawn(move || {
-                    let _ = tx.send(Msg::LoggedIn(crate::backend::check_login(&root, *draft)));
+                    let _ = tx.send(Msg::LoggedIn(crate::backend::check_login(&root, *draft, how)));
                 });
                 return;
             }

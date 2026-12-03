@@ -170,8 +170,8 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
     /** The client a request to [url] goes through: its member's, else the profile in use's. */
     private fun apiFor(url: okhttp3.HttpUrl): OkHttpClient = members.of(url)?.api ?: api
 
-    val callFactory = Call.Factory { apiFor(it.url).newCall(it) }
-    val streamFactory = Call.Factory { (members.of(it.url)?.stream ?: stream).newCall(it) }
+    val callFactory = Call.Factory { checkNetwork(); apiFor(it.url).newCall(it) }
+    val streamFactory = Call.Factory { checkNetwork(); (members.of(it.url)?.stream ?: stream).newCall(it) }
 
     /**
      * Asked once per track, when its quality is chosen. A registered network callback would be woken
@@ -186,20 +186,30 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
     val onMobileData: Boolean get() = connectivity.activeNetwork != null && connectivity.isActiveNetworkMetered
 
     /**
+     * The default network, watched while something follows it (see [NetworkWatch]): the playback service, the
+     * app in front, downloads waiting.
+     */
+    val watch = NetworkWatch.ofDefault(context)
+
+    /** The default network requests last went through; guarded by `this`. */
+    private var current: android.net.Network? = null
+
+    /**
      * A connection keeps the network it was made on. Once requests go through another (onto Wi-Fi, off
      * mobile data), one made before would carry the next request over the old network: mobile data while
      * on Wi-Fi, or a network that is gone, where the request waits out its read timeout. The clients are
      * then made anew for the new network, so they never take a connection made before, one busy at the
-     * change (a song streaming) included once it is done; the idle ones are dropped at once. Registering
-     * reports the network already up, which changes nothing.
+     * change (a song streaming) included once it is done; the idle ones are dropped at once. The network
+     * first heard of changes nothing.
      */
-    private val newDefaultNetwork = object : ConnectivityManager.NetworkCallback() {
-        private var current: android.net.Network? = null
+    private fun onDefault(network: android.net.Network) {
+        val was = synchronized(this) { current.also { current = network } }
+        if (was != null && was != network) moved(network)
+    }
 
-        override fun onAvailable(network: android.net.Network) {
-            if (current != null && network != current) moved(network)
-            current = network
-        }
+    /** While nothing follows the network, a request asks Android which network is the default: one binder call, only then. */
+    private fun checkNetwork() {
+        if (!watch.watching) connectivity.activeNetwork?.let(::onDefault)
     }
 
     private fun moved(network: android.net.Network) {
@@ -213,8 +223,9 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
     }
 
     init {
-        runCatching { connectivity.registerDefaultNetworkCallback(newDefaultNetwork) }
-            .onFailure { dev.nori.music.NoriLog.w("http: could not watch the network", it) }
+        watch.hear(object : NetworkWatch.Follower<android.net.Network, android.net.NetworkCapabilities> {
+            override fun available(network: android.net.Network) = onDefault(network)
+        })
     }
 
     fun configure(next: SavedServer?) {
@@ -361,13 +372,13 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
     }
 
     /**
-     * [p]'s TLS exceptions, for its server alone ([Hosts.policyOf] at each connection, a redirect's too): any
-     * certificate accepted where it says so, and its client certificate (read by the core,
-     * `cert::client_identity`) sent; every other host is checked as usual and gets none.
+     * [p]'s TLS exceptions, for its server's host names alone, on any port ([Hosts.policyOf]'s `tls` at each
+     * connection, a redirect's too): any certificate accepted where it says so, and its client certificate
+     * (read by the core, `cert::client_identity`) sent; every other host is checked as usual and gets none.
      */
     private fun tls(b: OkHttpClient.Builder, p: SavedServer, hosts: () -> Hosts) {
         val toServer = { host: String?, port: Int ->
-            host != null && port > 0 && hosts().policyOf(okhttp3.HttpUrl.Builder().scheme("https").host(host).port(port).build()).server
+            host != null && port > 0 && hosts().policyOf(okhttp3.HttpUrl.Builder().scheme("https").host(host).port(port).build()).tls
         }
         val ofServer = { session: SSLSession? -> session != null && toServer(session.peerHost, session.peerPort) }
         val system = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(null as KeyStore?) }
@@ -434,7 +445,7 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
 
     /** The status and the whole body. Cancelling the coroutine cancels the call, which is what makes live search cheap. */
     private suspend fun exchange(url: String, timeoutMs: Long, over: (okhttp3.HttpUrl) -> OkHttpClient): TransportResponse =
-        Request.Builder().url(url).build().let { exchange(it, timeoutMs, over(it.url)) }
+        exchange(Request.Builder().url(url).build(), timeoutMs, over)
 
     /**
      * [exchange] with a third party's own method, headers and body: the core's [Exchange], which says what to
@@ -449,10 +460,12 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
         // OkHttp wants a body, if empty, for the methods that carry one.
         val carries = method == HttpMethod.POST || method == HttpMethod.PUT || method == HttpMethod.PATCH
         request.method(method.name, body ?: if (carries) ByteArray(0).toRequestBody(type) else null)
-        return request.build().let { exchange(it, e.timeoutMs.toLong(), over(it.url)) }
+        return exchange(request.build(), e.timeoutMs.toLong(), over)
     }
 
-    private suspend fun exchange(request: Request, timeoutMs: Long, over: OkHttpClient): TransportResponse = suspendCancellableCoroutine { cont ->
+    private suspend fun exchange(request: Request, timeoutMs: Long, overOf: (okhttp3.HttpUrl) -> OkHttpClient): TransportResponse = suspendCancellableCoroutine { cont ->
+        checkNetwork()
+        val over = overOf(request.url)
         // A request's own timeout is the whole wait, reading too: a held poll answers only when there is news.
         val client = if (timeoutMs > 0) over.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build() else over
         val call = client.newCall(request)

@@ -73,7 +73,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     }
 
     private val me = dev.nori.music.ffi.RemoteMe(dev.nori.music.remote.Remotes.deviceName(app), dev.nori.music.ffi.remote.DeviceKind.PHONE)
-    private val kinds = app.resources.let { r ->
+    private val kinds get() = dev.nori.music.app.ui.say.resources.let { r ->
         dev.nori.music.ffi.KindWords(
             r.getString(dev.nori.music.app.R.string.devices_kind_phone), r.getString(dev.nori.music.app.R.string.devices_kind_desktop),
             r.getString(dev.nori.music.app.R.string.devices_kind_terminal), r.getString(dev.nori.music.app.R.string.devices_kind_guest),

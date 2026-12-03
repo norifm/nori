@@ -15,7 +15,7 @@ use nori_core::menus::{PageKind, PlaylistEdit};
 use nori_core::offer::Offered;
 use nori_core::paged::Paged;
 use nori_core::search::{SearchShown, SearchView};
-use nori_core::settings::SavedServer;
+use nori_core::settings::{SavedServer, SignIn};
 use nori_core::Song;
 use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
 use nori_covers::loader::{Shown, Ticket};
@@ -2077,8 +2077,13 @@ impl App {
         let list = nori_core::settings::ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id };
         let added = self.kinds().adds_profile(list, draft.clone()).then_some(after);
         if let AddDo::Send { .. } = self.add_on(AddEvent::Send { ready, added }) {
+            let how = match (&self.source_for, &self.editing) {
+                (Some(group), _) => SignIn::Member { group: group.clone() },
+                (None, Some(_)) => SignIn::Edited,
+                (None, None) => SignIn::Added,
+            };
             let (root, tx) = (self.root.clone(), self.tx.clone());
-            std::thread::spawn(move || tx.send(Msg::LoggedIn(session::check_login(&root, draft))));
+            std::thread::spawn(move || tx.send(Msg::LoggedIn(session::check_login(&root, draft, how))));
         }
     }
 
@@ -5932,17 +5937,24 @@ impl App {
                         AddDo::Open { added } => added,
                         _ => None,
                     };
+                    let edited = self.editing.is_some();
                     self.edited();
                     self.ui().set_login_password("".into());
-                    // A member signed in to from a group's dialog: added, and the group's dialog again.
+                    // A member signed in to from a group's dialog: joined to the group, in use, and the group's dialog again.
                     if let Some(group) = self.source_for.take() {
-                        nori_host::member_signed_in(&self.root.app.settings, &group, &p.id);
-                        if self.root.app.settings.current().is_some_and(|prefs| prefs.active_server_id == group) {
-                            self.reopen();
-                        }
+                        self.reopen();
                         self.profiles_shown();
                         self.go(View::Settings);
                         return self.open_sources_dialog(group);
+                    }
+                    // A saved profile's form saved: what is in use stays in use, opened again where the change reaches it.
+                    if edited {
+                        let prefs = self.root.app.settings.current().unwrap_or_default();
+                        if nori_core::settings::in_use_holds(nori_core::settings::ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id }, p.id) {
+                            self.reopen();
+                        }
+                        self.profiles_shown();
+                        return self.go(View::Settings);
                     }
                     let kind = p.kind.clone();
                     self.open(p, added);

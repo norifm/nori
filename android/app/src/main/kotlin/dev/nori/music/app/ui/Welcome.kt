@@ -134,7 +134,7 @@ private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm
 private fun WelcomeSignIns(vm: SettingsViewModel, plugins: dev.nori.music.app.vm.PluginsViewModel, flow: WelcomeFlow) {
     val scheme = MaterialTheme.colorScheme
     val offers by plugins.providerOffers.collectAsStateWithLifecycle()
-    var connecting by remember { mutableStateOf<dev.nori.music.ffi.settings.ServerKind?>(null) }
+    var connecting by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = KindOpen) { mutableStateOf<dev.nori.music.ffi.settings.ServerKind?>(null) }
     NoriDialog(connecting, { connecting = null }, DialogStyle.Page) { k -> LoginScreen(vm, onClose = { connecting = null }, kind = k) }
     androidx.activity.compose.BackHandler(flow.added.isEmpty()) { vm.welcomeOn(WelcomeEvent.Back) }
     Surface(Modifier.fillMaxSize()) {

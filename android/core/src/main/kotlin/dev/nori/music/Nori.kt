@@ -22,6 +22,7 @@ import dev.nori.music.settings.Settings
 import dev.nori.music.settings.serverList
 import dev.nori.music.settings.withServers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -36,6 +37,8 @@ import dev.nori.music.settings.loggedIn
 @OptIn(UnstableApi::class)
 class Nori private constructor(private val context: Context) {
     val settings = Settings(context)
+    /** Words said outside a screen (notifications, the car, widgets, a jam's) in the app's language. */
+    val language = AppLanguage(context) { settings.value.language }
 
     /** The app's queue: the list, its songs, its rules. Every profile's core works over it. */
     val session = Session(settings.core)
@@ -68,7 +71,8 @@ class Nori private constructor(private val context: Context) {
 
     /**
      * Set while the profile in use can't open (its rows can't be read: the database busy, the disk full).
-     * [core] and [client] throw what the core said until [retryOpen] opens it; nothing else tries again.
+     * [core] and [client] throw what the core said until it opens: [retryOpen] tries again, and so does each
+     * start from outside the app ([coreOnStart]).
      */
     val unopened: kotlinx.coroutines.flow.StateFlow<Unopened?> = _unopened
 
@@ -77,6 +81,14 @@ class Nori private constructor(private val context: Context) {
 
     /** The rules the open profile's core last reported, by profile key: they change with the account. */
     val reportedRules: kotlinx.coroutines.flow.StateFlow<Pair<String, dev.nori.music.ffi.library.ProfileRules>?> = _reportedRules
+
+    /**
+     * The profile in use, by its key and its core, each time it opens: a group once its members are open
+     * with it ([rules] are then its own), and again after a member is added or removed. Collecting it opens
+     * the profile when nothing has yet.
+     */
+    val opens: kotlinx.coroutines.flow.Flow<Pair<String, Core>> =
+        openings(settings.prefs.map { it.activeServerId }, openedCore) { withContext(Dispatchers.IO) { runCatching { core } } }
     private val lazyHttp = lazy { Http(context) { group -> dev.nori.music.ffi.settings.groupMembers(settings.value.servers, group) }.also { it.configure(settings.value.server) } }
     private val lazySources = lazy { MediaSources(context, ::client, http, settings) }
 
@@ -170,6 +182,16 @@ class Nori private constructor(private val context: Context) {
     /** The Subsonic client of the active server profile: addresses, stored reads, offline writes. As [core]. */
     val client: Client get() = active().client
 
+    /**
+     * [core] for something started from outside the app with the profile [unopened] (a media button, a
+     * Bluetooth device's play, the widget, the car connecting, a resume): it is tried again first, once per
+     * such start, as when the app comes to the front. Never on the main thread.
+     */
+    fun coreOnStart(): Core = active(retry = true).core
+
+    /** [client] as [coreOnStart]. */
+    fun clientOnStart(): Client = active(retry = true).client
+
     /** [core] when the profile in use is open, null otherwise: it neither opens nor waits, for the main thread. */
     val coreNow: Core? get() = opened?.takeIf { it.key == settings.value.activeServerId }?.core
 
@@ -201,8 +223,8 @@ class Nori private constructor(private val context: Context) {
     }
 
     val library = Library(::core, ::client, { coreNow }, { clientNow }) { downloads.kept(it) }
-    val downloads = Downloads(context, ::core, ::client, { coreNow }, { analyses }, lazySources, settings)
-    val dac = BitPerfect(context)
+    val downloads = Downloads(context, language, ::core, ::client, { coreNow }, { analyses }, lazySources, settings) { http.watch }
+    val dac = BitPerfect(context, language)
     private val pluginScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     val outputs = Outputs(context, settings.core, { name, connected -> pluginScope.launch { logged("plugins: output $name") { plugins.device(name, connected) } } }) { plugins.hears(dev.nori.music.ffi.plugins.Hook.DEVICE_CONNECTED) }
     val widgets = dev.nori.music.playback.PlacedWidgets(context)
@@ -231,7 +253,7 @@ class Nori private constructor(private val context: Context) {
     suspend fun joinJam(link: String): dev.nori.music.ffi.JamJoin = withContext(Dispatchers.IO) {
         val joined = lifted { dev.nori.music.ffi.jamJoin(transport, settings.core, remotes.peek(), link, dev.nori.music.remote.Remotes.deviceName(context)) }
         if (joined is dev.nori.music.ffi.JamJoin.Joined) {
-            val guest = dev.nori.music.ffi.jamProfile(joined.pass, settings.value.server, dev.nori.music.ffi.settings.newServerId(), context.getString(dev.nori.music.core.R.string.jam_profile))
+            val guest = dev.nori.music.ffi.jamProfile(joined.pass, settings.value.server, dev.nori.music.ffi.settings.newServerId(), language.words.getString(dev.nori.music.core.R.string.jam_profile))
             dev.nori.music.ffi.jamJoining(settings.core)
             withContext(Dispatchers.Main) { activate(guest) }
         }

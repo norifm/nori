@@ -219,9 +219,9 @@ pub mod own {
     pub const DEVICE: &str = "desktop.device";
 }
 
-/// Logs `draft` in and keeps it as the active profile (blocking).
-pub fn check_login(root: &nori_host::desktop::Root, draft: SavedServer) -> Result<SavedServer, String> {
-    root.log_in(draft).map_err(|e| net_error(&e))
+/// Logs `draft` in and keeps it, in use as `how` says (blocking).
+pub fn check_login(root: &nori_host::desktop::Root, draft: SavedServer, how: nori_core::settings::SignIn) -> Result<SavedServer, String> {
+    root.log_in(draft, how).map_err(|e| net_error(&e))
 }
 
 /// One open server profile; its messages come tagged with its id.

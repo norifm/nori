@@ -68,7 +68,7 @@ object CarArt {
  * and dressed for Android Auto - how a folder's contents are drawn, the headings rows sit under, the
  * downloaded and explicit marks, the long-press actions.
  */
-internal class CarTree(private val context: Context) {
+internal class CarTree(private val context: Context, private val language: dev.nori.music.AppLanguage) {
     /** Folder [parent]'s page as the car's rows; [made] is its songs as the player carries them. */
     fun items(parent: String, page: BrowsePage, made: List<MediaItem>): List<MediaItem> =
         page.actions.map { action(parent, it) } + page.folders.map(::folder) +
@@ -78,9 +78,9 @@ internal class CarTree(private val context: Context) {
     fun folder(f: BrowseFolder): MediaItem {
         // A run of a long A to Z list is named by its first and last rows, a run of a long folder by their places.
         val run = f.media == CarMedia.PART && f.subtitle != null
-        val title = f.kind?.let { context.getString(folderName(it)) } ?: f.mix?.let { CarWords.mix(it) }
-            ?: f.span?.let { context.getString(R.string.car_rows, it.first.toInt(), it.last.toInt()) }
-            ?: if (run) context.getString(R.string.car_run, f.title, f.subtitle) else f.title
+        val title = f.kind?.let { language.words.getString(folderName(it)) } ?: f.mix?.let { CarWords.mix(it) }
+            ?: f.span?.let { language.words.getString(R.string.car_rows, it.first.toInt(), it.last.toInt()) }
+            ?: if (run) language.words.getString(R.string.car_run, f.title, f.subtitle) else f.title
         val art = when {
             f.mix != null && f.art.isNotEmpty() -> CarArt.mosaic(context, f.id.substringAfter(':'), f.art)
             f.art.isNotEmpty() -> CarArt.cover(context, f.art.first())
@@ -90,7 +90,7 @@ internal class CarTree(private val context: Context) {
         val extras = Bundle().apply {
             putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, if (f.style == CarStyle.GRID) MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM else MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
             putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
-            f.group?.let { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, context.getString(groupName(it))) }
+            f.group?.let { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, language.words.getString(groupName(it))) }
             // The root says the car may search it (MediaBrowserCompat's key, which Android Auto reads).
             if (f.kind == CarFolder.ROOT) putBoolean(SEARCH_SUPPORTED, true)
         }
@@ -101,7 +101,7 @@ internal class CarTree(private val context: Context) {
             CarMedia.GENRE -> MediaMetadata.MEDIA_TYPE_GENRE
             CarMedia.FOLDER, CarMedia.PART -> MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
         }
-        val subtitle = if (run) null else f.subtitle ?: f.songs?.let { context.resources.getQuantityString(R.plurals.car_song_count, it.toInt(), it.toInt()) }
+        val subtitle = if (run) null else f.subtitle ?: f.songs?.let { language.words.getQuantityString(R.plurals.car_song_count, it.toInt(), it.toInt()) }
         return MediaItem.Builder().setMediaId(f.id).setMediaMetadata(
             MediaMetadata.Builder().setTitle(title).setArtist(subtitle).setArtworkUri(art)
                 .setIsBrowsable(true).setIsPlayable(f.playable).setMediaType(type).setExtras(extras)
@@ -113,7 +113,7 @@ internal class CarTree(private val context: Context) {
     private fun action(parent: String, a: CarAction): MediaItem =
         MediaItem.Builder().setMediaId(dev.nori.music.ffi.library.carActionRow(parent, a)).setMediaMetadata(
             MediaMetadata.Builder()
-                .setTitle(context.getString(if (a == CarAction.PLAY) R.string.car_play else R.string.car_shuffle))
+                .setTitle(language.words.getString(if (a == CarAction.PLAY) R.string.car_play else R.string.car_shuffle))
                 .setArtworkUri(CarArt.glyph(context, if (a == CarAction.PLAY) R.drawable.car_play else R.drawable.car_shuffle))
                 .setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build(),
         ).build()
@@ -123,7 +123,7 @@ internal class CarTree(private val context: Context) {
         val extras = Bundle().apply {
             putLong(MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS, if (downloaded) MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED else MediaConstants.EXTRAS_VALUE_STATUS_NOT_DOWNLOADED)
             if (s.explicitStatus == ExplicitStatus.EXPLICIT) putLong(MediaConstants.EXTRAS_KEY_IS_EXPLICIT, 1L)
-            group?.let { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, context.getString(groupName(it))) }
+            group?.let { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, language.words.getString(groupName(it))) }
         }
         return made.buildUpon().setMediaId(dev.nori.music.ffi.library.carSongRow(parent, made.mediaId)).setMediaMetadata(
             made.mediaMetadata.buildUpon().setArtworkUri(s.coverArt?.let { CarArt.cover(context, it) })
@@ -144,7 +144,7 @@ internal class CarTree(private val context: Context) {
     )
 
     private fun button(icon: Int, glyph: Int, name: Int, command: String): CommandButton =
-        CommandButton.Builder(icon).setIconUri(CarArt.glyph(context, glyph)).setDisplayName(context.getString(name))
+        CommandButton.Builder(icon).setIconUri(CarArt.glyph(context, glyph)).setDisplayName(language.words.getString(name))
             .setSessionCommand(SessionCommand(command, Bundle.EMPTY))
             .setCustomIconResId(glyph).build()
 

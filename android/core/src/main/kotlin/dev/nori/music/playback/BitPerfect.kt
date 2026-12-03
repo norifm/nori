@@ -100,9 +100,9 @@ interface DacSource {
  * Everything that touches samples (equalizer, ReplayGain volume) must be off
  * while [state].bitPerfect is true; the player does that, told by [PlaybackService].
  */
-class BitPerfect(context: Context) {
+class BitPerfect(context: Context, private val language: dev.nori.music.AppLanguage) {
     /** What a DAC that gives no name is called. */
-    private val unnamed = context.getString(R.string.dac_unnamed)
+    private val unnamed get() = language.words.getString(R.string.dac_unnamed)
     private val audio = context.getSystemService(AudioManager::class.java)
     private val media = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
     private val _state = MutableStateFlow(DacState())

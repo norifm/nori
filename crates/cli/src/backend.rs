@@ -287,10 +287,10 @@ pub struct Downloads {
 }
 
 
-/// Logs `draft` in and keeps it as the active profile (blocking): the core checks it with its provider
+/// Logs `draft` in and keeps it, in use as `how` says (blocking): the core checks it with its provider
 /// (a server is tried through its second address, then with legacy auth, which the profile then keeps).
-pub fn check_login(root: &Root, draft: SavedServer) -> Result<SavedServer, String> {
-    root.log_in(draft).map_err(|e| match net_error(&e) {
+pub fn check_login(root: &Root, draft: SavedServer, how: nori_core::settings::SignIn) -> Result<SavedServer, String> {
+    root.log_in(draft, how).map_err(|e| match net_error(&e) {
         e if e.is_empty() => "the server did not answer".to_string(),
         e => e,
     })

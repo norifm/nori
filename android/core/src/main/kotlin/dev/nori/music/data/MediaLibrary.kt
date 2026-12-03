@@ -45,9 +45,9 @@ class MediaLibrary(context: Context) : DeviceMusic {
         val columns = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.ALBUM_ID)
         val (id, album) = context.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, columns, "${MediaStore.Audio.Media.DATA} = ?", arrayOf(path), null)
             ?.use { c -> if (c.moveToFirst()) c.getLong(0) to c.getLong(1) else null } ?: return null
-        val picture = runCatching {
+        val picture = pictureOrNone {
             context.contentResolver.loadThumbnail(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id), Size(ART_PX, ART_PX), null)
-        }.getOrNull() ?: return null
+        } ?: return null
         val out = File(context.filesDir, "local-covers/$album.jpg")
         out.parentFile?.mkdirs()
         out.outputStream().use { picture.compress(Bitmap.CompressFormat.JPEG, 90, it) }
@@ -79,5 +79,12 @@ class MediaLibrary(context: Context) : DeviceMusic {
         private const val ART_PX = 1024
 
         fun granted(context: Context): Boolean = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+        /**
+         * What [load] gives, or null where MediaStore says the album has no picture: it says so as a file not
+         * found. Anything else it throws is a failure, not an answer.
+         */
+        internal fun <T> pictureOrNone(load: () -> T): T? =
+            try { load() } catch (_: java.io.FileNotFoundException) { null }
     }
 }

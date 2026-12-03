@@ -108,12 +108,12 @@ object NowFaces {
         }
         // Too narrow for the words beside it, a strip is the cover and its Play.
         if (face == Face.STRIP) v.setViewVisibility(R.id.widget_open, if (wDp < 220) android.view.View.INVISIBLE else android.view.View.VISIBLE)
-        v.setTextViewText(R.id.widget_title, p.title ?: context.getString(R.string.nothing_playing))
+        v.setTextViewText(R.id.widget_title, p.title ?: dev.nori.music.Nori.get(context).language.words.getString(R.string.nothing_playing))
         v.setTextViewText(R.id.widget_artist, p.artist.orEmpty())
         v.setTextColor(R.id.widget_title, ink)
         v.setTextColor(R.id.widget_artist, quiet)
         v.setImageViewResource(R.id.widget_toggle_glyph, if (p.playing) R.drawable.widget_pause else R.drawable.widget_play)
-        v.setContentDescription(R.id.widget_toggle_glyph, context.getString(if (p.playing) R.string.pause else R.string.play))
+        v.setContentDescription(R.id.widget_toggle_glyph, dev.nori.music.Nori.get(context).language.words.getString(if (p.playing) R.string.pause else R.string.play))
         if (face == Face.TILE || face == Face.STRIP) {
             // The page's own Play (the hero's prominent pill), on the dissolved corner of the cover.
             v.tint(R.id.widget_plate, look[CoverLook.PILL])

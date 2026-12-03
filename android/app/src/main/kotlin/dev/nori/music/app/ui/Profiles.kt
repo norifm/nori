@@ -143,7 +143,7 @@ fun ProfileButton(vm: SettingsViewModel, onManage: () -> Unit) {
 /** The profiles to switch to, in a sheet: each with its mark, the one in use checked in the accent. */
 @Composable
 private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () -> Unit, onManage: () -> Unit) {
-    var adding by remember { mutableStateOf(false) }
+    var adding by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     NoriDialog(adding, { adding = false }, DialogStyle.Page) { LoginScreen(vm) { adding = false } }
     NoriSheet(open, onDismiss) {
         val prefs by vm.prefs.collectAsStateWithLifecycle()

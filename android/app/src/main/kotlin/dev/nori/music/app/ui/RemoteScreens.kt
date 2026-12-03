@@ -317,6 +317,7 @@ private enum class Pasting { NO_CAMERA, DENIED, ASKED }
 @Composable
 private fun NewDevicePage(vm: RemoteViewModel, onPaired: () -> Unit) {
     val context = LocalContext.current
+    val res = androidx.compose.ui.platform.LocalResources.current
     val scheme = MaterialTheme.colorScheme
     val tell = LocalMessages.current
     val camera = remember { context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY) }
@@ -327,7 +328,7 @@ private fun NewDevicePage(vm: RemoteViewModel, onPaired: () -> Unit) {
         if (!granted) pasting = Pasting.DENIED
     }
     LaunchedEffect(Unit) { if (camera && !allowed) ask.launch(android.Manifest.permission.CAMERA) }
-    val paired = { device: dev.nori.music.ffi.PairedDevice -> tell(context.getString(R.string.pair_done, device.name)); onPaired() }
+    val paired = { device: dev.nori.music.ffi.PairedDevice -> tell(res.getString(R.string.pair_done, device.name)); onPaired() }
     val way = pasting
     if (way != null) {
         PastePage(vm, way, paired)
@@ -346,7 +347,7 @@ private fun NewDevicePage(vm: RemoteViewModel, onPaired: () -> Unit) {
                 if (!dev.nori.music.ffi.pairingValid(text)) { said = other; return@QrScanner }
                 pairing = text
                 tried = text
-                said = context.getString(R.string.pair_busy)
+                said = res.getString(R.string.pair_busy)
                 vm.pair(text) { result ->
                     result.onSuccess(paired)
                     result.onFailure { said = say.pairFailed(it, dev.nori.music.ffi.pairingName(text)); pairing = null }

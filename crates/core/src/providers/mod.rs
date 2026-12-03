@@ -800,16 +800,23 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
     }
 }
 
-/// Logs `form` in and keeps it as the active profile of `settings`: the profile saved already for it
-/// takes it in ([`server_for_login`]), and its provider checks it ([`Kinds::check_profile`]). The
-/// profile kept.
-pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, form: SavedServer) -> NetResult<SavedServer> {
+/// Logs `form` in and keeps it in `settings`, in use as `how` says ([`crate::settings::servers_signed_in`]):
+/// the profile saved already for it takes it in ([`server_for_login`]), and its provider checks it
+/// ([`Kinds::check_profile`]). The profile kept.
+pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
     let draft = settings.prefs(|p| kinds.login_profile(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, form));
     let profile = kinds.check_profile(transport, draft).await?;
-    let activated = profile_activated(settings.current().unwrap_or_default(), profile.clone());
-    let opened = activated.active_server().cloned().unwrap_or(profile);
-    settings.put(activated);
-    Ok(opened)
+    let mut prefs = settings.current().unwrap_or_default();
+    if how == crate::settings::SignIn::Added {
+        prefs = profile_activated(prefs, profile.clone());
+    } else {
+        let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
+        let list = crate::settings::servers_signed_in(list, profile.clone(), how);
+        (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
+    }
+    let kept = prefs.servers.iter().find(|s| s.id == profile.id).cloned().unwrap_or(profile);
+    settings.put(prefs);
+    Ok(kept)
 }
 
 /// `prefs` with `profile` the active profile, in place of the saved one with its id or added
@@ -1317,15 +1324,20 @@ mod tests {
         prefs.active_server_id = "b2".into();
         settings.put(prefs);
         let fake = Arc::new(crate::client::tests::Fake::default());
-        for _ in 0..4 {
+        for _ in 0..8 {
             fake.answer(r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome"}}"#);
         }
         let form = SavedServer { password: "pw".into(), ..saved("new", ServerKind::Subsonic, "https://music.example.com", "ann") };
-        let p = crate::client::tests::block(log_in(&Kinds::builtin(), fake, &settings, form)).unwrap();
+        let p = crate::client::tests::block(log_in(&Kinds::builtin(), fake.clone(), &settings, form, crate::settings::SignIn::Added)).unwrap();
         assert_eq!((p.id.as_str(), p.music_folder_ids.as_slice(), p.alt_max_bit_rate, p.password.as_str()), ("a1", &["3".to_string()][..], 96, "pw"));
         let prefs = settings.current().unwrap();
         let ids: Vec<&str> = prefs.servers.iter().map(|s| s.id.as_str()).collect();
         assert_eq!((ids, prefs.active_server().map(|s| s.id.as_str())), (vec!["a1", "b2"], Some("a1")));
+        // Another saved profile's form saved: it changes, and the one in use stays in use.
+        let form = SavedServer { password: "new".into(), ..saved("b2", ServerKind::Subsonic, "https://other.example.com", "bob") };
+        let p = crate::client::tests::block(log_in(&Kinds::builtin(), fake, &settings, form, crate::settings::SignIn::Edited)).unwrap();
+        let prefs = settings.current().unwrap();
+        assert_eq!((p.id.as_str(), prefs.servers[1].password.as_str(), prefs.active_server_id.as_str()), ("b2", "new", "a1"));
     }
 
     /// A server's form needs an address, and a user or an API key.

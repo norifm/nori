@@ -10,7 +10,7 @@ import org.junit.Test
 
 class RustBodyTest {
     @Test fun availableBytesReachTheDecoderBeforeTheNextPacket() {
-        val source = Packets()
+        val source = Packets(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6, 7))
         val body = RustBody(source, 7) {}
         val first = body.read(body.buffer.size)
         assertEquals(3, first)
@@ -22,20 +22,25 @@ class RustBodyTest {
         assertEquals(-1, body.read(body.buffer.size))
     }
 
-    private class Packets : BaseDataSource(false) {
+    @Test fun aFullSegmentReachesTheDecoderBeforeTheNextPacket() {
+        val segment = ByteArray(8192) { it.toByte() }
+        val source = Packets(segment, byteArrayOf(9))
+        val body = RustBody(source, 8193) {}
+        assertEquals(segment.size, body.read(body.buffer.size))
+        assertArrayEquals(segment, body.buffer.copyOf(segment.size))
+    }
+
+    /** A network that brings [packets] one read each, the next only once it is [nextReady]. */
+    private class Packets(private vararg val packets: ByteArray) : BaseDataSource(false) {
         var nextReady = false
         private var reads = 0
 
-        override fun open(dataSpec: DataSpec) = 7L
+        override fun open(dataSpec: DataSpec) = packets.sumOf { it.size }.toLong()
         override fun getUri(): Uri? = null
         override fun close() {}
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             if (reads > 0 && !nextReady) throw AssertionError("the next network packet has not arrived")
-            val packet = when (reads++) {
-                0 -> byteArrayOf(1, 2, 3)
-                1 -> byteArrayOf(4, 5, 6, 7)
-                else -> return C.RESULT_END_OF_INPUT
-            }
+            val packet = packets.getOrNull(reads++) ?: return C.RESULT_END_OF_INPUT
             require(length >= packet.size)
             packet.copyInto(buffer, offset)
             return packet.size

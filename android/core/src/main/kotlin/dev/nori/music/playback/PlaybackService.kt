@@ -61,6 +61,8 @@ import kotlinx.coroutines.withContext
  */
 @UnstableApi
 class PlaybackService : MediaLibraryService() {
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Nori.get(base).language.around(base))
+
     companion object {
         const val CMD_SLEEP = "nori.sleep"
         const val CMD_TUNING = "nori.tuning"
@@ -170,7 +172,7 @@ class PlaybackService : MediaLibraryService() {
     private val main = Handler(Looper.getMainLooper())
     private val served = LruCache<String, MediaItem>(500)
     /** The car's tree as media3 items. */
-    private val car by lazy { CarTree(this) }
+    private val car by lazy { CarTree(this, nori.language) }
     /** How many tabs the car shows at its root, as it last said (Android Auto: four). */
     @Volatile private var rootLimit = 4
     private val saveQueue = Runnable { persistQueue(push = false) }
@@ -197,21 +199,24 @@ class PlaybackService : MediaLibraryService() {
     private val sleepAlarm = AlarmManager.OnAlarmListener { if (nori.session.sleepDue(SystemClock.elapsedRealtime())) player.pause() }
     /**
      * The network turning unmetered, for the AutoEQ list, and coming back, for the remote's relay poll and a
-     * refill that failed meanwhile. One registration for the service's life; a change that leaves the
-     * answer as it was is not passed on.
+     * refill that failed meanwhile. The service follows the process's watch for its life; a change that
+     * leaves the answer as it was is not passed on.
      */
-    private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
     private var metered: Boolean? = null
-    private val network = object : android.net.ConnectivityManager.NetworkCallback() {
-        override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) =
-            meteredNow(!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+    private val network = object : dev.nori.music.net.NetworkWatch.Follower<android.net.Network, android.net.NetworkCapabilities> {
+        override fun capabilities(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+            val now = !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            main.post { meteredNow(now) }
+        }
 
-        override fun onAvailable(network: android.net.Network) = networkBack()
+        override fun available(network: android.net.Network) {
+            main.post(::networkBack)
+        }
 
         // A process started in the background (a fresh install, a headset's play) is kept off the network
         // until Android lets it on: its requests fail meanwhile.
-        override fun onBlockedStatusChanged(network: android.net.Network, blocked: Boolean) {
-            if (!blocked) networkBack()
+        override fun unblocked(network: android.net.Network) {
+            main.post(::networkBack)
         }
     }
     private fun networkBack() {
@@ -236,7 +241,7 @@ class PlaybackService : MediaLibraryService() {
         nori = Nori.get(this)
         scrobbler = Scrobbler(nori, scope)
         meteredNow(nori.http.metered)
-        runCatching { connectivity.registerDefaultNetworkCallback(network, main) }
+        nori.http.watch.follow(network)
         player = EnginePlayer(this, nori).also { rustPlayer = it; it.onRemoteStateChanged = ::remoteState }
         observer?.service(true)
         // A song that has become whole on the device is measured then, whoever fetched it (see AutoMixPrefetch).
@@ -432,7 +437,7 @@ class PlaybackService : MediaLibraryService() {
         keepQueue(dev.nori.music.ffi.queue.QueueMoment.CLOSING)
         getSystemService(AlarmManager::class.java).cancel(sleepAlarm)
         main.removeCallbacks(measure)
-        runCatching { connectivity.unregisterNetworkCallback(network) }
+        nori.http.watch.leave(network)
         analyser.release()
         offlineBridge?.abandon()
         offlineBridge = null
@@ -638,7 +643,7 @@ class PlaybackService : MediaLibraryService() {
         val glyph = b.glyph?.let(::glyphIcon)
         return CommandButton.Builder(if (glyph != null) CommandButton.ICON_UNDEFINED else icon)
             .apply { (glyph ?: drawn)?.let(::setCustomIconResId) }
-            .setDisplayName(b.label ?: said?.let(::getString).orEmpty())
+            .setDisplayName(b.label ?: said?.let { nori.language.words.getString(it) }.orEmpty())
             .setSessionCommand(command).setSlots(*slots).build()
     }
 
@@ -1163,7 +1168,7 @@ class PlaybackService : MediaLibraryService() {
         val q = nori.session.playlistNow()
         if (q.songs.isEmpty()) return
         val host = nori.remotes.jam.value?.members?.firstOrNull { it.role == dev.nori.music.ffi.remote.Role.HOST }?.name
-        val jam = host?.let { getString(R.string.jam_sub, it) }
+        val jam = host?.let { nori.language.words.getString(R.string.jam_sub, it) }
         player.showFollowingQueue(held(q.songs).map { it.inJam(jam) }, q.index.toInt())
     }
 
@@ -1341,7 +1346,7 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             // A saved queue that can't be read resumes nothing.
-            val q = withContext(saves) { runCatching { nori.core.loadQueue() }.onFailure { dev.nori.music.NoriLog.w("session: the saved queue can't be read: ${it.message}") }.getOrNull() }
+            val q = withContext(saves) { runCatching { nori.coreOnStart().loadQueue() }.onFailure { dev.nori.music.NoriLog.w("session: the saved queue can't be read: ${it.message}") }.getOrNull() }
                 ?: return@future MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
             dev.nori.music.NoriLog.i("session: ${controller.packageName} asks what resumes${if (isForPlayback) ", to play it" else ""}: saved song ${q.index} (${q.songs.getOrNull(q.index.toInt())?.id}) of ${q.songs.size}")
             // Asked only to show what would play (the system's media controls), the player is left as it is.
@@ -1355,7 +1360,7 @@ class PlaybackService : MediaLibraryService() {
             if (!nori.settings.value.loggedIn) return Futures.immediateFuture(failure(signedOut(), params))
             // On an IO thread: the car may ask as the app starts, before the profile is open.
             return scope.future(Dispatchers.IO) {
-                val root = dev.nori.music.logged("car root") { nori.client.browseRoot() } ?: return@future failure(unreachable(), params)
+                val root = dev.nori.music.logged("car root") { nori.clientOnStart().browseRoot() } ?: return@future failure(unreachable(), params)
                 LibraryResult.ofItem(car.folder(root), params)
             }
         }
@@ -1506,16 +1511,16 @@ class PlaybackService : MediaLibraryService() {
     private fun signedOut(): androidx.media3.session.SessionError {
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE) }
         val extras = Bundle().apply {
-            putString(androidx.media3.session.MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT, getString(R.string.car_open_nori))
+            putString(androidx.media3.session.MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT, nori.language.words.getString(R.string.car_open_nori))
             open?.let { putParcelable(androidx.media3.session.MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT, it) }
         }
-        return androidx.media3.session.SessionError(androidx.media3.session.SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, getString(R.string.car_signed_out), extras)
+        return androidx.media3.session.SessionError(androidx.media3.session.SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, nori.language.words.getString(R.string.car_signed_out), extras)
     }
 
     private fun <T : Any> failure(e: androidx.media3.session.SessionError, params: LibraryParams?): LibraryResult<T> =
         if (params != null) LibraryResult.ofError<T>(e, params) else LibraryResult.ofError<T>(e)
 
-    private fun unreachable() = androidx.media3.session.SessionError(androidx.media3.session.SessionError.ERROR_IO, getString(R.string.car_unreachable))
+    private fun unreachable() = androidx.media3.session.SessionError(androidx.media3.session.SessionError.ERROR_IO, nori.language.words.getString(R.string.car_unreachable))
 
 }
 
@@ -1578,7 +1583,7 @@ class MediaButtons : androidx.media3.session.MediaButtonReceiver() {
     }
 
     override fun shouldStartForegroundService(context: android.content.Context, intent: android.content.Intent): Boolean =
-        dev.nori.music.logged("saved queue") { Nori.get(context).core.queueSaved() } ?: false
+        dev.nori.music.logged("saved queue") { Nori.get(context).coreOnStart().queueSaved() } ?: false
 }
 
 /**

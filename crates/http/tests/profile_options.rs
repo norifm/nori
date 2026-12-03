@@ -181,6 +181,8 @@ fn a_redirect_takes_the_headers_only_to_the_server() {
 fn a_self_signed_server_is_reached_only_when_accepted() {
     let (server, _) = tls_server(false);
     let (other, _) = tls_server(false);
+    // Another host name: the server's on another port shares its exceptions.
+    let other = other.replace("127.0.0.1", "localhost");
     let accepting = Http::for_profile(&SavedServer { allow_self_signed: true, ..profile(&server, "") }, Path::new(""));
     assert_eq!(get(&accepting, &format!("{server}/rest/ping")).as_deref(), Ok("hello"));
     assert_eq!(opened(&accepting, &format!("{server}/rest/stream")).as_deref(), Ok("hello"));
@@ -202,6 +204,31 @@ fn a_client_certificate_is_sent_to_its_server() {
     assert_eq!(seen.recv_timeout(STUCK).unwrap().as_deref(), Some(CLIENT_CERT));
     assert!(get(&Http::for_profile(&base, data.path()), &format!("{server}/rest/ping")).is_err());
     assert_eq!(seen.recv_timeout(STUCK).unwrap(), None);
+}
+
+/// A server redirecting to https on another port keeps its certificate exceptions and its client certificate
+/// there, by the core's requests and the engine's; a redirect to another host name gets neither: its
+/// certificate is checked as usual, and it never sees the client's.
+#[test]
+fn a_redirect_keeps_the_certificate_exceptions_only_on_the_servers_name() {
+    let data = nori_testdir::TempDir::new("redirect-cert");
+    let (secure, seen) = tls_server(true);
+    let (elsewhere, seen_elsewhere) = tls_server(true);
+    let (to_secure, _) = redirecting(secure);
+    let (to_elsewhere, _) = redirecting(elsewhere.replace("127.0.0.1", "localhost"));
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cert/tests/data/client-aes.p12");
+    let base = SavedServer { id: "p1".into(), allow_self_signed: true, ..profile(&to_secure, "") };
+    let http = Http::for_profile(&nori_core::cert::import_client_cert_file(data.path(), base, &from, "secret".into()).unwrap(), data.path());
+    assert_eq!(get(&http, &format!("{to_secure}/rest/ping")).as_deref(), Ok("hello"));
+    assert_eq!(opened(&http, &format!("{to_secure}/rest/stream")).as_deref(), Ok("hello"));
+    for _ in 0..2 {
+        assert_eq!(seen.recv_timeout(STUCK).unwrap().as_deref(), Some(CLIENT_CERT), "the server's name on another port");
+    }
+    assert!(get(&http, &format!("{to_elsewhere}/rest/ping")).is_err());
+    assert!(opened(&http, &format!("{to_elsewhere}/rest/stream")).is_err());
+    for _ in 0..2 {
+        assert_eq!(seen_elsewhere.recv_timeout(STUCK).unwrap(), None, "another name: checked, and no certificate");
+    }
 }
 
 /// A group's members reach their servers each with their own headers, by the core's requests (the API,

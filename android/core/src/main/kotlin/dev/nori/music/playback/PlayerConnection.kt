@@ -602,7 +602,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         // the host's, and while another device plays, the music comes back here first ([mirrored]).
         if (jamGuest) return@with
         if (mirror != null) { pendingStation = station; nori.remotes.pick(null); return@with }
-        c.setMediaItem(station.toMediaItem(context.getString(R.string.radio_artist)))
+        c.setMediaItem(station.toMediaItem(nori.language.words.getString(R.string.radio_artist)))
         c.prepare()
         c.play()
     }

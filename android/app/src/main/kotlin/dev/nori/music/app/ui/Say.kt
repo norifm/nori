@@ -109,6 +109,9 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
  * says none of these: it hands over data and kinds, and this words them.
  */
 class Say(private val r: Resources) {
+    /** The app's resources in its language, for words read outside a screen (a view model's). */
+    val resources: Resources get() = r
+
     val home: String = r.getString(R.string.home)
     val search: String = r.getString(R.string.search)
     val library: String = r.getString(R.string.library)
@@ -1603,27 +1606,6 @@ class Say(private val r: Resources) {
         private val revision = androidx.compose.runtime.mutableIntStateOf(0)
         @Volatile private var res: Resources? = null
         @Volatile private var made: Say? = null
-
-        /**
-         * Context wrapping [base] with resources for [config] in the resolved UI locale, so Activity lookups stay
-         * intact. A copy of [config]: as current as that one is.
-         */
-        fun localizedContext(
-            base: android.content.Context,
-            config: android.content.res.Configuration,
-            language: dev.nori.music.ffi.settings.Language,
-        ): android.content.Context {
-            val sys = config.locales.takeIf { !it.isEmpty }?.get(0)?.toLanguageTag()
-                ?: java.util.Locale.getDefault().toLanguageTag()
-            val tag = dev.nori.music.ffi.settings.resolveLanguage(language, sys)
-            val locale = java.util.Locale.forLanguageTag(tag)
-            val cfg = android.content.res.Configuration(config)
-            cfg.setLocale(locale)
-            val localized = base.createConfigurationContext(cfg)
-            return object : android.content.ContextWrapper(base) {
-                override fun getResources(): Resources = localized.resources
-            }
-        }
 
         /** The app's resources, once at start and again when the locale changes: the words are read anew. */
         fun use(r: Resources) {

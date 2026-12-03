@@ -89,9 +89,11 @@ struct Ask<'a> {
 }
 
 impl Agents {
-    /// Sends `ask`, following each redirect as a hop of its own: a hop to the profile's server goes over
-    /// its agent with its headers, any other over the plain agent without them. An `Authorization` header
-    /// asked for goes only where the first hop went (its scheme, host and port), as on Android.
+    /// Sends `ask`, following each redirect as a hop of its own: a hop to a host name of the profile's server
+    /// (any port) goes over its agent, with its certificate exceptions and client certificate, and a hop to
+    /// its server (that port too) carries its headers; any other goes over the plain agent without them. An
+    /// `Authorization` header asked for goes only where the first hop went (its scheme, host and port), as
+    /// on Android.
     fn send(&self, ask: Ask) -> Result<Response<ureq::Body>, TransportError> {
         let (mut method, mut url, mut body) = (ask.method, ask.url.to_string(), ask.body);
         let origin = |url: &str| url::Url::parse(url).ok().map(|u| u.origin());
@@ -101,13 +103,15 @@ impl Agents {
         }
         for _ in 0..=MAX_REDIRECTS {
             let same_origin = origin(&url) == first;
-            let server = self.server.as_deref().filter(|s| s.hosts.policy(&url).server);
-            if let Some(detail) = server.and_then(|s| s.identity_error.as_ref()) {
+            let policy = self.server.as_deref().map(|s| (s, s.hosts.policy(&url)));
+            let tls = policy.filter(|(_, p)| p.tls).map(|(s, _)| s);
+            let server = policy.filter(|(_, p)| p.server).map(|(s, _)| s);
+            if let Some(detail) = tls.and_then(|s| s.identity_error.as_ref()) {
                 if url.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://")) {
                     return Err(TransportError::Failed { kind: FailureKind::Tls, detail: Some(detail.clone()) });
                 }
             }
-            let agent = server.map_or(&self.plain, |s| &s.agent);
+            let agent = tls.map_or(&self.plain, |s| &s.agent);
             let mut req = http::Request::builder().method(method.clone()).uri(&url);
             for (name, value) in ask.headers.iter().filter(|(name, _)| same_origin || !name.eq_ignore_ascii_case("authorization")) {
                 req = req.header(*name, *value);

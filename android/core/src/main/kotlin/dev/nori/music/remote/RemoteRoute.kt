@@ -127,7 +127,7 @@ object RemoteRoute {
             }
             val choices = device.devices.toMap().toMutableMap()
             choices[device.id] = device.name
-            notifyRoutes(listOf(route(HERE, getString(R.string.remote_this_phone), true, false, null)) +
+            notifyRoutes(listOf(route(HERE, dev.nori.music.Nori.get(this).language.words.getString(R.string.remote_this_phone), true, false, null)) +
                 choices.map { (id, name) -> route(nativeId(id), name, false, id == device.id, device.volume.takeIf { id == device.id }) })
             val made = sessionInfo(device)
             if (session == null) notifySessionCreated(REQUEST_ID_NONE, made) else notifySessionUpdated(made)

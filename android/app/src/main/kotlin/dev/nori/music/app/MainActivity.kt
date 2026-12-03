@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
             // configuration is made from, so the layout follows the phone as well as the language.
             val config = androidx.compose.ui.platform.LocalConfiguration.current
             val localized = androidx.compose.runtime.remember(prefs.language, config) {
-                dev.nori.music.app.ui.Say.localizedContext(this, config, prefs.language).also {
+                dev.nori.music.AppLanguage.localized(this, config, prefs.language).also {
                     dev.nori.music.app.ui.Say.use(it.resources)
                     dev.nori.music.net.Failures.use(it.resources)
                 }
@@ -155,6 +155,9 @@ class MainActivity : ComponentActivity() {
         else -> null
     }
 
+    /** The app in front follows the network, so its requests go over the one in use without asking per request (see Http.watch). */
+    private val inFront = object : dev.nori.music.net.NetworkWatch.Follower<android.net.Network, android.net.NetworkCapabilities> {}
+
     override fun onStart() {
         // Before the screen draws again: the song may have changed while it was away (see catchUp), and the
         // first frame is to show the song playing now. Until that frame is out, Android shows the last one
@@ -164,6 +167,7 @@ class MainActivity : ComponentActivity() {
         Nori.get(this).updates.resumed()
         super.onStart()
         Nori.get(this).remotes.appShown(true)
+        Nori.get(this).http.watch.follow(inFront)
         // A profile that did not open is tried again: what kept it from opening may have cleared meanwhile.
         Nori.get(this).retryOpen()
         Nori.get(this).rescan()
@@ -217,6 +221,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         started = false
         Nori.get(this).remotes.appShown(false)
+        Nori.get(this).http.watch.leave(inFront)
         lifecycleScope.launch { dev.nori.music.logged("plugins: app hidden") { Nori.get(this@MainActivity).plugins.appShown(false) } }
         // The service keeps playing on its own; holding a controller while hidden would only keep callbacks flowing.
         Nori.get(this).player.disconnect()

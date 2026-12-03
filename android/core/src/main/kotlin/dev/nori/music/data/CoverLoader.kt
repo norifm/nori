@@ -203,35 +203,47 @@ class CoverLoader private constructor(context: Context) {
 
     /** Views that gave up on their cover for want of the network, each asked again once it comes back. Main thread. */
     private val backs = LinkedHashSet<Back>()
-    private var watching = false
+    private var callback: android.net.ConnectivityManager.NetworkCallback? = null
+    /** The network the views were last asked again on: registering reports it at once, which is no news. */
+    private var askedOn: android.net.Network? = null
 
     private class Back(val run: () -> Unit)
 
     /**
      * Runs [run] on the main thread the next time the phone's network comes up, for a view that settled
-     * on its placeholder for want of the network. Returns what takes it back. The network is watched from
-     * the first such view on; a callback only, nothing polls. Main thread.
+     * on its placeholder for want of the network. Returns what takes it back. The network is watched only
+     * while a view waits; a callback only, nothing polls. Main thread.
      */
     fun whenBack(run: () -> Unit): () -> Unit {
         val b = Back(run)
         backs += b
-        if (!watching) {
-            watching = true
+        if (callback == null) {
             val connectivity = app.getSystemService(android.net.ConnectivityManager::class.java)
             // Registering calls onAvailable at once for a network already up; views that failed with the
             // network up are then asked again once, which a server's hiccup deserves anyway.
-            runCatching {
-                connectivity?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
-                    // On the main thread (the handler below).
-                    override fun onAvailable(network: android.net.Network) {
-                        val due = backs.toList()
-                        backs.clear()
-                        due.forEach { it.run() }
-                    }
-                }, main)
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                // On the main thread (the handler below).
+                override fun onAvailable(network: android.net.Network) {
+                    if (callback !== this || network == askedOn) return
+                    askedOn = network
+                    val due = backs.toList()
+                    backs.clear()
+                    unwatch()
+                    due.forEach { it.run() }
+                }
             }
+            runCatching { connectivity?.registerDefaultNetworkCallback(cb, main) }.onSuccess { callback = cb }
         }
-        return { backs.remove(b) }
+        return {
+            backs.remove(b)
+            if (backs.isEmpty()) unwatch()
+        }
+    }
+
+    private fun unwatch() {
+        val cb = callback ?: return
+        callback = null
+        runCatching { app.getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
     }
 
     /** Deletes the covers on the disk; they are fetched again as they are shown. Off the main thread. */

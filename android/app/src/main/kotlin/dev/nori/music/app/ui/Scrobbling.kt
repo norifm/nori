@@ -52,7 +52,8 @@ import dev.nori.music.ffi.settings.ScrobblerKind
 fun ScrobblingPart(vm: SettingsViewModel, profile: SavedServer) {
     var adding by remember { mutableStateOf(false) }
     // The profile's rules, read off the UI thread: a plugin's provider is asked.
-    val itself by produceState(false, profile.id, profile.kind) { value = withContext(Dispatchers.IO) { vm.scrobblesItself(profile) } }
+    val reported by vm.reportedRules.collectAsStateWithLifecycle()
+    val itself by produceState(false, profile.id, profile.kind, reported) { value = withContext(Dispatchers.IO) { vm.scrobblesItself(profile) } }
     GroupLabel(say.scrobbling)
     GroupCard {
         if (itself) {

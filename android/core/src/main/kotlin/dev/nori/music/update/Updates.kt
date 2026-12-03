@@ -366,7 +366,7 @@ class Updates(private val context: Context, private val http: () -> Http, privat
             if (!fresh) return
             val nm = NotificationManagerCompat.from(context)
             if (!nm.areNotificationsEnabled()) return
-            val res = context.resources
+            val res = dev.nori.music.Nori.get(context).language.words
             nm.createNotificationChannel(NotificationChannelCompat.Builder(UPDATED_CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName(res.getString(R.string.updated_channel)).build())
             val open = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
             val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()

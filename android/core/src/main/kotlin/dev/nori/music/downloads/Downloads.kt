@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
-import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.os.Handler
@@ -123,6 +122,8 @@ class DownloadSourceUnavailable : Exception()
 @UnstableApi
 class Downloads(
     private val context: Context,
+    /** The words of its notifications, in the app's language. */
+    private val language: dev.nori.music.AppLanguage,
     private val coreOf: () -> Core,
     private val clientOf: () -> Client,
     /** The core when the profile is open, else null: what the main thread asks ([dev.nori.music.Nori.coreNow]). */
@@ -130,6 +131,8 @@ class Downloads(
     private val analyses: () -> Long,
     lazySources: Lazy<MediaSources>,
     private val settings: Settings,
+    /** The process's watch on the default network ([dev.nori.music.net.Http.watch]). */
+    private val watch: () -> dev.nori.music.net.NetworkWatch<Network, android.net.NetworkCapabilities>,
 ) {
     private val core get() = coreOf()
     /** Follows the core's processing marks ([watchMarks]). */
@@ -161,24 +164,50 @@ class Downloads(
      * home network with only the music server never is. A download needs only the server, as streaming
      * does: the requirement stands only while there is no network at all, so media3 still waits then (its
      * service staying, its notification saying so) and starts on any network. The default network is the
-     * one requests go through; registering reports the one already up at once.
+     * one requests go through; following it reports the one already up at once.
      */
-    private fun waitOnlyWithoutNetwork(manager: DownloadManager) {
+    private val network = object : dev.nori.music.net.NetworkWatch.Follower<Network, android.net.NetworkCapabilities> {
         var current: Network? = null
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
+
+        override fun available(network: Network) {
+            main.post {
+                if (following != true) return@post
                 current = network
                 manager.requirements = Requirements(0)
             }
+        }
 
-            override fun onLost(network: Network) {
-                if (network != current) return
+        override fun lost(network: Network) {
+            main.post {
+                if (following != true || network != current) return@post
                 current = null
                 manager.requirements = Requirements(Requirements.NETWORK)
             }
         }
-        runCatching { context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb, main) }
-            .onFailure { Log.w(TAG, "downloads wait for a validated network: could not watch the network", it) }
+    }
+
+    /** Whether [network] follows the network now; null until the manager first says what it holds. Main thread. */
+    private var following: Boolean? = null
+
+    /** The downloads that need the network, from the moment each is added. Main thread. */
+    private val needs = NetworkNeed()
+
+    /**
+     * The network is followed only while a download waits or runs, or was just added. Otherwise nothing
+     * waits for it, and the requirement is left off, so media3 holds no watch of its own either. Main thread.
+     */
+    private fun followWhileBusy(m: DownloadManager) {
+        val busy = needs.busy(m.currentDownloads.map { it.state })
+        if (busy == following) return
+        following = busy
+        if (busy) {
+            m.requirements = Requirements(Requirements.NETWORK)
+            watch().follow(network)
+        } else {
+            watch().leave(network)
+            network.current = null
+            m.requirements = Requirements(0)
+        }
     }
 
     val manager: DownloadManager by lazy {
@@ -203,21 +232,25 @@ class Downloads(
             // The queue runs in the order songs were asked for, this many at a time; a failure or a
             // cancel frees its slot for the next in line. DownloadWorker keeps it in step with the setting.
             maxParallelDownloads = parallel()
-            waitOnlyWithoutNetwork(this)
             addListener(object : DownloadManager.Listener {
                 // The queue as media3 restored it from its index: the downloads a force stop interrupted
                 // start again from where their bytes end, and the batch counts them from here.
                 override fun onInitialized(m: DownloadManager) {
                     for (d in m.currentDownloads) follow(d, d.request.key ?: continue)
+                    followWhileBusy(m)
                 }
 
                 override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) {
+                    needs.said(d.request.id)
+                    followWhileBusy(m)
                     val id = d.request.key ?: return
                     follow(d, id, e?.let(::downloadFailure))
                     if (d.state == Download.STATE_COMPLETED) settle(id, true)
                 }
 
                 override fun onDownloadRemoved(m: DownloadManager, d: Download) {
+                    needs.said(d.request.id)
+                    followWhileBusy(m)
                     val id = d.request.key ?: return
                     val flags = DownloadsJni.removed(DownloadsJni.h, id.source, id.id)
                     progress.remove(id)
@@ -464,7 +497,7 @@ class Downloads(
             resumed = runCatching {
                 // Starting the service brings the manager and its restored queue up; the lost go straight to it.
                 DownloadService.start(context, DownloadWorker::class.java)
-                for ((_, request) in lost.getOrThrow()) manager.addDownload(request)
+                for ((_, request) in lost.getOrThrow()) add(request)
             }.onFailure { Log.w(TAG, "could not start the download service yet", it) }.isSuccess
         }
     }
@@ -595,7 +628,7 @@ class Downloads(
                     val service = Intent(context, DownloadWorker::class.java)
                     checkNotNull(context.startService(service)) { "download service not found" }
                     for ((id, request) in submissions) {
-                        manager.addDownload(request)
+                        add(request)
                         accepted++
                         unmark(listOf(id))
                     }
@@ -681,7 +714,7 @@ class Downloads(
                 // Nothing left: the service is on its way out, and the batch's own summary (its own id,
                 // so stopping the service does not take it) says how it went. No bar here.
                 .setSmallIcon(R.drawable.ic_stat_done)
-                .setContentTitle(context.getString(R.string.notice_complete))
+                .setContentTitle(language.words.getString(R.string.notice_complete))
                 .setContentIntent(openDownloads(context))
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
@@ -691,7 +724,7 @@ class Downloads(
         }
         val (current, album, artist, cover) = (DownloadsJni.noticeFacts(DownloadsJni.h, noticeFacts) ?: "\n\n\n").split('\n', limit = 4)
         val kind = NoticeKind.entries[noticeFacts[0].toInt()]
-        val res = context.resources
+        val res = language.words
         val words = noticeWords(res, kind, current, album, artist, noticeFacts)
         val permille = noticeFacts[3].toInt()
         val picture = cover(cover)
@@ -756,7 +789,7 @@ class Downloads(
     }
 
     /** "42 %": the bar's share as the status bar's chip says it. */
-    private fun percent(permille: Int) = context.getString(R.string.notice_chip_percent, permille / 10)
+    private fun percent(permille: Int) = language.words.getString(R.string.notice_chip_percent, permille / 10)
 
     /** A notification of work under way: [icon] in the status bar, [words], and the [picture] of what it works on. */
     private fun working(context: Context, icon: Int, words: NoticeWords, picture: android.graphics.Bitmap?) =
@@ -831,7 +864,7 @@ class Downloads(
             if (wasWorking) nm.cancel(DOWNLOAD_RESULT_NOTIFICATION)
             return
         }
-        val res = context.resources
+        val res = language.words
         val (done, failedCount) = facts[2] to facts[3]
         val failed = failedCount > 0
         val title = when (SummaryTitle.entries[facts[0]]) {
@@ -863,7 +896,7 @@ class Downloads(
      * now on, shown under [id] at [now].
      */
     private fun workingNotification(p: dev.nori.music.ffi.transfers.Processing, id: Int, now: Long): Notification {
-        val res = context.resources
+        val res = language.words
         val title = when {
             p.lyrics > 0 -> res.getQuantityString(R.plurals.summary_finding_lyrics, p.lyrics, p.lyrics)
             p.analysing > 0 -> res.getQuantityString(R.plurals.summary_analysing, p.analysing, p.analysing)
@@ -1121,6 +1154,7 @@ const val DOWNLOAD_RESULT_NOTIFICATION = 2002
 
 @UnstableApi
 class DownloadWorker : DownloadService(DOWNLOAD_NOTIFICATION, 1000L, CHANNEL, androidx.media3.exoplayer.R.string.exo_download_notification_channel_name, 0) {
+    override fun attachBaseContext(base: Context) = super.attachBaseContext(Nori.get(base).language.around(base))
     override fun getDownloadManager(): DownloadManager = Nori.get(this).downloads.manager
     override fun getScheduler(): Scheduler? = null
 

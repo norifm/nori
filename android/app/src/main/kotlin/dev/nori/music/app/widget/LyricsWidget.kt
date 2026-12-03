@@ -165,7 +165,7 @@ internal object LyricsLine {
         val p = Widgets.now(context)
         val l = (now as? LyricsNow.Shown)?.pick?.lyrics
         val looked = now !is LyricsNow.Looking
-        if (p.song == null) return Words(context.getString(R.string.nothing_playing), "", true, null)
+        if (p.song == null) return Words(dev.nori.music.Nori.get(context).language.words.getString(R.string.nothing_playing), "", true, null)
         val shown = l?.let { widgetLines(it, p.positionNow(), p.speed) }
         if (l == null || shown == null) return Words(if (looked) say.lyricsMissing(now is LyricsNow.Failed) else NOTE, "", looked, null)
         val said = { i: UInt? -> i?.let { l.lines[it.toInt()].text }.orEmpty() }
@@ -229,7 +229,7 @@ internal object LyricsLine {
             if (short) v.setViewPadding(R.id.widget_open, (16 * density).toInt(), (10 * density).toInt(), (16 * density).toInt(), (10 * density).toInt())
             val thumb = Widgets.px(context, 30f)
             v.setImageViewBitmap(R.id.widget_cover, Painter.cover(context, Widgets.picture(context, p.cover, thumb), thumb, thumb, 6 * density, look))
-            v.setTextViewText(R.id.widget_title, listOfNotNull(p.title, p.artist?.takeIf { it.isNotEmpty() }).joinToString(" · ").ifEmpty { context.getString(R.string.lyrics) })
+            v.setTextViewText(R.id.widget_title, listOfNotNull(p.title, p.artist?.takeIf { it.isNotEmpty() }).joinToString(" · ").ifEmpty { dev.nori.music.Nori.get(context).language.words.getString(R.string.lyrics) })
             v.setTextColor(R.id.widget_title, look[CoverLook.ON_VARIANT])
             val w = write(context, v, look)
             v.setOnClickPendingIntent(R.id.widget_open, Widgets.open(context, if (p.song == null) null else "lyrics"))

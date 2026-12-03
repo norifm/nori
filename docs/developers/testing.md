@@ -399,6 +399,23 @@ app's listener, then restores adb's previous state.
   `"car legacy <id>"` asks for a folder as a car asks, whole through the platform's browser, and logs
   how many rows came and their size: media3 sends a car at most 256 KiB of rows.
   Check Android Auto itself on a phone with the Desktop Head Unit.
+- **The app's language.** Pick a language in Settings that the phone doesn't use. The screens, the
+  playback and download notifications (with their buttons), the car's rows and errors, the widgets and
+  the route picker's "This phone" use the picked language. A JVM test can't read Android's localized
+  resources.
+- **A screen made anew.** With Developer options → Don't keep activities on, leave the app at a system
+  picker or permission dialog and come back. In the login form, open the certificate picker: what was
+  typed, the open sheet and the form's dialog are as they were left, and the certificate password field
+  is empty. In the local files flow, allow the music permission: the flow goes on. A certificate import
+  doesn't freeze the screen. Saved state and the activity's results are Android's.
+- **A start from outside after a failed open.** Make the profile's open fail (`files/fail-open` in a
+  debug build), then remove the file. A headset's play key, the car's browser and the system's resume
+  each open the profile with no Try Again. Which entry asks the core is wiring in the service; opening
+  again is tested in Rust.
+- **No network watch while idle.** With the screen off and nothing playing or downloading,
+  `adb shell dumpsys connectivity | grep -A3 dev.nori` lists no network request for the app. While a
+  song plays, or a download waits, it lists one. That the watch registers only while something follows
+  it is `NetworkWatchTest`'s.
 - **A TV.** Use an Android TV emulator (a `tv` system image, 1080p). The key events 19 to 23 (up,
   down, left, right, center) walk the remote's focus: `adb shell input keyevent 19`. Leaving a text field
   with the D-pad needs a real remote.
