@@ -174,6 +174,26 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
     val streamFactory = Call.Factory { checkNetwork(); (members.of(it.url)?.stream ?: stream).newCall(it) }
 
     /**
+     * The calls of a download saved by profile [owner] (the core's `download_owner`): through that profile's own
+     * clients, its proxy and TLS, while it is the profile in use or a member of the group in use. Any other
+     * profile's download makes no request ([ProfileNotInUse]): it waits for its profile. A download named before
+     * 1.3 ([owner] null) names no profile and goes as a stream does.
+     */
+    fun downloadCalls(owner: String?): Call.Factory =
+        if (owner == null) streamFactory else Call.Factory { (downloadClient(owner) ?: notInUse).newCall(it) }
+
+    private fun downloadClient(owner: String): OkHttpClient? = synchronized(this) {
+        if (hosts.profile?.id == owner) stream else members.of(owner)?.stream
+    }
+
+    /** A request of a profile not in use, refused before it connects. */
+    class ProfileNotInUse : IOException("the download's profile is not in use")
+
+    private val notInUse by lazy {
+        OkHttpClient.Builder().dispatcher(streamDispatcher).connectionPool(pool).addInterceptor { throw ProfileNotInUse() }.build()
+    }
+
+    /**
      * Asked once per track, when its quality is chosen. A registered network callback would be woken
      * for every signal-strength change for as long as the process lives; this costs one binder call.
      */

@@ -173,6 +173,9 @@ class MediaSources(context: Context, private val clientOf: () -> Client, private
 
     val audioNetwork: DataSource.Factory = audioSource(http.streamFactory)
 
+    /** The network for a download saved by profile [owner]: its own connections only ([Http.downloadCalls]). */
+    fun downloadNetwork(owner: String?): DataSource.Factory = audioSource(http.downloadCalls(owner))
+
     /** The rolling cache over the network. */
     val streamCached: CacheDataSource.Factory = CacheDataSource.Factory().setCache(streamCache).setUpstreamDataSourceFactory(audioNetwork)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)

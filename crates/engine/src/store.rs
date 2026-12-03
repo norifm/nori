@@ -105,6 +105,19 @@ fn file_name(key: &str) -> String {
     out
 }
 
+/// Whether `entry` is a part of the download whose file is `file`: `<file>.<quality>.part`, or `<file>.part`
+/// from before qualities were kept apart.
+fn part_of(file: &str, entry: &str) -> bool {
+    entry.strip_suffix(PART).and_then(|n| n.strip_prefix(file)).is_some_and(|q| q.is_empty() || q.strip_prefix('.').is_some_and(|q| !q.contains('.')))
+}
+
+/// The right to write the download saved under `name` in the store at `dir` ([`Store::download_writing`]).
+fn writing(dir: &Path, name: &str) -> io::Result<File> {
+    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCKS).join(file_name(name)))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// The key of an entry's file name; None for anything else.
 fn key_of(name: &str) -> Option<String> {
     if name.ends_with(PART) {
@@ -221,8 +234,7 @@ impl Store {
     pub fn download_part(&self, name: &str, quality: &str) -> PathBuf {
         let name = file_name(name);
         let part = format!("{name}.{}{PART}", file_name(quality));
-        // Another quality's: `<name>.<quality>.part`, or `<name>.part` from before qualities were kept apart.
-        let other = |n: &str| n != part && n.strip_suffix(PART).and_then(|n| n.strip_prefix(name.as_str())).is_some_and(|q| q.is_empty() || q.strip_prefix('.').is_some_and(|q| !q.contains('.')));
+        let other = |n: &str| n != part && part_of(&name, n);
         for e in fs::read_dir(self.dir.join(DOWNLOADS)).into_iter().flatten().flatten() {
             if e.file_name().to_str().is_some_and(other) {
                 let _ = fs::remove_file(e.path());
@@ -236,9 +248,24 @@ impl Store {
     /// another writes it. The lock goes with the process that held it; its empty file stays, read by
     /// nothing else.
     pub fn download_writing(&self, name: &str) -> io::Result<File> {
-        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.dir.join(LOCKS).join(file_name(name)))?;
-        lock.lock()?;
-        Ok(lock)
+        writing(&self.dir, name)
+    }
+
+    /// Deletes the downloads saved under `names` in the store at `dir`, whole and in part, each once its
+    /// writer is done ([`Store::download_writing`]): a removed profile's (nori-transfers' `profile_forget`).
+    /// Opens no store, so one open on `dir` keeps its stream cache.
+    pub fn remove_downloads(dir: &Path, names: &[String]) -> io::Result<()> {
+        let downloads = dir.join(DOWNLOADS);
+        let Ok(entries) = fs::read_dir(&downloads) else { return Ok(()) };
+        let saved: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        for name in names {
+            let file = file_name(name);
+            let _writing = writing(dir, name)?;
+            for n in saved.iter().filter(|n| **n == file || part_of(&file, n)) {
+                fs::remove_file(downloads.join(n))?;
+            }
+        }
+        Ok(())
     }
 
     /// The finished download saved under `name`, if present.

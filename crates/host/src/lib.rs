@@ -253,6 +253,19 @@ pub fn member_removed(settings: &Settings, id: &str, member: &str) {
     profile_look(settings, id, |p| *p = nori_core::settings::group_member_removed(std::mem::take(p), member.to_string()));
 }
 
+/// Where a session keeps its songs, streamed and downloaded ([`nori_engine::Store`]).
+pub fn music_dir(data: &Path) -> std::path::PathBuf {
+    data.join("music")
+}
+
+/// Forgets removed profile `id`: its rows in the database and its downloads' files (nori-transfers'
+/// `profile_forget`). Slow (a library is many rows, and a download being written is waited for): callers
+/// run it on a thread of its own.
+pub fn forget_profile(data: &Path, id: &str) -> Result<(), String> {
+    let names = nori_core::transfers::profile_forget(db_path(data), id.to_string()).map_err(|e| format!("the database: {e}"))?;
+    nori_engine::Store::remove_downloads(&music_dir(data), &names).map_err(|e| format!("the downloads: {e}"))
+}
+
 /// Runs `f` on a named thread.
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name(name.into()).spawn(f);
@@ -488,6 +501,29 @@ mod tests {
         let servers = settings.current().unwrap().servers;
         assert_eq!(servers[0].scrobblers, [SavedScrobbler { on: false, ..account("x") }]);
         assert!(servers[1].scrobblers.is_empty());
+    }
+
+    /// A removed profile's downloads go with its rows, whole and in part; another profile's (a group's
+    /// other member's) stay.
+    #[test]
+    fn a_removed_profiles_downloads_go_with_its_rows() {
+        let dir = nori_testdir::TempDir::new("host-forget");
+        let data = dir.path();
+        let c = nori_core::db::open(&super::db_path(data), "a").unwrap();
+        for (server, id) in [("a", "mine"), ("a", "half"), ("b", "theirs")] {
+            c.execute("INSERT INTO downloads(server, id, ts, named) VALUES(?1, ?2, 0, 1)", [server, id]).unwrap();
+        }
+        let store = nori_engine::Store::open(super::music_dir(data), 1 << 20).unwrap();
+        let name = |id: &str, server: &str| nori_core::transfers::download_name(id, server);
+        let (mine, half, theirs) = (store.download_path(&name("mine", "a")), store.download_part(&name("half", "a"), "192opus"), store.download_path(&name("theirs", "b")));
+        for f in [&mine, &half, &theirs] {
+            std::fs::write(f, [0u8; 8]).unwrap();
+        }
+        super::forget_profile(data, "a").unwrap();
+        assert!(!mine.exists() && !half.exists(), "its files went");
+        assert!(theirs.exists(), "another profile's stayed");
+        let left: i64 = c.query_row("SELECT count(*) FROM downloads WHERE server='a'", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 
     /// In a process of its own: the hook is the whole process's.

@@ -34,7 +34,8 @@ private const val HEAD = 40
 /** Below this height the header is left out and the tiles take it all. */
 private const val HEADED = 150
 
-private data class ShelfTile(val origin: PageOrigin, val name: String, val covers: List<String>, val favourites: Boolean)
+/** A shelf's tile: the page it plays, read from [source], the merged source it came from (none for the profile's own or a mix). */
+private data class ShelfTile(val origin: PageOrigin, val name: String, val covers: List<String>, val favourites: Boolean, val source: String? = null)
 
 /** The ids of a shelf's tiles, by slot. */
 private val MIX_SLOTS = intArrayOf(R.id.widget_slot0, R.id.widget_slot1, R.id.widget_slot2, R.id.widget_slot3, R.id.widget_slot4, R.id.widget_slot5)
@@ -94,7 +95,7 @@ class MixesWidget : NoriWidget() {
                 val open = nori.settings.value.loggedIn && withContext(Dispatchers.IO) { runCatching { nori.core }.isSuccess }
                 val tiles = if (!open) emptyList() else if (nori.rules.feed) {
                     runCatching { nori.library.featuredPlaylists() }.getOrDefault(emptyList()).map { p ->
-                        ShelfTile(PageOrigin(OriginKind.PLAYLIST, p.id), p.name, listOfNotNull(p.coverArt), false)
+                        ShelfTile(PageOrigin(OriginKind.PLAYLIST, p.id), p.name, listOfNotNull(p.coverArt), false, p.source)
                     }
                 } else withContext(Dispatchers.IO) {
                     val taste = nori.settings.effective.value.tasteModel
@@ -125,7 +126,7 @@ class MixesWidget : NoriWidget() {
                 shown.forEachIndexed { i, t ->
                     v.setTextViewText(MIX_NAME[i], t.name)
                     v.setImageViewResource(MIX_MARK[i], if (t.favourites) dev.nori.music.core.R.drawable.seal else R.drawable.widget_sparkle)
-                    v.setOnClickPendingIntent(MIX_SLOTS[i], Widgets.playOrOpen(context, MixesWidget::class.java, t.origin, source = null))
+                    v.setOnClickPendingIntent(MIX_SLOTS[i], Widgets.playOrOpen(context, MixesWidget::class.java, t.origin, t.source))
                 }
                 AppWidgetManager.getInstance(context).updateAppWidget(id, v)
             }

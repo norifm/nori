@@ -189,8 +189,9 @@ pub(crate) fn pick(dir: &Path, id: &str) -> Result<bool, String> {
     Ok(picked)
 }
 
-/// Forgets saved server `id`; the first one left becomes active if it was. Whether the server in use
-/// opens again: another is in use now, or the group in use lost a member (`settings::in_use_remade`).
+/// Forgets saved server `id`, and off this thread its rows and downloads (`nori_host::forget_profile`); the
+/// first one left becomes active if it was. Whether the server in use opens again: another is in use now,
+/// or the group in use lost a member (`settings::in_use_remade`).
 pub(crate) fn remove(dir: &Path, id: &str) -> Result<bool, String> {
     let mut remade = false;
     edit_servers(dir, |list| {
@@ -198,6 +199,12 @@ pub(crate) fn remove(dir: &Path, id: &str) -> Result<bool, String> {
         remade = in_use_remade(list, left.clone());
         left
     })?;
+    let (data, server) = (dir.to_path_buf(), id.to_string());
+    nori_host::spawn("nori-forget", move || {
+        if let Err(e) = nori_host::forget_profile(&data, &server) {
+            nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
+        }
+    });
     Ok(remade)
 }
 

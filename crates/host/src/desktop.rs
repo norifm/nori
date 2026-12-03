@@ -178,9 +178,11 @@ impl Root {
         (prefs.servers, prefs.active_server_id) = (left.servers, left.active_server_id);
         let next = prefs.active_server().cloned();
         settings.put(prefs);
-        let (db, server) = (crate::db_path(&self.data), id.to_string());
+        let (data, server) = (self.data.clone(), id.to_string());
         crate::spawn("nori-forget", move || {
-            let _ = nori_core::db::db_forget_server(db, server);
+            if let Err(e) = crate::forget_profile(&data, &server) {
+                nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
+            }
         });
         match next {
             _ if !remade => ProfileRemoved::Elsewhere,

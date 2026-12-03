@@ -320,22 +320,14 @@ fun DownloadsScreen(actions: ActionsViewModel) {
                     }
                 }
             }
-            // A row is keyed by its song alone (so it moves between sections), so a song may be shown once:
-            // in the first section that lists it. A song still processing can be listed as downloading and as
-            // finished for a moment, and a key used twice brings the screen down.
-            val shown = HashSet<String>()
-            val once = { list: List<Song> -> list.filter { shown.add(it.id) } }
-            val active = once(s.active)
-            val queued = once(s.queued)
-            val failed = once(s.failed)
-            val finished = once(s.finished)
-            section("active", say.downloading, active, DownloadPhase.DOWNLOADING)
-            section("queued", say.waiting, queued, DownloadPhase.QUEUED)
+            // A row is keyed by its song alone (so it moves between sections); the core lists each song once.
+            section("active", say.downloading, s.active, DownloadPhase.DOWNLOADING)
+            section("queued", say.waiting, s.queued, DownloadPhase.QUEUED)
             section(
-                "failed", say.failed, failed, DownloadPhase.FAILED,
+                "failed", say.failed, s.failed, DownloadPhase.FAILED,
                 action = { Text(say.retryAll, Modifier.clip8().clickable { actions.retryDownloads(s.failed) }.padding(8.dp), style = MaterialTheme.typography.labelLarge) },
             )
-            section("finished", say.finished, finished, DownloadPhase.DONE)
+            section("finished", say.finished, s.finished, DownloadPhase.DONE)
             if (s.active.isEmpty() && s.queued.isEmpty() && s.failed.isEmpty() && s.finished.isEmpty()) item(key = "empty", contentType = "empty") {
                 Column(
                     Modifier.fillMaxWidth().then(itemMotion()).padding(horizontal = Space.gutter * 2, vertical = 96.dp),

@@ -489,7 +489,7 @@ impl Session {
         let level = o.volume;
         let output = o.output;
         let store = match o.keeps_music {
-            true => Some(Store::open(o.data.join("music"), prefs.cache_mb.max(0) as u64 * 1024 * 1024).map_err(|e| format!("the music directory: {e}"))?),
+            true => Some(Store::open(crate::music_dir(o.data), prefs.cache_mb.max(0) as u64 * 1024 * 1024).map_err(|e| format!("the music directory: {e}"))?),
             false => None,
         };
         let bytes: Arc<dyn ByteSource> = Arc::new(Audio::new(o.http.clone(), o.offline));
