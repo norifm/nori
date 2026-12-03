@@ -127,22 +127,24 @@ impl Controls {
         c.len() != had
     }
 
-    /// Starts offering `device`, unless an offer or a retry timer is already under way.
+    /// Starts offering `device`, unless a plugin controls it or an offer or a retry timer is already
+    /// under way.
     fn start_offer(&self, device: &str) -> bool {
         let mut map = self.attempts.lock().expect("not poisoned");
         let a = map.entry(device.to_string()).or_default();
-        if a.offering || a.waiting {
+        if a.offering || a.waiting || self.of(device).is_some() {
             return false;
         }
         a.offering = true;
         true
     }
 
-    /// Claims the scheduled retry for `device` if `schedule` is still current and waiting.
+    /// Claims the scheduled retry for `device` if `schedule` is still current and waiting, and no plugin
+    /// controls it.
     fn retry_due(&self, device: &str, schedule: u64) -> bool {
         let mut map = self.attempts.lock().expect("not poisoned");
         let Some(a) = map.get_mut(device) else { return false };
-        if a.schedule != schedule || !a.waiting || a.offering {
+        if a.schedule != schedule || !a.waiting || a.offering || self.of(device).is_some() {
             return false;
         }
         a.waiting = false;
@@ -253,16 +255,22 @@ impl Controls {
         self.lock().iter().find(|c| c.device.id == device).map(|c| c.plugin.clone())
     }
 
-    /// `plugin` controls `device`, unless another already does; whether it does now.
+    /// `plugin` controls `device`, unless another already does; whether it does now. Its offer ends in
+    /// the same step, so no other offer starts between.
     fn take(&self, device: &BtDevice, plugin: &str, now_us: i64) -> bool {
+        let mut map = self.attempts.lock().expect("not poisoned");
         let mut c = self.lock();
-        match c.iter().find(|c| c.device.id == device.id) {
+        let taken = match c.iter().find(|c| c.device.id == device.id) {
             Some(c) => c.plugin == plugin,
             None => {
                 c.push(Control { device: device.clone(), plugin: plugin.into(), reported: Reported::default(), taken_us: now_us });
                 true
             }
+        };
+        if let Some(a) = map.get_mut(&device.id) {
+            a.offering = false;
         }
+        taken
     }
 
     /// What `plugin` reported of `device`; whether that changed what is shown.
@@ -352,10 +360,10 @@ impl Around {
                 self.ask(rest, device);
                 return handles.map(|_| ());
             }
-            self.controls.finish_offer(&device.id);
             self.controls.fresh_tries(&device.id);
             // It went, or its plugin was turned off, while the plugin was answering.
             if !self.me.upgrade().is_some_and(|me| me.may_control(&id, &device.id)) {
+                self.controls.finish_offer(&device.id);
                 return p.nori_plugin_device_control().call_gone(s, &device.id);
             }
             let now_us = self.me.upgrade().map_or(0, |me| me.tasks().now_us());
@@ -433,17 +441,13 @@ impl Plugins {
 
     /// Offers `device` to the plugins that may control it, unless one does or an offer or retry is already under way.
     fn offer(&self, device: BtDevice) {
-        if self.controls.of(&device.id).is_some() || !self.controls.start_offer(&device.id) {
-            return;
+        if self.controls.start_offer(&device.id) {
+            self.offer_now(device);
         }
-        self.offer_now(device);
     }
 
     /// Offers `device` when its scheduled retry timer fires, if that schedule is still current.
     fn retry_offer(&self, id: &str, schedule: u64) {
-        if self.controls.of(id).is_some() {
-            return;
-        }
         let Some(device) = self.radio.connected().into_iter().find(|d| d.id == id) else {
             return;
         };
@@ -824,6 +828,20 @@ mod tests {
         ] {
             assert_eq!(battery.level(), level, "{battery:?}");
         }
+    }
+
+    #[test]
+    fn a_device_controlled_is_not_offered_until_let_go() {
+        let c = Controls::default();
+        let d = BtDevice { id: "a".into(), name: "WH".into(), services: Vec::new(), vendor: None, product: None };
+        assert!(c.take(&d, "one", 0));
+        assert!(!c.start_offer("a"), "controlled");
+        assert!(c.let_go("one"));
+        assert!(c.start_offer("a"));
+        assert!(!c.start_offer("a"), "an offer is under way");
+        assert!(c.take(&d, "one", 0));
+        assert!(c.let_go("one"));
+        assert!(c.start_offer("a"), "taking it ended its offer");
     }
 
     #[test]
