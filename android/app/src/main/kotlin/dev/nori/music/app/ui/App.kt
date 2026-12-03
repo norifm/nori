@@ -375,8 +375,15 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         var menuPage by remember { mutableStateOf<dev.nori.music.ffi.model.PageOrigin?>(null) }
         var menuEdits by remember { mutableStateOf<dev.nori.music.app.vm.RowEdits?>(null) }
         var devicesOpen by remember { mutableStateOf(false) }
-        // Said on the profile the phone went back to: the guest's page is fading out by then.
-        if (!guest) LaunchedEffect(Unit) { remote.ended.collect { snackbar.showSnackbar(say.jamEnded(it), withDismissAction = true) } }
+        // Said on the profile the phone went back to: the guest's page is fading out by then. Taken only
+        // while this activity is started: an invite opened from another app's task left a second one
+        // stopped behind it, and that one would take the note and show it unseen.
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+        if (!guest) LaunchedEffect(Unit) {
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                remote.ended.collect { snackbar.showSnackbar(say.jamEnded(it), withDismissAction = true) }
+            }
+        }
         LaunchedEffect(Unit) {
             // Latest, not in turn: showing a message suspends until it goes away, so a plain collect
             // could not even see the next one until the last had sat out its four seconds - a quick
@@ -512,7 +519,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 val window = (barsView.context as? android.app.Activity)?.window ?: return@LaunchedEffect
                 bars.applyTo(window, barsView)
             }
-            val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
             // Read only where the layer and the dimming draw, so a move or a dim redraws and recomposes nothing.
             var drift by remember { mutableStateOf<dev.nori.music.ffi.look.Drift?>(null) }
             LaunchedEffect(protecting) {
