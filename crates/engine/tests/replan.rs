@@ -231,6 +231,24 @@ fn the_status_shows_the_mix_out() {
     }
 }
 
+/// Paused with a mix planned out of the song, another song chosen while paused shows no mix out: the
+/// mark was the first song's.
+#[test]
+fn a_song_chosen_while_paused_shows_no_mix_out() {
+    let rig = Rig::new("replan-parked", &["p1", "p2", "p3"], false);
+    rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
+    assert!(rig.until(SECS as u64, |r| r.engine.status().index == Some(0) && r.engine.status().mix_out.is_some()), "the mix out of p1 shows: {:?}", rig.engine.status());
+    rig.engine.pause_now();
+    assert!(rig.until(10, |r| r.engine.status().state == nori_engine::State::Paused), "{:?}", rig.engine.status());
+    rig.engine.go_to(1, 0);
+    assert!(rig.until(10, |r| r.engine.status().id == Some(ItemKey::own("p2"))), "p2 is chosen: {:?}", rig.engine.status());
+    rig.time.run(Duration::from_millis(500));
+    let s = rig.engine.status();
+    assert_eq!((s.index, s.mix_out), (Some(1), None), "{s:?}");
+    let mix_outs = rig.mix_outs.lock().unwrap().clone();
+    assert_eq!(mix_outs.last(), Some(&None), "said as it went: {mix_outs:?}");
+}
+
 /// A queue handed over in the middle of a mix: the song mixed out of starts where its ending was, and the
 /// rest of the transition plays by the plan it came with, although nothing here would mix.
 #[test]

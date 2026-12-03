@@ -27,6 +27,8 @@ struct State {
     /// The engine sleeps (until `deadline_ns`, if any).
     parked: bool,
     deadline_ns: Option<i64>,
+    /// The engine's timer fires no sooner ([`Virtual::cpu_asleep_until`]).
+    cpu_wakes_ns: i64,
     /// Sleeps so far.
     sleeps: u64,
     /// Each sleep: when (ms) and for how long it asked (ms; `None` until a command).
@@ -123,7 +125,7 @@ impl Clock for Virtual {
             return;
         }
         s.parked = true;
-        s.deadline_ns = ms.map(|ms| s.now_ns.saturating_add(ms as i64 * 1_000_000));
+        s.deadline_ns = ms.map(|ms| s.now_ns.saturating_add(ms as i64 * 1_000_000).max(s.cpu_wakes_ns));
         s.sleeps += 1;
         let at = s.now_ns / 1_000_000;
         s.naps.push((at, ms));
@@ -315,6 +317,14 @@ impl Virtual {
     /// When the engine asked to be woken.
     pub fn deadline_ns(&self) -> Option<i64> {
         self.0.s.lock().deadline_ns
+    }
+
+    /// A phone's CPU sleeps until `ns`: the engine's timer fires no sooner, its other wakes (the
+    /// platform's asks, a loader) still come.
+    pub fn cpu_asleep_until(&self, ns: i64) {
+        let mut s = self.0.s.lock();
+        s.cpu_wakes_ns = ns;
+        s.deadline_ns = s.deadline_ns.map(|d| d.max(ns));
     }
 
     /// Advances to `ns`, waking the engine if its timer ran out.

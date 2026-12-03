@@ -901,7 +901,23 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if from_silence {
             let period = self.current.and_then(|i| self.periods.iter().rev().find(|p| p.index == i)).or(self.periods.first());
             self.resumed_at = self.position_us.zip(period).map(|(at_us, p)| Mark { at_us, period_us: p.offset_us });
+            self.ask_again_ahead();
         }
+    }
+
+    /// The next song failed opened ahead, before a pause that may have lasted minutes: its server is asked
+    /// once more, at its turn. The song read failing itself stays failed.
+    fn ask_again_ahead(&mut self) {
+        let Player { head, tracks, queue, .. } = self;
+        let Some(read) = head.read_mut() else { return };
+        let After::Failed((n, ..)) = read.after else { return };
+        if read.reader.r.error().is_some() {
+            return;
+        }
+        read.after = match tracks.open(&queue.read(|q| q.ids()[n].clone()), 0, Patience::Short) {
+            Ok(r) => After::Opened { index: n, r, waited: false },
+            Err((kind, why)) => After::Failed((n, kind, why)),
+        };
     }
 
     /// Updates the clock for commands between render turns.

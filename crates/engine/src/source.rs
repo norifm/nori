@@ -667,8 +667,8 @@ enum Outcome {
     Fetching,
     /// Loaded to the end.
     Ended,
-    /// Given up, and why.
-    Failed(String, Failure),
+    /// Given up, why, and when.
+    Failed(String, Failure, Instant),
 }
 
 /// Whose failure a fetch given up was.
@@ -758,7 +758,7 @@ impl State {
 
     fn error(&self) -> Option<&str> {
         match &self.outcome {
-            Outcome::Failed(why, _) => Some(why),
+            Outcome::Failed(why, ..) => Some(why),
             _ => None,
         }
     }
@@ -1460,13 +1460,22 @@ impl Loader {
     /// What stopped the loader, with the diagnostic it recorded.
     pub(crate) fn playback_failure(&self) -> Option<(PlaybackError, String)> {
         let s = self.0.state.lock();
-        let Outcome::Failed(why, by) = &s.outcome else { return None };
+        let Outcome::Failed(why, by, _) = &s.outcome else { return None };
         let kind = match by {
             Failure::Network => PlaybackError::Network,
             Failure::Missing => PlaybackError::MissingFile,
             Failure::Server | Failure::Loader => PlaybackError::Source,
         };
         Some((kind, why.clone()))
+    }
+
+    /// How long ago, by its clock, it gave up.
+    pub(crate) fn failed_ago(&self) -> Option<Duration> {
+        let at = match &self.0.state.lock().outcome {
+            Outcome::Failed(_, _, at) => *at,
+            _ => return None,
+        };
+        Some(self.0.now().saturating_duration_since(at))
     }
 
     /// Whether a read would not block; if not, `engine` is woken when it would not.
@@ -1766,7 +1775,7 @@ impl Loaded {
                         OpenError::Status(_) | OpenError::Refused(_) => Failure::Server,
                         _ => Failure::Network,
                     };
-                    s.outcome = Outcome::Failed(e.to_string(), by);
+                    s.outcome = Outcome::Failed(e.to_string(), by, self.now());
                     self.wake(&mut s);
                     return None;
                 }
@@ -1817,7 +1826,7 @@ impl Loaded {
                 if stalled || !run.brought {
                     run.failures += 1;
                     if run.failures > RETRIES {
-                        s.outcome = Outcome::Failed(if stalled { OpenError::TimedOut.to_string() } else { e }, Failure::Network);
+                        s.outcome = Outcome::Failed(if stalled { OpenError::TimedOut.to_string() } else { e }, Failure::Network, self.now());
                     } else if !stalled {
                         return Some(self.resting(run.failures));
                     }
@@ -1976,7 +1985,7 @@ impl Loaded {
     fn retry_or_end(&self, failures: u32, why: String) -> bool {
         if failures > RETRIES {
             let mut s = self.state.lock();
-            s.outcome = Outcome::Failed(why, Failure::Network);
+            s.outcome = Outcome::Failed(why, Failure::Network, self.now());
             self.wake(&mut s);
             return false;
         }
@@ -1989,7 +1998,7 @@ impl Loaded {
         if s.at_end() {
             s.ended();
         } else {
-            s.outcome = Outcome::Failed(why.to_string(), Failure::Loader);
+            s.outcome = Outcome::Failed(why.to_string(), Failure::Loader, self.now());
         }
         s.restart = None;
         self.notify(&mut s);

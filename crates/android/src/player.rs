@@ -823,6 +823,10 @@ impl OffloadOutput for JavaOffload {
         self.events.wants.swap(false, Ordering::AcqRel)
     }
 
+    fn restarts_at_joins(&self) -> bool {
+        true
+    }
+
     fn presented(&mut self) -> bool {
         self.events.ended.load(Ordering::Acquire)
     }

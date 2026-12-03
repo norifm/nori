@@ -57,8 +57,8 @@ pub trait OffloadOutput: Send {
     /// Drops what was written and not played. Only while paused.
     fn flush(&mut self);
     fn set_volume(&mut self, volume: f32);
-    /// Frames presented since open or flush; None when the call failed (never 0 for a failure). May
-    /// restart from 0 at a gapless join.
+    /// Frames presented since open or flush; None when the call failed (never 0 for a failure). Restarts
+    /// from 0 at each gapless join when [`OffloadOutput::restarts_at_joins`].
     fn head(&mut self) -> Option<u64>;
     /// Frames presented now by the platform's timestamp (Android's `getTimestamp`), extrapolated while
     /// playing as media3 does; counted like [`OffloadOutput::head`]. Preferred to the play head, which
@@ -86,6 +86,11 @@ pub trait OffloadOutput: Send {
     /// output applies `level` itself where the song starts: [`OffloadOutput::set_volume`] then carries
     /// only the fades.
     fn song(&mut self, _song: &CodedSong, _id: &ItemKey, _level: f32) -> bool {
+        false
+    }
+    /// Its counts start from nought again at each gapless join (Android's offloaded track); otherwise they
+    /// run on from the open.
+    fn restarts_at_joins(&self) -> bool {
         false
     }
     /// How much faster than real time the track may present: 1 for a real device, more for a simulation.
@@ -206,13 +211,14 @@ struct Placed {
 pub enum Tail {
     /// End of the queue, or of the sleep timer's song.
     End,
-    /// This queue index from its start, which needs another track or the CPU.
-    Then(usize),
-    /// This queue index, the next song, failed for its bytes before any was written: the failure rules
-    /// decide what follows.
+    /// This queue index from its start, which needs another track or the CPU, its server waited for as
+    /// the patience says.
+    Then(usize, Patience),
+    /// This queue index, the next song, failed for its bytes before any was written, at its turn: the
+    /// failure rules decide what follows.
     Failed { index: usize, kind: PlaybackError, why: String },
-    /// The last song written was cut short where it ends, its bytes having stopped coming: the failure
-    /// rules decide what follows.
+    /// The last song written was cut short where it ends, its bytes having stopped coming or its
+    /// container failed: the failure rules decide what follows.
     Cut { kind: PlaybackError, why: String },
 }
 
@@ -249,24 +255,31 @@ enum Seen {
     /// Back twice near zero where a restart is plausible (after an end of stream or a pause): counted on
     /// from where it was.
     Restarted,
+    /// Back, on an output whose count never restarts: corrected (its device said it was behind).
+    Corrected,
 }
 
 impl Head {
     /// Takes `raw`. `join`: where a song starts that the clock allows reaching since the last reading;
     /// `restart`: the platform may have restarted its count away from a join; `jitter`: frames a reading
-    /// may step back; `clock`: where the clock puts the count; `most`: the furthest the clock allows. A
-    /// reading past `most` changes nothing: Err with where it would have put the count.
-    fn read(&mut self, raw: u64, join: Option<u64>, restart: bool, jitter: u64, clock: u64, most: u64) -> Result<(u64, Seen), u64> {
+    /// may step back; `clock`: where the clock puts the count, on an output whose count restarts at joins
+    /// (None: it runs on from the open, so a reading behind the clock only lags and one back is a
+    /// correction); `most`: the furthest the clock allows. A reading past `most` changes nothing: Err
+    /// with where it would have put the count.
+    fn read(&mut self, raw: u64, join: Option<u64>, restart: bool, jitter: u64, clock: Option<u64>, most: u64) -> Result<(u64, Seen), u64> {
         let (base, last, seen) = if raw >= self.last {
             // Read seldom (the CPU asleep through a song), a count restarted at a join can be past the
             // last reading: it restarted there when counting it from the join puts it nearer the clock.
-            match join.filter(|&j| j + raw <= most && (j + raw).abs_diff(clock) < (self.base + raw).abs_diff(clock)) {
+            // A count that never restarts and reads behind the clock only lags (the output stood still).
+            match join.zip(clock).filter(|&(j, clock)| j + raw <= most && (j + raw).abs_diff(clock) < (self.base + raw).abs_diff(clock)).map(|(j, _)| j) {
                 Some(j) => (j, raw, Seen::Joined),
                 None => (self.base, raw, Seen::Fine),
             }
         } else if self.last - raw <= jitter {
             self.lower = None;
             return Ok((self.base + self.last, Seen::Jitter(self.last - raw)));
+        } else if clock.is_none() {
+            (self.base, raw, Seen::Corrected)
         } else if let Some(start) = join {
             (start, raw, Seen::Joined)
         } else if restart && raw < self.last / 2 && self.lower.is_some_and(|l| raw >= l) {
@@ -705,6 +718,13 @@ impl Offload {
         anchor.map_or(self.t.heard_at, |(t, at)| at + ((self.now_ms - t).max(0) as u128 * self.rate() as u128 / 1000) as u64)
     }
 
+    /// When the music written so far ends, ms: by the clock while playing; paused, no sooner than what
+    /// the track holds takes from now.
+    fn written_end_ms(&self) -> i64 {
+        let left = if self.playing { self.t.written_frames as i64 - self.by_clock() as i64 } else { self.t.written_frames.saturating_sub(self.t.heard_at) as i64 };
+        self.now_ms + left * 1000 / self.rate() as i64
+    }
+
     /// The furthest the count can be by the clock: the last sensible reading moved on by the time since.
     fn most(&self) -> u64 {
         let rate = self.rate() as f64 * self.out.pace();
@@ -743,8 +763,9 @@ impl Offload {
         let counted = count.base + count.last;
         // A join the clock says may have been reached; of several, the one a count restarted there puts
         // nearest the clock.
-        let clock = self.by_clock();
-        let join = self.t.placed.iter().map(|p| p.start).filter(|&s| s > counted && s <= most).min_by_key(|&s| (s + raw).abs_diff(clock));
+        let by_clock = self.by_clock();
+        let join = self.t.placed.iter().map(|p| p.start).filter(|&s| s > counted && s <= most).min_by_key(|&s| (s + raw).abs_diff(by_clock));
+        let clock = self.out.restarts_at_joins().then_some(by_clock);
         // Away from a join, a restart is plausible only after an end of stream or a pause.
         let restart = self.t.eos_at.is_some() || self.t.resumed;
         let was = self.t.heard_at;
@@ -761,6 +782,7 @@ impl Offload {
                     Seen::Jitter(back) => self.t.jitter = (self.t.jitter.0.saturating_add(1), self.t.jitter.1.max(back)),
                     Seen::Dip => self.note_now_and_then(|| format!("the {what} read {raw} after {last}, not at a join: looked at again")),
                     Seen::Restarted => self.note_now_and_then(|| format!("the {what} counts again from nought ({raw}): the count goes on from {counted} frames")),
+                    Seen::Corrected => self.note_now_and_then(|| format!("the {what} was corrected back from {last} to {raw}")),
                     Seen::Fine | Seen::Joined => {}
                 }
                 // Held to the clock just after playing began (early timestamps read ahead).
@@ -1227,15 +1249,12 @@ impl Offload {
                 if !w.r.ready() {
                     continue;
                 }
-                // Read to its end.
-                let failed = w.r.fetch_failure();
-                let early = if failed.is_none() { w.r.error().map(|e| e.1) } else { None };
-                if let Some(why) = failed.as_ref().map(|f| &f.1).or(early.as_ref()) {
+                // Read to its end; cut short (its bytes stopped, its container failed), it fails there as
+                // on the CPU.
+                if let Some((kind, why)) = w.r.fetch_failure().or_else(|| w.r.error()) {
                     let id = self.t.placed.back().map(|p| p.id.clone()).unwrap_or_default();
                     let ms = w.frames as i64 * 1000 / self.rate() as i64;
                     self.note(format!("{id} was read to an early end at {ms} ms: {why}"));
-                }
-                if let Some((kind, why)) = failed {
                     self.close(Tail::Cut { kind, why });
                     return Ok(());
                 }
@@ -1257,9 +1276,19 @@ impl Offload {
                         self.t.waiting = true;
                         return Ok(());
                     }
-                    // Failed as it would on the CPU: asked again there, it would only fail once more.
                     if let Some((kind, why)) = r.fetch_failure() {
-                        self.close(Tail::Failed { index: n, kind, why });
+                        // Failed once the song before had played out, whenever that is seen: its turn's
+                        // answer, as the CPU would get.
+                        let failed_ms = self.now_ms - r.failed_ago().map_or(0, |d| d.as_millis() as i64);
+                        if failed_ms + END_SLACK_US / 1000 >= self.written_end_ms() {
+                            self.close(Tail::Failed { index: n, kind, why });
+                        } else {
+                            // Failed while the song before plays, perhaps minutes before its turn: asked
+                            // once more then, where failing again it counts as a song that would not play.
+                            let id = queue.read(|q| q.ids()[n].clone());
+                            self.note(format!("{id} failed opened ahead ({why}): asked again at its turn"));
+                            self.close(Tail::Then(n, Patience::Short));
+                        }
                         return Ok(());
                     }
                     r.error().is_none().then(|| r.coded().cloned()).flatten()
@@ -1270,7 +1299,7 @@ impl Offload {
             let joins = nori_player::gain::offload_allows(level) && self.open.is_some_and(|t| t.gapless && song.as_ref().is_some_and(|s| s.coded == t.coded));
             let Some(song) = song.filter(|_| joins) else {
                 // Another format or not offloadable: decided once the track plays out.
-                self.close(Tail::Then(n));
+                self.close(Tail::Then(n, Patience::Full));
                 return Ok(());
             };
             if self.t.eos != Eos::Closed {
@@ -1456,7 +1485,7 @@ impl Offload {
         let last = self.t.placed.back().map(|p| p.index).expect("a song is placed");
         let after = self.next_of(last, queue);
         let was = match &mut self.t.writer {
-            Writer::Next(n, _) | Writer::Closed(Tail::Then(n) | Tail::Failed { index: n, .. }) => Some(n),
+            Writer::Next(n, _) | Writer::Closed(Tail::Then(n, _) | Tail::Failed { index: n, .. }) => Some(n),
             _ => None,
         };
         // The same entry follows (its index may have moved).
@@ -1612,76 +1641,84 @@ mod tests {
 
     #[test]
     fn head_readings() {
-        // The clock (0 here) matters only with a join in reach and a reading on from the last.
+        // A count that restarts at joins, as Android's does; the clock (0 here) matters only with a join in
+        // reach and a reading on from the last.
         let mut h = Head::default();
         let far = u64::MAX;
-        assert_eq!(h.read(1_000, None, false, JITTER, 0, far), Ok((1_000, Seen::Fine)));
-        assert_eq!(h.read(10_990, None, false, JITTER, 0, far), Ok((10_990, Seen::Fine)));
+        assert_eq!(h.read(1_000, None, false, JITTER, Some(0), far), Ok((1_000, Seen::Fine)));
+        assert_eq!(h.read(10_990, None, false, JITTER, Some(0), far), Ok((10_990, Seen::Fine)));
         // Restarted at the join at 11 000.
-        assert_eq!(h.read(20, Some(11_000), false, JITTER, 0, far), Ok((11_020, Seen::Joined)));
-        assert_eq!(h.read(500, None, false, JITTER, 0, far), Ok((11_500, Seen::Fine)));
+        assert_eq!(h.read(20, Some(11_000), false, JITTER, Some(0), far), Ok((11_020, Seen::Joined)));
+        assert_eq!(h.read(500, None, false, JITTER, Some(0), far), Ok((11_500, Seen::Fine)));
 
         // Read again only after the join at 11 000: on from the last reading, the count restarted there
-        // (the clock at 14 000), or ran on (the clock at 3 100).
-        for (clock, read) in [(14_000, Ok((14_000, Seen::Joined))), (3_100, Ok((3_000, Seen::Fine)))] {
+        // (the clock at 14 000), or ran on (the clock at 3 100); on an output whose count never restarts,
+        // it lags the clock at 14 000 (the output stood still).
+        for (clock, read) in [(Some(14_000), Ok((14_000, Seen::Joined))), (Some(3_100), Ok((3_000, Seen::Fine))), (None, Ok((3_000, Seen::Fine)))] {
             let mut h = Head::default();
-            assert_eq!(h.read(100, None, false, JITTER, 100, far), Ok((100, Seen::Fine)));
-            assert_eq!(h.read(3_000, Some(11_000), false, JITTER, clock, far), read, "clock {clock}");
+            assert_eq!(h.read(100, None, false, JITTER, clock.map(|_| 100), far), Ok((100, Seen::Fine)));
+            assert_eq!(h.read(3_000, Some(11_000), false, JITTER, clock, far), read, "clock {clock:?}");
         }
+        // An output whose count never restarts, extrapolated ahead and corrected back past the jitter,
+        // with a join in reach (at 400 ms, 250 ms read, then 100 ms): a correction, not a join.
+        let mut h = Head::default();
+        assert_eq!(h.read(11_025, None, false, JITTER, None, far), Ok((11_025, Seen::Fine)));
+        assert_eq!(h.read(4_410, Some(17_640), true, JITTER, None, far), Ok((4_410, Seen::Corrected)));
+        assert_eq!(h.read(6_615, None, false, JITTER, None, far), Ok((6_615, Seen::Fine)));
         // Counted from the join it would pass the furthest the clock allows: run on.
         let mut h = Head::default();
-        assert_eq!(h.read(100, None, false, JITTER, 100, far), Ok((100, Seen::Fine)));
-        assert_eq!(h.read(3_000, Some(11_000), false, JITTER, 13_500, 13_900), Ok((3_000, Seen::Fine)));
+        assert_eq!(h.read(100, None, false, JITTER, Some(100), far), Ok((100, Seen::Fine)));
+        assert_eq!(h.read(3_000, Some(11_000), false, JITTER, Some(13_500), 13_900), Ok((3_000, Seen::Fine)));
 
         // Head dip away from join holds.
         let mut h = Head::default();
         let far = u64::MAX;
-        assert_eq!(h.read(44_100, None, true, JITTER, 0, far), Ok((44_100, Seen::Fine)));
+        assert_eq!(h.read(44_100, None, true, JITTER, Some(0), far), Ok((44_100, Seen::Fine)));
         // One zero reading: held, and the count continues when the next is back.
-        assert_eq!(h.read(0, None, true, JITTER, 0, far), Ok((44_100, Seen::Dip)));
-        assert_eq!(h.read(46_000, None, true, JITTER, 0, far), Ok((46_000, Seen::Fine)));
+        assert_eq!(h.read(0, None, true, JITTER, Some(0), far), Ok((44_100, Seen::Dip)));
+        assert_eq!(h.read(46_000, None, true, JITTER, Some(0), far), Ok((46_000, Seen::Fine)));
         // A real restart (standby, end of stream): taken at the second low reading.
-        assert_eq!(h.read(10, None, true, JITTER, 0, far), Ok((46_000, Seen::Dip)));
-        assert_eq!(h.read(900, None, true, JITTER, 0, far), Ok((46_900, Seen::Restarted)));
-        assert_eq!(h.read(1_900, None, true, JITTER, 0, far), Ok((47_900, Seen::Fine)));
+        assert_eq!(h.read(10, None, true, JITTER, Some(0), far), Ok((46_000, Seen::Dip)));
+        assert_eq!(h.read(900, None, true, JITTER, Some(0), far), Ok((46_900, Seen::Restarted)));
+        assert_eq!(h.read(1_900, None, true, JITTER, Some(0), far), Ok((47_900, Seen::Fine)));
 
         // Head restart only where plausible.
         let mut h = Head::default();
         let far = u64::MAX;
-        assert_eq!(h.read(441_000, None, false, JITTER, 0, far), Ok((441_000, Seen::Fine)));
+        assert_eq!(h.read(441_000, None, false, JITTER, Some(0), far), Ok((441_000, Seen::Fine)));
         // No end of stream or pause: low readings hold.
-        assert_eq!(h.read(10, None, false, JITTER, 0, far), Ok((441_000, Seen::Dip)));
-        assert_eq!(h.read(900, None, false, JITTER, 0, far), Ok((441_000, Seen::Dip)));
+        assert_eq!(h.read(10, None, false, JITTER, Some(0), far), Ok((441_000, Seen::Dip)));
+        assert_eq!(h.read(900, None, false, JITTER, Some(0), far), Ok((441_000, Seen::Dip)));
         // A drop to half way is never a restart.
-        assert_eq!(h.read(300_000, None, true, JITTER, 0, far), Ok((441_000, Seen::Dip)));
-        assert_eq!(h.read(300_100, None, true, JITTER, 0, far), Ok((441_000, Seen::Dip)));
-        assert_eq!(h.read(441_500, None, true, JITTER, 0, far), Ok((441_500, Seen::Fine)));
+        assert_eq!(h.read(300_000, None, true, JITTER, Some(0), far), Ok((441_000, Seen::Dip)));
+        assert_eq!(h.read(300_100, None, true, JITTER, Some(0), far), Ok((441_000, Seen::Dip)));
+        assert_eq!(h.read(441_500, None, true, JITTER, Some(0), far), Ok((441_500, Seen::Fine)));
 
         // Head jitter holds count.
         let mut h = Head::default();
         let far = u64::MAX;
         // A Galaxy S22's timestamp as its track starts (once misread as restarts).
-        assert_eq!(h.read(10, None, true, JITTER, 0, far), Ok((10, Seen::Fine)));
+        assert_eq!(h.read(10, None, true, JITTER, Some(0), far), Ok((10, Seen::Fine)));
         for (raw, back) in [(6, 4), (5, 5), (4, 6), (4, 6), (6, 4)] {
-            assert_eq!(h.read(raw, None, true, JITTER, 0, far), Ok((10, Seen::Jitter(back))));
+            assert_eq!(h.read(raw, None, true, JITTER, Some(0), far), Ok((10, Seen::Jitter(back))));
         }
-        assert_eq!(h.read(7_074, None, true, JITTER, 0, far), Ok((7_074, Seen::Fine)));
+        assert_eq!(h.read(7_074, None, true, JITTER, Some(0), far), Ok((7_074, Seen::Fine)));
         for raw in [7_066, 7_065, 7_067, 7_065, 7_066, 7_064] {
-            assert_eq!(h.read(raw, None, true, JITTER, 0, far).map(|r| r.0), Ok(7_074), "{raw}");
+            assert_eq!(h.read(raw, None, true, JITTER, Some(0), far).map(|r| r.0), Ok(7_074), "{raw}");
         }
         // Steps back up to 80 ms are never a join, even with one in reach.
-        assert_eq!(h.read(3_021_762, None, true, JITTER, 0, far), Ok((3_021_762, Seen::Fine)));
-        assert_eq!(h.read(3_021_759, Some(3_022_000), true, JITTER, 0, far), Ok((3_021_762, Seen::Jitter(3))));
-        assert_eq!(h.read(3_018_234, Some(3_022_000), true, JITTER, 0, far), Ok((3_021_762, Seen::Jitter(3_528))));
-        assert_eq!(h.read(3_021_800, None, true, JITTER, 0, far), Ok((3_021_800, Seen::Fine)));
+        assert_eq!(h.read(3_021_762, None, true, JITTER, Some(0), far), Ok((3_021_762, Seen::Fine)));
+        assert_eq!(h.read(3_021_759, Some(3_022_000), true, JITTER, Some(0), far), Ok((3_021_762, Seen::Jitter(3))));
+        assert_eq!(h.read(3_018_234, Some(3_022_000), true, JITTER, Some(0), far), Ok((3_021_762, Seen::Jitter(3_528))));
+        assert_eq!(h.read(3_021_800, None, true, JITTER, Some(0), far), Ok((3_021_800, Seen::Fine)));
 
         // Head ahead of clock rejected.
         let mut h = Head::default();
-        assert_eq!(h.read(1_000, None, false, JITTER, 0, 50_000), Ok((1_000, Seen::Fine)));
-        assert_eq!(h.read(4_000_000, None, false, JITTER, 0, 50_000), Err(4_000_000));
-        assert_eq!(h.read(12_000, None, false, JITTER, 0, 50_000), Ok((12_000, Seen::Fine)), "the count as it was");
+        assert_eq!(h.read(1_000, None, false, JITTER, Some(0), 50_000), Ok((1_000, Seen::Fine)));
+        assert_eq!(h.read(4_000_000, None, false, JITTER, Some(0), 50_000), Err(4_000_000));
+        assert_eq!(h.read(12_000, None, false, JITTER, Some(0), 50_000), Ok((12_000, Seen::Fine)), "the count as it was");
         // A join the clock says cannot be reached is not one.
-        assert_eq!(h.read(10, None, false, JITTER, 0, 50_000), Ok((12_000, Seen::Dip)));
+        assert_eq!(h.read(10, None, false, JITTER, Some(0), 50_000), Ok((12_000, Seen::Dip)));
     }
 
 }

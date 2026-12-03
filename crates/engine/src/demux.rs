@@ -1481,6 +1481,11 @@ impl Demuxed {
         }
     }
 
+    /// How long ago its loader gave up.
+    pub(crate) fn failed_ago(&self) -> Option<nori_time::Duration> {
+        self.loader.as_ref()?.0.failed_ago()
+    }
+
     /// The loader's failure: the network's, unless the server answered with an error status or the loader died.
     fn loader_failure(&self) -> Option<(PlaybackError, String)> {
         let (l, _) = self.loader.as_ref()?;

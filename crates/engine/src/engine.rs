@@ -2925,8 +2925,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 // The sleep timer's song ends there: nothing follows it.
                 self.failed_offloaded(i, ms, kind, why, stop_after == Some(i));
             }
-            Tail::Then(n) => {
-                self.jump(n, 0);
+            Tail::Then(n, patience) => {
+                self.jump_with(n, 0, patience);
                 if self.state() == State::Playing && !self.playing() {
                     self.go_on();
                 }
@@ -3077,6 +3077,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.told.heard = Some((i, id));
             }
             let there = self.away.as_ref().map(|a| (a.playing, ms + if a.playing { now - a.since } else { 0 }));
+            let mut mix_out_was = None;
             self.write_status(i, there.map_or(ms, |t| t.1), Instant::now(), |s| {
                 s.switching = false;
                 s.path = s.path.unheard();
@@ -3084,7 +3085,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                     s.state = if playing { State::Playing } else { State::Paused };
                     s.buffering = false;
                 }
+                // The mix planned out of the song before is not this one's.
+                if other {
+                    mix_out_was = s.mix_out.take();
+                }
             });
+            if mix_out_was.is_some() {
+                (self.events)(Event::MixOut(None));
+            }
             if other {
                 self.say_song(i, false);
             }
