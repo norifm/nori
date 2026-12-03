@@ -4,7 +4,6 @@
 import { failure } from "./errors";
 import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
 
-const plural = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
 /** A length: "3:07", or "1:02:03" from an hour. */
 const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -66,12 +65,12 @@ function playbackFailed(error: unknown): string {
 function jamFailed(error: unknown, joining: boolean): string {
   const e = failure(error);
   switch (e.kind) {
-    case "browserLan": return "Local network jams need the installed nori app.";
-    case "invalidInvite": return "This jam invite link is invalid. Check that you copied the whole link.";
-    case "unsupportedRelay": return "This server doesn’t support the nori jam relay.";
-    case "invalidRelayReply": return "The jam relay sent an invalid response.";
-    case "remoteOff": return "Turn on remote control and jams in Settings.";
-    default: return serverProblem(e) || (joining ? "Couldn’t join the jam." : "Couldn’t update the jam.");
+    case "browserLan": return t("Local network jams require the nori app.");
+    case "invalidInvite": return t("That is not a jam invite. Paste the whole link the host sent you.");
+    case "unsupportedRelay": return t("This server does not support the nori jam relay.");
+    case "invalidRelayReply": return t("The Jam relay returned an invalid reply.");
+    case "remoteOff": return t("Turn on remote control and jams in Settings.");
+    default: return serverProblem(e) || (joining ? t("Couldn’t join the Jam") : t("Couldn’t update the jam."));
   }
 }
 
@@ -104,7 +103,7 @@ export const W = localized({
   password: "Password",
   signIn: "Sign In",
   signingIn: "Signing In",
-  signInFailed: (error: unknown) => `Couldn’t sign in. ${serverProblem(error, true) ?? "Try again."}`,
+  signInFailed: (error: unknown) => `${t("Couldn’t sign in.")} ${serverProblem(error, true) ?? t("Try again.")}`,
   startupFailed: "Couldn’t start nori. Reload the page to try again.",
   /** Why the profile in use did not open: its data unreadable, or what was said. */
   unopened: (error: unknown) => {
@@ -115,7 +114,7 @@ export const W = localized({
   },
   tryAgain: "Try Again",
   repaired,
-  pageFailed: (error: unknown) => `Couldn’t load this page. ${serverProblem(error) ?? "Try again."}`,
+  pageFailed: (error: unknown) => `${t("Couldn’t load this page.")} ${serverProblem(error) ?? t("Try again.")}`,
   playbackFailed,
   signOut: "Sign out",
   // The first run: the welcome, where the music is, then the questions once it signs in (the core's `setup`).
@@ -133,7 +132,7 @@ export const W = localized({
   chooseFolder: "Choose folder",
   readingFolder: "Reading the folder…",
   /** A local profile's folder this visit hasn't been allowed to read yet: what its row asks. */
-  folderAgain: (name: string) => (name ? `Allow nori to read ${name} again` : "Choose your music folder again"),
+  folderAgain: (name: string) => (name ? tf("Allow nori to read %1$s again", name) : t("Choose your music folder again")),
   continueOn: "Continue",
   setupSkip: "Skip",
   setupStart: "Start listening",
@@ -153,7 +152,7 @@ export const W = localized({
   continueLabel: "Continue",
   resume: "Resume",
   /** Where an offered queue stands: "Nori Sessions · 3 of 16". */
-  offerPlace: (artist: string, at: number, of: number) => `${artist} · ${at} of ${of}`,
+  offerPlace: (artist: string, at: number, of: number) => tf("%1$s · %2$d of %3$d", artist, at, of),
   artists: "Artists",
   albums: "Albums",
   songs: "Songs",
@@ -196,14 +195,14 @@ export const W = localized({
   statsPeriods: { Week: "Week", Month: "Month", Year: "Year", AllTime: "All time" } as Record<string, string>,
   statsSources: { Device: "This device", ServerAccount: "All devices" } as Record<string, string>,
   /** Under the play count: the time listened; the server knows none. */
-  statsHeadline: (server: boolean, listenedMs: number) => (server ? "plays on your server account" : `plays · ${clock(listenedMs)} listened`),
+  statsHeadline: (server: boolean, listenedMs: number) => (server ? t("plays on your server account") : tf("plays · %1$s listened", clock(listenedMs))),
   /** What the server account's figures are, or why they are missing or old (the core's `ServerHistory`). */
   statsServerNote: (h: string | null) =>
     h === "Unreached"
-      ? "Your server didn’t answer. Showing the plays fetched before."
+      ? t("Your server didn’t answer. Showing the plays fetched before.")
       : h === "Unavailable"
-        ? "Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login."
-        : "Navidrome counts plays from when it was updated to 0.59, without skips or time listened.",
+        ? t("Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login.")
+        : t("Navidrome counts plays from when it was updated to 0.59, without skips or time listened."),
   /** "Most around 21:00, mostly on Fridays". */
   statsHabit: (hour: number, weekday: number | null) => {
     const days = ta("stats_weekdays", ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]);
@@ -230,7 +229,7 @@ export const W = localized({
   compilations: "Compilations",
   notCompilations: "Not compilations",
   nothingMatchesFilter: "Nothing matches these filters",
-  nothingMatches: (q: string) => `Nothing here has “${q}” in its name`,
+  nothingMatches: (q: string) => tf("Nothing matches \"%1$s\"", q),
   /** The album grid's orders, by the server's names (`album_sorts`). */
   albumSorts: {
     alphabeticalByName: "Title",
@@ -246,11 +245,11 @@ export const W = localized({
   filterAlbums: "Filter albums",
   /** An artist's shelf, by the core's `ReleaseKind`; a shelf the server tagged by its tag. */
   shelf: (kind: string, tag: string) =>
-    ({ Album: "Albums", Ep: "EPs", Single: "Singles", Live: "Live", Compilation: "Compilations", Soundtrack: "Soundtracks", Remix: "Remixes", Other: "Others" })[kind] ??
+    t(({ Album: "Albums", Ep: "EPs", Single: "Singles", Live: "Live", Compilation: "Compilations", Soundtrack: "Soundtracks", Remix: "Remixes", Other: "Others" } as Record<string, string>)[kind] ?? "") ||
     (tag.endsWith("s") ? tag : `${tag}s`),
-  releases: (n: number) => plural(n, "release", "releases"),
-  disc: (n: number) => `Disc ${n}`,
-  discTitled: (n: number, title: string) => `Disc ${n} · ${title}`,
+  releases: (n: number) => tp("releases", n, "%d release", "%d releases"),
+  disc: (n: number) => tf("Disc %1$d", n),
+  discTitled: (n: number, title: string) => tf("Disc %1$d · %2$s", n, title),
   showAll: "Show all",
   back: "Back",
   play: "Play",
@@ -264,9 +263,9 @@ export const W = localized({
   playNext: "Play next",
   addToQueue: "Add to queue",
   remove: "Remove",
-  removed: (title: string) => `Removed “${title}”`,
+  removed: (title: string) => tf("Removed “%1$s”", title),
   clear: "Clear",
-  cleared: (n: number) => (n === 1 ? "Cleared 1 song" : `Cleared ${n} songs`),
+  cleared: (n: number) => tp("queue_cleared", n, "Cleared %1$d song", "Cleared %1$d songs"),
   undo: "Undo",
   more: "More",
   less: "Less",
@@ -279,38 +278,40 @@ export const W = localized({
   addToFavorites: "Add to favorites",
   removeFromFavorites: "Remove from favorites",
   addToPlaylist: "Add to playlist",
-  playlistChangeFailed: (e: unknown) => serverProblem(e) || "Could not change the playlist.",
+  playlistChangeFailed: (e: unknown) => serverProblem(e) || t("Could not edit the playlist"),
   newPlaylist: "New playlist",
-  newPlaylistNamed: (name: string) => `New playlist "${name}"`,
+  newPlaylistNamed: (name: string) => `${t("New playlist")} “${name}”`,
   findOrName: "Find a playlist or name a new one",
-  addedTo: (name: string) => `Added to ${name}`,
+  addedTo: (name: string) => tf("Added to %1$s", name),
   delete: "Delete",
   playlistName: "Playlist name",
   /** What a playlist offered for `asked` songs has of them: its size when none. */
-  playlistHolds: (holds: number, asked: number, songs: number) => (holds === 0 ? plural(songs, "song", "songs") : holds === asked ? (asked === 1 ? "Has it" : `Has all ${asked}`) : `Has ${holds} of ${asked}`),
+  playlistHolds: (holds: number, asked: number, songs: number) =>
+    holds === 0 ? tp("songs", songs, "%d song", "%d songs") : holds === asked ? tp("playlist_has_all", asked, "Has it", "Has all %d") : tf("Has %1$d of %2$d", holds, asked),
   rename: "Rename",
   deletePlaylist: "Delete playlist",
-  deleteConfirm: (name: string) => `Delete “${name}”?`,
+  deleteConfirm: (name: string) => tf("Delete “%1$s”?", name),
   deleteLine: "This can’t be undone.",
   reorder: "Drag to reorder",
   moveUp: "Move up",
   moveDown: "Move down",
   removeFromPlaylist: "Remove from playlist",
   goToAlbum: "Go to album",
-  goToArtist: (name: string, named: boolean) => (named ? `Go to ${name}` : "Go to artist"),
+  goToArtist: (name: string, named: boolean) => (named ? tf("Go to %1$s", name) : t("Go to artist")),
   radio: "Instant mix",
   startJam: "Start a Jam here",
   sleepTimer: "Sleep timer",
   lyricsTimingMenu: "Lyrics timing",
   /** One of the sleep timer's choices: "30 minutes", "End of track", "After 3 songs", or "Off" (all zeros). */
-  sleepChoice: (minutes: number, end: boolean, songs: number) => (end ? "End of track" : songs > 0 ? `After ${songs} songs` : minutes > 0 ? `${minutes} minutes` : "Off"),
+  sleepChoice: (minutes: number, end: boolean, songs: number) =>
+    end ? t("End of track") : songs > 0 ? tp("sleep_songs", songs, "After 1 song", "After %d songs") : minutes > 0 ? tp("sleep_minutes", minutes, "1 minute", "%d minutes") : t("Off"),
   mixEmpty: "The server has nothing like it.",
   nothingToPlay: "Nothing to play.",
   lyrics: "Lyrics",
   queue: "Queue",
   playingNext: "Playing next",
   history: "History",
-  queueFrom: (album: string) => `From ${album}`,
+  queueFrom: (album: string) => tf("From %1$s", album),
   noLyrics: "No lyrics",
   lyricsFailed: "Couldn’t check lyrics. Reopen Lyrics to try again.",
   lyricsLoading: "Looking for lyrics",
@@ -320,13 +321,14 @@ export const W = localized({
   lyricsSooner: "Earlier",
   lyricsLater: "Later",
   lyricsReset: "Reset",
-  timing: (t: { kind: string; ms: number; automatic?: number | null }) => {
-    const ms = (v: number) => `${v > 0 ? "+" : ""}${(v / 1000).toFixed(2)} s`;
-    if (t.kind === "Yours") return `${ms(t.ms)}, set by you${t.automatic != null ? ` (checked: ${ms(t.automatic)})` : ""}`;
-    if (t.kind === "DoesNotFit") return "Checked against the song: does not fit";
-    if (t.kind === "Unsure") return "Checked against the song: can't tell";
-    if (t.kind === "Automatic") return t.ms === 0 ? "On time, checked against the song" : `${ms(t.ms)}, checked against the song`;
-    return "As the source has them";
+  timing: (at: { kind: string; ms: number; automatic?: number | null }) => {
+    const ms = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v)}`;
+    const automatic = (v: number) => (v === 0 ? t("Checked against the singing: on time") : tf("Adjusted automatically by %1$+d ms", ms(v)));
+    if (at.kind === "Yours") return [tf("Adjusted by you: %1$+d ms", ms(at.ms)), ...(at.automatic != null ? [automatic(at.automatic)] : [])].join(" · ");
+    if (at.kind === "DoesNotFit") return t("Checked against the singing: does not fit");
+    if (at.kind === "Unsure") return t("Checked against the singing: can't tell");
+    if (at.kind === "Automatic") return automatic(at.ms);
+    return t("Not checked against the singing yet");
   },
   origins: {
     Server: "Your server",
@@ -354,7 +356,7 @@ export const W = localized({
   /** A scope's chip on the search page, as Android's. */
   searchScope: { everything: "Everything", library: "In library", providers: "Not in library yet" } as Record<string, string>,
   notInLibraryYet: "Not in library yet",
-  searchFallback: (reason: string) => (reason ? `Server search failed: ${reason} — showing offline results` : "Server search failed — showing offline results"),
+  searchFallback: (reason: string) => (reason ? tf("Server search failed: %1$s — showing offline results", reason) : t("Server search failed — showing offline results")),
   recentSearches: "Recent searches",
   clearSearches: "Clear",
   noAlbums: "No albums yet",
@@ -363,11 +365,11 @@ export const W = localized({
   noFavoriteSongs: "No favorite songs yet. Tap the seal on a song and it will be here.",
   noFavoriteAlbums: "No favorite albums yet. Tap the seal on an album and it will be here.",
   loading: "Loading",
-  failed: (why: string) => `Something went wrong: ${why}`,
+  failed: (why: string) => tf("Something went wrong: %1$s", why),
   songCount: (n: number) => tp("songs", n, "%d song", "%d songs"),
   albumCount: (n: number) => tp("albums", n, "%d album", "%d albums"),
   /** A list's head: "8 songs · 36:28". */
-  listCaption: (n: number, seconds: number) => `${plural(n, "song", "songs")} · ${clock(seconds * 1000)}`,
+  listCaption: (n: number, seconds: number) => `${tp("songs", n, "%d song", "%d songs")} · ${clock(seconds * 1000)}`,
   time: clock,
   /** The heads over a list of songs in columns. */
   songHeads: { song: "Song", artist: "Artist", album: "Album", time: "Time" },
@@ -380,7 +382,7 @@ export const W = localized({
   edit: "Edit",
   save: "Save",
   connecting: "Connecting…",
-  removeProfileTitle: (name: string) => `Remove ${name}?`,
+  removeProfileTitle: (name: string) => tf("Remove %1$s?", name),
   removeProfileLine: "What nori keeps for it on this device goes with it.",
   scrobbling: "Scrobbling",
   newGroup: "New group",
@@ -393,7 +395,7 @@ export const W = localized({
   sourceSignIn: "Sign in to a new one",
   scrobblingNote: "Plays go to each one that's on, whatever this profile plays from",
   scrobbler: (kind: string) => ({ listenbrainz: "ListenBrainz", librefm: "Libre.fm", lastfm: "Last.fm" })[kind] ?? kind,
-  addScrobbler: (kind: string) => `Add ${W.scrobbler(kind)}`,
+  addScrobbler: (kind: string) => tf("Add %1$s", W.scrobbler(kind)),
   addScrobblerAccount: "Add scrobbler",
   /** The profile's own server, first among where its plays go. */
   scrobblerServer: "OpenSubsonic",
@@ -401,17 +403,17 @@ export const W = localized({
   advanced: "Advanced",
   addScrobblerTitle: "Add a scrobbler",
   /** What an account costs, where it does. */
-  scrobblerCost: (kind: string) => (kind === "lastfm" ? "Needs Last.fm Pro" : ""),
-  scrobblerHelp: (kind: string) => (kind === "lastfm" ? "Get an API key" : "Get your token"),
-  scrobblerContinue: (kind: string) => `Continue on ${W.scrobbler(kind)}`,
+  scrobblerCost: (kind: string) => (kind === "lastfm" ? t("Needs Last.fm Pro") : ""),
+  scrobblerHelp: (kind: string) => (kind === "lastfm" ? t("Get an API key") : t("Get your token")),
+  scrobblerContinue: (kind: string) => tf("Continue on %1$s", W.scrobbler(kind)),
   openInBrowser: "Open in browser",
   signInBrowserFailed: "Couldn’t open the browser. Copy the link to open it yourself.",
   copyLinkFailed: "Couldn’t copy the link",
   linkCopied: "Link copied",
-  scrobblerAllow: (kind: string) => `Allow nori on ${W.scrobbler(kind)}, then come back and press Done.`,
+  scrobblerAllow: (kind: string) => tf("Allow nori on %1$s, then come back and tap Done.", W.scrobbler(kind)),
   scrobblerPasswordNote: "The password signs in once; only the session is kept.",
   scrobblerAddressNote: (kind: string) =>
-    kind === "librefm" ? "Empty for Libre.fm. Another GNU FM server: its API address." : "Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address.",
+    kind === "librefm" ? t("Empty for Libre.fm. Another GNU FM server: its API address.") : t("Empty for ListenBrainz. Maloja, Koito: their ListenBrainz API address."),
   /** What a field adding a scrobbling account asks. */
   scrobblerField: { token: "User token", apiKey: "API key", secret: "Shared secret", user: "User", password: "Password", address: "Address" },
   add: "Add",
@@ -433,7 +435,7 @@ export const W = localized({
   },
   pluginsInstalled: "Installed",
   /** A category of plugins (`section::CATEGORIES`), as its page is called. */
-  pluginCategory: (c: string) => ({ service: "Services", device: "Devices", playback: "Playback" })[c] ?? "More",
+  pluginCategory: (c: string) => t(({ service: "Services", device: "Devices", playback: "Playback" } as Record<string, string>)[c] ?? "More"),
   pluginInstall: "Install",
   pluginInstalling: "Installing…",
   pluginInstallFailed: "Couldn’t install it. Nothing changed.",
@@ -446,9 +448,9 @@ export const W = localized({
   pluginsInstallFile: "Install from file",
   pluginFromFile: "From a file",
   pluginFromFileLine: "Installed from a file",
-  pluginVersion: (v: string) => `Version ${v}`,
+  pluginVersion: (v: string) => tf("Version %1$s", v),
   pluginUpdate: "Update",
-  pluginUpdateTo: (v: string) => `Update to ${v}`,
+  pluginUpdateTo: (v: string) => tf("Update to %1$s", v),
   pluginUpdateLine: (from: string, to: string) => `${from} → ${to}`,
   pluginUpToDate: "Installed",
   pluginAbout: "About",
@@ -459,7 +461,7 @@ export const W = localized({
   pluginMoveDown: "Move down",
   pluginOn: "On",
   pluginRemove: "Remove",
-  pluginRemoveTitle: (name: string) => `Remove ${name}?`,
+  pluginRemoveTitle: (name: string) => tf("Remove %1$s?", name),
   pluginRemoveText: "Its own settings go with it.",
   pluginLevel: (label: string, value: string) => `${label} · ${value}`,
   pluginMayTitle: "What it may do",
@@ -477,7 +479,7 @@ export const W = localized({
       preparation: "Prepares songs",
       notification: "Notification buttons",
     };
-    return [...points.flatMap((p) => kinds[p] ?? []), ...(overrides ? ["Changes playback values"] : [])].join(" · ");
+    return [...points.flatMap((p) => (kinds[p] ? [t(kinds[p])] : [])), ...(overrides ? [t("Changes playback values")] : [])].join(" · ");
   },
   /** What a plugin may do, one line each. */
   pluginMay(p: { net: string[]; points: string[]; overrides: string[]; permissions?: string[] }) {
@@ -490,11 +492,11 @@ export const W = localized({
       Schedule: "Wake now and then, never while music plays with the screen off",
     };
     return [
-      ...(p.net.length > 0 ? [`Reach ${p.net.join(", ")}`] : []),
-      ...(p.points.includes("provider") ? ["Play music as a music source"] : []),
-      ...(p.points.includes("sound-stage") ? ["Change the sound"] : []),
-      ...(p.overrides.length > 0 ? [`Change settings: ${p.overrides.join(", ")}`] : []),
-      ...(p.permissions ?? []).flatMap((x) => permissions[x] ?? []),
+      ...(p.net.length > 0 ? [tf("Reach %1$s", p.net.join(", "))] : []),
+      ...(p.points.includes("provider") ? [t("Play music as a music source")] : []),
+      ...(p.points.includes("sound-stage") ? [t("Change the sound")] : []),
+      ...(p.overrides.length > 0 ? [tf("Change settings: %1$s", p.overrides.join(", "))] : []),
+      ...(p.permissions ?? []).flatMap((x) => (permissions[x] ? [t(permissions[x])] : [])),
     ];
   },
   // Why a plugin can't run in a browser, by the core's `WebBlock`.
@@ -523,8 +525,8 @@ export const W = localized({
     About: ["About", "Version, licenses"],
   } as Record<string, [string, string]>,
   // About, as Android's: what this is and what it is built out of; a click on the first row copies it all.
-  aboutTitle: (version: string) => `nori ${version}`,
-  aboutBuild: (browser: string) => `Web · ${browser}`,
+  aboutTitle: (version: string) => tf("nori %1$s", version),
+  aboutBuild: (browser: string) => `${t("Web")} · ${browser}`,
   copyIt: "Copy",
   underTheHood: "Under the hood",
   playback: "Playback",
@@ -563,11 +565,13 @@ export const W = localized({
   storedHere: "Stored in this browser",
   storedParts: { lyrics: "Lyrics", index: "Library index" } as Record<string, string>,
   clearLyrics: "Lyrics",
-  clearLyricsLine: (size: string) => `${size} found online. Looked up again when needed.`,
+  clearLyricsLine: (size: string) => tf("%1$s found online. Looked up again when needed.", size),
   clearedLyrics: "Cleared the lyrics found online",
   unsent: "Changes not sent",
   unsentLine: (waiting: number, dropped: number) =>
-    [waiting ? `${waiting} waiting for the server` : "", dropped ? `${dropped} the server would not take` : ""].filter(Boolean).join(" · "),
+    [waiting ? tp("settings_unsent_waiting", waiting, "%1$d waiting for the server", "%1$d waiting for the server") : "", dropped ? tp("settings_unsent_dropped", dropped, "%1$d the server would not take", "%1$d the server would not take") : ""]
+      .filter(Boolean)
+      .join(" · "),
   settingNames: {
     wifi: "Streaming quality",
     crossfadeSec: "Crossfade",
@@ -607,15 +611,15 @@ export const W = localized({
     motion: { FULL: "Full", REDUCED: "Reduced", EINK: "E-ink" },
   } as Record<string, Record<string, string>>,
   choice: (name: string, v: string) => {
-    if (name === "crossfadeSec") return v === "0" ? "Off" : `${v} s`;
+    if (name === "crossfadeSec") return v === "0" ? t("Off") : tf("%1$ss", v);
     if (name === "wifi") {
       // A bit rate and format ("320:mp3"), none for the original.
       const [rate, format = ""] = v.split(":");
-      return !format ? "Original" : format === "mp3" ? `MP3 ${rate}` : format === "opus" ? `Opus ${rate}` : `${rate} ${format}`;
+      return !format ? t("Original") : format === "mp3" ? `MP3 ${rate}` : format === "opus" ? `Opus ${rate}` : `${rate} ${format}`;
     }
     return W.choices[name]?.[v.toUpperCase()] ?? v;
   },
-  level: (name: string, v: number) => (name === "volumeBoostDb" ? (v === 0 ? "Off" : `+${v.toFixed(1)} dB`) : String(v)),
+  level: (name: string, v: number) => (name === "volumeBoostDb" ? (v === 0 ? t("Off") : tf("%1$s dB", `+${v.toFixed(1)}`)) : String(v)),
   notes: {
     HeldByDac: "Off in bit-perfect mode.",
   } as Record<string, string>,
@@ -629,13 +633,13 @@ export const W = localized({
   supportCurrency: "Currency",
   supportChoose: "Choose an amount",
   /** The Give button: "Give €10", "Give 40 zł a month". */
-  supportGive: (amount: string, monthly: boolean) => (monthly ? `Give ${amount} a month` : `Give ${amount}`),
-  supportLeast: (amount: string) => `At least ${amount}`,
-  supportMost: (amount: string) => `At most ${amount}`,
-  supportPay: (amount: string) => `Pay ${amount}`,
+  supportGive: (amount: string, monthly: boolean) => (monthly ? tf("Give %1$s a month", amount) : tf("Give %1$s", amount)),
+  supportLeast: (amount: string) => tf("At least %1$s", amount),
+  supportMost: (amount: string) => tf("At most %1$s", amount),
+  supportPay: (amount: string) => tf("Pay %1$s", amount),
   supportMonthly: "Monthly support",
   supportMonthlyOn: "On",
-  supportEnds: (date: string) => `Ends ${date}`,
+  supportEnds: (date: string) => tf("Ends %1$s", date),
   supportCard: "Card and receipts",
   supportStop: "Stop",
   supportKeep: "Keep going",
@@ -647,24 +651,24 @@ export const W = localized({
   eq: {
     graphic: "Graphic",
     parametric: "Parametric",
-    bands: (n: number) => `${n} bands`,
+    bands: (n: number) => tf("%1$d bands", n),
     reset: "Reset",
     presets: "Presets",
     headphones: "Headphones",
     autoeqAbout: "AutoEQ measures headphones and publishes a correction curve for each. The list is one download of about 850 kB; after that, searching happens in this browser.",
     autoeqDownload: "Download the list",
     autoeqDownloading: "Downloading…",
-    autoeqSearch: (n: number) => `Search ${n} headphones`,
+    autoeqSearch: (n: number) => tf("Search %1$d headphones", n),
     autoeqCaption: (e: { source: string; form: string; target: string }) => [e.source, e.form, e.target].filter(Boolean).join(" · "),
-    autoeqApplied: (name: string) => `The equalizer is now ${name}’s AutoEQ curve.`,
+    autoeqApplied: (name: string) => t("The equalizer is now {name}’s AutoEQ curve.").replace("{name}", name),
     autoeqNoCurve: "AutoEQ has no curve for these headphones.",
     autoeqCredit: "Curves from AutoEQ (autoeq.app), measured by the reviewers named under each.",
     profiles: "Profiles",
-    profileUse: (outputs: string[]) => (outputs.length ? `Used on ${outputs.join(", ")}` : ""),
+    profileUse: (outputs: string[]) => (outputs.length ? t("Used on {outputs}").replace("{outputs}", outputs.join(", ")) : ""),
     saveAs: "Save the sound as…",
-    saveFailed: (detail?: string | null) => `Couldn’t save the sound profile.${detail ? ` ${detail}` : ""}`,
+    saveFailed: (detail?: string | null) => `${t("Couldn’t save the sound profile.")}${detail ? ` ${detail}` : ""}`,
     profilesRefreshFailed: "Saved the sound profile. Couldn’t refresh the list.",
-    autoeqFailed: (error: unknown) => `Couldn’t load AutoEQ data. ${serverProblem(error) ?? "Try again."}`,
+    autoeqFailed: (error: unknown) => `${t("Couldn’t load AutoEQ data.")} ${serverProblem(error) ?? t("Try again.")}`,
     save: "Save",
     removeProfile: "Remove",
     preamp: "Pre-amp",
@@ -683,8 +687,8 @@ export const W = localized({
     raise: "Raise",
     previous: "Previous band",
     next: "Next band",
-    db: (v: string) => `${v.replace("-", "−")} dB`,
-    balanceAt: (v: number) => (Math.abs(v) < 0.005 ? "Center" : `${Math.round(Math.abs(v) * 100)}% ${v < 0 ? "left" : "right"}`),
+    db: (v: string) => tf("%1$s dB", v.replace("-", "−")),
+    balanceAt: (v: number) => (Math.abs(v) < 0.005 ? t("center") : tf(v < 0 ? "L %1$s%%" : "R %1$s%%", Math.round(Math.abs(v) * 100)).replace("%%", "%")),
     hintGraphic: "Drag a point, or click it to set it exactly.",
     hintEmpty: "Click the curve to add a band.",
     hintParametric: "Drag a band to move it, click it to edit it, or click the curve to add one.",
@@ -724,14 +728,14 @@ export const W = localized({
   join: "Join",
   joining: "Joining…",
   jamYours: "Your Jam",
-  jamOf: (host: string) => `${host}'s Jam`,
+  jamOf: (host: string) => tf("%1$s’s Jam", host),
   jamLink: "Invite link",
   jamGuestName: "Guest",
   jamAlong: "Guests can listen along",
   jamHostOff: "The host isn’t letting guests listen along right now. You can still ask for songs.",
   jamRequests: "Requests",
-  jamAskedBy: (who: string) => `asked by ${who}`,
-  jamAddedBy: (who: string) => `Added by ${who}`,
+  jamAskedBy: (who: string) => tf("Asked by %1$s", who),
+  jamAddedBy: (who: string) => tf("Added by %1$s", who),
   jamPeople: "People",
   jamEnd: "End Jam",
   jamLeave: "Leave Jam",
@@ -750,7 +754,7 @@ export const W = localized({
   jamMakeGuest: "Make guest",
   jamSendOut: "Remove from the Jam",
   jamNoOne: "No one has joined yet.",
-  jamListening: (n: number) => (n === 0 ? "no one yet" : `${n} listening`),
+  jamListening: (n: number) => (n === 0 ? t("no one yet") : tf("%1$d listening", n)),
   jamWillDownload: "Downloaded to your server if accepted",
   jamYoursWaiting: "You asked for",
   jamWaitingForHost: "Waiting for the host",
@@ -760,10 +764,11 @@ export const W = localized({
   accept: "Accept",
   decline: "Decline",
   copied: "Copied",
+  copyFailed: "Couldn’t copy to the clipboard",
   roles: { Host: "Host", Admin: "Admin", Guest: "Guest" } as Record<string, string>,
   // Moving the music between devices.
   devices: "Devices",
-  playingOn: (device: string) => `Playing on ${device}`,
+  playingOn: (device: string) => tf("Playing on %1$s", device),
   thisBrowser: "This browser",
   devicePlaying: "Playing",
   deviceIdle: "Idle",

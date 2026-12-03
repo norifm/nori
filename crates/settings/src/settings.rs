@@ -256,6 +256,17 @@ pub fn plural_category(lang: &str, count: u64) -> PluralCategory {
     }
 }
 
+/// Counts in a [`plural_table`]'s cycle: every language here picks a count's category by its last two
+/// digits once it is past the first hundred.
+pub const PLURAL_CYCLE: u64 = 100;
+
+/// [`plural_category`] of `lang` for the counts below twice [`PLURAL_CYCLE`], by count: a larger count `n`
+/// takes the category at `PLURAL_CYCLE + n % PLURAL_CYCLE`. For a client that can't ask the core for each
+/// count (the web's page, whose core is in a worker), read once per language.
+pub fn plural_table(lang: &str) -> Vec<PluralCategory> {
+    (0..2 * PLURAL_CYCLE).map(|n| plural_category(lang, n)).collect()
+}
+
 /// Best-effort OS locale tag from POSIX environment variables (`LC_ALL`, `LC_MESSAGES`, `LANG`).
 pub fn system_locale_from_env() -> String {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
@@ -3575,6 +3586,17 @@ mod tests {
         let updated = servers_activated(list, SavedServer { url: "https://new.example".into(), ..work });
         assert_eq!(updated.active_server_id, "work", "a group's member stays a profile of its own");
         assert_eq!(updated.servers[1].url, "https://new.example", "updated in place");
+    }
+
+    #[test]
+    fn plural_table_gives_every_count_its_category() {
+        for lang in <Language as crate::codec::Choice>::ALL.iter().filter_map(|l| l.tag()) {
+            let table = plural_table(lang);
+            for n in (0..100_000).chain([u64::MAX - 1, u64::MAX]) {
+                let at = if n < 2 * PLURAL_CYCLE { n } else { PLURAL_CYCLE + n % PLURAL_CYCLE };
+                assert_eq!(table[at as usize], plural_category(lang, n), "{lang} {n}");
+            }
+        }
     }
 
     #[test]

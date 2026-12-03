@@ -84,7 +84,7 @@
     inset: 0;
     background: linear-gradient(90deg, transparent, var(--sheen), transparent);
     transform: translateX(-100%);
-    animation: sheen 1500ms linear infinite;
+    animation: sheen var(--sheen-ms) linear infinite;
   }
   :global(.still) .p::after {
     display: none;

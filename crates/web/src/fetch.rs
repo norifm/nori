@@ -19,6 +19,28 @@ fn failed(kind: FailureKind, detail: &str) -> TransportError {
     TransportError::Failed { kind, detail: Some(detail.into()) }
 }
 
+/// A request's way to be called off, which calls it off when dropped: a request let go before its answer
+/// is read (a timeout, a refusal, its caller gone) frees its connection, which the browser would otherwise
+/// keep until the server is done.
+pub(crate) struct Abort(AbortController);
+
+impl Abort {
+    pub(crate) fn new() -> Option<Self> {
+        AbortController::new().ok().map(Self)
+    }
+
+    /// `init` called off with this.
+    pub(crate) fn sign(&self, init: &RequestInit) {
+        init.set_signal(Some(&self.0.signal()));
+    }
+}
+
+impl Drop for Abort {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// `step`'s answer, or None when `wait` passes first.
 pub(crate) async fn within<T>(wait: Duration, step: impl Future<Output = T>) -> Option<T> {
     let mut step = pin!(step);
@@ -34,10 +56,10 @@ pub(crate) async fn within<T>(wait: Duration, step: impl Future<Output = T>) -> 
 /// call (a held poll answers only when there is news); without one, the answer and each part of its body
 /// come within the core's read timeout, as on Android, so a stalled server fails the request.
 pub async fn fetch(x: Exchange) -> Result<TransportResponse, TransportError> {
-    let abort = AbortController::new().map_err(|_| failed(FailureKind::Other, "The browser could not prepare the request"))?;
+    let abort = Abort::new().ok_or_else(|| failed(FailureKind::Other, "The browser could not prepare the request"))?;
     let init = RequestInit::new();
     init.set_method(x.method().name());
-    init.set_signal(Some(&abort.signal()));
+    abort.sign(&init);
     let payload = x.payload();
     if let Some((body, _)) = payload {
         init.set_body(&js_sys::Uint8Array::from(body));
@@ -52,10 +74,7 @@ pub async fn fetch(x: Exchange) -> Result<TransportResponse, TransportError> {
     let deadline_us = (x.timeout_ms > 0).then(|| Local.now_us() + i64::from(x.timeout_ms) * 1000);
     let stall = Duration::from_millis(nori_core::transport::net_policy().read_timeout_ms.into());
     let wait = || deadline_us.map_or(stall, |d| Duration::from_micros((d - Local.now_us()).max(0) as u64));
-    let timed_out = || {
-        abort.abort();
-        failed(FailureKind::Timeout, "The browser stopped waiting for the server")
-    };
+    let timed_out = || failed(FailureKind::Timeout, "The browser stopped waiting for the server");
     let scope: WorkerGlobalScope = js_sys::global().unchecked_into();
     let answer = within(wait(), JsFuture::from(scope.fetch_with_request(&req))).await.ok_or_else(timed_out)?
         .map_err(|_| failed(FailureKind::Connect, "The browser could not reach the server"))?;

@@ -260,15 +260,20 @@ fn decades(core: &nori_core::Core) -> Result<Vec<Value>, JsValue> {
 }
 
 /// Page `offset` of a Home row's full view (`browse::home_row_page`: the first the shelf's own read, then
-/// pages after it): `{ albums | playlists, more }`, null past its end. A browser keeps no offline index, so
-/// a row of songs has none.
+/// pages after it): `{ albums | playlists | songs, more }`, null past its end. A row of songs reads the
+/// offline index, as the desktop's.
 pub async fn home_row_page(client: &Client, row: nori_core::settings::HomeRow, offset: u32) -> Result<Value, JsValue> {
     use nori_core::browse::{home_row_more, home_row_page, shelf_albums_read, HomeShelf};
     let Some(shelf) = home_row_page(row, offset) else { return Ok(Value::Null) };
     let read = match &shelf {
         HomeShelf::Albums { sort, size, follows_stars } => shelf_albums_read(*sort, *size, *follows_stars, offset),
         HomeShelf::Playlists { .. } | HomeShelf::Pinned => Read::PlaylistList,
-        HomeShelf::Songs { .. } => return Ok(Value::Null),
+        HomeShelf::Songs { sort, descending, limit } => {
+            let core = client.core();
+            let v = core.browse_songs(sort.clone(), *descending, false, 0, 0, offset, *limit).map_err(|e| net_error(e.into()))?;
+            let more = home_row_more(shelf.clone(), v.len() as u32);
+            return Ok(json!({ "songs": songs(core, &v), "more": more }));
+        }
     };
     let mut last = None;
     client.read_each(read, |p| last = Some(p)).await.map_err(net_error)?;

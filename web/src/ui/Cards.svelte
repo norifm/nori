@@ -10,7 +10,7 @@
   import Card from "./Card.svelte";
   import Icon from "./Icon.svelte";
   import Shelf from "./Shelf.svelte";
-  import { come, settle } from "./motion";
+  import { come, go, settle } from "./motion";
 
   let { albums = [], artists = [], playlists = [], row = false, sub, profile = null }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; row?: boolean; sub?: (a: Album) => string; /** The profile the playlists were read of, which their changes are for. */ profile?: string | null } = $props();
 </script>
@@ -26,15 +26,15 @@
 {#snippet cells()}
   {#each artists as a (itemKey(a.id, a))}
     <!-- How many albums: two artists of one name are told apart. -->
-    <div class="cell" animate:settle transition:come><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("artist", a)} /></div>
+    <div class="cell" animate:settle in:come out:go><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("artist", a)} /></div>
   {/each}
   {#each albums as a (itemKey(a.id, a))}
-    <div class="cell" animate:settle transition:come><Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} /></div>
+    <div class="cell" animate:settle in:come out:go><Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} /></div>
   {/each}
   {#each playlists as p (itemKey(p.id, p))}
     {@const count = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}
     {@const subText = p.shared && p.owner ? (count ? `${p.owner} · ${count}` : p.owner) : count}
-    <div class="cell" animate:settle transition:come><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} {profile} onopen={() => know("playlist", p)} /></div>
+    <div class="cell" animate:settle in:come out:go><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} {profile} onopen={() => know("playlist", p)} /></div>
   {/each}
 {/snippet}
 

@@ -5,6 +5,7 @@
   // finding albums by name or artist as it is typed head the page. Then the albums: a grid, or a shelf per
   // artist in the Artist order.
   import { ask } from "../rpc";
+  import { library } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { go } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
@@ -23,10 +24,20 @@
   let metaFilter = $state<LibraryFilter>({});
   let facets = $state<LibraryFacets | null>(null);
   let filterOpen = $state(false);
-  void Promise.all([ask<string>("album_sorts"), ask<string>("album_sort"), ask<string>("library_facets", true).catch(() => "")]).then(([all, k, f]) => {
+  void Promise.all([ask<string>("album_sorts"), ask<string>("album_sort")]).then(([all, k]) => {
     sorts = JSON.parse(all);
     kept = k;
-    if (f) facets = JSON.parse(f);
+  });
+  // The filter and its choices are the profile's: another opened, the filter goes and they are read again.
+  $effect.pre(() => {
+    void library.opened;
+    metaFilter = {};
+    facets = null;
+    let gone = false;
+    void ask<string>("library_facets", true).then((f) => !gone && (facets = JSON.parse(f)), () => {});
+    return () => {
+      gone = true;
+    };
   });
   const sort = $derived(named || kept);
   const way = $derived(sorts.find((s) => s.name === sort)?.way ?? "");

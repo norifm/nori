@@ -14,71 +14,62 @@ const loaders: Record<string, () => Promise<{ default: LocaleBundle }>> = {
   pl: () => import("../i18n/pl.json") as Promise<{ default: LocaleBundle }>,
 };
 
-function resolveTag(setting: string): string {
-  const up = setting.toUpperCase();
-  if (up === "ENGLISH" || up === "EN") return "en";
-  if (up === "SPANISH" || up === "ES") return "es";
-  if (up === "POLISH" || up === "PL") return "pl";
-  const nav = (typeof navigator !== "undefined" ? navigator.language : "") || "";
-  const primary = nav.split(/[-_]/)[0]?.toLowerCase();
-  return primary && primary in loaders ? primary : "en";
-}
-
-function pluralCategory(lang: string, n: number): "one" | "few" | "many" | "other" {
-  const abs = Math.abs(Math.trunc(n));
-  if (lang === "pl") {
-    const mod10 = abs % 10;
-    const mod100 = abs % 100;
-    if (abs === 1) return "one";
-    if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return "few";
-    return "many";
-  }
-  return abs === 1 ? "one" : "other";
-}
+/** The core's answer for the language spoken (crates/web `language`). */
+type Spoken = { tag: string; plurals: string[] };
 
 class I18n {
   lang = $state("en");
   dict = $state.raw<Record<string, string>>({});
   plurals = $state.raw<Record<string, Record<string, string>>>({});
   arrays = $state.raw<Record<string, string[]>>({});
+  /** The plural category of each count up to twice the cycle (the core's `plural_table`). */
+  categories = $state.raw<string[]>([]);
   private seq = 0;
 
-  async apply(setting: string): Promise<void> {
-    const resolved = resolveTag(setting);
+  async apply({ tag, plurals }: Spoken): Promise<void> {
     const ticket = ++this.seq;
-    if (typeof document !== "undefined") document.documentElement.lang = resolved;
-    if (resolved === "en") {
+    if (typeof document !== "undefined") document.documentElement.lang = tag;
+    const loader = loaders[tag];
+    if (!loader) {
       this.lang = "en";
       this.dict = {};
       this.plurals = {};
       this.arrays = {};
+      this.categories = plurals;
       return;
     }
-    const loader = loaders[resolved];
-    if (!loader) return;
     try {
       const mod = await loader();
       if (ticket !== this.seq) return;
       const b = mod.default;
-      this.lang = resolved;
+      this.lang = tag;
       this.dict = b.s ?? {};
       this.plurals = b.p ?? {};
       this.arrays = b.a ?? {};
+      this.categories = plurals;
     } catch {
       if (ticket === this.seq) this.lang = "en";
     }
+  }
+
+  /** The plural category of count `n`, as the core's table gives it: past the table, a count takes the
+   * category of its place in the table's second cycle. */
+  category(n: number): string {
+    const table = this.categories;
+    const cycle = table.length / 2;
+    const at = Math.abs(Math.trunc(n));
+    return (at < table.length ? table[at] : table[cycle + (at % cycle)]) ?? "other";
   }
 }
 
 export const i18n = new I18n();
 
-/** Reads the saved language setting from the worker and loads its bundle if needed. */
+/** Asks the core which language to speak (the setting, resolved against the browser's) and loads it. */
 export async function refreshLanguage(): Promise<void> {
   try {
-    const v = JSON.parse(await ask<string>("settings", "language")) as { language?: string };
-    await i18n.apply(v.language ?? "SYSTEM");
+    await i18n.apply(JSON.parse(await ask<string>("language", navigator.language ?? "")));
   } catch {
-    await i18n.apply("SYSTEM");
+    // The worker did not answer: the page stays in the language it speaks.
   }
 }
 
@@ -87,12 +78,13 @@ export function t(en: string): string {
   return i18n.dict[en] ?? en;
 }
 
-/** Translates a formatted string with `%1$s` / `%s` / `%d` placeholders. */
+/** Translates a formatted string with `%1$s` / `%1$d` / `%1$+d` (its argument signed already) / `%s` / `%d`
+ * placeholders. */
 export function tf(en: string, ...args: (string | number)[]): string {
   let out = t(en);
   args.forEach((arg, idx) => {
     const s = String(arg);
-    out = out.replaceAll(`%${idx + 1}$s`, s).replaceAll(`%${idx + 1}$d`, s);
+    out = out.replaceAll(`%${idx + 1}$s`, s).replaceAll(`%${idx + 1}$d`, s).replaceAll(`%${idx + 1}$+d`, s);
   });
   for (const arg of args) {
     const s = String(arg);
@@ -106,11 +98,12 @@ export function tf(en: string, ...args: (string | number)[]): string {
 export function tp(key: string, n: number, fallbackOne: string, fallbackOther: string): string {
   const forms = i18n.plurals[key];
   let tmpl: string;
+  const cat = i18n.category(n);
+  const fallback = cat === "one" ? fallbackOne : fallbackOther;
   if (forms) {
-    const cat = pluralCategory(i18n.lang, n);
-    tmpl = forms[cat] ?? forms.other ?? forms.many ?? forms.one ?? (n === 1 ? fallbackOne : fallbackOther);
+    tmpl = forms[cat] ?? forms.other ?? forms.many ?? forms.one ?? fallback;
   } else {
-    tmpl = n === 1 ? fallbackOne : fallbackOther;
+    tmpl = fallback;
   }
   return tmpl.replaceAll("%1$d", String(n)).replaceAll("%d", String(n)).replaceAll("{n}", String(n));
 }

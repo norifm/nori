@@ -8,6 +8,7 @@
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
+  import { readMotion } from "./motion";
   import { drawn, library } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { refreshTheme } from "../state/theme.svelte";
@@ -247,7 +248,8 @@
       return;
     }
     void refreshTheme();
-    void refreshLanguage();
+    // Before any page: a count's words take the language's plural rule, and what moves the core's timings.
+    await Promise.all([refreshLanguage(), readMotion().catch(() => {})]);
     await repairAsked();
     await configReady;
     let saved = false;

@@ -4,7 +4,7 @@
   // calendar), Follow the calendar, then System, Day, Night or Midnight. The core keeps the settings and hands
   // out the colors.
   import { ask } from "../rpc";
-  import { i18n } from "../state/i18n.svelte";
+  import { refreshLanguage } from "../state/i18n.svelte";
   import { looks, refreshTheme, worn } from "../state/theme.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
@@ -38,7 +38,7 @@
   async function set(name: keyof Look, value: string) {
     look[name] = value;
     await ask("setting", name, value);
-    if (name === "language") await i18n.apply(value);
+    if (name === "language") await refreshLanguage();
     else await refreshTheme();
   }
 </script>

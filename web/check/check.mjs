@@ -127,6 +127,15 @@ const profilesListed = (n, on) =>
     on,
   );
 
+/** Opens profile `to` from the top bar's profile menu, the page shown staying where it is. */
+async function switchTo(to) {
+  const at = (await profiles()).list.findIndex((p) => p.id === to);
+  await page.click("#profile-mark");
+  await page.waitForSelector(".popover .popover-item.profile");
+  await (await page.$$(".popover .popover-item.profile"))[at].click();
+  await page.waitForFunction(async (id) => (await window.ask("open_profile")) === id, { timeout: 30000, polling: 200 }, to);
+}
+
 /** Picks `label` in the menu of profile `id`'s row; the menu's words. */
 async function profileMenu(id, label) {
   await page.click(`${profileRow(id)} .glyph`);
@@ -771,6 +780,20 @@ if (!only || only.includes("about")) {
   expect(text.includes("Permission is hereby granted"), "a credit shows its license's text");
 }
 
+if (!only || only.includes("language")) {
+  // The language picked is the one the page speaks, and the core's plural rule comes with it: Polish
+  // counts 22 as "few" and 112 as "many". System follows the browser's language again.
+  await hash("#/settings/Look", "settings");
+  await page.click("[data-language=POLISH]");
+  const polish = await page.waitForFunction(() => document.documentElement.lang === "pl", { timeout: 10000 }).then(() => true, () => false);
+  const spoken = JSON.parse(await ask("language", "en-US"));
+  await page.click("[data-language=SYSTEM]");
+  const back = await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10000 }).then(() => true, () => false);
+  report.language = { polish, tag: spoken.tag, plurals: [1, 22, 112].map((n) => spoken.plurals[n]), back };
+  expect(polish && spoken.tag === "pl" && report.language.plurals.join() === "one,few,many", "Polish picked is spoken, with the core's plural rule");
+  expect(back, "System follows the browser's language again");
+}
+
 if (!only || only.includes("eq")) {
   // The equalizer's headphones (the AutoEQ list, fetched when asked) and sound profiles: one saved under a
   // name is listed, and removed is gone.
@@ -786,9 +809,34 @@ if (!only || only.includes("eq")) {
   await (await page.$$("#sound-profiles .profile .glyph"))[at].click();
   await listed(false);
   const headphones = await page.$eval("#headphones", (e) => ({ download: !!e.querySelector(".chip"), search: !!e.querySelector("input[type=search]") }));
-  report.eq = { saved, headphones };
+  // The headphones clicked are the ones applied, though the field changed after their row was drawn and
+  // its hits for the new words are not in yet. The sound before is kept as a profile, used again after.
+  if (headphones.download) {
+    await page.click("#headphones .chip");
+    await page.waitForSelector("#headphones input[type=search]", { timeout: 60000 });
+  }
+  await page.type("#sound-profiles .save .field", "Check before");
+  await page.click("#sound-profiles .save .chip");
+  await page.waitForFunction(() => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
+  await page.type("#headphones input[type=search]", "HD 6");
+  await page.waitForSelector("#headphones .line", { timeout: 10000 });
+  const clicked = await page.evaluate(() => {
+    const field = document.querySelector("#headphones input[type=search]");
+    field.value = "zzqxw";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    const row = document.querySelector("#headphones .line");
+    row.click();
+    return row.firstElementChild.textContent;
+  });
+  const said = await (await page.waitForFunction(() => document.querySelector("#headphones .note")?.textContent, { timeout: 60000 })).jsonValue();
+  const before = (await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()))).findIndex((x) => x.includes("Check before"));
+  await (await page.$$("#sound-profiles .profile .line"))[before].click();
+  await (await page.$$("#sound-profiles .profile .glyph"))[before].click();
+  await page.waitForFunction(() => ![...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
+  report.eq = { saved, headphones, clicked, said };
   expect(at >= 0, "a sound saved under a name is listed and removed");
   expect(headphones.download || headphones.search, "the headphones part offers the AutoEQ list or its search");
+  expect(said.includes(clicked) && !said.includes("Couldn’t"), "the headphones clicked are applied, though the field changed after their row was drawn");
 }
 
 if (!only || only.includes("albumfind")) {
@@ -818,6 +866,20 @@ if (!only || only.includes("row")) {
   expect(shelf.length > 0 && full.slice(0, shelf.length).join() === shelf.join(), "a row in full opens on its shelf's albums, in order");
 }
 
+if (!only || only.includes("topsongs")) {
+  // Home's "Most played songs", as the desktop's: the offline index's songs in columns of rows, a click
+  // playing the row from it; its title opens the row whole, as a list.
+  await hash("#/home", "home");
+  const shelf = await page.waitForSelector("[data-row=TopSongs] .column li", { timeout: 30000 }).then(() => true, () => false);
+  const shown = await page.$$eval("[data-row=TopSongs] .column li .title", (t) => t.map((x) => x.textContent));
+  await hash("#/row/TopSongs", "row");
+  await page.waitForSelector("#main .songs li", { timeout: 30000 }).catch(() => {});
+  const full = await page.$$eval("#main .songs li .title", (t) => t.map((x) => x.textContent));
+  report.topsongs = { shown: shown.length, full: full.length };
+  expect(shelf && shown.length > 0, "Home shows the most played songs");
+  expect(full.length >= shown.length && full.slice(0, shown.length).join() === shown.join(), "the most played songs in full open on the shelf's songs, in order");
+}
+
 if (!only || only.includes("back")) {
   // Back takes one step: out of Now Playing to the page under it, then to the page before.
   await hash("#/albums/alphabeticalByName", "albums");
@@ -835,6 +897,34 @@ if (!only || only.includes("back")) {
   report.back = { opened, first, second };
   expect(opened && !first.full && first.hash === `#/album/${id}`, "Back from Now Playing closes it and stays on the page under it");
   expect(second.startsWith("#/albums"), "the next Back returns to the page before");
+}
+
+if (!only || only.includes("stall")) {
+  // A song whose server never answers fails after the engine's wait, and its request is called off, so
+  // the browser's few connections to the server don't fill with songs no one reads.
+  let player;
+  for (const w of page.workers()) if (await w.evaluate(() => self.name === "player")) player = w;
+  await player.evaluate(() => {
+    const own = self.fetch;
+    Object.assign(self, { stalled: { asked: 0, calledOff: 0 }, unstall: () => (self.fetch = own) });
+    self.fetch = function (req, ...rest) {
+      if (!(req instanceof Request) || !req.url.includes("/rest/stream")) return own.call(this, req, ...rest);
+      self.stalled.asked++;
+      return new Promise((_, fail) => req.signal.addEventListener("abort", () => (self.stalled.calledOff++, fail(new DOMException("called off", "AbortError")))));
+    };
+  });
+  await hash(`#/album/${album("Second Wind", "Gamma Ray Trio")}`, "album");
+  await (await page.$$(".songs li .play"))[0].click();
+  // A worker has no waitForFunction: asked every half second, for a minute at most.
+  let calledOff = false;
+  for (const end = Date.now() + 60000; !calledOff && Date.now() < end; ) {
+    calledOff = await player.evaluate(() => self.stalled.calledOff > 0);
+    if (!calledOff) await new Promise((r) => setTimeout(r, 500));
+  }
+  const stalled = await player.evaluate(() => (self.unstall(), self.stalled));
+  await ask("pause");
+  report.stall = stalled;
+  expect(stalled.asked > 0 && calledOff, "a song whose server never answers has its request called off once the wait for it ends");
 }
 
 if (!only || only.includes("instant")) {
@@ -1193,6 +1283,62 @@ if (!only || only.includes("stale")) {
   expect(albumSwap.held.rows === 0 && !albumSwap.held.more && albumSwap.read.rows > 0 && albumSwap.read.more, "a member's album opened over another member's of the same id shows none of its songs while it reads");
 }
 
+if (!only || only.includes("historyswitch")) {
+  // History's next page, asked before another profile opens and answered after, is not added to the other
+  // profile's list; a next page that fails is said, and nearing the end again asks again. Its reads are
+  // answered here (`history`), so the list is long enough to read on.
+  await noPane();
+  await hash("#/settings/Servers", "settings");
+  const first = await openProfile();
+  const second = await addProfile();
+  await page.click(`${profileRow(first.id)} .opens`);
+  await profilesListed(2, first.id);
+  const tracks = (await read({ kind: "album", id: album("Long Album", "Nori E2E") })).songs;
+  const history = (n, next) => ({ songs: Array.from({ length: n }, (_, i) => tracks[i % tracks.length]), next });
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Object.assign(window, { firstPages: [], nextPages: [], unfake: () => (Worker.prototype.postMessage = post) });
+    Worker.prototype.postMessage = function (m, ...rest) {
+      const q = m?.call === "read" ? JSON.parse(m.args[0]) : null;
+      if (q?.kind !== "history") return post.call(this, m, ...rest);
+      const answer = (value, error) => this.onmessage({ data: error === undefined ? { id: m.id, value: JSON.stringify(value) } : { id: m.id, error } });
+      if (q.after) window.nextPages.push(answer);
+      else setTimeout(() => answer(window.firstPages.shift()));
+    };
+  });
+  const rows = () => page.$$eval("#main .songs li", (l) => l.length);
+  const toEnd = () => page.evaluate(() => document.querySelector("#main .songs li:last-child").scrollIntoView());
+  const asked = (n) => page.waitForFunction((x) => window.nextPages.length === x, { timeout: 10000 }, n).then(() => true, () => false);
+  await page.evaluate((a, b) => window.firstPages.push(a, b), history(60, { startedMs: 2, row: 0 }), history(2, null));
+  await hash("#/history", "history");
+  await page.waitForFunction(() => document.querySelectorAll("#main .songs li").length === 60, { timeout: 10000 });
+  await toEnd();
+  const readOn = await asked(1);
+  await switchTo(second.id);
+  await page.waitForFunction(() => document.querySelectorAll("#main .songs li").length === 2, { timeout: 30000 });
+  await page.evaluate((p) => window.nextPages[0](p), history(4, { startedMs: 1, row: 0 }));
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const afterSwitch = await rows();
+  await page.evaluate((a) => window.firstPages.push(a), history(60, { startedMs: 2, row: 0 }));
+  await switchTo(first.id);
+  await page.waitForFunction(() => document.querySelectorAll("#main .songs li").length === 60, { timeout: 30000 });
+  await toEnd();
+  await asked(2);
+  await page.evaluate(() => window.nextPages[1](undefined, { kind: "transport", failureKind: "Timeout", detail: "" }));
+  const toast = await page.waitForSelector(".toast", { timeout: 5000 }).then((t) => t.evaluate((x) => x.textContent), () => "");
+  await page.evaluate(() => document.querySelector("#main .songs li").scrollIntoView());
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await toEnd();
+  const askedAgain = await asked(3);
+  await page.evaluate(() => window.unfake());
+  await hash("#/settings/Servers", "settings");
+  await removeProfile(second.id);
+  await profilesListed(1, first.id);
+  report.historyswitch = { readOn, afterSwitch, toast, askedAgain };
+  expect(readOn && afterSwitch === 2, "History's next page asked before another profile opened is not added to that profile's list");
+  expect(toast.startsWith("Couldn’t load this page") && askedAgain, "History's next page that fails is said, and nearing the end again asks again");
+}
+
 if (!only || only.includes("bound")) {
   // A playlist page of one profile, another opened under it: a change made from its rows (bound to the
   // profile they were read of) goes nowhere, nor one bound to none, the playlist as it was; bound to the
@@ -1221,13 +1367,6 @@ if (!only || only.includes("bound")) {
   await hash("#/settings/Servers", "settings");
   await page.click(`${profileRow(first.id)} .opens`);
   await profilesListed(2, first.id);
-  const switchTo = async (to) => {
-    const at = (await profiles()).list.findIndex((p) => p.id === to);
-    await page.click("#profile-mark");
-    await page.waitForSelector(".popover .popover-item.profile");
-    await (await page.$$(".popover .popover-item.profile"))[at].click();
-    await page.waitForFunction(async (id) => (await window.ask("open_profile")) === id, { timeout: 30000, polling: 200 }, to);
-  };
   await hash("#/search/far%20song", "search");
   await page.waitForSelector("#main .few li, #main .songs li", { timeout: 30000 });
   const unwatch = await watchCalls();
@@ -1255,6 +1394,44 @@ if (!only || only.includes("bound")) {
   expect(allowed, "a change bound to the profile open goes through");
   expect(searchedAgain, "a search showing as another profile opens is asked again of that one");
   expect(sent.args[1] === second.id && renamedAfter, "after a switch, a playlist page's Rename is bound to the profile open and goes through");
+}
+
+if (!only || only.includes("filterswitch")) {
+  // Albums and Songs as another profile opens under them: the filter picked goes, and the filter's choices
+  // are read again.
+  await noPane();
+  await hash("#/settings/Servers", "settings");
+  const first = await openProfile();
+  const second = await addProfile();
+  await page.click(`${profileRow(first.id)} .opens`);
+  await profilesListed(2, first.id);
+  const unwatch = await watchCalls();
+  const filtered = async (path, top) => {
+    await hash(path, top);
+    await page.waitForFunction(() => document.querySelectorAll(".bar .chip.filter").length === 2, { timeout: 30000 });
+    await (await page.$$(".bar .chip.filter"))[1].click();
+    await page.waitForSelector("dialog .group-row");
+    await page.click("dialog .group-row");
+    await page.waitForFunction(() => document.querySelectorAll("dialog .group-row").length > 1);
+    await (await page.$$("dialog .group-row"))[1].click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".bar .active-filter", { timeout: 5000 });
+    await page.evaluate(() => (window.sent = []));
+    await switchTo(second.id);
+    await page.waitForFunction(() => window.sent.some((c) => c.call === "library_facets"), { timeout: 10000 }).catch(() => {});
+    const left = { chip: !!(await page.$(".bar .active-filter")), facets: await page.evaluate(() => window.sent.some((c) => c.call === "library_facets")) };
+    await switchTo(first.id);
+    return left;
+  };
+  const albumsLeft = await filtered("#/albums/alphabeticalByName", "albums");
+  const songsLeft = await filtered("#/songs", "songs");
+  await unwatch();
+  await hash("#/settings/Servers", "settings");
+  await removeProfile(second.id);
+  await profilesListed(1, first.id);
+  report.filterswitch = { albumsLeft, songsLeft };
+  expect(!albumsLeft.chip && albumsLeft.facets, "another profile opened on Albums drops the filter picked and reads the filter's choices again");
+  expect(!songsLeft.chip && songsLeft.facets, "another profile opened on Songs drops the filter picked and reads the filter's choices again");
 }
 
 if (!only || only.includes("crash")) {

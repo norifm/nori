@@ -1041,9 +1041,9 @@ impl Nori {
         Ok(Value::from(nori_core::pages::TextIndex::new(rows).view(filter).rows).to_string())
     }
 
-    /// Home's rows that a browser draws, in the order kept (`browse::home_rows_shown`, `home_shelves`):
-    /// `[{ row, kind: "albums", sort, size } | { row, kind: "playlists", take } | { row, kind: "pinned" }]`,
-    /// `row` the `HomeRow`'s name. The songs shelf reads the offline index, which a browser does not keep.
+    /// Home's rows, in the order kept (`browse::home_rows_shown`, `home_shelves`): `[{ row, kind: "albums",
+    /// sort, size } | { row, kind: "playlists", take } | { row, kind: "pinned" } | { row, kind: "songs" }]`,
+    /// `row` the `HomeRow`'s name; a row of songs is read with `home_row_page`.
     pub fn home_rows(&self) -> String {
         use nori_core::browse::{home_rows_shown, home_shelves, HomeShelf};
         let prefs = self.app.settings.current().unwrap_or_default();
@@ -1052,11 +1052,11 @@ impl Nori {
         let out: Vec<Value> = rows
             .iter()
             .zip(shelves)
-            .filter_map(|(row, shelf)| match shelf {
-                HomeShelf::Albums { sort, size, .. } => Some(json!({ "row": format!("{row:?}"), "kind": "albums", "sort": sort.name(), "size": size })),
-                HomeShelf::Playlists { take } => Some(json!({ "row": format!("{row:?}"), "kind": "playlists", "take": take })),
-                HomeShelf::Pinned => Some(json!({ "row": format!("{row:?}"), "kind": "pinned" })),
-                HomeShelf::Songs { .. } => None,
+            .map(|(row, shelf)| match shelf {
+                HomeShelf::Albums { sort, size, .. } => json!({ "row": format!("{row:?}"), "kind": "albums", "sort": sort.name(), "size": size }),
+                HomeShelf::Playlists { take } => json!({ "row": format!("{row:?}"), "kind": "playlists", "take": take }),
+                HomeShelf::Pinned => json!({ "row": format!("{row:?}"), "kind": "pinned" }),
+                HomeShelf::Songs { .. } => json!({ "row": format!("{row:?}"), "kind": "songs" }),
             })
             .collect();
         Value::from(out).to_string()
@@ -1117,6 +1117,26 @@ impl Nori {
         Ok(Value::from(page_actions(kind, songs, 0, false).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
     }
 
+    /// The core's motion (`stage::stage`): `{ quickLoadMs, sheenMs, moveMs, moveEase, fadeMs, fadeOutMs,
+    /// pageMs, pageEase, pageShift }`. How soon a reading page's placeholders show and one pass of their
+    /// shimmer; a move from rest; something appearing, and going; a change of page. Eases are a cubic
+    /// Bézier's control points.
+    pub fn motion(&self) -> String {
+        let s = nori_core::stage::stage();
+        json!({
+            "quickLoadMs": s.quick_load_ms,
+            "sheenMs": s.sheen_ms,
+            "moveMs": s.move_ms,
+            "moveEase": s.move_ease,
+            "fadeMs": s.fade_ms,
+            "fadeOutMs": s.fade_out_ms,
+            "pageMs": s.page_ms,
+            "pageEase": s.page_ease,
+            "pageShift": s.page_shift,
+        })
+        .to_string()
+    }
+
     /// What page `page` (a `sketch::Reading` by name) shows while it reads, its head shown already when
     /// `known` (`sketch::sketch`): `[{ part, art }]`, each by name.
     pub fn sketch(&self, page: String, known: bool) -> Result<String, JsValue> {
@@ -1152,6 +1172,24 @@ impl Nori {
     /// by name; nothing unless the account may change it.
     pub fn playlist_edits(&self, index: u32, songs: u32, editable: bool) -> String {
         Value::from(nori_core::menus::playlist_edits(index, songs, editable).iter().map(|e| format!("{e:?}")).collect::<Vec<_>>()).to_string()
+    }
+
+    /// The language the page speaks, the setting resolved against the browser's `system_locale`
+    /// (`Language::resolve`), with its plural categories by count (`settings::plural_table`, lowercase):
+    /// `{ tag, plurals }`.
+    pub fn language(&self, system_locale: String) -> String {
+        use nori_core::settings::{plural_table, PluralCategory};
+        let tag = self.app.settings.current().unwrap_or_default().language.resolve(&system_locale);
+        let plurals: Vec<&str> = plural_table(tag)
+            .into_iter()
+            .map(|c| match c {
+                PluralCategory::One => "one",
+                PluralCategory::Few => "few",
+                PluralCategory::Many => "many",
+                PluralCategory::Other => "other",
+            })
+            .collect();
+        json!({ "tag": tag, "plurals": plurals }).to_string()
     }
 
     /// The settings `names` (comma separated) as `{ name: value }`.

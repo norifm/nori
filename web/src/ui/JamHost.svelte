@@ -50,7 +50,7 @@
     <p class="sub">{W.jamInviteHint}</p>
     <div class="invite">
       <input class="field link" readonly value={j.link ?? ""} aria-label={W.jamLink} />
-      <button class="pill quiet" onclick={() => void navigator.clipboard?.writeText(j.link ?? "").then(() => (copied = true))}>{copied ? W.copied : W.copyLink}</button>
+      <button class="pill quiet" onclick={() => void navigator.clipboard.writeText(j.link ?? "").then(() => (copied = true), () => ui.say(W.copyLinkFailed))}>{copied ? W.copied : W.copyLink}</button>
     </div>
   {:else if j.hosting}
     <div class="line">

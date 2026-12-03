@@ -8,26 +8,20 @@ use js_sys::Uint8Array;
 use nori_engine::{Filling, Next, OpenError};
 use nori_tasks::{Local, Tasks};
 
-use crate::fetch::within;
+use crate::fetch::{within, Abort};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{AbortController, ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit, Response, WorkerGlobalScope};
+use web_sys::{ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit, Response, WorkerGlobalScope};
 
 /// Runs a loader's fetching as a task of the worker's; `wake` is called whenever bytes arrived.
 pub fn push(fill: Filling, wake: impl Fn() + 'static) {
     wasm_bindgen_futures::spawn_local(run(fill, wake));
 }
 
-/// A response body being read, and how to call its request off.
+/// A response body being read, and its request, called off when this goes.
 struct Open {
     reader: ReadableStreamDefaultReader,
-    abort: AbortController,
-}
-
-impl Drop for Open {
-    fn drop(&mut self) {
-        self.abort.abort();
-    }
+    _abort: Abort,
 }
 
 /// Runs one loader's fetching until its song is let go.
@@ -72,9 +66,9 @@ async fn run(mut fill: Filling, wake: impl Fn()) {
 
 /// Asks for `url` from byte `from`: the body, where it starts and the resource's length.
 async fn ask(url: &str, from: u64) -> Result<(Open, u64, Option<u64>), OpenError> {
-    let abort = AbortController::new().map_err(|_| OpenError::Refused("The browser could not prepare the audio request".into()))?;
+    let abort = Abort::new().ok_or_else(|| OpenError::Refused("The browser could not prepare the audio request".into()))?;
     let init = RequestInit::new();
-    init.set_signal(Some(&abort.signal()));
+    abort.sign(&init);
     let req = Request::new_with_str_and_init(url, &init).map_err(|_| OpenError::Refused("The browser could not create the audio request".into()))?;
     if from > 0 {
         let _ = req.headers().set("Range", &format!("bytes={from}-"));
@@ -90,12 +84,11 @@ async fn ask(url: &str, from: u64) -> Result<(Open, u64, Option<u64>), OpenError
         status => return Err(OpenError::Status(status)),
     };
     if answer.headers().get("Content-Type").ok().flatten().as_deref().is_some_and(nori_core::stream::is_stream_error_type) {
-        abort.abort();
         return Err(OpenError::stream_response());
     }
     let stream = answer.body().ok_or_else(|| OpenError::Refused("The audio response had no body".into()))?;
     let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
-    Ok((Open { reader, abort }, start, len))
+    Ok((Open { reader, _abort: abort }, start, len))
 }
 
 /// `bytes 100-199/5000` as its first byte and the whole length.

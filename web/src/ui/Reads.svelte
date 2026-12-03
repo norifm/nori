@@ -7,7 +7,7 @@
   import { tick } from "svelte";
   import { fade } from "svelte/transition";
   import Sketch from "./Sketch.svelte";
-  import { EASE_IN_MS, QUICK_LOAD_MS, still } from "./motion";
+  import { motion, still } from "./motion";
 
   let { ready, reading, known = false }: { ready: boolean; reading: string; known?: boolean } = $props();
 
@@ -17,16 +17,16 @@
   $effect(() => {
     if (ready) return;
     late = false;
-    const wait = setTimeout(() => (late = true), QUICK_LOAD_MS);
+    const wait = setTimeout(() => (late = true), motion.quickLoadMs);
     return () => clearTimeout(wait);
   });
   $effect(() => {
     if (!ready || !late || still()) return;
     void tick().then(() => {
-      for (let n = at?.nextElementSibling; n; n = n.nextElementSibling) n.animate({ opacity: [0, 1] }, { duration: EASE_IN_MS, easing: "ease-out" });
+      for (let n = at?.nextElementSibling; n; n = n.nextElementSibling) n.animate({ opacity: [0, 1] }, { duration: motion.fadeMs, easing: "ease-out" });
     });
   });
-  const shown = () => ({ duration: still() ? 0 : EASE_IN_MS });
+  const shown = () => ({ duration: still() ? 0 : motion.fadeMs });
 </script>
 
 <div class="reads" bind:this={at}>

@@ -4,6 +4,7 @@
   import { ask, read } from "../rpc";
   import { library, reading } from "../state/library.svelte";
   import { href } from "../state/route.svelte";
+  import { ui } from "../state/ui.svelte";
   import type { Song } from "../state/types";
   import { W } from "../words";
   import Page from "../ui/Page.svelte";
@@ -24,16 +25,26 @@
     void library.opened;
     more = [];
     next = null;
+    asking = false;
   });
   const songs = $derived([...(page.data ?? []), ...more]);
 
+  /** The page after those shown; dropped when another profile opened meanwhile. One that fails is said,
+   * and the list nearing its end again asks again. */
   async function readOn() {
     if (!next || asking) return;
     asking = true;
-    const p = await read<{ songs: Song[]; next: Place | null }>({ kind: "history", after: next });
-    more = [...more, ...(p.songs ?? [])];
-    next = p.next;
-    asking = false;
+    const opened = library.opened;
+    try {
+      const p = await read<{ songs: Song[]; next: Place | null }>({ kind: "history", after: next });
+      if (opened !== library.opened) return;
+      more = [...more, ...(p.songs ?? [])];
+      next = p.next;
+    } catch (e) {
+      if (opened === library.opened) ui.say(W.pageFailed(e));
+    } finally {
+      if (opened === library.opened) asking = false;
+    }
   }
 
   let end = $state<HTMLElement>();

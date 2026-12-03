@@ -3,7 +3,7 @@
   // runs, which opens the others (the core's `song_sorts`; picking the one in use turns it around, kept by
   // the core), and Favorites apart from them. Play plays them, Shuffle the core's random songs.
   import { ask, read } from "../rpc";
-  import { reading } from "../state/library.svelte";
+  import { library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { ui } from "../state/ui.svelte";
   import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
@@ -20,10 +20,20 @@
   let metaFilter = $state<LibraryFilter>({});
   let facets = $state<LibraryFacets | null>(null);
   let filterOpen = $state(false);
-  void Promise.all([ask<string>("song_sorts"), ask<string>("song_sort"), ask<string>("library_facets", false).catch(() => "")]).then(([all, kept, f]) => {
+  void Promise.all([ask<string>("song_sorts"), ask<string>("song_sort")]).then(([all, kept]) => {
     sorts = JSON.parse(all);
     sort = JSON.parse(kept);
-    if (f) facets = JSON.parse(f);
+  });
+  // The filter and its choices are the profile's: another opened, the filter goes and they are read again.
+  $effect.pre(() => {
+    void library.opened;
+    metaFilter = {};
+    facets = null;
+    let gone = false;
+    void ask<string>("library_facets", false).then((f) => !gone && (facets = JSON.parse(f)), () => {});
+    return () => {
+      gone = true;
+    };
   });
   const chips = $derived(filterChips(metaFilter));
   const showFilter = $derived(facetsOffered(facets, metaFilter));

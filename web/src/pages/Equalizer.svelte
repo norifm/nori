@@ -22,7 +22,7 @@
   /** Room left and right of the curve, so the end points are whole. */
   const inset = 14;
 
-  type Hit = { name: string; source: string; form: string; target: string };
+  type Hit = { name: string; source: string; form: string; target: string; path: string };
   let extras = $state.raw<{ headphones: number; profiles: { name: string; outputs: string[] }[] }>({ headphones: 0, profiles: [] });
   let query = $state("");
   let hits = $state.raw<Hit[]>([]);
@@ -43,7 +43,14 @@
   $effect(() => {
     const q = query;
     let gone = false;
-    void ask<string>("autoeq_search", q).then((h) => !gone && (hits = JSON.parse(h)));
+    void ask<string>("autoeq_search", q).then(
+      (h) => !gone && (hits = JSON.parse(h)),
+      (e) => {
+        if (gone) return;
+        hits = [];
+        note = W.eq.autoeqFailed(e);
+      },
+    );
     return () => {
       gone = true;
     };
@@ -59,17 +66,16 @@
     }
     fetching = false;
   }
-  async function pick(i: number) {
-    const name = hits[i].name;
+  async function pick(hit: Hit) {
     fetching = true;
     note = "";
     try {
-      const page = await ask<string>("autoeq_pick", query, i);
+      const page = await ask<string>("autoeq_pick", hit.name, hit.source, hit.form, hit.target, hit.path);
       if (page === "null") note = W.eq.autoeqNoCurve;
       else {
         eq = JSON.parse(page);
         chosen = -1;
-        note = W.eq.autoeqApplied(name);
+        note = W.eq.autoeqApplied(hit.name);
       }
     } catch (e) {
       note = W.eq.autoeqFailed(e);
@@ -96,9 +102,17 @@
       ui.say(W.eq.profilesRefreshFailed);
     }
   }
+  /** Removing or using a profile says nothing when it fails, as on Android and the desktop: the page is read again. */
   async function removeProfile(name: string) {
-    await ask("sound_profile_delete", name);
-    extras = JSON.parse(await ask<string>("eq_extras"));
+    await ask("sound_profile_delete", name).catch(() => {});
+    await load();
+  }
+  async function applyProfile(name: string) {
+    try {
+      eq = JSON.parse(await ask<string>("sound_profile_apply", name));
+    } catch {
+      await load();
+    }
   }
   $effect(() => {
     void route.visit;
@@ -298,7 +312,7 @@
       {/if}
       {#if note}<p class="note">{note}</p>{/if}
       {#each hits as h, i (h.name + h.source + i)}
-        <button class="line" disabled={fetching} onclick={() => void pick(i)}><span>{h.name}</span><span class="sub">{W.eq.autoeqCaption(h)}</span></button>
+        <button class="line" disabled={fetching} onclick={() => void pick(h)}><span>{h.name}</span><span class="sub">{W.eq.autoeqCaption(h)}</span></button>
       {/each}
       {#if extras.headphones}<p class="credit">{W.eq.autoeqCredit}</p>{/if}
     </div>
@@ -308,7 +322,7 @@
     <div class="group plate" id="sound-profiles">
       {#each extras.profiles as p (p.name)}
         <div class="profile">
-          <button class="line" onclick={async () => (eq = JSON.parse(await ask<string>("sound_profile_apply", p.name)))}><span>{p.name}</span>{#if p.outputs.length}<span class="sub">{W.eq.profileUse(p.outputs)}</span>{/if}</button>
+          <button class="line" onclick={() => void applyProfile(p.name)}><span>{p.name}</span>{#if p.outputs.length}<span class="sub">{W.eq.profileUse(p.outputs)}</span>{/if}</button>
           <button class="glyph quiet" aria-label={W.eq.removeProfile} title={W.eq.removeProfile} onclick={() => void removeProfile(p.name)}><Icon name="xmark" /></button>
         </div>
       {/each}

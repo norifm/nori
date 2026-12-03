@@ -18,8 +18,12 @@
   ];
 
   async function copy() {
-    await navigator.clipboard?.writeText(W.aboutReport(title, build, lines));
-    ui.say(W.copied);
+    try {
+      await navigator.clipboard.writeText(W.aboutReport(title, build, lines));
+      ui.say(W.copied);
+    } catch {
+      ui.say(W.copyFailed);
+    }
   }
 </script>
 

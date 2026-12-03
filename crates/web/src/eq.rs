@@ -127,22 +127,19 @@ impl Nori {
         json!({ "headphones": headphones, "profiles": profiles }).to_string()
     }
 
-    /// The AutoEQ list's headphones `query` finds (`Core::autoeq_browse`): `[{ name, source, form, target }]`,
-    /// none for a query too short. A browser can't name the headphones it plays on, so nothing is suggested
-    /// before a search.
+    /// The AutoEQ list's headphones `query` finds (`Core::autoeq_browse`): `[{ name, source, form, target,
+    /// path }]`, none for a query too short. A browser can't name the headphones it plays on, so nothing is
+    /// suggested before a search.
     pub fn autoeq_search(&self, query: String) -> String {
-        Value::from(self.autoeq_hits(query).iter().map(|e| json!({ "name": e.name, "source": e.source, "form": e.form, "target": e.target })).collect::<Vec<_>>()).to_string()
+        let hits = self.client().map(|c| c.core().autoeq_browse(query).hits).unwrap_or_default();
+        Value::from(hits.iter().map(|e| json!({ "name": e.name, "source": e.source, "form": e.form, "target": e.target, "path": e.path })).collect::<Vec<_>>()).to_string()
     }
 
-    fn autoeq_hits(&self, query: String) -> Vec<nori_core::AutoEqEntry> {
-        self.client().map(|c| c.core().autoeq_browse(query).hits).unwrap_or_default()
-    }
-
-    /// Fetches hit `i` of `query`'s curve and makes it the equalizer: the page as it is then, or null when
-    /// AutoEQ has no curve for those headphones.
-    pub async fn autoeq_pick(&self, query: String, i: u32) -> Result<String, JsValue> {
+    /// Fetches the curve of the headphones a search found (its hit's fields) and makes it the equalizer:
+    /// the page as it is then, or null when AutoEQ has no curve for those headphones.
+    pub async fn autoeq_pick(&self, name: String, source: String, form: String, target: String, path: String) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| crate::error("not signed in"))?;
-        let entry = self.autoeq_hits(query).into_iter().nth(i as usize).ok_or_else(|| crate::error("no such headphones"))?;
+        let entry = nori_core::AutoEqEntry { name, source, form, target, path };
         let Some(text) = client.autoeq_curve(entry).await.map_err(crate::error)? else { return Ok("null".into()) };
         Ok(self.eq_sound_tool(SoundTool::Import { text }))
     }
