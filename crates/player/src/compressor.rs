@@ -6,6 +6,56 @@
 #[cfg(not(feature = "std"))]
 use crate::math::Float;
 
+/// 64-entry LUT for `1 / c` and `20 * log10(c)` where `c = 1 + (i + 0.5) / 64`.
+/// Reduces `m in [1, 2)` to `|z| = |m / c - 1| <= 0.0078`, where a 5-term Taylor series for `ln(1 + z)`
+/// reaches < 4e-13 dB accuracy with zero divisions.
+const LOG_LUT_INV: [f64; 64] = {
+    let mut t = [0.0; 64];
+    let mut i = 0;
+    while i < 64 {
+        t[i] = 1.0 / (1.0 + (i as f64 + 0.5) / 64.0);
+        i += 1;
+    }
+    t
+};
+
+/// `20 * log10(1 + (i + 0.5) / 64)`, computed in const via `atanh` series.
+const LOG_LUT_DB: [f64; 64] = {
+    const TWENTY_OVER_LN10: f64 = 8.685_889_638_065_037;
+    let mut t = [0.0; 64];
+    let mut i = 0;
+    while i < 64 {
+        let c = 1.0 + (i as f64 + 0.5) / 64.0;
+        let u = (c - 1.0) / (c + 1.0);
+        let u2 = u * u;
+        let mut p = 1.0;
+        let mut term = u2;
+        let mut k = 3u32;
+        while k <= 29 {
+            p += term / k as f64;
+            term *= u2;
+            k += 2;
+        }
+        t[i] = (2.0 * TWENTY_OVER_LN10) * u * p;
+        i += 1;
+    }
+    t
+};
+
+/// Fast `20 * log10(x)` for positive finite `x`, accurate to < 4e-13 dB with no division.
+#[inline(always)]
+fn linear_to_db(x: f64) -> f64 {
+    const TWENTY_LOG10_2: f64 = 6.020_599_913_279_624;
+    const TWENTY_OVER_LN10: f64 = 8.685_889_638_065_037;
+    let bits = x.to_bits();
+    let e = (((bits >> 52) as i64) - 1023) as f64;
+    let m = f64::from_bits((bits & 0x000F_FFFF_FFFF_FFFF) | 0x3FF0_0000_0000_0000);
+    let idx = ((bits >> 46) & 63) as usize;
+    let z = m * LOG_LUT_INV[idx] - 1.0;
+    let ln1p = z * (1.0 + z * (-0.5 + z * (1.0 / 3.0 + z * (-0.25 + z * 0.2))));
+    e * TWENTY_LOG10_2 + LOG_LUT_DB[idx] + TWENTY_OVER_LN10 * ln1p
+}
+
 /// Soft-knee gain reduction (dB, >= 0) for a level `over` dB past the threshold with knee width `w`.
 /// The slope is `1 - 1/ratio`.
 /// Both sides are computed and one picked: music crosses the knee too often for a branch to guess.
@@ -15,6 +65,16 @@ fn curve_db(over: f64, slope: f64, w: f64) -> f64 {
     let knee = slope * (over + w / 2.0).powi(2) / (2.0 * w);
     let above = pick(2.0 * over.abs() <= w && w > 0.0, knee, slope * over);
     pick(2.0 * over <= -w, 0.0, above)
+}
+
+/// [`curve_db`] with precomputed `half_knee = w / 2` and `knee_scale = slope / (2 * w)`.
+#[inline(always)]
+fn curve_db_fast(over: f64, slope: f64, half_knee: f64, knee_scale: f64) -> f64 {
+    use core::hint::select_unpredictable as pick;
+    let t = over + half_knee;
+    let knee = knee_scale * (t * t);
+    let above = pick(over.abs() <= half_knee && half_knee > 0.0, knee, slope * over);
+    pick(over <= -half_knee, 0.0, above)
 }
 
 /// The compressor's controls.
@@ -124,8 +184,13 @@ pub struct Compressor {
     s: CompressorSettings,
     /// Linear level at the bottom of the knee (below it the reduction is 0).
     quiet: f64,
+    slope: f64,
+    half_knee: f64,
+    knee_scale: f64,
     attack: f64,
+    one_minus_attack: f64,
     release: f64,
+    one_minus_release: f64,
     makeup: f64,
     /// Detector stages, dB of reduction.
     y1: f64,
@@ -136,7 +201,21 @@ pub struct Compressor {
 
 impl Compressor {
     pub fn new(rate: f64, s: CompressorSettings) -> Self {
-        let mut c = Compressor { s, quiet: 0.0, attack: 0.0, release: 0.0, makeup: 1.0, y1: 0.0, y: 0.0, meter_db: 0.0 };
+        let mut c = Compressor {
+            s,
+            quiet: 0.0,
+            slope: 0.0,
+            half_knee: 0.0,
+            knee_scale: 0.0,
+            attack: 0.0,
+            one_minus_attack: 1.0,
+            release: 0.0,
+            one_minus_release: 1.0,
+            makeup: 1.0,
+            y1: 0.0,
+            y: 0.0,
+            meter_db: 0.0,
+        };
         c.tune(rate, s);
         c
     }
@@ -147,8 +226,13 @@ impl Compressor {
         let coeff = |ms: f64| (-1.0 / (ms / 1000.0 * rate.max(1.0))).exp();
         self.s = s;
         self.quiet = 10f64.powf((s.threshold_db - s.knee_db / 2.0) / 20.0);
+        self.slope = 1.0 - 1.0 / s.ratio;
+        self.half_knee = s.knee_db * 0.5;
+        self.knee_scale = if s.knee_db > 0.0 { self.slope / (2.0 * s.knee_db) } else { 0.0 };
         self.attack = coeff(s.attack_ms);
+        self.one_minus_attack = 1.0 - self.attack;
         self.release = coeff(s.release_ms);
+        self.one_minus_release = 1.0 - self.release;
         self.makeup = 10f64.powf(s.makeup_db / 20.0);
     }
 
@@ -157,8 +241,46 @@ impl Compressor {
     }
 
     /// The gain for the detector's current reduction.
+    #[inline]
     fn gain(&self) -> f64 {
         if self.y == 0.0 { self.makeup } else { self.makeup * 10f64.powf(-self.y / 20.0) }
+    }
+
+    /// Runs the detector over `peaks[..n]` and returns the gain at the end of the run.
+    #[inline(always)]
+    fn detect_run(&mut self, peaks: &[f64; GAIN_RUN], n: usize, max_peak: f64) -> f64 {
+        let (mut y1, mut y, mut meter_db) = (self.y1, self.y, self.meter_db);
+        let (attack, one_minus_attack, release, one_minus_release) = (self.attack, self.one_minus_attack, self.release, self.one_minus_release);
+        if max_peak <= self.quiet {
+            if y != 0.0 || y1 != 0.0 {
+                for _ in 0..n {
+                    y1 *= release;
+                    y = attack * y + one_minus_attack * y1;
+                    if y < 1e-9 {
+                        y = 0.0;
+                    }
+                    meter_db = meter_db.max(y);
+                }
+                (self.y1, self.y, self.meter_db) = (y1, y, meter_db);
+            }
+            return self.gain();
+        }
+        let (quiet, threshold_db, slope, half_knee, knee_scale) = (self.quiet, self.s.threshold_db, self.slope, self.half_knee, self.knee_scale);
+        for &peak in &peaks[..n] {
+            let c = if peak > quiet {
+                curve_db_fast(linear_to_db(peak) - threshold_db, slope, half_knee, knee_scale)
+            } else {
+                0.0
+            };
+            y1 = c.max(release * y1 + one_minus_release * c);
+            y = attack * y + one_minus_attack * y1;
+            if y < 1e-9 {
+                y = 0.0;
+            }
+            meter_db = meter_db.max(y);
+        }
+        (self.y1, self.y, self.meter_db) = (y1, y, meter_db);
+        self.gain()
     }
 
     /// Processes `frames` frames held channel after channel, all channels linked. The detector runs
@@ -173,19 +295,15 @@ impl Compressor {
         while start < frames {
             let n = GAIN_RUN.min(frames - start);
             let mut peaks = [0f64; GAIN_RUN];
+            let mut max_peak = 0f64;
             for lane in planar.chunks_exact(frames) {
-                peaks.iter_mut().zip(&lane[start..start + n]).for_each(|(p, v)| *p = p.max(v.abs()));
-            }
-            for &peak in &peaks[..n] {
-                let c = if peak > self.quiet { self.s.reduction_db(20.0 * peak.log10()) } else { 0.0 };
-                self.y1 = c.max(self.release * self.y1 + (1.0 - self.release) * c);
-                self.y = self.attack * self.y + (1.0 - self.attack) * self.y1;
-                if self.y < 1e-9 {
-                    self.y = 0.0;
+                for (p, &v) in peaks[..n].iter_mut().zip(&lane[start..start + n]) {
+                    let a = v.abs();
+                    *p = p.max(a);
+                    max_peak = max_peak.max(a);
                 }
-                self.meter_db = self.meter_db.max(self.y);
             }
-            let to = self.gain();
+            let to = self.detect_run(&peaks, n, max_peak);
             for lane in planar.chunks_exact_mut(frames) {
                 let run = &mut lane[start..start + n];
                 if from == to {
@@ -201,6 +319,52 @@ impl Compressor {
             from = to;
             start += n;
         }
+    }
+
+    /// [`Compressor::block`] over interleaved stereo pairs.
+    pub(crate) fn block_stereo(&mut self, pairs: &mut [[f64; 2]]) {
+        if pairs.is_empty() {
+            return;
+        }
+        let mut from = self.gain();
+        let (quiet, threshold_db, slope, half_knee, knee_scale) = (self.quiet, self.s.threshold_db, self.slope, self.half_knee, self.knee_scale);
+        let (attack, one_minus_attack, release, one_minus_release) = (self.attack, self.one_minus_attack, self.release, self.one_minus_release);
+        let (mut y1, mut y, mut meter_db) = (self.y1, self.y, self.meter_db);
+        for chunk in pairs.chunks_mut(GAIN_RUN) {
+            let n = chunk.len();
+            for &[l, r] in chunk.iter() {
+                let peak = l.abs().max(r.abs());
+                let c = if peak > quiet {
+                    curve_db_fast(linear_to_db(peak) - threshold_db, slope, half_knee, knee_scale)
+                } else {
+                    0.0
+                };
+                y1 = c.max(release * y1 + one_minus_release * c);
+                y = attack * y + one_minus_attack * y1;
+                if y < 1e-9 {
+                    y = 0.0;
+                }
+                meter_db = meter_db.max(y);
+            }
+            let to = if y == 0.0 { self.makeup } else { self.makeup * 10f64.powf(-y / 20.0) };
+            if from == to {
+                if to != 1.0 {
+                    for p in chunk.iter_mut() {
+                        p[0] *= to;
+                        p[1] *= to;
+                    }
+                }
+            } else {
+                let step = (to - from) / n as f64;
+                for (k, p) in chunk.iter_mut().enumerate() {
+                    let g = to - step * (n - 1 - k) as f64;
+                    p[0] *= g;
+                    p[1] *= g;
+                }
+            }
+            from = to;
+        }
+        (self.y1, self.y, self.meter_db) = (y1, y, meter_db);
     }
 
     pub fn reset(&mut self) {

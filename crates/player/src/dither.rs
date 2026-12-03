@@ -51,31 +51,68 @@ impl Dither {
     /// `y` (full scale 1.0) as a dithered 16-bit sample.
     #[inline(always)]
     pub fn to_i16(&mut self, ch: usize, y: f64) -> i16 {
-        self.quantize(ch, y, false)
+        quantize_reg(&mut self.rng[ch % CHANNELS], y * 32768.0)
     }
 
     /// [`Dither::to_i16`] where every channel of the frame is the same signal (mono): all channels
     /// reuse channel 0's noise so they stay identical.
     #[inline(always)]
     pub fn to_i16_linked(&mut self, ch: usize, y: f64) -> i16 {
-        self.quantize(ch, y, true)
-    }
-
-    /// Branch-free (whether a sample is on the grid is as random as the music): the generator moves
-    /// on, and `last` changes, only off the grid.
-    #[inline(always)]
-    fn quantize(&mut self, ch: usize, y: f64, linked: bool) -> i16 {
         let want = y * 32768.0;
         let off_grid = want.round() != want;
-        if !(linked && ch > 0) {
-            let r = &mut self.rng[ch % CHANNELS];
+        if ch == 0 {
+            let r = &mut self.rng[0];
             let x = xorshift(*r);
             *r = select_unpredictable(off_grid, x, *r);
             self.last = select_unpredictable(off_grid, noise(x), self.last);
         }
-        // In range after the clamp: a plain cast, not a saturating one.
         (want + select_unpredictable(off_grid, self.last, 0.0)).round().clamp(-32768.0, 32767.0) as i32 as i16
     }
+
+    /// Dithers stereo pairs in full scale 1.0 to interleaved 16-bit samples, keeping both generators
+    /// in scalar registers (chunked by 8 so each channel stays on integer ALUs while overlapping out-of-order).
+    #[inline]
+    pub(crate) fn stereo_to_i16<T>(&mut self, pairs: &[[f64; 2]], out: &mut [[T; 2]], mut wrap: impl FnMut(i16) -> T) {
+        let (mut r0, mut r1) = (self.rng[0], self.rng[1]);
+        for (out_c, in_c) in out.chunks_mut(8).zip(pairs.chunks(8)) {
+            for (dst, &[l, _]) in out_c.iter_mut().zip(in_c) {
+                dst[0] = wrap(quantize_reg(&mut r0, l * 32768.0));
+            }
+            for (dst, &[_, r]) in out_c.iter_mut().zip(in_c) {
+                dst[1] = wrap(quantize_reg(&mut r1, r * 32768.0));
+            }
+        }
+        (self.rng[0], self.rng[1]) = (r0, r1);
+    }
+
+    /// Scales and dithers stereo 16-bit samples directly by `gain` without intermediate float buffers.
+    #[inline]
+    pub(crate) fn stereo_gain_i16<T: Copy>(&mut self, input: &[[T; 2]], out: &mut [[T; 2]], gain: f64, load: impl Fn(T) -> i16, mut wrap: impl FnMut(i16) -> T) {
+        let (mut r0, mut r1) = (self.rng[0], self.rng[1]);
+        for (out_c, in_c) in out.chunks_mut(8).zip(input.chunks(8)) {
+            for (dst, &[l, _]) in out_c.iter_mut().zip(in_c) {
+                dst[0] = wrap(quantize_reg(&mut r0, load(l) as f64 * gain));
+            }
+            for (dst, &[_, r]) in out_c.iter_mut().zip(in_c) {
+                dst[1] = wrap(quantize_reg(&mut r1, load(r) as f64 * gain));
+            }
+        }
+        (self.rng[0], self.rng[1]) = (r0, r1);
+    }
+}
+
+/// Branch-free (whether a sample is on the grid is as random as the music): the generator moves
+/// on only off the grid.
+#[inline(always)]
+fn quantize_reg(r: &mut u32, want: f64) -> i16 {
+    let off_grid = want.round() != want;
+    let x = xorshift(*r);
+    *r = select_unpredictable(off_grid, x, *r);
+    let n = select_unpredictable(off_grid, noise(x), 0.0);
+    // In range after clamping; `.max().min()` lowers to hardware fmaxnm/fminnm instead of fcmp+fcsel.
+    #[allow(clippy::manual_clamp)]
+    let clamped = (want + n).round().max(-32768.0).min(32767.0);
+    clamped as i32 as i16
 }
 
 #[inline(always)]

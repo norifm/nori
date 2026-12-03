@@ -18,7 +18,8 @@ pub(crate) const CH_RIGHT: i32 = 2;
 
 const MAX_CHANNELS: usize = 8;
 /// Most stereo filters run in one pass over a block ([`Biquad::run2_chain`]).
-const CHAIN: usize = 4;
+/// Five fits in 27 NEON registers (zero spills) and splits a 10-band equalizer into two passes.
+const CHAIN: usize = 5;
 /// Attenuation of the quiet side at balance ±1 (then muted); linear in dB in between.
 const BALANCE_RANGE_DB: f64 = 24.0;
 /// Mono sum gain (-3 dB): uncorrelated material keeps its level; centred gains 3 dB for the limiter.
@@ -64,10 +65,11 @@ struct Biquad {
 
 impl Biquad {
     /// One transposed direct form II step with state `s`.
+    /// Grouping `(b1 * x + s1) - a1 * y` keeps `b1 * x + s1` off the `y -> a1 * y -> s0` critical path.
     #[inline(always)]
     fn tick(&self, s: &mut [f64; 2], x: f64) -> f64 {
         let y = self.b0 * x + s[0];
-        s[0] = self.b1 * x - self.a1 * y + s[1];
+        s[0] = (self.b1 * x + s[1]) - self.a1 * y;
         s[1] = self.b2 * x - self.a2 * y;
         y
     }
@@ -80,79 +82,192 @@ impl Biquad {
         for v in x.iter_mut() {
             let i = *v;
             let y = b0 * i + s0;
-            s0 = b1 * i - a1 * y + s1;
+            s0 = (b1 * i + s1) - a1 * y;
             s1 = b2 * i - a2 * y;
             *v = y;
         }
         *s = [s0, s1];
     }
 
-    /// [`Biquad::run`] over two channels at once: two chains that do not wait on each other.
+    /// [`Biquad::tick`] over one channel of interleaved stereo pairs, state kept in registers.
     #[inline]
-    fn run2(&self, s: &mut [[f64; 2]], left: &mut [f64], right: &mut [f64]) {
+    fn run_side(&self, s: &mut [f64; 2], pairs: &mut [[f64; 2]], ch: usize) {
         let (b0, b1, b2, a1, a2) = (self.b0, self.b1, self.b2, self.a1, self.a2);
-        let ([mut l0, mut l1], [mut r0, mut r1]) = (s[0], s[1]);
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            let (i, j) = (*l, *r);
-            let y = b0 * i + l0;
-            let z = b0 * j + r0;
-            l0 = b1 * i - a1 * y + l1;
-            r0 = b1 * j - a1 * z + r1;
-            l1 = b2 * i - a2 * y;
-            r1 = b2 * j - a2 * z;
-            *l = y;
-            *r = z;
+        let [mut s0, mut s1] = *s;
+        for p in pairs.iter_mut() {
+            let i = p[ch];
+            let y = b0 * i + s0;
+            s0 = (b1 * i + s1) - a1 * y;
+            s1 = b2 * i - a2 * y;
+            p[ch] = y;
         }
-        (s[0], s[1]) = ([l0, l1], [r0, r1]);
+        *s = [s0, s1];
     }
 
-    /// The first `N` filters of `fs` in series over both channels in one pass: each sample's arithmetic
-    /// is [`Biquad::run2`]'s, filter after filter, but the filters' chains overlap.
+    /// [`Biquad::run`] over interleaved stereo pairs: two channels that do not wait on each other.
+    #[inline]
+    fn run2(&self, s: &mut [[f64; 2]], pairs: &mut [[f64; 2]]) {
+        #[cfg(target_arch = "aarch64")]
+        {
+            use core::arch::aarch64::*;
+            // SAFETY: NEON is part of every aarch64 target; pointers come from valid `[f64; 2]` pairs.
+            unsafe {
+                let (b0, b1, b2, a1, a2) = (vdupq_n_f64(self.b0), vdupq_n_f64(self.b1), vdupq_n_f64(self.b2), vdupq_n_f64(self.a1), vdupq_n_f64(self.a2));
+                let mut s0 = vcombine_f64(vdup_n_f64(s[0][0]), vdup_n_f64(s[1][0]));
+                let mut s1 = vcombine_f64(vdup_n_f64(s[0][1]), vdup_n_f64(s[1][1]));
+                for p in pairs.iter_mut() {
+                    let x = vld1q_f64(p.as_ptr());
+                    let y = vaddq_f64(vmulq_f64(b0, x), s0);
+                    s0 = vsubq_f64(vaddq_f64(vmulq_f64(b1, x), s1), vmulq_f64(a1, y));
+                    s1 = vsubq_f64(vmulq_f64(b2, x), vmulq_f64(a2, y));
+                    vst1q_f64(p.as_mut_ptr(), y);
+                }
+                s[0] = [vgetq_lane_f64::<0>(s0), vgetq_lane_f64::<0>(s1)];
+                s[1] = [vgetq_lane_f64::<1>(s0), vgetq_lane_f64::<1>(s1)];
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let (b0, b1, b2, a1, a2) = (self.b0, self.b1, self.b2, self.a1, self.a2);
+            let ([mut l0, mut l1], [mut r0, mut r1]) = (s[0], s[1]);
+            for p in pairs.iter_mut() {
+                let (i, j) = (p[0], p[1]);
+                let y = b0 * i + l0;
+                let z = b0 * j + r0;
+                l0 = (b1 * i + l1) - a1 * y;
+                r0 = (b1 * j + r1) - a1 * z;
+                l1 = b2 * i - a2 * y;
+                r1 = b2 * j - a2 * z;
+                *p = [y, z];
+            }
+            (s[0], s[1]) = ([l0, l1], [r0, r1]);
+        }
+    }
+
+    /// The first `N` filters of `fs` in series over interleaved stereo pairs in one pass, pipelined
+    /// across adjacent frames so filter `k` processes frame `t - k` while filter `0` processes frame `t`.
+    /// Every filter sees the exact same inputs in the same order with the same non-fused arithmetic, so
+    /// the output is bit-for-bit identical while all `N` filters execute in parallel.
     #[cfg(not(target_arch = "aarch64"))]
     #[inline(always)]
-    fn run2_chain<const N: usize>(fs: &[Biquad], st: &mut [[[f64; 2]; MAX_CHANNELS]], left: &mut [f64], right: &mut [f64]) {
+    fn run2_chain<const N: usize>(fs: &[Biquad], st: &mut [[[f64; 2]; MAX_CHANNELS]], pairs: &mut [[f64; 2]]) {
         let fs: [Biquad; N] = fs[..N].try_into().expect("N filters");
         let mut s: [[[f64; 2]; 2]; N] = core::array::from_fn(|k| [st[k][0], st[k][1]]);
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            let (mut i, mut j) = (*l, *r);
-            for (f, s) in fs.iter().zip(s.iter_mut()) {
-                let y = f.b0 * i + s[0][0];
-                let z = f.b0 * j + s[1][0];
-                s[0][0] = f.b1 * i - f.a1 * y + s[0][1];
-                s[1][0] = f.b1 * j - f.a1 * z + s[1][1];
-                s[0][1] = f.b2 * i - f.a2 * y;
-                s[1][1] = f.b2 * j - f.a2 * z;
-                (i, j) = (y, z);
+        let step = |f: &Biquad, s: &mut [[f64; 2]; 2], x: [f64; 2]| -> [f64; 2] {
+            let (i, j) = (x[0], x[1]);
+            let y = f.b0 * i + s[0][0];
+            let z = f.b0 * j + s[1][0];
+            s[0][0] = (f.b1 * i + s[0][1]) - f.a1 * y;
+            s[1][0] = (f.b1 * j + s[1][1]) - f.a1 * z;
+            s[0][1] = f.b2 * i - f.a2 * y;
+            s[1][1] = f.b2 * j - f.a2 * z;
+            [y, z]
+        };
+        let len = pairs.len();
+        if len < N {
+            for p in pairs.iter_mut() {
+                let mut x = *p;
+                for k in 0..N {
+                    x = step(&fs[k], &mut s[k], x);
+                }
+                *p = x;
             }
-            (*l, *r) = (i, j);
+        } else {
+            let mut pipe = [[0.0f64; 2]; N];
+            for (t, &pair) in pairs.iter().enumerate().take(N - 1) {
+                for k in (1..=t).rev() {
+                    pipe[k] = step(&fs[k], &mut s[k], pipe[k - 1]);
+                }
+                pipe[0] = step(&fs[0], &mut s[0], pair);
+            }
+            for t in (N - 1)..len {
+                let mut next = [[0.0f64; 2]; N];
+                let x = pairs[t];
+                next[N - 1] = step(&fs[N - 1], &mut s[N - 1], pipe[N - 2]);
+                for k in 1..N - 1 {
+                    next[k] = step(&fs[k], &mut s[k], pipe[k - 1]);
+                }
+                next[0] = step(&fs[0], &mut s[0], x);
+                pairs[t - (N - 1)] = next[N - 1];
+                pipe = next;
+            }
+            for r in 0..N - 1 {
+                pairs[len - (N - 1) + r] = step(&fs[N - 1], &mut s[N - 1], pipe[N - 2]);
+                for k in ((r + 1)..N - 1).rev() {
+                    pipe[k] = step(&fs[k], &mut s[k], pipe[k - 1]);
+                }
+            }
         }
         for (s, st) in s.iter().zip(st.iter_mut()) {
             (st[0], st[1]) = (s[0], s[1]);
         }
     }
 
-    /// [`Biquad::run2_chain`] with left and right as the two lanes of one register. Separate multiplies
-    /// and adds (never fused), so the result is the scalar code's to the bit.
+    /// [`Biquad::run2_chain`] with left and right as the two lanes of one NEON register, pipelined
+    /// across adjacent frames. Coefficients are packed two per register (`vmulq_laneq_f64`) so all
+    /// filters and states stay in registers with zero spills. Separate multiplies and adds (never
+    /// fused), so the result is bit-exact.
     #[cfg(target_arch = "aarch64")]
     #[inline(always)]
-    fn run2_chain<const N: usize>(fs: &[Biquad], st: &mut [[[f64; 2]; MAX_CHANNELS]], left: &mut [f64], right: &mut [f64]) {
+    fn run2_chain<const N: usize>(fs: &[Biquad], st: &mut [[[f64; 2]; MAX_CHANNELS]], pairs: &mut [[f64; 2]]) {
         use core::arch::aarch64::*;
-        // SAFETY: NEON is part of every aarch64 target; the intrinsics only do lane arithmetic.
+        // SAFETY: NEON is part of every aarch64 target; pointers come from valid `[f64; 2]` pairs.
         unsafe {
             let pair = |l: f64, r: f64| vcombine_f64(vdup_n_f64(l), vdup_n_f64(r));
-            let c: [[float64x2_t; 5]; N] = core::array::from_fn(|k| [fs[k].b0, fs[k].b1, fs[k].b2, fs[k].a1, fs[k].a2].map(|v| vdupq_n_f64(v)));
+            let b01: [float64x2_t; N] = core::array::from_fn(|k| pair(fs[k].b0, fs[k].b1));
+            let b2a1: [float64x2_t; N] = core::array::from_fn(|k| pair(fs[k].b2, fs[k].a1));
+            // Pack a2 pairs across consecutive filters: 3 registers for N = 5 instead of 5.
+            let a2p: [float64x2_t; 3] = [
+                pair(fs[0].a2, if N > 1 { fs[1].a2 } else { 0.0 }),
+                pair(if N > 2 { fs[2].a2 } else { 0.0 }, if N > 3 { fs[3].a2 } else { 0.0 }),
+                pair(if N > 4 { fs[4].a2 } else { 0.0 }, 0.0),
+            ];
             let mut s0: [float64x2_t; N] = core::array::from_fn(|k| pair(st[k][0][0], st[k][1][0]));
             let mut s1: [float64x2_t; N] = core::array::from_fn(|k| pair(st[k][0][1], st[k][1][1]));
-            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                let mut x = pair(*l, *r);
-                for k in 0..N {
-                    let [b0, b1, b2, a1, a2] = c[k];
-                    let y = vaddq_f64(vmulq_f64(b0, x), s0[k]);
-                    s0[k] = vaddq_f64(vsubq_f64(vmulq_f64(b1, x), vmulq_f64(a1, y)), s1[k]);
-                    s1[k] = vsubq_f64(vmulq_f64(b2, x), vmulq_f64(a2, y));
-                    x = y;
+            macro_rules! tick {
+                ($k:expr, $x:expr) => {{
+                    let x = $x;
+                    let y = vaddq_f64(vmulq_laneq_f64::<0>(x, b01[$k]), s0[$k]);
+                    s0[$k] = vsubq_f64(vaddq_f64(vmulq_laneq_f64::<1>(x, b01[$k]), s1[$k]), vmulq_laneq_f64::<1>(y, b2a1[$k]));
+                    let a2y = if $k % 2 == 0 { vmulq_laneq_f64::<0>(y, a2p[$k / 2]) } else { vmulq_laneq_f64::<1>(y, a2p[$k / 2]) };
+                    s1[$k] = vsubq_f64(vmulq_laneq_f64::<0>(x, b2a1[$k]), a2y);
+                    y
+                }};
+            }
+            let len = pairs.len();
+            if len < N {
+                for p in pairs.iter_mut() {
+                    let mut x = vld1q_f64(p.as_ptr());
+                    for k in 0..N {
+                        x = tick!(k, x);
+                    }
+                    vst1q_f64(p.as_mut_ptr(), x);
                 }
-                (*l, *r) = (vgetq_lane_f64::<0>(x), vgetq_lane_f64::<1>(x));
+            } else {
+                let mut pipe = [vdupq_n_f64(0.0); N];
+                for (t, p) in pairs.iter().enumerate().take(N - 1) {
+                    for k in (1..=t).rev() {
+                        pipe[k] = tick!(k, pipe[k - 1]);
+                    }
+                    pipe[0] = tick!(0, vld1q_f64(p.as_ptr()));
+                }
+                let ptr = pairs.as_mut_ptr();
+                for t in (N - 1)..len {
+                    let x = vld1q_f64((*ptr.add(t)).as_ptr());
+                    let y = tick!(N - 1, pipe[N - 2]);
+                    vst1q_f64((*ptr.add(t - (N - 1))).as_mut_ptr(), y);
+                    for k in (1..N - 1).rev() {
+                        pipe[k] = tick!(k, pipe[k - 1]);
+                    }
+                    pipe[0] = tick!(0, x);
+                }
+                for r in 0..N - 1 {
+                    let y = tick!(N - 1, pipe[N - 2]);
+                    vst1q_f64((*ptr.add(len - (N - 1) + r)).as_mut_ptr(), y);
+                    for k in ((r + 1)..N - 1).rev() {
+                        pipe[k] = tick!(k, pipe[k - 1]);
+                    }
+                }
             }
             for k in 0..N {
                 st[k][0] = [vgetq_lane_f64::<0>(s0[k]), vgetq_lane_f64::<0>(s1[k])];
@@ -393,9 +508,13 @@ impl Limiter {
             *want = self.curve(*env);
         } else if *hold > 0 {
             *hold -= 1;
-        } else {
+        } else if *env > self.knee_start {
             *env *= self.decay;
             *want = self.curve(*env);
+        } else {
+            // Below the knee any smaller envelope keeps want == 1.0 until a peak above the knee arrives.
+            *env = 0.0;
+            *want = 1.0;
         }
         let want = *want;
         // At rest (the usual case) the gain stays 1 without its update.
@@ -437,19 +556,40 @@ impl Limiter {
         self.meter = self.meter.min(self.gain);
     }
 
-    /// [`Limiter::frame`] over a stereo block, the state in locals.
-    fn block2(&mut self, left: &mut [f64], right: &mut [f64]) {
+    /// [`Limiter::frame`] over interleaved stereo pairs, walking the delay ring in contiguous runs.
+    fn block2(&mut self, pairs: &mut [[f64; 2]]) {
         let mut delay = core::mem::take(&mut self.delay);
         let (mut pos, mut env, mut hold, mut want, mut gain, mut meter) = (self.pos, self.env, self.hold, self.want, self.gain, self.meter);
+        let frames = self.frames;
+        let knee_start = self.knee_start;
         let slots = delay.as_chunks_mut::<2>().0;
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            self.follow(l.abs().max(r.abs()), &mut env, &mut hold, &mut want, &mut gain);
-            let slot = &mut slots[pos];
-            let g = self.leaving_gain(slot[0].abs().max(slot[1].abs()), gain);
-            let out = core::mem::replace(slot, [*l, *r]);
-            (*l, *r) = (out[0] * g, out[1] * g);
-            pos = if pos + 1 == self.frames { 0 } else { pos + 1 };
-            meter = meter.min(gain);
+        let mut at = 0;
+        while at < pairs.len() {
+            let run = (frames - pos).min(pairs.len() - at);
+            let p_run = &mut pairs[at..at + run];
+            let s_run = &mut slots[pos..pos + run];
+            // Below the knee at rest, the limiter is a bit-exact delay swap.
+            let quiet = env <= knee_start
+                && gain == 1.0
+                && p_run.iter().all(|&[l, r]| l.abs() <= knee_start && r.abs() <= knee_start)
+                && s_run.iter().all(|&[l, r]| l.abs() <= knee_start && r.abs() <= knee_start);
+            if quiet {
+                p_run.swap_with_slice(s_run);
+                (env, hold, want) = (0.0, 0, 1.0);
+            } else {
+                for (p, slot) in p_run.iter_mut().zip(s_run.iter_mut()) {
+                    self.follow(p[0].abs().max(p[1].abs()), &mut env, &mut hold, &mut want, &mut gain);
+                    let g = self.leaving_gain(slot[0].abs().max(slot[1].abs()), gain);
+                    let out = core::mem::replace(slot, *p);
+                    *p = [out[0] * g, out[1] * g];
+                    meter = meter.min(gain);
+                }
+            }
+            pos += run;
+            if pos == frames {
+                pos = 0;
+            }
+            at += run;
         }
         (self.pos, self.env, self.hold, self.want, self.gain, self.meter) = (pos, env, hold, want, gain, meter);
         self.delay = delay;
@@ -575,22 +715,29 @@ impl Stages {
         self.output_stage(f);
     }
 
-    /// [`Stages::frame`] over `frames` frames held channel after channel: each filter runs over a
-    /// channel at a time, the same arithmetic in the same order per sample.
-    fn block(&mut self, planar: &mut [f64], frames: usize) {
-        if self.channels == 2 {
-            self.block2(planar, frames);
-        } else {
-            self.block_each(planar, frames);
+    /// [`Stages::frame`] over interleaved stereo pairs (direct NEON loads/stores).
+    fn block_stereo(&mut self, pairs: &mut [[f64; 2]]) {
+        self.block2(pairs);
+        let stereo = self.mono || self.virtualizer.is_some() || self.crossfeed.is_some() || self.balance != (1.0, 1.0);
+        if stereo || self.compressor.is_some() || self.boost != 1.0 || self.limiter.is_some() {
+            self.block_output2(pairs);
         }
+    }
+
+    /// [`Stages::frame`] over `frames` frames held channel after channel (non-stereo).
+    fn block(&mut self, planar: &mut [f64], frames: usize) {
+        self.block_each(planar, frames);
         self.block_output(planar, frames);
     }
 
-    /// Stereo: filters on both sides run both at once.
-    fn block2(&mut self, planar: &mut [f64], frames: usize) {
-        let (left, right) = planar.split_at_mut(frames);
+    /// Stereo: filters on both sides run both at once on interleaved pairs.
+    fn block2(&mut self, pairs: &mut [[f64; 2]]) {
         if self.preamp != 1.0 {
-            left.iter_mut().chain(right.iter_mut()).for_each(|v| *v *= self.preamp);
+            let preamp = self.preamp;
+            for p in pairs.iter_mut() {
+                p[0] *= preamp;
+                p[1] *= preamp;
+            }
         }
         let mut k = 0;
         while k < self.filters.len() {
@@ -598,12 +745,13 @@ impl Stages {
             let (fs, st) = (&self.filters[k..], &mut self.state[k..]);
             let both = fs.iter().take(CHAIN).take_while(|f| f.chans & 3 == 3).count();
             match (both, fs[0].chans & 3) {
-                (2, _) => Biquad::run2_chain::<2>(fs, st, left, right),
-                (3, _) => Biquad::run2_chain::<3>(fs, st, left, right),
-                (CHAIN, _) => Biquad::run2_chain::<CHAIN>(fs, st, left, right),
-                (_, 3) => fs[0].run2(&mut st[0][..2], left, right),
-                (_, 1) => fs[0].run(&mut st[0][0], left),
-                (_, 2) => fs[0].run(&mut st[0][1], right),
+                (2, _) => Biquad::run2_chain::<2>(fs, st, pairs),
+                (3, _) => Biquad::run2_chain::<3>(fs, st, pairs),
+                (4, _) => Biquad::run2_chain::<4>(fs, st, pairs),
+                (CHAIN, _) => Biquad::run2_chain::<CHAIN>(fs, st, pairs),
+                (_, 3) => fs[0].run2(&mut st[0][..2], pairs),
+                (_, 1) => fs[0].run_side(&mut st[0][0], pairs, 0),
+                (_, 2) => fs[0].run_side(&mut st[0][1], pairs, 1),
                 _ => {}
             }
             k += both.max(1);
@@ -627,12 +775,7 @@ impl Stages {
 
     /// The output stage over the block when it does anything: frame by frame, or stage by stage in stereo.
     fn block_output(&mut self, planar: &mut [f64], frames: usize) {
-        let stereo = self.channels == 2 && (self.mono || self.virtualizer.is_some() || self.crossfeed.is_some() || self.balance != (1.0, 1.0));
-        if !(stereo || self.compressor.is_some() || self.boost != 1.0 || self.limiter.is_some()) {
-            return;
-        }
-        if self.channels == 2 {
-            self.block_output2(planar, frames);
+        if !(self.compressor.is_some() || self.boost != 1.0 || self.limiter.is_some()) {
             return;
         }
         let mut frame = [0f64; MAX_CHANNELS];
@@ -651,36 +794,44 @@ impl Stages {
     /// [`Stages::output_stage`] in stereo, a stage at a time over the block: each stage keeps only its
     /// own state, so every frame gets the same arithmetic in the same order, except the compressor's
     /// interpolated gain.
-    fn block_output2(&mut self, planar: &mut [f64], frames: usize) {
+    fn block_output2(&mut self, pairs: &mut [[f64; 2]]) {
         if let Some(c) = self.compressor.as_mut() {
-            c.block(planar, frames);
+            c.block_stereo(pairs);
         }
-        let (left, right) = planar.split_at_mut(frames);
         if self.mono {
-            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                let m = (*l + *r) * MONO_SUM;
-                (*l, *r) = (m, m);
+            for p in pairs.iter_mut() {
+                let m = (p[0] + p[1]) * MONO_SUM;
+                *p = [m, m];
             }
         }
         if let Some(v) = self.virtualizer.as_mut() {
-            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                (*l, *r) = v.frame(*l, *r);
+            for p in pairs.iter_mut() {
+                let (l, r) = v.frame(p[0], p[1]);
+                *p = [l, r];
             }
         }
         if let Some(cf) = self.crossfeed.as_mut() {
-            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                (*l, *r) = cf.frame(*l, *r);
+            for p in pairs.iter_mut() {
+                let (l, r) = cf.frame(p[0], p[1]);
+                *p = [l, r];
             }
         }
         if self.balance != (1.0, 1.0) {
-            left.iter_mut().for_each(|v| *v *= self.balance.0);
-            right.iter_mut().for_each(|v| *v *= self.balance.1);
+            let (bl, br) = self.balance;
+            for p in pairs.iter_mut() {
+                p[0] *= bl;
+                p[1] *= br;
+            }
         }
         if self.boost != 1.0 {
-            left.iter_mut().chain(right.iter_mut()).for_each(|v| *v *= self.boost);
+            let boost = self.boost;
+            for p in pairs.iter_mut() {
+                p[0] *= boost;
+                p[1] *= boost;
+            }
         }
         if let Some(l) = self.limiter.as_mut() {
-            l.block2(left, right);
+            l.block2(pairs);
         }
     }
 
@@ -917,24 +1068,23 @@ impl Equalizer {
             if planar.len() < frames * n {
                 planar.resize(frames * n, 0.0);
             }
-            // Stereo, with each side's channel known in the loop (the dither keeps both in registers).
+            // Stereo stays interleaved as `[f64; 2]` pairs; other channel counts are planar.
             if n == 2 {
-                let (left, right) = planar[..frames * 2].split_at_mut(frames);
-                for ((l, r), &[x, y]) in left.iter_mut().zip(right.iter_mut()).zip(input.as_chunks::<2>().0) {
-                    (*l, *r) = (load(x) * gain, load(y) * gain);
+                let pairs = planar[..frames * 2].as_chunks_mut::<2>().0;
+                for (p, &[x, y]) in pairs.iter_mut().zip(input.as_chunks::<2>().0) {
+                    *p = [load(x) * gain, load(y) * gain];
                 }
-            } else if frames > 0 {
-                for (c, lane) in planar[..frames * n].chunks_exact_mut(frames).enumerate() {
-                    lane.iter_mut().zip(input[c..].iter().step_by(n)).for_each(|(p, &v)| *p = load(v) * gain);
-                }
-            }
-            self.now.block(&mut planar[..frames * n], frames);
-            if n == 2 {
-                let (left, right) = planar[..frames * 2].split_at(frames);
-                for ((y, &l), &r) in output.as_chunks_mut::<2>().0.iter_mut().zip(left).zip(right) {
+                self.now.block_stereo(pairs);
+                for (y, &[l, r]) in output.as_chunks_mut::<2>().0.iter_mut().zip(pairs.iter()) {
                     *y = [store(l, 0), store(r, 1)];
                 }
             } else {
+                if frames > 0 {
+                    for (c, lane) in planar[..frames * n].chunks_exact_mut(frames).enumerate() {
+                        lane.iter_mut().zip(input[c..].iter().step_by(n)).for_each(|(p, &v)| *p = load(v) * gain);
+                    }
+                }
+                self.now.block(&mut planar[..frames * n], frames);
                 for (k, y) in output.chunks_exact_mut(n).enumerate() {
                     for (c, v) in y.iter_mut().enumerate() {
                         *v = store(planar[c * frames + k], c);
@@ -975,9 +1125,54 @@ impl Equalizer {
         output[tail..].copy_from_slice(&input[tail..]);
     }
 
+    /// Stereo 16-bit fast path (no fade, unlinked dither): folds `gain / I16_SCALE`, skips `planar`
+    /// when the chain is identity, and keeps both dither generators in registers.
+    #[inline]
+    fn run_stereo_i16<T: Copy>(&mut self, input: &[T], output: &mut [T], gain: f64, load: impl Fn(T) -> i16, wrap: impl FnMut(i16) -> T) {
+        let len = input.len().min(output.len());
+        let (input, output) = (&input[..len], &mut output[..len]);
+        self.live |= len > 0;
+        if self.now.is_identity() {
+            if gain == 1.0 {
+                output.copy_from_slice(input);
+                return;
+            }
+            let (in_pairs, in_tail) = input.as_chunks::<2>();
+            let (out_pairs, out_tail) = output.as_chunks_mut::<2>();
+            self.dither.stereo_gain_i16(in_pairs, out_pairs, gain, load, wrap);
+            out_tail.copy_from_slice(in_tail);
+            return;
+        }
+        if let Some(l) = self.now.limiter.as_mut() {
+            l.meter = 1.0;
+        }
+        if let Some(c) = self.now.compressor.as_mut() {
+            c.meter_db = 0.0;
+        }
+        let frames = len / 2;
+        let mut planar = core::mem::take(&mut self.planar);
+        if planar.len() < frames * 2 {
+            planar.resize(frames * 2, 0.0);
+        }
+        let scale = gain / I16_SCALE;
+        let pairs = planar[..frames * 2].as_chunks_mut::<2>().0;
+        for (p, &[x, y]) in pairs.iter_mut().zip(input.as_chunks::<2>().0) {
+            *p = [load(x) as f64 * scale, load(y) as f64 * scale];
+        }
+        self.now.block_stereo(pairs);
+        let (out_pairs, out_tail) = output.as_chunks_mut::<2>();
+        self.dither.stereo_to_i16(pairs, out_pairs, wrap);
+        self.planar = planar;
+        out_tail.copy_from_slice(&input[frames * 2..]);
+    }
+
     /// 16-bit processing, scaled to full scale 1.0 (exact, and the limiter's ceiling needs it) and dithered
     /// back ([`crate::dither`]); unchanged samples come back as they were.
     pub fn process_i16(&mut self, input: &[i16], output: &mut [i16]) {
+        if self.channels == 2 && !self.now.mono && self.fade.is_none() {
+            self.run_stereo_i16(input, output, 1.0, |x| x, |y| y);
+            return;
+        }
         let mut d = self.dither;
         // Mono: both channels share one noise and stay identical.
         if self.now.mono {
@@ -1001,8 +1196,12 @@ impl Equalizer {
             self.run(input.as_chunks::<4>().0, output.as_chunks_mut::<4>().0, |x| f32::from_le_bytes(x) as f64, |y, _| (y as f32).to_le_bytes(), gain);
             return;
         }
-        let mut d = self.dither;
         let (input, output) = (input.as_chunks::<2>().0, output.as_chunks_mut::<2>().0);
+        if self.channels == 2 && !self.now.mono && self.fade.is_none() {
+            self.run_stereo_i16(input, output, gain, i16::from_le_bytes, i16::to_le_bytes);
+            return;
+        }
+        let mut d = self.dither;
         let load = |x: [u8; 2]| i16::from_le_bytes(x) as f64 / I16_SCALE;
         if self.now.mono {
             self.run(input, output, load, |y, c| d.to_i16_linked(c, y).to_le_bytes(), gain);
@@ -1267,10 +1466,9 @@ mod tests {
         let mut blocked = eq.now.clone();
         let mut got = Vec::new();
         for chunk in x.chunks(2 * 1000) {
-            let frames = chunk.len() / 2;
-            let mut planar: Vec<f64> = chunk.iter().step_by(2).chain(chunk.iter().skip(1).step_by(2)).copied().collect();
-            blocked.block(&mut planar, frames);
-            got.extend((0..frames).flat_map(|k| [planar[k], planar[frames + k]]));
+            let mut pairs: Vec<[f64; 2]> = chunk.as_chunks::<2>().0.to_vec();
+            blocked.block_stereo(&mut pairs);
+            got.extend(pairs.into_iter().flatten());
         }
         assert!(blocked.limiter.as_ref().unwrap().meter < 1.0, "the limiter acted");
         assert!(got == want, "first difference at {:?}", got.iter().zip(&want).position(|(a, b)| a != b));
