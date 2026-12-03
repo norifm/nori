@@ -10402,7 +10402,10 @@ pub(crate) mod tests {
         ui.global::<Motion>().set_page(nori_core::stage::stage().page_ms.into());
         ui.window().set_size(slint::PhysicalSize::new(1280, 820));
         ui.set_picks_loaded(true);
-        ui.set_albums(ModelRc::new(VecModel::from((0..6).map(|i| Card { id: i.to_string().into(), title: format!("Album {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        // Both pages show cards: an empty page moves nothing a frame could show.
+        let cards = ModelRc::new(VecModel::from((0..6).map(|i| Card { id: i.to_string().into(), title: format!("Album {i}").into(), ..Default::default() }).collect::<Vec<_>>()));
+        ui.set_albums(cards.clone());
+        ui.set_shelf_cards(cards);
         ui.show().unwrap();
         let step = |ms: u64| {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
