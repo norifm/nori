@@ -12,8 +12,6 @@ use std::time::Duration;
 pub use nori_sink_protocol::{Button, Caps, Codec, Device, Format, Host as Frame};
 use nori_sink_protocol::{Frames, VERSION};
 
-/// How long the device has to answer Hello with its caps.
-const CAPS_WAIT: Duration = Duration::from_secs(3);
 /// How long a device may hold a write up before it is let go: it reads always, so only a dead one does.
 const WRITE_WAIT: Duration = Duration::from_secs(5);
 /// The kernel's send buffer: small, so nothing but the credit's audio waits in it and a control frame
@@ -58,8 +56,9 @@ impl Deep {
         deep
     }
 
-    /// Says Hello on `socket`, waits for the device's caps and reads it from then on, on a thread of its own.
-    pub(crate) fn connect(socket: TcpStream, depth_ms: Option<u32>) -> Result<Arc<Deep>, String> {
+    /// Says Hello on `socket`, waits at most `caps_wait` for the device's caps and reads it from then on,
+    /// on a thread of its own.
+    pub(crate) fn connect(socket: TcpStream, depth_ms: Option<u32>, caps_wait: Duration) -> Result<Arc<Deep>, String> {
         let _ = socket.set_nodelay(true);
         let _ = socket2::SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER);
         let _ = socket.set_write_timeout(Some(WRITE_WAIT));
@@ -67,7 +66,7 @@ impl Deep {
         Frame::Hello { version: VERSION }.encode(&mut hello);
         let mut s = &socket;
         s.write_all(&hello).map_err(|e| e.to_string())?;
-        socket.set_read_timeout(Some(CAPS_WAIT)).map_err(|e| e.to_string())?;
+        socket.set_read_timeout(Some(caps_wait)).map_err(|e| e.to_string())?;
         let mut frames = Frames::new();
         let mut buf = vec![0u8; 16 * 1024];
         let caps = loop {
@@ -229,20 +228,32 @@ fn read(mut socket: TcpStream, mut frames: Frames, mut buf: Vec<u8>, deep: std::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use nori_testdir::STUCK;
+    use std::sync::Condvar;
 
     /// A socket that takes nothing until it is let go.
     #[derive(Clone, Default)]
     struct Stalled {
-        open: Arc<(Mutex<bool>, std::sync::Condvar)>,
-        wrote: Arc<Mutex<Vec<u8>>>,
+        /// A write waits; the test let it go.
+        state: Arc<(Mutex<(bool, bool)>, Condvar)>,
+        wrote: Arc<(Mutex<Vec<u8>>, Condvar)>,
+    }
+
+    impl Stalled {
+        fn until<T>(lock: &(Mutex<T>, Condvar), done: impl Fn(&T) -> bool) -> std::sync::MutexGuard<'_, T> {
+            let (state, _) = lock.1.wait_timeout_while(lock.0.lock().unwrap(), STUCK, |s| !done(s)).unwrap();
+            assert!(done(&state), "stuck");
+            state
+        }
     }
 
     impl Write for Stalled {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            let (open, opened) = &*self.open;
-            drop(opened.wait_while(open.lock().unwrap(), |o| !*o).unwrap());
-            self.wrote.lock().unwrap().extend_from_slice(b);
+            self.state.0.lock().unwrap().0 = true;
+            self.state.1.notify_all();
+            drop(Stalled::until(&self.state, |s| s.1));
+            self.wrote.0.lock().unwrap().extend_from_slice(b);
+            self.wrote.1.notify_all();
             Ok(b.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -267,18 +278,22 @@ mod tests {
         let wire = Stalled::default();
         let caps = Caps { version: VERSION, buffer_bytes: 1 << 20, max_rate: 48_000, bits: 1, decodes: 0, cover: None };
         let deep = Deep::new(caps, None, Box::new(wire.clone()));
-        let moved = Instant::now();
-        for percent in 40..=100 {
-            deep.set_volume(percent as f32 / 100.0);
-        }
-        assert!(moved.elapsed() < Duration::from_secs(1), "waited {:?}", moved.elapsed());
-        *wire.open.0.lock().unwrap() = true;
-        wire.open.1.notify_all();
-        let until = Instant::now() + Duration::from_secs(5);
-        while volumes(&wire.wrote.lock().unwrap()).last() != Some(&1.0) {
-            assert!(Instant::now() < until, "the last place went out");
-            std::thread::yield_now();
-        }
-        assert!(volumes(&wire.wrote.lock().unwrap()).len() <= 3, "a drag isn't a frame a step");
+        deep.set_volume(0.4);
+        drop(Stalled::until(&wire.state, |s| s.0));
+        // The first place waits in the socket; the slider moves on without it.
+        let (moved, slid) = mpsc::channel();
+        let sliding = deep.clone();
+        std::thread::spawn(move || {
+            for percent in 41..=100 {
+                sliding.set_volume(percent as f32 / 100.0);
+            }
+            moved.send(()).unwrap();
+        });
+        assert_eq!(slid.recv_timeout(STUCK), Ok(()), "the slider never waited for the socket");
+        assert!(wire.wrote.0.lock().unwrap().is_empty(), "the socket took nothing meanwhile");
+        wire.state.0.lock().unwrap().1 = true;
+        wire.state.1.notify_all();
+        let wrote = Stalled::until(&wire.wrote, |w| volumes(w).last() == Some(&1.0));
+        assert_eq!(volumes(&wrote), [0.4, 1.0], "a drag isn't a frame a step");
     }
 }

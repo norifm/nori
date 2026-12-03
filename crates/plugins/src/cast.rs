@@ -144,7 +144,7 @@ impl audio_out::Host for Host {
         let stream = plain.try_clone().map_err(|e| error(types::ErrorKind::Network, e.to_string()))?;
         let sink = match pace {
             audio_out::Pace::RealTime => Sink::to_socket(encoding(e), stream, rate, channels),
-            audio_out::Pace::Deep(depth_ms) => Sink::deep(Deep::connect(stream, depth_ms).map_err(|e| error(types::ErrorKind::Network, e))?, rate, channels),
+            audio_out::Pace::Deep(depth_ms) => Sink::deep(Deep::connect(stream, depth_ms, self.lan.waits().caps).map_err(|e| error(types::ErrorKind::Network, e))?, rate, channels),
         };
         self.lan.pump_sink(&self.id, Arc::new(sink));
         Ok(())

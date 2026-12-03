@@ -307,7 +307,7 @@ impl Rig {
     /// Waits until the plugin has heard `line`: what a thread of the host's own (lyrics, an asset)
     /// brings in, in real time.
     fn until_heard(&self, line: &str) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + nori_testdir::STUCK;
         while !self.client.notices.lock().unwrap().iter().any(|(w, l)| w == "heard" && l == line) {
             assert!(std::time::Instant::now() < deadline, "never heard {line}");
             self.clock.settle();

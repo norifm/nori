@@ -4,9 +4,9 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use nori_model::deciders::Deciders;
 use nori_plugins::testing::{fixture, FIXTURE};
 use nori_plugins::{Plugins, Side, Value};
+use nori_tasks::Native;
 
 /// Notes the notices the plugin shows (words and args), and how often its notification buttons changed.
 #[derive(Default)]
@@ -33,19 +33,20 @@ impl Side for Noted {
     }
 }
 
-/// The test plugin built with `features`, installed under `dir` and on.
+/// The test plugin built with `features`, installed under `dir` and on, its host's clock standing still:
+/// a budgeted answer (a decider's, a transition's plan) always waits for the plugin.
 #[allow(dead_code)]
 pub fn plugged(dir: &nori_testdir::TempDir, features: &str) -> (Arc<Plugins>, Arc<Noted>) {
+    plugged_on(dir, features, Arc::new(Native::simulated("plugins-test-clock", 0).unwrap()))
+}
+
+/// [`plugged`], its host's timers on `clock`.
+#[allow(dead_code)]
+pub fn plugged_on(dir: &nori_testdir::TempDir, features: &str, clock: Arc<Native>) -> (Arc<Plugins>, Arc<Noted>) {
     let side = Arc::new(Noted::default());
     let plugins = Plugins::open(dir.path().to_path_buf(), side.clone());
+    plugins.use_tasks(clock);
     plugins.install(&fixture(features)).unwrap();
     plugins.turn(FIXTURE.into(), true);
     (plugins, side)
-}
-
-/// Waits for the plugin's instance to start. It starts with its first call, and a budgeted answer
-/// (a decider's, a transition's plan) doesn't wait for it.
-#[allow(dead_code)]
-pub fn started(plugins: &Plugins) {
-    assert_eq!(nori_tasks::block_on(plugins.queue_ended(None)), None);
 }

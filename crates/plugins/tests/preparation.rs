@@ -4,8 +4,8 @@
 mod common;
 
 use nori_model::ItemKey;
+use nori_testdir::STUCK;
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
 
 use nori_model::Song;
 use nori_player::outputs::OutputKind;
@@ -15,7 +15,7 @@ use nori_player::types::{TrackAnalysis, TransitionKind};
 use nori_plugins::testing::FIXTURE;
 use nori_plugins::Value;
 
-use common::{plugged, started};
+use common::plugged;
 
 const FORMAT: Format = Format { rate: 44_100, channels: 2, encoding: Encoding::Pcm16 };
 
@@ -60,7 +60,7 @@ fn dropping_the_host_releases_preparation() {
         nori_plugins::testing::marks_released(&path);
         released.send(())
     });
-    assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(()));
+    assert_eq!(done.recv_timeout(STUCK), Ok(()));
 }
 
 /// The song `id` titled `title`, as the profile knows it.
@@ -85,7 +85,7 @@ fn a_plugin_prepares_and_analyses_the_songs_it_hears() {
     }
     tap.end();
     drop(tap);
-    came.recv_timeout(Duration::from_secs(20)).expect("its data came");
+    came.recv_timeout(STUCK).expect("its data came");
     let data = preparing.prepared(&ItemKey::own("s1"));
     assert_eq!(data.len(), 1);
     assert_eq!((data[0].0.as_str(), &data[0].1[..]), (FIXTURE, &[3000u64.to_le_bytes(), 0u64.to_le_bytes()].concat()[..]), "every frame fed, from the first");
@@ -102,15 +102,16 @@ fn a_plugin_prepares_and_analyses_the_songs_it_hears() {
     tap.samples(&samples);
     tap.end();
     drop(tap);
-    assert!(came.recv_timeout(Duration::from_secs(2)).is_err());
-    assert!(preparing.prepared(&ItemKey::own("s2")).is_empty());
 
-    // Read from part-way, it is told where the samples start, and not analysed.
+    // Read from part-way, it is told where the samples start, and not analysed. Songs are heard in
+    // turn: once this one's data comes, the song before was heard.
     let mut tap = preparing.tap(&ItemKey::own("s3"), FORMAT, 4410).unwrap();
     tap.samples(&samples);
     tap.end();
     drop(tap);
-    came.recv_timeout(Duration::from_secs(20)).expect("its data came");
+    came.recv_timeout(STUCK).expect("its data came");
+    assert!(preparing.prepared(&ItemKey::own("s2")).is_empty(), "nothing made of a song it doesn't want");
+    assert!(came.try_recv().is_err(), "and nothing told");
     assert_eq!(&preparing.prepared(&ItemKey::own("s3"))[0].1[..], &[1000u64.to_le_bytes(), 4410u64.to_le_bytes()].concat()[..]);
     assert_eq!(mixing.refine(&ItemKey::own("s3"), &TrackAnalysis { song_id: "s3".into(), ..nori }), None, "a song heard in part is not analysed");
 }
@@ -120,7 +121,6 @@ fn a_plugin_plans_the_transitions_out_of_its_songs() {
     let dir = nori_testdir::TempDir::new("plugins-plan");
     let (plugins, _) = plugged(&dir, "");
     plugins.set_songs(songs(&[("s1", "fixture one"), ("s2", "other")]));
-    started(&plugins);
     let mixing = plugins.mixing();
     let mut nori = nori_player::automix::plan::plan(None, None, 60_000, 60_000, &Default::default());
     (nori.kind, nori.out_start_ms, nori.duration_ms) = (TransitionKind::EqualPowerFade, 50_000, 6_000);

@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use nori_net::transport::{Exchange, Network, Transport, TransportError, TransportResponse};
 use nori_plugins::testing::{fixture, FIXTURE as ID, SECOND};
-use nori_plugins::{Card, Cast, CastButton, CastKind, Hook, Media, Moment, Plugins, Service, Side, Sink, Value};
+use nori_plugins::{Card, Cast, CastButton, CastKind, Hook, Media, Moment, PeerWaits, Plugins, Service, Side, Sink, Value};
+use nori_testdir::STUCK;
 
 /// Serves each action's setup at `/lan/<action>`.
 #[derive(Default)]
@@ -52,6 +53,10 @@ struct Session {
     told: std::sync::Condvar,
     /// Told each control, waited on with `controls`.
     controlled: std::sync::Condvar,
+    /// Told each notice, waited on with `notices`.
+    noticed: std::sync::Condvar,
+    /// Told each cast change, waited on with `casts`.
+    cast_changed: std::sync::Condvar,
 }
 
 impl Side for Session {
@@ -66,6 +71,7 @@ impl Side for Session {
     fn shown(&self, _: &str, _: &str, _: bool, _: bool) {}
     fn notice(&self, _: &str, _: bool, words: &str, args: &[String]) {
         self.notices.lock().unwrap().push((words.to_string(), args.to_vec()));
+        self.noticed.notify_all();
     }
     fn browse(&self, kind: &str, on: bool) {
         self.browsed.lock().unwrap().push((kind.to_string(), on));
@@ -75,7 +81,7 @@ impl Side for Session {
     }
     fn cast(&self, cast: Option<&Cast>) {
         self.casts.lock().unwrap().push(cast.cloned());
-        self.told.notify_all();
+        self.cast_changed.notify_all();
     }
     fn pressed(&self, press: nori_model::deciders::Press) {
         self.pressed.lock().unwrap().push(press);
@@ -101,6 +107,10 @@ impl Rig {
         let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
         let web = Arc::new(Web::default());
         plugins.set_transport(Some(web.clone()));
+        // A clock that stands still: where a device's song is never depends on how long the test took.
+        plugins.use_tasks(Arc::new(nori_tasks::Native::simulated("plugins-lan-clock", 0).unwrap()));
+        // A busy machine is never taken for a peer that doesn't answer.
+        plugins.wait_for_peers(PeerWaits { handshake: STUCK, caps: STUCK, request: STUCK });
         plugins.install(&fixture("")).unwrap();
         plugins.turn(ID.into(), true);
         Rig { _dir: dir, plugins, session, web }
@@ -123,6 +133,13 @@ impl Rig {
     fn said(&self, words: &str) -> Option<Vec<String>> {
         self.session.notices.lock().unwrap().iter().rev().find(|(w, _)| w == words).map(|(_, a)| a.clone())
     }
+
+    /// Waits for a notice named `words`, which comes from a thread of the host's own; what it said.
+    fn until_said(&self, words: &str) -> Vec<String> {
+        let notices = self.session.notices.lock().unwrap();
+        let (notices, _) = self.session.noticed.wait_timeout_while(notices, STUCK, |n| !n.iter().any(|(w, _)| w == words)).unwrap();
+        notices.iter().rev().find(|(w, _)| w == words).map(|(_, a)| a.clone()).unwrap_or_else(|| panic!("{words} was never said"))
+    }
 }
 
 /// `http://host:port/...`'s port.
@@ -133,6 +150,7 @@ fn port_of(url: &str) -> u16 {
 /// `method path` with `body` at the door listening on `port`; the whole answer.
 fn ask(port: u16, method: &str, path: &str, body: &str) -> String {
     let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    c.set_read_timeout(Some(STUCK)).unwrap();
     write!(c, "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     let mut got = String::new();
     c.read_to_string(&mut got).unwrap();
@@ -223,7 +241,7 @@ fn an_ipv6_group_on_the_link_reaches_the_plugin_and_it_answers_the_sender() {
     let rig = Rig::new("plugins-lan-multicast6");
     let group: Ipv6Addr = "ff02::4e:4f52".parse().unwrap();
     let us = UdpSocket::bind("[::]:0").unwrap();
-    us.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    us.set_read_timeout(Some(STUCK)).unwrap();
     rig.web.serve("multicast", format!("{group} ::1:{}", us.local_addr().unwrap().port()));
     rig.plugins.act(ID.into(), "multicast".into());
     let mut b = [0; 16];
@@ -311,7 +329,8 @@ fn the_door_serves_a_plugins_endpoints_while_it_is_on() {
     assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("NOTIFY /event?seq=1 <e/>"), "{answer}");
     assert!(ask(port, "GET", "/p/fm.nori.other/event", "").starts_with("HTTP/1.1 404"), "another plugin's");
     rig.plugins.turn(ID.into(), false);
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "closed with the last plugin serving");
+    rig.plugins.turn(ID.into(), true);
+    assert_eq!(rig.act("base"), [""], "closed with the last plugin serving");
 }
 
 /// Songs stream from `server`.
@@ -341,9 +360,16 @@ fn a_songs_url_reaches_the_lan_through_the_door_when_its_server_is_this_device()
     rig.plugins.set_media(Arc::downgrade(&here));
     std::thread::spawn(move || {
         let (mut c, _) = server.accept().unwrap();
-        let mut head = [0; 512];
-        let n = c.read(&mut head).unwrap();
-        let asked = String::from_utf8_lossy(&head[..n]).lines().next().unwrap_or_default().to_string();
+        c.set_read_timeout(Some(STUCK)).unwrap();
+        // The whole head, however the bytes came.
+        let mut head = Vec::new();
+        let mut b = [0; 512];
+        while !head.ends_with(b"\r\n\r\n") {
+            let n = c.read(&mut b).unwrap();
+            assert!(n > 0, "the request ended early");
+            head.extend_from_slice(&b[..n]);
+        }
+        let asked = String::from_utf8_lossy(&head).lines().next().unwrap_or_default().to_string();
         let _ = write!(c, "HTTP/1.1 206 Partial Content\r\n\r\n{asked}");
     });
     let url = rig.act("media").remove(0);
@@ -388,6 +414,7 @@ fn a_cast_pumps_audio_into_the_plugins_socket_until_the_plugin_stops() {
     rig.web.serve("cast-socket", format!("127.0.0.1:{}", speaker.local_addr().unwrap().port()));
     assert_eq!(rig.act("cast-socket"), ["casting"]);
     let (mut heard, _) = speaker.accept().unwrap();
+    heard.set_read_timeout(Some(STUCK)).unwrap();
     let sink = sink(&sinks);
     assert_eq!((sink.rate, sink.channels), (Some(48_000), Some(2)));
     sink.open(48_000, 2);
@@ -418,6 +445,7 @@ fn a_deep_sink_is_said_hello_and_its_buttons_are_media_buttons() {
     rig.web.serve("cast-deep", format!("127.0.0.1:{}", speaker.local_addr().unwrap().port()));
     rig.plugins.act(ID.into(), "cast-deep".into());
     let (mut device, _) = speaker.accept().unwrap();
+    device.set_read_timeout(Some(STUCK)).unwrap();
     let mut frames = Frames::new();
     let mut buf = [0u8; 64];
     let hello = loop {
@@ -444,15 +472,18 @@ fn a_deep_sink_is_said_hello_and_its_buttons_are_media_buttons() {
     Device::Volume { gain: 0.3 }.encode(&mut out);
     device.write_all(&out).unwrap();
     let pressed = rig.session.pressed.lock().unwrap();
-    let (pressed, _) = rig.session.told.wait_timeout_while(pressed, std::time::Duration::from_secs(5), |p| p.is_empty() || rig.plugins.cast().unwrap().volume != Some(30)).unwrap();
+    let (pressed, _) = rig.session.told.wait_timeout_while(pressed, STUCK, |p| p.is_empty()).unwrap();
     assert_eq!(*pressed, [nori_model::deciders::Press::Next]);
     drop(pressed);
+    let casts = rig.session.casts.lock().unwrap();
+    let (casts, _) = rig.session.cast_changed.wait_timeout_while(casts, STUCK, |c| c.last().and_then(|c| c.as_ref()).and_then(|c| c.volume) != Some(30)).unwrap();
+    drop(casts);
     assert_eq!(rig.plugins.cast().unwrap().volume, Some(30), "the knob is the cast's volume");
     out.clear();
     Device::Seek { ms: 61_000 }.encode(&mut out);
     device.write_all(&out).unwrap();
     let controls = rig.session.controls.lock().unwrap();
-    let (controls, _) = rig.session.controlled.wait_timeout_while(controls, std::time::Duration::from_secs(5), |c| c.is_empty()).unwrap();
+    let (controls, _) = rig.session.controlled.wait_timeout_while(controls, STUCK, |c| c.is_empty()).unwrap();
     assert_eq!(*controls, [nori_plugins::Control::Seek { ms: 61_000 }], "the device's seek is the player's");
     drop(controls);
     assert!(rig.plugins.cast_button(CastButton::VolumeUp));
@@ -476,17 +507,14 @@ fn a_deep_sink_is_said_hello_and_its_buttons_are_media_buttons() {
     assert_eq!(rig.plugins.cast().unwrap().volume, Some(100));
 
     drop(device);
-    let gone = std::time::Instant::now();
-    while last(&sinks).as_deref() != Some("here") && gone.elapsed() < std::time::Duration::from_secs(5) {
-        std::thread::yield_now();
-    }
-    assert_eq!(last(&sinks).as_deref(), Some("here"), "a device lost: the music comes back here");
-    assert!(rig.plugins.cast().is_none(), "its cast ended");
-    // Told after the cast ended, on the sink's way out.
-    while rig.said("button").is_none() && gone.elapsed() < std::time::Duration::from_secs(5) {
-        rig.settle();
-    }
-    assert_eq!(rig.said("button"), Some(vec!["cast-stop".into()]), "the plugin hears it stop");
+    // The music comes back here before the cast ends, and the plugin is told after.
+    let casts = rig.session.casts.lock().unwrap();
+    let (casts, _) = rig.session.cast_changed.wait_timeout_while(casts, STUCK, |c| c.last() != Some(&None)).unwrap();
+    assert_eq!(casts.last(), Some(&None), "a device lost: its cast ended");
+    drop(casts);
+    assert_eq!(last(&sinks).as_deref(), Some("here"), "the music comes back here");
+    assert!(rig.plugins.cast().is_none());
+    assert_eq!(rig.until_said("button"), ["cast-stop"], "the plugin hears it stop");
 }
 
 #[test]
@@ -513,6 +541,7 @@ fn served_audio_reaches_each_device_that_fetches_it() {
     sink.open(44_100, 2);
 
     let mut device = TcpStream::connect(("127.0.0.1", port_of(&url))).unwrap();
+    device.set_read_timeout(Some(STUCK)).unwrap();
     write!(device, "GET {} HTTP/1.1\r\n\r\n", &url[url.find("/a/").unwrap()..]).unwrap();
     let mut got = vec![0; 512];
     let mut n = 0;

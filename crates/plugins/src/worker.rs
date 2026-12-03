@@ -186,27 +186,33 @@ impl Drop for Leaves {
 pub(crate) const DECIDE_FUEL: u64 = 2_000_000_000;
 
 impl Worker {
-    /// Runs `f` on the plugin's thread with a decider's fuel and waits at most `budget` for it; None
-    /// past it, or when its call failed. An answer that comes later is dropped, and a call whose
-    /// caller has gone by its turn is skipped.
-    pub fn decide<R: Send + 'static>(&self, budget: std::time::Duration, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
-        let (tx, rx) = mpsc::sync_channel(1);
+    /// Runs `f` on the plugin's thread with a decider's fuel and waits at most `budget` on `clock` for
+    /// it; None past it, or when its call failed. An answer that comes later is dropped, and a call
+    /// whose caller has gone by its turn is skipped.
+    pub(crate) fn decide<R: Send + 'static>(&self, clock: &dyn nori_tasks::Tasks, budget: std::time::Duration, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+        let (began, begun) = futures_channel::oneshot::channel();
+        let (answer, answered) = futures_channel::oneshot::channel();
         let job: Job = Box::new(move |running| {
             let Some(r) = running.as_mut() else { return };
             if r.store.set_fuel(DECIDE_FUEL).is_err() {
                 return;
             }
             // Its caller has gone (it waited past its budget): the thread goes on to what is still awaited.
-            if tx.send(None).is_err() {
+            if began.send(()).is_err() {
                 return;
             }
-            let _ = tx.send(attempt(running, f));
+            let _ = answer.send(attempt(running, f));
         });
+        let out_of_time = clock.sleep(budget);
         self.jobs.send(job).ok()?;
-        let deadline = std::time::Instant::now() + budget;
-        // The first message says the call began, the second is its answer.
-        rx.recv_timeout(budget).ok()?;
-        rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok().flatten()
+        let mut got = None;
+        let asked = async {
+            if begun.await.is_ok() {
+                got = answered.await.ok().flatten();
+            }
+        };
+        nori_tasks::block_on(crate::timers::before(asked, out_of_time));
+        got
     }
 }
 

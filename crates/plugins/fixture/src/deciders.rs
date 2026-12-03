@@ -35,14 +35,16 @@ impl Deciders for Test {
         (last?.title == "fixture end").then(|| vec!["fx-end".into()])
     }
 
-    /// "fixture level": 3 dB under nori's; "fixture loud": 40 dB; "fixture slow": never answers.
+    /// "fixture level": 3 dB under nori's; "fixture loud": 40 dB; "fixture held": 7 dB under nori's once
+    /// its request to `/held` is answered.
     fn leveling(&mut self, song: Song, nori_db: f32) -> Option<f32> {
         match song.title.as_str() {
             "fixture level" => Some(nori_db - 3.0),
             "fixture loud" => Some(40.0),
-            "fixture slow" => loop {
-                std::hint::black_box(());
-            },
+            "fixture held" => {
+                crate::fetch("https://allowed.example/held");
+                Some(nori_db - 7.0)
+            }
             _ => None,
         }
     }

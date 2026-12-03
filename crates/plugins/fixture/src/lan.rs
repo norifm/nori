@@ -18,6 +18,9 @@ thread_local! {
     static JOINED: RefCell<Option<Udp>> = const { RefCell::new(None) };
 }
 
+/// How long it waits on the test's end of a socket: only a test that is stuck runs it out.
+const WAIT_MS: u32 = 120_000;
+
 fn setup(action: &str) -> Vec<u8> {
     let r = nori_plugin_sdk::http::fetch(&Request { method: Method::Get, url: format!("https://allowed.example/lan/{action}"), headers: Vec::new(), body: None, timeout_ms: None });
     r.map(|r| r.body).unwrap_or_default()
@@ -50,10 +53,10 @@ fn tls() -> String {
         "none" => TlsVerify::None,
         _ => TlsVerify::System,
     };
-    said(Tcp::connect(&host, port, 2000), |tcp| {
+    said(Tcp::connect(&host, port, WAIT_MS), |tcp| {
         said(tcp.tls("nori.test", &verify), |()| {
             let _ = tcp.write(b"ping");
-            said(tcp.read(64, 2000), |b| String::from_utf8_lossy(&b).into_owned())
+            said(tcp.read(64, WAIT_MS), |b| String::from_utf8_lossy(&b).into_owned())
         })
     })
 }
@@ -63,7 +66,7 @@ fn udp() -> String {
     let (host, port) = address(&setup("udp"));
     said(Udp::bind(0), |u| {
         said(u.send(&host, port, b"hello"), |()| {
-            said(u.receive(2000), |got| match got {
+            said(u.receive(WAIT_MS), |got| match got {
                 Some((from, _, bytes)) => format!("{from} {}", String::from_utf8_lossy(&bytes)),
                 None => "none".into(),
             })
@@ -78,7 +81,7 @@ fn multicast() -> String {
     let (group, at) = setup.split_once(' ').unwrap_or_default();
     let (host, port) = address(at.as_bytes());
     said(Udp::bind(0), |u| {
-        said(u.join(group).and_then(|()| u.send(&host, port, b"ready")).and_then(|()| u.receive(2000)), |got| match got {
+        said(u.join(group).and_then(|()| u.send(&host, port, b"ready")).and_then(|()| u.receive(WAIT_MS)), |got| match got {
             Some((from, port, bytes)) => said(u.send(&from, port, b"ack"), |()| String::from_utf8_lossy(&bytes).into_owned()),
             None => "none".into(),
         })
@@ -111,10 +114,11 @@ pub fn action(id: &str) {
             lan_serve::open();
             lan_serve::base().unwrap_or_default()
         }
+        "base" => lan_serve::base().unwrap_or_default(),
         "media" => said(media::stream_url("s1"), |u| u),
         "cast-socket" => {
             let (host, port) = address(&setup("cast-socket"));
-            said(Tcp::connect(&host, port, 2000), |tcp| {
+            said(Tcp::connect(&host, port, WAIT_MS), |tcp| {
                 let r = audio_out::to_socket(&tcp, Encoding::Wav, Some(48_000), Some(2), audio_out::Pace::RealTime);
                 CASTING.with(|c| *c.borrow_mut() = Some(tcp));
                 cast::start(Kind::Sink, "Test speaker");
@@ -123,7 +127,7 @@ pub fn action(id: &str) {
         }
         "cast-deep" => {
             let (host, port) = address(&setup("cast-deep"));
-            said(Tcp::connect(&host, port, 2000), |tcp| {
+            said(Tcp::connect(&host, port, WAIT_MS), |tcp| {
                 let r = audio_out::to_socket(&tcp, Encoding::Pcm16, None, None, audio_out::Pace::Deep(Some(30_000)));
                 CASTING.with(|c| *c.borrow_mut() = Some(tcp));
                 cast::start(Kind::Sink, "Deep speaker");

@@ -6,7 +6,6 @@ mod common;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use nori_model::deciders::{NoriButton, SessionButtons};
 use nori_model::{ItemKey, Song};
@@ -80,11 +79,9 @@ fn buttons_are_asked_again_only_when_what_they_show_may_change() {
     assert_eq!(asked(&side), 3, "shuffle on, another song: asked");
 
     plugins.notification_press(FIXTURE.into(), "toggle".into());
-    let waited = Instant::now();
-    while side.buttons_changed.load(Ordering::Relaxed) == 0 {
-        assert!(waited.elapsed() < Duration::from_secs(10), "the press reached its action, which said its buttons changed");
-        std::thread::yield_now();
-    }
+    // Calls run in order: once one after the press is answered, its action has run.
+    assert_eq!(nori_tasks::block_on(plugins.worker(FIXTURE).unwrap().call(|_, _| Ok(1))), Some(1));
+    assert_eq!(side.buttons_changed.load(Ordering::Relaxed), 1, "the press reached its action, which said its buttons changed");
     let now = buttons(&plugins, "marked", nori());
     assert_eq!(asked(&side), 4, "asked again once it said so");
     assert_eq!(now[2].label.as_deref(), Some("Toggled"));

@@ -2,8 +2,6 @@
 
 mod common;
 
-use std::time::Duration;
-
 use nori_model::Song;
 use nori_plugins::testing::FIXTURE;
 
@@ -15,7 +13,7 @@ fn a_scrobbler_is_told_what_plays_and_what_counted() {
     plugins.scrobblers_now_playing(&song("fixture-1"));
     plugins.scrobblers_scrobble(&song("fixture-1"), 1_700_000_000_000);
     // Its calls run in order: once one after them is answered, they are in.
-    plugins.worker(FIXTURE).unwrap().decide(Duration::from_secs(30), |_, _| Ok(())).unwrap();
+    assert_eq!(nori_tasks::block_on(plugins.worker(FIXTURE).unwrap().call(|_, _| Ok(1))), Some(1));
     let said = |words: &str, args: &[&str]| (words.to_string(), args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
     assert_eq!(*side.notices.lock().unwrap(), [said("now", &["fixture-1"]), said("play", &["fixture-1", "1700000000000"])]);
     plugins.turn(FIXTURE.into(), false);

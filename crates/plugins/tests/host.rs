@@ -42,7 +42,7 @@ fn allocations(f: impl FnOnce()) -> u64 {
 }
 
 /// Answers each URL it serves with its body, any other with 200 "ok", noting each URL. A `/together/`
-/// URL is answered only once two are asked at the same time (else 504 after 5 s).
+/// URL is answered only once two are asked at the same time (else 504 once the test is stuck).
 #[derive(Default)]
 struct Web {
     asked: Mutex<Vec<String>>,
@@ -63,7 +63,7 @@ impl Transport for Web {
             let mut n = waiting.lock().unwrap();
             *n += 1;
             both.notify_all();
-            let (n, timeout) = both.wait_timeout_while(n, std::time::Duration::from_secs(5), |n| *n < 2).unwrap();
+            let (n, timeout) = both.wait_timeout_while(n, nori_testdir::STUCK, |n| *n < 2).unwrap();
             drop(n);
             let status = if timeout.timed_out() { 504 } else { 200 };
             return Ok(TransportResponse { status, body: name.as_bytes().to_vec(), headers: Vec::new() });
@@ -177,7 +177,7 @@ fn provider_info_returns_after_a_host_panic() {
     let worker = plugins.worker(ID).unwrap();
     let (reply, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || reply.send(worker.provider_info().is_none()));
-    assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
+    assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(true));
     assert_eq!(*web.asked.lock().unwrap(), ["https://allowed.example/a"]);
 }
 
@@ -837,9 +837,9 @@ impl Held {
         self.changed.notify_all();
     }
 
-    /// The counts once `done` holds of them, or after 5 s.
+    /// The counts once `done` holds of them, or once the test is stuck.
     fn until(&self, done: impl Fn(&Ways) -> bool) -> Ways {
-        *self.changed.wait_timeout_while(self.ways.lock().unwrap(), std::time::Duration::from_secs(5), |w| !done(w)).unwrap().0
+        *self.changed.wait_timeout_while(self.ways.lock().unwrap(), nori_testdir::STUCK, |w| !done(w)).unwrap().0
     }
 }
 
@@ -893,7 +893,7 @@ fn a_call_given_up_drops_its_requests() {
     let (tx, rx) = std::sync::mpsc::channel();
     let next = w.clone();
     std::thread::spawn(move || tx.send(nori_tasks::block_on(next.call(|_, _| Ok(2)))));
-    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(Some(2)), "the next call goes on");
+    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "the next call goes on");
     // Each request is dropped on its own thread, in no order with the next call.
     assert_eq!(held.until(|w| w.dropped == 2).dropped, 2, "both requests dropped");
 }

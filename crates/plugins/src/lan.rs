@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, ToSocketAddrs};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use crate::cast::{Card, Cards, Media};
 use crate::timers::{Active, Gate};
@@ -184,6 +185,23 @@ impl Inner {
     }
 }
 
+/// How long the plugins' sockets wait on the other end before giving up on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerWaits {
+    /// A TLS handshake.
+    pub handshake: Duration,
+    /// A deep sink's caps, its answer to Hello.
+    pub caps: Duration,
+    /// The request on a connection to the door.
+    pub request: Duration,
+}
+
+impl Default for PeerWaits {
+    fn default() -> PeerWaits {
+        PeerWaits { handshake: Duration::from_secs(10), caps: Duration::from_secs(3), request: Duration::from_secs(10) }
+    }
+}
+
 pub(crate) struct Lan {
     side: Arc<dyn Side>,
     workers: Weak<Workers>,
@@ -194,6 +212,7 @@ pub(crate) struct Lan {
     inner: Mutex<Inner>,
     media: Mutex<Option<Weak<dyn Media>>>,
     cards: Mutex<Option<Cards>>,
+    waits: Mutex<PeerWaits>,
     /// Itself, for the door's handler.
     me: Weak<Lan>,
 }
@@ -213,7 +232,15 @@ impl Drop for Multicast {
 
 impl Lan {
     pub(crate) fn new(side: Arc<dyn Side>, workers: Weak<Workers>, gate: Arc<Gate>) -> Arc<Lan> {
-        Arc::new_cyclic(|me| Lan { side, workers, gate, plugins: std::sync::OnceLock::new(), inner: Mutex::default(), media: Mutex::new(None), cards: Mutex::new(None), me: me.clone() })
+        Arc::new_cyclic(|me| Lan { side, workers, gate, plugins: std::sync::OnceLock::new(), inner: Mutex::default(), media: Mutex::new(None), cards: Mutex::new(None), waits: Mutex::default(), me: me.clone() })
+    }
+
+    pub(crate) fn waits(&self) -> PeerWaits {
+        *self.waits.lock().expect("not poisoned")
+    }
+
+    pub(crate) fn set_waits(&self, waits: PeerWaits) {
+        *self.waits.lock().expect("not poisoned") = waits;
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -292,7 +319,7 @@ impl Lan {
             i.door = None;
         } else if i.door.is_none() {
             let me = self.me.clone();
-            i.door = Door::open(Box::new(move |request, conn| {
+            i.door = Door::open(self.waits().request, Box::new(move |request, conn| {
                 if let Some(lan) = me.upgrade() {
                     lan.answer(request, conn);
                 }

@@ -61,7 +61,7 @@ pub use cast::{Card, Cards, Media, Service, TxtEntry};
 pub use hooks::Press;
 pub use host::{Side, Value};
 pub use kept::{KeptPlugin, KeptPlugins, PluginRestored, PluginReturn};
-pub use lan::{Cast, CastButton, CastKind, CastLook, CastTarget};
+pub use lan::{Cast, CastButton, CastKind, CastLook, CastTarget, PeerWaits};
 pub use sink::{Encoding, Sink};
 pub use notification::{ButtonPress, NotificationButton};
 pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, Hook, ItemKind, Manifest, MenuSpec, Permission, Place, Refusal, RowKind, RowSpec, Slot, WakeEvent, API, POINTS};
@@ -388,6 +388,12 @@ impl Plugins {
     /// needs one, else one of the host's own.
     pub fn use_tasks(&self, tasks: Arc<dyn nori_tasks::Tasks>) {
         let _ = self.tasks.set(tasks);
+    }
+
+    /// How long the plugins' sockets wait on a device or server before giving up on it; tests lengthen
+    /// it, so a busy machine is never taken for a peer that went.
+    pub fn wait_for_peers(&self, waits: PeerWaits) {
+        self.lan.set_waits(waits);
     }
 
     pub(crate) fn tasks(&self) -> Arc<dyn nori_tasks::Tasks> {

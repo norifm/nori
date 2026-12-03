@@ -15,7 +15,7 @@ use crate::runtime::types as t;
 use crate::worker::DECIDE_FUEL;
 use crate::{Plugins, Worker};
 
-/// A decider on a command's path (a press, a focus change, shuffle turned on).
+/// A decider on a command's path (a press, a focus change, shuffle turned on), on the plugin host's clock.
 const SHORT: Duration = Duration::from_millis(50);
 /// Any other.
 const LONG: Duration = Duration::from_millis(250);
@@ -37,7 +37,7 @@ impl Plugins {
         for (_, w) in self.deciding_workers() {
             let so_far = answer.clone().unwrap_or_else(|| nori.clone());
             let ask = ask.clone();
-            if let Some(v) = w.decide(budget, move |s, p| ask(s, p, so_far)).flatten().filter(|v| fits(v)) {
+            if let Some(v) = w.decide(&*self.tasks(), budget, move |s, p| ask(s, p, so_far)).flatten().filter(|v| fits(v)) {
                 answer = Some(v);
             }
         }
@@ -186,7 +186,7 @@ impl Deciders for Plugins {
         let mut answer = None;
         for (id, worker) in self.deciding_workers() {
             let so_far = answer.unwrap_or(nori);
-            let asked = worker.decide(SHORT, move |s, p| {
+            let asked = worker.decide(&*self.tasks(), SHORT, move |s, p| {
                 let n = match so_far {
                     ButtonAct::PlayPause => w::ButtonAct::PlayPause,
                     ButtonAct::Next => w::ButtonAct::Next,

@@ -4,10 +4,11 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
-use std::time::Duration;
 
 use nori_plugins::testing::fixture;
 use nori_plugins::{output_device, Battery, Bluetooth, BtDevice, BtFailure, Noise, Plugins, Side, Value};
+use nori_tasks::{Native, Tasks};
+use nori_testdir::STUCK;
 
 const ID: &str = "fm.nori.test.headphones";
 const SPP: &str = "00001101-0000-1000-8000-00805f9b34fb";
@@ -131,7 +132,7 @@ impl Session {
         let (n, came) = &self.changes;
         let mut seen = n.lock().unwrap();
         while !f() {
-            let (s, t) = came.wait_timeout(seen, Duration::from_secs(20)).unwrap();
+            let (s, t) = came.wait_timeout(seen, STUCK).unwrap();
             seen = s;
             if t.timed_out() && !f() {
                 drop(seen);
@@ -172,6 +173,34 @@ impl Side for Session {
 
 fn open(name: &str, devices: Vec<BtDevice>) -> (nori_testdir::TempDir, Arc<Session>, Arc<Fake>, Arc<Plugins>) {
     open_hearing(name, devices, false)
+}
+
+/// The host's timers on a clock the test moves; before the plugin is installed.
+fn clocked(plugins: &Plugins) -> Arc<Native> {
+    let clock = Arc::new(Native::simulated("plugin-clock", 0).unwrap());
+    plugins.use_tasks(clock.clone());
+    clock
+}
+
+/// Runs the host's timers and the plugin's calls, moving the clock from timer to timer, until `done`.
+fn run_until(clock: &Native, plugins: &Plugins, what: &str, done: impl Fn() -> bool) {
+    loop {
+        settle(clock, plugins);
+        if done() {
+            return;
+        }
+        assert!(clock.now_us() < 30 * 60 * 1_000_000, "waited half an hour for {what}");
+        assert!(clock.advance(), "nothing more will happen: waited for {what}");
+    }
+}
+
+/// Lets the host's tasks run and the plugin answer what they asked of it.
+fn settle(clock: &Native, plugins: &Plugins) {
+    clock.settle();
+    if let Some(w) = plugins.worker(ID) {
+        assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1));
+    }
+    clock.settle();
 }
 
 /// With `outputs`, the fake is how the client hears output devices connect, as BlueZ is on Linux.
@@ -222,7 +251,7 @@ fn headphones_are_controlled_while_connected_and_heard_without_polling() {
 
     plugins.bluetooth_disconnected("AA".into());
     assert!(plugins.controlled("en".into()).is_empty(), "shown only while connected");
-    let closed = fake.closed.1.wait_timeout_while(fake.closed.0.lock().unwrap(), Duration::from_secs(20), |c| c.len() < 2).unwrap().0;
+    let closed = fake.closed.1.wait_timeout_while(fake.closed.0.lock().unwrap(), STUCK, |c| c.len() < 2).unwrap().0;
     assert_eq!(closed.len(), 2, "its channels close as it lets the device go");
     drop(closed);
     session.until("its hooks hear it went", || session.notice("disconnected").is_some());
@@ -234,6 +263,8 @@ fn headphones_are_controlled_while_connected_and_heard_without_polling() {
 #[test]
 fn a_device_connecting_later_is_offered_and_one_it_declines_is_not_shown() {
     let (_dir, session, fake, plugins) = open("plugins-devices-later", Vec::new());
+    // A device declined is offered again on a timer: the clock stands still, so none runs.
+    let _clock = clocked(&plugins);
     plugins.install(&fixture("headphones")).unwrap();
     plugins.turn(ID.into(), true);
     let buds = BtDevice { services: Vec::new(), ..device("BB", "Test Buds") };
@@ -253,8 +284,7 @@ fn a_device_connecting_later_is_offered_and_one_it_declines_is_not_shown() {
 #[test]
 fn its_timers_fire_as_asked_only_while_it_controls_a_device() {
     let (_dir, session, fake, plugins) = open("plugins-devices-timers", vec![device("AA", "Test Buds Pro")]);
-    let clock = Arc::new(nori_tasks::Native::simulated("plugin-clock", 0).unwrap());
-    plugins.use_tasks(clock.clone());
+    let clock = clocked(&plugins);
     plugins.install(&fixture("headphones")).unwrap();
     plugins.turn(ID.into(), true);
     session.until("the buds are controlled", || !plugins.controlled("en".into()).is_empty());
@@ -336,6 +366,9 @@ fn a_device_told_of_as_watching_starts_is_heard_once() {
 fn a_plugin_reaching_an_audio_device_it_hears_connect_is_told_once() {
     const A2DP: &str = "0000110b-0000-1000-8000-00805f9b34fb";
     let (_dir, session, _fake, plugins) = open_hearing("plugins-devices-once", Vec::new(), true);
+    // Declined, the device is offered again on a timer and its plugin let go after the last try: the
+    // clock stands still, so the plugin that heard it connect hears it go.
+    let _clock = clocked(&plugins);
     plugins.install(&fixture("headphones")).unwrap();
     plugins.turn(ID.into(), true);
     plugins.bluetooth_connected(BtDevice { services: vec![A2DP.into()], ..device("AA", "Test Buds Pro") });
@@ -391,31 +424,35 @@ fn a_row_can_change_what_the_noise_button_moves_through() {
 #[test]
 fn a_device_whose_channel_is_lost_is_let_go_and_offered_again() {
     let (_dir, session, fake, plugins) = open("plugins-device-lost", vec![device("AA", "Test Buds Pro")]);
+    let clock = clocked(&plugins);
     plugins.install(&fixture("headphones")).unwrap();
     session.until("controlled", || !plugins.controlled("en".into()).is_empty());
     let channel = fake.link(&format!("rfcomm {SPP}"));
 
     plugins.bluetooth_lost(channel);
-    let channels = || fake.opened.lock().unwrap().iter().filter(|(_, d, what)| d == "AA" && what.starts_with("rfcomm")).count();
-    session.until("a new channel", || channels() == 2 && !plugins.controlled("en".into()).is_empty());
+    run_until(&clock, &plugins, "a new channel", || channels(&fake) == 2 && !plugins.controlled("en".into()).is_empty());
     plugins.set_noise("AA".into(), Noise::Off);
     session.until("the new channel answers", || plugins.controlled("en".into()).first().and_then(|d| d.noise) == Some(Noise::Off));
 }
 
 #[test]
 fn a_device_not_ready_when_offered_is_offered_again() {
-    let (_dir, session, fake, plugins) = open("plugins-device-not-ready", vec![device("AA", "Test Buds Pro")]);
+    let (_dir, _session, fake, plugins) = open("plugins-device-not-ready", vec![device("AA", "Test Buds Pro")]);
+    let clock = clocked(&plugins);
     *fake.refusals.lock().unwrap() = 2;
     plugins.install(&fixture("headphones")).unwrap();
-    session.until("controlled once it answers", || !plugins.controlled("en".into()).is_empty());
+    run_until(&clock, &plugins, "controlled once it answers", || !plugins.controlled("en".into()).is_empty());
+    assert_eq!(*fake.refusals.lock().unwrap(), 0, "refused twice first");
 }
 
 #[test]
 fn looking_again_finds_a_device_it_gave_up_on() {
     let (_dir, session, fake, plugins) = open("plugins-device-look", vec![device("AA", "Test Buds Pro")]);
+    let clock = clocked(&plugins);
     *fake.refusals.lock().unwrap() = 99;
     plugins.install(&fixture("headphones")).unwrap();
-    session.until("refused", || *fake.refusals.lock().unwrap() < 99);
+    // Offered at once and at each of its four retries, then left.
+    run_until(&clock, &plugins, "given up", || clock.waits().is_empty() && *fake.refusals.lock().unwrap() == 94);
     *fake.refusals.lock().unwrap() = 0;
     plugins.look_for_devices();
     session.until("controlled", || !plugins.controlled("en".into()).is_empty());
@@ -461,16 +498,18 @@ fn last_channel(fake: &Fake) -> u64 {
 #[test]
 fn a_device_that_keeps_losing_its_channel_is_left_alone_until_the_app_is_opened() {
     let (_dir, session, fake, plugins) = open("plugins-device-fight", vec![device("AA", "Test Buds Pro")]);
+    let clock = clocked(&plugins);
     plugins.install(&fixture("headphones")).unwrap();
     session.until("controlled", || !plugins.controlled("en".into()).is_empty());
     for taken in 2..=4 {
         plugins.bluetooth_lost(last_channel(&fake));
-        session.until("taken back", || channels(&fake) == taken && !plugins.controlled("en".into()).is_empty());
+        run_until(&clock, &plugins, "taken back", || channels(&fake) == taken && !plugins.controlled("en".into()).is_empty());
     }
     plugins.bluetooth_lost(last_channel(&fake));
-    session.until("let go", || plugins.controlled("en".into()).is_empty());
-    std::thread::sleep(Duration::from_millis(1_500));
-    assert_eq!(channels(&fake), 4, "another app has it: not taken again");
+    assert!(plugins.controlled("en".into()).is_empty(), "let go");
+    settle(&clock, &plugins);
+    assert!(clock.waits().is_empty(), "another app has it: nothing waits to take it again");
+    assert_eq!(channels(&fake), 4);
 
     plugins.app_shown(true);
     session.until("back with the app", || channels(&fake) == 5 && !plugins.controlled("en".into()).is_empty());
@@ -479,14 +518,16 @@ fn a_device_that_keeps_losing_its_channel_is_left_alone_until_the_app_is_opened(
 #[test]
 fn a_channel_lost_while_the_app_is_away_waits_for_the_app() {
     let (_dir, session, fake, plugins) = open("plugins-device-away", vec![device("AA", "Test Buds Pro")]);
+    let clock = clocked(&plugins);
     plugins.install(&fixture("headphones")).unwrap();
     session.until("controlled", || !plugins.controlled("en".into()).is_empty());
 
     plugins.app_shown(false);
     plugins.bluetooth_lost(last_channel(&fake));
-    session.until("let go", || plugins.controlled("en".into()).is_empty());
-    std::thread::sleep(Duration::from_millis(1_500));
-    assert_eq!(channels(&fake), 1, "whoever took it keeps it");
+    assert!(plugins.controlled("en".into()).is_empty(), "let go");
+    settle(&clock, &plugins);
+    assert!(clock.waits().is_empty(), "whoever took it keeps it: nothing waits to take it back");
+    assert_eq!(channels(&fake), 1);
 
     plugins.app_shown(true);
     session.until("back with the app", || channels(&fake) == 2 && !plugins.controlled("en".into()).is_empty());
@@ -495,19 +536,19 @@ fn a_channel_lost_while_the_app_is_away_waits_for_the_app() {
 #[test]
 fn a_plugin_with_no_state_for_its_device_lets_it_go_and_it_is_offered_again() {
     let (_dir, session, fake, plugins) = open("plugins-device-quiet", vec![device("AA", "Test Buds Pro")]);
+    let clock = clocked(&plugins);
     plugins.install(&fixture("headphones")).unwrap();
     session.until("controlled", || !plugins.controlled("en".into()).is_empty());
 
     plugins.set(ID.into(), "quiet".into(), Value::Switch(true));
     session.until("let go", || session.notice("gone") == Some(vec!["AA".into()]));
-    session.until("offered again", || channels(&fake) == 2 && !plugins.controlled("en".into()).is_empty());
+    run_until(&clock, &plugins, "offered again", || channels(&fake) == 2 && !plugins.controlled("en".into()).is_empty());
 }
 
 #[test]
 fn retry_timers_do_not_overlap_on_repeated_connect_events_or_look_again() {
     let (_dir, _session, fake, plugins) = open("plugins-device-retry-single", Vec::new());
-    let clock = Arc::new(nori_tasks::Native::simulated("plugin-retry-clock", 0).unwrap());
-    plugins.use_tasks(clock.clone());
+    let clock = clocked(&plugins);
     *fake.refusals.lock().unwrap() = 99;
     plugins.install(&fixture("headphones")).unwrap();
     let buds = device("AA", "Test Buds Pro");
