@@ -165,19 +165,20 @@ wait_for() {
     v=$(field "$f")
     case "$want" in
       !*) [ -n "$v" ] && [ "$v" != "${want#!}" ] && break ;;
-      \>*) [ -n "$v" ] && python3 -c "import sys;sys.exit(0 if float('$v')>float('${want#>}') else 1)" 2>/dev/null && break ;;
-      \<*) [ -n "$v" ] && python3 -c "import sys;sys.exit(0 if float('$v')<float('${want#<}') else 1)" 2>/dev/null && break ;;
+      # A number only: `v == v + 0` is false for a word (null, true), which awk would read as 0.
+      \>*) awk -v v="$v" -v w="${want#>}" 'BEGIN { exit !(v == v + 0 && v > w + 0) }' && break ;;
+      \<*) awk -v v="$v" -v w="${want#<}" 'BEGIN { exit !(v == v + 0 && v < w + 0) }' && break ;;
       *) [ "$v" = "$want" ] && break ;;
     esac
     [ "$(date +%s)" -ge "$end" ] && { WAITED="$v"; echo "     (waited ${limit}s for $f $want, last read '$v')" >&2; return 1; }
-    sleep 0.3
+    sleep 0.1
   done
   WAITED="$v"; return 0
 }
 # `wait_until <timeout s> <command...>`: until the command succeeds.
 wait_until() {
   local end=$(( $(date +%s) + $1 )); shift
-  until "$@"; do [ "$(date +%s)" -ge "$end" ] && return 1; sleep 0.3; done
+  until "$@"; do [ "$(date +%s)" -ge "$end" ] && return 1; sleep 0.1; done
 }
 
 check() { # check <name> <command...>

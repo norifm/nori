@@ -215,7 +215,7 @@ debug = false
 incremental = false
 
 [profile.android-dev.package.nori-android]
-opt-level = 1
+opt-level = 0
 
 # Local optimized builds (`cargo run --release`): fast code, rebuilt in seconds after an edit.
 [profile.release]
