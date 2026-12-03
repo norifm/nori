@@ -149,6 +149,18 @@ pub(crate) fn spread(songs: Vec<Song>, rng: &mut Rng, after: Option<&Song>) -> V
     order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Songs [`spread_order`] looked at on this thread: its work, counted for a test.
+    static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` songs looked at ([`LOOKED`]); nothing outside tests.
+fn counted(_n: usize) {
+    #[cfg(test)]
+    LOOKED.with(|l| l.set(l.get() + _n));
+}
+
 /// [`spread`] as positions in `songs`, for a caller that holds the songs already.
 pub(crate) fn spread_order(songs: &[Song], rng: &mut Rng, after: Option<&Song>) -> Vec<usize> {
     let n = songs.len();
@@ -186,12 +198,18 @@ pub(crate) fn spread_order(songs: &[Song], rng: &mut Rng, after: Option<&Song>) 
     let mut start = 0;
     for left in (1..=n).rev() {
         // More than half of what is left makes the dominant artist unique, so the scan runs only then.
-        let dominant = if most * 2 > left { (0..queues.len()).max_by_key(|&a| queues[a].len()) } else { None };
+        let dominant = if most * 2 > left {
+            counted(queues.len());
+            (0..queues.len()).max_by_key(|&a| queues[a].len())
+        } else {
+            None
+        };
         let pick = if let Some(d) = dominant.filter(|&d| Some(d) != last_artist) {
             queues[d][0]
         } else {
             let (mut fits, mut looked) = (None, 0);
             for i in start..n {
+                counted(1);
                 if slots[i].is_none() {
                     continue;
                 }
@@ -213,6 +231,7 @@ pub(crate) fn spread_order(songs: &[Song], rng: &mut Rng, after: Option<&Song>) 
         };
         let a = artist_of[pick];
         if let Some(p) = queues[a].iter().position(|&i| i == pick) {
+            counted(p + 1);
             let c = queues[a].len();
             queues[a].remove(p);
             have[c] -= 1;
@@ -519,11 +538,16 @@ mod tests {
 
     #[test]
     fn long_queue_shuffles_fast() {
-        // Five thousand songs: a shuffle that compared every song with every other would take seconds here.
-        let l: Vec<Song> = (0..5_000).map(|i| song(&i.to_string(), "t", &format!("artist {}", i % 1500), "", "", 0)).collect();
-        let started = nori_time::Instant::now();
-        let out = weighted_shuffle(l, 1);
-        assert_eq!((out.len(), adjacent_artists(&out)), (5_000, 0));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "5,000 songs took {:?} to shuffle", started.elapsed());
+        // Twice the songs and artists, about twice the work: a shuffle comparing every song, or every
+        // artist, with every other does four times.
+        let work = |n: usize| {
+            let l: Vec<Song> = (0..n).map(|i| song(&i.to_string(), "t", &format!("artist {}", i % (n / 3)), "", "", 0)).collect();
+            LOOKED.set(0);
+            let out = weighted_shuffle(l, 1);
+            assert_eq!((out.len(), adjacent_artists(&out)), (n, 0));
+            LOOKED.get()
+        };
+        let (half, whole) = (work(5_000), work(10_000));
+        assert!(whole < half * 3, "5,000 songs looked at {half} times, 10,000 at {whole}");
     }
 }

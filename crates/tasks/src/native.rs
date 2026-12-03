@@ -96,8 +96,9 @@ impl Wake for Cell {
     }
 }
 
-/// Real time a simulated executor may take to settle before a test fails rather than hangs.
-const STUCK: std::time::Duration = std::time::Duration::from_secs(60);
+/// Real time a simulated executor may take to settle before a test fails rather than hangs: only a
+/// deadlock runs it out, never a busy machine (as `nori_testdir::STUCK`).
+const STUCK: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Simulated time a test waits for something before it fails: longer than any of the core's waits.
 const WAIT_LIMIT_US: i64 = 30 * 60 * 1_000_000;
@@ -373,21 +374,20 @@ impl Drop for Timer {
 mod tests {
     use super::*;
     use crate::Notify;
+    use nori_testdir::STUCK;
     use std::sync::mpsc::channel;
 
+    /// On the real clock a timer wakes its task; in what order timers fire is the simulated clock's test.
     #[test]
-    fn tasks_run_and_timers_fire_in_order() {
-        let tasks = Arc::new(Native::new("test").unwrap());
+    fn a_timer_fires_on_the_real_clock() {
+        let tasks = Arc::new(Native::new("test-real").unwrap());
         let (said, heard) = channel();
-        for (ms, word) in [(60, "late"), (20, "early")] {
-            let (tasks2, said) = (tasks.clone(), said.clone());
-            tasks.spawn(Box::pin(async move {
-                tasks2.sleep(Duration::from_millis(ms)).await;
-                said.send(word).unwrap();
-            }));
-        }
-        let got: Vec<_> = (0..2).map(|_| heard.recv_timeout(std::time::Duration::from_secs(5)).unwrap()).collect();
-        assert_eq!(got, ["early", "late"]);
+        let tasks2 = tasks.clone();
+        tasks.spawn(Box::pin(async move {
+            tasks2.sleep(Duration::from_millis(20)).await;
+            said.send(()).unwrap();
+        }));
+        heard.recv_timeout(STUCK).expect("the timer fired");
     }
 
     #[test]
@@ -477,7 +477,7 @@ mod tests {
         }));
         started.recv().unwrap();
         notify.notify();
-        assert!(heard.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
+        assert!(heard.recv_timeout(STUCK).is_ok());
     }
 
     #[test]
@@ -495,7 +495,7 @@ mod tests {
         started.recv().unwrap();
         drop(tasks);
         notify.notify();
-        assert!(heard.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "the task ended with its executor");
+        assert!(heard.recv_timeout(STUCK).is_ok(), "the task ended with its executor");
     }
 
     #[test]
@@ -504,7 +504,7 @@ mod tests {
         let thread = tasks.shared.thread.get().unwrap().clone();
         let shared = Arc::downgrade(&tasks.shared);
         drop(tasks);
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + STUCK;
         while shared.strong_count() > 0 {
             assert!(std::time::Instant::now() < deadline, "{:?} still runs", thread.name());
             std::thread::yield_now();

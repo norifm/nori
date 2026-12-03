@@ -1,15 +1,184 @@
-//! Loader tests on real worker threads over a transport that records requests and can hold them.
+//! Loader tests on real worker threads over a transport that records requests and can hold them. A
+//! test holds a worker or a fetch thread at a [`Point`] to force the order it is about, and the loader's
+//! clock stands still until the test moves it ([`pass`]).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use nori_covers::{header, Alpha, Config, DecodeError, Decoder, Error, Image, Key, Loader, Paint, Shown};
 use nori_core::covers::CoverNet;
 use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
-use parking_lot::{Condvar, Mutex};
+use nori_testdir::STUCK;
+use parking_lot::{Condvar, Mutex, MutexGuard};
+
+use super::{Config, Error, Loader, Paint, Shown, FAILURE_REST, IDLE};
+use crate::decode::{header, Decoder, Error as DecodeError};
+use crate::disk::{DiskCache, Key};
+use crate::memory::{Image, Sized};
+use crate::scale::Alpha;
+
+/// Where a worker or a fetch thread can be held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Point {
+    /// A worker handed its cover to a fetch thread and is not yet back at the queue.
+    Handed,
+    /// A fetch thread queued the cover it fetched for decoding.
+    Fetched,
+}
+
+/// The loader's side of a test: the points reached, the point held, and a clock that moves only when the
+/// test moves it.
+pub(super) struct Rig {
+    points: Mutex<Points>,
+    passed: Condvar,
+    clock: Mutex<Clock>,
+    armed: Condvar,
+    started: Instant,
+}
+
+#[derive(Default)]
+struct Points {
+    reached: [usize; 2],
+    held: Option<Point>,
+}
+
+#[derive(Default)]
+struct Clock {
+    /// Time since the loader was made.
+    now: Duration,
+    /// When each worker waiting on the idle clock times out, and how many times one began or ended.
+    deadlines: Vec<Duration>,
+    turns: u64,
+}
+
+impl Default for Rig {
+    fn default() -> Rig {
+        Rig { points: Mutex::default(), passed: Condvar::new(), clock: Mutex::default(), armed: Condvar::new(), started: Instant::now() }
+    }
+}
+
+impl Rig {
+    /// A thread reached `point`: counted, and held there while the test holds it.
+    pub(super) fn at(&self, point: Point) {
+        let mut p = self.points.lock();
+        p.reached[point as usize] += 1;
+        self.passed.notify_all();
+        while p.held == Some(point) {
+            self.passed.wait(&mut p);
+        }
+    }
+
+    pub(super) fn now(&self) -> Instant {
+        self.started + self.clock.lock().now
+    }
+
+    /// The loader's idle wait on this clock, as `Condvar::wait_for`: woken only by work (also a wake it
+    /// missed while it looked at the clock), else timed out once [`pass`] moved the clock past `idle`,
+    /// looked at every [`LOOK`].
+    pub(super) fn wait_idle<T>(&self, work: &WorkSignal, jobs: &mut MutexGuard<'_, T>, idle: Duration) -> bool {
+        let deadline = {
+            let mut c = self.clock.lock();
+            let deadline = c.now + idle;
+            c.deadlines.push(deadline);
+            c.turns += 1;
+            self.armed.notify_all();
+            deadline
+        };
+        let timed_out = loop {
+            let missed = work.missed.load(Ordering::SeqCst);
+            if !work.cv.wait_for(jobs, LOOK).timed_out() || work.missed.load(Ordering::SeqCst) != missed {
+                break false;
+            }
+            if self.clock.lock().now >= deadline {
+                break true;
+            }
+        };
+        let mut c = self.clock.lock();
+        let i = c.deadlines.iter().position(|&d| d == deadline).expect("its deadline");
+        c.deadlines.swap_remove(i);
+        c.turns += 1;
+        self.armed.notify_all();
+        timed_out
+    }
+
+    fn hold(&self, point: Point) {
+        self.points.lock().held = Some(point);
+    }
+
+    fn open(&self) {
+        self.points.lock().held = None;
+        self.passed.notify_all();
+    }
+
+    /// Waits until `point` was reached `n` times.
+    fn until(&self, point: Point, n: usize) {
+        let mut p = self.points.lock();
+        let deadline = Instant::now() + STUCK;
+        while p.reached[point as usize] < n {
+            assert!(!self.passed.wait_until(&mut p, deadline).timed_out(), "{point:?} reached {} times, not {n}", p.reached[point as usize]);
+        }
+    }
+}
+
+/// The loader's condvar for idle workers. It counts the wakes a worker on the idle clock missed while it
+/// looked at the clock: those `Condvar::wait_for` would have woken it for.
+pub(super) struct WorkSignal {
+    cv: Condvar,
+    missed: AtomicU64,
+}
+
+impl WorkSignal {
+    pub(super) fn new() -> WorkSignal {
+        WorkSignal { cv: Condvar::new(), missed: AtomicU64::new(0) }
+    }
+
+    /// A wake that finds no thread waiting was for one looking at the idle clock: the others wait for good.
+    pub(super) fn notify_one(&self) {
+        if !self.cv.notify_one() {
+            self.missed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn notify_all(&self) {
+        self.cv.notify_all();
+        self.missed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn wait<T>(&self, jobs: &mut MutexGuard<'_, T>) {
+        self.cv.wait(jobs);
+    }
+}
+
+/// How often a worker on the idle clock looks at it.
+const LOOK: Duration = Duration::from_millis(5);
+
+/// Lets `by` pass on `loader`'s clock.
+fn pass<P: Paint>(loader: &Loader<P>, by: Duration) {
+    loader.inner.test.clock.lock().now += by;
+}
+
+/// Waits until every worker waits for work, one of them on the idle clock.
+fn until_resting<P: Paint>(loader: &Loader<P>) {
+    let rig = &loader.inner.test;
+    let deadline = Instant::now() + STUCK;
+    loop {
+        // Workers go idle under `jobs`, the last of them arming a deadline: a change to look at again.
+        let turns = {
+            let jobs = loader.inner.jobs.lock();
+            let c = rig.clock.lock();
+            if jobs.workers > 0 && jobs.idle == jobs.workers && !c.deadlines.is_empty() {
+                return;
+            }
+            c.turns
+        };
+        let mut c = rig.clock.lock();
+        while c.turns == turns {
+            assert!(!rig.armed.wait_until(&mut c, deadline).timed_out(), "the workers never all waited");
+        }
+    }
+}
 
 const PHOTO: &str = "http://s/rest/getCoverArt.view?u=a&t=b&s=c&id=al-1&size=320";
 
@@ -79,12 +248,21 @@ fn dir(name: &str) -> nori_testdir::TempDir {
 }
 
 fn config(dir: Option<PathBuf>, workers: usize) -> Config {
-    Config { dir, disk_bytes: 1 << 20, memory_bytes: 1 << 20, workers, fetches: workers, alpha: Alpha::Straight, timeout_ms: 0, idle: Duration::from_secs(20) }
+    Config { dir, disk_bytes: 1 << 20, memory_bytes: 1 << 20, workers, fetches: workers, alpha: Alpha::Straight, timeout_ms: 0, idle: IDLE }
 }
 
-/// Receives `n` answers (10 s max each).
+/// Receives `n` answers.
 fn answers(rx: &mpsc::Receiver<Result<Arc<Image>, Error>>, n: usize) -> Vec<Result<Arc<Image>, Error>> {
-    (0..n).map(|_| rx.recv_timeout(Duration::from_secs(10)).expect("an answer")).collect()
+    (0..n).map(|_| rx.recv_timeout(STUCK).expect("an answer")).collect()
+}
+
+#[test]
+fn trim_drops_decoded_covers() {
+    let loader = Loader::new(config(None, 1), CoverNet::new());
+    loader.inner.memory.put(Sized { key: Key([1; 16]), width: 1, height: 1 }, Arc::new(Image { width: 1, height: 1, pixels: Box::new([9, 8, 7, 6]) }), 4);
+    assert!(loader.inner.memory.bytes() >= 4);
+    loader.trim();
+    assert_eq!(loader.inner.memory.bytes(), 0);
 }
 
 #[test]
@@ -125,7 +303,7 @@ fn shared_fetches() {
         })
         .collect();
     server.release();
-    let mut got: Vec<_> = (0..3).map(|_| rx.recv_timeout(Duration::from_secs(10)).expect("a callback")).collect();
+    let mut got: Vec<_> = (0..3).map(|_| rx.recv_timeout(STUCK).expect("a callback")).collect();
     got.sort_by_key(|(i, ..)| *i);
     assert_eq!(got.iter().map(|(i, ..)| *i).collect::<Vec<_>>(), [0, 1, 2], "one call back each");
     let first = got[0].1.as_ref().unwrap();
@@ -148,7 +326,7 @@ fn dropped_tickets() {
     let loader = Loader::new(config(None, 1), CoverNet::over(server.clone()));
     let (tx, rx) = mpsc::channel();
     let tx2 = tx.clone();
-    // The single worker is held on `a`; `b` is queued and cancelled.
+    // The single fetch thread is held on `a`; `b` is queued and cancelled.
     let first = loader.request("http://s/a", 8, 8, move |r| tx.send(r).unwrap());
     server.wait_calls(1);
     let second = loader.request("http://s/b", 8, 8, move |r| tx2.send(r).unwrap());
@@ -257,6 +435,10 @@ fn failures_remembered_unless_unreachable() {
         loader.trim();
         let _ = loader.load(PHOTO, 8, 8);
         assert_eq!(server.calls(), 2);
+        // Asked again once the failure has rested.
+        pass(&loader, FAILURE_REST);
+        let _ = loader.load(PHOTO, 8, 8);
+        assert_eq!(server.calls(), 3);
     }
 
     let server = Server::new(0);
@@ -307,7 +489,7 @@ fn disk_keys() {
     // Legacy full url key is found and migrated.
     let d = dir("legacy");
     let bytes = std::fs::read(format!("{}/testdata/photo.jpg", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    nori_covers::DiskCache::open(d.to_path_buf(), 1 << 20).unwrap().put(Key::of_address(PHOTO), &bytes).unwrap();
+    DiskCache::open(d.to_path_buf(), 1 << 20).unwrap().put(Key::of_address(PHOTO), &bytes).unwrap();
     let down = Server::new(0);
     let loader = Loader::new(config(Some(d.to_path_buf()), 1), CoverNet::over(down.clone()));
     assert_eq!(loader.load(PHOTO, 8, 8).map(|p| p.width), Ok(8));
@@ -432,7 +614,8 @@ fn warm_fetches_without_decoding() {
     *shut.0.lock() = false;
     shut.1.notify_all();
     server.wait_calls(4);
-    assert!(painted.within(Duration::from_secs(2), |n| n == 2), "the view decoded");
+    // The view decoded.
+    painted.until(|n| n == 2);
     // Warm-ups are fetched in order: once `next` is asked for, the photo is on the disk.
     assert!(loader.disk().unwrap().contains(Key::of(&CoverNet::default(), PHOTO)), "warmed");
     // The view went before the warm-ups, the provider cover was skipped, nothing warmed was decoded.
@@ -504,7 +687,7 @@ fn panic_fails_only_that_cover() {
         tx.send(()).unwrap();
         panic!("a client bug")
     });
-    rx.recv_timeout(Duration::from_secs(10)).expect("the call back ran");
+    rx.recv_timeout(STUCK).expect("the call back ran");
     drop(t);
     assert_eq!(loader.load(PHOTO, 10, 10), Ok((10, 10)));
     drop(loader);
@@ -582,23 +765,12 @@ impl Count {
         *self.0.lock()
     }
 
-    /// Waits up to `limit` for `done` to hold of the count; whether it did.
-    fn within(&self, limit: Duration, done: impl Fn(usize) -> bool) -> bool {
-        let mut c = self.0.lock();
-        let deadline = std::time::Instant::now() + limit;
-        while !done(*c) {
-            if self.1.wait_until(&mut c, deadline).timed_out() {
-                return done(*c);
-            }
-        }
-        true
-    }
-
     /// Waits until `done` holds of the count.
     fn until(&self, done: impl Fn(usize) -> bool) {
         let mut c = self.0.lock();
+        let deadline = Instant::now() + STUCK;
         while !done(*c) {
-            self.1.wait(&mut c);
+            assert!(!self.1.wait_until(&mut c, deadline).timed_out(), "the count stayed {}", *c);
         }
     }
 }
@@ -620,29 +792,34 @@ fn three_at_once(loader: &Loader<Threads>, alive: &Count) {
     alive.until(|n| n == 3);
     loader.paint().hold(false);
     for _ in 0..3 {
-        rx.recv_timeout(Duration::from_secs(10)).expect("an answer").unwrap();
+        rx.recv_timeout(STUCK).expect("an answer").unwrap();
     }
     drop(tickets);
 }
 
+/// A cover fetched before the worker that handed it over is back at the queue waits for that worker:
+/// no second one is hired for it.
 #[test]
 fn a_worker_handing_over_a_cover_takes_the_next_one() {
-    let server = Server::new(200);
-    let loader = Loader::with_paint(Config { memory_bytes: 0, ..config(None, 3) }, CoverNet::over(server.clone()), Threads::new(Arc::default(), Arc::default()));
+    let loader = Loader::with_paint(Config { memory_bytes: 0, ..config(None, 3) }, CoverNet::over(Server::new(200)), Threads::new(Arc::default(), Arc::default()));
+    let rig = &loader.inner.test;
     let (handing, handed) = (mpsc::channel(), mpsc::channel::<()>());
     let (in_callback, release) = (handing.0, handed.1);
     let _first = loader.request("http://s/first", 8, 8, move |_| {
         in_callback.send(thread::current().id()).unwrap();
         release.recv().unwrap();
     });
-    let first = handing.1.recv().unwrap();
+    let first = handing.1.recv_timeout(STUCK).expect("the first cover");
+    rig.hold(Point::Handed);
     let (tx, rx) = mpsc::channel();
     let _next = loader.request("http://s/next", 8, 8, move |_| tx.send(thread::current().id()).unwrap());
-    // A second worker would answer while the first is still in its callback.
-    let early = rx.recv_timeout(Duration::from_millis(200)).ok();
     handed.0.send(()).unwrap();
-    let next = early.unwrap_or_else(|| rx.recv_timeout(Duration::from_secs(10)).expect("an answer"));
-    assert_eq!(next, first);
+    // The next cover is fetched and queued while its worker is held on its way back.
+    rig.until(Point::Fetched, 2);
+    rig.until(Point::Handed, 2);
+    assert_eq!(loader.inner.jobs.lock().workers, 1, "a second worker was hired");
+    rig.open();
+    assert_eq!(rx.recv_timeout(STUCK).expect("the next cover"), first);
 }
 
 #[test]
@@ -667,14 +844,17 @@ fn resting() {
     {
         let server = Server::new(200);
         let (alive, rests) = (Arc::new(Count::default()), Arc::new(AtomicUsize::new(0)));
-        let config = Config { memory_bytes: 0, idle: Duration::from_millis(500), ..config(None, 3) };
-        let loader = Loader::with_paint(config, CoverNet::over(server.clone()), Threads::new(alive.clone(), rests.clone()));
+        let loader = Loader::with_paint(Config { memory_bytes: 0, ..config(None, 3) }, CoverNet::over(server.clone()), Threads::new(alive.clone(), rests.clone()));
         three_at_once(&loader, &alive);
-        // Requests closer together than `idle` keep the threads.
+        // Requests within `idle` of the workers resting keep the threads.
+        until_resting(&loader);
+        pass(&loader, IDLE - Duration::from_millis(1));
         for i in 0..5 {
             loader.load(&format!("http://s/soon-{i}"), 8, 8).unwrap();
         }
         assert_eq!((alive.get(), rests.load(Ordering::SeqCst)), (3, 0));
+        until_resting(&loader);
+        pass(&loader, IDLE);
         until(&alive, 0);
         assert_eq!(rests.load(Ordering::SeqCst), 1);
         loader.load("http://s/after", 8, 8).unwrap();
@@ -734,7 +914,7 @@ fn a_kept_rendition_stands_in_until_the_cover_comes() {
         let tx = tx.clone();
         loader.request_standing_in(HEAD, &[PHOTO.to_string()], px, px, move |r, shown| tx.send((shown, r.map(|i| i.width))).unwrap())
     };
-    let next = || rx.recv_timeout(Duration::from_secs(10)).expect("an answer");
+    let next = || rx.recv_timeout(STUCK).expect("an answer");
     loader.load(PHOTO, 16, 16).unwrap();
     loader.trim();
     server.hold();
@@ -761,12 +941,13 @@ fn a_kept_cover_does_not_wait_behind_fetches() {
     loader.load(PHOTO, 8, 8).unwrap();
     server.hold();
     let asked: Vec<_> = (0..4).map(|i| loader.request(&format!("http://s/rest/getCoverArt.view?id=al-held-{i}&size=320"), 8, 8, |_| {})).collect();
-    let at_once = server.calls.within(Duration::from_secs(2), |c| c == 5);
+    // The four are asked at once, not two at a time: the server holds every one.
+    server.wait_calls(5);
     let (tx, rx) = mpsc::channel();
     let _kept = loader.request(PHOTO, 16, 16, move |r| tx.send(r.map(|i| i.width)).unwrap());
-    let got = rx.recv_timeout(Duration::from_secs(2));
+    // Answered while the server still holds the others.
+    let got = rx.recv_timeout(STUCK);
     server.release();
-    assert!(at_once, "the four asked at once, not two at a time");
-    assert_eq!(got, Ok(Ok(16)), "answered while the server still holds the others");
+    assert_eq!(got, Ok(Ok(16)));
     drop(asked);
 }

@@ -1022,9 +1022,9 @@ mod tests {
             }
             let _ = done.send("repaired");
         });
-        // A deadline for both, far past what the work takes: what isn't back by then waits on the other.
+        // What isn't back by then waits on the other.
         for _ in 0..2 {
-            finished.recv_timeout(std::time::Duration::from_secs(60)).expect("one waits for the other");
+            finished.recv_timeout(nori_testdir::STUCK).expect("one waits for the other");
         }
         assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: false }));
         drop(elsewhere);
@@ -1458,8 +1458,8 @@ mod tests {
             other.checkpoint();
             let _ = asked.send(());
         });
-        // A deadline, not a wait for anything to happen: the call either returned or is stuck on the lock.
-        let back = returned.recv_timeout(std::time::Duration::from_secs(5));
+        // Back while the repair still holds the settings, or stuck on its lock.
+        let back = returned.recv_timeout(nori_testdir::STUCK);
         drop(repairing);
         asker.join().unwrap();
         assert!(back.is_ok(), "the caller waited for the repair");

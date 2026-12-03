@@ -602,6 +602,46 @@ mod tests {
         index(c, &[], &[], &[s]).unwrap();
     }
 
+    /// Where the transaction test is: the other write found the database held, the transaction
+    /// committed, the other write ended.
+    #[derive(Default)]
+    struct Turn {
+        at: std::sync::Mutex<Steps>,
+        moved: std::sync::Condvar,
+    }
+
+    #[derive(Default)]
+    struct Steps {
+        held: bool,
+        committed: bool,
+        ended: bool,
+    }
+
+    impl Turn {
+        fn mark(&self, step: impl FnOnce(&mut Steps)) {
+            step(&mut self.at.lock().unwrap());
+            self.moved.notify_all();
+        }
+
+        /// Waits until `done`, STUCK at most; the steps then.
+        fn until(&self, done: impl Fn(&Steps) -> bool) -> std::sync::MutexGuard<'_, Steps> {
+            self.moved.wait_timeout_while(self.at.lock().unwrap(), nori_testdir::STUCK, |s| !done(s)).unwrap().0
+        }
+    }
+
+    thread_local! {
+        /// The transaction test's turn, on the other write's thread (a busy handler takes no state).
+        static OTHERS_TURN: std::cell::RefCell<Option<std::sync::Arc<Turn>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// The other connection's busy handler: says it waits, then tries again once the transaction committed.
+    fn after_the_transaction(_: i32) -> bool {
+        let turn = OTHERS_TURN.with_borrow(|t| t.clone()).expect("the test's turn");
+        turn.mark(|s| s.held = true);
+        let committed = turn.until(|s| s.committed).committed;
+        committed
+    }
+
     /// A transaction that reads before it writes holds the database from its start: another
     /// connection's write waits for it, rather than making its own write fail as "database is locked".
     #[test]
@@ -609,20 +649,26 @@ mod tests {
         let dir = nori_testdir::TempDir::new("db-busy");
         let path = dir.join("busy.db").to_string_lossy().into_owned();
         let mut a = open(&path, "s").unwrap();
+        let b = open(&path, "s").unwrap();
+        // The app's own wait, replaced below by one the test steers.
+        assert_eq!(b.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 5000);
+        b.busy_handler(Some(after_the_transaction)).unwrap();
         let tx = a.transaction().unwrap();
         let n: i64 = tx.query_row("SELECT count(*) FROM kv", [], |r| r.get(0)).unwrap();
-        let (done, wrote) = std::sync::mpsc::channel();
-        let other = path.clone();
-        let b = std::thread::spawn(move || {
-            let r = open(&other, "s").unwrap().execute("INSERT INTO kv VALUES('s','b','1')", []);
-            let _ = done.send(());
+        let turn = std::sync::Arc::new(Turn::default());
+        let others = turn.clone();
+        let other = std::thread::spawn(move || {
+            OTHERS_TURN.set(Some(others.clone()));
+            let r = b.execute("INSERT INTO kv VALUES('s','b','1')", []);
+            others.mark(|s| s.ended = true);
             r
         });
-        // Long enough for the other write to land, were it not held off.
-        let _ = wrote.recv_timeout(std::time::Duration::from_millis(300));
+        let waited = turn.until(|s| s.held || s.ended).held;
+        assert!(waited, "the other write went ahead of the transaction");
         tx.execute("INSERT INTO kv VALUES('s','a',?1)", [n.to_string()]).unwrap();
         tx.commit().unwrap();
-        assert_eq!(b.join().unwrap().unwrap(), 1, "the other write lands after");
+        turn.mark(|s| s.committed = true);
+        assert_eq!(other.join().unwrap().unwrap(), 1, "the other write lands after");
     }
 
     #[test]

@@ -390,13 +390,13 @@ fn a_file_another_process_holds_is_repaired_once_it_lets_go() {
     assert_eq!(copies(&dir).len(), 1);
 }
 
-/// `f`'s answer, or a failure once `f` has taken longer than anything here may: a lock waited for.
+/// `f`'s answer, or a failure once it is stuck: a lock waited for for good.
 fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (done, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done.send(f());
     });
-    answer.recv_timeout(std::time::Duration::from_secs(30)).expect("it waited on a lock")
+    answer.recv_timeout(nori_testdir::STUCK).expect("it waited on a lock")
 }
 
 /// A file another process is repairing (its lease held exclusively) is waited for only a moment: then an

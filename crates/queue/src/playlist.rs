@@ -517,6 +517,9 @@ pub(crate) mod tests {
     use super::*;
     use nori_model::OriginKind::{self, Album, Artist, Playlist as PlaylistKind};
 
+    /// When a test removes and puts back songs: the undo's window stays open between them.
+    const NOW: i64 = 1_000_000;
+
     /// A session playing `ids` from `start`.
     pub(crate) fn session(ids: &[&str], start: u32) -> Session {
         let s = Session::default();
@@ -705,8 +708,8 @@ pub(crate) mod tests {
         let order = s.playlist(|p| p.play_order().collect::<Vec<_>>());
         let i = order[2];
         let id = s.playlist(|p| p.ids()[i].clone());
-        s.remove(i as u32, i as u32 + 1);
-        assert_eq!(s.restore(id), QueueChange { at: Some(i as u32), shuffled: true, follows: false });
+        s.remove_at(i as u32, i as u32 + 1, NOW);
+        assert_eq!(s.restore_at(&id, NOW), QueueChange { at: Some(i as u32), shuffled: true, follows: false });
         assert_eq!(s.playlist(|p| p.play_order().collect::<Vec<_>>()), order);
         assert!(s.from_page(&album));
         assert_eq!(s.origin_gen(), gen);
@@ -727,31 +730,31 @@ pub(crate) mod tests {
         let s = session(&["u1", "u2", "u3", "u4"], 1);
         s.take(9, ids(&["mine"]), vec![Hand::Next]);
         assert_eq!(s.playlist(|p| p.ids().to_vec()), ids(&["u1", "u2", "mine", "u3", "u4"]));
-        s.remove(2, 3);
-        assert_eq!(s.restore(ItemKey::own("other")).at, None);
-        assert_eq!(s.restore(ItemKey::own("mine")), QueueChange { at: Some(2), shuffled: false, follows: false });
+        s.remove_at(2, 3, NOW);
+        assert_eq!(s.restore_at(&ItemKey::own("other"), NOW).at, None);
+        assert_eq!(s.restore_at(&ItemKey::own("mine"), NOW), QueueChange { at: Some(2), shuffled: false, follows: false });
         assert_eq!(s.playlist(|p| (p.ids().to_vec(), p.current(), p.hand(2))), (ids(&["u1", "u2", "mine", "u3", "u4"]), Some(1), Hand::Next));
-        assert_eq!(s.restore(ItemKey::own("mine")).at, None, "only once");
+        assert_eq!(s.restore_at(&ItemKey::own("mine"), NOW).at, None, "only once");
 
         // Only the last single removal.
-        s.remove(0, 1);
-        s.remove(1, 2);
-        assert_eq!(s.restore(ItemKey::own("u1")).at, None);
-        assert_eq!(s.restore(ItemKey::own("mine")).at, Some(1));
-        s.remove(0, 2);
-        assert_eq!(s.restore(ItemKey::own("u2")).at, None, "a range is not undoable");
+        s.remove_at(0, 1, NOW);
+        s.remove_at(1, 2, NOW);
+        assert_eq!(s.restore_at(&ItemKey::own("u1"), NOW).at, None);
+        assert_eq!(s.restore_at(&ItemKey::own("mine"), NOW).at, Some(1));
+        s.remove_at(0, 2, NOW);
+        assert_eq!(s.restore_at(&ItemKey::own("u2"), NOW).at, None, "a range is not undoable");
 
         // Removing the current song plays the next; restoring keeps that one current.
         s.set(ids(&["p1", "p2", "p3"]), Some(1), false, None);
-        s.remove(1, 2);
+        s.remove_at(1, 2, NOW);
         assert_eq!(s.playlist(|p| p.current_id().map(|k| k.id.clone())).as_deref(), Some("p3"));
-        assert_eq!(s.restore(ItemKey::own("p2")).at, Some(1));
+        assert_eq!(s.restore_at(&ItemKey::own("p2"), NOW).at, Some(1));
         let v = s.view(0);
         assert_eq!((v.index, v.len), (2, 3));
 
-        s.remove(0, 1);
+        s.remove_at(0, 1, NOW);
         s.set(ids(&["n1", "p1"]), Some(0), false, None);
-        assert_eq!(s.restore(ItemKey::own("p1")).at, None, "a new queue forgets it");
+        assert_eq!(s.restore_at(&ItemKey::own("p1"), NOW).at, None, "a new queue forgets it");
     }
 
     #[test]
