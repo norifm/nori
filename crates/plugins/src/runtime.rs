@@ -61,10 +61,38 @@ pub(crate) fn component(dir: &Path) -> Result<Component, Refusal> {
         }
     }
     let wasm = std::fs::read(dir.join("plugin.wasm")).map_err(|e| Refusal::Unreadable(format!("Could not read the plugin component: {e}")))?;
-    let bytes = engine().precompile_component(&wasm).map_err(|e| Refusal::Unreadable(format!("Could not compile the WebAssembly component: {e}")))?;
+    let bytes = precompile(&key, &wasm)?;
     let _ = written_over(&compiled, &bytes).and_then(|_| written_over(&key_file, key.as_bytes()));
     // SAFETY: just made by this engine.
     unsafe { Component::deserialize(engine(), &bytes) }.map_err(|e| Refusal::Unreadable(format!("Could not load the compiled plugin component: {e}")))
+}
+
+/// Precompiles `wasm` for the current engine; test builds reuse cached `.cwasm` artifacts across temp dirs.
+fn precompile(engine_key: &str, wasm: &[u8]) -> Result<Vec<u8>, Refusal> {
+    #[cfg(any(test, feature = "testing"))]
+    let cached = {
+        let mut h = Sha256::new();
+        h.update(engine_key.as_bytes());
+        h.update([0]);
+        h.update(wasm);
+        let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let dir = crate::testing::fixture_cache_root().join("cwasm");
+        let path = dir.join(format!("{digest}.cwasm"));
+        if let Ok(bytes) = std::fs::read(&path) {
+            return Ok(bytes);
+        }
+        Some((dir, path))
+    };
+    #[cfg(not(any(test, feature = "testing")))]
+    let _ = engine_key;
+    let bytes = engine().precompile_component(wasm).map_err(|e| Refusal::Unreadable(format!("Could not compile the WebAssembly component: {e}")))?;
+    #[cfg(any(test, feature = "testing"))]
+    if let Some((dir, path)) = cached {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = written_over(&path, &bytes);
+        }
+    }
+    Ok(bytes)
 }
 
 /// `bytes` written to a file of their own and moved to `path`. A component loaded from `path` maps it,

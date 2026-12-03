@@ -53,27 +53,82 @@ pub fn marks_released(dir: &Path) {
     }
 }
 
+/// Root directory for cached test plugin builds and compiled artifacts.
+pub(crate) fn fixture_cache_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-fixture")
+}
+
+/// Content hash of the fixture, SDK, and WIT inputs plus `features`.
+fn fixture_hash(features: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if path.is_file() {
+                files.push(path);
+            }
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in [root.join("fixture"), root.join("../plugin-sdk"), root.join("../../wit")] {
+        walk(&dir, &mut files);
+    }
+    files.sort();
+    let mut hasher = Sha256::new();
+    hasher.update(features.as_bytes());
+    hasher.update([0]);
+    for path in files {
+        if let Ok(rel) = path.strip_prefix(root.join("../..")) {
+            hasher.update(rel.to_string_lossy().as_bytes());
+        }
+        hasher.update([0]);
+        if let Ok(bytes) = std::fs::read(&path) {
+            hasher.update(&bytes);
+        }
+        hasher.update([0]);
+    }
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The test plugin built with `features`, in a plugin folder of its own.
 pub fn fixture(features: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
     let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixture");
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-fixture").join(if features.is_empty() { "plain" } else { features });
-    // Held over the build and the copy: cargo links the wasm again on every build, even one with nothing
-    // to do, so another test process building it would remove the file being copied.
-    std::fs::create_dir_all(&target).unwrap();
-    let lock = std::fs::File::create(target.join("lock")).unwrap();
-    lock.lock().unwrap();
-    let status = Command::new(env!("CARGO"))
-        .args(["build", "-q", "--release", "--target", "wasm32-wasip2", "--features", features, "--manifest-path"])
-        .arg(here.join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", &target)
-        .status()
-        .expect("cargo runs");
-    assert!(status.success(), "the fixture builds (rustup target add wasm32-wasip2)");
-    // One folder per call: tests side by side don't copy over each other's.
-    let folder = target.join(format!("plugin-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+    let root = fixture_cache_root();
+    let tag = if features.is_empty() { "plain".to_string() } else { features.replace([',', ' ', '/'], "_") };
+    let hash = fixture_hash(features);
+    let cached = root.join("wasm").join(format!("{tag}-{hash}.wasm"));
+    if !cached.is_file() {
+        // Share one Cargo target dir across feature sets so nori-plugin-sdk and wit-bindgen build once.
+        let build = root.join("build");
+        std::fs::create_dir_all(root.join("wasm")).unwrap();
+        std::fs::create_dir_all(&build).unwrap();
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(root.join("build.lock")).unwrap();
+        lock.lock().unwrap();
+        if !cached.is_file() {
+            let status = Command::new(env!("CARGO"))
+                .args(["build", "-q", "--release", "--target", "wasm32-wasip2", "--features", features, "--manifest-path"])
+                .arg(here.join("Cargo.toml"))
+                .env("CARGO_TARGET_DIR", &build)
+                .status()
+                .expect("cargo runs");
+            assert!(status.success(), "the fixture builds (rustup target add wasm32-wasip2)");
+            let built = build.join("wasm32-wasip2/release/nori_test_plugin.wasm");
+            let part = cached.with_extension(format!("{}.part", std::process::id()));
+            std::fs::copy(&built, &part).unwrap();
+            std::fs::rename(&part, &cached).unwrap();
+        }
+    }
+    // One folder per call: tests side by side don't overwrite each other's files.
+    let folder = root.join("out").join(format!("{tag}-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(folder.join("strings")).unwrap();
-    std::fs::copy(target.join("wasm32-wasip2/release/nori_test_plugin.wasm"), folder.join("plugin.wasm")).unwrap();
+    std::fs::copy(&cached, folder.join("plugin.wasm")).unwrap();
     std::fs::copy(here.join("strings/en.toml"), folder.join("strings/en.toml")).unwrap();
     folder
 }
