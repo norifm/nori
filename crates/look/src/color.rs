@@ -90,17 +90,32 @@ pub(crate) fn rgb_of(hsl: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// `ColorUtils.calculateLuminance`: relative luminance 0..1.
-pub(crate) fn calculate_luminance(c: u32) -> f64 {
-    fn lin(v: i32) -> f64 {
+use std::sync::LazyLock;
+
+static LUM_LUT: LazyLock<[f64; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|v| {
         let s = v as f64 / 255.0;
-        if s < 0.04045 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    let y = 100.0 * (lin(red(c)) * 0.2126 + lin(green(c)) * 0.7152 + lin(blue(c)) * 0.0722);
+        if s < 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    })
+});
+
+static COMPOSE_LUM_LUT: LazyLock<[f64; 256]> = LazyLock::new(|| {
+    let (a, b, cc, d, g) = (1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045, 2.4);
+    std::array::from_fn(|v| {
+        let x = (v as f32 / 255.0) as f64;
+        if x >= d { (a * x + b).powf(g) } else { cc * x }
+    })
+});
+
+static OKLAB_LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|v| crate::compose::eotf(v as f32 / 255.0))
+});
+
+/// `ColorUtils.calculateLuminance`: relative luminance 0..1.
+#[inline]
+pub(crate) fn calculate_luminance(c: u32) -> f64 {
+    let lut = &*LUM_LUT;
+    let y = 100.0 * (lut[red(c) as usize] * 0.2126 + lut[green(c) as usize] * 0.7152 + lut[blue(c) as usize] * 0.0722);
     y / 100.0
 }
 
@@ -128,11 +143,19 @@ pub(crate) fn composite_colors(fg: u32, bg: u32) -> u32 {
 }
 
 /// `ColorUtils.calculateContrast`: the WCAG contrast ratio, 1..21. `bg` must be opaque.
+#[inline]
 pub(crate) fn calculate_contrast(fg: u32, bg: u32) -> f64 {
     let fg = if alpha(fg) < 255 { composite_colors(fg, bg) } else { fg };
     let l1 = calculate_luminance(fg) + 0.05;
     let l2 = calculate_luminance(bg) + 0.05;
     l1.max(l2) / l1.min(l2)
+}
+
+/// [`calculate_contrast`] when `fg` is opaque with precomputed `fg_l1 = calculate_luminance(fg) + 0.05`.
+#[inline]
+pub(crate) fn calculate_contrast_with_l1(fg_l1: f64, bg: u32) -> f64 {
+    let l2 = calculate_luminance(bg) + 0.05;
+    fg_l1.max(l2) / fg_l1.min(l2)
 }
 
 /// `ColorUtils.blendARGB`: `ratio` 0 is `a`, 1 is `b`.
@@ -146,29 +169,23 @@ pub(crate) fn blend_argb(a: u32, b: u32, ratio: f32) -> u32 {
 }
 
 /// Compose's `Color.luminance()`: like [`calculate_luminance`] but with Compose's float rounding.
+#[inline]
 pub fn luminance(c: u32) -> f32 {
-    fn eotf(x: f64) -> f64 {
-        let (a, b, cc, d, g) = (1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045, 2.4);
-        if x >= d {
-            (a * x + b).powf(g)
-        } else {
-            cc * x
-        }
-    }
-    let ch = |v: i32| eotf((v as f32 / 255.0) as f64);
-    ((0.2126 * ch(red(c))) + (0.7152 * ch(green(c))) + (0.0722 * ch(blue(c)))).clamp(0.0, 1.0) as f32
+    let lut = &*COMPOSE_LUM_LUT;
+    ((0.2126 * lut[red(c) as usize]) + (0.7152 * lut[green(c) as usize]) + (0.0722 * lut[blue(c) as usize])).clamp(0.0, 1.0) as f32
 }
 
 /// Oklab lightness (0..1) and chroma (0 to about 0.32) of 8-bit colours. Unlike HSL saturation, chroma
 /// stays small for a pale tint or a dark shade (E0E2F4 is 50 % saturated but 0.024 chroma).
 pub(crate) struct Oklab {
     /// Linear light of each 8-bit sRGB level.
-    linear: [f32; 256],
+    linear: &'static [f32; 256],
 }
 
 impl Oklab {
+    #[inline]
     pub(crate) fn new() -> Self {
-        Oklab { linear: std::array::from_fn(|v| crate::compose::eotf(v as f32 / 255.0)) }
+        Oklab { linear: &OKLAB_LINEAR }
     }
 
     pub(crate) fn lightness_chroma(&self, c: u32) -> (f32, f32) {

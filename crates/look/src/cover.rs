@@ -228,6 +228,7 @@ fn wash_of(pixels: &[u32], w: usize, h: usize, background: u32, on: u32, paper: 
         0.40
     };
     let mute = if ink_or_paper { 0.78 } else { MUTE };
+    let on_l1 = calculate_luminance(on) + 0.05;
     for p in px.iter_mut() {
         let mut hsl = color_to_hsl(*p);
         if ink_or_paper {
@@ -243,7 +244,7 @@ fn wash_of(pixels: &[u32], w: usize, h: usize, background: u32, on: u32, paper: 
         // Mostly back to the page colour so distinct hue regions read as a glow, not patches.
         *p = blend_argb(hsl_to_color(hsl), background, mute);
         // The page reads at 4.5:1; where the glow would not, it is the page.
-        if calculate_contrast(on, *p) < TEXT_CONTRAST {
+        if calculate_contrast_with_l1(on_l1, *p) < TEXT_CONTRAST {
             *p = background;
         }
     }
@@ -319,86 +320,93 @@ pub(crate) fn grid_of(wash: &[u32]) -> Vec<[f32; 3]> {
 /// level dither against banding.
 pub(crate) fn smooth(grid: &[[f32; 3]]) -> Vec<u32> {
     let n = WASH_OUT;
+    let map: [(usize, f32); WASH_OUT] = std::array::from_fn(on_grid);
     let (mut r, mut g, mut b) = (vec![0f32; n * n], vec![0f32; n * n], vec![0f32; n * n]);
-    for y in 0..n {
-        let (y0, ty) = on_grid(y);
-        for x in 0..n {
-            let (x0, tx) = on_grid(x);
-            let (a, bb, c, d) = (grid[y0 * WASH + x0], grid[y0 * WASH + x0 + 1], grid[(y0 + 1) * WASH + x0], grid[(y0 + 1) * WASH + x0 + 1]);
-            let lerp = |k: usize| (a[k] * (1.0 - tx) + bb[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty;
-            let i = y * n + x;
-            r[i] = lerp(0);
-            g[i] = lerp(1);
-            b[i] = lerp(2);
+    for (y, &(y0, ty)) in map.iter().enumerate() {
+        let iy = 1.0 - ty;
+        let row0 = &grid[y0 * WASH..(y0 + 1) * WASH];
+        let row1 = &grid[(y0 + 1) * WASH..(y0 + 2) * WASH];
+        let (rr, gg, bb) = (&mut r[y * n..(y + 1) * n], &mut g[y * n..(y + 1) * n], &mut b[y * n..(y + 1) * n]);
+        for (x, &(x0, tx)) in map.iter().enumerate() {
+            let ix = 1.0 - tx;
+            let (a, b1, c, d) = (row0[x0], row0[x0 + 1], row1[x0], row1[x0 + 1]);
+            rr[x] = (a[0] * ix + b1[0] * tx) * iy + (c[0] * ix + d[0] * tx) * ty;
+            gg[x] = (a[1] * ix + b1[1] * tx) * iy + (c[1] * ix + d[1] * tx) * ty;
+            bb[x] = (a[2] * ix + b1[2] * tx) * iy + (c[2] * ix + d[2] * tx) * ty;
         }
     }
+    let mut tmp = vec![0f32; n * n];
     for _ in 0..2 {
-        box_blur(&mut r, n);
-        box_blur(&mut g, n);
-        box_blur(&mut b, n);
+        box_blur(&mut r, &mut tmp, n);
+        box_blur(&mut g, &mut tmp, n);
+        box_blur(&mut b, &mut tmp, n);
     }
     // Fixed seed: deterministic texture per cover.
     let mut noise = JavaRandom::new(0x5EED);
-    let mut q = |v: f32| ((v + noise.next_float() - 0.5) as i32).clamp(0, 255);
-    (0..n * n).map(|i| rgb(q(r[i]), q(g[i]), q(b[i]))).collect()
+    let mut out = Vec::with_capacity(n * n);
+    for ((&rv, &gv), &bv) in r.iter().zip(&g).zip(&b) {
+        let qr = ((rv + noise.next_float() - 0.5) as i32).clamp(0, 255);
+        let qg = ((gv + noise.next_float() - 0.5) as i32).clamp(0, 255);
+        let qb = ((bv + noise.next_float() - 0.5) as i32).clamp(0, 255);
+        out.push(rgb(qr, qg, qb));
+    }
+    out
 }
 
-/// Separable radius-2 box blur of an n x n channel, in place.
-fn box_blur(c: &mut [f32], n: usize) {
-    let mut tmp = vec![0f32; c.len()];
+/// Separable radius-2 box blur of an n x n channel, in place, reusing scratch `tmp`.
+fn box_blur(c: &mut [f32], tmp: &mut [f32], n: usize) {
     // Five taps, summed in one order everywhere; only the two at each end are clamped.
-    let five = |a: f32, b: f32, m: f32, d: f32, e: f32| (a + b + m + d + e) / 5.0;
-    let clamped = |at: &dyn Fn(usize) -> f32, i: usize| {
-        let v = |d: isize| at((i as isize + d).clamp(0, n as isize - 1) as usize);
-        five(v(-2), v(-1), v(0), v(1), v(2))
-    };
-    let edges = |i: usize| i < 2 || i + 2 >= n;
+    #[inline(always)]
+    fn five(a: f32, b: f32, m: f32, d: f32, e: f32) -> f32 {
+        (a + b + m + d + e) / 5.0
+    }
     for (row, out) in c.chunks_exact(n).zip(tmp.chunks_exact_mut(n)) {
-        for x in (0..n).filter(|&x| edges(x)) {
-            out[x] = clamped(&|v| row[v], x);
-        }
-        for x in 2..n.saturating_sub(2) {
+        out[0] = five(row[0], row[0], row[0], row[1], row[2]);
+        out[1] = five(row[0], row[0], row[1], row[2], row[3]);
+        for x in 2..n - 2 {
             out[x] = five(row[x - 2], row[x - 1], row[x], row[x + 1], row[x + 2]);
         }
+        out[n - 2] = five(row[n - 4], row[n - 3], row[n - 2], row[n - 1], row[n - 1]);
+        out[n - 1] = five(row[n - 3], row[n - 2], row[n - 1], row[n - 1], row[n - 1]);
     }
     for y in 0..n {
-        let line = |v: usize| &tmp[v * n..(v + 1) * n];
+        let clamp = |v: isize| v.clamp(0, n as isize - 1) as usize;
+        let line = |v: isize| {
+            let r = clamp(v);
+            &tmp[r * n..(r + 1) * n]
+        };
+        let yi = y as isize;
+        let (a, b, m, d, e) = (line(yi - 2), line(yi - 1), line(yi), line(yi + 1), line(yi + 2));
         let out = &mut c[y * n..(y + 1) * n];
-        if edges(y) {
-            for (x, o) in out.iter_mut().enumerate() {
-                *o = clamped(&|v| tmp[v * n + x], y);
-            }
-        } else {
-            let (a, b, m, d, e) = (line(y - 2), line(y - 1), line(y), line(y + 1), line(y + 2));
-            for x in 0..n {
-                out[x] = five(a[x], b[x], m[x], d[x], e[x]);
-            }
+        for x in 0..n {
+            out[x] = five(a[x], b[x], m[x], d[x], e[x]);
         }
     }
 }
 
-/// Separable 3-tap box blur of the [`WASH`] grid: horizontally into a buffer, vertically back.
+/// Separable 3-tap box blur of the [`WASH`] grid: horizontally into a stack buffer, vertically back.
 fn blur(px: &mut [u32]) {
-    let mut out = vec![0u32; px.len()];
-    let at = |v: isize| v.clamp(0, WASH as isize - 1) as usize;
-    for horizontal in [true, false] {
-        for y in 0..WASH {
-            for x in 0..WASH {
-                let (mut r, mut g, mut b) = (0, 0, 0);
-                for d in -1..=1isize {
-                    let i = if horizontal { y * WASH + at(x as isize + d) } else { at(y as isize + d) * WASH + x };
-                    let p = if horizontal { px[i] } else { out[i] };
-                    r += red(p);
-                    g += green(p);
-                    b += blue(p);
-                }
-                let v = rgb(r / 3, g / 3, b / 3);
-                if horizontal {
-                    out[y * WASH + x] = v;
-                } else {
-                    px[y * WASH + x] = v;
-                }
-            }
+    let mut out = [0u32; WASH * WASH];
+    #[inline(always)]
+    fn avg3(a: u32, b: u32, c: u32) -> u32 {
+        rgb((red(a) + red(b) + red(c)) / 3, (green(a) + green(b) + green(c)) / 3, (blue(a) + blue(b) + blue(c)) / 3)
+    }
+    for y in 0..WASH {
+        let row = &px[y * WASH..(y + 1) * WASH];
+        let dst = &mut out[y * WASH..(y + 1) * WASH];
+        dst[0] = avg3(row[0], row[0], row[1]);
+        for x in 1..WASH - 1 {
+            dst[x] = avg3(row[x - 1], row[x], row[x + 1]);
+        }
+        dst[WASH - 1] = avg3(row[WASH - 2], row[WASH - 1], row[WASH - 1]);
+    }
+    for y in 0..WASH {
+        let r0 = &out[y.saturating_sub(1) * WASH..][..WASH];
+        let r1 = &out[y * WASH..][..WASH];
+        let r2 = &out[(y + 1).min(WASH - 1) * WASH..][..WASH];
+        let dst = &mut px[y * WASH..(y + 1) * WASH];
+        for x in 0..WASH {
+            dst[x] = avg3(r0[x], r1[x], r2[x]);
         }
     }
 }
@@ -439,13 +447,12 @@ fn dominant(pixels: &[u32], w: usize, h: usize, fallback: u32, ok: &Oklab) -> u3
     // Unweighted coloured-cell counts per hue, comparable with the paper and ink counts.
     let mut coloured = [0f32; HUES];
     // Hue bucket per cell (-1: none), to tell solid fields from lines.
-    let mut grid = vec![-1i32; cols * rows];
+    let mut grid = [-1i8; CELLS * CELLS];
     for gy in 0..rows {
         let (y0, y1) = (gy * h / rows, (gy + 1) * h / rows);
         for gx in 0..cols {
             let (x0, x1) = (gx * w / cols, (gx + 1) * w / cols);
-            let cell = (y0..y1).flat_map(|y| pixels[y * w + x0..y * w + x1].iter().copied());
-            let px = mean_rgb(cell).expect("every cell holds a pixel");
+            let px = mean_rgb_rect(pixels, w, x0, x1, y0, y1);
             let Vote { bucket, black, white, colour } = vote(px, ok);
             total += 1.0;
             if black {
@@ -456,7 +463,7 @@ fn dominant(pixels: &[u32], w: usize, h: usize, fallback: u32, ok: &Oklab) -> u3
             }
             if !black && !white && colour >= VIVID {
                 coloured[bucket] += 1.0;
-                grid[gy * cols + gx] = bucket as i32;
+                grid[gy * cols + gx] = bucket as i8;
             }
             let wt = match bucket {
                 // Full weight so JPEG specks cannot outvote a white or black field.
@@ -494,8 +501,8 @@ fn dominant(pixels: &[u32], w: usize, h: usize, fallback: u32, ok: &Oklab) -> u3
             }
         }
         // Solid cells: all eight neighbours in the family (lettering and rings do not count).
-        let in_family = |v: i32| v >= 0 && {
-            let d = (v - family as i32).unsigned_abs() as usize;
+        let in_family = |v: i8| v >= 0 && {
+            let d = (v as i32 - family as i32).unsigned_abs() as usize;
             d.min(HUES - d) <= 1
         };
         let mut solid = 0;
@@ -555,31 +562,66 @@ const SAMPLES: usize = 128;
 /// mean of a family of them (a figure over stripes averaged into a colour that is nowhere).
 fn cluster(pixels: &[u32], w: usize, h: usize, wanted: impl Fn(u32) -> bool) -> Option<u32> {
     let bin = |c: u32| ((red(c) >> 4) << 8 | (green(c) >> 4) << 4 | blue(c) >> 4) as usize;
-    // Count and channel sums per bin.
+    // Count and channel sums per bin, plus a 64-word bitmask of occupied bins.
     let mut bins = vec![[0u32; 4]; 4096];
+    let mut present = [0u64; 64];
     let (sx, sy) = (w.min(SAMPLES), h.min(SAMPLES));
+    let xs: [usize; SAMPLES] = std::array::from_fn(|x| if x < sx { x * w / sx } else { 0 });
     for y in 0..sy {
-        for x in 0..sx {
-            let c = pixels[(y * h / sy) * w + x * w / sx];
-            let b = &mut bins[bin(c)];
+        let row = &pixels[(y * h / sy) * w..][..w];
+        for &x in &xs[..sx] {
+            let c = row[x];
+            let i = bin(c);
+            let b = &mut bins[i];
             b[0] += 1;
             b[1] += red(c) as u32;
             b[2] += green(c) as u32;
             b[3] += blue(c) as u32;
+            present[i >> 6] |= 1u64 << (i & 63);
         }
     }
     let mean = |b: &[u32; 4]| rgb((b[1] / b[0]) as i32, (b[2] / b[0]) as i32, (b[3] / b[0]) as i32);
-    let keep: Vec<bool> = bins.iter().map(|b| b[0] > 0 && wanted(mean(b))).collect();
+    let mut keep = [0u64; 64];
+    let mut kept_ids = Vec::new();
+    for (wi, &bits) in present.iter().enumerate() {
+        let mut mask = bits;
+        let base = wi << 6;
+        while mask != 0 {
+            let i = base + mask.trailing_zeros() as usize;
+            if wanted(mean(&bins[i])) {
+                keep[wi] |= 1u64 << (i & 63);
+                kept_ids.push(i as u16);
+            }
+            mask &= mask - 1;
+        }
+    }
     // A bin with the kept bins around it (one colour straddles bin edges).
-    let around = |i: usize| {
-        let (r, g, b) = ((i >> 8) as i32, ((i >> 4) & 15) as i32, (i & 15) as i32);
-        (-1..=1).flat_map(move |dr| (-1..=1).flat_map(move |dg| (-1..=1).map(move |db| (r + dr, g + dg, b + db))))
-            .filter(|&(r, g, b)| (0..16).contains(&r) && (0..16).contains(&g) && (0..16).contains(&b))
-            .map(|(r, g, b)| (r << 8 | g << 4 | b) as usize)
-    };
-    let total = |i: usize| around(i).filter(|&j| keep[j]).fold([0u32; 4], |a, j| [a[0] + bins[j][0], a[1] + bins[j][1], a[2] + bins[j][2], a[3] + bins[j][3]]);
-    let best = (0..4096).filter(|&i| keep[i]).max_by_key(|&i| total(i)[0])?;
-    Some(mean(&total(best)))
+    let mut best: Option<[u32; 4]> = None;
+    for &id in &kept_ids {
+        let i = id as usize;
+        let (r0, g0, b0) = (i >> 8, (i >> 4) & 15, i & 15);
+        let mut acc = [0u32; 4];
+        for r in r0.saturating_sub(1)..=(r0 + 1).min(15) {
+            for g in g0.saturating_sub(1)..=(g0 + 1).min(15) {
+                let rg = (r << 8) | (g << 4);
+                for b in b0.saturating_sub(1)..=(b0 + 1).min(15) {
+                    let j = rg | b;
+                    if (keep[j >> 6] >> (j & 63)) & 1 != 0 {
+                        let bj = bins[j];
+                        acc[0] += bj[0];
+                        acc[1] += bj[1];
+                        acc[2] += bj[2];
+                        acc[3] += bj[3];
+                    }
+                }
+            }
+        }
+        // `max_by_key` keeps the later bin on a tie (`>=`).
+        if best.is_none_or(|cur| acc[0] >= cur[0]) {
+            best = Some(acc);
+        }
+    }
+    best.map(|b| mean(&b))
 }
 
 /// Cells per side of the seam model, about the scale of the player's blur (its sigma is about 2.4 % of
@@ -614,15 +656,32 @@ struct Seam {
 impl Seam {
     fn of(pixels: &[u32], w: usize, h: usize, ok: &Oklab) -> Seam {
         let n = GRID;
-        let span = |c: usize, s: usize| c * s / n..((c + 1) * s / n).max(c * s / n + 1);
-        let cell = |x: usize, y: usize| mean_rgb(span(y, h).flat_map(|py| pixels[py * w..(py + 1) * w][span(x, w)].iter().copied()));
-        let sharp: Vec<u32> = (0..n * n).map(|i| cell(i % n, i / n).expect("every cell holds a pixel")).collect();
-        let ring: Vec<u32> = (0..n).flat_map(|i| [sharp[i], sharp[(n - 1) * n + i], sharp[i * n], sharp[i * n + n - 1]]).collect();
-        let lower = &sharp[n / 2 * n..];
+        let span = |c: usize, s: usize| (c * s / n, ((c + 1) * s / n).max(c * s / n + 1));
+        let mut sharp = [0u32; GRID * GRID];
+        for y in 0..n {
+            let (y0, y1) = span(y, h);
+            for x in 0..n {
+                let (x0, x1) = span(x, w);
+                sharp[y * n + x] = mean_rgb_rect(pixels, w, x0, x1, y0, y1);
+            }
+        }
+        let mut ring = [0u32; GRID * 4];
+        for i in 0..n {
+            ring[i * 4] = sharp[i];
+            ring[i * 4 + 1] = sharp[(n - 1) * n + i];
+            ring[i * 4 + 2] = sharp[i * n];
+            ring[i * 4 + 3] = sharp[i * n + n - 1];
+        }
         let band = (SEAM_FROM * n as f32) as usize * n..(SEEN_TO * n as f32) as usize * n;
         let mean = mean_rgb(sharp[band].iter().copied()).expect("the band has rows");
         let frame = one_colour(&ring);
-        let mut left: Vec<u32> = lower.iter().chain(&ring).copied().collect();
+        if let Some(c) = frame {
+            return Seam { frame, colour: c, mean };
+        }
+        let lower = &sharp[n / 2 * n..];
+        let mut left: Vec<u32> = Vec::with_capacity(lower.len() + ring.len());
+        left.extend_from_slice(lower);
+        left.extend_from_slice(&ring);
         let least = left.len() as f32 * CANDIDATE_SHARE;
         let mut candidates = Vec::with_capacity(CANDIDATES);
         while !left.is_empty() && candidates.len() < CANDIDATES {
@@ -634,9 +693,10 @@ impl Seam {
             }
         }
         let blurred = soften(&sharp);
+        let pre = SeamPre::new(&sharp, &blurred, ok);
         let colour = candidates
             .into_iter()
-            .map(|c| (seam_cost(&sharp, &blurred, c, ok), c))
+            .map(|c| (pre.cost(c, ok), c))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, c)| c)
             .expect("a candidate");
@@ -645,74 +705,213 @@ impl Seam {
 }
 
 /// The [`GRID`] as the player's blurred copy shows it: two passes of a [1 2 1] filter.
-fn soften(px: &[u32]) -> Vec<u32> {
+fn soften(px: &[u32; GRID * GRID]) -> [u32; GRID * GRID] {
     let n = GRID;
-    let mut cur = px.to_vec();
-    for across in [true, false, true, false] {
-        cur = (0..n * n)
-            .map(|i| {
-                let (x, y) = (i % n, i / n);
-                let at = |d: isize| {
-                    let (x, y) = if across { ((x as isize + d).clamp(0, n as isize - 1) as usize, y) } else { (x, (y as isize + d).clamp(0, n as isize - 1) as usize) };
-                    cur[y * n + x]
-                };
-                let ch = |f: fn(u32) -> i32| (f(at(-1)) + 2 * f(at(0)) + f(at(1)) + 2) / 4;
-                rgb(ch(red), ch(green), ch(blue))
-            })
-            .collect();
+    let mut a = *px;
+    let mut b = [0u32; GRID * GRID];
+    #[inline(always)]
+    fn filt(p0: u32, p1: u32, p2: u32) -> u32 {
+        rgb(
+            (red(p0) + 2 * red(p1) + red(p2) + 2) >> 2,
+            (green(p0) + 2 * green(p1) + green(p2) + 2) >> 2,
+            (blue(p0) + 2 * blue(p1) + blue(p2) + 2) >> 2,
+        )
     }
-    cur
+    for _ in 0..2 {
+        for y in 0..n {
+            let row = &a[y * n..(y + 1) * n];
+            let dst = &mut b[y * n..(y + 1) * n];
+            dst[0] = filt(row[0], row[0], row[1]);
+            for x in 1..n - 1 {
+                dst[x] = filt(row[x - 1], row[x], row[x + 1]);
+            }
+            dst[n - 1] = filt(row[n - 2], row[n - 1], row[n - 1]);
+        }
+        for y in 0..n {
+            let r0 = &b[y.saturating_sub(1) * n..][..n];
+            let r1 = &b[y * n..][..n];
+            let r2 = &b[(y + 1).min(n - 1) * n..][..n];
+            let dst = &mut a[y * n..(y + 1) * n];
+            for x in 0..n {
+                dst[x] = filt(r0[x], r1[x], r2[x]);
+            }
+        }
+    }
+    a
 }
 
-/// How hard the seam is with `page` under the artwork: down each column of the lower half, the sum of
-/// squared Oklab steps through what the player and the album page draw, ending on the page. The player's
-/// fade is modelled [`SAMPLE_SHARE`] deep, as the colours were tuned.
-fn seam_cost(sharp: &[u32], blurred: &[u32], page: u32, ok: &Oklab) -> f32 {
-    use crate::sleeve::{alpha_at, HERO_ALPHAS, HERO_STOPS, RUB_OUT, SOFT, SOFT_FROM, SOFT_TO, Stop};
-    let n = GRID;
-    let hero: [Stop; 4] = std::array::from_fn(|i| Stop { at: HERO_STOPS[i], alpha: HERO_ALPHAS[i] });
-    let crop = (1.0 - PLAYER_SLEEVE) / 2.0;
-    let page_lab = ok.lab(page);
-    let step = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
-    let mut cost = 0.0;
-    for x in 0..n {
-        let centre = (x as f32 + 0.5) / n as f32;
-        let in_player = (crop..1.0 - crop).contains(&centre);
-        let (mut player, mut album) = (None::<[f32; 3]>, None::<[f32; 3]>);
-        for y in n / 2..n {
+/// Precomputed per-row alphas and candidate-independent Oklab pixels for [`Seam::of`].
+struct SeamPre {
+    sharp: [u32; (GRID / 2) * GRID],
+    player_src: [u32; (GRID / 2) * GRID],
+    /// Precomputed `ok.lab(player_src[i])` for rows where `shown == 1.0` (page has zero weight).
+    player_lab: [[f32; 3]; (GRID / 2) * GRID],
+    /// Precomputed `ok.lab(sharp[i])` for rows where `hero_alpha == 0.0`.
+    album_lab: [[f32; 3]; (GRID / 2) * GRID],
+    shown: [f32; GRID / 2],
+    hero_alpha: [f32; GRID / 2],
+    in_player: [bool; GRID],
+}
+
+impl SeamPre {
+    fn new(sharp_full: &[u32; GRID * GRID], blurred: &[u32; GRID * GRID], ok: &Oklab) -> Self {
+        use crate::sleeve::{alpha_at, HERO_ALPHAS, HERO_STOPS, RUB_OUT, SOFT, SOFT_FROM, SOFT_TO, Stop};
+        let n = GRID;
+        let half = n / 2;
+        let hero: [Stop; 4] = std::array::from_fn(|i| Stop { at: HERO_STOPS[i], alpha: HERO_ALPHAS[i] });
+        let crop = (1.0 - PLAYER_SLEEVE) / 2.0;
+        let in_player = std::array::from_fn(|x| {
+            let centre = (x as f32 + 0.5) / n as f32;
+            (crop..1.0 - crop).contains(&centre)
+        });
+        let mut sharp = [0u32; (GRID / 2) * GRID];
+        let mut player_src = [0u32; (GRID / 2) * GRID];
+        let mut player_lab = [[0.0f32; 3]; (GRID / 2) * GRID];
+        let mut album_lab = [[0.0f32; 3]; (GRID / 2) * GRID];
+        let mut shown = [0.0f32; GRID / 2];
+        let mut hero_alpha = [0.0f32; GRID / 2];
+        for row in 0..half {
+            let y = half + row;
             let t = (y as f32 + 0.5) / n as f32;
-            let i = y * n + x;
-            if in_player {
-                let soft = alpha_at(&SOFT, (t - SOFT_FROM) / (SOFT_TO - SOFT_FROM));
-                let shown = 1.0 - alpha_at(&RUB_OUT, (t - (1.0 - SAMPLE_SHARE)) / SAMPLE_SHARE);
-                let lab = ok.lab(blend_argb(page, blend_argb(sharp[i], blurred[i], soft), shown));
-                cost += player.map_or(0.0, |p| step(p, lab));
-                player = Some(lab);
+            let soft = alpha_at(&SOFT, (t - SOFT_FROM) / (SOFT_TO - SOFT_FROM));
+            shown[row] = 1.0 - alpha_at(&RUB_OUT, (t - (1.0 - SAMPLE_SHARE)) / SAMPLE_SHARE);
+            hero_alpha[row] = alpha_at(&hero, t);
+            for (x, &ip) in in_player.iter().enumerate() {
+                let src_i = y * n + x;
+                let dst_i = row * n + x;
+                let s = sharp_full[src_i];
+                sharp[dst_i] = s;
+                if ip {
+                    let ps = blend_argb(s, blurred[src_i], soft);
+                    player_src[dst_i] = ps;
+                    if shown[row] == 1.0 {
+                        player_lab[dst_i] = ok.lab(ps);
+                    }
+                }
+                if hero_alpha[row] == 0.0 {
+                    album_lab[dst_i] = ok.lab(s);
+                }
             }
-            let lab = ok.lab(blend_argb(sharp[i], page, alpha_at(&hero, t)));
-            cost += album.map_or(0.0, |p| step(p, lab));
-            album = Some(lab);
         }
-        cost += player.map_or(0.0, |p| step(p, page_lab)) + album.map_or(0.0, |p| step(p, page_lab));
+        SeamPre { sharp, player_src, player_lab, album_lab, shown, hero_alpha, in_player }
     }
-    cost
+
+    /// How hard the seam is with `page` under the artwork: down each column of the lower half, the sum of
+    /// Oklab steps through what the player and the album page draw, ending on the page.
+    fn cost(&self, page: u32, ok: &Oklab) -> f32 {
+        let n = GRID;
+        let half = n / 2;
+        let page_lab = ok.lab(page);
+        let step = |a: [f32; 3], b: [f32; 3]| {
+            let (d0, d1, d2) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+            (d0 * d0 + d1 * d1 + d2 * d2).sqrt()
+        };
+        let mut cost = 0.0;
+        for x in 0..n {
+            let in_player = self.in_player[x];
+            let (mut player, mut album) = (None::<[f32; 3]>, None::<[f32; 3]>);
+            for row in 0..half {
+                let i = row * n + x;
+                if in_player {
+                    let sh = self.shown[row];
+                    let lab = if sh == 1.0 {
+                        self.player_lab[i]
+                    } else {
+                        ok.lab(blend_argb(page, self.player_src[i], sh))
+                    };
+                    cost += player.map_or(0.0, |p| step(p, lab));
+                    player = Some(lab);
+                }
+                let ha = self.hero_alpha[row];
+                let lab = if ha == 0.0 {
+                    self.album_lab[i]
+                } else {
+                    ok.lab(blend_argb(self.sharp[i], page, ha))
+                };
+                cost += album.map_or(0.0, |p| step(p, lab));
+                album = Some(lab);
+            }
+            cost += player.map_or(0.0, |p| step(p, page_lab)) + album.map_or(0.0, |p| step(p, page_lab));
+        }
+        cost
+    }
 }
 
 /// The colour with the most weight near it, as the weighted mean of those near it.
 fn heaviest(px: &[u32]) -> u32 {
-    // Channels apart, so counting each colour's near ones runs in vector lanes.
-    let (r, g, b): (Vec<i32>, Vec<i32>, Vec<i32>) = (px.iter().map(|&c| red(c)).collect(), px.iter().map(|&c| green(c)).collect(), px.iter().map(|&c| blue(c)).collect());
-    let near_count = |k: usize| {
-        let (cr, cg, cb) = (r[k], g[k], b[k]);
-        r.iter().zip(&g).zip(&b).filter(|((&x, &y), &z)| (x - cr) * (x - cr) + (y - cg) * (y - cg) + (z - cb) * (z - cb) < NEAR * NEAR).count()
-    };
-    let best = (0..px.len()).map(|k| (near_count(k), px[k])).max_by_key(|&(n, _)| n).map(|(_, c)| c).expect("at least one colour");
+    // Collapse duplicate colours (preserving each colour's last index for tie-breaking), then score
+    // symmetric pairs once.
+    let mut order: Vec<(u32, u32)> = px.iter().enumerate().map(|(i, &c)| (c, i as u32)).collect();
+    order.sort_unstable_by_key(|&(c, i)| (c, i));
+    let mut colors = Vec::with_capacity(order.len());
+    let mut r = Vec::with_capacity(order.len());
+    let mut g = Vec::with_capacity(order.len());
+    let mut b = Vec::with_capacity(order.len());
+    let mut w = Vec::with_capacity(order.len());
+    let mut last = Vec::with_capacity(order.len());
+    let mut i = 0;
+    while i < order.len() {
+        let c = order[i].0;
+        let mut count = 1u32;
+        let mut last_idx = order[i].1;
+        i += 1;
+        while i < order.len() && order[i].0 == c {
+            count += 1;
+            last_idx = order[i].1;
+            i += 1;
+        }
+        colors.push(c);
+        r.push(red(c));
+        g.push(green(c));
+        b.push(blue(c));
+        w.push(count);
+        last.push(last_idx);
+    }
+    let u = colors.len();
+    let mut counts = w.clone();
+    let lim = NEAR * NEAR;
+    for a in 0..u {
+        let (cr, cg, cb, wa) = (r[a], g[a], b[a], w[a]);
+        let mut acc = counts[a];
+        for j in (a + 1)..u {
+            let (dr, dg, db) = (r[j] - cr, g[j] - cg, b[j] - cb);
+            if dr * dr + dg * dg + db * db < lim {
+                acc += w[j];
+                counts[j] += wa;
+            }
+        }
+        counts[a] = acc;
+    }
+    let best_u = (0..u).max_by_key(|&k| (counts[k], last[k])).expect("at least one colour");
+    let best = colors[best_u];
     let (mut sr, mut sg, mut sb, mut total) = (0i64, 0i64, 0i64, 0i64);
-    for &c in px.iter().filter(|&&c| near(c, best)) {
-        (sr, sg, sb, total) = (sr + red(c) as i64, sg + green(c) as i64, sb + blue(c) as i64, total + 1);
+    for k in 0..u {
+        if near(colors[k], best) {
+            let wk = w[k] as i64;
+            sr += r[k] as i64 * wk;
+            sg += g[k] as i64 * wk;
+            sb += b[k] as i64 * wk;
+            total += wk;
+        }
     }
     let mean = |v: i64| (v as f32 / total as f32).round() as i32;
     rgb(mean(sr), mean(sg), mean(sb))
+}
+
+/// The mean colour of the non-empty rectangle `x0..x1`, `y0..y1` in `pixels` (stride `w`).
+#[inline]
+fn mean_rgb_rect(pixels: &[u32], w: usize, x0: usize, x1: usize, y0: usize, y1: usize) -> u32 {
+    let (mut r, mut g, mut b) = (0u64, 0u64, 0u64);
+    for y in y0..y1 {
+        let row = &pixels[y * w + x0..y * w + x1];
+        for &p in row {
+            r += ((p >> 16) & 0xFF) as u64;
+            g += ((p >> 8) & 0xFF) as u64;
+            b += (p & 0xFF) as u64;
+        }
+    }
+    let n = ((y1 - y0) * (x1 - x0)) as u64;
+    rgb((r / n) as i32, (g / n) as i32, (b / n) as i32)
 }
 
 /// The colour 85 % of `px` share, as the mean of those pixels; None for a mix.

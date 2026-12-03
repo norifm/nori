@@ -198,10 +198,51 @@ impl Scaler {
         let vt = self.v.taps;
         for oy in 0..t.height {
             let first = self.v.first[oy] as usize;
-            let sums = &mut self.sums[..len];
+            let ws = &self.v.weights[oy * vt..][..vt];
             let row = |k: usize| &src.px[(first + k) * src.stride + c0 * c..][..len];
+            // Fast fused vertical pass for 3-channel (RGB) with 2 or 3 non-zero taps: avoids the `sums` buffer.
+            if c == 3 {
+                let mut nz = [(0usize, 0u32); 3];
+                let mut count = 0usize;
+                for (k, &w) in ws.iter().enumerate() {
+                    if w != 0 {
+                        if count < 3 {
+                            nz[count] = (k, w as u32);
+                        }
+                        count += 1;
+                    }
+                }
+                if count == 2 {
+                    let ((k0, w0), (k1, w1)) = (nz[0], nz[1]);
+                    let (r0, r1) = (row(k0).as_chunks::<3>().0, row(k1).as_chunks::<3>().0);
+                    for ((o, a), b) in self.mid.iter_mut().zip(r0).zip(r1) {
+                        *o = [
+                            ((w0 * a[0] as u32 + w1 * b[0] as u32 + 128) >> 8) as u16,
+                            ((w0 * a[1] as u32 + w1 * b[1] as u32 + 128) >> 8) as u16,
+                            ((w0 * a[2] as u32 + w1 * b[2] as u32 + 128) >> 8) as u16,
+                            OPAQUE,
+                        ];
+                    }
+                    across(&self.mid, &self.h, t.row(oy));
+                    continue;
+                } else if count == 3 {
+                    let ((k0, w0), (k1, w1), (k2, w2)) = (nz[0], nz[1], nz[2]);
+                    let (r0, r1, r2) = (row(k0).as_chunks::<3>().0, row(k1).as_chunks::<3>().0, row(k2).as_chunks::<3>().0);
+                    for (((o, a), b), d) in self.mid.iter_mut().zip(r0).zip(r1).zip(r2) {
+                        *o = [
+                            ((w0 * a[0] as u32 + w1 * b[0] as u32 + w2 * d[0] as u32 + 128) >> 8) as u16,
+                            ((w0 * a[1] as u32 + w1 * b[1] as u32 + w2 * d[1] as u32 + 128) >> 8) as u16,
+                            ((w0 * a[2] as u32 + w1 * b[2] as u32 + w2 * d[2] as u32 + 128) >> 8) as u16,
+                            OPAQUE,
+                        ];
+                    }
+                    across(&self.mid, &self.h, t.row(oy));
+                    continue;
+                }
+            }
+            let sums = &mut self.sums[..len];
             // The first non-zero tap initialises the sums, the rest accumulate.
-            let mut taps = self.v.weights[oy * vt..][..vt].iter().enumerate().filter(|(_, &w)| w != 0);
+            let mut taps = ws.iter().enumerate().filter(|(_, &w)| w != 0);
             let (k, &w) = taps.next().expect("a pixel's weights add up to one");
             for (s, &p) in sums.iter_mut().zip(row(k)) {
                 *s = w as u32 * p as u32;
@@ -249,8 +290,17 @@ impl Scaler {
             let out = t.row(oy);
             if vt == 2 {
                 let (w0, w1) = (ws[0] as u32, ws[1] as u32);
-                for ((o, &a), &b) in out.iter_mut().zip(row(0)).zip(row(1)) {
-                    *o = ((w0 * a as u32 + w1 * b as u32 + (1 << 19)) >> 20).min(255) as u8;
+                let (r0, r1) = (row(0), row(1));
+                let (o_ch, o_rem) = out.as_chunks_mut::<8>();
+                let (a_ch, a_rem) = r0.as_chunks::<8>();
+                let (b_ch, b_rem) = r1.as_chunks::<8>();
+                for ((o, a), b) in o_ch.iter_mut().zip(a_ch).zip(b_ch) {
+                    for k in 0..8 {
+                        o[k] = ((w0 * a[k] as u32 + w1 * b[k] as u32 + (1 << 19)) >> 20) as u8;
+                    }
+                }
+                for ((o, &a), &b) in o_rem.iter_mut().zip(a_rem).zip(b_rem) {
+                    *o = ((w0 * a as u32 + w1 * b as u32 + (1 << 19)) >> 20) as u8;
                 }
                 continue;
             }
@@ -270,6 +320,10 @@ impl Scaler {
 
 /// Horizontal pass over one source row of `C`-byte pixels, into RGBA x64.
 fn along<const C: usize>(row: &[u8], h: &Axis, out: &mut [[u16; 4]]) {
+    if h.taps == 2 {
+        along2::<C>(row, h, out);
+        return;
+    }
     let taps = h.taps;
     for ((o, &first), ws) in out.iter_mut().zip(&h.first).zip(h.weights.chunks_exact(taps)) {
         let from = &row[first as usize * C..][..taps * C];
@@ -285,6 +339,28 @@ fn along<const C: usize>(row: &[u8], h: &Axis, out: &mut [[u16; 4]]) {
             2 => [v(0), v(0), v(0), v(1)],
             3 => [v(0), v(1), v(2), OPAQUE],
             _ => [v(0), v(1), v(2), v(3)],
+        };
+    }
+}
+
+/// [`along`] specialized for 2-tap bilinear growing.
+fn along2<const C: usize>(row: &[u8], h: &Axis, out: &mut [[u16; 4]]) {
+    for ((o, &first), ws) in out.iter_mut().zip(&h.first).zip(h.weights.as_chunks::<2>().0) {
+        let base = first as usize * C;
+        let (w0, w1) = (ws[0] as u32, ws[1] as u32);
+        let p = &row[base..][..C * 2];
+        let mix = |ch: usize| ((w0 * p[ch] as u32 + w1 * p[C + ch] as u32 + 128) >> 8) as u16;
+        *o = match C {
+            1 => {
+                let g = mix(0);
+                [g, g, g, OPAQUE]
+            }
+            2 => {
+                let g = mix(0);
+                [g, g, g, mix(1)]
+            }
+            3 => [mix(0), mix(1), mix(2), OPAQUE],
+            _ => [mix(0), mix(1), mix(2), mix(3)],
         };
     }
 }
@@ -312,7 +388,7 @@ fn across_n<const T: usize>(mid: &[[u16; 4]], h: &Axis, out: &mut [u8]) {
                 acc[ch] += w as u32 * p[ch] as u32;
             }
         }
-        *px = acc.map(|a| (a >> 20).min(255) as u8);
+        *px = acc.map(|a| (a >> 20) as u8);
     }
 }
 
