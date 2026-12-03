@@ -30,14 +30,14 @@ fn clock<'a>(h: jlong) -> Option<&'a Mutex<HeardClock>> {
 /// The process's clock over the queue session `s` (`crate::kept`); Kotlin keeps it for the app's life,
 /// never freed.
 extern "system" fn create(s: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         Box::into_raw(Box::new(Mutex::new(HeardClock::new(crate::kept(s))))) as jlong
     })
 }
 
 /// Returns `HeardAt::pack`.
 extern "system" fn at(h: jlong, now_ms: jlong, playing: jboolean, position_ms: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(position_ms.max(0), || {
         let Some(c) = clock(h) else { return position_ms.max(0) };
         c.lock().at(now_ms, playing != 0, position_ms).pack()
     })
@@ -48,7 +48,7 @@ extern "system" fn at(h: jlong, now_ms: jlong, playing: jboolean, position_ms: j
 /// perf build checks the two agree). The sign bit: the controller's place has drifted from the engine's
 /// (`nori_player::heard::drifted`), and the session must say its place again.
 extern "system" fn position(h: jlong, now_ms: jlong, playing: jboolean, on: jint, position_ms: jlong, shown: jint, player: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(position_ms.max(0), || {
         let engine_ms = if player != 0 { crate::player::shown_ms(player, on) } else { -1 };
         let Some(c) = clock(h) else { return position_ms.max(0) };
         let at = c.lock().position(now_ms, playing != 0, usize::try_from(on).ok(), position_ms, usize::try_from(shown).ok(), (engine_ms >= 0).then_some(engine_ms));
@@ -71,14 +71,14 @@ extern "system" fn jumped(h: jlong) {
 }
 
 extern "system" fn run_on(h: jlong, now_ms: jlong, playing: jboolean) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         clock(h).map_or(0, |c| c.lock().run_on(now_ms, playing != 0))
     })
 }
 
 /// `nori_player::heard::shown_duration_ms`; `heard_s` -1: none.
 extern "system" fn duration_ms(heard_s: jlong, player_ms: jlong, tagged_ms: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         nori_player::heard::shown_duration_ms((heard_s >= 0).then_some(heard_s), player_ms, tagged_ms)
     })
 }

@@ -358,7 +358,7 @@ const POWERVR_VULKAN: &str = "/vendor/lib64/hw/vulkan.powervr.so";
 
 /// `nori_covers::hardware_bitmaps` on this device's GPU; `platform`: Android 9 or later.
 extern "system" fn hardware_bitmaps(platform: jboolean) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let gpu = if std::path::Path::new(POWERVR_VULKAN).exists() { nori_covers::Gpu::PowerVr } else { nori_covers::Gpu::Other };
         nori_covers::hardware_bitmaps(platform != 0, gpu) as jboolean
     })
@@ -368,7 +368,7 @@ extern "system" fn hardware_bitmaps(platform: jboolean) -> jboolean {
 /// disk cache in `dir` of at most `disk_bytes`, its covers hardware Bitmaps with `hardware`
 /// ([`hardware_bitmaps`]). Cheap: nothing is read until the first request. 0 when the Java side is missing.
 extern "system" fn open(env: JNIEnv, _: JClass, net: jlong, dir: JString, disk_bytes: jlong, hardware: jboolean, rgb565: jboolean) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         // SAFETY: Kotlin passes `CoverNet.uniffiCloneHandle()`, once.
         let net = unsafe { crate::uniffi_object::<CoverNet>(net) };
         if JAVA.get().is_none() {
@@ -399,7 +399,7 @@ extern "system" fn close(_: JNIEnv, _: JClass, h: jlong) {
 /// 0 when there is no loader.
 #[allow(clippy::too_many_arguments)]
 extern "system" fn request(mut env: JNIEnv, _: JClass, h: jlong, url: JString, stand_ins: JObjectArray, width: jint, height: jint, kept: jboolean, waiter: JObject) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let Some(loader) = loader(h) else { return 0 };
         let Ok(waiter) = env.new_global_ref(&waiter) else { return 0 };
         let (w, h) = (width.max(0) as u32, height.max(0) as u32);
@@ -435,7 +435,7 @@ fn strings(env: &mut JNIEnv, array: &JObjectArray) -> Vec<String> {
 /// pixels kept of address `i` (the cover's own first), 0 for none ([`nori_covers::stand_in`]); -1 for
 /// none. `@FastNative`: reads the array and returns.
 extern "system" fn stand_in(env: JNIEnv, _: JClass, kept: JLongArray) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(-1, || {
         let n = env.get_array_length(&kept).unwrap_or(0).max(0) as usize;
         let mut areas = vec![0i64; n];
         if env.get_long_array_region(&kept, 0, &mut areas).is_err() {
@@ -459,7 +459,7 @@ extern "system" fn cancel(_: JNIEnv, _: JClass, ticket: jlong) {
 
 /// `covers::is_provider_cover`, per list row: `@FastNative`, copies the string once.
 extern "system" fn is_provider(env: JNIEnv, _: JClass, url: JString) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         with_str(&env, &url, nori_core::covers::is_provider_cover).unwrap_or(false) as jboolean
     })
 }
@@ -474,9 +474,10 @@ extern "system" fn warm(env: JNIEnv, _: JClass, h: jlong, url: JString) {
 }
 
 /// The first eight bytes of `Loader::key`: one cover through any address or token, for the app's memory
-/// caches. `@FastNative`; without a loader, the key of the URL as it is.
+/// caches; 0 for none (a null address, a failure), which Kotlin keeps nothing under. `@FastNative`;
+/// without a loader, the key of the URL as it is.
 extern "system" fn key(env: JNIEnv, _: JClass, h: jlong, url: JString) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let key = with_str(&env, &url, |url| match loader(h) {
             Some(loader) => loader.key(url),
             None => nori_covers::Key::of(&nori_core::covers::CoverNet::default(), url),
@@ -532,7 +533,7 @@ const BLACK: jint = 4;
 /// Returns the bits written; 0 for no cover. May hit the network without `kept`: off the main thread.
 #[allow(clippy::too_many_arguments)]
 extern "system" fn colours(env: JNIEnv, _: JClass, h: jlong, url: JString, side: jint, kept: jboolean, out: JIntArray, wash: JObject, black: JIntArray) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let Some(loader) = loader(h) else { return 0 };
         let mut c = loader.paint().colours.lock().pop().unwrap_or_default();
         // Unwinding out of a JNI native aborts the app.
@@ -592,7 +593,7 @@ thread_local! {
 /// Decodes the file at `path` into `bitmap` (mutable software ARGB_8888/RGB_565), for the debug build's
 /// `coverbench`. Not on the main thread.
 extern "system" fn decode_file(mut env: JNIEnv, _: JClass, path: JString, bitmap: JObject, idct: jboolean) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(BROKEN, || {
         panic::catch_unwind(AssertUnwindSafe(|| decode_kept(&mut env, &path, &bitmap, idct))).unwrap_or_else(|_| {
             KEPT.replace(Kept { decoder: Decoder::new(), rgba: Vec::new(), bytes: Vec::new() });
             BROKEN

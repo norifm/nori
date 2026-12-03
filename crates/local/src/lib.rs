@@ -118,13 +118,13 @@ pub trait Files: Send + Sync {
 
     /// A picture file the platform found for the album of the music file at `music`, where the files
     /// listed hold none (Android's media library reads a folder's picture an app may not); None without one.
-    fn album_art(&self, _music: &str) -> Option<String> {
-        None
+    fn album_art(&self, _music: &str) -> io::Result<Option<String>> {
+        Ok(None)
     }
 
     /// The playlists the platform keeps, besides the `.m3u` files listed.
-    fn playlists(&self) -> Vec<DevicePlaylist> {
-        Vec::new()
+    fn playlists(&self) -> io::Result<Vec<DevicePlaylist>> {
+        Ok(Vec::new())
     }
 }
 

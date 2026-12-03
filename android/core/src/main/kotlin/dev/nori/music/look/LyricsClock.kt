@@ -40,8 +40,8 @@ class LyricsClock(lyrics: Lyrics, positionMs: Long) : AutoCloseable {
     /** The moment on screen, the nudge in it: what a word's rise and glow are drawn for. */
     fun shownMs(): Long = LyricsJni.shownMs(h)
 
-    /** Shows [line] at once and returns where to seek the player to. */
-    fun tap(line: Int): Long = LyricsJni.tap(h, line)
+    /** Shows [line] at once and returns where to seek the player to; null for nowhere (the clock failed). */
+    fun tap(line: Int): Long? = LyricsJni.tap(h, line).takeIf { it >= 0 }
 
     /**
      * Lyrics taking the place of the ones on screen for the same song start on [line], the one standing
@@ -50,8 +50,6 @@ class LyricsClock(lyrics: Lyrics, positionMs: Long) : AutoCloseable {
      */
     fun land(line: Int) = LyricsJni.land(h, line)
 
-    /** Sooner (> 0), later (< 0) or back to none (0); returns the nudge in ms. */
-    fun nudge(dir: Int): Long = LyricsJni.nudge(h, dir)
 
     override fun close() { val was = h; h = 0; LyricsJni.destroy(was) }
 
@@ -103,7 +101,6 @@ internal object LyricsJni {
     @JvmStatic @CriticalNative external fun shownMs(h: Long): Long
     @JvmStatic @CriticalNative external fun tap(h: Long, line: Int): Long
     @JvmStatic @CriticalNative external fun land(h: Long, line: Int)
-    @JvmStatic @CriticalNative external fun nudge(h: Long, dir: Int): Long
     @JvmStatic @CriticalNative external fun strength(synced: Boolean, line: Int, active: Int): Float
     @JvmStatic @FastNative external fun matchingLine(old: LongArray, at: Int, next: LongArray, timed: Boolean): Int
 }

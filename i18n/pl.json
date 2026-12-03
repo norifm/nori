@@ -137,6 +137,12 @@
       "one": "%1$d wykonawca",
       "other": "%1$d wykonawców"
     },
+    "settings_covers_failed": {
+      "few": "Nie udało się zapisać %1$d okładek",
+      "many": "Nie udało się zapisać %1$d okładek",
+      "one": "Nie udało się zapisać %1$d okładki",
+      "other": "Nie udało się zapisać %1$d okładek"
+    },
     "settings_lyrics_sources_on": {
       "few": "Włączone: %1$d",
       "many": "Włączone: %1$d",

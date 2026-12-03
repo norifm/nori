@@ -60,7 +60,7 @@ pub(crate) fn measuring<'a>(h: jlong) -> Option<&'a Measuring> {
 /// queue session `session` (`crate::kept`), for the player, the measurer and the downloads; Kotlin holds
 /// the handle for the process's life.
 extern "system" fn create_analyses(_: JNIEnv, _: JClass, current: jlong, session: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         // SAFETY: Kotlin passes `CurrentClient.uniffiCloneHandle()`, once.
         let current: Arc<CurrentClient> = unsafe { crate::uniffi_object(current) };
         Box::into_raw(Box::new(Measuring { analyses: Analyses::new(move || current.get()), session: crate::kept(session) })) as jlong
@@ -162,7 +162,7 @@ fn bridge_of(env: &mut JNIEnv, bridge: &JObject) -> Option<GlobalRef> {
 /// Playback service started: the (idle) measurer over `analyses`, asking `bridge` (its `AutoMixPrefetch`'s),
 /// as a handle [`stop`] takes back; 0 when the Java side is missing.
 extern "system" fn start(mut env: JNIEnv, _: JClass, bridge: JObject, analyses: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let Some(m) = measuring(analyses) else { return 0 };
         let Some(bridge) = bridge_of(&mut env, &bridge) else { return 0 };
         let told = bridge.clone();
@@ -203,7 +203,7 @@ extern "system" fn stop(h: jlong) {
 /// Starts measuring a download from its bytes as media3 writes them (Kotlin's `MeasuringSink`;
 /// `measure_download_as_it_comes`). Returns a handle, 0 when nothing is to be measured.
 extern "system" fn download_open(env: JNIEnv, _: JClass, analyses: jlong, key: JString) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let Some(m) = measuring(analyses) else { return 0 };
         let Some(key) = crate::string(&env, &key) else { return 0 };
         let Some(id) = nori_core::stream::download_name_of(&key).and_then(|name| m.analyses.client()?.core().download_of_name(name)) else { return 0 };
@@ -292,7 +292,7 @@ extern "system" fn process_saved(mut env: JNIEnv, _: JClass, analyses: jlong, ar
 
 /// "Analyse downloaded songs": queues `ids`, returns how many were queued.
 extern "system" fn process_analyse(mut env: JNIEnv, _: JClass, analyses: jlong, array: JObjectArray) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let ids = ids(&mut env, &array);
         measuring(analyses).map_or(0, |m| m.analyses.analyse(ids) as jint)
     })

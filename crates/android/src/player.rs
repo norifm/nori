@@ -1504,7 +1504,7 @@ fn player(h: jlong) -> Option<Arc<Player>> {
 /// Everything the engine asks of the platform goes to `bridge`, the player's own. `sdk`: API level;
 /// `float`: high quality output; `memory_mb`: the app's memory class. 0 when the Java side is missing.
 extern "system" fn create(env: JNIEnv, _: JClass, bridge: JObject, current: jlong, analyses: jlong, sdk: jint, float: jboolean, memory_mb: jint) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         // SAFETY: Kotlin passes `CurrentClient.uniffiCloneHandle()`, once.
         let current: Arc<CurrentClient> = unsafe { crate::uniffi_object(current) };
         let Some(measuring) = crate::measure::measuring(analyses) else { return 0 };
@@ -1551,7 +1551,7 @@ extern "system" fn destroy(_: JNIEnv, _: JClass, h: jlong) {
 /// A seek, skip or tap (`Engine::go_to`). Returns the jump number song events carry ([`event_jumps`]);
 /// 0 when nothing was sent.
 extern "system" fn go_to(h: jlong, index: jint, ms: jlong, skip: jboolean) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let (Some(p), Ok(i)) = (player(h), usize::try_from(index)) else { return 0 };
         log(&format!("to song {i} at {} ms, playing or not as it was", ms.max(0)));
         *p.jumped.lock() = Some((ms.max(0), Instant::now()));
@@ -1683,7 +1683,7 @@ extern "system" fn set_shallow(h: jlong, on: jboolean) {
 
 /// Whether a plugin's sound stage reads the volume now: the platform tells it then ([`set_volume`]).
 extern "system" fn apply_settings(h: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let Some(p) = player(h) else { return 0 };
         let Some(prefs) = p.queue.settings.current() else { return 0 };
         let s = settings(&prefs, p.queue.settings.layer());
@@ -1704,7 +1704,7 @@ extern "system" fn set_volume(h: jlong, level: jfloat) {
 
 /// Current playback position: the engine's reading extrapolated, or a pending jump's target.
 extern "system" fn position_ms(h: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let Some(p) = player(h) else { return 0 };
         // Read in place: called every frame, and a status copy clones the song id.
         let (at, switching, now) = p.engine.status_with(|s| (s.at, s.switching, s.position_now()));
@@ -1747,7 +1747,7 @@ fn look_now(p: &Player) {
 }
 
 extern "system" fn waiting(h: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         player(h).is_some_and(|p| p.engine.status_with(|s| s.waiting)) as jboolean
     })
 }
@@ -1762,7 +1762,7 @@ extern "system" fn network_back(h: jlong) {
 }
 
 extern "system" fn mixing(h: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         player(h).is_some_and(|p| p.engine.status_with(|s| s.mixing)) as jboolean
     })
 }
@@ -1778,7 +1778,7 @@ extern "system" fn mix_out(h: jlong, duration_ms: jlong) -> jlong {
 
 /// The place still moves: playing and heard, or paused while the fade is still heard.
 extern "system" fn place_runs(h: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         player(h).is_some_and(|p| p.engine.status_with(|s| s.runs_now())) as jboolean
     })
 }
@@ -1797,14 +1797,14 @@ extern "system" fn remote_played(_: JNIEnv, _: JClass, h: jlong, remote: jlong, 
 }
 /// Whether the sound chain processes the samples.
 extern "system" fn chain_in(h: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         player(h).is_some_and(|p| p.engine.status_with(|s| s.chain())) as jboolean
     })
 }
 
 /// `Status::pace`: song ms per real ms.
 extern "system" fn pace(h: jlong) -> f32 {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(1.0, || {
         player(h).map_or(1.0, |p| p.engine.status_with(|s| s.pace))
     })
 }
@@ -1865,21 +1865,21 @@ impl nori_core::remote::Follower for Along {
 
 /// `Status::on_cpu`.
 extern "system" fn on_cpu(h: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         player(h).is_some_and(|p| p.engine.status_with(|s| s.on_cpu())) as jboolean
     })
 }
 
 /// Limiter gain reduction on the last buffer, dB.
 extern "system" fn gain_reduction_db(h: jlong) -> jfloat {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0.0, || {
         player(h).map_or(0.0, |p| p.engine.status_with(|s| s.gain_reduction_db))
     })
 }
 
 /// Compressor gain reduction on the last buffer, dB.
 extern "system" fn compression_db(h: jlong) -> jfloat {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0.0, || {
         player(h).map_or(0.0, |p| p.engine.status_with(|s| s.compression_db))
     })
 }
@@ -1894,7 +1894,7 @@ extern "system" fn set_quiet(h: jlong, level: jfloat) {
 }
 
 extern "system" fn bytes_written(h: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         player(h).map_or(0, |p| p.shared.bytes.load(Ordering::Relaxed) as jlong)
     })
 }
@@ -1941,7 +1941,7 @@ extern "system" fn event(h: jlong) -> jlong {
 /// Text of the last [`event`] (song id, error, output name). `@FastNative`: only the main thread takes
 /// this lock, and no Java is called.
 extern "system" fn event_text(env: JNIEnv, _: JClass, h: jlong) -> jstring {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(std::ptr::null_mut(), || {
         let Some(p) = player(h) else { return std::ptr::null_mut() };
         let text = std::mem::take(&mut *p.events.text.lock());
         java_string(&env, &text)
@@ -1950,7 +1950,7 @@ extern "system" fn event_text(env: JNIEnv, _: JClass, h: jlong) -> jstring {
 
 /// Jump count of the last [`event`], so Kotlin can drop song events from before its latest jump.
 extern "system" fn event_jumps(h: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         player(h).map_or(0, |p| p.events.jumps.load(Ordering::Relaxed))
     })
 }
@@ -1986,21 +1986,21 @@ extern "system" fn offload_event(h: jlong, kind: jint) {
 }
 
 extern "system" fn offloaded(h: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         player(h).is_some_and(|p| p.engine.status_with(|s| s.offloaded())) as jboolean
     })
 }
 
 /// Whether settings and output allow offload.
 extern "system" fn offload_wanted(h: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         player(h).is_some_and(|p| p.engine.status_with(|s| s.offload_wanted)) as jboolean
     })
 }
 
 /// `Status::pcm_why`: why playback is not offloaded; null while offloaded.
 extern "system" fn pcm_why(env: JNIEnv, _: JClass, h: jlong) -> jstring {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(std::ptr::null_mut(), || {
         match player(h).and_then(|p| p.engine.status_with(|s| s.pcm_why.clone())) {
             Some(why) => java_string(&env, &why),
             None => std::ptr::null_mut(),

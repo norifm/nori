@@ -215,6 +215,10 @@
         <item quantity="one">%1$d artista</item>
         <item quantity="other">%1$d artistas</item>
     </plurals>
+    <plurals name="settings_covers_failed">
+        <item quantity="one">No se pudo guardar %1$d portada</item>
+        <item quantity="other">No se pudieron guardar %1$d portadas</item>
+    </plurals>
     <string name="settings_update">Actualizar</string>
     <string name="settings_updates">Actualizaciones</string>
     <string name="settings_update_check_now">Comprobar las actualizaciones</string>

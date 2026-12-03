@@ -463,7 +463,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
                 val right = line.voice.toInt() == 1
                 val align = if (right) TextAlign.End else TextAlign.Start
                 Column(
-                    Modifier.fillMaxWidth().clickable(enabled = lyrics.synced && !LocalRules.current.asks) { vm.seekTo(clock.tap(i)); show(clock.shown()); shownMs = clock.shownMs() }
+                    Modifier.fillMaxWidth().clickable(enabled = lyrics.synced && !LocalRules.current.asks) { clock.tap(i)?.let { vm.seekTo(it) }; show(clock.shown()); shownMs = clock.shownMs() }
                         .padding(vertical = 8.dp)
                         .padding(start = if (duet && right) DUET_LANE else 0.dp, end = if (duet && !right) DUET_LANE else 0.dp),
                     horizontalAlignment = if (right) Alignment.End else Alignment.Start,

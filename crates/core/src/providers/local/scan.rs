@@ -2,8 +2,10 @@
 //! new or changed are read; a new file whose audio is a gone file's takes that file's row, so its song
 //! keeps its id, plays and seal. When anything changed, or the index is gone, the songs, albums and
 //! artists are made again from every kept file and indexed, the seals carried over; nothing changed,
-//! nothing is written.
+//! nothing is written. The platform is asked for an album's picture only while the file it is asked of
+//! is new or changed: the picture it gave is kept with that file's identity.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 
@@ -25,6 +27,16 @@ const BATCH: usize = 256;
 pub(super) const PLAYLISTS: &str = "local_playlists";
 /// The `kv` key of what the pictures and playlists listed were, to tell when they changed.
 const OTHERS: &str = "local_others";
+/// The `kv` key of the pictures the platform found for albums ([`Asked`]), by the music file asked of.
+const FOUND: &str = "local_found";
+
+/// The platform's answer for an album's picture, asked of a music file as it was then.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Asked {
+    size: u64,
+    modified_ms: i64,
+    picture: Option<String>,
+}
 
 /// A playlist file found, with its songs.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -54,7 +66,10 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     let music: Vec<FoundFile> = of_kind(FileKind::Music).cloned().collect();
     let mut others: Vec<&FoundFile> = of_kind(FileKind::Picture).chain(of_kind(FileKind::Playlist)).collect();
     others.sort_by(|a, b| a.path.cmp(&b.path));
-    let kept_lists = files.playlists();
+    let kept_lists = files.playlists().map_err(|e| {
+        crate::alog::info(&format!("local: the device's playlists could not be read: {e}"));
+        NetError::LocalScan { reason: "Could not read the device's playlists".into() }
+    })?;
     let others_now = others
         .iter()
         .map(|f| format!("{}\u{1f}{}\u{1f}{}", f.path, f.size, f.modified_ms))
@@ -123,13 +138,17 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         })
         .collect();
     playlists.extend(kept_lists);
-    index(core, files, &pictures, &playlists)?;
-    db::kv_put(&core.db.lock(), OTHERS, &others_now)?;
+    let pictures_failed = index(core, files, &pictures, &playlists)?;
+    // An index missing pictures that failed is made again at the next sync, which asks for those again.
+    match pictures_failed {
+        0 => db::kv_put(&core.db.lock(), OTHERS, &others_now)?,
+        _ => db::kv_delete(&core.db.lock(), OTHERS)?,
+    }
     core.cache_stale("page:")?;
     if skipped_files > 0 {
         crate::alog::info(&format!("Local music scan skipped {skipped_files} unreadable or unsupported files"));
     }
-    Ok(IngestStats { skipped_files, ..core.index_size()? })
+    Ok(IngestStats { skipped_files, pictures_failed, ..core.index_size()? })
 }
 
 /// Writes `batch` once it holds a batch's files, and says how far the sync is.
@@ -210,18 +229,47 @@ fn keep(core: &Core, batch: Vec<Kept>) -> Result<()> {
 
 /// Makes the songs, albums and artists of every kept file, covers among `pictures` or else found by
 /// `files`, and indexes them in place of what the index held; the `playlists` listing them are kept too.
-fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[DevicePlaylist]) -> Result<()> {
-    let entries = {
+/// Returns how many albums' pictures the platform failed to find: those are indexed without one.
+fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[DevicePlaylist]) -> Result<u32> {
+    let (entries, modified, found_then) = {
         let c = core.db.lock();
-        let mut st = c.prepare_cached("SELECT rowid, path, size, added, tags FROM local_files WHERE server=sid() AND tags IS NOT NULL")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?)))?;
-        rows.map(|r| {
-            let (row, path, size, added, tags) = r?;
-            Ok(Entry { row, path, size: size as u64, added: nori_library::smart::iso_from_ms(added), tags: serde_json::from_str::<Tags>(&tags).unwrap_or_default() })
-        })
-        .collect::<rusqlite::Result<Vec<Entry>>>()?
+        let mut st = c.prepare_cached("SELECT rowid, path, size, added, tags, modified FROM local_files WHERE server=sid() AND tags IS NOT NULL")?;
+        let mut modified = HashMap::new();
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?)))?;
+        let entries = rows
+            .map(|r| {
+                let (row, path, size, added, tags, at) = r?;
+                modified.insert(path.clone(), at);
+                Ok(Entry { row, path, size: size as u64, added: nori_library::smart::iso_from_ms(added), tags: serde_json::from_str::<Tags>(&tags).unwrap_or_default() })
+            })
+            .collect::<rusqlite::Result<Vec<Entry>>>()?;
+        let found_then: HashMap<String, Asked> = db::kv_get(&c, FOUND)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        (entries, modified, found_then)
     };
-    let mut lib = group::group(&entries, pictures, &|music| files.album_art(music));
+    let sizes: HashMap<&str, u64> = entries.iter().map(|e| (e.path.as_str(), e.size)).collect();
+    let found_now = RefCell::new(HashMap::new());
+    let (failed, first_failure) = (Cell::new(0u32), RefCell::new(None));
+    let mut lib = group::group(&entries, pictures, &|music| {
+        let size = sizes.get(music).copied().unwrap_or_default();
+        let modified_ms = modified.get(music).copied().unwrap_or_default();
+        let asked = match found_then.get(music) {
+            Some(a) if a.size == size && a.modified_ms == modified_ms => a.clone(),
+            _ => match files.album_art(music) {
+                Ok(picture) => Asked { size, modified_ms, picture },
+                Err(e) => {
+                    failed.set(failed.get() + 1);
+                    first_failure.borrow_mut().get_or_insert_with(|| e.to_string());
+                    return None;
+                }
+            },
+        };
+        let picture = asked.picture.clone();
+        found_now.borrow_mut().insert(music.to_string(), asked);
+        picture
+    });
+    if let Some(e) = first_failure.into_inner() {
+        crate::alog::info(&format!("local: {} album pictures could not be kept, the first: {e}", failed.get()));
+    }
     let mut c = core.db.lock();
     let sealed = sealed(&c)?;
     let has = |kind: db::ItemKind, id: &str| sealed.contains(&(kind as i64, id.to_string()));
@@ -239,7 +287,8 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
         .filter(|p| !p.songs.is_empty())
         .collect();
     db::kv_put(&c, PLAYLISTS, &serde_json::to_string(&lists).expect("playlists are plain data"))?;
-    Ok(())
+    db::kv_put(&c, FOUND, &serde_json::to_string(&found_now.into_inner()).expect("pictures found are plain data"))?;
+    Ok(failed.get())
 }
 
 /// The items sealed now, by kind and id.

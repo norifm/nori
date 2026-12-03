@@ -21,7 +21,7 @@ pub(crate) static SOUND_EDIT: Class = Class {
 
 /// `settings::band_mark` as its `BandMark` ordinal.
 extern "system" fn band_mark(kind: jint, channel: jint) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         match nori_core::settings::band_mark(kind, channel) {
             BandMark::None => 0,
             BandMark::Left => 1,
@@ -35,21 +35,21 @@ extern "system" fn band_mark(kind: jint, channel: jint) -> jint {
 
 /// `dsp::band_position`.
 extern "system" fn band_position(freq: jfloat) -> jfloat {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0.0, || {
         nori_core::dsp::band_position(freq)
     })
 }
 
 /// `dsp::band_freq_at`.
 extern "system" fn band_freq_at(position: jfloat) -> jfloat {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0.0, || {
         nori_core::dsp::band_freq_at(position)
     })
 }
 
 /// `dsp::band_moved`.
 extern "system" fn band_moved(freq: jfloat, position: jfloat) -> jfloat {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0.0, || {
         nori_core::dsp::band_moved(freq, position)
     })
 }
@@ -79,7 +79,7 @@ fn pack_edit(edit: Option<(u32, f32)>) -> jlong {
 
 /// `settings_store::edit_level`; `level` is an [`EqLevel`] ordinal.
 extern "system" fn set_level(s: jlong, level: jint, value: jfloat) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(-1, || {
         let Some(level) = usize::try_from(level).ok().and_then(|l| EqLevel::ALL.get(l)) else { return -1 };
         pack_edit(crate::kept::<Settings>(s).edit_level(*level, value))
     })
@@ -87,7 +87,7 @@ extern "system" fn set_level(s: jlong, level: jint, value: jfloat) -> jlong {
 
 /// `settings_store::edit_graphic`.
 extern "system" fn set_graphic(s: jlong, index: jint, value: jfloat) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(-1, || {
         let Ok(index) = u32::try_from(index) else { return -1 };
         pack_edit(crate::kept::<Settings>(s).edit_graphic(index, value))
     })

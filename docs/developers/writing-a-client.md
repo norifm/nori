@@ -522,8 +522,19 @@ Calls are coarse: one response or one page per call. Each client crosses the bou
 
 A panic must not unwind out of a raw JNI door or a C ABI function: Rust then aborts the app. Each one's
 body runs in `nori_core::door::door` (or `door_or` where zero means something), which answers zero, false
-or null instead; the panic hook has logged it. `crates/testdir/tests/doors.rs` checks every door does.
+or null instead; the panic hook has logged it. An Android door that answers names that value with
+`door_or`: its failure value, the one it answers when it can't (a handle let go), which Kotlin takes as a
+failure (-1 for no slot or no change, NaN for no progress, null for none). `crates/testdir/tests/doors.rs`
+checks every door does.
 uniffi calls catch panics themselves and throw `uniffi.InternalException` in Kotlin.
+
+The other way, a Kotlin callback the core calls (a uniffi callback interface) that throws is a failure
+the core handles, not a panic. A method that answers nothing logs it and returns. One that answers has an
+error type that takes `UnexpectedUniFFICallbackError`, so the exception is its error value (`BtFailure`,
+`DeviceMusicFailure`), unless Kotlin answers every platform failure itself (`KOTLIN_ANSWERS` in
+`crates/android/build.rs`). That build script rewrites uniffi's generated scaffolding to do so, and fails
+the build for a new callback method that would still panic. A Kotlin thread of the platform's (a socket's
+reader, a Bluetooth or NSD callback) that calls the core catches what it throws, as nothing else would.
 
 ## What stays in the client
 

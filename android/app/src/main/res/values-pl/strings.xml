@@ -223,6 +223,12 @@
         <item quantity="many">%1$d wykonawców</item>
         <item quantity="other">%1$d wykonawców</item>
     </plurals>
+    <plurals name="settings_covers_failed">
+        <item quantity="one">Nie udało się zapisać %1$d okładki</item>
+        <item quantity="few">Nie udało się zapisać %1$d okładek</item>
+        <item quantity="many">Nie udało się zapisać %1$d okładek</item>
+        <item quantity="other">Nie udało się zapisać %1$d okładek</item>
+    </plurals>
     <string name="settings_update">Aktualizuj</string>
     <string name="settings_updates">Aktualizacje</string>
     <string name="settings_update_check_now">Sprawdź aktualizacje</string>

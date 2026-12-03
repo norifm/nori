@@ -11,7 +11,9 @@ import android.util.Size
 import dev.nori.music.ffi.DeviceMusic
 import dev.nori.music.ffi.local.DevicePlaylist
 import dev.nori.music.ffi.local.FoundFile
+import dev.nori.music.writeWhole
 import java.io.File
+import java.io.IOException
 
 /**
  * The device's music as MediaStore lists it, which local profiles read (the core's `DeviceMusic`): null
@@ -38,7 +40,9 @@ class MediaLibrary(context: Context) : DeviceMusic {
 
     /**
      * MediaStore's picture of the album of the file at [path] (its own, else its folder's), saved under the
-     * app's files by album. Its thumbnails came in with Android 10: before, there is none.
+     * app's files by album. Its thumbnails came in with Android 10: before, there is none. A picture that
+     * can't be read or saved (a busy MediaStore, a full disk) throws, so the core asks again next time, and
+     * the album's file kept before stays whole.
      */
     override fun albumArt(path: String): String? {
         if (Build.VERSION.SDK_INT < 29 || !granted(context)) return null
@@ -49,8 +53,7 @@ class MediaLibrary(context: Context) : DeviceMusic {
             context.contentResolver.loadThumbnail(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id), Size(ART_PX, ART_PX), null)
         } ?: return null
         val out = File(context.filesDir, "local-covers/$album.jpg")
-        out.parentFile?.mkdirs()
-        out.outputStream().use { picture.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        out.writeWhole { if (!picture.compress(Bitmap.CompressFormat.JPEG, 90, it)) throw IOException("the picture was not written") }
         return out.path
     }
 

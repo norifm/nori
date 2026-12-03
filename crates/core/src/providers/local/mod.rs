@@ -28,14 +28,37 @@ use crate::{Core, IngestStats};
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
 pub trait DeviceMusic: Send + Sync {
     /// Every music file the library lists, with its size and time; None while it may not be read.
-    fn list(&self) -> Option<Vec<FoundFile>>;
+    fn list(&self) -> Result<Option<Vec<FoundFile>>, DeviceMusicFailure>;
 
     /// The album picture the library has for the music file at `path` (its own, or its folder's, which
     /// the library reads where the app may not), kept as a picture file the app reads; None without one.
-    fn album_art(&self, path: String) -> Option<String>;
+    fn album_art(&self, path: String) -> Result<Option<String>, DeviceMusicFailure>;
 
     /// The playlists the library lists (the `.m3u` files in its folders), their songs by path.
-    fn playlists(&self) -> Vec<DevicePlaylist>;
+    fn playlists(&self) -> Result<Vec<DevicePlaylist>, DeviceMusicFailure>;
+}
+
+/// Why the platform could not answer a [`DeviceMusic`] call (a permission taken back, a full disk).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Error))]
+pub enum DeviceMusicFailure {
+    Failed { detail: String },
+}
+
+impl std::fmt::Display for DeviceMusicFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let DeviceMusicFailure::Failed { detail } = self;
+        f.write_str(detail)
+    }
+}
+
+impl std::error::Error for DeviceMusicFailure {}
+
+#[cfg(feature = "ffi")]
+impl From<uniffi::UnexpectedUniFFICallbackError> for DeviceMusicFailure {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        DeviceMusicFailure::Failed { detail: e.reason }
+    }
 }
 
 /// The device's music a [`DeviceMusic`] lists, opened from disk.
@@ -46,16 +69,20 @@ impl Files for Listed {
         MusicPlace::Device
     }
 
+    /// A listing that failed tells nothing of what is there, as one not allowed.
     fn list(&self, _folders: &[String]) -> Option<Vec<FoundFile>> {
-        self.0.list()
+        self.0.list().unwrap_or_else(|e| {
+            crate::alog::info(&format!("local: the device's music could not be listed: {e}"));
+            None
+        })
     }
 
-    fn album_art(&self, music: &str) -> Option<String> {
-        self.0.album_art(music.to_string())
+    fn album_art(&self, music: &str) -> io::Result<Option<String>> {
+        self.0.album_art(music.to_string()).map_err(io::Error::other)
     }
 
-    fn playlists(&self) -> Vec<DevicePlaylist> {
-        self.0.playlists()
+    fn playlists(&self) -> io::Result<Vec<DevicePlaylist>> {
+        self.0.playlists().map_err(io::Error::other)
     }
 }
 
@@ -503,14 +530,14 @@ mod tests {
             Some(all.into_iter().filter(|f| nori_local::kind_of(&f.path) == Some(nori_local::FileKind::Music)).collect())
         }
 
-        fn album_art(&self, music: &str) -> Option<String> {
+        fn album_art(&self, music: &str) -> io::Result<Option<String>> {
             let art = Path::new(music).with_file_name("cover.jpg");
-            art.exists().then(|| art.to_string_lossy().into_owned())
+            Ok(art.exists().then(|| art.to_string_lossy().into_owned()))
         }
 
-        fn playlists(&self) -> Vec<DevicePlaylist> {
+        fn playlists(&self) -> io::Result<Vec<DevicePlaylist>> {
             let at = |rel: &str| self.0.join(rel).to_string_lossy().into_owned();
-            vec![DevicePlaylist { path: at("road.m3u"), name: "Road".into(), songs: vec![at("Hits/02.flac"), at("gone.flac"), at("Ann/First/02.flac")] }]
+            Ok(vec![DevicePlaylist { path: at("road.m3u"), name: "Road".into(), songs: vec![at("Hits/02.flac"), at("gone.flac"), at("Ann/First/02.flac")] }])
         }
     }
 
@@ -531,6 +558,106 @@ mod tests {
         assert_eq!(v.iter().map(|p| (p.name.as_str(), p.song_count)).collect::<Vec<_>>(), [("Road", 2)], "a file it doesn't have is left out");
         let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
         assert_eq!(titles(&v.songs), ["Down", "Closing"]);
+    }
+
+    /// A [`Phone`] whose pictures asked are counted, and whose answers fail for the music under `failing`,
+    /// as a full disk or a permission taken back fails them; its playlists fail with `lists_fail`.
+    struct Failing {
+        phone: Phone,
+        asked: AtomicUsize,
+        failing: Mutex<Option<std::path::PathBuf>>,
+        lists_fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl Failing {
+        fn new(dir: &Path) -> Failing {
+            Failing { phone: Phone(dir.to_path_buf()), asked: AtomicUsize::new(0), failing: Mutex::new(None), lists_fail: Default::default() }
+        }
+    }
+
+    impl Files for Failing {
+        fn place(&self) -> MusicPlace {
+            self.phone.place()
+        }
+
+        fn list(&self, folders: &[String]) -> Option<Vec<FoundFile>> {
+            self.phone.list(folders)
+        }
+
+        fn album_art(&self, music: &str) -> io::Result<Option<String>> {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            match &*self.failing.lock() {
+                Some(dir) if Path::new(music).starts_with(dir) => Err(io::Error::other("No space left on device")),
+                _ => self.phone.album_art(music),
+            }
+        }
+
+        fn playlists(&self) -> io::Result<Vec<DevicePlaylist>> {
+            match self.lists_fail.load(Ordering::Relaxed) {
+                true => Err(io::Error::other("permission taken back")),
+                false => self.phone.playlists(),
+            }
+        }
+    }
+
+    fn album_covers(c: &Client) -> Vec<Option<String>> {
+        let Page::Albums { v } = read(c, Read::AlbumList { kind: AlbumSort::ByName, size: 10, offset: 0, genre: None }) else { panic!() };
+        v.into_iter().map(|a| a.cover_art).collect()
+    }
+
+    /// A picture the platform fails to keep leaves only its album without one: every song is indexed,
+    /// the failure is counted, and the next sync asks for it again.
+    #[test]
+    fn a_picture_the_platform_fails_to_keep_leaves_its_album_without_one() {
+        let dir = TempDir::new("local-picture-failed");
+        library(&dir);
+        let files = Arc::new(Failing::new(&dir));
+        *files.failing.lock() = Some(dir.join("Ann"));
+        let c = opened(&dir, files.clone());
+        let stats = block(c.sync_library()).unwrap();
+        assert_eq!((stats.songs, stats.albums, stats.pictures_failed), (4, 2, 1));
+        let own = dir.join("Hits/01.flac").to_string_lossy().into_owned();
+        assert_eq!(album_covers(&c), [None, Some(own.clone())]);
+        *files.failing.lock() = None;
+        assert_eq!(block(c.sync_library()).unwrap().pictures_failed, 0);
+        assert_eq!(album_covers(&c), [Some(dir.join("Ann/First/cover.jpg").to_string_lossy().into_owned()), Some(own)], "asked again, with no file changed");
+    }
+
+    /// Playlists the platform fails to list leave the library as it was.
+    #[test]
+    fn playlists_that_fail_to_list_keep_the_library() {
+        let dir = TempDir::new("local-playlists-failed");
+        library(&dir);
+        let files = Arc::new(Failing::new(&dir));
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+        files.lists_fail.store(true, Ordering::Relaxed);
+        std::fs::remove_file(dir.join("Hits/02.flac")).unwrap();
+        assert!(matches!(block(c.sync_library()), Err(crate::transport::NetError::LocalScan { .. })));
+        assert_eq!(c.core.index_size().unwrap().songs, 4, "nothing dropped");
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        assert_eq!(v.len(), 1);
+    }
+
+    /// The platform is asked for an album's picture once per change of the file it is asked of: a sync
+    /// that indexes again for another file's change takes the picture it gave before.
+    #[test]
+    fn a_picture_is_asked_for_only_when_its_file_changed() {
+        let dir = TempDir::new("local-picture-kept");
+        library(&dir);
+        let files = Arc::new(Failing::new(&dir));
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+        assert_eq!(files.asked.swap(0, Ordering::Relaxed), 1, "First's, whose files hold none");
+        put(&dir, "Hits/02.flac", &flac(770.0, &["TITLE=Down Again", "ARTIST=Di", "ALBUM=Hits"], None));
+        block(c.sync_library()).unwrap();
+        assert_eq!(files.asked.load(Ordering::Relaxed), 0);
+        let cover = dir.join("Ann/First/cover.jpg").to_string_lossy().into_owned();
+        assert_eq!(song(&c, "Opening").cover_art.as_deref(), Some(cover.as_str()), "the picture it gave");
+        let ann = ["TITLE=Opening", "ARTIST=Ann", "ALBUMARTIST=Ann", "ALBUM=First", "TRACKNUMBER=1", "GENRE=Jazz", "DATE=1997", "COMMENT=retagged"];
+        put(&dir, "Ann/First/01.flac", &flac(440.0, &ann, None));
+        block(c.sync_library()).unwrap();
+        assert_eq!(files.asked.load(Ordering::Relaxed), 1, "its file changed");
     }
 
     /// A computer's files, its Music folder `/m/Music`.

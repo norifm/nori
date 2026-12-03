@@ -1,15 +1,17 @@
 //! Checks that every door another language calls into (Android's JNI natives, the iPod's C ABI) runs
-//! its body through `nori_core::door`: a panic unwinding out of one aborts the app.
+//! its body through `nori_core::door`: a panic unwinding out of one aborts the app. An Android door that
+//! answers names what it answers after a panic (`door_or`): its failure value, which Kotlin takes as one.
 
 use std::fs;
 use std::path::Path;
 
-/// The doors in the sources under `dir` whose body does not start with a `door` call, as `file:line`.
-fn unguarded(dir: &Path, found: &mut Vec<String>) {
+/// The doors in the sources under `dir` whose body does not start with a `door` call, as `file:line`;
+/// with `named`, also those that answer without naming their failure value.
+fn unguarded(dir: &Path, named: bool, found: &mut Vec<String>) {
     for entry in fs::read_dir(dir).expect("src") {
         let path = entry.expect("entry").path();
         if path.is_dir() {
-            unguarded(&path, found);
+            unguarded(&path, named, found);
             continue;
         }
         let text = fs::read_to_string(&path).expect("source");
@@ -24,7 +26,9 @@ fn unguarded(dir: &Path, found: &mut Vec<String>) {
             }
             let open = (i..lines.len()).find(|&j| lines[j].trim_end().ends_with('{')).expect("a body");
             let first = lines.get(open + 1).map_or("", |l| l.trim_start());
-            if !first.starts_with("nori_core::door::door") {
+            let answers = lines[i..=open].concat().contains(") -> ");
+            let guard = if named && answers { "nori_core::door::door_or(" } else { "nori_core::door::door" };
+            if !first.starts_with(guard) {
                 found.push(format!("{}:{}", path.display(), i + 1));
             }
         }
@@ -35,8 +39,8 @@ fn unguarded(dir: &Path, found: &mut Vec<String>) {
 fn every_door_is_guarded() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut found = Vec::new();
-    for crate_dir in ["crates/android/src", "crates/ios/src"] {
-        unguarded(&root.join(crate_dir), &mut found);
+    for (crate_dir, named) in [("crates/android/src", true), ("crates/ios/src", false)] {
+        unguarded(&root.join(crate_dir), named, &mut found);
     }
     assert_eq!(found, Vec::<String>::new());
 }

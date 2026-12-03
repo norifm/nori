@@ -105,8 +105,8 @@ class CoverLoader private constructor(context: Context) {
         })
     }
 
-    /** What is kept for [url], at whatever size. */
-    fun kept(url: String): Kept? = memory.get(key(url))
+    /** What is kept for [url], at whatever size; nothing while it has no key. */
+    fun kept(url: String): Kept? = key(url).takeIf { it != NO_KEY }?.let(memory::get)
 
     /**
      * Of [urls] (a cover's own address first, then its stand-ins'), the one whose picture kept here stands
@@ -118,7 +118,7 @@ class CoverLoader private constructor(context: Context) {
         return kept.getOrNull(at)
     }
 
-    /** What the cover at [url] is kept under: the same through either of its server's addresses and any token. */
+    /** What the cover at [url] is kept under: the same through either of its server's addresses and any token; [NO_KEY] when the core could not say. */
     fun key(url: String): Long = CoverPixels.key(loader, url)
 
     /** Bytes of the Bitmaps kept in memory, and how many there are: for the perf report's memory line. */
@@ -252,6 +252,7 @@ class CoverLoader private constructor(context: Context) {
     /** Keeps [bitmap] for [url] unless a larger picture of it is kept already. */
     private fun keep(url: String, bitmap: Bitmap, whole: Boolean) {
         val key = key(url)
+        if (key == NO_KEY) return
         val old = memory.get(key)
         if (old == null || whole && !old.whole || bitmap.width * bitmap.height > old.bitmap.width * old.bitmap.height) memory.put(key, Kept(url, bitmap, whole))
     }
@@ -313,6 +314,9 @@ class CoverLoader private constructor(context: Context) {
     companion object {
         /** The disk cache's directory in the app's cache dir. */
         const val DIR = "art"
+
+        /** [key] of an address the core could not key (`CoverPixels.key` failed): nothing is kept under it. */
+        const val NO_KEY = 0L
 
         @Volatile private var one: CoverLoader? = null
 

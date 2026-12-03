@@ -7,7 +7,7 @@ use std::sync::Arc;
 use jni::objects::{JClass, JIntArray, JLongArray, JString};
 use jni::sys::{jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
-use nori_core::transfers::{Downloads, Notice, NoticeChange, NoticeKind, SummaryText, SummaryTitle, Tracker};
+use nori_core::transfers::{Downloads, Notice, NoticeChange, NoticeKind, SummaryText, SummaryTitle, Tracker, MARKS};
 use nori_core::Core;
 
 use crate::{java_string, native, with_key, Class, Handles};
@@ -40,6 +40,10 @@ pub(crate) static LINES: Class = Class {
     ],
 };
 
+/// What `followed`, `removed` and `unmark` answer when the tracker could not: the marks are read again
+/// from what the core has; nothing is said of the batch.
+const UNKNOWN: jint = MARKS;
+
 /// The downloads Kotlin holds. A handle table: a download report racing a profile switch finds nothing.
 static ATTACHED: Handles<Downloads> = Handles::new();
 
@@ -50,7 +54,7 @@ fn with<R>(h: jlong, f: impl FnOnce(&mut Tracker) -> R) -> Option<R> {
 
 /// The downloads of `core` (a `Core.uniffiCloneHandle()`, taken over) as a handle for the doors below.
 extern "system" fn attach(_: JNIEnv, _: JClass, core: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         // SAFETY: Kotlin passes `Core.uniffiCloneHandle()`, once.
         let core: Arc<Core> = unsafe { crate::uniffi_object(core) };
         ATTACHED.add(core.transfers_arc())
@@ -68,7 +72,7 @@ extern "system" fn release(_: JNIEnv, _: JClass, h: jlong) {
 
 /// 0 not downloaded, 1 queued or failed, 2 finished. Called per list row.
 extern "system" fn held(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let Some(d) = ATTACHED.get(h) else { return 0 };
         with_key(&env, &source, &id, |id| d.held().state(id).code()).unwrap_or(0)
     })
@@ -77,7 +81,7 @@ extern "system" fn held(env: JNIEnv, _: JClass, h: jlong, source: JString, id: J
 /// The name `id`'s download is saved under (`Held::name`): media3's request id, and its cache key after
 /// `dl:`. Null for a handle let go.
 extern "system" fn name(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jstring {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(std::ptr::null_mut(), || {
         let Some(d) = ATTACHED.get(h) else { return std::ptr::null_mut() };
         with_key(&env, &source, &id, |id| d.held().name(id)).map_or(std::ptr::null_mut(), |name| java_string(&env, &name))
     })
@@ -86,7 +90,7 @@ extern "system" fn name(env: JNIEnv, _: JClass, h: jlong, source: JString, id: J
 /// The song saved under `name` as the profile keys it, as text (`ItemKey::text`); null for another
 /// profile's download, or a handle let go.
 extern "system" fn named(env: JNIEnv, _: JClass, h: jlong, name: JString) -> jstring {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(std::ptr::null_mut(), || {
         let Some(d) = ATTACHED.get(h) else { return std::ptr::null_mut() };
         let key = crate::string(&env, &name).and_then(|name| d.held().of_name(&name));
         key.map_or(std::ptr::null_mut(), |key| java_string(&env, &key.text()))
@@ -95,44 +99,44 @@ extern "system" fn named(env: JNIEnv, _: JClass, h: jlong, name: JString) -> jst
 
 /// media3 reported `id` in `state`; returns `Tracker::followed`'s flags.
 extern "system" fn followed(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString, state: jint, now: jlong) -> jint {
-    nori_core::door::door(|| {
-        with_key(&env, &source, &id, |id| with(h, |t| t.followed(id, state, now))).flatten().unwrap_or(0)
+    nori_core::door::door_or(UNKNOWN, || {
+        with_key(&env, &source, &id, |id| with(h, |t| t.followed(id, state, now))).flatten().unwrap_or(UNKNOWN)
     })
 }
 
 extern "system" fn removed(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jint {
-    nori_core::door::door(|| {
-        with_key(&env, &source, &id, |id| with(h, |t| t.removed(id))).flatten().unwrap_or(0)
+    nori_core::door::door_or(UNKNOWN, || {
+        with_key(&env, &source, &id, |id| with(h, |t| t.removed(id))).flatten().unwrap_or(UNKNOWN)
     })
 }
 
 extern "system" fn unmark(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jint {
-    nori_core::door::door(|| {
-        with_key(&env, &source, &id, |id| with(h, |t| t.forget(id))).flatten().unwrap_or(0)
+    nori_core::door::door_or(UNKNOWN, || {
+        with_key(&env, &source, &id, |id| with(h, |t| t.forget(id))).flatten().unwrap_or(UNKNOWN)
     })
 }
 
 extern "system" fn start_fraction(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jfloat {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(-1.0, || {
         with_key(&env, &source, &id, |id| with(h, |t| t.start_fraction(id))).flatten().unwrap_or(-1.0)
     })
 }
 
 extern "system" fn open(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString, now: jlong) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(-1, || {
         with_key(&env, &source, &id, |id| with(h, |t| t.open(id, now))).flatten().unwrap_or(-1)
     })
 }
 
 /// A chunk arrived on `slot`.
 extern "system" fn note(h: jlong, slot: jint, length: jlong, bytes: jlong, now: jlong) -> jfloat {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(f32::NAN, || {
         with(h, |t| t.note(slot, length, bytes, now)).unwrap_or(f32::NAN)
     })
 }
 
 extern "system" fn notice(h: jlong, listed: jint, waiting: jint, now: jlong) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(NoticeChange::BatchOver as jint, || {
         with(h, |t| t.notice(listed, waiting != 0, now)).unwrap_or(NoticeChange::BatchOver) as jint
     })
 }
@@ -140,7 +144,7 @@ extern "system" fn notice(h: jlong, listed: jint, waiting: jint, now: jlong) -> 
 /// The notification's facts: `out` gets `[kind, position, total, permille, speed_bps, eta_s]` (kind: the
 /// `NoticeKind` ordinal); returns "title\nalbum\nartist\ncover id".
 extern "system" fn notice_facts(env: JNIEnv, _: JClass, h: jlong, out: JLongArray) -> jstring {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(std::ptr::null_mut(), || {
         // Copied out first: JNI calls under the tracker's lock can stall a collection that waits on `note`.
         let words = |n: &Notice| {
             let kind = match n.kind {
@@ -163,7 +167,7 @@ extern "system" fn notice_facts(env: JNIEnv, _: JClass, h: jlong, out: JLongArra
 /// The finished batch: `out` gets `[title, text, done, failed]` (`SummaryTitle`/`SummaryText` ordinals);
 /// returns the album, or null when there is no summary.
 extern "system" fn summary(env: JNIEnv, _: JClass, h: jlong, out: JIntArray) -> jstring {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(std::ptr::null_mut(), || {
         let Some(s) = with(h, |t| t.summary()).flatten() else { return std::ptr::null_mut() };
         let title = match s.title {
             SummaryTitle::Failed => 0,
@@ -184,7 +188,7 @@ extern "system" fn summary(env: JNIEnv, _: JClass, h: jlong, out: JIntArray) -> 
 
 /// A song's row: returns its artist; `out` gets `[running, percent, speed_bps, eta_s]`.
 extern "system" fn row(env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString, out: JLongArray) -> jstring {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(std::ptr::null_mut(), || {
         // Copied out first, as in `notice_facts`.
         let row = |id: &nori_core::ItemKey| {
             with(h, |t| {

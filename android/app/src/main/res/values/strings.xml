@@ -260,6 +260,10 @@
         <item quantity="one">%1$d artist</item>
         <item quantity="other">%1$d artists</item>
     </plurals>
+    <plurals name="settings_covers_failed">
+        <item quantity="one">%1$d album cover couldn\'t be saved</item>
+        <item quantity="other">%1$d album covers couldn\'t be saved</item>
+    </plurals>
     <string name="settings_update">Update</string>
     <string name="settings_updates">Updates</string>
     <string name="settings_update_check_now">Check for updates</string>

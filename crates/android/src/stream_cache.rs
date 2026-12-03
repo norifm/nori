@@ -20,28 +20,31 @@ pub(crate) static CLASS: Class = Class {
     ],
 };
 
-/// A new, empty order; it lives as long as the cache whose evictor holds it.
+/// A new, empty order; it lives as long as the cache whose evictor holds it. 0 when none was made, which
+/// every door below takes as an empty order.
 extern "system" fn create(_: JNIEnv, _: JClass) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         Box::into_raw(Box::new(Mutex::new(CacheOrder::default()))) as jlong
     })
 }
 
-fn order<'a>(h: jlong) -> &'a Mutex<CacheOrder> {
-    // SAFETY: `h` came from `create` and is never freed.
-    unsafe { &*(h as *const Mutex<CacheOrder>) }
+fn order<'a>(h: jlong) -> Option<&'a Mutex<CacheOrder>> {
+    // SAFETY: a non-zero `h` came from `create` and is never freed.
+    unsafe { crate::handle(h) }
 }
 
 /// A cache span was read or written. Allocation-free for a known key.
 extern "system" fn touch(env: JNIEnv, _: JClass, h: jlong, key: JString) {
     nori_core::door::door(|| {
-        with_str(&env, &key, |k| order(h).lock().touch(k));
+        let Some(order) = order(h) else { return };
+        with_str(&env, &key, |k| order.lock().touch(k));
     })
 }
 
 /// The keys in the cache at startup. Called once.
 extern "system" fn seed(mut env: JNIEnv, _: JClass, h: jlong, keys: JObjectArray) {
     nori_core::door::door(|| {
+        let Some(order) = order(h) else { return };
         let n = env.get_array_length(&keys).unwrap_or(0);
         let mut held = Vec::with_capacity(n.max(0) as usize);
         for i in 0..n {
@@ -52,22 +55,22 @@ extern "system" fn seed(mut env: JNIEnv, _: JClass, h: jlong, keys: JObjectArray
             // Thousands of keys would overflow the local reference table.
             let _ = env.delete_local_ref(s);
         }
-        order(h).lock().seed(held.iter().map(String::as_str));
+        order.lock().seed(held.iter().map(String::as_str));
     })
 }
 
 /// The next key to evict, or null.
 extern "system" fn next(env: JNIEnv, _: JClass, h: jlong) -> jstring {
-    nori_core::door::door(|| {
-        let key = order(h).lock().pop_oldest();
+    nori_core::door::door_or(std::ptr::null_mut(), || {
+        let key = order(h).and_then(|o| o.lock().pop_oldest());
         key.map_or(std::ptr::null_mut(), |k| java_string(&env, &k))
     })
 }
 
-/// Cache keys of song `id`'s streamed copies.
+/// Cache keys of song `id`'s streamed copies; null when they could not be handed over.
 extern "system" fn copies(mut env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jobjectArray {
-    nori_core::door::door(|| {
-        let keys = with_key(&env, &source, &id, |id| order(h).lock().copies(id)).unwrap_or_default();
+    nori_core::door::door_or(std::ptr::null_mut(), || {
+        let keys = order(h).and_then(|o| with_key(&env, &source, &id, |id| o.lock().copies(id))).unwrap_or_default();
         let Ok(out) = env.new_object_array(keys.len() as i32, "java/lang/String", JObject::null()) else { return std::ptr::null_mut() };
         for (i, k) in keys.iter().enumerate() {
             let Ok(s) = env.new_string(k) else { return std::ptr::null_mut() };
@@ -82,6 +85,8 @@ extern "system" fn copies(mut env: JNIEnv, _: JClass, h: jlong, source: JString,
 
 extern "system" fn clear(h: jlong) {
     nori_core::door::door(|| {
-        order(h).lock().clear();
+        if let Some(order) = order(h) {
+            order.lock().clear();
+        }
     })
 }

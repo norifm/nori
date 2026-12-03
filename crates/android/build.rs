@@ -14,7 +14,7 @@ fn main() {
     let renamed = lines[on_load].replacen("unsafe extern \"system\" fn JNI_OnLoad(", "pub(crate) unsafe extern \"system\" fn uniffi_on_load(", 1);
     lines[on_load] = &renamed;
     lines.remove(on_load - 1);
-    let mut scaffolding = boolean_answers(&cancellable_calls(&retain_async_objects(&lines.join("\n"))));
+    let mut scaffolding = callback_failures(&boolean_answers(&cancellable_calls(&retain_async_objects(&lines.join("\n")))));
     // Beside the generator's own allows: it matches every error variant as `{ .. }`, whatever its fields,
     // and a foreign method's `Result` answer with a one-armed `match`.
     let module = scaffolding.find("mod uniffi_bindgen_kotlin_jni_scaffolding {").expect("the generated scaffolding is one module");
@@ -33,6 +33,39 @@ fn main() {
             println!("cargo:rerun-if-changed=../{krate}/{input}");
         }
     }
+}
+
+/// Callback methods that answer without an error type: Kotlin answers from its own state, or answers
+/// every failure the platform can produce itself (Bluetooth's permission taken back: no devices).
+const KOTLIN_ANSWERS: [&str; 6] = ["Transport::network", "Client::sign_in", "Client::last_exit", "Bluetooth::connected", "Bluetooth::gatt_mtu", "Bluetooth::gatt_services"];
+
+// NORI: a Kotlin callback that throws is a panic in the generated code unless its method's error type takes
+// `UnexpectedUniFFICallbackError`. A method that answers nothing logs the failure and returns; one that
+// answers must have such an error type (the platform's failure is then its error), or be a Kotlin answer.
+fn callback_failures(scaffolding: &str) -> String {
+    const PANIC: &str = "panic!(\"Error calling UniFFI callback method: {e}\")";
+    let mut out = String::new();
+    let mut done = 0;
+    for (at, _) in scaffolding.match_indices(PANIC) {
+        let before = &scaffolding[..at];
+        let fn_at = before.rfind("fn r#").expect("a callback method around the panic") + 5;
+        let name = &before[fn_at..][..before[fn_at..].find('(').expect("the method's arguments")];
+        let impl_at = before.rfind(" for UniffiCallbackImpl").expect("a callback impl around the method");
+        let line = before[..impl_at].rfind("impl ").expect("the impl's trait");
+        let trait_name = before[line + 5..impl_at].rsplit("::").next().expect("the trait's name").trim_start_matches("r#");
+        let returns = before[fn_at..].split(") -> ").nth(1).and_then(|r| r.split(" {").next()).expect("the method's answer");
+        let method = format!("{trait_name}::{name}");
+        out.push_str(&scaffolding[done..at]);
+        if returns == "()" {
+            out.push_str(&format!("::nori_core::alog::info(&format!(\"Kotlin's {method} failed: {{e}}\"))"));
+        } else {
+            assert!(KOTLIN_ANSWERS.contains(&method.as_str()), "{method} answers {returns} and a Kotlin failure would panic: give it an error type that takes UnexpectedUniFFICallbackError");
+            out.push_str(PANIC);
+        }
+        done = at + PANIC.len();
+    }
+    out.push_str(&scaffolding[done..]);
+    out
 }
 
 // NORI: a Rust future is dropped when Kotlin frees it, not once the last waker lets go, so a call Kotlin

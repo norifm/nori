@@ -186,7 +186,7 @@ impl Core {
     pub(crate) fn ingest_search(&self, body: Vec<u8>) -> Result<(IngestStats, Vec<i64>)> {
         let f = wire::found(&body)?;
         let rows = crate::db::index(&mut self.db.lock(), &f.artists, &f.albums, &f.songs)?;
-        Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32, skipped_files: 0 }, rows))
+        Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32, ..Default::default() }, rows))
     }
 
     pub(crate) fn pending_add(&self, endpoint: &str, params: &[(String, String)]) -> Result<()> {
@@ -260,7 +260,7 @@ impl Client {
             if rows.iter().all(|row| kept.contains(row)) {
                 return Ok(total);
             }
-            total = IngestStats { artists: total.artists + seen.artists, albums: total.albums + seen.albums, songs: total.songs + seen.songs, skipped_files: 0 };
+            total = IngestStats { artists: total.artists + seen.artists, albums: total.albums + seen.albums, songs: total.songs + seen.songs, ..Default::default() };
             kept.extend(rows);
             offset += page;
         }

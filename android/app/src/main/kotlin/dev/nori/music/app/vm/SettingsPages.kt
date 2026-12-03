@@ -650,7 +650,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                     res.getQuantityString(R.plurals.settings_songs, indexed.songs.toInt(), indexed.songs.toInt()),
                     res.getQuantityString(R.plurals.settings_albums, indexed.albums.toInt(), indexed.albums.toInt()),
                     res.getQuantityString(R.plurals.settings_artists, indexed.artists.toInt(), indexed.artists.toInt()),
-                )
+                ) + if (indexed.picturesFailed > 0u) "\n" + say.coversFailed(indexed.picturesFailed.toInt()) else ""
                 val t = str(R.string.settings_offline_search)
                 SettingRow.Action(settingKey(t), t, sync.error ?: counts, str(if (sync.running) R.string.settings_updating else R.string.settings_update), enabled, sync.error != null, "sync-library")
             }

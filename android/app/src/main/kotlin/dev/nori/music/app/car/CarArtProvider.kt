@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import dev.nori.music.Nori
+import dev.nori.music.writeWhole
 import dev.nori.music.app.widget.Painter
 import dev.nori.music.app.widget.Widgets
 import dev.nori.music.ffi.coverRendition
@@ -131,10 +132,7 @@ class CarArtProvider : ContentProvider() {
         /** Writes [bytes] as [file] whole (another reader never sees half of it), and lets the least recently read go. */
         private fun keep(file: File, bytes: ByteArray) {
             val dir = file.parentFile ?: return
-            dir.mkdirs()
-            val part = File.createTempFile("cover", null, dir)
-            part.writeBytes(bytes)
-            if (!part.renameTo(file)) part.delete()
+            file.writeWhole { it.write(bytes) }
             dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(KEPT)?.forEach { it.delete() }
         }
     }

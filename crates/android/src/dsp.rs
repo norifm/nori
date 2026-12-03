@@ -19,7 +19,7 @@ pub(crate) static CLASS: Class = Class {
 extern "system" fn effective_preamp_db(
     env: JNIEnv, _: JClass, eq_enabled: jboolean, eq_preamp_db: jfloat, automatic: jboolean, graphic: jboolean, kinds: JIntArray, gains: JFloatArray, sliders: JFloatArray,
 ) -> jfloat {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0.0, || {
         let n = env.get_array_length(&kinds).unwrap_or(0).max(0) as usize;
         let m = env.get_array_length(&sliders).unwrap_or(0).max(0) as usize;
         let (mut k, mut g, mut sl) = (vec![0i32; n], vec![0f32; n], vec![0f32; m]);

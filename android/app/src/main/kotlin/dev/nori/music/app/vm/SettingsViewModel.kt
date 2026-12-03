@@ -1182,8 +1182,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         _sync.update { it.copy(running = true, error = null) }
         viewModelScope.launch {
             try {
-                nori.library.sync()
-                _sync.value = SyncUi(indexed = nori.library.indexSize())
+                val failed = nori.library.sync().picturesFailed
+                _sync.value = SyncUi(indexed = nori.library.indexSize().copy(picturesFailed = failed))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 _sync.update { it.copy(running = false) }
                 throw e

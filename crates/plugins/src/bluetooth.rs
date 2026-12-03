@@ -46,6 +46,14 @@ impl std::fmt::Display for BtFailure {
 
 impl std::error::Error for BtFailure {}
 
+/// What the platform threw (a permission taken back, a bad argument) is that call's failure.
+#[cfg(feature = "ffi")]
+impl From<uniffi::UnexpectedUniFFICallbackError> for BtFailure {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        BtFailure::Failed { detail: e.reason }
+    }
+}
+
 /// The platform's Bluetooth. A link is a channel the host numbered; what comes on it the platform
 /// hands to [`crate::Plugins::bluetooth_heard`], and a link it loses to [`crate::Plugins::bluetooth_lost`].
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
@@ -255,6 +263,18 @@ fn failed(f: BtFailure) -> types::Error {
     error(kind, f.to_string())
 }
 
+/// `text` as a Bluetooth UUID (`0000180f-0000-1000-8000-00805f9b34fb`), lowercase: a plugin's other text
+/// fails its own call and never reaches the platform.
+fn uuid(text: &str) -> Result<String, types::Error> {
+    let dashes = [8, 13, 18, 23];
+    let canonical = text.len() == 36 && text.char_indices().all(|(i, c)| if dashes.contains(&i) { c == '-' } else { c.is_ascii_hexdigit() });
+    if canonical {
+        Ok(text.to_ascii_lowercase())
+    } else {
+        Err(error(types::ErrorKind::Parse, format!("{text:?} is not a UUID")))
+    }
+}
+
 fn device_out(d: BtDevice) -> w::Device {
     w::Device { id: d.id, name: d.name, services: d.services, vendor: d.vendor, product: d.product }
 }
@@ -297,7 +317,7 @@ impl w::Host for Host {
 
 impl w::HostRfcomm for Host {
     fn open(&mut self, device: String, service: String) -> Result<Resource<Rfcomm>, types::Error> {
-        let to = (device.clone(), service.to_ascii_lowercase());
+        let to = (device.clone(), uuid(&service)?);
         let link = self.link(device, LinkKind::Rfcomm { service: to.1.clone() }, |p, id| p.rfcomm(id, to.0, to.1))?;
         self.table.push(Rfcomm(link)).map_err(|e| error(types::ErrorKind::Other, e.to_string()))
     }
@@ -341,17 +361,17 @@ impl w::HostGatt for Host {
 
     fn read(&mut self, g: Resource<Gatt>, service: String, characteristic: String) -> Result<Vec<u8>, types::Error> {
         let id = self.gatt_id(&g)?;
-        self.platform()?.gatt_read(id, service, characteristic).map_err(failed)
+        self.platform()?.gatt_read(id, uuid(&service)?, uuid(&characteristic)?).map_err(failed)
     }
 
     fn write(&mut self, g: Resource<Gatt>, service: String, characteristic: String, bytes: Vec<u8>, with_response: bool) -> Result<(), types::Error> {
         let id = self.gatt_id(&g)?;
-        self.platform()?.gatt_write(id, service, characteristic, bytes, with_response).map_err(failed)
+        self.platform()?.gatt_write(id, uuid(&service)?, uuid(&characteristic)?, bytes, with_response).map_err(failed)
     }
 
     fn notify(&mut self, g: Resource<Gatt>, service: String, characteristic: String, on: bool) -> Result<(), types::Error> {
         let id = self.gatt_id(&g)?;
-        self.platform()?.gatt_notify(id, service, characteristic, on).map_err(failed)
+        self.platform()?.gatt_notify(id, uuid(&service)?, uuid(&characteristic)?, on).map_err(failed)
     }
 
     fn drop(&mut self, g: Resource<Gatt>) -> wasmtime::Result<()> {
@@ -363,6 +383,14 @@ impl w::HostGatt for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_uuid_reaches_the_platform() {
+        assert_eq!(uuid("956C7B26-d49a-4ba8-b03f-b17d393cb6e2").unwrap(), "956c7b26-d49a-4ba8-b03f-b17d393cb6e2");
+        for bad in ["", "180f", "956c7b26-d49a-4ba8-b03f-b17d393cb6e", "956c7b26xd49a-4ba8-b03f-b17d393cb6e2", "956c7b26-d49a-4ba8-b03f-b17d393cb6eg", "956c7b26-d49a-4ba8-b03f-b17d393cb6e2 "] {
+            assert_eq!(uuid(bad).map_err(|e| e.kind), Err(types::ErrorKind::Parse), "{bad:?}");
+        }
+    }
 
     #[test]
     fn an_rfcomm_read_takes_what_came_and_ends_once_lost() {

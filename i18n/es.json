@@ -95,6 +95,10 @@
       "one": "%1$d artista",
       "other": "%1$d artistas"
     },
+    "settings_covers_failed": {
+      "one": "No se pudo guardar %1$d portada",
+      "other": "No se pudieron guardar %1$d portadas"
+    },
     "settings_lyrics_sources_on": {
       "one": "%1$d activada",
       "other": "%1$d activadas"

@@ -95,6 +95,10 @@
       "one": "%1$d artist",
       "other": "%1$d artists"
     },
+    "settings_covers_failed": {
+      "one": "%1$d album cover couldn't be saved",
+      "other": "%1$d album covers couldn't be saved"
+    },
     "settings_lyrics_sources_on": {
       "one": "%1$d on",
       "other": "%1$d on"

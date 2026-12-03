@@ -338,6 +338,22 @@
       <string>%1$d artistas</string>
     </dict>
   </dict>
+  <key>settings_covers_failed</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>No se pudo guardar %1$d portada</string>
+      <key>other</key>
+      <string>No se pudieron guardar %1$d portadas</string>
+    </dict>
+  </dict>
   <key>settings_lyrics_sources_on</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

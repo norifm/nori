@@ -19,7 +19,7 @@ pub(crate) static CLASS: Class = Class {
 };
 
 extern "system" fn shuffle_shown(s: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         kept::<Session>(s).shuffle_shown() as jboolean
     })
 }
@@ -50,14 +50,14 @@ extern "system" fn order(env: JNIEnv, _: JClass, s: jlong, out: JIntArray) -> ji
 
 /// Queue revision: unchanged means no need to copy the queue again.
 extern "system" fn rev(s: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(-1, || {
         kept::<Session>(s).rev() as jlong
     })
 }
 
 /// Changes whenever a new queue is set (`Session::origin_gen`).
 extern "system" fn origin(s: jlong) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(-1, || {
         kept::<Session>(s).origin_gen() as jint
     })
 }

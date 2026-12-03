@@ -422,6 +422,26 @@
       <string>%1$d wykonawców</string>
     </dict>
   </dict>
+  <key>settings_covers_failed</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>Nie udało się zapisać %1$d okładki</string>
+      <key>few</key>
+      <string>Nie udało się zapisać %1$d okładek</string>
+      <key>many</key>
+      <string>Nie udało się zapisać %1$d okładek</string>
+      <key>other</key>
+      <string>Nie udało się zapisać %1$d okładek</string>
+    </dict>
+  </dict>
   <key>settings_lyrics_sources_on</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>

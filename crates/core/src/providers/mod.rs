@@ -995,6 +995,7 @@ impl Client {
             total.albums += s.albums;
             total.songs += s.songs;
             total.skipped_files += s.skipped_files;
+            total.pictures_failed += s.pictures_failed;
         };
         let own_rules = self.core.rules();
         if own_rules.indexed || own_rules.rescans {

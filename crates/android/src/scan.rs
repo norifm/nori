@@ -14,7 +14,7 @@ pub(crate) static CLASS: Class = Class {
 /// The text of the QR code in direct buffer `luma` (`width` × `height`, rows `stride` bytes apart); null
 /// when it shows none.
 extern "system" fn read(env: JNIEnv, _: JClass, luma: JByteBuffer, width: jint, height: jint, stride: jint) -> jstring {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(std::ptr::null_mut(), || {
         let (Ok(address), Ok(capacity)) = (env.get_direct_buffer_address(&luma), env.get_direct_buffer_capacity(&luma)) else { return std::ptr::null_mut() };
         if address.is_null() {
             return std::ptr::null_mut();

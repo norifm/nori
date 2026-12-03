@@ -11,7 +11,7 @@ pub(crate) static CLASS: Class = Class { name: c"dev/nori/music/NativeViewJni", 
 
 /// The address of direct buffer `buffer`; 0 if it is not one.
 extern "system" fn address(env: JNIEnv, _: JClass, buffer: JByteBuffer) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         env.get_direct_buffer_address(&buffer).map_or(0, |p| p as jlong)
     })
 }

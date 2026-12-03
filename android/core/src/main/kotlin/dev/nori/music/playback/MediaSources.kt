@@ -42,8 +42,8 @@ internal object StreamCacheJni {
     @JvmStatic external fun seed(h: Long, keys: Array<String>)
     /** The next key to drop, forgotten by the core as it is handed out; null when there is none. */
     @JvmStatic @FastNative external fun next(h: Long): String?
-    /** A song's streamed copies, forgotten by the core as they are handed out. */
-    @JvmStatic external fun copies(h: Long, source: String?, id: String): Array<String>
+    /** A song's streamed copies, forgotten by the core as they are handed out; null when they could not be handed over. */
+    @JvmStatic external fun copies(h: Long, source: String?, id: String): Array<String>?
     @JvmStatic @CriticalNative external fun clear(h: Long)
 }
 
@@ -106,8 +106,8 @@ class ResizableEvictor(
         StreamCacheJni.seed(order, cache.keys.toTypedArray())
     }
 
-    /** A song's streamed copies, forgotten as they are handed out. */
-    fun copies(id: ItemKey): Array<String> = StreamCacheJni.copies(order, id.source, id.id)
+    /** A song's streamed copies, forgotten as they are handed out; none when the core could not say (they go as the cache fills). */
+    fun copies(id: ItemKey): Array<String> = StreamCacheJni.copies(order, id.source, id.id) ?: emptyArray()
 
     /** The core forgets every key: the cache was emptied, and whatever it still holds is told again. */
     fun forget() {

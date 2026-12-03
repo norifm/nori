@@ -44,7 +44,6 @@ pub(crate) static LYRICS: Class = Class {
         native!(c"shownMs", c"(J)J", lyrics_shown_ms),
         native!(c"tap", c"(JI)J", lyrics_tap),
         native!(c"land", c"(JI)V", lyrics_land),
-        native!(c"nudge", c"(JI)J", lyrics_nudge),
         native!(c"strength", c"(ZII)F", lyrics_strength),
         native!(c"matchingLine", c"([JI[JZ)I", lyrics_matching_line),
     ],
@@ -237,7 +236,7 @@ extern "system" fn accented(env: JNIEnv, _: JClass, table: JIntArray, light: jin
 /// `wash`, when not null, is a mutable ARGB_8888 copy of the cover's wash, dyed in place. Returns 0
 /// nothing written, 1 the look, 2 the look and the wash.
 extern "system" fn dyed(env: JNIEnv, _: JClass, table: JIntArray, palettes: JIntArray, dark: jboolean, out: JIntArray, wash: JObject) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let (mut t, mut p) = ([0i32; dress::LEN], [0i32; 10]);
         if env.get_int_array_region(&table, 0, &mut t).is_err() || env.get_int_array_region(&palettes, 0, &mut p).is_err() {
             return 0;
@@ -277,7 +276,7 @@ extern "system" fn dyed(env: JNIEnv, _: JClass, table: JIntArray, palettes: JInt
 
 /// [`nori_core::stage::seek_times`] per scrub frame, packed `at_s << 32 | left_s`.
 extern "system" fn seek_times(dragging: jboolean, drag: jfloat, held_ms: jlong, position_ms: jlong, duration_ms: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let t = nori_core::stage::seek_times(dragging != 0, drag, held_ms, position_ms, duration_ms);
         ((t.at_s.clamp(0, u32::MAX as i64)) << 32) | t.left_s.clamp(0, u32::MAX as i64)
     })
@@ -285,7 +284,7 @@ extern "system" fn seek_times(dragging: jboolean, drag: jfloat, held_ms: jlong, 
 
 /// [`nori_look::eink::EinkSeek`], packed `blocks << 56 | filled << 48 | minutes << 32 | next_ms`.
 extern "system" fn eink_seek(position_ms: jlong, duration_ms: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let s = nori_look::eink::EinkSeek::at(position_ms, duration_ms);
         ((s.blocks as i64) << 56) | ((s.filled as i64) << 48) | ((s.minutes.min(0xFFFF) as i64) << 32) | s.next_ms.clamp(0, u32::MAX as i64)
     })
@@ -293,7 +292,7 @@ extern "system" fn eink_seek(position_ms: jlong, duration_ms: jlong) -> jlong {
 
 /// `stage::transport_glyph` as its `TransportGlyph` ordinal.
 extern "system" fn transport_glyph(playing: jboolean, buffering: jboolean, waited: jboolean) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         use nori_core::stage::TransportGlyph;
         match nori_core::stage::transport_glyph(playing != 0, buffering != 0, waited != 0) {
             TransportGlyph::Play => 0,
@@ -305,14 +304,14 @@ extern "system" fn transport_glyph(playing: jboolean, buffering: jboolean, waite
 
 /// `pages::hero_buttons`, packed by `HeroButtons::pack`.
 extern "system" fn hero_buttons(here: jboolean, shuffle: jboolean, playing: jboolean, buffering: jboolean, can_play: jboolean, can_shuffle: jboolean) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         nori_core::pages::hero_buttons(here != 0, shuffle != 0, playing != 0, buffering != 0, can_play != 0, can_shuffle != 0).pack()
     })
 }
 
-/// `nori_look::motion::seek_step`, packed `bar bits << 32 | wait`.
+/// `nori_look::motion::seek_step`, packed `bar bits << 32 | wait`; failed, the bar settled at `target`.
 extern "system" fn seek_step(bar: jfloat, target: jfloat, dt_s: jfloat, width_px: jfloat, speed: jfloat) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(((target.to_bits() as i64) << 32) | (-1i32 as u32 as i64), || {
         let (b, wait) = nori_look::motion::seek_step(bar, target, dt_s, width_px, speed);
         ((b.to_bits() as i64) << 32) | (wait as u32 as i64)
     })
@@ -356,7 +355,7 @@ fn pack_times((at, left): (i64, i64)) -> jlong {
 
 /// A pace showing into `view` (a `NativeView` address of 24 bytes); `reduced` for reduced motion.
 extern "system" fn seek_pace_new(view: jlong, reduced: jboolean) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let p = Pace { pace: if reduced != 0 { SeekPace::reduced() } else { SeekPace::new() }, view };
         p.show();
         Box::into_raw(Box::new(p)) as jlong
@@ -409,14 +408,14 @@ fn clock<'a>(h: jlong) -> Option<&'a LyricClock> {
 
 /// `nori_look::lyrics::line_strength`.
 extern "system" fn lyrics_strength(synced: jboolean, line: jint, active: jint) -> jfloat {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(1.0, || {
         nori_look::lyrics::line_strength(synced != 0, line, active)
     })
 }
 
 /// `nori_look::lyrics::matching_line`; both lyrics as their line start times.
 extern "system" fn lyrics_matching_line(env: JNIEnv, _: JClass, old: JLongArray, at: jint, next: JLongArray, timed: jboolean) -> jint {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         let read = |a: &JLongArray| -> Vec<i64> {
             let n = env.get_array_length(a).unwrap_or(0).max(0) as usize;
             let mut v = vec![0i64; n];
@@ -438,7 +437,7 @@ extern "system" fn lyrics_destroy(h: jlong) {
 
 /// Whether the lyrics have word timing.
 extern "system" fn lyrics_sweeps(h: jlong) -> jboolean {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         clock(h).is_some_and(|c| c.timing().sweeps()) as jboolean
     })
 }
@@ -454,7 +453,7 @@ struct LyricsShown {
 
 /// Also leaves [`LyricsShown`] in `view` (a `NativeView` address of 16 bytes).
 extern "system" fn lyrics_at(h: jlong, position_ms: jlong, sweep: jboolean, lively: jboolean, force: jboolean, view: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         clock(h).map_or(0, |c| {
             let step = c.advance(position_ms, sweep != 0, lively != 0, force != 0).pack();
             // SAFETY: `view` is LyricsClock.kt's buffer, kept with the clock and written only here, on its thread.
@@ -466,22 +465,22 @@ extern "system" fn lyrics_at(h: jlong, position_ms: jlong, sweep: jboolean, live
 
 /// The displayed time, for Kotlin's word animations.
 extern "system" fn lyrics_shown_ms(h: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         clock(h).map_or(0, |c| c.shown_ms())
     })
 }
 
 /// The displayed frame, packed by `Frame::pack`.
 extern "system" fn lyrics_shown(h: jlong) -> jlong {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(0, || {
         clock(h).map_or(0, |c| c.shown().pack())
     })
 }
 
-/// A tap on `line`: shows it; returns the position to seek to.
+/// A tap on `line`: shows it; returns the position to seek to, -1 for none.
 extern "system" fn lyrics_tap(h: jlong, line: jint) -> jlong {
-    nori_core::door::door(|| {
-        clock(h).map_or(0, |c| c.tap(line.max(0) as usize))
+    nori_core::door::door_or(-1, || {
+        clock(h).map_or(-1, |c| c.tap(line.max(0) as usize))
     })
 }
 
@@ -491,13 +490,6 @@ extern "system" fn lyrics_land(h: jlong, line: jint) {
         if let (Some(c), Ok(line)) = (clock(h), usize::try_from(line)) {
             c.land(line);
         }
-    })
-}
-
-/// Timing nudge: sooner (> 0), later (< 0) or reset (0); returns the nudge in ms.
-extern "system" fn lyrics_nudge(h: jlong, dir: jint) -> jlong {
-    nori_core::door::door(|| {
-        clock(h).map_or(0, |c| c.nudge(dir))
     })
 }
 
