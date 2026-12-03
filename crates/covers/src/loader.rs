@@ -612,15 +612,40 @@ impl Worker {
     }
 }
 
-/// Decrements the worker counts (for generation `.1`) however the thread exits.
-struct Leaving<'a, P: Paint>(&'a Inner<P>, u64);
+/// A worker's place in the counts (of its `generation`): given back under the lock where it decides to
+/// leave ([`Leaving::leave`]), else as it unwinds.
+struct Leaving<'a, P: Paint> {
+    inner: &'a Inner<P>,
+    generation: u64,
+    left: bool,
+}
+
+impl<P: Paint> Leaving<'_, P> {
+    /// Takes the worker out of the counts: a cover queued from now on hires another. If the rest all wait,
+    /// one looks again to wait on the idle timer, or, all of an older generation, every one leaves.
+    fn leave(&mut self, jobs: &mut Jobs<P::Picture>) {
+        jobs.workers -= 1;
+        if jobs.generation == self.generation {
+            jobs.current -= 1;
+        }
+        self.left = true;
+        if jobs.idle > 0 && jobs.idle == jobs.workers {
+            if jobs.current == 0 {
+                self.inner.work.notify_all();
+            } else {
+                self.inner.work.notify_one();
+            }
+        }
+    }
+}
 
 impl<P: Paint> Drop for Leaving<'_, P> {
     fn drop(&mut self) {
-        let mut jobs = self.0.jobs.lock();
-        jobs.workers -= 1;
-        if jobs.generation == self.1 {
-            jobs.current -= 1;
+        #[cfg(test)]
+        self.inner.test.at(tests::Point::Leaving);
+        if !self.left {
+            let inner = self.inner;
+            self.leave(&mut inner.jobs.lock());
         }
     }
 }
@@ -693,7 +718,7 @@ impl<P: Paint> Inner<P> {
     }
 
     fn work(self: Arc<Self>, generation: u64) {
-        let _leaving = Leaving(&self, generation);
+        let mut leaving = Leaving { inner: &self, generation, left: false };
         let mut w = Worker::new();
         let mut returning = false;
         loop {
@@ -704,6 +729,7 @@ impl<P: Paint> Inner<P> {
                 }
                 loop {
                     if jobs.pool == Pool::Closed {
+                        leaving.leave(&mut jobs);
                         return;
                     }
                     // A worker from an old generation leaves the queue to newer ones, taking it only if
@@ -712,6 +738,7 @@ impl<P: Paint> Inner<P> {
                         if !jobs.queue.is_empty() {
                             self.work.notify_one();
                         }
+                        leaving.leave(&mut jobs);
                         return;
                     }
                     if let Some(job) = jobs.queue.pop() {
@@ -729,9 +756,12 @@ impl<P: Paint> Inner<P> {
                         continue;
                     }
                     if jobs.generation != generation || jobs.pool == Pool::Hidden {
+                        leaving.leave(&mut jobs);
                         return;
                     }
                     jobs.idle += 1;
+                    #[cfg(test)]
+                    self.test.at(tests::Point::Waiting);
                     // The last idle worker waits `idle` at most, then rests the loader.
                     let timed_out = if jobs.idle == jobs.workers {
                         self.wait_idle(&mut jobs)
@@ -742,8 +772,8 @@ impl<P: Paint> Inner<P> {
                     jobs.idle -= 1;
                     if timed_out && jobs.idle + 1 == jobs.workers && jobs.queue.is_empty() && jobs.generation == generation {
                         jobs.retire();
+                        leaving.leave(&mut jobs);
                         drop(jobs);
-                        self.work.notify_all();
                         self.paint.rest();
                         return;
                     }
