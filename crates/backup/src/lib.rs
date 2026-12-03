@@ -1,5 +1,5 @@
-//! A backup: nori's settings (the server profiles and their passwords among them), the saved sound
-//! profiles, the favorites kept on this device and the installed plugins (their order, being on and
+//! A backup: nori's settings (the server profiles and their passwords among them, and their client
+//! certificates' files), the saved sound profiles, the favorites kept on this device and the installed plugins (their order, being on and
 //! held, their stores with their rows, overrides and secrets), in one file sealed with a password the
 //! user sets as it is made (seal.rs). Restoring puts the settings back, the profiles and favorites here
 //! kept beside the backup's, and reinstalls the plugins from their repos.
@@ -12,7 +12,7 @@ use nori_db::favorites::Favorite;
 use nori_db::ItemKind;
 use nori_model::{alog, SoundProfile, Starrable};
 use nori_plugins::{KeptPlugins, PluginRestored, Plugins};
-use nori_settings::settings::{same_profile, SavedServer, SettingChange};
+use nori_settings::settings::{restored_profile, SavedServer, SettingChange};
 use nori_settings::settings_store::{backed_prefs, Settings};
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,9 @@ struct Contents {
     /// Every profile's favorites kept on this device (a provider's account couldn't keep them).
     #[serde(default)]
     favorites: Vec<KeptFavorite>,
+    /// The profiles' client certificate files, each by its name.
+    #[serde(default)]
+    certificates: Vec<(String, Vec<u8>)>,
 }
 
 /// A favorite kept on this device, as a backup holds it.
@@ -88,12 +91,11 @@ fn favorites(settings: &Settings) -> Result<Vec<KeptFavorite>, BackupError> {
     Ok(every.into_iter().filter_map(|(profile, f)| KeptFavorite::of(profile, f)).collect())
 }
 
-/// Keeps a backup's favorites beside those here, each under the profile it is restored as: a backup's
-/// profile that is one here (`same_profile`) is that one.
+/// Keeps a backup's favorites beside those here, each under the profile it is restored as
+/// ([`restored_profile`]).
 fn restore_favorites(settings: &Settings, kept: &[KeptFavorite], backed: &[SavedServer], here: &[SavedServer]) -> Result<(), BackupError> {
     let Some(db) = settings.app_db() else { return Ok(()) };
-    let profile_here = |id: &str| backed.iter().find(|b| b.id == id).and_then(|b| here.iter().find(|h| same_profile(h, b))).map_or(id.to_string(), |h| h.id.clone());
-    let rows: Vec<(String, Favorite)> = kept.iter().map(|k| (profile_here(&k.profile), k.favorite())).collect();
+    let rows: Vec<(String, Favorite)> = kept.iter().map(|k| (restored_profile(here, backed, &k.profile), k.favorite())).collect();
     let restored = nori_db::favorites::restore(&mut db.lock(), &rows);
     restored.map_err(|e| database(e.into()))
 }
@@ -131,7 +133,9 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
     if password.is_empty() {
         return Err(BackupError::NoPassword);
     }
-    let contents = Contents { settings: settings.backed_up(), sound_profiles: settings.sound_profiles().map_err(database)?, plugins: plugins.kept(), favorites: favorites(settings)? };
+    let servers = settings.prefs(|p| p.servers.clone());
+    let certificates = settings.data_dir().map(|dir| nori_cert::client_cert_files(&dir, &servers)).unwrap_or_default();
+    let contents = Contents { settings: settings.backed_up(), sound_profiles: settings.sound_profiles().map_err(database)?, plugins: plugins.kept(), favorites: favorites(settings)?, certificates };
     seal::seal(&serde_json::to_vec(&contents).expect("JSON values serialize"), password, cost)
 }
 
@@ -141,6 +145,14 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
 pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], password: &str) -> Result<Restored, BackupError> {
     let contents: Contents = serde_json::from_slice(&seal::open(file, password)?).map_err(|_| BackupError::Damaged)?;
     settings.keep_sound_profiles(&contents.sound_profiles).map_err(database)?;
+    // Before the profiles that use them open.
+    if let Some(dir) = settings.data_dir() {
+        for (name, p12) in &contents.certificates {
+            if let Err(e) = nori_cert::keep_client_cert_file(&dir, name, p12) {
+                alog::info(&format!("backup: client certificate {name}: {e}"));
+            }
+        }
+    }
     let backed = backed_prefs(&contents.settings).servers;
     let change = settings.restore(&contents.settings);
     let warning = restore_favorites(settings, &contents.favorites, &backed, &change.prefs.servers).err().map(|_| RestoreWarning::Favorites);

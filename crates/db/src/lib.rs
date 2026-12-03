@@ -66,7 +66,6 @@ CREATE TABLE IF NOT EXISTS local_files(rowid INTEGER PRIMARY KEY, server TEXT NO
 CREATE TABLE IF NOT EXISTS mixed_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, changed_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mixed_playlist_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, at INTEGER NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, playlist, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS scrobbles_waiting(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, account TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL, track INTEGER NOT NULL, at_ms INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS local_sealed(server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY(server, kind, id)) WITHOUT ROWID;
 ";
 
 /// The profile's other sources, whose rows it reads with its own ([`IN_PROFILE`]), and whether each
@@ -130,7 +129,7 @@ const SERVER_TABLES: [&str; 23] = [
 
 /// Opens the database for `server`'s rows (in memory for an empty `path`).
 pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
-    let c = connect(path)?;
+    let mut c = connect(path)?;
     let sid = server.to_string();
     c.create_scalar_function("sid", 0, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, move |_| {
         Ok(sid.clone())
@@ -149,10 +148,11 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     c.execute_batch(items::DOWNLOADS)?;
     add_metadata_columns(&c)?;
     add_download_names(&c)?;
-    let seals_kept = has_table(&c, "local_sealed")?;
     c.execute_batch(SCHEMA)?;
-    if !seals_kept {
-        keep_local_seals(&c)?;
+    if !has_table(&c, "local_sealed")? {
+        let tx = c.transaction()?;
+        keep_local_seals(&tx)?;
+        tx.commit()?;
     }
     c.execute_batch(SOURCES)?;
     c.execute_batch(favorites::TABLE)?;
@@ -217,10 +217,14 @@ pub(crate) fn has_table(c: &Connection, name: &str) -> rusqlite::Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [name], |r| r.get(0))
 }
 
-/// The seals of local profiles from before `local_sealed` (1.2.1), which the index alone held: a local
-/// profile is one that keeps files.
+/// Makes `local_sealed` with the seals of local profiles from before it (1.2.1), which the index alone
+/// held: a local profile is one that keeps files. The table is made only here, with its rows, in the
+/// caller's transaction: that it exists says they were kept.
 pub(crate) fn keep_local_seals(c: &Connection) -> rusqlite::Result<()> {
-    c.execute("INSERT OR IGNORE INTO local_sealed(server, kind, id) SELECT server, kind, id FROM items WHERE starred=1 AND server IN (SELECT server FROM local_files)", []).map(drop)
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS local_sealed(server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY(server, kind, id)) WITHOUT ROWID;
+         INSERT OR IGNORE INTO local_sealed(server, kind, id) SELECT server, kind, id FROM items WHERE starred=1 AND server IN (SELECT server FROM local_files);",
+    )
 }
 
 /// Deletes this server's obsolete LRC lyrics cache (`lrclib2|` keys), via an index range scan.

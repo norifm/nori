@@ -1478,11 +1478,16 @@ impl Held {
         Ok(held)
     }
 
-    /// Takes in the rows of `source` (None: the profile's own), each keyed as the profile keys it.
+    /// Takes in the rows of `source` (None: the profile's own), each keyed as the profile keys it. A row
+    /// whose values are not its columns' kinds (a damaged file SQLite still reads) is left out.
     fn read(&mut self, c: &Connection, source: Option<&str>) -> nori_model::Result<()> {
         let mut st = c.prepare("SELECT id, done, named FROM downloads WHERE server=coalesce(?1, sid())")?;
         let rows = st.query_map([source], |r| Ok((ItemKey { source: source.map(str::to_string), id: r.get(0)? }, Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?) })))?;
-        for (id, row) in rows.collect::<rusqlite::Result<Vec<(ItemKey, Row)>>>()? {
+        let (rows, unread): (Vec<_>, Vec<_>) = rows.partition(rusqlite::Result::is_ok);
+        if !unread.is_empty() {
+            alog::info(&format!("downloads: {} rows don't read, left out", unread.len()));
+        }
+        for (id, row) in rows.into_iter().flatten() {
             if self.ids.insert(id, row).is_none() {
                 self.done += row.done as u32;
             }

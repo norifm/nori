@@ -190,7 +190,7 @@ fn a_restore_puts_back_what_it_finds() {
     kept.plugins.push(KeptPlugin { repo: None, ..kept.plugins[0].clone() });
     kept.plugins.last_mut().unwrap().id = "fm.nori.sideloaded".into();
     kept.plugins.push(KeptPlugin { id: "fm.nori.dropped".into(), ..kept.plugins[1].clone() });
-    let contents = Contents { settings: a.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new() };
+    let contents = Contents { settings: a.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new(), certificates: Vec::new() };
     let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
 
     let b = Device::new("backup-found");
@@ -210,7 +210,7 @@ fn a_restore_keeps_the_repo_failure() {
         plugins: vec![KeptPlugin { id: FIXTURE.into(), version: "0.1.0".into(), repo: Some(REPO.into()), enabled: true, held: false, key: None, store: Default::default() }],
         repos: device.plugins.kept().repos,
     };
-    let contents = Contents { settings: device.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new() };
+    let contents = Contents { settings: device.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new(), certificates: Vec::new() };
     let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
     use nori_plugins::RepoProblem;
     for (status, problem) in [
@@ -250,6 +250,43 @@ fn a_profile_here_stays_in_use() {
     assert_eq!((r.settings.prefs.servers, r.settings.prefs.active_server_id.as_str(), r.settings.server), (vec![mine], "h1", false));
     assert_eq!(r.settings.prefs.crossfade_sec, 4);
     assert!(r.plugins.iter().all(|p| matches!(p.outcome, PluginReturn::Unavailable { .. })), "its repo lists nothing now");
+}
+
+/// A backup's group, and a playlist pinned from its member, restored where the member's account is
+/// signed in to already under another id: the group holds that profile, and the pin names it.
+#[test]
+fn a_restored_group_holds_the_profile_here() {
+    let a = Device::new("backup-group");
+    let member = SavedServer { id: "s1".into(), url: "https://music.example".into(), user: "me".into(), ..SavedServer::default() };
+    let group = SavedServer { id: "g1".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["s1".into()], ..SavedServer::default() };
+    let pin = |source: &str| nori_model::ItemKey { source: Some(source.into()), id: "p1".into() };
+    a.settings.put(StoredPrefs { servers: vec![member, group], active_server_id: "g1".into(), pinned_playlists: vec![pin("s1")], ..StoredPrefs::default() });
+    let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
+
+    let b = Device::new("backup-group-here");
+    b.serve(&[]);
+    let mine = SavedServer { id: "h1".into(), url: "https://music.example".into(), user: "me".into(), ..SavedServer::default() };
+    b.settings.put(StoredPrefs { servers: vec![mine], active_server_id: "h1".into(), ..StoredPrefs::default() });
+    let prefs = b.restore(&file, "pw").unwrap().settings.prefs;
+    let groups: Vec<(&str, &[String])> = prefs.servers.iter().filter(|s| s.is_group()).map(|s| (s.id.as_str(), s.members.as_slice())).collect();
+    assert_eq!(groups, [("g1", &["h1".to_string()][..])]);
+    assert_eq!(prefs.pinned_playlists, [pin("h1")]);
+}
+
+/// A profile's client certificate comes back with it: the backup holds its file.
+#[test]
+fn a_client_certificate_comes_back() {
+    let a = Device::new("backup-cert");
+    let server = SavedServer { id: "s1".into(), url: "https://music.example".into(), client_cert: "s1-0a.p12".into(), client_cert_password: "pw".into(), ..SavedServer::default() };
+    a.settings.put(StoredPrefs { servers: vec![server], active_server_id: "s1".into(), ..StoredPrefs::default() });
+    std::fs::create_dir_all(a._dir.join("certs")).unwrap();
+    std::fs::write(a._dir.join("certs/s1-0a.p12"), b"the p12").unwrap();
+    let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
+
+    let b = Device::new("backup-cert-here");
+    b.serve(&[]);
+    b.restore(&file, "pw").unwrap();
+    assert_eq!(std::fs::read(b._dir.join("certs/s1-0a.p12")).unwrap(), b"the p12");
 }
 
 #[test]
@@ -297,7 +334,7 @@ fn favorites_kept_here_come_back() {
 #[test]
 fn a_backup_without_favorites_restores() {
     let a = set_up();
-    let mut contents = serde_json::to_value(Contents { settings: a.settings.backed_up(), sound_profiles: Vec::new(), plugins: KeptPlugins::default(), favorites: Vec::new() }).unwrap();
+    let mut contents = serde_json::to_value(Contents { settings: a.settings.backed_up(), sound_profiles: Vec::new(), plugins: KeptPlugins::default(), favorites: Vec::new(), certificates: Vec::new() }).unwrap();
     contents.as_object_mut().unwrap().remove("favorites");
     let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
     let b = Device::new("backup-before-favorites");

@@ -11,11 +11,12 @@ name = "nori_backup"
 
 [features]
 # The uniffi exports the Android app's Kotlin bindings are generated from.
-ffi = ["dep:uniffi", "nori-model/ffi", "nori-settings/ffi", "nori-plugins/ffi"]
+ffi = ["dep:uniffi", "nori-model/ffi", "nori-settings/ffi", "nori-plugins/ffi", "nori-cert/ffi"]
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
 nori-model = { path = "../model" }
+nori-cert = { path = "../cert" }
 nori-settings = { path = "../settings" }
 # The favorites kept on this device, every profile's.
 nori-db = { path = "../db" }

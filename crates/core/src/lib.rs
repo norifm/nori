@@ -416,7 +416,8 @@ impl Core {
     pub fn downloads(&self, done: bool) -> Result<Vec<Song>> {
         let c = self.db.lock();
         let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", db::in_profile!(), " AND done=?1 ORDER BY ts DESC"), db::items::SONG))?;
-        let songs = st.query_map([done], |r| db::items::song(r, 0))?.collect::<rusqlite::Result<_>>()?;
+        // A row that doesn't read (a damaged file SQLite still reads) is left out, as the profile opens.
+        let songs = st.query_map([done], |r| db::items::song(r, 0))?.filter_map(|s| s.ok()).collect();
         Ok(songs)
     }
 

@@ -63,7 +63,7 @@ impl Core {
             let c = self.db.lock();
             let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", crate::db::in_profile!(), " AND done=1 AND album_id=?1 AND nullif(server, sid()) IS ?2 ORDER BY ts DESC"), crate::db::items::SONG))?;
             let rows = st.query_map(rusqlite::params![id, source], |r| crate::db::items::song(r, 0))?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
+            rows.filter_map(|s| s.ok()).collect::<Vec<_>>()
         };
         Ok(crate::library::downloaded_album(songs))
     }

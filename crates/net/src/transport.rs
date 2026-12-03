@@ -348,8 +348,9 @@ impl From<TransportError> for NetError {
     }
 }
 
-/// One GET through the platform. An error status still returns its body when it is a Subsonic answer
-/// (octo-fiesta sends auth failures as 401 with a Subsonic error body); otherwise it is [`NetError::Http`].
+/// One GET through the platform. An error status still returns its body when it is a Subsonic answer nori
+/// reads (octo-fiesta sends auth failures as 401 with a Subsonic error body); otherwise it is
+/// [`NetError::Http`].
 pub async fn get(transport: &dyn Transport, url: String, timeout_ms: u32) -> Result<Vec<u8>, NetError> {
     subsonic_answer(transport.get(url, timeout_ms).await?)
 }
@@ -366,10 +367,11 @@ fn subsonic_answer(r: TransportResponse) -> Result<Vec<u8>, NetError> {
     Ok(r.body)
 }
 
-/// Whether a body looks like a Subsonic answer (JSON, or XML naming `subsonic-response`).
+/// Whether a body looks like a Subsonic answer nori reads: JSON naming `subsonic-response`. An XML one
+/// keeps its status, which says more than a parse error.
 fn subsonic_body(body: &[u8]) -> bool {
     let start = body.iter().position(|b| !b.is_ascii_whitespace()).map_or(&[][..], |i| &body[i..]);
-    matches!(start.first(), Some(b'{' | b'<')) && start.windows(b"subsonic-response".len()).take(512).any(|w| w == b"subsonic-response")
+    start.first() == Some(&b'{') && start.windows(b"subsonic-response".len()).take(512).any(|w| w == b"subsonic-response")
 }
 
 /// Settings the platform builds its HTTP client from.
@@ -570,6 +572,9 @@ mod tests {
         }
         let response = TransportResponse { status: 429, body: br#"{"error":"slow down"}"#.to_vec(), headers: vec![] };
         assert!(matches!(subsonic_answer(response), Err(NetError::Http { status: 429 })));
+        // A Subsonic answer nori doesn't read (XML) keeps its status.
+        let response = TransportResponse { status: 403, body: br#"<?xml version="1.0"?><subsonic-response status="failed"><error code="50"/></subsonic-response>"#.to_vec(), headers: vec![] };
+        assert!(matches!(subsonic_answer(response), Err(NetError::Http { status: 403 })));
     }
 
     /// A profile's certificate exceptions reach its addresses' host names on any port, and no other host.
@@ -654,7 +659,7 @@ mod tests {
 
         // Subsonic body detection.
         assert!(subsonic_body(br#"  {"subsonic-response":{"status":"failed"}}"#));
-        assert!(subsonic_body(br#"<?xml version="1.0"?><subsonic-response status="failed"/>"#));
+        assert!(!subsonic_body(br#"<?xml version="1.0"?><subsonic-response status="failed"/>"#));
         assert!(!subsonic_body(b"<html><body>error code: 522</body></html>"));
         assert!(!subsonic_body(b""));
 

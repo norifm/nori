@@ -2538,14 +2538,26 @@ pub fn group_member_placed(mut group: SavedServer, id: String, to: u32) -> Saved
 }
 
 /// The profiles once a backup's are restored: the backup's first, then those here, which stay as they
-/// are when the backup has one with the same id, or the same address and user. The profile in use
-/// stays in use; with none, the backup's is.
+/// are when the backup has one with the same id, or the same address and user. A group of the backup's
+/// holds its members as they are here ([`restored_profile`]). The profile in use stays in use; with
+/// none, the backup's is.
 pub fn servers_restored(here: ServerList, backed: ServerList) -> ServerList {
-    let in_use = backed.servers.iter().find(|s| s.id == backed.active_server_id).map(|b| here.servers.iter().find(|h| same_profile(h, b)).unwrap_or(b).id.clone());
+    let in_use = backed.servers.iter().any(|s| s.id == backed.active_server_id).then(|| restored_profile(&here.servers, &backed.servers, &backed.active_server_id));
     let active_server_id = if here.active_server_id.is_empty() { in_use.unwrap_or_default() } else { here.active_server_id };
-    let mut servers: Vec<SavedServer> = backed.servers.into_iter().filter(|b| !here.servers.iter().any(|h| same_profile(h, b))).collect();
+    let mut servers: Vec<SavedServer> = backed
+        .servers
+        .iter()
+        .filter(|b| !here.servers.iter().any(|h| same_profile(h, b)))
+        .map(|b| SavedServer { members: b.members.iter().map(|m| restored_profile(&here.servers, &backed.servers, m)).collect(), ..b.clone() })
+        .collect();
     servers.extend(here.servers);
     ServerList { servers, active_server_id }
+}
+
+/// The id a backup's profile `id` has once restored beside the profiles `here`: that of the one here
+/// that is it ([`same_profile`]), else its own.
+pub fn restored_profile(here: &[SavedServer], backed: &[SavedServer], id: &str) -> String {
+    backed.iter().find(|b| b.id == id).and_then(|b| here.iter().find(|h| same_profile(h, b))).map_or_else(|| id.to_string(), |h| h.id.clone())
 }
 
 /// Whether profiles `a` and `b` are one: the same id, or the same kind, address and user. Profiles
@@ -3166,6 +3178,9 @@ mod tests {
         assert_eq!(l.active_server_id, "h1", "the profile in use stays");
         let none_here = servers_restored(ServerList { servers: vec![], active_server_id: String::new() }, backed.clone());
         assert_eq!((none_here.servers.len(), none_here.active_server_id.as_str()), (2, "b1"), "with none in use, the backup's is");
+        let group = SavedServer { id: "g1".into(), kind: ServerKind::Group, members: vec!["b1".into(), "b2".into()], ..SavedServer::default() };
+        let grouped = servers_restored(here.clone(), ServerList { servers: [backed.servers.clone(), vec![group]].concat(), active_server_id: "g1".into() });
+        assert_eq!(grouped.servers.iter().find(|x| x.id == "g1").unwrap().members, ["h1", "b2"], "a group holds the profile here that is its member");
         let logged_out = servers_restored(ServerList { active_server_id: String::new(), ..here }, backed);
         assert_eq!(logged_out.active_server_id, "h1", "the backup's one in use, as it is here");
         let account = |id: &str| SavedServer { id: id.into(), kind: ServerKind::Plugin { id: "x".into() }, ..SavedServer::default() };

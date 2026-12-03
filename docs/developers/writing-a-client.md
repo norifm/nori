@@ -151,7 +151,7 @@ The options act in these places:
 | API key, legacy authentication | The core's request signing (`ServerConfig`) |
 | Extra headers | The transport, on requests that `ServerHosts::policy` calls the server's |
 | Self-signed certificate | The transport: no certificate check on the server's requests |
-| Client certificate | The transport: the PKCS#12 file at `<data>/certs/<client_cert>`, sent to the server |
+| Client certificate | The transport: the PKCS#12 file at `<data>/certs/<client_cert>`, sent to the server; one the transport can't take is left out, the profile opens without it. A backup holds the file |
 | Wi-Fi only | Android's transport, which refuses the server's requests on a metered network |
 
 Each transport decides again at every hop of a redirect whether a request is the server's. A hop to

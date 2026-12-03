@@ -29,6 +29,9 @@ pub(super) const PLAYLISTS: &str = "local_playlists";
 const OTHERS: &str = "local_others";
 /// The `kv` key of the pictures the platform found for albums ([`Asked`]), by the music file asked of.
 const FOUND: &str = "local_found";
+/// The `kv` key of the highest row a file of the profile was kept as: a song's id is its file's row, so
+/// no row is given again once its file is gone.
+pub(super) const ROWS: &str = "local_rows";
 
 /// The platform's answer for an album's picture, asked of a music file as it was then.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -199,6 +202,7 @@ fn keep(core: &Core, batch: Vec<Kept>) -> Result<()> {
     let now = db::now_ms();
     let mut c = core.db.lock();
     let tx = c.transaction()?;
+    let mut last = last_row(&tx)?;
     for k in batch {
         match k {
             Kept::Moved { row, found, read } => {
@@ -210,21 +214,48 @@ fn keep(core: &Core, batch: Vec<Kept>) -> Result<()> {
             }
             Kept::New { found, read } => {
                 let tags = serde_json::to_string(&read.tags).expect("tags are plain data");
-                tx.prepare_cached("INSERT OR REPLACE INTO local_files(server, path, size, modified, fingerprint, added, tags) VALUES(sid(), ?1, ?2, ?3, ?4, ?5, ?6)")?
-                    .execute(params![found.path, found.size as i64, found.modified_ms, read.fingerprint as i64, now, tags])?;
+                last += 1;
+                tx.prepare_cached("INSERT OR REPLACE INTO local_files(rowid, server, path, size, modified, fingerprint, added, tags) VALUES(?7, sid(), ?1, ?2, ?3, ?4, ?5, ?6)")?
+                    .execute(params![found.path, found.size as i64, found.modified_ms, read.fingerprint as i64, now, tags, last])?;
             }
             Kept::Left { found } => {
-                tx.prepare_cached("INSERT INTO local_files(server, path, size, modified, fingerprint, added, tags) VALUES(sid(), ?1, ?2, ?3, NULL, ?4, NULL)
+                last += 1;
+                tx.prepare_cached("INSERT INTO local_files(rowid, server, path, size, modified, fingerprint, added, tags) VALUES(?5, sid(), ?1, ?2, ?3, NULL, ?4, NULL)
                      ON CONFLICT(server, path) DO UPDATE SET size=?2, modified=?3, fingerprint=NULL, tags=NULL")?
-                    .execute(params![found.path, found.size as i64, found.modified_ms, now])?;
+                    .execute(params![found.path, found.size as i64, found.modified_ms, now, last])?;
             }
             Kept::Dropped { row } => {
                 tx.prepare_cached("DELETE FROM local_files WHERE rowid=?1")?.execute([row])?;
             }
         }
     }
+    db::kv_put(&tx, ROWS, &last.to_string())?;
+    // The index is behind the files until it is made again: a sync stopped before then makes it.
+    tx.execute("DELETE FROM kv WHERE server=sid() AND key=?1", [OTHERS])?;
     tx.commit()?;
     Ok(())
+}
+
+/// The highest row a file of the profile was kept as ([`ROWS`]), and at least the table's highest. A
+/// database from before the note (1.2.1) gave the rows SQLite gives, the highest again once its file was
+/// gone: its highest is the highest song the profile's plays, counts, saved queues and playlists name.
+fn last_row(c: &Connection) -> rusqlite::Result<i64> {
+    let noted: Option<i64> = db::kv_get(c, ROWS)?.and_then(|n| n.parse().ok());
+    let named = match noted {
+        Some(n) => n,
+        None => c.query_row(
+            "SELECT coalesce(max(CAST(substr(id, 7) AS INTEGER)), 0) FROM (
+               SELECT song_id id FROM plays WHERE server=sid() UNION ALL SELECT song_id FROM song_stats WHERE server=sid()
+               UNION ALL SELECT json_extract(s.value, '$.id') FROM kv, json_each(kv.value, '$.songs') s
+                 WHERE kv.key='queue' AND json_valid(kv.value) AND coalesce(json_extract(s.value, '$.source'), kv.server)=sid()
+               UNION ALL SELECT json_extract(m.song, '$.id') FROM mixed_playlist_songs m WHERE json_valid(m.song) AND coalesce(json_extract(m.song, '$.source'), m.server)=sid()
+             ) WHERE id GLOB 'local-[0-9]*'",
+            [],
+            |r| r.get(0),
+        )?,
+    };
+    let kept: i64 = c.query_row("SELECT coalesce(max(rowid), 0) FROM local_files", [], |r| r.get(0))?;
+    Ok(named.max(kept))
 }
 
 /// Makes the songs, albums and artists of every kept file, covers among `pictures` or else found by

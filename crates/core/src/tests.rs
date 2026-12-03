@@ -32,6 +32,25 @@ fn search_indexes_skip_external() {
     assert_eq!(core.index_size().unwrap().songs, 2);
 }
 
+/// Download rows whose values are not of their columns' kinds (a damaged file SQLite still reads) are
+/// left out: the profile opens with the other downloads, and lists them.
+#[test]
+fn a_malformed_download_row_leaves_the_others() {
+    let dir = nori_testdir::TempDir::new("core-bad-download");
+    let path = dir.join("nori.db").to_string_lossy().into_owned();
+    {
+        let c = db::open(&path, "t").unwrap();
+        for id in ["good", "bad-done", "bad-duration"] {
+            let song = Song { id: id.into(), title: id.into(), ..Song::default() };
+            c.execute(&db::items::add_download_sql(), rusqlite::params_from_iter(db::items::download_params(&song, 0))).unwrap();
+        }
+        c.execute_batch("UPDATE downloads SET done=1; UPDATE downloads SET done='yes' WHERE id='bad-done'; UPDATE downloads SET duration='long' WHERE id='bad-duration';").unwrap();
+    }
+    let core = Core::new(path, "t".into(), Default::default()).unwrap();
+    assert_eq!(core.downloads.held().counts().done, 2, "the row whose download is unknown is left out");
+    assert_eq!(core.downloads(true).unwrap().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["good"]);
+}
+
 #[test]
 fn the_database_size_grows_with_what_it_holds() {
     let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();

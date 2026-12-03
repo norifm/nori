@@ -74,6 +74,23 @@ pub fn client_identity(data_dir: &str, profile: SavedServer) -> Result<Option<Id
     read(&p12, &profile.client_cert_password).map(Some)
 }
 
+/// The client certificate files `servers` use, kept under `data_dir`, each by its name; one that can't be
+/// read is left out.
+pub fn client_cert_files(data_dir: &Path, servers: &[SavedServer]) -> Vec<(String, Vec<u8>)> {
+    let names = servers.iter().map(|s| &s.client_cert).filter(|n| !n.is_empty());
+    names.filter_map(|name| Some((name.clone(), std::fs::read(certs(&data_dir.to_string_lossy()).join(name)).ok()?))).collect()
+}
+
+/// Keeps client certificate file `name` ([`client_cert_files`]) with `p12` under `data_dir`. A name that
+/// is no plain file name is refused.
+pub fn keep_client_cert_file(data_dir: &Path, name: &str, p12: &[u8]) -> Result<(), CertError> {
+    if name.starts_with('.') || Path::new(name).file_name() != Some(name.as_ref()) {
+        return Err(CertError::WriteFile);
+    }
+    let dir = certs(&data_dir.to_string_lossy());
+    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(name), p12)).map_err(|_| CertError::WriteFile)
+}
+
 /// Removes the client certificates kept under `data_dir` that none of `servers` uses: those of profiles
 /// removed or given another, and those imported in a form left unsaved. Called as a client starts, before
 /// a form can import one.
@@ -164,7 +181,7 @@ fn read_bags(safe: &[u8], pw: &Password, keys: &mut Found, certs: &mut Found) ->
             CERT_BAG => {
                 let mut cert = value.seq()?;
                 if cert.expect(OID)? == X509_CERTIFICATE {
-                    certs.push((Der(cert.expect(EXPLICIT_0)?).expect(OCTET_STRING)?.to_vec(), id));
+                    certs.push((certificate(Der(cert.expect(EXPLICIT_0)?).expect(OCTET_STRING)?)?.to_vec(), id));
                 }
             }
             // Secrets and revocation lists say nothing TLS sends.
@@ -172,6 +189,20 @@ fn read_bags(safe: &[u8], pw: &Password, keys: &mut Found, certs: &mut Found) ->
         }
     }
     Ok(())
+}
+
+/// `der` when it is laid out as an X.509 certificate: what it signs, the signature's algorithm and the
+/// signature, nothing after. A damaged one is refused here, before TLS meets it.
+fn certificate(der: &[u8]) -> Result<&[u8], CertError> {
+    let mut whole = Der(der);
+    let mut cert = whole.seq()?;
+    cert.seq()?;
+    cert.seq()?;
+    cert.expect(BIT_STRING)?;
+    if !cert.is_empty() || !whole.is_empty() {
+        return Err(CertError::NotPkcs12);
+    }
+    Ok(der)
 }
 
 /// The local key id among a bag's attributes.
@@ -331,6 +362,7 @@ fn number(bytes: &[u8]) -> Result<u32, CertError> {
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
 const INTEGER: u8 = 0x02;
+const BIT_STRING: u8 = 0x03;
 const OCTET_STRING: u8 = 0x04;
 const OID: u8 = 0x06;
 const EXPLICIT_0: u8 = 0xa0;
@@ -438,6 +470,21 @@ mod tests {
         assert_eq!(read(include_bytes!("../tests/data/client-legacy.p12"), ""), Err(CertError::Password));
         assert_eq!(read(CERT, "secret"), Err(CertError::NotPkcs12));
         assert_eq!(read(b"not a certificate", ""), Err(CertError::NotPkcs12));
+    }
+
+    /// A file whose certificate is no certificate (damaged where no MAC guards it) is refused: TLS could not
+    /// send it.
+    #[test]
+    fn a_damaged_certificate_is_refused() {
+        // The file without its MAC: its version and content alone.
+        let mut pfx = Der(include_bytes!("../tests/data/client-clear.p12")).seq().unwrap();
+        let content = [pfx.element().unwrap(), pfx.element().unwrap()].concat();
+        let len = content.len().to_be_bytes();
+        let mut unguarded = [&[SEQUENCE, 0x80 | 4][..], &len[len.len() - 4..], &content].concat();
+        assert_eq!(read(&unguarded, "").unwrap().chain, [CERT], "it reads without its MAC");
+        let at = unguarded.windows(CERT.len()).position(|w| w == CERT).unwrap();
+        unguarded[at] = SET;
+        assert_eq!(read(&unguarded, ""), Err(CertError::NotPkcs12));
     }
 
     /// An import is kept in a file of its own, so the one the saved profile uses stays until the profile

@@ -189,10 +189,12 @@ impl Core {
         Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32, ..Default::default() }, rows))
     }
 
-    pub(crate) fn pending_add(&self, endpoint: &str, params: &[(String, String)]) -> Result<()> {
+    /// Queues a write; its row.
+    pub(crate) fn pending_add(&self, endpoint: &str, params: &[(String, String)]) -> Result<i64> {
         let json = serde_json::to_string(params).unwrap_or_default();
-        self.db.lock().execute("INSERT INTO pending(server, endpoint, params, queued_ms) VALUES(sid(), ?1, ?2, ?3)", params![endpoint, json, crate::db::now_ms()])?;
-        Ok(())
+        let c = self.db.lock();
+        c.execute("INSERT INTO pending(server, endpoint, params, queued_ms) VALUES(sid(), ?1, ?2, ?3)", params![endpoint, json, crate::db::now_ms()])?;
+        Ok(c.last_insert_rowid())
     }
 
     /// The server put off a queued write at `now`: counts a try (one an hour at most, so an outage behind
@@ -313,15 +315,19 @@ impl Client {
         let repeatable = w.repeatable();
         let (endpoint, params) = request(w);
         if self.core.pending_any()? {
-            {
+            let row = {
                 let _replaying = self.replaying.lock();
-                self.core.pending_add(endpoint, &params)?;
+                self.core.pending_add(endpoint, &params)?
+            };
+            if let Some(refused) = self.replay(Some(row)).await? {
+                return Err(refused);
             }
-            self.flush_pending().await?;
         } else {
             match self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable).await) {
                 Ok(()) => {}
-                Err(e) if e.nothing_sent() || (repeatable && e.outcome() != Outcome::Refused) => self.core.pending_add(endpoint, &params)?,
+                Err(e) if e.nothing_sent() || (repeatable && e.outcome() != Outcome::Refused) => {
+                    self.core.pending_add(endpoint, &params)?;
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -372,8 +378,16 @@ impl Client {
     /// (see `Core::pending_put_off`). While one replay runs, another returns at once: the running one sends
     /// what was queued meanwhile too.
     pub async fn flush_pending(&self) -> NetResult<()> {
+        self.replay(None).await.map(drop)
+    }
+}
+
+impl Client {
+    /// [`Client::flush_pending`]; how the server refused queued write `asked`, when this replay sent it.
+    /// That write is the caller's to report, not counted as dropped.
+    async fn replay(&self, asked: Option<i64>) -> NetResult<Option<NetError>> {
         if std::mem::replace(&mut *self.replaying.lock(), true) {
-            return Ok(());
+            return Ok(None);
         }
         /// Ends the replay however it stops, unless it found nothing left (ended then, under the lock).
         struct Done<'a>(&'a parking_lot::Mutex<bool>, bool);
@@ -385,28 +399,30 @@ impl Client {
             }
         }
         let mut done = Done(&self.replaying, true);
+        let mut refused = None;
         loop {
             let queued = {
                 let mut replaying = self.replaying.lock();
                 let queued = self.core.pending_list()?;
                 if queued.is_empty() {
                     (*replaying, done.1) = (false, false);
-                    return Ok(());
+                    return Ok(refused);
                 }
                 queued
             };
             for p in queued {
                 if let Err(e) = self.write_status(&p.endpoint, &p.params, self.get(&p.endpoint, &p.params).await) {
                     match e.outcome() {
-                        Outcome::Offline => return Ok(()),
+                        Outcome::Offline => return Ok(refused),
                         Outcome::Later => {
                             let dropped = self.core.pending_put_off(p.row_id, crate::db::now_ms())?;
                             crate::alog::info(&format!("pending: {} put off ({e}){}", p.endpoint, if dropped { ", dropped" } else { "" }));
                             if dropped {
                                 self.dropped.fetch_add(1, Ordering::Relaxed);
                             }
-                            return Ok(());
+                            return Ok(refused);
                         }
+                        Outcome::Refused if asked == Some(p.row_id) => refused = Some(e),
                         Outcome::Refused => {
                             crate::alog::info(&format!("pending: {} refused ({e}), dropped", p.endpoint));
                             self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -584,6 +600,8 @@ mod tests {
         }
         fake.answers.lock().push_back(Ok((403, Vec::new())));
         assert!(matches!(block(c.write(add.clone())), Err(NetError::PlaylistReadOnly)));
+        fake.answers.lock().push_back(Ok((403, br#"<?xml version="1.0"?><subsonic-response status="failed"><error code="50"/></subsonic-response>"#.to_vec())));
+        assert!(matches!(block(c.write(Write::RenamePlaylist { id: "1".into(), name: "Road".into() })), Err(NetError::PlaylistReadOnly)), "an answer nori doesn't read keeps its status");
         fake.answer(FORBIDDEN);
         assert!(matches!(block(c.write(Write::CreatePlaylist { name: "Road".into(), song_ids: vec![] })), Err(NetError::Api { code: 50, .. })));
         assert!(c.core.pending_list().unwrap().is_empty());
@@ -595,6 +613,13 @@ mod tests {
         block(c.write(Write::Star { kind: Starrable::Song, id: "s1".into(), on: true })).unwrap();
         assert_eq!(c.unsent().unwrap().dropped, 1);
         assert!(c.core.pending_list().unwrap().is_empty(), "replay continues after the refused edit");
+
+        // Behind a queued write, a refused edit says so as one sent at once does.
+        c.core.pending_add("star", &[]).unwrap();
+        fake.answer(OK);
+        fake.answer(FORBIDDEN);
+        assert!(matches!(block(c.write(Write::DeletePlaylist { id: "1".into() })), Err(NetError::PlaylistReadOnly)));
+        assert_eq!(c.unsent().unwrap(), Unsent { waiting: 0, dropped: 1 }, "said, not counted as dropped");
     }
 
     /// A request a proxy refuses as it stands (too long, not there) is refused again however often it is
@@ -784,6 +809,10 @@ mod tests {
         // A walk cut short drops nothing.
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"c","title":"Blue three"}]}}}"#);
         fake.fail(FailureKind::Connect);
+        assert!(block(c.sync_library()).is_err());
+        assert_eq!(c.core.index_size().unwrap().songs, 2);
+        // So does an answer without its list (a proxy's status-only answer).
+        fake.answer(r#"{"subsonic-response":{"status":"ok"}}"#);
         assert!(block(c.sync_library()).is_err());
         assert_eq!(c.core.index_size().unwrap().songs, 2);
     }

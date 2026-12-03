@@ -605,12 +605,17 @@ impl Settings {
 
     /// Restores a backup's settings ([`Settings::backed_up`]), read as stored ones are (defaults for what
     /// it lacks, older forms moved on), the profiles here kept beside the backup's
-    /// (`settings::servers_restored`). `server`: the profile in use changed.
+    /// (`settings::servers_restored`), its pins naming them so. `server`: the profile in use changed.
     pub fn restore(&self, backed: &serde_json::Map<String, Value>) -> SettingChange {
         let restored = backed_prefs(backed);
         let here = self.prefs(StoredPrefs::clone);
+        let pinned_playlists = restored
+            .pinned_playlists
+            .iter()
+            .map(|pin| nori_model::ItemKey { source: pin.source.as_deref().map(|s| crate::settings::restored_profile(&here.servers, &restored.servers, s)), id: pin.id.clone() })
+            .collect();
         let list = crate::settings::servers_restored(ServerList { servers: here.servers, active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers.clone(), active_server_id: restored.active_server_id.clone() });
-        let prefs = StoredPrefs { servers: list.servers, active_server_id: list.active_server_id, ..restored };
+        let prefs = StoredPrefs { servers: list.servers, active_server_id: list.active_server_id, pinned_playlists, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
         let effect = self.put(prefs.clone());
         SettingChange { prefs, server, effect }
@@ -635,6 +640,12 @@ impl Settings {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The directory of the app database, which holds the app's other files (its client certificates);
+    /// None before the settings are open, or with the database in memory.
+    pub fn data_dir(&self) -> Option<std::path::PathBuf> {
+        self.kept.read().as_ref().and_then(|k| std::path::Path::new(&k.asked).parent().map(std::path::Path::to_path_buf))
     }
 
     /// A copy of the settings as the user set them, which the settings screens show and edits start
@@ -1226,6 +1237,30 @@ mod tests {
         let names: Vec<&str> = prefs.servers.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names[..2], ["Home", ""], "the name is the group's alone");
         assert_eq!(db::kv_get(&db::open(&path, "a1").unwrap(), "queue").unwrap(), None, "the profile alone keeps no queue of them");
+    }
+
+    /// A local profile's favorites, which 1.2.1 kept in its index alone, are kept apart as a 1.2.1 merged
+    /// profile becomes a group: the next scan, which makes the index again, keeps them.
+    #[test]
+    fn a_merged_profile_of_1_2_1_keeps_the_local_favorites() {
+        let dir = nori_testdir::TempDir::new("merged-1.2.1-seals");
+        let path = dir.join("nori.db").display().to_string();
+        {
+            let c = db::open(&path, "l").unwrap();
+            c.execute_batch(
+                "DROP TABLE local_sealed;
+                 INSERT INTO local_files(server, path, size, modified, added) VALUES('l', '/m/a.flac', 1, 1, 1);
+                 INSERT INTO items(server, kind, id, title, starred) VALUES('l', 2, 'local-1', 'A', 1), ('l', 0, 'local-ar-1', 'Ann', 1);",
+            )
+            .unwrap();
+            for (k, v) in stored_in(include_str!("../testdata/stored_1.2.1.txt"), true) {
+                c.execute("INSERT INTO settings(key, value) VALUES(?1, ?2)", params![k, to_json(&v)]).unwrap();
+            }
+        }
+        SettingsStore::open(&path, Writer::default()).unwrap();
+        let c = db::open(&path, "l").unwrap();
+        let sealed: Vec<String> = c.prepare("SELECT id FROM local_sealed WHERE server='l' ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(sealed, ["local-1", "local-ar-1"]);
     }
 
     /// 0.6.2's defaults with `changes`.

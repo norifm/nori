@@ -45,9 +45,9 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
         Parser::ArtistInfo => Page::About { v: r.artist_info2.unwrap_or_default().into() },
         Parser::Songs => Page::Songs { v: r.songs() },
         Parser::OneSong => Page::OneSong { v: r.songs().into_iter().next() },
-        Parser::Playlists => Page::Playlists { v: r.playlists.unwrap_or_default().playlist },
-        Parser::Playlist => Page::PlaylistPage { v: r.playlist.unwrap_or_default().into() },
-        Parser::PlaylistSongs => Page::Songs { v: r.playlist.unwrap_or_default().entry },
+        Parser::Playlists => Page::Playlists { v: listed(r.playlists, "playlists")?.playlist },
+        Parser::Playlist => Page::PlaylistPage { v: listed(r.playlist, "playlist")?.into() },
+        Parser::PlaylistSongs => Page::Songs { v: listed(r.playlist, "playlist")?.entry },
         Parser::Starred => Page::StarredPage { v: r.starred2.unwrap_or_default().into() },
         Parser::Genres => {
             let mut v = r.genres.unwrap_or_default().genre;
@@ -57,7 +57,7 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
         Parser::Radio => Page::Stations { v: r.internet_radio_stations.unwrap_or_default().station },
         Parser::Lyrics => Page::LyricsPage { v: lyrics::build(r.lyrics_list.unwrap_or_default().structured_lyrics) },
         Parser::Directory => Page::DirectoryPage { v: r.directory.unwrap_or_default().into() },
-        Parser::Search => Page::Found { v: r.search_result3.unwrap_or_default().into() },
+        Parser::Search => Page::Found { v: listed(r.search_result3, "searchResult3")?.into() },
         Parser::Folders => Page::Folders { v: r.music_folders.unwrap_or_default().music_folder },
         Parser::Status => Page::Status { v: r.into() },
         Parser::Share => {
@@ -74,7 +74,13 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
 
 /// A library walk's page: what it lists.
 pub(crate) fn found(body: &[u8]) -> Result<SearchResult> {
-    Ok(parse(body)?.search_result3.unwrap_or_default().into())
+    Ok(listed(parse(body)?.search_result3, "searchResult3")?.into())
+}
+
+/// The list an answer was asked for. An answer without it (a proxy's status-only answer) lists nothing:
+/// read as an empty list, it would let go of every song, playlist and download it no longer names.
+fn listed<T>(list: Option<T>, name: &str) -> Result<T> {
+    list.ok_or_else(|| CoreError::Parse { reason: format!("the answer has no {name}") })
 }
 
 impl Response {
@@ -415,6 +421,21 @@ mod tests {
           {"synced":false,"line":[{"value":"plain"}]},{"synced":true,"line":[{"start":1500,"value":"timed"}]}]}}}"#.as_bytes()).unwrap().lyrics_list.unwrap_or_default().structured_lyrics);
         assert!(l.synced);
         assert_eq!((l.lines[0].start_ms, l.lines[0].text.as_str(), l.lines[0].words.len()), (1500, "timed", 1));
+    }
+
+    /// An answer without the list it was asked for (a proxy's status-only answer) is no list: what reads it
+    /// as one would let go of the songs and downloads it no longer names. An empty list is one.
+    #[test]
+    fn an_answer_without_its_list_is_an_error() {
+        const BARE: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
+        for parser in [Parser::Search, Parser::Playlists, Parser::Playlist, Parser::PlaylistSongs] {
+            assert!(page(parser, parse(BARE.as_bytes()).unwrap()).is_err());
+        }
+        assert!(found(BARE.as_bytes()).is_err());
+        let empty = r#"{"subsonic-response":{"status":"ok","searchResult3":{},"playlists":{},"playlist":{"id":"p1","name":"Road"}}}"#;
+        assert!(matches!(page(Parser::Playlists, parse(empty.as_bytes()).unwrap()), Ok(Page::Playlists { v }) if v.is_empty()));
+        assert!(matches!(page(Parser::PlaylistSongs, parse(empty.as_bytes()).unwrap()), Ok(Page::Songs { v }) if v.is_empty()));
+        assert!(found(empty.as_bytes()).unwrap().songs.is_empty());
     }
 
     #[test]

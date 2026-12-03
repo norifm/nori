@@ -413,7 +413,10 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
         }
     }
 
-    /** [p]'s client certificate as Java's TLS sends it; null without one, or for one the core can't read. */
+    /**
+     * [p]'s client certificate as Java's TLS sends it; null without one, or for one the core can't read or
+     * Java's TLS can't take: the profile still opens.
+     */
     private fun clientKeys(p: SavedServer): X509ExtendedKeyManager? {
         val identity = try {
             dev.nori.music.ffi.cert.clientIdentity(context.filesDir.path, p)
@@ -421,13 +424,18 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
             dev.nori.music.NoriLog.w("http: the client certificate", e)
             null
         } ?: return null
-        val factory = CertificateFactory.getInstance("X.509")
-        val chain = identity.chain.map { factory.generateCertificate(it.inputStream()) }.toTypedArray()
-        val spec = PKCS8EncodedKeySpec(identity.key)
-        val key = listOf("RSA", "EC", "Ed25519").firstNotNullOfOrNull { runCatching { KeyFactory.getInstance(it).generatePrivate(spec) }.getOrNull() } ?: return null
-        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null); setKeyEntry("client", key, CharArray(0), chain) }
-        return KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, CharArray(0)) }
-            .keyManagers.filterIsInstance<X509ExtendedKeyManager>().first()
+        return try {
+            val factory = CertificateFactory.getInstance("X.509")
+            val chain = identity.chain.map { factory.generateCertificate(it.inputStream()) }.toTypedArray()
+            val spec = PKCS8EncodedKeySpec(identity.key)
+            val key = listOf("RSA", "EC", "Ed25519").firstNotNullOfOrNull { runCatching { KeyFactory.getInstance(it).generatePrivate(spec) }.getOrNull() } ?: return null
+            val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null); setKeyEntry("client", key, CharArray(0), chain) }
+            KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, CharArray(0)) }
+                .keyManagers.filterIsInstance<X509ExtendedKeyManager>().first()
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("http: the client certificate", e)
+            null
+        }
     }
 
     /** The user ticked "accept any certificate" for their server ([ofServer]); every other host is [system]'s to check. */
