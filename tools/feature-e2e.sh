@@ -113,7 +113,7 @@ advertised() {
     END { exit !found }'
 }
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
-# The saved profiles a section added (names or accounts). forget_added signs in to the fixture's profile
+# The saved profiles a section added (names, accounts or kinds). forget_added signs in to the fixture's profile
 # again and forgets them: at the section's end, or at the exit of a run stopped halfway.
 added_profiles=""
 forget_added() {
@@ -440,6 +440,7 @@ if want youtube-music; then section "a YouTube Music profile, then the server's 
   ytid=$(plugin_from_file youtube-music)
   check "the YouTube Music plugin installs and turns on" test -n "$ytid"
   "$app" login "kind:plugin:$ytid" >/dev/null
+  added_profiles="plugin:$ytid"
   check "the YouTube Music profile opens" wait_for kind "plugin:$ytid" 20
   yt_widget_albums=$(widget_albums)
   check "the album widget replaces the server's albums with YouTube albums" python3 - "$yt_widget_albums" <<'WIDGET'
@@ -579,8 +580,7 @@ PY
   "$app" remote watch off >/dev/null
   tmux kill-session -t "$ytpeer" 2>/dev/null
   "$app" set remoteControl false >/dev/null
-  "$app" login "$APP_URL|$USER|$PASS" >/dev/null
-  check "the server's profile opens again" wait_for server "$APP_URL" 30
+  check "the server's profile opens again, YouTube Music's forgotten" forget_added
   "$app" play "$SONG" >/dev/null
   check "and its songs play" sounds 20
   "$app" plugin reset >/dev/null
@@ -603,6 +603,7 @@ if want local-files; then section "a local files profile reads the device's musi
   adb shell content call --uri content://media --method scan_volume --arg external_primary >/dev/null
   adb shell pm grant "$pkg" android.permission.READ_MEDIA_AUDIO
   "$app" login kind:local >/dev/null
+  added_profiles=local
   check "the local files profile opens" wait_for kind local 20
   "$app" play "search:nori e2e tone" >/dev/null
   check "its song from MediaStore is the one playing" wait_for title "nori e2e tone" 20
@@ -611,8 +612,7 @@ if want local-files; then section "a local files profile reads the device's musi
   check "its cover is the folder's picture MediaStore gave" wait_until 10 folder_cover
   "$app" open library/PLAYLISTS >/dev/null
   check "the folder's .m3u is a playlist" wait_until 10 on_screen "nori e2e list"
-  "$app" login "$APP_URL|$USER|$PASS" >/dev/null
-  check "the server's profile opens again" wait_for server "$APP_URL" 30
+  check "the server's profile opens again, the local files' forgotten" forget_added
   adb shell rm -r "$dir"
 fi
 
@@ -2086,6 +2086,7 @@ jam_checks() {
     # A provider's song for Dee to ask for: only its id and words travel, nothing streams it.
     provider='{"id":"ext-e2e-refused","title":"Refused provider request","artist":"Nori E2E","duration":170,"isExternal":true}'
     "$app" login "$app_jam|admin|admin" >/dev/null; wait_for server "$app_jam" 30 >/dev/null
+    added_profiles=admin
     "$app" set remoteControl true >/dev/null
     "$app" play "song:$first" >/dev/null; sounds 20
     "$app" open devices >/dev/null
@@ -2297,7 +2298,7 @@ if want jam; then
     [ -z "$guest_pid" ] || kill "$guest_pid" 2>/dev/null
   done
   "$app" set remoteControl false >/dev/null
-  "$app" login "$APP_URL|$USER|$PASS" >/dev/null
+  forget_added
 fi
 
 if want first-sign-in; then section "the first sign-in: this phone is another device's choice at once, and its first queue refills"

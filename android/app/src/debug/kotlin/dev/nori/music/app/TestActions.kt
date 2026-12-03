@@ -129,9 +129,10 @@ object TestActions {
                 settings.login(settings.newProfile().copy(url = url, user = user, password = password, headers = mapOf(header.substringBefore(':').trim() to header.substringAfter(':').trim())))
                 return@attempt
             }
-            // "forget <name or user>": every saved profile so named or signed in as that user goes, as its Remove does.
+            // "forget <name, user or kind>": every saved profile so named, signed in as that user or of that kind
+            // (as kindTag says it) goes, as its Remove does.
             "forget" -> {
-                settings.prefs.value.servers.filter { it.name == ref || it.user == ref }.forEach { settings.removeServer(it.id) }
+                settings.prefs.value.servers.filter { it.name == ref || it.user == ref || dev.nori.music.app.ui.kindTag(it.kind) == ref }.forEach { settings.removeServer(it.id) }
                 return@attempt
             }
             // "use <name or user>": the saved profile so named or signed in as that user in use, as its row in the
