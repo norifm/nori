@@ -801,6 +801,7 @@ class PlaybackService : MediaLibraryService() {
         override fun addMediaItems(index: Int, mediaItems: List<MediaItem>) {
             if (mediaItems.isEmpty()) return
             letGo()
+            claim()
             // Where they go (after the playing song when added by hand, else where the controller asked)
             // is the core's; each item says how it came.
             val at = index.coerceIn(0, wrappedPlayer.mediaItemCount).toUInt()
@@ -808,7 +809,6 @@ class PlaybackService : MediaLibraryService() {
             val back = mediaItems.singleOrNull()?.takeIf { it.isRestored() }?.let { nori.session.playlistRestore(it.key) }?.takeIf { it.at != null }
             val c = back ?: nori.session.playlistTake(at, ids(mediaItems), mediaItems.map { it.queuedAs() ?: Hand.NO })
             super.addMediaItems(c.at?.toInt() ?: at.toInt(), mediaItems)
-            claim()
         }
 
         // A fresh evening: the parked online queue from a bridge is not part of this request.
@@ -820,6 +820,7 @@ class PlaybackService : MediaLibraryService() {
             if (resetPosition) setMediaItems(mediaItems, C.INDEX_UNSET, C.TIME_UNSET) else setMediaItems(mediaItems, wrappedPlayer.currentMediaItemIndex, wrappedPlayer.currentPosition)
         override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) {
             letGo()
+            claim()
             offlineBridge?.abandon()
             // A list shuffled ahead (a weighted shuffle, a saved queue) plays in its order (MediaItems.shuffled).
             val order = mediaItems.firstOrNull()?.shuffledAs()
@@ -831,7 +832,6 @@ class PlaybackService : MediaLibraryService() {
             val hands = mediaItems.map { it.queuedAs() ?: Hand.NO }
             if (hands.any { it != Hand.NO }) nori.session.playlistMark(hands)
             super.setMediaItems(mediaItems, c.at?.toInt() ?: 0, if (startIndex == C.INDEX_UNSET) C.TIME_UNSET else startPositionMs)
-            claim()
             onQueueSet?.invoke()
             if (c.follows) follow()
         }
@@ -842,13 +842,13 @@ class PlaybackService : MediaLibraryService() {
         fun handed(op: dev.nori.music.ffi.remote.Op.Replace) {
             if (op.songs.isEmpty()) return
             letGo()
+            claim()
             offlineBridge?.abandon()
             val made = items(op.songs)
             val c = nori.session.playlistHanded(ids(made), op.index, op.order, op.shuffle, op.repeat)
             super.setRepeatMode(op.repeat.toInt())
             super.setShuffleModeEnabled(op.shuffle)
             super.setMediaItems(made, c.at?.toInt() ?: 0, op.positionMs)
-            claim()
             onQueueSet?.invoke()
             prepare()
             playWhenReady = op.play
@@ -857,8 +857,8 @@ class PlaybackService : MediaLibraryService() {
         /** The user (or a controller) empties the queue: the profile in use's queue is the empty one. */
         override fun clearMediaItems() {
             letGo()
-            dropAll()
             claim()
+            dropAll()
         }
 
         /** Empties the queue session and the player at once, owned by no one's decision here. */
@@ -1077,9 +1077,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * A queue was just installed (by the user, a controller, another device, a restore): it is the profile in
-     * use's, decided in the step that installed it. Its core is that profile's once it opened; until then
-     * nothing is saved, and [takeUp] gives it the core.
+     * A queue is being installed (by the user, a controller, another device, a restore): it is the profile in
+     * use's, decided in the step that installs it, before the player is told: the song the player arrives on
+     * asks for autofill at once, and its answer is kept only for the holder it was asked under. Its core is
+     * that profile's once it opened; until then nothing is saved, and [takeUp] gives it the core.
      */
     private fun claim() {
         if (holder != null) return

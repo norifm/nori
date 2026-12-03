@@ -2301,7 +2301,7 @@ if want jam; then
   "$app" login "$APP_URL|$USER|$PASS" >/dev/null
 fi
 
-if want first-sign-in; then section "the first sign-in: this phone is another device's choice at once"
+if want first-sign-in; then section "the first sign-in: this phone is another device's choice at once, and its first queue refills"
   if [ "$NORI_E2E_SERVER" != local ]; then
     echo "  NOTE  needs the local server: it clears the app's data and signs the fixture in afresh"
   else
@@ -2319,6 +2319,14 @@ if want first-sign-in; then section "the first sign-in: this phone is another de
     check "the sign-in succeeds" app_up
     check "the playback service starts" wait_until 10 service_runs
     check "the phone is announced to the account's devices" wait_until 10 advertised
+    # The first song of a fresh install's first queue: autofill's songs join it, as on a used install.
+    "$app" set autoFill songs >/dev/null
+    "$app" play "$SONG" >/dev/null
+    check "the first song plays" sounds 20
+    check "autofill adds songs after it" wait_for queue ">1" 20
+    was=$(field title)
+    "$app" do next >/dev/null
+    check "next moves to another song" wait_for title "!$was" 15
   fi
 fi
 
