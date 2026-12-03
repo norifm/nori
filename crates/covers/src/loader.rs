@@ -612,11 +612,13 @@ impl Worker {
     }
 }
 
-/// A worker's place in the counts (of its `generation`): given back under the lock where it decides to
-/// leave ([`Leaving::leave`]), else as it unwinds.
+/// A worker's place in the counts (of its `generation`), and whether it is on its way back to the queue
+/// (`returning`): given back under the lock where it decides to leave ([`Leaving::leave`]), else as it
+/// unwinds.
 struct Leaving<'a, P: Paint> {
     inner: &'a Inner<P>,
     generation: u64,
+    returning: bool,
     left: bool,
 }
 
@@ -627,6 +629,9 @@ impl<P: Paint> Leaving<'_, P> {
         jobs.workers -= 1;
         if jobs.generation == self.generation {
             jobs.current -= 1;
+        }
+        if std::mem::take(&mut self.returning) {
+            jobs.returning -= 1;
         }
         self.left = true;
         if jobs.idle > 0 && jobs.idle == jobs.workers {
@@ -710,21 +715,21 @@ impl<P: Paint> Inner<P> {
         }
     }
 
+    /// Starts a worker. Counted once it runs (a spawn can fail); it waits for the lock held here.
     fn hire(self: &Arc<Self>, jobs: &mut Jobs<P::Picture>) {
-        jobs.workers += 1;
-        jobs.current += 1;
         let (inner, generation) = (self.clone(), jobs.generation);
         thread::Builder::new().name("nori-covers".into()).spawn(move || inner.work(generation)).expect("a thread for covers");
+        jobs.workers += 1;
+        jobs.current += 1;
     }
 
     fn work(self: Arc<Self>, generation: u64) {
-        let mut leaving = Leaving { inner: &self, generation, left: false };
+        let mut leaving = Leaving { inner: &self, generation, returning: false, left: false };
         let mut w = Worker::new();
-        let mut returning = false;
         loop {
             let (job, work) = {
                 let mut jobs = self.jobs.lock();
-                if std::mem::take(&mut returning) {
+                if std::mem::take(&mut leaving.returning) {
                     jobs.returning -= 1;
                 }
                 loop {
@@ -780,13 +785,14 @@ impl<P: Paint> Inner<P> {
                 }
             };
             // A panic fails only this cover.
+            let returning = &mut leaving.returning;
             let made = panic::catch_unwind(AssertUnwindSafe(|| match (job, work) {
                 (Job::Disk(key), Work::Look(url)) => {
-                    self.warm(key, url, &mut returning);
+                    self.warm(key, url, returning);
                     None
                 }
                 (Job::Disk(_), Work::Decode(_)) => None,
-                (Job::Picture(sized) | Job::Kept(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w, &mut returning),
+                (Job::Picture(sized) | Job::Kept(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w, returning),
                 (Job::Picture(sized) | Job::Kept(sized), Work::Decode(bytes)) => {
                     w.bytes = bytes;
                     self.decode(job, &sized, &mut w)
@@ -805,10 +811,8 @@ impl<P: Paint> Inner<P> {
                     Err(Error::Panicked(panic_message(&*p)))
                 }
             };
-            {
-                self.jobs.lock().returning += 1;
-            }
-            returning = true;
+            self.jobs.lock().returning += 1;
+            leaving.returning = true;
             self.deliver(job, result);
         }
     }
@@ -821,10 +825,13 @@ impl<P: Paint> Inner<P> {
         }
         let waiters = self.jobs.lock().flights.remove(&job).map(|f| f.waiters).unwrap_or_default();
         for (_, done) in waiters {
-            let r = result.clone();
-            // A panicking callback loses its own cover, not the thread.
+            // A picture that panics as it is copied, or a panicking callback, loses that waiter its cover,
+            // not the thread.
+            let r = panic::catch_unwind(AssertUnwindSafe(|| result.clone())).unwrap_or_else(|p| Err(Error::Panicked(panic_message(&*p))));
             let _ = panic::catch_unwind(AssertUnwindSafe(move || done(r)));
         }
+        // Nor one that panics as it is dropped: the worker goes back to the queue.
+        let _ = panic::catch_unwind(AssertUnwindSafe(move || drop(result)));
     }
 
     /// Hands flight `job` to a fetch thread, starting one below the limit. A view's cover goes before the
@@ -845,9 +852,10 @@ impl<P: Paint> Inner<P> {
             jobs.to_fetch.push(job);
         }
         if jobs.fetchers < self.fetches {
-            jobs.fetchers += 1;
             let inner = self.clone();
+            // Counted once it runs (a spawn can fail); it waits for the lock held here.
             thread::Builder::new().name("nori-covers-fetch".into()).spawn(move || inner.fetching()).expect("a thread for covers");
+            jobs.fetchers += 1;
         }
         jobs.returning += 1;
         *returning = true;
