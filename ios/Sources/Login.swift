@@ -2,6 +2,8 @@ import UIKit
 
 /// Adds a profile of one of the kinds the core offers (`nori_ios_providers`), with the fields its form
 /// shows (`nori_ios_form_fields`): the core checks it, saves it as the active one, and the page opens it.
+/// Opened on a saved profile (Edit) it saves over that one, and from a group's page it signs in to the
+/// group's new member: neither changes which profile is in use, the open one taking it in place.
 /// What few profiles set folds under Advanced as one card of rows in the core's order.
 final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDelegate {
     static let kinds: [String] = (takenJSON(nori_ios_providers()) as? [[String: Any]] ?? []).compactMap { $0["kind"] as? String }
@@ -10,8 +12,12 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
     private let given: String?
     /// What follows the profile opening; otherwise the form closes.
     var added: (() -> Void)?
-    /// The profile's id from the page's opening: a client certificate is kept by it.
-    private let id = taken(nori_ios_new_id()) ?? ""
+    /// The profile's id from the page's opening, a saved one's for its Edit: a client certificate is kept by it.
+    private let id: String
+    /// The saved profile's form (`nori_ios_profile_form`) and name, for its Edit; nil for a new one.
+    private let saved: (form: [String: Any], label: String)?
+    /// The group whose page the form was opened from, which the profile joins.
+    private let memberOf: String?
     private lazy var kind = UISegmentedControl(items: kinds.map { Say.provider($0).name })
     private let hint = UILabel()
     private let address = UITextField()
@@ -50,8 +56,21 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
     private let spinner = UIActivityIndicatorView()
     private let edge = UnderEdge(Theme.background)
 
-    init(kind: String? = nil) {
+    init(kind: String? = nil, memberOf: String? = nil) {
         given = kind
+        id = taken(nori_ios_new_id()) ?? ""
+        saved = nil
+        self.memberOf = memberOf
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    /// Saved profile `editing`'s Edit, called `label`.
+    init(editing: String, label: String) {
+        let form = dataDirectory().path.withCString { d in editing.withCString { takenJSON(nori_ios_profile_form(d, $0)) } } as? [String: Any] ?? [:]
+        given = form["kind"] as? String
+        id = editing
+        saved = (form, label)
+        memberOf = nil
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -60,7 +79,7 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Theme.background
-        title = Say.addServer
+        title = saved?.label ?? Say.addServer
 
         field(address, Say.serverUrl, .URL, false)
         field(user, Say.user, .default, false)
@@ -108,6 +127,7 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
         more.contentHorizontalAlignment = .leading
         more.addTarget(self, action: #selector(moreTapped), for: .touchUpInside)
         kindChanged()
+        if let form = saved?.form { fill(form) }
         let stack = UIStackView(arrangedSubviews: [kind, address, user, password, more, advancedCard, connect, spinner, status, hint])
         stack.axis = .vertical
         stack.spacing = 12
@@ -167,6 +187,27 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
         scroll.contentInset.bottom = covered
         scroll.scrollIndicatorInsets.bottom = covered
     }
+
+    /// The saved profile's `form` in the page's boxes and rows.
+    private func fill(_ form: [String: Any]) {
+        let text = { (key: String) in form[key] as? String ?? "" }
+        address.text = text("url")
+        user.text = text("user")
+        password.text = text("password")
+        name.text = text("name")
+        second.text = text("alt")
+        key.text = text("key")
+        legacyAuth.isOn = form["legacyAuth"] as? Bool ?? false
+        selfSigned.isOn = form["selfSigned"] as? Bool ?? false
+        headers = text("headers")
+        headersRow.value.text = Say.headers(headers.split(separator: "\n").count)
+        certKept(text("clientCert"), text("clientCertPassword"))
+        proxySaved(text("proxy"), text("proxyUser"), text("proxyPassword"))
+        shown()
+    }
+
+    /// What the button says: Save on a saved profile, else the kind's.
+    private var send: String { saved == nil ? Say.provider(chosen ?? "").add : Say.save }
 
     /// The plain boxes by the login JSON's keys.
     private var boxes: [String: UIView] {
@@ -322,7 +363,7 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
         more.setTitle(Say.advanced, for: .normal)
         let words = Say.provider(chosen ?? "")
         hint.text = words.note
-        connect.setTitle(words.add, for: .normal)
+        connect.setTitle(send, for: .normal)
         status.text = ""
     }
 
@@ -335,6 +376,7 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
             "legacyAuth": legacyAuth.isOn, "selfSigned": selfSigned.isOn,
             "clientCert": cert.name, "clientCertPassword": cert.password,
             "proxy": proxy.address, "proxyUser": proxy.user, "proxyPassword": proxy.password,
+            "memberOf": memberOf ?? "",
         ]
         return (try? JSONSerialization.data(withJSONObject: fields)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
@@ -358,14 +400,15 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
             let opened = code == NORI_LOGIN_OK ? Core.reopen() : nil
             DispatchQueue.main.async {
                 self.spinner.stopAnimating()
-                if code == NORI_LOGIN_OK {
+                if code == NORI_LOGIN_OK || code == NORI_LOGIN_KEPT {
+                    Core.shared.opened()
                     if opened == nil {
                         if let added = self.added { added() } else { self.navigationController?.popViewController(animated: true) }
                         return
                     }
                 }
                 self.status.text = opened ?? Say.failure(code, extra)
-                self.connect.setTitle(Say.provider(self.chosen ?? "").add, for: .normal)
+                self.connect.setTitle(self.send, for: .normal)
                 self.connect.isEnabled = true
             }
         }

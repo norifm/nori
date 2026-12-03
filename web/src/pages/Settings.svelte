@@ -279,6 +279,7 @@
                 title={W.more}
                 onclick={(e) =>
                   ui.drop(e, [
+                    { label: W.edit, run: () => ((group = null), (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(s.id)}`)) },
                     ...(i > 0 ? [{ label: W.moveUp, run: () => memberChange(g.id, "member_move", s.id, -1) }] : []),
                     ...(i < g.data.members.length - 1 ? [{ label: W.moveDown, run: () => memberChange(g.id, "member_move", s.id, 1) }] : []),
                     { label: W.removeFromGroup, run: () => memberChange(g.id, "member_remove", s.id) },

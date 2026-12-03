@@ -2615,7 +2615,13 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let name = info.as_ref().map_or(String::new(), |i| app.provider_words(&i.kind).name);
     let h = 12 + 2 * lines.len() as u16;
     let r = centred(area, 64, h);
-    let inner = popup(f, r, Span::styled(format!(" {name} "), bold().fg(t.ink)), t);
+    let l = &app.login;
+    // A saved profile's form is called by the profile, and saves.
+    let title = match &l.editing {
+        Some(_) if !l.typed.name.trim().is_empty() => l.typed.name.trim().to_string(),
+        _ => name.clone(),
+    };
+    let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
     let l = &app.login;
     let bottom = inner.y + inner.height;
     let mut y = inner.y + 1;
@@ -2670,7 +2676,8 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         y += 2;
     }
     let sign_in = format!(" {} ", crate::text::provider_sign_in(&name));
-    let button = if l.flow.busy() { " Connecting… " } else if account { sign_in.as_str() } else { " Connect " };
+    let save = format!(" {} ", crate::i18n_gen::tr(crate::text::SAVE));
+    let button = if l.flow.busy() { " Connecting… " } else if account { sign_in.as_str() } else if l.editing.is_some() { save.as_str() } else { " Connect " };
     let br = Rect { x: inner.x + if account { 2 } else { 18 }, y, width: button.width() as u16, height: 1 };
     put(f, Paragraph::new(Span::styled(button, t.select(true))), br);
     app.hits.push((br, Hit::Button(if account { Button::LoginSignIn } else { Button::Connect })));
@@ -2686,7 +2693,8 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         None => {
             let keys = match l.focus {
                 _ if account => crate::text::ACCOUNT_KEYS,
-                LoginLine::Field(what) => crate::text::login_keys(what),
+                LoginLine::Field(what) => crate::text::login_keys(what, l.editing.is_some()),
+                LoginLine::Advanced if l.editing.is_some() => crate::text::ADVANCED_EDIT_KEYS,
                 LoginLine::Advanced => crate::text::ADVANCED_KEYS,
             };
             // What the line's name doesn't say, before its keys.

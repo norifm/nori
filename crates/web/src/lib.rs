@@ -223,27 +223,44 @@ impl Nori {
     pub async fn add_local_member(&self, to: String, id: String, name: String) -> Result<(), JsValue> {
         self.may_change()?;
         let form = SavedServer { id, kind: nori_core::settings::ServerKind::Local, name, ..Default::default() };
-        nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Member { group: to.clone() }).await.map_err(net_error)?;
-        self.reopened(&to)
+        let member = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Member { group: to }).await.map_err(net_error)?;
+        self.profile_saved(&member.id)
     }
 
     /// Signs in to `url` and keeps the new profile as a member of group `to`.
     pub async fn login_member(&self, to: String, url: String, user: String, password: String) -> Result<(), JsValue> {
         self.may_change()?;
         let form = SavedServer { id: nori_core::settings::new_server_id(), name: user.clone(), url, user, password, ..Default::default() };
-        nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Member { group: to.clone() }).await.map_err(net_error)?;
-        self.reopened(&to)
+        let member = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Member { group: to }).await.map_err(net_error)?;
+        self.profile_saved(&member.id)
     }
 
-    /// Keeps `member` as a member of group `to` (the core's `servers_member_added`); the group, in use, opens
-    /// again with it.
+    /// Keeps `member` as a member of group `to` (the core's `servers_member_added`); the group, in use,
+    /// takes it in place.
     fn member_joined(&self, to: &str, member: SavedServer) -> Result<(), JsValue> {
+        let id = member.id.clone();
         let mut prefs = self.app.settings.current().unwrap_or_default();
         let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
         let next = nori_core::settings::servers_member_added(list, to.to_string(), member);
         (prefs.servers, prefs.active_server_id) = (next.servers, next.active_server_id);
         self.app.settings.put(prefs);
-        self.reopened(to)
+        self.profile_saved(&id)
+    }
+
+    /// Saved profile `id` changed (its form saved, or it joined a group): the session open takes it in
+    /// place where it reaches it, playing on (the host's `Handle::profile_saved`); with none open, the
+    /// profile in use it reaches opens.
+    fn profile_saved(&self, id: &str) -> Result<(), JsValue> {
+        if self.saved_in_session(id) {
+            return Ok(());
+        }
+        let Some(prefs) = self.app.settings.current() else { return Ok(()) };
+        let in_use = prefs.active_server().cloned();
+        let list = nori_core::settings::ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id };
+        match in_use.filter(|_| nori_core::settings::in_use_holds(list, id.to_string())) {
+            Some(active) => self.enter(active),
+            None => Ok(()),
+        }
     }
 
     /// Profile `id`, in use, opens again as it is saved now.
@@ -396,19 +413,12 @@ impl Nori {
     }
 
     /// Signs in to saved profile `id` with its address, user and password changed and keeps it
-    /// (`providers::log_in`): what is in use stays in use, and opens again where the change reaches it
-    /// (`settings::in_use_holds`).
+    /// (`providers::log_in`): what is in use stays in use, taking the change where it reaches it.
     pub async fn profile_edit(&self, id: String, url: String, user: String, password: String) -> Result<(), JsValue> {
         self.may_change()?;
         let form = SavedServer { url, user, password, ..self.saved(&id)? };
         let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Edited).await.map_err(net_error)?;
-        let Some(prefs) = self.app.settings.current() else { return Ok(()) };
-        let in_use = prefs.active_server().cloned();
-        let list = nori_core::settings::ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id };
-        match in_use.filter(|_| nori_core::settings::in_use_holds(list, profile.id)) {
-            Some(active) => self.enter(active),
-            None => Ok(()),
-        }
+        self.profile_saved(&profile.id)
     }
 
     /// Removes saved profile `id` and its rows in the database; removing the one open opens the next
@@ -1475,6 +1485,11 @@ impl Nori {
     }
 
     fn guest(&self) -> bool {
+        false
+    }
+
+    /// The core module opens no session: the profile in use opens again instead.
+    fn saved_in_session(&self, _id: &str) -> bool {
         false
     }
 

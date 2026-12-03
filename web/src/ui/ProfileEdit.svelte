@@ -1,6 +1,7 @@
 <script lang="ts">
   // A saved profile's page, as Android's Edit: its server's address, user and password with Save, which
-  // signs in with them and opens it (`profile_edit`), then back to the list; then where its plays go
+  // signs in with them and keeps them (`profile_edit`: what is in use stays in use, playing on), then back
+  // to where it was opened from; then where its plays go
   // (`scrobblers`): its own server first, built in, where it takes them, then its scrobbling accounts, each
   // with its switch and a menu to remove it, then a row adding one. It is renamed, and its icon picked, from
   // its row in the list.

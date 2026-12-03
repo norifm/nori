@@ -31,6 +31,9 @@ pub const LOGIN_PROXY_UNREACHABLE: i32 = 15;
 pub const LOGIN_PROXY_LOGIN: i32 = 16;
 pub const LOGIN_PROXY_NO_ROUTE: i32 = 17;
 pub const LOGIN_IO: i32 = 18;
+/// Saved over a profile, or a group's new member, which the profile open took in place: nothing opens
+/// again.
+pub const LOGIN_KEPT: i32 = 21;
 pub const ERROR_PLAYLIST_READ_ONLY: i32 = 20;
 
 fn owned(s: &str) -> CString {
@@ -154,7 +157,9 @@ pub(crate) fn group_made(dir: &Path, name: &str) -> Result<String, String> {
 }
 
 /// Group `id`'s members changed: `member` added (`by` 0), moved `by` places, or taken out (`remove`).
-pub(crate) fn member_changed(dir: &Path, id: &str, member: &str, by: i32, remove: bool) -> Result<(), String> {
+/// Whether the profile open took the change in place (a member added: it joins the group in use playing
+/// on), so nothing opens again.
+pub(crate) fn member_changed(dir: &Path, id: &str, member: &str, by: i32, remove: bool) -> Result<bool, String> {
     let settings = live_settings(dir)?;
     match (remove, by) {
         (true, _) => nori_host::member_removed(&settings, id, member),
@@ -162,7 +167,7 @@ pub(crate) fn member_changed(dir: &Path, id: &str, member: &str, by: i32, remove
         (false, by) => nori_host::member_moved(&settings, id, member, by),
     }
     settings.writer.flush();
-    Ok(())
+    Ok(!remove && by == 0 && crate::session::with_session(|s| s.profile_saved(member)).is_some())
 }
 
 /// Saved server `id`'s circle shows `icon`; an unknown id changes nothing.
@@ -258,16 +263,19 @@ pub(crate) struct Form {
     pub proxy: String,
     pub proxy_user: String,
     pub proxy_password: String,
+    /// The group whose page the form was opened from, which the profile joins; empty for none.
+    pub member_of: String,
 }
 
 impl Form {
     /// The app's JSON `{id, kind, url, user, password, name, alt, key, headers, legacyAuth, selfSigned,
-    /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword}`, the switches booleans; a missing
-    /// field is empty or off, and an unknown `kind` a server's.
+    /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, memberOf}`, the switches booleans;
+    /// a missing field is empty or off, and an unknown `kind` a server's.
     fn parse(json: &str) -> Form {
         let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
         let field = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         Form {
+            member_of: field("memberOf"),
             id: field("id"),
             kind: ServerKind::from_id(&field("kind")).unwrap_or_default(),
             headers: field("headers"),
@@ -285,6 +293,31 @@ impl Form {
             proxy_user: field("proxyUser"),
             proxy_password: field("proxyPassword"),
         }
+    }
+}
+
+/// Saved profile `id` as the login JSON has it ([`Form::parse`]), for its Edit; None for one not saved.
+fn saved_form(dir: &Path, id: &str) -> Result<Option<serde_json::Value>, String> {
+    let prefs = live_settings(dir)?.current().unwrap_or_default();
+    let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return Ok(None) };
+    let login = p.proxy.as_ref().and_then(|x| x.login.clone()).unwrap_or_default();
+    Ok(Some(serde_json::json!({
+        "id": p.id, "kind": p.kind.id(), "url": p.url, "user": p.user, "password": p.password, "name": p.name,
+        "alt": p.alt_url, "key": p.api_key, "headers": nori_core::settings::server_headers_text(p.headers.clone()),
+        "legacyAuth": p.legacy_auth, "selfSigned": p.allow_self_signed, "clientCert": p.client_cert,
+        "clientCertPassword": p.client_cert_password, "proxy": proxy_address(p.proxy.clone()),
+        "proxyUser": login.user, "proxyPassword": login.password,
+    })))
+}
+
+/// What a sign-in with `form` is for: a group's new member, a saved profile's form saved (its id is
+/// saved), or a profile added.
+fn sign_in_of(form: &Form, prefs: &StoredPrefs) -> nori_core::settings::SignIn {
+    use nori_core::settings::SignIn;
+    match form.member_of.is_empty() {
+        false => SignIn::Member { group: form.member_of.clone() },
+        true if prefs.servers.iter().any(|s| s.id == form.id) => SignIn::Edited,
+        true => SignIn::Added,
     }
 }
 
@@ -525,23 +558,26 @@ fn proxy_error(e: ProxyError) -> i32 {
     }
 }
 
-/// Checks the profile with its provider (a server is pinged) and, when it passes, saves it: a new one as
-/// the active one, a saved one in place.
+/// Checks the profile with its provider (a server is pinged) and, when it passes, saves it as
+/// [`sign_in_of`] says: a new one as the active one ([`LOGIN_OK`]: the app opens it); a saved one, or a
+/// group's new member, without changing which is in use, the profile open taking it in place
+/// ([`LOGIN_KEPT`]; [`LOGIN_OK`] with none open).
 pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
     let draft = match draft(form) {
         Ok(draft) => draft,
         Err(code) => return (code, None),
     };
-    let (settings, _) = match opened(dir) {
+    let settings = match live_settings(dir) {
         Ok(v) => v,
         Err(e) => return (LOGIN_DATABASE, Some(e)),
     };
-    // A form opened on a saved profile changes it in place: what is in use stays in use.
-    let how = if form.id.is_empty() { nori_core::settings::SignIn::Added } else { nori_core::settings::SignIn::Edited };
+    let how = sign_in_of(form, &settings.current().unwrap_or_default());
+    let kept = how != nori_core::settings::SignIn::Added;
     match block_on(log_in(&crate::kinds(), Http::for_profile(&draft, dir), &settings, draft, how)) {
-        Ok(_) => {
+        Ok(p) => {
             settings.writer.flush();
-            (LOGIN_OK, None)
+            let taken = kept && crate::session::with_session(|s| s.profile_saved(&p.id)).is_some();
+            (if taken { LOGIN_KEPT } else { LOGIN_OK }, None)
         }
         Err(e) => fail(e),
     }
@@ -685,14 +721,26 @@ pub unsafe extern "C" fn nori_ios_new_group(data_dir: *const c_char, name: *cons
     })
 }
 
-/// Group `id` takes saved profile `member` (`by` 0), moves it `by` places, or lets it go (`remove` 1).
+/// Group `id` takes saved profile `member` (`by` 0), moves it `by` places, or lets it go (`remove` 1). 1
+/// when the profile open took it in place (a member added), so nothing opens again.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_group_member(data_dir: *const c_char, id: *const c_char, member: *const c_char, by: i32, remove: i32) {
-    nori_core::door::door(|| {
-        let _ = member_changed(Path::new(&text(data_dir)), &text(id), &text(member), by, remove != 0);
+pub unsafe extern "C" fn nori_ios_group_member(data_dir: *const c_char, id: *const c_char, member: *const c_char, by: i32, remove: i32) -> i32 {
+    nori_core::door::door(|| member_changed(Path::new(&text(data_dir)), &text(id), &text(member), by, remove != 0).unwrap_or(false) as i32)
+}
+
+/// Saved profile `id` as the login JSON has it, for its Edit (`LoginPage`), as JSON to free; NULL for one
+/// not saved or an unreadable path.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_profile_form(data_dir: *const c_char, id: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| match saved_form(Path::new(&text(data_dir)), &text(id)) {
+        Ok(Some(form)) => owned(&form.to_string()).into_raw(),
+        _ => std::ptr::null_mut(),
     })
 }
 
@@ -909,6 +957,33 @@ mod tests {
             user: user.into(),
             ..SavedServer::default()
         }
+    }
+
+    /// A form signs in as it was opened: from a group's page a member, on a saved profile an edit, else an
+    /// addition.
+    #[test]
+    fn a_form_signs_in_as_it_was_opened() {
+        use nori_core::settings::SignIn;
+        let prefs = StoredPrefs { servers: vec![profile("one", "ada")], ..StoredPrefs::default() };
+        let form = |id: &str, member_of: &str| Form::parse(&serde_json::json!({ "id": id, "memberOf": member_of }).to_string());
+        assert_eq!(sign_in_of(&form("one", ""), &prefs), SignIn::Edited);
+        assert_eq!(sign_in_of(&form("new", ""), &prefs), SignIn::Added);
+        assert_eq!(sign_in_of(&form("new", "g"), &prefs), SignIn::Member { group: "g".into() });
+    }
+
+    /// A saved profile's Edit opens on what it is saved with: its form, sent unchanged, is that profile.
+    #[test]
+    fn a_saved_profiles_form_holds_what_it_saved() {
+        let _turn = no_session();
+        let dir = nori_testdir::TempDir::new("ios-saved-form");
+        let proxy = nori_core::proxy::proxy_from_form("10.0.0.1:1080".into(), "pu".into(), "pp".into()).unwrap();
+        let headers = std::collections::HashMap::from([("X-A".to_string(), "1".to_string())]);
+        let saved = SavedServer { name: "Home".into(), password: "pw".into(), alt_url: "http://10.0.0.2".into(), headers, legacy_auth: true, proxy, ..profile("one", "ada") };
+        keep(dir.path(), saved.clone()).unwrap();
+        let form = Form::parse(&saved_form(dir.path(), "one").unwrap().expect("saved").to_string());
+        let typed = typed(&form).unwrap();
+        assert_eq!(SavedServer { id: typed.id.clone(), ..saved }, SavedServer { id: typed.id.clone(), ..typed });
+        assert!(saved_form(dir.path(), "two").unwrap().is_none());
     }
 
     #[test]

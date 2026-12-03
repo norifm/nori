@@ -568,6 +568,7 @@ fn start_queue(
         queue,
         data: dir,
         member_net: Arc::new(http.member_net()),
+        retake: Arc::new(http.retaking(dir)),
         http,
         profile,
         kinds: crate::kinds(),

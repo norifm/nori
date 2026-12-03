@@ -255,6 +255,29 @@ fn a_groups_members_send_their_own_headers() {
     }
 }
 
+/// The group's door retaken once its saved profiles change: a member just signed in to and a member's
+/// headers changed reach their servers as saved now, by the core's requests and the engine's; until then,
+/// as saved before.
+#[test]
+fn a_door_retaken_goes_out_as_saved_now() {
+    let token = |heard: &Heard| heard.headers.get("x-token").cloned().unwrap_or_default();
+    let (a, _) = responding(move |heard| ok(&token(heard)));
+    let (b, _) = responding(move |heard| ok(&token(heard)));
+    let headers = |t: &str| HashMap::from([("X-Token".to_string(), t.to_string())]);
+    let before = group(&["a"]);
+    let saved = [SavedServer { id: "a".into(), headers: headers("old"), ..profile(&a, "") }, before.clone()];
+    let http = Http::in_use(&before, &saved, Path::new(""));
+    assert_eq!(get(&http, &format!("{a}/rest/ping")).as_deref(), Ok("old"));
+    assert_eq!(get(&http, &format!("{b}/rest/ping")).as_deref(), Ok(""), "not a member yet");
+    let now = group(&["a", "b"]);
+    let saved = [SavedServer { id: "a".into(), headers: headers("new"), ..profile(&a, "") }, SavedServer { id: "b".into(), headers: headers("b"), ..profile(&b, "") }, now.clone()];
+    http.retake(&now, &saved, Path::new(""));
+    assert_eq!(get(&http, &format!("{a}/rest/ping")).as_deref(), Ok("new"), "a's headers as saved now");
+    assert_eq!(opened(&http, &format!("{a}/rest/stream?id=1")).as_deref(), Ok("new"), "a's song");
+    assert_eq!(opened(&http, &format!("{b}/rest/stream?id=1")).as_deref(), Ok("b"), "the new member's song");
+    assert_eq!(get(&http.member("b").expect("b's door"), &format!("{b}/rest/ping")).as_deref(), Ok("b"), "the new member's door");
+}
+
 /// Two members at one address: each member's door sends that member's headers there; the group's own,
 /// which a cover or a song goes through by its URL, the headers of the account the URL is signed for,
 /// and the first's for a URL signed for none.

@@ -721,6 +721,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Takes [event] on the pages of adding a profile; says what to do next. */
     fun addOn(event: dev.nori.music.ffi.AddEvent): dev.nori.music.ffi.AddDo {
+        if (event is dev.nori.music.ffi.AddEvent.Edit) editingSaved = true else if (event is dev.nori.music.ffi.AddEvent.Start) editingSaved = false
         val step = dev.nori.music.ffi.addFlowOn(_add.value, event)
         _add.value = step.flow
         return step.then
@@ -756,9 +757,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                     nori.plugins.kinds.serverReady(profile) to nori.plugins.kinds.addsProfile(prefs.value.serverList(), profile)
                 }
                 if (addOn(dev.nori.music.ffi.AddEvent.Send(ready, afterAdding.takeIf { adds })) !is dev.nori.music.ffi.AddDo.Send) return@launch
-                val accepted = nori.login(profile)
-                // Signed in to from a group's sheet: a member of that group too.
-                memberFor?.let { to -> nori.sourcesChanged(dev.nori.music.ffi.settings.serversMemberSignedIn(prefs.value.serverList(), to, accepted)) }
+                // Signed in to from a group's sheet: a member of that group; a saved profile's form: saved over it.
+                val how = memberFor?.let { dev.nori.music.ffi.settings.SignIn.Member(it) }
+                    ?: if (editingSaved) dev.nori.music.ffi.settings.SignIn.Edited else dev.nori.music.ffi.settings.SignIn.Added
+                nori.login(profile, how)
                 val opened = addOn(dev.nori.music.ffi.AddEvent.Accepted) as? dev.nori.music.ffi.AddDo.Open
                 val added = opened?.added
                 // A new profile, in use now: the account shown so far was the last one's.
@@ -816,6 +818,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** The group a profile signed in to becomes a member of ([signInAsMemberOf]); null for a profile of its own. */
     private var memberFor: String? = null
+
+    /** The form open changes a saved profile ([dev.nori.music.ffi.AddEvent.Edit]) rather than adding one. */
+    private var editingSaved = false
 
     /** A profile signed in to from now on becomes a member of group [id], from its sheet; null: a profile of its own again. */
     fun signInAsMemberOf(id: String?) { memberFor = id }

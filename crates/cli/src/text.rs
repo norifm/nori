@@ -113,6 +113,8 @@ pub fn proxy_error(e: nori_core::proxy::ProxyError) -> &'static str {
 }
 pub const ADVANCED: &str = "Advanced settings";
 pub const ADVANCED_KEYS: &str = "tab next · enter show or hide · esc choose again";
+/// [`ADVANCED_KEYS`] on a saved profile's form.
+pub const ADVANCED_EDIT_KEYS: &str = "tab next · enter show or hide · esc back";
 pub const PROXY: &str = "Proxy";
 pub const PROXY_NONE: &str = "none";
 pub const PROXY_HINT: &str = "host:port";
@@ -151,15 +153,20 @@ pub fn login_hint(what: nori_core::providers::FormField) -> &'static str {
     }
 }
 
-/// The keys of a login field's line.
-pub fn login_keys(what: nori_core::providers::FormField) -> &'static str {
+/// The keys of a login field's line; a saved profile's form (`editing`) saves, and Esc leaves it.
+pub fn login_keys(what: nori_core::providers::FormField, editing: bool) -> &'static str {
     use crate::app::LoginOption;
-    match (crate::app::login_option(what), what) {
-        (LoginOption::Text { .. }, _) => tr("tab next field · enter connect · esc choose again"),
-        (LoginOption::Lines, _) => tr("tab next field · enter new line · esc choose again"),
-        (LoginOption::Switch, _) => tr("tab next · enter or space switch · esc choose again"),
-        (LoginOption::Entry, nori_core::providers::FormField::Proxy) => tr("tab next · enter set the proxy · esc choose again"),
-        (LoginOption::Entry, _) => tr("tab next · enter set the certificate · esc choose again"),
+    match (crate::app::login_option(what), what, editing) {
+        (LoginOption::Text { .. }, _, false) => tr("tab next field · enter connect · esc choose again"),
+        (LoginOption::Text { .. }, _, true) => tr("tab next field · enter save · esc back"),
+        (LoginOption::Lines, _, false) => tr("tab next field · enter new line · esc choose again"),
+        (LoginOption::Lines, _, true) => tr("tab next field · enter new line · esc back"),
+        (LoginOption::Switch, _, false) => tr("tab next · enter or space switch · esc choose again"),
+        (LoginOption::Switch, _, true) => tr("tab next · enter or space switch · esc back"),
+        (LoginOption::Entry, nori_core::providers::FormField::Proxy, false) => tr("tab next · enter set the proxy · esc choose again"),
+        (LoginOption::Entry, nori_core::providers::FormField::Proxy, true) => tr("tab next · enter set the proxy · esc back"),
+        (LoginOption::Entry, _, false) => tr("tab next · enter set the certificate · esc choose again"),
+        (LoginOption::Entry, _, true) => tr("tab next · enter set the certificate · esc back"),
     }
 }
 

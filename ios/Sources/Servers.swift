@@ -320,8 +320,8 @@ private func named(_ rows: Any?) -> [(String, String)] {
     (rows as? [[String: Any]] ?? []).map { ($0["id"] as? String ?? "", $0["label"] as? String ?? "") }
 }
 
-/// A group's members, as Android's group sheet lists them: each with a swipe moving it up or down or taking
-/// it out, then a row adding a saved profile the group lacks.
+/// A group's members, as Android's group sheet lists them: each with a swipe editing it, moving it up or
+/// down or taking it out, then a row adding a saved profile the group lacks or signing in to a new one.
 final class GroupPage: TablePage {
     private let group: String
     private var members: [(String, String)] = []
@@ -337,6 +337,11 @@ final class GroupPage: TablePage {
     override func viewDidLoad() {
         super.viewDidLoad()
         dress(tableView)
+    }
+
+    /// Read again on coming back from a member's Edit or a new member's sign-in.
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
         load()
     }
 
@@ -354,14 +359,19 @@ final class GroupPage: TablePage {
         }
     }
 
-    /// Member `member` added (`by` 0), moved `by` places, or taken out; the group, in use, opens again.
+    /// Member `member` added (`by` 0), moved `by` places, or taken out; the group, in use, takes one added
+    /// in place, playing on, and opens again otherwise.
     private func change(_ member: String, by: Int32, remove: Bool) {
         let id = group
         DispatchQueue.global(qos: .userInitiated).async {
-            dataDirectory().path.withCString { d in id.withCString { g in member.withCString { nori_ios_group_member(d, g, $0, by, remove ? 1 : 0) } } }
-            let active = (dataDirectory().path.withCString { takenJSON(nori_ios_servers($0)) } as? [[String: Any]] ?? []).contains { $0["id"] as? String == id && $0["active"] as? Bool == true }
-            if active { Core.reopen() }
-            DispatchQueue.main.async { self.load() }
+            let kept = dataDirectory().path.withCString { d in id.withCString { g in member.withCString { nori_ios_group_member(d, g, $0, by, remove ? 1 : 0) } } } == 1
+            let active = !kept && (dataDirectory().path.withCString { takenJSON(nori_ios_servers($0)) } as? [[String: Any]] ?? []).contains { $0["id"] as? String == id && $0["active"] as? Bool == true }
+            let failed = active ? Core.reopen() : nil
+            DispatchQueue.main.async {
+                if active || kept { Core.shared.opened() }
+                if let failed { Toast.show(failed) }
+                self.load()
+            }
         }
     }
 
@@ -386,6 +396,10 @@ final class GroupPage: TablePage {
         for (id, label) in offered {
             sheet.add(label) { [weak self] in self?.change(id, by: 0, remove: false) }
         }
+        let group = self.group
+        sheet.add(Say.sourceSignIn) { [weak self] in
+            self?.navigationController?.pushViewController(LoginPage(memberOf: group), animated: true)
+        }
         sheet.show(from: self)
     }
 
@@ -393,11 +407,17 @@ final class GroupPage: TablePage {
 
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         guard indexPath.section == 0 else { return nil }
-        let (id, _) = members[indexPath.row]
+        let (id, label) = members[indexPath.row]
         var actions = [UIContextualAction(style: .destructive, title: Say.removeFromGroup) { [weak self] _, _, done in
             done(true)
             self?.change(id, by: 0, remove: true)
         }]
+        let edit = UIContextualAction(style: .normal, title: Say.edit) { [weak self] _, _, done in
+            done(true)
+            self?.navigationController?.pushViewController(LoginPage(editing: id, label: label), animated: true)
+        }
+        edit.backgroundColor = Theme.secondary
+        actions.append(edit)
         for (by, words) in [(Int32(1), Say.moveDown), (Int32(-1), Say.moveUp)] where (by > 0 ? indexPath.row < members.count - 1 : indexPath.row > 0) {
             let move = UIContextualAction(style: .normal, title: words) { [weak self] _, _, done in
                 done(true)

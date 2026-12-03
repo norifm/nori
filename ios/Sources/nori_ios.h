@@ -145,8 +145,11 @@ char *nori_ios_profile_icons(void);
 void nori_ios_set_server_icon(const char *data_dir, const char *id, const char *icon);
 /// Makes a group called `name`, no members yet: its id to free, NULL when it could not be kept.
 char *nori_ios_new_group(const char *data_dir, const char *name);
-/// Group `id` takes saved profile `member` (`by` 0), moves it `by` places, or lets it go (`remove` 1).
-void nori_ios_group_member(const char *data_dir, const char *id, const char *member, int32_t by, int32_t remove);
+/// Group `id` takes saved profile `member` (`by` 0), moves it `by` places, or lets it go (`remove` 1). 1
+/// when the profile open took it in place (a member added), so nothing opens again.
+int32_t nori_ios_group_member(const char *data_dir, const char *id, const char *member, int32_t by, int32_t remove);
+/// Saved profile `id` as the login JSON has it, for its Edit, as JSON to free; NULL for one not saved.
+char *nori_ios_profile_form(const char *data_dir, const char *id);
 /// Renames saved server `id`; blank, it is called after its provider again.
 void nori_ios_rename_server(const char *data_dir, const char *id, const char *name);
 /// Server `id`'s scrobbling accounts as JSON to free: [{id, kind, user, host, on}], `kind` "listenbrainz",
@@ -641,6 +644,9 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 #define NORI_LOGIN_PROXY_LOGIN 16
 #define NORI_LOGIN_PROXY_NO_ROUTE 17
 #define NORI_LOGIN_IO 18
+/// Saved over a profile, or a group's new member (`memberOf`), which the profile open took in place:
+/// nothing opens again.
+#define NORI_LOGIN_KEPT 21
 #define NORI_ERROR_NO_FILTERS 19
 #define NORI_ERROR_PLAYLIST_READ_ONLY 20
 
@@ -679,12 +685,14 @@ void nori_ios_jam_leave(void);
 /// Plays the jam here, in step with its host (1), or only shows it (0).
 void nori_ios_jam_listen(int32_t on);
 
-/// Pings the server and, when it answers, saves that profile as the active one. Does not open
-/// playback. `detail`, when not NULL, receives a string to free with `nori_ios_free`, or is set NULL.
-/// `form` is JSON {id, kind, url, user, password, name, alt, key, headers, legacyAuth, selfSigned,
-/// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword}: `id` from nori_ios_new_id, `alt` the
-/// second address, `key` an API key that stands in for the password, `headers` one per line, the
-/// switches booleans; any may be missing.
+/// Pings the server and, when it answers, saves that profile: a new one as the active one
+/// (NORI_LOGIN_OK; the app opens it), a saved one (its `id`) or a group's new member (`memberOf`, the
+/// group's id) without changing which is in use, the profile open taking it in place (NORI_LOGIN_KEPT;
+/// NORI_LOGIN_OK with none open). `detail`, when not NULL, receives a string to free with
+/// `nori_ios_free`, or is set NULL. `form` is JSON {id, kind, url, user, password, name, alt, key,
+/// headers, legacyAuth, selfSigned, clientCert, clientCertPassword, proxy, proxyUser, proxyPassword,
+/// memberOf}: `id` from nori_ios_new_id or a saved profile's, `alt` the second address, `key` an API key
+/// that stands in for the password, `headers` one per line, the switches booleans; any may be missing.
 int32_t nori_ios_login(const char *data_dir, const char *form, char **detail);
 
 #ifdef __cplusplus

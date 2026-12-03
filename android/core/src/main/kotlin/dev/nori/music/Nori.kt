@@ -340,7 +340,7 @@ class Nori private constructor(private val context: Context) {
      * tried through its second address and, without token auth (error 41), with legacy auth, which is
      * then remembered.
      */
-    suspend fun login(form: SavedServer): SavedServer = withContext(Dispatchers.IO) {
+    suspend fun login(form: SavedServer, how: dev.nori.music.ffi.settings.SignIn): SavedServer = withContext(Dispatchers.IO) {
         // A server and user already saved is that profile logged in to again, not a copy with an empty
         // library and no downloads (the core's `server_for_login`).
         val draft = plugins.kinds.loginProfile(settings.value.serverList(), form)
@@ -352,7 +352,15 @@ class Nori private constructor(private val context: Context) {
             http.configure(old)
             throw e
         }
-        activate(accepted)
+        if (how is dev.nori.music.ffi.settings.SignIn.Added) {
+            activate(accepted)
+            return@withContext accepted
+        }
+        // Saved, or a group's new member: what is in use stays in use (the core's `servers_signed_in`), and
+        // opens again, playing on, where the change reaches it (`in_use_holds`).
+        settings.update { p -> p.withServers(dev.nori.music.ffi.settings.serversSignedIn(p.serverList(), accepted, how)) }
+        val inUse = settings.value.server
+        if (inUse != null && dev.nori.music.ffi.settings.inUseHolds(settings.value.serverList(), accepted.id)) activate(inUse) else http.configure(inUse)
         accepted
     }
 

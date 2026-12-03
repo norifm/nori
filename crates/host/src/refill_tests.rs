@@ -354,3 +354,76 @@ fn a_radio_from_the_song_playing_keeps_it_playing() {
     s.close();
     assert!(heard < 7.5, "a played once, not again from its start: {heard:.1} s before b's first second");
 }
+
+/// A session open on `open` of the `saved` profiles, over four one-second songs of `source`, kept as
+/// downloads under `dir`.
+fn session_of_saved(dir: &nori_testdir::TempDir, saved: Vec<SavedServer>, open: &str, source: Option<&str>, card: &Card, clock: Virtual) -> (Session, Vec<Song>) {
+    let prefs = nori_core::settings_store::Settings::new();
+    let mut p = prefs.open(&db_path(dir.path())).unwrap();
+    p.remote_control = false;
+    p.auto_fill = None;
+    p.auto_mix = nori_core::settings::AutoMixMode::Off;
+    p.active_server_id = open.into();
+    p.servers = saved;
+    let profile = p.active_server().cloned().expect("saved");
+    prefs.put(p);
+    let queue = Arc::new(nori_core::queue::Session::new(prefs));
+    let s = Session::open_on(test_open(queue, dir.path(), profile, Box::new(card.clone())), clock).unwrap();
+    let songs: Vec<Song> = ["a", "b", "c", "d"].into_iter().map(|id| Song { id: id.into(), title: id.into(), duration: 1, suffix: "wav".into(), source: source.map(str::to_string), ..Default::default() }).collect();
+    s.core.download_queue(songs.clone()).unwrap();
+    s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
+    for (i, song) in songs.iter().enumerate() {
+        let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, wav(44_100, &sine(44_100, 220.0 * (i + 1) as f64, 1.0, 16_000.0))).unwrap();
+    }
+    s.core.session.register(songs.clone());
+    (s, songs)
+}
+
+/// A saved profile signed in to again, or a group's new member, reaches the open session in place
+/// where it is the profile open or one of its members: the music plays on, without a gap, and the
+/// account or member is as saved now. Any other profile leaves the session as it was.
+#[test]
+fn a_profile_saved_is_taken_in_place_playing_on() {
+    let server = |id: &str| SavedServer { id: id.into(), url: format!("http://{}", super::patient::nowhere()), user: id.into(), password: "pw".into(), ..Default::default() };
+    let group = SavedServer { id: "g".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["a".into()], ..Default::default() };
+    // (profile open, its songs' source, the profiles saved again: each with whether it reaches the session)
+    type Case<'a> = (&'a str, Option<&'a str>, &'a [(&'a str, bool)]);
+    let cases: [Case; 4] = [
+        ("a", None, &[("a", true)]),
+        ("g", Some("a"), &[("a", true), ("c", true)]),
+        ("b", None, &[("a", false)]),
+        ("h", Some("b"), &[("a", false), ("c", false)]),
+    ];
+    for (open, source, saved) in cases {
+        let dir = nori_testdir::TempDir::new("host-saved-in-place");
+        let other_group = SavedServer { id: "h".into(), members: vec!["b".into()], ..group.clone() };
+        let (card, clock) = (Card::new(), Virtual::default());
+        let time = Stepper::new(clock.clone(), card.pull.clone());
+        let (s, songs) = session_of_saved(&dir, vec![group.clone(), other_group, server("a"), server("b")], open, source, &card, clock);
+        s.play(songs.clone(), 0, false, None);
+        assert!(time.until(Duration::from_secs(2), || card.secs() >= 0.5), "{open}: plays");
+        let settings = s.core.session.settings.clone();
+        for (id, reaches) in saved {
+            let list = |p: &nori_core::settings::StoredPrefs| nori_core::settings::ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() };
+            let prefs = settings.current().unwrap();
+            let how = if *id == "c" { nori_core::settings::SignIn::Member { group: "g".into() } } else { nori_core::settings::SignIn::Edited };
+            let after = nori_core::settings::servers_signed_in(list(&prefs), SavedServer { password: "new".into(), ..server(id) }, how);
+            settings.put(nori_core::settings::StoredPrefs { servers: after.servers, active_server_id: after.active_server_id, ..prefs });
+            let before = (card.secs(), s.client.in_source(&Some((*id).into())).ok());
+            assert_eq!(s.profile_saved(id), *reaches, "{open} open, {id} saved");
+            assert!(time.until(Duration::from_secs(1), || card.secs() >= before.0 + 0.5), "{open} open, {id} saved: the music goes on");
+            let now = s.client.in_source(&Some((*id).into())).ok();
+            if *reaches && *id != open {
+                assert!(now.as_ref().is_some_and(|c| before.1.as_ref().is_none_or(|b| !Arc::ptr_eq(b, c))), "{open} open, {id} saved: the member as saved now");
+            }
+            if !*reaches {
+                assert_eq!(now.is_some(), before.1.is_some(), "{open} open, {id} saved: untouched");
+            }
+        }
+        assert_eq!(settings.current().unwrap().active_server_id, open, "still in use");
+        assert!(s.engine.status().state == State::Playing, "{open}: playing");
+        s.close();
+    }
+}

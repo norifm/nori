@@ -165,6 +165,7 @@
 "Drag a point up or down." = "Arrastre un punto arriba o abajo.";
 "Duration" = "Duración";
 "EPs" = "EPs";
+"Edit" = "Editar";
 "End of track" = "Fin de la pista";
 "Ends %@" = "Finales %@";
 "Equalizer" = "Ecualizador";
@@ -424,6 +425,7 @@
 "Show translations" = "Mostrar traducciones";
 "Shuffle" = "Aleatorio";
 "Sign in again to download." = "Vuelve a iniciar sesión para descargar.";
+"Sign in to a new one" = "Iniciar sesión en otro";
 "Similar artists" = "Artistas similares";
 "Similar music" = "Música similar";
 "Singing" = "Cantando";

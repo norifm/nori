@@ -2679,7 +2679,7 @@ fn plugins_app(plugins: Vec<nori_plugins::PluginCard>, repos: Vec<nori_plugins::
 }
 
 /// Selects the first settings row `pick` matches.
-fn select_row(a: &mut App, pick: impl Fn(&Row) -> bool) {
+pub(crate) fn select_row(a: &mut App, pick: impl Fn(&Row) -> bool) {
     let pages = a.settings.pages(&a.prefs.clone()).to_vec();
     let at = SettingsView::lines(&pages).iter().position(|l| matches!(l, Line::Row(r) if pick(r))).expect("the row is listed");
     a.settings.row.at = at;
@@ -4089,14 +4089,15 @@ fn a_groups_members_are_added_moved_and_removed() {
         let _ = std::fs::write(std::path::Path::new(&dir).join("group-members.txt"), &menu);
     }
     key(&mut a, KeyCode::Esc);
-    // 0: Move down One, 1: Remove One, 2: Move up Two, 3: Remove Two, 4: Add Extra, 5: Sign in to a new one
-    pick(&mut a, 0);
-    assert_eq!(a.cmds.pop(), Some(Cmd::Member { profile: "home".into(), change: MemberChange::Move { id: "s1".into(), by: 1 } }));
+    // 0: Edit One, 1: Move down One, 2: Remove One, 3: Edit Two, 4: Move up Two, 5: Remove Two,
+    // 6: Add Extra, 7: Sign in to a new one
     pick(&mut a, 1);
+    assert_eq!(a.cmds.pop(), Some(Cmd::Member { profile: "home".into(), change: MemberChange::Move { id: "s1".into(), by: 1 } }));
+    pick(&mut a, 2);
     assert_eq!(a.cmds.pop(), Some(Cmd::Member { profile: "home".into(), change: MemberChange::Remove("s1".into()) }));
-    pick(&mut a, 4);
+    pick(&mut a, 6);
     assert_eq!(a.cmds.pop(), Some(Cmd::Member { profile: "home".into(), change: MemberChange::Add("extra".into()) }));
-    pick(&mut a, 5);
+    pick(&mut a, 7);
     assert_eq!(a.view, View::Login);
     assert_eq!(a.login.member_of.as_deref(), Some("home"));
     key(&mut a, KeyCode::Esc);

@@ -601,6 +601,7 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
         queue: o.root.app.clone(),
         data: o.root.data(),
         member_net: Arc::new(http.member_net()),
+        retake: Arc::new(http.retaking(o.root.data())),
         http,
         profile: o.profile,
         output,

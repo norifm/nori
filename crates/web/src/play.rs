@@ -200,6 +200,8 @@ impl Nori {
             data: Path::new(""),
             http: Arc::new(Fetch(live.wake.clone())),
             member_net: Arc::new(|_: &str| None),
+            // The browser's fetch keeps no connection of a profile's own.
+            retake: Arc::new(|_: &SavedServer, _: &[SavedServer]| {}),
             profile: profile.clone(),
             kinds: self.kinds(),
             output: Box::new(Output(live.card.clone())),
@@ -291,6 +293,12 @@ impl Nori {
     /// that device tells the song's source and shows it at once. False when it is starred from here.
     pub(crate) fn star_there(&self, key: &nori_core::ItemKey, on: bool) -> bool {
         self.with(|h| h.elsewhere().is_some_and(|e| e.star(key, on))).unwrap_or(false)
+    }
+
+    /// Saved profile `id` handed to the session open, which takes it in place where it reaches it
+    /// (`Handle::profile_saved`); false with none open.
+    pub(crate) fn saved_in_session(&self, id: &str) -> bool {
+        self.with(|h| h.profile_saved(id)).is_some()
     }
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&Session) -> R) -> Option<R> {

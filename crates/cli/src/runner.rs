@@ -598,6 +598,26 @@ impl Runner {
         }
     }
 
+    /// Saved profile `id` changed (its form saved, or it joined a group): the session open takes it in
+    /// place where it reaches it, playing on ([`nori_host::session::Handle::profile_saved`]); with none
+    /// open, the profile in use it reaches opens.
+    fn profile_saved(&mut self, app: &mut App, id: &str) {
+        match &self.session {
+            Some(s) => {
+                if s.profile_saved(id) {
+                    app.library_changed();
+                }
+                self.account_changed(app);
+            }
+            None => {
+                let prefs = self.root.app.settings.current().unwrap_or_default();
+                if nori_core::settings::in_use_holds(nori_core::settings::ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id }, id.to_string()) {
+                    self.reopen(app);
+                }
+            }
+        }
+    }
+
     /// The profile in use opened again, as signing in or out left it.
     fn reopen(&mut self, app: &mut App) {
         let Some(profile) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
@@ -728,12 +748,14 @@ impl Runner {
                     AddDo::Open { added } => added,
                     _ => None,
                 };
-                if let Some(to) = app.login.member_of.take() {
-                    let settings = &self.root.app.settings;
+                // A saved profile's form saved, or a group's new member: what is in use stays in use, taking
+                // the change where it reaches it, and the settings again.
+                let (member, edited) = (app.login.member_of.take(), app.login.editing.take());
+                if member.is_some() || edited.is_some() {
                     prefs_changed(app);
-                    match settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == to) {
-                        Some(active) => self.open(app, active, None, View::Settings),
-                        None => app.go(View::Settings),
+                    self.profile_saved(app, &p.id);
+                    if self.session.is_some() {
+                        app.go(View::Settings);
                     }
                     return;
                 }
@@ -1016,7 +1038,11 @@ impl Runner {
             }
             Cmd::Login(draft) => {
                 let (root, tx) = (self.root.clone(), self.tx.clone());
-                let how = app.login.member_of.clone().map_or(nori_core::settings::SignIn::Added, |group| nori_core::settings::SignIn::Member { group });
+                let how = match (&app.login.member_of, &app.login.editing) {
+                    (Some(group), _) => nori_core::settings::SignIn::Member { group: group.clone() },
+                    (None, Some(_)) => nori_core::settings::SignIn::Edited,
+                    (None, None) => nori_core::settings::SignIn::Added,
+                };
                 std::thread::spawn(move || {
                     let _ = tx.send(Msg::LoggedIn(crate::backend::check_login(&root, *draft, how)));
                 });
@@ -1081,14 +1107,25 @@ impl Runner {
             }
             Cmd::Member { profile, change } => {
                 let settings = &self.root.app.settings;
+                let added = match &change {
+                    crate::app::MemberChange::Add(id) => Some(id.clone()),
+                    _ => None,
+                };
                 match change {
                     crate::app::MemberChange::Add(id) => nori_host::member_added(settings, &profile, &id),
                     crate::app::MemberChange::Move { id, by } => nori_host::member_moved(settings, &profile, &id, by),
                     crate::app::MemberChange::Remove(id) => nori_host::member_removed(settings, &profile, &id),
                 }
                 prefs_changed(app);
-                // The group in use opens again on its members as they are now, where it was changed.
-                if let Some(active) = settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == profile) {
+                // A member added joins the group in use in place, playing on; else the group in use opens
+                // again on its members as they are now, where it was changed.
+                if let Some(id) = added {
+                    self.profile_saved(app, &id);
+                    // The group's facts count the member added too.
+                    if app.view == View::Settings {
+                        app.cmds.push(Cmd::Load(crate::backend::Req::Facts));
+                    }
+                } else if let Some(active) = settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == profile) {
                     let here = app.view;
                     self.open(app, active, None, here);
                 }
@@ -1588,14 +1625,16 @@ mod tests {
         assert!(r.root.app.settings.current().unwrap().servers.is_empty());
     }
 
-    /// A member changed on the group in use opens it again on its sources as they are now, on the page it
-    /// was changed from; Home is asked once it shows: no page stands on placeholders never asked for.
+    /// A member added to the group in use joins it in place, the session open as it was, on the page it
+    /// was changed from; Home is asked again once it shows: no page stands on what the group held before.
     #[test]
-    fn a_member_change_reopens_the_group_where_it_was() {
+    fn a_member_added_joins_the_group_where_it_was() {
         let dir = nori_testdir::TempDir::new("cli-runner-member");
         let (mut r, mut app, rx) = runner(&dir, vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")]);
         settings_page(&mut r, &mut app, &rx);
+        let session = r.session.as_ref().map(|s| s.id);
         r.carry(&mut app, Cmd::Member { profile: "g".into(), change: MemberChange::Add("b".into()) });
+        assert_eq!(r.session.as_ref().map(|s| s.id), session, "the same session, playing on");
         let s = draw(&mut app, 140, 40);
         dump("member-change", &s);
         assert_eq!(app.view, View::Settings, "the page it was changed from:\n{s}");
@@ -1604,6 +1643,71 @@ mod tests {
         assert!(app.cmds.contains(&Cmd::Load(crate::backend::Req::Home)), "{:?}", app.cmds);
         answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Home, _)));
         dump("member-change-home", &draw(&mut app, 140, 40));
+        r.session.take().unwrap().close();
+    }
+
+    /// Signed in as `how` says to `profile` (the core's `servers_signed_in`, as `log_in` keeps it), the
+    /// login answered.
+    fn signed_in(r: &mut Runner, app: &mut App, profile: SavedServer, how: nori_core::settings::SignIn) {
+        let settings = &r.root.app.settings;
+        let prefs = settings.current().unwrap();
+        let list = nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() };
+        let after = nori_core::settings::servers_signed_in(list, profile.clone(), how);
+        settings.put(nori_core::settings::StoredPrefs { servers: after.servers, active_server_id: after.active_server_id, ..prefs });
+        r.take(app, Msg::LoggedIn(Ok(profile)));
+    }
+
+    /// A group's member edited, or a new member signed in to from its page, leaves the profile in use in
+    /// use, whichever it is, and the session open as it was (its music playing on), taking the member where
+    /// it is the group's; the settings show again.
+    #[test]
+    fn a_member_saved_or_signed_in_keeps_the_session() {
+        for open in ["g", "b"] {
+            let dir = nori_testdir::TempDir::new("cli-runner-member-saved");
+            let mut servers = vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")];
+            servers.sort_by_key(|s| s.id != open);
+            let (mut r, mut app, rx) = runner(&dir, servers);
+            settings_page(&mut r, &mut app, &rx);
+            let session = r.session.as_ref().map(|s| s.id);
+            app.login.editing = Some("a".into());
+            signed_in(&mut r, &mut app, SavedServer { password: "new".into(), ..saved("a", "Ann") }, nori_core::settings::SignIn::Edited);
+            app.login.member_of = Some("g".into());
+            signed_in(&mut r, &mut app, saved("c", "Cy"), nori_core::settings::SignIn::Member { group: "g".into() });
+            let s = draw(&mut app, 140, 40);
+            dump(&format!("member-saved-{open}-in-use"), &s);
+            assert_eq!(r.root.app.settings.current().unwrap().active_server_id, open, "{open}: still in use");
+            assert_eq!(r.session.as_ref().map(|s| s.id), session, "{open}: the same session, playing on");
+            assert_eq!(app.view, View::Settings, "{open}: the settings again:\n{s}");
+            let holds = r.session.as_ref().unwrap().core.rules_of(&Some("c".into())).is_some();
+            assert_eq!(holds, open == "g", "{open}: the new member is a source of the group open alone");
+            r.session.take().unwrap().close();
+        }
+    }
+
+    /// A group's members' menu edits a member as Android's sheet does: its form, called by it, filled
+    /// with what it is saved with, Save sending it as a saved profile's; Esc goes back to the settings,
+    /// as its keys say.
+    #[test]
+    fn a_member_is_edited_from_the_groups_menu() {
+        let dir = nori_testdir::TempDir::new("cli-runner-member-edit");
+        let (mut r, mut app, rx) = runner(&dir, vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")]);
+        settings_page(&mut r, &mut app, &rx);
+        crate::tests::select_row(&mut app, |row| matches!(row, crate::settings_view::Row::Server { id, .. } if id == "g"));
+        let menu = app.settings.members_menu().expect("the group's menu");
+        let crate::app::Overlay::Picker { options, .. } = &menu else { panic!("a picker") };
+        assert_eq!(options.first().map(|(_, v)| v.as_str()), Some("edit:a"), "Edit first, as Android's: {options:?}");
+        app.overlay = Some(menu);
+        let s = draw(&mut app, 140, 40);
+        dump("group-members-menu", &s);
+        assert!(s.contains("Edit Ann"), "{s}");
+        key(&mut app, KeyCode::Enter);
+        let s = draw(&mut app, 140, 40);
+        dump("member-edit-form", &s);
+        assert_eq!((app.view, app.login.editing.as_deref()), (View::Login, Some("a")));
+        assert!(s.contains(" Ann ") && s.contains("http://a.invalid") && s.contains(" Save ") && !s.contains(" Connect "), "its form, filled, saving:\n{s}");
+        assert!(s.contains("enter save · esc back") && !s.contains("choose again"), "its keys say Esc goes back:\n{s}");
+        key(&mut app, KeyCode::Esc);
+        assert_eq!((app.view, app.login.editing.as_deref()), (View::Settings, None), "back to the settings");
         r.session.take().unwrap().close();
     }
 

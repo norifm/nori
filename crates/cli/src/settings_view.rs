@@ -679,13 +679,14 @@ impl SettingsView {
         Some(Overlay::Picker { title: tr("Scrobbling for {label}").replace("{label}", &label.to_string()), options, sel: Sel::default(), target: Target::Scrobbling(id.clone()) })
     }
 
-    /// The selected group's members: each moved or taken out, the profiles it lacks added, or a new one
-    /// signed in to.
+    /// The selected group's members: each edited, moved or taken out, the profiles it lacks added, or a
+    /// new one signed in to.
     pub fn members_menu(&self) -> Option<Overlay> {
         let Some(Row::Server { id, label, members: Some(Members { members, offered }), .. }) = self.selected() else { return None };
         let mut options: Vec<(String, String)> = Vec::new();
         let last = members.len().saturating_sub(1);
         for (i, (sid, name)) in members.iter().enumerate() {
+            options.push((tr("Edit {name}").replace("{name}", &name.to_string()), format!("edit:{sid}")));
             if i > 0 {
                 options.push((tr("Move up {name}").replace("{name}", &name.to_string()), format!("earlier:{sid}")));
             }

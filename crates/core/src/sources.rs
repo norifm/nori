@@ -37,7 +37,8 @@ pub(crate) struct Source {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// Opens saved profile `source` as the next of this profile's other sources, over `transport`: a core
-    /// of its own on the database at `db_path`, with the kinds this one opens. Its client.
+    /// of its own on the database at `db_path`, with the kinds this one opens; one open already is opened
+    /// again in its place, as it is saved now. Its client.
     pub fn open_source(&self, db_path: String, source: SavedServer, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> nori_model::Result<Arc<Client>> {
         let queue = Arc::new(nori_queue::Session::new(self.session.settings.clone()));
         let core = Core::new(db_path, crate::settings::server_db_id(&source.id), queue)?;
@@ -55,13 +56,22 @@ impl Core {
     /// profile reads those rows with its own, its downloads among them, and its mixes draw from them
     /// where the source's rules have mixes.
     pub(crate) fn source_added(&self, id: String, client: Arc<Client>) -> crate::Result<()> {
+        let again = self.sources.read().iter().any(|s| s.id == id);
         {
             let c = self.db.lock();
             crate::db::source_read(&c, &id, client.core.rules().mixes)?;
-            self.downloads.source_added(&c, &id)?;
+            if !again {
+                self.downloads.source_added(&c, &id)?;
+            }
         }
         self.session.db.source_opened(id.clone(), &client.core.session.db);
-        self.sources.write().push(Source { id, client });
+        {
+            let mut sources = self.sources.write();
+            match sources.iter_mut().find(|s| s.id == id) {
+                Some(open) => open.client = client,
+                None => sources.push(Source { id, client }),
+            }
+        }
         if self.is_group() {
             let members = self.others().into_iter().map(|(_, c)| c.core.rules()).collect();
             self.set_rules(crate::browse::group_rules(members));
@@ -1373,6 +1383,29 @@ mod tests {
         g.settings().open(&dir.join("settings.db").to_string_lossy()).unwrap();
         g.settings().change(|p| crate::settings::StoredPrefs { servers: vec![group, saved("a"), saved("b")], active_server_id: "t".into(), ..p.clone() }).expect("saved");
         (dir, g, a, b)
+    }
+
+    /// A member opened again (its profile saved anew) takes its own place among the sources: the group
+    /// reads it over its new connection from then on, the old one asked nothing more, in the same order.
+    #[test]
+    fn a_member_opened_again_keeps_its_place() {
+        let (dir, g, old, b) = saved_group();
+        let core = Core::new(dir.join("nori.db").display().to_string(), "a".into(), Default::default()).unwrap();
+        core.configure(crate::ServerConfig { url: "http://a".into(), user: "u".into(), password: "new".into(), ..Default::default() }).unwrap();
+        let wire = Arc::new(Fake::default());
+        let again = Client::new(core, wire.clone(), Default::default());
+        again.set_profile(NetProfile { url: "http://a".into(), ..Default::default() });
+        g.core.source_added("a".into(), again.clone()).unwrap();
+        let open: Vec<String> = g.core.others().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(open, ["a", "b"]);
+        assert!(g.core.source("a").is_some_and(|c| Arc::ptr_eq(&c, &again)), "the member as opened again");
+        let albums = |n: &str| format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{n}","name":"{n}","artist":"Ann"}}]}}}}}}"#);
+        wire.answer(&albums("x"));
+        b.answer(&albums("y"));
+        let Page::Albums { v } = block(g.read_now(Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 2, offset: 0, genre: None })).unwrap() else { panic!("albums") };
+        assert_eq!(v.iter().map(|a| a.source.as_deref()).collect::<Vec<_>>(), [Some("a"), Some("b")], "in order");
+        assert_eq!(wire.asked().len(), 1, "asked over its new connection");
+        assert!(old.asked().is_empty(), "the old one asked nothing: {:?}", old.asked());
     }
 
     /// Member `b` of [`saved_group`]'s group removed from the saved profiles.

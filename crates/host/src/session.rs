@@ -162,6 +162,10 @@ impl<T: Transport + ByteSource> Net for T {}
 /// each (nori-http: its proxy, headers and TLS); None: the member goes out as the group does.
 pub type MemberNet = Arc<dyn Fn(&str) -> Option<Arc<dyn Transport>> + Send + Sync>;
 
+/// The platform's HTTP taken anew for the profile open (first), as the saved profiles (second) say now,
+/// where it keeps their connections (nori-http: proxies, headers, TLS); nothing where it keeps none.
+pub type Retake = Arc<dyn Fn(&SavedServer, &[SavedServer]) + Send + Sync>;
+
 /// Audio bytes over HTTP: refused when offline, requests counted.
 pub struct Audio {
     http: Arc<dyn Net>,
@@ -262,6 +266,8 @@ pub struct Open<'a> {
     pub http: Arc<dyn Net>,
     /// Each member's own door, for a group ([`MemberNet`]).
     pub member_net: MemberNet,
+    /// `http` taken anew as a saved profile changes ([`Retake`]).
+    pub retake: Retake,
     pub profile: SavedServer,
     /// The sound card. The client built it and owns its device volume.
     pub output: Box<dyn AudioOutput>,
@@ -352,6 +358,8 @@ pub struct Parts {
     pub guest: bool,
     /// The saved profile open.
     profile_id: String,
+    /// What opens its account or a member's again, as saved now ([`Handle::profile_saved`]).
+    reopening: Reopening,
     /// Its account: signing in and out, who it acts as.
     account: crate::account::Account,
     /// The rules the client was last told of ([`Parts::account_changed`]).
@@ -369,6 +377,15 @@ pub struct Parts {
     /// The output the engine last said it plays on, for the plugins.
     #[cfg(feature = "desktop")]
     pub(crate) output: parking_lot::Mutex<String>,
+}
+
+/// What a session opened its profile's account and members with, to open one again in place.
+struct Reopening {
+    member_net: MemberNet,
+    retake: Retake,
+    /// The profile's own requests (offline: none go out).
+    transport: Arc<dyn Transport>,
+    cover_net: Arc<CoverNet>,
 }
 
 /// Drops the jam guest profiles saved besides `open`, with their rows: a guest lasts only while it is open.
@@ -479,8 +496,9 @@ impl Session {
                 nori_core::alog::info(&format!("a source of the profile did not open: {e}"));
             }
         }
-        let client = Client::new(core.clone(), transport, cover_net.clone());
+        let client = Client::new(core.clone(), transport.clone(), cover_net.clone());
         client.set_profile(net(&o.profile));
+        let reopening = Reopening { member_net: o.member_net, retake: o.retake, transport, cover_net: cover_net.clone() };
         // Plugins reach the open profile: its session, its songs' URLs for a cast.
         #[cfg(feature = "desktop")]
         o.kinds.open_client(client.clone());
@@ -550,6 +568,7 @@ impl Session {
             device,
             guest,
             profile_id: o.profile.id.clone(),
+            reopening,
             rules_shown: parking_lot::Mutex::new(rules),
             discovery: o.discovery,
             curve: Default::default(),
@@ -1478,6 +1497,33 @@ impl Handle {
         block_on(self.search.answer(self.client.clone(), query, error))
     }
 
+    /// Saved profile `id` signed in to again (its form saved), or joined to the group open here: where it
+    /// reaches this session ([`nori_core::settings::in_use_holds`]: it is the profile open or one of its
+    /// members), the session takes it as saved now in place, playing on: its connections are taken anew,
+    /// then the profile's account or that member's source opened again. A song already playing goes on
+    /// over the connection it opened; what is asked after goes as saved now. Whether it reached it.
+    pub fn profile_saved(&self, id: &str) -> bool {
+        let Some(prefs) = self.core.session.settings.current().filter(|_| !self.guest) else { return false };
+        let list = nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: self.profile_id.clone() };
+        let find = |id: &str| prefs.servers.iter().find(|s| s.id == id).cloned();
+        let (Some(open), Some(saved)) = (find(&self.profile_id), find(id)) else { return false };
+        if !nori_core::settings::in_use_holds(list, id.to_string()) {
+            return false;
+        }
+        let r = &self.reopening;
+        (r.retake)(&open, &prefs.servers);
+        let opened = if id == self.profile_id {
+            self.core.configure_profile(saved.clone()).map(|()| self.client.set_profile(net(&saved)))
+        } else {
+            let door = (r.member_net)(id).filter(|_| !self.offline).unwrap_or_else(|| r.transport.clone());
+            self.core.open_source(self.db.to_string_lossy().into_owned(), saved, door, r.cover_net.clone()).map(drop)
+        };
+        if let Err(e) = opened {
+            nori_core::alog::info(&format!("a saved profile did not open again: {e}"));
+        }
+        true
+    }
+
     /// The profile's account: signing it in and out, who it acts as.
     pub fn account(&self) -> &crate::account::Account {
         &self.account
@@ -2082,6 +2128,7 @@ pub(crate) fn test_open<'a>(queue: Arc<nori_core::queue::Session>, data: &'a Pat
         data,
         http: patient::Patient::new(),
         member_net: Arc::new(|_: &str| None),
+        retake: Arc::new(|_: &SavedServer, _: &[SavedServer]| {}),
         profile,
         kinds: nori_core::providers::Kinds::builtin(),
         output,

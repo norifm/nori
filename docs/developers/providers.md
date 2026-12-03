@@ -205,12 +205,12 @@ A group's Edit titles each member the same way, and `settings::member_under` giv
 who signs in under a name, the server under an account, the provider's words where no one signs in.
 
 - Settings → Profiles ends with New group (`SettingsAction::NewGroup`): its name is asked, and the group is
-  made empty (`settings::group_new`). A group's Edit lists its members, each moved or taken out
-  (`settings::group_member_placed`, `group_member_removed`), then adds a saved profile from
-  `providers::members_offered` (`settings::servers_member_added`: what is in use stays in use, so the
-  profile in use joins a group and plays on) or a new one signed in to there
-  (`settings::servers_member_signed_in`: the sign-in left the new member in use, so the group is in use
-  then). Removing a profile takes it out of every group (`settings::servers_removed`).
+  made empty (`settings::group_new`). A group's Edit lists its members, each edited (its own form),
+  moved or taken out (`settings::group_member_placed`, `group_member_removed`), then adds a saved profile
+  from `providers::members_offered` (`settings::servers_member_added`) or a new one signed in to there
+  (`SignIn::Member`). Neither changes which profile is in use: the profile in use joins a group and plays
+  on, and a group not in use stays so. Removing a profile takes it out of every group
+  (`settings::servers_removed`).
 - A group's core holds no music: its provider (`providers/group.rs`) reads nothing and writes nowhere. Its
   rules are what any member offers (`browse::group_rules`). It keeps what is about listening: the queue
   and saved queue, Home's rows, the mixes, the history view, nori's own playlists and the recent searches.
@@ -441,8 +441,16 @@ A client asks the core and draws the answer, the same way on every client.
   page to install it, and choosing one that is off turns it on. A kind's `FirstStep` says whether its
   page is a form, a sign-in (`Account`), or nothing (`AddNow`). One profile is on its way at a time.
 - **Logging in** is `providers::log_in`. It runs `Kinds::login_profile`, then `Kinds::check_profile`,
-  and keeps the profile as the active one. A login to a saved server's address and user is that saved
-  profile again. A login saves only what the form holds. The rest of a saved profile stays as it is saved
+  and keeps the profile as its `settings::SignIn` says (`settings::servers_signed_in`): a profile added
+  (the first run, Profiles' Add) is the one in use from then on; a saved profile's form saved (`Edited`)
+  and a group's new member (`Member`) leave the one in use in use. Where the change reaches the profile in
+  use (`settings::in_use_holds`: it is that profile or one of its group's members), the open session takes
+  it in place (`Handle::profile_saved`): the platform's HTTP is taken anew (`Open::retake`), then the
+  profile's account configured again or the member's source opened again in its place
+  (`Core::open_source`). The engine is not stopped: a song already playing goes on over the connection it
+  opened, and what is asked after goes as saved now. Stopping would gain nothing even when the account
+  changed server or user, as the same queue would come back. A login to a saved server's address and user
+  is that saved profile again. A login saves only what the form holds. The rest of a saved profile stays as it is saved
   at that moment: its music folders, bitrate cap, icon, account and scrobbling. Other pages
   change these while a profile's Edit form is open.
 - **Opening a profile** asks `Kinds::waits` first, for a plugin's profile. It then calls

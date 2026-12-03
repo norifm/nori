@@ -439,6 +439,8 @@ enum Say {
     static var members: String { L("Profiles in the group") }
     static var addMember: String { L("Add a profile") }
     static var removeFromGroup: String { L("Remove from group") }
+    static var sourceSignIn: String { L("Sign in to a new one") }
+    static var edit: String { L("Edit") }
     static var groupEmpty: String { L("No profiles yet") }
     static var profileIcon: String { L("Icon") }
     /// What `icon` is called on the picker: the letter, the provider's (`provider`), or the face.
