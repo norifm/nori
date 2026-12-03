@@ -24,6 +24,7 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 - Groups play, sign in and jam as the right member, and a group's Home fills like a single profile's
 - Saving a profile or adding a member to a group keeps the profile in use playing
+- The terminal's History shows what played since it was last opened
 - Android downloads stay with the profile that saved them, never use another profile's proxy, and go when their profile is removed
 - Upgrading keeps a local profile's favorites, plays and saved queue; one damaged stored entry no longer breaks a page, a list or the upgrade
 - Backups carry the client certificate

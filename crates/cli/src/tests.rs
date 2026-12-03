@@ -4844,6 +4844,25 @@ fn history_opens_the_listening_stats() {
     assert_eq!(a.view, View::History);
 }
 
+/// History is read again on each visit, as the desktop's is: what played since shows.
+#[test]
+fn history_reads_again_on_each_visit() {
+    let mut a = app();
+    a.rules.sections.push(nori_core::browse::LibrarySection::History);
+    let asked = |a: &App| a.cmds.iter().filter(|c| **c == Cmd::Load(Req::History(None))).count();
+    a.go(View::History);
+    assert_eq!(asked(&a), 1);
+    a.handle(Msg::Data(Req::History(None), Ok(Data::History(nori_core::browse::HistoryPage { entries: Vec::new(), next: None }))));
+    a.go(View::Home);
+    a.go(View::History);
+    assert_eq!(asked(&a), 2, "opened again, it asks again");
+    let mut song = Song::only_id("s".into());
+    song.title = "Played Since".into();
+    let entry = nori_core::model::HistoryEntry { song, started_ms: 0, heard_ms: 60_000, completed: true, skipped: false };
+    a.handle(Msg::Data(Req::History(None), Ok(Data::History(nori_core::browse::HistoryPage { entries: vec![entry], next: None }))));
+    assert!(draw(&mut a, 120, 36).contains("Played Since"));
+}
+
 /// `c` clears the queue elsewhere: on History it clears the history only when pressed twice in a row,
 /// the first press saying so; another key in between drops it. The labelled button clears at once.
 #[test]

@@ -2198,7 +2198,7 @@ impl App {
         self.read_view(view);
     }
 
-    /// Reads what `view` shows where it has nothing read, its filter left as it is.
+    /// Reads what `view` shows where it has nothing read (History on each visit), its filter left as it is.
     fn read_view(&mut self, view: View) {
         let l = &mut self.library;
         match view {
@@ -2227,8 +2227,11 @@ impl App {
                 l.song_sort = nori_core::browse::song_sort_saved(self.prefs.list_prefs.clone());
                 self.read_list(view);
             }
-            View::History if matches!(l.history, Load::Idle) => {
-                l.history = Load::Loading;
+            // Plays change it: the list shown stays until the answer.
+            View::History => {
+                if matches!(l.history, Load::Idle) {
+                    l.history = Load::Loading;
+                }
                 l.history_pages.reset();
                 self.cmds.extend(l.history_pages.ask().map(|after| Cmd::Load(Req::History(after))));
             }
