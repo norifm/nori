@@ -244,6 +244,8 @@ struct Jobs<P> {
     workers: usize,
     idle: usize,
     returning: usize,
+    /// Covers taken off the queue: the idle timer rests the loader only if none was taken while it ran.
+    taken: u64,
     /// Bumped on each rest; workers from an older generation exit when out of work.
     generation: u64,
     /// Workers of the current generation (counted against the limit).
@@ -257,7 +259,7 @@ struct Jobs<P> {
 
 impl<P> Default for Jobs<P> {
     fn default() -> Jobs<P> {
-        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, returning: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0 }
+        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, returning: 0, taken: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0 }
     }
 }
 
@@ -747,6 +749,7 @@ impl<P: Paint> Inner<P> {
                         return;
                     }
                     if let Some(job) = jobs.queue.pop() {
+                        jobs.taken += 1;
                         // Two covers queued while one worker waited woke only it: the other gets a worker too.
                         if !jobs.queue.is_empty() && jobs.idle == 0 && jobs.current < self.workers && jobs.generation == generation {
                             self.hire(&mut jobs);
@@ -767,7 +770,9 @@ impl<P: Paint> Inner<P> {
                     jobs.idle += 1;
                     #[cfg(test)]
                     self.test.at(tests::Point::Waiting);
-                    // The last idle worker waits `idle` at most, then rests the loader.
+                    // The last idle worker waits `idle` at most, then rests the loader. Another waiting
+                    // worker may take a cover meanwhile.
+                    let taken = jobs.taken;
                     let timed_out = if jobs.idle == jobs.workers {
                         self.wait_idle(&mut jobs)
                     } else {
@@ -775,7 +780,7 @@ impl<P: Paint> Inner<P> {
                         false
                     };
                     jobs.idle -= 1;
-                    if timed_out && jobs.idle + 1 == jobs.workers && jobs.queue.is_empty() && jobs.generation == generation {
+                    if timed_out && jobs.taken == taken && jobs.idle + 1 == jobs.workers && jobs.queue.is_empty() && jobs.generation == generation {
                         jobs.retire();
                         leaving.leave(&mut jobs);
                         drop(jobs);
