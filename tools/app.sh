@@ -48,10 +48,13 @@ case "${1:-}" in
     send state ;;
   # A setting the app refuses (a renamed one, a value it no longer takes) is said where a run's log shows it.
   set) reply=$(send "$@") || exit 1; printf '%s\n' "$reply"
-    [[ "$reply" != "unknown setting "* ]] || { echo "app.sh $*: $reply" >&2; exit 1; } ;;
-  open|play|state|login|do|remote|plugin|queuesaved|webcookies) send "$@" ;;
+    [[ "$reply" != "unknown setting "* && "$reply" != "no ui" ]] || { echo "app.sh $*: $reply" >&2; exit 1; } ;;
+  # Said when no app screen took it (a profile that did not open shows none), rather than dropped.
+  open|play|do) reply=$(send "$@") || exit 1; printf '%s\n' "$reply"
+    [ "$reply" != "no ui" ] || { echo "app.sh $*: no app screen took it" >&2; exit 1; } ;;
+  state|login|forget|remote|plugin|queuesaved|webcookies) send "$@" ;;
   # Back once the screen is on, 5 s at most.
   wake) adb shell input keyevent 224 >/dev/null; adb shell wm dismiss-keyguard >/dev/null 2>&1
     for _ in $(seq 25); do adb shell dumpsys power | grep -q 'mWakefulness=Awake' && break; sleep 0.2; done ;;
-  *) echo "usage: app.sh launch|open <route>|play <ref>|do <action>|login <url|user|pass>|login kind:subsonic|login kind:plugin:<id>|plugin install <path>|plugin turn '<id> on'|plugin level '<id> <row> <number>'|plugin cards|plugin reset|set <name> <value>|state|queuesaved|webcookies|wake" >&2; exit 2 ;;
+  *) echo "usage: app.sh launch|open <route>|play <ref>|do <action>|forget <name, user or kind>|login <url|user|pass>|login kind:subsonic|login kind:plugin:<id>|plugin install <path>|plugin turn '<id> on'|plugin level '<id> <row> <number>'|plugin cards|plugin reset|set <name> <value>|state|queuesaved|webcookies|wake" >&2; exit 2 ;;
 esac

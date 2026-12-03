@@ -119,7 +119,7 @@ added_profiles=""
 forget_added() {
   "$app" login "$APP_URL|$USER|$PASS" >/dev/null
   wait_for user "$USER" 30 >/dev/null || return 1
-  local p; for p in $added_profiles; do "$app" do "forget $p" >/dev/null; done
+  local p; for p in $added_profiles; do "$app" forget "$p" >/dev/null; done
   added_profiles=""
 }
 # Every saved profile but the fixture's, one a line, as forget names it: another account by its user, any other
@@ -194,7 +194,7 @@ app_up >/dev/null || { echo "the app did not come up"; exit 1; }
 leftovers=$(other_profiles)
 if [ -n "$leftovers" ]; then
   echo "   saved profiles an earlier run left: $(paste -sd' ' <<< "$leftovers")"
-  while read -r p; do "$app" do "forget $p" >/dev/null; done <<< "$leftovers"
+  while read -r p; do "$app" forget "$p" >/dev/null; done <<< "$leftovers"
   check "the fixture's profile is the only one saved" wait_until 10 only_fixture
 fi
 remember_settings offload autoMix eq remoteControl
@@ -648,7 +648,8 @@ if want status-bar; then section "the status bar's icons after a theme change un
     "$app" open home >/dev/null
     check "a light page has dark icons" wait_until 8 dark_icons
     "$app" open "album/$pale" >/dev/null
-    check "a pale album's page keeps them" wait_until 8 dark_icons
+    # The cover runs under the status bar on a phone, shaded for white icons even when it is pale.
+    check "a pale album's cover takes white ones" wait_until 8 white_icons
     "$app" set theme Dark >/dev/null
     adb shell input keyevent 4
     check "back on a page gone dark, they are white" wait_until 8 white_icons
@@ -1676,7 +1677,7 @@ if want switch-queue; then section "each profile's queue kept across switches, a
     check "on B, B's queue" wait_until 30 queue_is "$queue_b"
     "$app" do resume >/dev/null
     check "B plays" wait_for playing True 20
-    "$app" do "forget $user2" >/dev/null
+    "$app" forget "$user2" >/dev/null
     check "B removed as it plays, A takes over" wait_for user "$USER" 30
     check "with A's queue, none of B's songs" wait_until 30 queue_is "$queue_a"
     check "and nothing plays, nor starts by itself" never_within 8 plays_now
@@ -1691,7 +1692,7 @@ if want switch-queue; then section "each profile's queue kept across switches, a
     "$app" play "album:$far_side@$USER" >/dev/null
     check "the group plays A's Far Side" wait_for positionMs '>5000' 20
     queue_g=$(queue_now); left_at=$(field positionMs)
-    "$app" do "forget $user2" >/dev/null
+    "$app" forget "$user2" >/dev/null
     check "B leaves the group" wait_for members 1 20
     check "the song plays on, never back at its start" never_within 6 rewound
     check "its place moving on" wait_for positionMs ">$((left_at + 3000))" 10
@@ -1783,9 +1784,10 @@ PY
   # put when the next song starts: a caption carried down to the new song took the list along with it.
   if [ "$NORI_E2E_SERVER" = local ]; then
     "$app" play "search:Long Track 01" >/dev/null
-    # Twice: a list at its end follows the song playing wherever it rests.
+    check "a long queue's first song plays" wait_for title "Long Track 01" 10
+    # Twice: a list at its end follows the song playing wherever it rests, so the swipes below wait for all of it.
     for n in 02 03 04 05 06 07 08 09 10 11 12 02 03 04 05 06 07 08 09 10 11 12; do "$app" do "enqueue search:Long Track $n" >/dev/null; done
-    check "a long queue plays" wait_for playing True 10
+    check "the rest of it is queued" wait_for queue 23 15
     "$app" open queue >/dev/null
     # The queue's panel, the node that holds the heading "Queue" (the player's own title, behind it, is
     # outside). rows: its rows on screen, top first, "caption" or a song's title, and its top. drag: where a

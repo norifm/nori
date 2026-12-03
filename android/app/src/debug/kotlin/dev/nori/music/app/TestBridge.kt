@@ -119,6 +119,13 @@ class TestBridge : BroadcastReceiver() {
                 "play" -> TestHooks.play?.let { it(arg); "ok" } ?: "no ui"
                 "login" -> TestHooks.login?.let { it(arg); "ok" } ?: "no ui"
                 "do" -> TestHooks.act?.let { it(arg); "ok" } ?: "no ui"
+                // "forget <name, user or kind>": every saved profile so named, signed in as that user or of that kind
+                // (as kindTag says it) goes, as its Remove does. Not the UI's: a profile that does not open has none.
+                "forget" -> {
+                    val nori = dev.nori.music.Nori.get(context)
+                    nori.settings.value.servers.filter { it.name == arg || it.user == arg || dev.nori.music.app.ui.kindTag(it.kind) == arg }.forEach { nori.removeServer(it.id) }
+                    "ok"
+                }
                 // An internet radio station by its address, as the server would list it:
                 //   --es cmd radio --es arg https://ice1.somafm.com/groovesalad-32-aac
                 "radio" -> {

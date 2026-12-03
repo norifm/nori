@@ -221,9 +221,10 @@ tools/device-check.sh audio --only tuning,restart
 
 ### Helpers for device checks
 
-- `tools/app.sh` drives the debug build: `launch`, `open`, `play`, `set`, `do` and `state`.
+- `tools/app.sh` drives the debug build: `launch`, `open`, `play`, `set`, `do`, `forget` and `state`;
+  `open`, `play`, `set` and `do` fail when no app screen takes them (a profile that did not open shows none).
 - `do "group <name>|<user>|<user>"` makes a group of the saved profiles signed in as those users and
-  opens it. `do "forget <name or user>"` removes every saved profile with that name or account. In a
+  opens it. `forget <name, user or kind>` removes every saved profile with that name, account or kind. In a
   group, `song:<id>@<user>` and `album:<id>@<user>` are of the member signed in as that user.
 - `do "signin <url>|<user>|<password>|<Name>: <value>"` signs in as `login` does, with that header in the
   profile's headers.
