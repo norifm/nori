@@ -54,6 +54,21 @@ impl Gate {
 
 pub use nori_engine::testing::{wav, wav_bits, sine};
 
+/// `f` over every item, on up to four threads.
+pub fn par_each<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = items.len().min(4);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    f(item);
+                }
+            });
+        }
+    });
+}
+
 /// Forty seconds of a 120 bpm click over a quiet tone at `hz`, stereo 16-bit at 44.1 kHz.
 pub fn beat(hz: f64) -> Vec<i16> {
     let rate = 44_100usize;

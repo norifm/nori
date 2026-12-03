@@ -935,26 +935,45 @@ pub(crate) mod tests {
     fn real_songs_are_moved_only_when_right() {
         let mut keys: Vec<String> = std::fs::read_dir(format!("{TESTDATA}/sync")).unwrap().filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".curve").map(str::to_string)).collect();
         keys.sort();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let parts: Vec<_> = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        let (mut errors, mut wrong, mut doubtful_wrong, mut right, mut missed) = (Vec::new(), Vec::new(), 0, 0, 0);
+                        while let Some(key) = keys.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                            let (curve, answers) = real_song(&format!("sync/{key}"));
+                            for (service, lyrics, truth) in answers {
+                                let c = check(&lyrics, &curve);
+                                let applied = c.map_or(0, |c| c.applied_ms());
+                                let off = (applied - truth).abs();
+                                // Another version's timing, beyond any move: nothing to measure.
+                                if truth.abs() <= WIDE_REACH_MS {
+                                    errors.push(off);
+                                }
+                                match c.map(|c| c.kind) {
+                                    Some(SyncKind::Shifted) if off > 300 && DOUBTFUL.contains(&key.as_str()) => doubtful_wrong += 1,
+                                    Some(SyncKind::Shifted) if off > 300 => wrong.push(format!("{key} {service}: {truth} ms late, moved {applied}")),
+                                    Some(SyncKind::Shifted) if truth.abs() > 300 => right += 1,
+                                    Some(SyncKind::Shifted) => {}
+                                    _ if truth.abs() > 300 && truth.abs() <= WIDE_REACH_MS => missed += 1,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        (errors, wrong, doubtful_wrong, right, missed)
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
         let (mut errors, mut wrong, mut doubtful_wrong, mut right, mut missed) = (Vec::new(), Vec::new(), 0, 0, 0);
-        for key in &keys {
-            let (curve, answers) = real_song(&format!("sync/{key}"));
-            for (service, lyrics, truth) in answers {
-                let c = check(&lyrics, &curve);
-                let applied = c.map_or(0, |c| c.applied_ms());
-                let off = (applied - truth).abs();
-                // Another version's timing, beyond any move: nothing to measure.
-                if truth.abs() <= WIDE_REACH_MS {
-                    errors.push(off);
-                }
-                match c.map(|c| c.kind) {
-                    Some(SyncKind::Shifted) if off > 300 && DOUBTFUL.contains(&key.as_str()) => doubtful_wrong += 1,
-                    Some(SyncKind::Shifted) if off > 300 => wrong.push(format!("{key} {service}: {truth} ms late, moved {applied}")),
-                    Some(SyncKind::Shifted) if truth.abs() > 300 => right += 1,
-                    Some(SyncKind::Shifted) => {}
-                    _ if truth.abs() > 300 && truth.abs() <= WIDE_REACH_MS => missed += 1,
-                    _ => {}
-                }
-            }
+        for (e, w, d, r, m) in parts {
+            errors.extend(e);
+            wrong.extend(w);
+            doubtful_wrong += d;
+            right += r;
+            missed += m;
         }
         errors.sort();
         let median = errors[errors.len() / 2];

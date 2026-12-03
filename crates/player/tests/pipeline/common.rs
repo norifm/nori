@@ -170,3 +170,18 @@ pub fn reference_mix(out: &[i16], inc: &[i16], p: &TransitionPlan) -> Vec<i16> {
     m.process(&mut dst, inc);
     dst
 }
+
+/// `f` over every item, on up to four threads.
+pub fn par_each<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = items.len().min(4);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    f(item);
+                }
+            });
+        }
+    });
+}

@@ -1453,18 +1453,29 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
 
 /// Plans every pair in `style`, at its length and tempo limits, and scores the plans.
 pub fn run_mixes(style: crate::types::MixStyle) -> Vec<MixScore> {
-    let songs: Vec<Song> = mix_songs().into_iter().chain(corpus_all()).collect();
-    let audio = |name: &str| songs.iter().find(|s| s.name == name).expect("a harness song").render().0;
+    // Render each unique song referenced by `mix_pairs` once per process rather than once per pair and style.
+    static AUDIO: std::sync::OnceLock<Vec<(&'static str, Vec<f32>)>> = std::sync::OnceLock::new();
+    let rendered = AUDIO.get_or_init(|| {
+        let pairs = mix_pairs();
+        let mut names: Vec<&'static str> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+        names.sort_unstable();
+        names.dedup();
+        let songs: Vec<Song> = mix_songs().into_iter().chain(corpus_all()).collect();
+        par_map(&names, |&name| (name, songs.iter().find(|s| s.name == name).expect("a harness song").render().0))
+    });
+    let audio = |name: &str| rendered.iter().find(|(n, _)| *n == name).expect("a mix song").1.as_slice();
     let settings = crate::types::AutoMixSettings { max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), style, ..Default::default() };
     par_map(&mix_pairs(), |(a, b)| {
         let ((ta, wa), (tb, wb)) = (analysed(a), analysed(b));
         let p = plan::plan(Some(&ta.track), Some(&tb.track), ta.track.duration_ms, tb.track.duration_ms, &settings);
-        score_mix(&p, wa, wb, (&audio(a), &audio(b), 44_100.0))
+        score_mix(&p, wa, wb, (audio(a), audio(b), 44_100.0))
     })
 }
 
+/// Runs analysis, transition, and landmark checks in one test so the 40-song corpus renders and analyses
+/// once per test run rather than once per nextest process.
 #[test]
-fn analysis_holds_its_scores() {
+fn analysis_landmarks_and_transitions_hold_their_scores() {
     let t = totals(&run_corpus(&corpus()));
     let n = t.songs as f64;
     assert!(t.tracked_f / n >= 0.95 && t.grid_f / n >= 0.83, "beat F {:.3}, grid F {:.3}", t.tracked_f / n, t.grid_f / n);
@@ -1472,10 +1483,7 @@ fn analysis_holds_its_scores() {
     assert!(t.bar_locked >= 32 && t.wrong == 0 && t.wrong_bar <= 2, "no mix window beat-matched wrong: {t:?}");
     assert!(t.key_ok >= 14 && t.key_near == t.keys, "{t:?}");
     assert!(t.sung_held == t.sung && t.vocal_false_alarm == 0 && t.cue_ok >= 29, "{t:?}");
-}
 
-#[test]
-fn transitions_hold_their_scores() {
     let t = mix_totals(&run_mixes(crate::types::MixStyle::Smooth));
     assert!(t.drop_hit >= 7 && t.drop_skipped == 0, "{t:?}");
     assert!(t.swap_on_bar == t.swaps && t.swap_on_phrase == t.swaps && t.start_on_phrase >= 10, "swaps and starts on the bar and phrase: {t:?}");
@@ -1492,11 +1500,8 @@ fn transitions_hold_their_scores() {
     assert!(dj.cap_broken == 0 && dj.coda_s == 0.0 && dj.dead_runup_s <= 4.0, "{dj:?}");
     assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 1.0 && dj.both_sung_s <= 5.0 && dj.bump_max_lu <= 1.0, "{dj:?}");
     assert!(dj.sung_lost_s <= 15.0 && dj.sung_under_s <= 30.0, "{dj:?}");
-}
 
-/// Drops and exits within a beat are found; one where the song has none is a false alarm.
-#[test]
-fn landmarks_are_found() {
+    // Drops and exits within a beat are found; one where the song has none is a false alarm.
     // (found, truths, false alarms) for the drop and the exit.
     let mut tally = [(0, 0, 0); 2];
     for song in mix_songs().into_iter().chain(corpus()) {

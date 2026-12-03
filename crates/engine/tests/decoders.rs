@@ -18,7 +18,7 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
-use crate::common::ffmpeg;
+use crate::common::{ffmpeg, par_each};
 
 /// A FLAC shape: name, rate, channels, bits per sample, ffmpeg's encoder options.
 const FLAC: &[(&str, u32, usize, u32, &[&str])] = &[
@@ -201,11 +201,11 @@ fn flac_decodes_to_what_was_encoded() {
     if !ffmpeg() {
         return;
     }
-    for &(name, rate, channels, bits, args) in FLAC {
+    par_each(FLAC, |&(name, rate, channels, bits, args)| {
         let pcm = signal(rate, channels, bits);
         let file = encoded(&pcm, rate, channels, bits, &[args, FLAC_OUT].concat()).unwrap();
         assert_lossless(name, file, "flac", &pcm, channels, bits);
-    }
+    });
 }
 
 #[test]
@@ -213,11 +213,11 @@ fn alac_decodes_to_what_was_encoded() {
     if !ffmpeg() {
         return;
     }
-    for &(name, rate, channels, bits, frames, args) in ALAC {
+    par_each(ALAC, |&(name, rate, channels, bits, frames, args)| {
         let pcm = &signal(rate, channels, bits)[..frames * channels];
         let file = encoded(pcm, rate, channels, bits, &[args, ALAC_OUT].concat()).unwrap();
         assert_lossless(name, file, "m4a", pcm, channels, bits);
-    }
+    });
 }
 
 /// Prints a digest of what each file decodes to, a line per (codec, shape, the file's extension, file),
@@ -328,10 +328,10 @@ fn opus_decodes_every_packet() {
     if !ffmpeg() {
         return;
     }
-    for &(name, channels, args) in OPUS {
+    par_each(OPUS, |&(name, channels, args)| {
         let (out, got) = opus(channels, args);
         assert_eq!((got, out.len() >= 8 * 48_000 * channels), (channels, true), "{name}");
-    }
+    });
 }
 
 #[test]

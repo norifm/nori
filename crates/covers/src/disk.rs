@@ -301,34 +301,39 @@ mod tests {
         let c = std::sync::Arc::new(DiskCache::open(d.path(), 60).unwrap());
         let keys: Vec<Key> = (0..3).map(|i| key(&i.to_string())).collect();
         // Many short rounds: a later put of the same key would mask a race in one long run.
-        for round in 0..300 {
-            let go = std::sync::Arc::new(std::sync::Barrier::new(4));
-            let threads: Vec<_> = (0..4)
-                .map(|t| {
-                    let (c, keys, go) = (c.clone(), keys.clone(), go.clone());
-                    std::thread::spawn(move || {
-                        let mut buf = Vec::new();
-                        go.wait();
+        // Reuse four threads across rounds via start/end barriers instead of spawning 1,200 threads.
+        let start = std::sync::Arc::new(std::sync::Barrier::new(5));
+        let done = std::sync::Arc::new(std::sync::Barrier::new(5));
+        std::thread::scope(|s| {
+            for t in 0..4usize {
+                let (c, keys, start, done) = (c.clone(), keys.clone(), start.clone(), done.clone());
+                let payload = vec![t as u8; 10 + t * 10];
+                s.spawn(move || {
+                    let mut buf = Vec::new();
+                    for round in 0..300 {
+                        start.wait();
                         for i in 0..40usize {
                             let key = keys[(i * 7 + t + round) % keys.len()];
                             match (i + t) % 5 {
-                                0..=2 => c.put(key, &vec![t as u8; 10 + t * 10]).unwrap(),
+                                0..=2 => c.put(key, &payload).unwrap(),
                                 3 => {
                                     c.read(key, &mut buf);
                                 }
                                 _ => c.remove(key),
                             }
                         }
-                    })
-                })
-                .collect();
-            for t in threads {
-                t.join().unwrap();
+                        done.wait();
+                    }
+                });
             }
-            if let Err(e) = agree(&c) {
-                panic!("round {round}: {e}");
+            for round in 0..300 {
+                start.wait();
+                done.wait();
+                if let Err(e) = agree(&c) {
+                    panic!("round {round}: {e}");
+                }
             }
-        }
+        });
     }
 
 }

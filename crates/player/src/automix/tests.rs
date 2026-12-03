@@ -303,23 +303,27 @@ fn sections_are_found() {
 fn syncopation_reads_the_beat() {
     // Grooves whose strongest lag is not the beat (drum and bass, dotted-eighth funk): autocorrelation alone read
     // 116 and 139 BPM.
-    for (song, want) in [
+    let grooves = [
         (Song { sections: vec![(28, FULL)], ..Song::new("dnb", Style::DnB, 174.0, 0, true) }, 174.0),
         (Song { sections: vec![(20, FULL)], ..Song::new("funk", Style::Funk, 104.0, 10, false) }, 104.0),
-    ] {
+    ];
+    for (name, bpm, conf, want) in each(&grooves, |(song, want)| {
         let (x, _) = song.render();
         let t = analyse("t", &x, song.rate).track;
-        println!("{}: {:.2} BPM (conf {:.2})", song.name, t.bpm, t.bpm_confidence);
-        assert!(octave_ok(t.bpm, want, 0.01), "{}: {}", song.name, t.bpm);
+        (song.name, t.bpm, t.bpm_confidence, *want)
+    }) {
+        println!("{name}: {bpm:.2} BPM (conf {conf:.2})");
+        assert!(octave_ok(bpm, want, 0.01), "{name}: {bpm}");
     }
 
     // A steady syncopated groove is trusted at both ends. Regression: its five-sixteenths lag counted as a rival
     // tempo and dropped confidence to 0.44.
     use super::plan::{MIN_BPM_CONFIDENCE, MIN_STABILITY};
-    for (bpm, swing) in [(125.0, 0.66), (128.0, 0.5), (130.0, 0.58)] {
+    for (bpm, swing, t) in each(&[(125.0, 0.66), (128.0, 0.5), (130.0, 0.58)], |&(bpm, swing)| {
         let song = Song { swing, sections: vec![(8, DRUMS), (24, FULL), (8, FULL)], ..Song::new("broken", Style::Broken, bpm, 4, false) };
         let (x, _) = song.render();
-        let t = analyse("t", &x, song.rate).track;
+        (bpm, swing, analyse("t", &x, song.rate).track)
+    }) {
         for (end, got, conf, stab) in [
             ("whole", t.bpm, t.bpm_confidence, t.stability),
             ("intro", t.intro_bpm, t.intro_bpm_confidence, t.intro_stability),

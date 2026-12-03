@@ -101,9 +101,10 @@ fn moves_while_the_next_format_waits_play_in_the_songs_format() {
     // z, a (played), b (read ahead), and x (added after a, in its format).
     let hz = [330.0, 440.0, 660.0, 550.0];
     let moves = [Move::Restart, Move::SeekStart, Move::SeekMid, Move::Previous, Move::JumpToNext, Move::Release, Move::NextAdded];
-    let mut wrong = Vec::new();
     let (s48, s44, s32, m48, m44) = ((48_000, 2), (44_100, 2), (32_000, 2), (48_000, 1), (44_100, 1));
-    for [z, a, b] in [[s48, s48, s44], [s44, s48, s44], [s32, s48, s44], [s44, s44, s48], [s48, s48, m48], [m44, m44, s44], [s44, m44, m48]] {
+    let triples = [[s48, s48, s44], [s44, s48, s44], [s32, s48, s44], [s44, s44, s48], [s48, s48, m48], [m44, m44, s44], [s44, m44, m48]];
+    let wrong = std::sync::Mutex::new(Vec::new());
+    par_each(&triples, |&[z, a, b]| {
         let formats = [z, a, b, a];
         // A mix plays out as it began: nothing is made again.
         for (mv, mix) in moves.into_iter().flat_map(|m| [(m, false), (m, true)]).filter(|&(m, mix)| !(mix && matches!(m, Move::NextAdded))) {
@@ -167,13 +168,14 @@ fn moves_while_the_next_format_waits_play_in_the_songs_format() {
             for (when, to, (format, pitch)) in [("", soon, first), (" after a pause", later, heard(&p))] {
                 // A converter running for the mix may go on converting the song: right pitch, other format.
                 if (format != formats[to] && !mix) || (pitch - hz[to]).abs() > 1.0 {
-                    wrong.push(format!("{case}{when}: {pitch:.1} Hz in {format:?}, the song is {} Hz in {:?}", hz[to], formats[to]));
+                    wrong.lock().unwrap().push(format!("{case}{when}: {pitch:.1} Hz in {format:?}, the song is {} Hz in {:?}", hz[to], formats[to]));
                 }
             }
             if !p.sink.gaps.is_empty() {
-                wrong.push(format!("{case}: gaps {:?}", p.sink.gaps));
+                wrong.lock().unwrap().push(format!("{case}: gaps {:?}", p.sink.gaps));
             }
         }
-    }
+    });
+    let wrong = wrong.into_inner().unwrap();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
