@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use nori_core::covers::is_provider_cover;
 use nori_core::covers::CoverNet;
 use nori_core::transport::{FailureKind, Transport, TransportError};
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 
 /// What idle workers wait on; in tests, the rig's ([`tests::WorkSignal`]).
 #[cfg(not(test))]
@@ -209,15 +209,8 @@ enum FlightState {
     ToFetch { url: String },
     /// A fetch thread took it.
     Fetching,
-    /// Fetched: for a worker to decode.
+    /// Fetched, in the queue for a worker to decode (counted in [`Jobs::fetched`]).
     Fetched { bytes: Vec<u8> },
-}
-
-impl FlightState {
-    /// Waiting for a thread: a flight every waiter left is dropped then.
-    fn waiting(&self) -> bool {
-        matches!(self, FlightState::Queued { .. } | FlightState::ToFetch { .. } | FlightState::Fetched { .. })
-    }
 }
 
 /// What a worker does with a flight it took.
@@ -239,7 +232,7 @@ enum Pool {
 
 struct Jobs<P> {
     flights: HashMap<Job, Flight<P>>,
-    /// Unstarted flights, newest last. Cancelled ones stay until a worker skips them.
+    /// Flights waiting for a worker, newest last: each once, while it waits.
     queue: Vec<Job>,
     /// Running worker threads, how many of them are waiting, and how many are on their way back to the
     /// queue: handing a cover to its callbacks, or done with one they gave to a fetch thread. A cover
@@ -258,11 +251,14 @@ struct Jobs<P> {
     /// Flights to fetch, newest last, and the fetch threads running.
     to_fetch: Vec<Job>,
     fetchers: usize,
+    /// Fetched files waiting for a worker; a fetch thread takes no other cover while there are as many as
+    /// workers.
+    fetched: usize,
 }
 
 impl<P> Default for Jobs<P> {
     fn default() -> Jobs<P> {
-        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, returning: 0, taken: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0 }
+        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, returning: 0, taken: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0, fetched: 0 }
     }
 }
 
@@ -289,6 +285,8 @@ struct Inner<P: Paint> {
     failures: Mutex<HashMap<Key, (Instant, Error)>>,
     jobs: Mutex<Jobs<P::Picture>>,
     work: WorkSignal,
+    /// Fetch threads wait on it while the fetched files fill the workers' room ([`Jobs::fetched`]).
+    room: Condvar,
     workers: usize,
     fetches: usize,
     paint: P,
@@ -310,12 +308,26 @@ trait Leave: Send + Sync {
 
 impl<P: Paint> Leave for Inner<P> {
     fn leave(&self, job: &Job, id: u64) {
-        let mut jobs = self.jobs.lock();
+        let mut guard = self.jobs.lock();
+        let jobs = &mut *guard;
         let Some(f) = jobs.flights.get_mut(job) else { return };
         f.waiters.retain(|(i, _)| *i != id);
-        if f.waiters.is_empty() && f.state.waiting() {
-            jobs.flights.remove(job);
+        if !f.waiters.is_empty() {
+            return;
         }
+        // A flight waiting for a thread ends with its entry there: asked for again, it is a new one.
+        let queue = match f.state {
+            FlightState::Queued { .. } => &mut jobs.queue,
+            FlightState::ToFetch { .. } => &mut jobs.to_fetch,
+            FlightState::Fetched { .. } => {
+                jobs.fetched -= 1;
+                self.room.notify_one();
+                &mut jobs.queue
+            }
+            FlightState::Running | FlightState::Fetching => return,
+        };
+        queue.retain(|j| j != job);
+        jobs.flights.remove(job);
     }
 }
 
@@ -384,6 +396,7 @@ impl<P: Paint> Loader<P> {
             failures: Mutex::new(HashMap::new()),
             jobs: Mutex::new(Jobs::default()),
             work: WorkSignal::new(),
+            room: Condvar::new(),
             workers: config.workers.max(1),
             fetches: config.fetches.max(1),
             paint,
@@ -490,9 +503,9 @@ impl<P: Paint> Loader<P> {
     }
 
     /// Prefetches `url` to disk without decoding (e.g. for a downloaded song). Queued behind every view
-    /// request. No-op for provider covers, which are never kept.
+    /// request. No-op for provider covers, which are never kept, and this device's own, read where they are.
     pub fn warm(&self, url: &str) {
-        if is_provider_cover(url) || self.inner.dir.is_none() {
+        if is_provider_cover(url) || nori_core::local::cover_path(url).is_some() || self.inner.dir.is_none() {
             return;
         }
         let job = Job::Disk(Key::of(&self.inner.net, url));
@@ -518,13 +531,13 @@ impl<P: Paint> Loader<P> {
     /// Reads the raw cover file into `out` on this thread (from disk, or fetched and kept).
     pub fn read(&self, url: &str, out: &mut Vec<u8>) -> Result<(), Error> {
         let waker = Waker::from(Arc::new(Unpark(thread::current())));
-        self.inner.bytes(Key::of(&self.inner.net, url), url, out, &waker, true)
+        self.inner.bytes(Key::of(&self.inner.net, url), url, out, Some(&waker))
     }
 
-    /// Reads the raw cover file into `out` from disk only, for a thread that must not wait on the
-    /// network; on a miss it is warmed for next time and this returns false.
+    /// Reads the raw cover file into `out` from what this device keeps only, for a thread that must not
+    /// wait on the network; on a miss it is warmed for next time and this returns false.
     pub fn kept(&self, url: &str, out: &mut Vec<u8>) -> bool {
-        let kept = self.disk().is_some_and(|d| d.read(self.key(url), out));
+        let kept = self.inner.bytes(self.key(url), url, out, None).is_ok();
         if !kept {
             self.warm(url);
         }
@@ -577,6 +590,7 @@ impl<P: Paint> Drop for Loader<P> {
             std::mem::take(&mut jobs.flights)
         };
         self.inner.work.notify_all();
+        self.inner.room.notify_all();
         for (_, f) in flights {
             for (_, done) in f.waiters {
                 done(Err(Error::Closed));
@@ -616,16 +630,10 @@ fn block_on<F: Future>(f: F, waker: &Waker) -> F::Output {
 }
 
 /// Per-worker state reused across covers.
+#[derive(Default)]
 struct Worker {
     decoder: Decoder,
     bytes: Vec<u8>,
-    waker: Waker,
-}
-
-impl Worker {
-    fn new() -> Worker {
-        Worker { decoder: Decoder::new(), bytes: Vec::new(), waker: Waker::from(Arc::new(Unpark(thread::current()))) }
-    }
 }
 
 /// A worker's place in the counts (of its `generation`), and whether it is on its way back to the queue
@@ -765,7 +773,7 @@ impl<P: Paint> Inner<P> {
 
     fn work(self: Arc<Self>, generation: u64) {
         let mut leaving = Leaving { inner: &self, generation, returning: false, left: false };
-        let mut w = Worker::new();
+        let mut w = Worker::default();
         loop {
             let (job, work) = {
                 let mut jobs = self.jobs.lock();
@@ -796,7 +804,11 @@ impl<P: Paint> Inner<P> {
                         if let Some(f) = jobs.flights.get_mut(&job) {
                             match std::mem::replace(&mut f.state, FlightState::Running) {
                                 FlightState::Queued { url } => break (job, Work::Look(url)),
-                                FlightState::Fetched { bytes } => break (job, Work::Decode(bytes)),
+                                FlightState::Fetched { bytes } => {
+                                    jobs.fetched -= 1;
+                                    self.room.notify_one();
+                                    break (job, Work::Decode(bytes));
+                                }
                                 other => f.state = other,
                             }
                         }
@@ -848,7 +860,7 @@ impl<P: Paint> Inner<P> {
                 Ok(None) => continue,
                 Err(p) => {
                     // Reset possibly inconsistent buffers and refetch the file next time.
-                    w = Worker::new();
+                    w = Worker::default();
                     if let Some(d) = self.disk() {
                         d.remove(job.key());
                     }
@@ -927,6 +939,12 @@ impl<P: Paint> Inner<P> {
                     if jobs.pool == Pool::Closed {
                         break None;
                     }
+                    if jobs.fetched >= self.workers && !jobs.to_fetch.is_empty() {
+                        #[cfg(test)]
+                        self.test.at(tests::Point::Full);
+                        self.room.wait(&mut jobs);
+                        continue;
+                    }
                     let Some(job) = jobs.to_fetch.pop() else { break None };
                     if let Some(f) = jobs.flights.get_mut(&job) {
                         if let FlightState::ToFetch { url } = std::mem::replace(&mut f.state, FlightState::Fetching) {
@@ -954,14 +972,19 @@ impl<P: Paint> Inner<P> {
                     jobs.flights.remove(&job);
                 }
                 (_, Ok(bytes)) => {
-                    f.state = FlightState::Fetched { bytes };
+                    // `Fetched` only while it waits in the queue, counted: else it stays `Fetching` until
+                    // it is failed, and a view leaving it meanwhile counts nothing.
                     let queued = self.enqueue(&mut jobs, job, true);
+                    if queued {
+                        jobs.fetched += 1;
+                        jobs.flights.get_mut(&job).expect("held under the lock").state = FlightState::Fetched { bytes };
+                    }
                     drop(jobs);
+                    #[cfg(test)]
+                    self.test.at(tests::Point::Fetched);
                     if !queued {
                         self.deliver(job, Err(Error::NoThread));
                     }
-                    #[cfg(test)]
-                    self.test.at(tests::Point::Fetched);
                 }
                 (_, Err(e)) => {
                     drop(jobs);
@@ -982,7 +1005,7 @@ impl<P: Paint> Inner<P> {
     /// Reads the kept file and decodes it; a file not kept is handed to a fetch thread for a
     /// [`Job::Picture`] (None: the flight goes on there) and is [`Error::NotKept`] for a [`Job::Kept`].
     fn look(self: &Arc<Self>, job: Job, key: &Sized, url: String, w: &mut Worker, returning: &mut bool) -> Option<Result<P::Picture, Error>> {
-        match self.bytes(key.key, &url, &mut w.bytes, &w.waker, false) {
+        match self.bytes(key.key, &url, &mut w.bytes, None) {
             Ok(()) => self.decode(job, key, w),
             Err(Error::NotKept) if matches!(job, Job::Picture(_)) => self.to_fetch(job, url, returning).err().map(Err),
             Err(e) => Some(Err(e)),
@@ -1024,9 +1047,9 @@ impl<P: Paint> Inner<P> {
         })
     }
 
-    /// Reads the cover file into `out` from disk (provider covers: memory), or, with `fetch`, fetches it and
-    /// keeps it; without, a file not kept is [`Error::NotKept`].
-    fn bytes(&self, key: Key, url: &str, out: &mut Vec<u8>, waker: &Waker, fetch: bool) -> Result<(), Error> {
+    /// Reads the cover file into `out` from disk (provider covers: memory), or, with a waker to fetch on,
+    /// fetches it and keeps it; without, a file not kept is [`Error::NotKept`].
+    fn bytes(&self, key: Key, url: &str, out: &mut Vec<u8>, fetch: Option<&Waker>) -> Result<(), Error> {
         // A cover on this device is read where it is, never kept again.
         if let Some(path) = nori_core::local::cover_path(url) {
             *out = nori_core::local::cover_bytes(path).map_err(|e| Error::Transport { kind: FailureKind::Other, detail: Some(e.to_string()) })?;
@@ -1051,9 +1074,7 @@ impl<P: Paint> Inner<P> {
                 return Ok(());
             }
         }
-        if !fetch {
-            return Err(Error::NotKept);
-        }
+        let Some(waker) = fetch else { return Err(Error::NotKept) };
         self.fetched(key, url, out, waker)
     }
 

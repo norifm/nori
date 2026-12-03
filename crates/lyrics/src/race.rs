@@ -718,6 +718,7 @@ mod tests {
     use crate::fit::tests::timed;
     use crate::formats::to_cache;
     use crate::services::tests::{block, song, Web};
+    use nori_net::transport::FailureKind;
     use parking_lot::Mutex;
     use serde_json::json;
     use std::collections::{HashMap, HashSet};
@@ -1204,19 +1205,40 @@ mod tests {
         assert_eq!(best.source.as_deref(), Some("UNISON"), "and the better choice is what is kept");
     }
 
-    /// A device offline for a while rests no service: back online, the songs it missed are asked again.
+    /// A device offline for a while, or a network that times out (a handover), rests no service: back
+    /// online, the songs it missed are asked again.
     #[test]
     fn offline_rests_no_service() {
-        let (web, cache) = (Web::default(), Kept::default());
-        let memory = web.memory();
-        let l = asked(&[LyricsService::Unison]);
-        let s = Song { title: "Glass Harbour".into(), id: "offline".into(), ..song() };
-        for _ in 0..4 {
-            assert!(run_remembering(&web, &cache, &s, (false, false), &l, &memory).0.last().is_none_or(|p| p.lyrics.lines.is_empty()));
+        for fails in [FailureKind::Connect, FailureKind::Timeout] {
+            let (web, cache) = (Web::default(), Kept::default());
+            *web.fails.lock() = fails;
+            let memory = web.memory();
+            let l = asked(&[LyricsService::Unison]);
+            let s = Song { title: "Glass Harbour".into(), id: "offline".into(), ..song() };
+            for _ in 0..4 {
+                assert!(run_remembering(&web, &cache, &s, (false, false), &l, &memory).0.last().is_none_or(|p| p.lyrics.lines.is_empty()));
+            }
+            unison(&web, &lrc(&OURS, true));
+            let picks = run_remembering(&web, &cache, &s, (false, false), &l, &memory).0;
+            assert_eq!(picks.last().map(|p| p.origin.clone()), Some(LyricsOrigin::Unison), "after {fails:?}");
         }
-        unison(&web, &lrc(&OURS, true));
-        let picks = run_remembering(&web, &cache, &s, (false, false), &l, &memory).0;
-        assert_eq!(picks.last().map(|p| p.origin.clone()), Some(LyricsOrigin::Unison));
+    }
+
+    /// A network so slow that a service's time runs out between its requests rests it no more than a
+    /// timeout does: the song is asked again at the next lookup.
+    #[test]
+    fn a_slow_network_rests_no_service() {
+        let (web, cache) = (Web::default(), Kept::default());
+        web.answer("https://lrclib.net/api/get", 404, "");
+        web.answer("https://lrclib.net/api/search", 200, "[]");
+        *web.takes.lock() = Duration::from_millis(4_300);
+        let (memory, l) = (web.memory(), asked(&[LyricsService::Lrclib]));
+        let s = Song { title: "Slow".into(), ..song() };
+        run_remembering(&web, &cache, &s, (false, false), &l, &memory);
+        let first = web.asked().len();
+        assert!(cache.0.lock().is_empty(), "no time left for the search: no answer");
+        run_remembering(&web, &cache, &s, (false, false), &l, &memory);
+        assert!(web.asked().len() > first, "asked again at the next lookup");
     }
 
     #[test]

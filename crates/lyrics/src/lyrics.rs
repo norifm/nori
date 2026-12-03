@@ -240,7 +240,8 @@ const TOGETHER_MS: i64 = 300;
 
 /// A line whose words the source times, starting while the line before is still being sung, is sung over
 /// it: it becomes that line's backing vocals, since the player lights one line with its backing at a
-/// time. A line that has backing already keeps it, and a third voice starts a line of its own.
+/// time, its translation after the line's. A line that has backing already keeps it, and a third voice
+/// starts a line of its own.
 fn sung_together(lines: Vec<(LyricLine, bool)>) -> Vec<LyricLine> {
     let mut out: Vec<(LyricLine, bool)> = Vec::with_capacity(lines.len());
     for (line, own) in lines {
@@ -250,6 +251,11 @@ fn sung_together(lines: Vec<(LyricLine, bool)>) -> Vec<LyricLine> {
                 prev.end_ms = prev.end_ms.max(line.end_ms);
                 prev.backing = line.text;
                 prev.backing_words = line.words;
+                // Clients draw a line's translation as one wrapped text under the line and its backing.
+                prev.translation = match (prev.translation.take(), line.translation) {
+                    (Some(sung), Some(backing)) => Some(format!("{sung} {backing}")),
+                    (sung, backing) => sung.or(backing),
+                };
                 continue;
             }
         }
@@ -416,6 +422,24 @@ mod tests {
           {"index":1,"start":4800,"end":7200,"value":"(walking home)","cue":[{"start":4800,"end":5400,"byteStart":0,"byteEnd":8},{"start":5400,"end":7200,"byteStart":9,"byteEnd":13}]}]}]"#);
         assert_eq!(shapes(&served), [(2_000, "I was walking home", "(walking home)", 7_200), (8_000, "Next", "", 13_000)]);
         assert_eq!(served.lines[0].words[3].end_ms, 5_600 + nori_look::lyrics::word_ms_estimate(4), "an end not given is guessed");
+    }
+
+    /// Lines sung together keep both translations, in the order of the lines: each client draws a line's
+    /// translation as one wrapped text under the line and its backing.
+    #[test]
+    fn lines_sung_together_keep_both_translations() {
+        let main = r#"{"synced":true,"line":[{"start":2000,"value":"I was walking home"},{"start":4800,"value":"(walking home)"}],
+          "cueLine":[{"index":0,"start":2000,"end":5600,"value":"I was walking home","cue":[{"start":2000,"end":5600,"byteStart":0,"byteEnd":17}]},
+          {"index":1,"start":4800,"end":7200,"value":"(walking home)","cue":[{"start":4800,"end":7200,"byteStart":0,"byteEnd":13}]}]}"#;
+        for (translated, want) in [
+            (r#"[{"start":2000,"value":"Szłam do domu"},{"start":4800,"value":"(do domu)"}]"#, Some("Szłam do domu (do domu)")),
+            (r#"[{"start":4800,"value":"(do domu)"}]"#, Some("(do domu)")),
+            (r#"[{"start":2000,"value":"Szłam do domu"}]"#, Some("Szłam do domu")),
+        ] {
+            let l = parse(&format!(r#"[{main},{{"kind":"translation","synced":true,"line":{translated}}}]"#));
+            assert_eq!(shapes(&l), [(2_000, "I was walking home", "(walking home)", 7_200)]);
+            assert_eq!(l.lines[0].translation.as_deref(), want, "{translated}");
+        }
     }
 
 }

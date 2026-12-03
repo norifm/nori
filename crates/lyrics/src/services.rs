@@ -10,7 +10,7 @@ use nori_time::Instant;
 use futures_util::lock::Mutex as AsyncMutex;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use nori_model::{alog, Lyrics, Song};
-use nori_net::transport::{Exchange, FailureKind, HttpStatus, Transport, TransportError};
+use nori_net::transport::{Exchange, HttpStatus, Transport};
 use nori_settings::lyrics_sources::{LyricsLookup, LyricsService};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -160,10 +160,8 @@ impl<'a> Ask<'a> {
             timeout_ms: (request_ms as u64).min(left) as u32,
             ..Default::default()
         };
-        let r = self.transport.send(request).await.map_err(|e| match e {
-            TransportError::Failed { kind: FailureKind::Timeout, .. } => Fail::Late,
-            _ => Fail::Unreachable,
-        })?;
+        // A request timing out is the network's doing as much as the service's: asked again next time.
+        let r = self.transport.send(request).await.map_err(|_| Fail::Unreachable)?;
         Ok((r.status, String::from_utf8_lossy(&r.body).into_owned()))
     }
 
@@ -196,21 +194,23 @@ fn parse(body: &str) -> Asked<Value> {
     })
 }
 
-/// A lookup with its error sorted: a 404 is a miss, anything else a failure (logged).
+/// A lookup with its error sorted: a 404 is a miss, no answer in time is unreachable, anything else a
+/// failure (logged).
 fn settle(service: LyricsService, r: Asked<Lookup>) -> Lookup {
     match r {
         Ok(l) => l,
         Err(Fail::Status(404)) => Lookup::Missing,
-        Err(Fail::Unreachable) => {
-            alog::info(&format!("{} lyrics failed: unreachable", service.name()));
+        // A slow network uses up a service's time as a slow service does: asked again next time.
+        Err(e @ (Fail::Unreachable | Fail::Late)) => {
+            let why = if matches!(e, Fail::Late) { "out of time" } else { "unreachable" };
+            alog::info(&format!("{} lyrics failed: {why}", service.name()));
             Lookup::Unreachable
         }
         Err(e) => {
             let why = match e {
                 Fail::Status(status) => HttpStatus(status).to_string(),
-                Fail::Late => "The lyrics request timed out".into(),
                 Fail::Shape(what) => what,
-                Fail::Unreachable => unreachable!("settled above"),
+                Fail::Unreachable | Fail::Late => unreachable!("settled above"),
             };
             alog::info(&format!("{} lyrics failed: {why}", service.name()));
             Lookup::Failed
@@ -660,7 +660,7 @@ async fn lyrics_plus_from(a: &Ask<'_>, host: &str, query: &str, song: &Song) -> 
         Ok(body) if !body.trim_start().starts_with('{') => return Lookup::Failed,
         Ok(body) => body,
         Err(Fail::Status(404)) => return Lookup::Missing,
-        Err(Fail::Unreachable) => return Lookup::Unreachable,
+        Err(Fail::Unreachable | Fail::Late) => return Lookup::Unreachable,
         Err(_) => return Lookup::Failed,
     };
     let meta = parse(&body).ok().and_then(|v| v.get("metadata").cloned());
@@ -737,7 +737,7 @@ pub(crate) mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use nori_net::transport::{TransportError, TransportResponse};
+    use nori_net::transport::{FailureKind, TransportError, TransportResponse};
     use nori_time::Duration;
 
     /// Answers by address, each answer taking `takes` on its clock, and remembers every request. Its
@@ -746,12 +746,14 @@ pub(crate) mod tests {
         pub(crate) pages: Mutex<Vec<(String, u16, String)>>,
         pub(crate) sent: Mutex<Vec<Exchange>>,
         pub(crate) takes: Mutex<Duration>,
+        /// How a request for an address it has no answer for fails.
+        pub(crate) fails: Mutex<FailureKind>,
         at: Arc<Mutex<Instant>>,
     }
 
     impl Default for Web {
         fn default() -> Web {
-            Web { pages: Mutex::default(), sent: Mutex::default(), takes: Mutex::default(), at: Arc::new(Mutex::new(Instant::now())) }
+            Web { pages: Mutex::default(), sent: Mutex::default(), takes: Mutex::default(), fails: Mutex::new(FailureKind::Connect), at: Arc::new(Mutex::new(Instant::now())) }
         }
     }
 
@@ -783,7 +785,7 @@ pub(crate) mod tests {
             let pages = self.pages.lock();
             match pages.iter().find(|(p, _, _)| request.url.starts_with(p.as_str())) {
                 Some((_, status, body)) => Ok(TransportResponse { status: *status, body: body.as_bytes().to_vec(), headers: Vec::new() }),
-                None => Err(TransportError::Failed { kind: nori_net::transport::FailureKind::Connect, detail: None }),
+                None => Err(TransportError::Failed { kind: *self.fails.lock(), detail: None }),
             }
         }
         fn address_changed(&self) {}
@@ -822,7 +824,7 @@ pub(crate) mod tests {
     /// and one with too little left is not sent.
     #[test]
     fn a_service_has_its_time_and_no_more() {
-        for (takes, timeouts, found) in [(4_200, vec![3_000, 300], Lookup::Missing), (4_300, vec![3_000], Lookup::Failed)] {
+        for (takes, timeouts, found) in [(4_200, vec![3_000, 300], Lookup::Missing), (4_300, vec![3_000], Lookup::Unreachable)] {
             let web = Web::default();
             web.answer("https://lrclib.net/api/get", 404, "");
             web.answer("https://lrclib.net/api/search", 200, "[]");

@@ -13,7 +13,7 @@ use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, Tra
 use nori_testdir::STUCK;
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
-use super::{Config, Error, Loader, Paint, Shown, FAILURE_REST, IDLE};
+use super::{Config, Error, FlightState, Loader, Paint, Shown, FAILURE_REST, IDLE};
 use crate::decode::{header, Decoder, Error as DecodeError};
 use crate::disk::{DiskCache, Key};
 use crate::memory::{Image, Sized};
@@ -24,12 +24,14 @@ use crate::scale::Alpha;
 pub(super) enum Point {
     /// A worker handed its cover to a fetch thread and is not yet back at the queue.
     Handed,
-    /// A fetch thread queued the cover it fetched for decoding.
+    /// A fetch thread queued the cover it fetched for decoding, or, no worker starting, is about to fail it.
     Fetched,
     /// A worker is ending.
     Leaving,
     /// A worker counted itself idle (under the loader's lock: never held).
     Waiting,
+    /// A fetch thread waits for fetched covers to be taken (under the loader's lock: never held).
+    Full,
 }
 
 /// The loader's side of a test: the points reached, the point held, and a clock that moves only when the
@@ -52,7 +54,7 @@ struct Starts {
 
 #[derive(Default)]
 struct Points {
-    reached: [usize; 4],
+    reached: [usize; 5],
     held: Option<Point>,
 }
 
@@ -133,7 +135,7 @@ impl Rig {
     }
 
     fn hold(&self, point: Point) {
-        assert_ne!(point, Point::Waiting, "reached under the loader's lock");
+        assert!(!matches!(point, Point::Waiting | Point::Full), "reached under the loader's lock");
         self.points.lock().held = Some(point);
     }
 
@@ -1251,4 +1253,121 @@ fn a_refused_thread_fails_its_cover_and_counts_nothing() {
         let _second = ask("http://s/second");
         assert_eq!(rx.recv_timeout(STUCK), Ok(Ok(())), "{refused:?}: the next cover fetched and painted");
     }
+}
+
+/// A cover dropped while it waits for a fetch thread and asked again is answered: the fetch thread does
+/// not take the new request for the one that left.
+#[test]
+fn a_cover_dropped_while_it_waits_for_a_fetch_and_asked_again_comes() {
+    let server = Server::new(200);
+    server.hold();
+    let loader = Loader::new(Config { fetches: 1, ..config(None, 2) }, CoverNet::over(server.clone()));
+    let rig = &loader.inner.test;
+    // The single fetch thread is held on `busy`; `later` waits behind `again` for it.
+    let _busy = loader.request("http://s/busy", 8, 8, |_| {});
+    server.wait_calls(1);
+    let _later = loader.request("http://s/later", 8, 8, |_| {});
+    rig.until(Point::Handed, 2);
+    rig.hold(Point::Handed);
+    let gone = loader.request(PHOTO, 8, 8, |_| {});
+    rig.until(Point::Handed, 3);
+    drop(gone);
+    // Queued for the worker, which is held on its way back from handing over the one that left.
+    let (tx, rx) = mpsc::channel();
+    let _again = loader.request(PHOTO, 8, 8, move |r| tx.send(r).unwrap());
+    server.release();
+    // The fetch thread has gone past the cover that left once it asks for `later`.
+    server.wait_calls(2);
+    rig.open();
+    assert_eq!(answers(&rx, 1).remove(0).map(|i| i.width), Ok(8));
+}
+
+/// A fetch thread takes no more covers while as many fetched ones wait for a worker as there are workers:
+/// the files waiting to be decoded stay bounded however fast the server answers.
+#[test]
+fn fetched_covers_waiting_for_a_worker_are_bounded() {
+    let server = Server::new(200);
+    server.hold();
+    let loader = Loader::with_paint(Config { memory_bytes: 0, fetches: 1, ..config(None, 2) }, CoverNet::over(server.clone()), Threads::new(Arc::default(), Arc::default()));
+    let rig = &loader.inner.test;
+    let (tx, rx) = mpsc::channel();
+    let url = |i: usize| format!("http://s/{i}");
+    let mut tickets: Vec<_> = (0..5)
+        .map(|i| {
+            let tx = tx.clone();
+            Some(loader.request(&url(i), 8, 8, move |r| tx.send(r).unwrap()))
+        })
+        .collect();
+    rig.until(Point::Handed, 5);
+    loader.paint().hold(true);
+    server.release();
+    // Both workers paint a cover each, two more wait for them, and the fetch thread waits with the fifth.
+    let deadline = Instant::now() + STUCK;
+    loop {
+        // A fetch thread reaches `Full` under `jobs`: a change to look at again.
+        let seen = {
+            let jobs = loader.inner.jobs.lock();
+            let waiting = jobs.flights.values().filter(|f| matches!(f.state, FlightState::Fetched { .. })).count();
+            if (waiting, jobs.to_fetch.len(), server.calls()) == (2, 1, 4) {
+                break;
+            }
+            rig.points.lock().reached[Point::Full as usize]
+        };
+        let mut p = rig.points.lock();
+        while p.reached[Point::Full as usize] == seen {
+            assert!(!rig.passed.wait_until(&mut p, deadline).timed_out(), "fetched {} covers while the workers painted", server.calls());
+        }
+    }
+    // A view leaving a fetched cover makes room: the fetch thread takes the fifth.
+    let waiting = loader.inner.jobs.lock().flights.iter().find(|(_, f)| matches!(f.state, FlightState::Fetched { .. })).map(|(job, _)| job.key()).expect("a fetched cover");
+    let left = (0..5).find(|&i| loader.key(&url(i)) == waiting).expect("its view");
+    tickets[left] = None;
+    server.wait_calls(5);
+    loader.paint().hold(false);
+    for _ in 0..4 {
+        rx.recv_timeout(STUCK).expect("an answer").expect("the cover");
+    }
+    drop(tickets);
+}
+
+/// A view leaving a fetched cover that no worker can start for (it is failed) counts nothing: the fetch
+/// threads go on fetching once threads start again.
+#[test]
+fn a_fetched_cover_no_worker_takes_counts_nothing_when_its_view_leaves() {
+    let server = Server::new(200);
+    let loader = Loader::with_paint(Config { memory_bytes: 0, fetches: 1, ..config(None, 1) }, CoverNet::over(server.clone()), Threads::new(Arc::default(), Arc::default()));
+    let rig = &loader.inner.test;
+    // Hidden, the worker leaves once it handed the cover over; the fetch thread then needs a new one.
+    loader.show(false);
+    server.hold();
+    let first = loader.request("http://s/first", 8, 8, |_| {});
+    rig.until(Point::Leaving, 1);
+    rig.refuse(Some(WORKER));
+    rig.hold(Point::Fetched);
+    server.release();
+    rig.until(Point::Fetched, 1);
+    drop(first);
+    rig.open();
+    assert!(rig.refuse(None) > 0, "no worker started");
+    loader.show(true);
+    let (tx, rx) = mpsc::channel();
+    let _second = loader.request("http://s/second", 8, 8, move |r| tx.send(r.map(drop)).unwrap());
+    assert_eq!(rx.recv_timeout(STUCK), Ok(Ok(())), "the next cover fetched and painted");
+    assert_eq!(loader.inner.jobs.lock().fetched, 0);
+}
+
+/// A cover of this device's own files is kept where it is: a thread that must not wait on the network
+/// reads it there (a cast's cover), and nothing is fetched for it.
+#[test]
+fn a_local_cover_is_kept_where_it_is() {
+    let d = dir("local");
+    let server = Server::new(200);
+    let loader = Loader::new(config(Some(d.to_path_buf()), 1), CoverNet::over(server.clone()));
+    let photo = format!("{}/testdata/photo.jpg", env!("CARGO_MANIFEST_DIR"));
+    let address = nori_core::local::cover_address(&photo);
+    let mut bytes = Vec::new();
+    assert!(loader.kept(&address, &mut bytes));
+    assert_eq!(bytes, std::fs::read(&photo).unwrap());
+    loader.warm(&address);
+    assert!(loader.inner.jobs.lock().flights.is_empty(), "warmed through the network");
 }
