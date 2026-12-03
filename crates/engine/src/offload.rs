@@ -1428,18 +1428,21 @@ impl Offload {
     }
 
     /// The queue changed from the entries `old`: re-finds the written songs and re-picks the song after
-    /// the last. True when a written song no longer follows: the caller restarts where the ear is.
+    /// the last; one taken out keeps its place ([`follow`]). True when a written song no longer follows or
+    /// was taken out: the caller restarts where the ear is, if the song heard is still queued.
     pub(crate) fn queue_changed<L: Library, Q: Queue>(&mut self, old: &[u64], new: &[u64], tracks: &mut Sources<L>, queue: &Known<Q>) -> bool {
         let moved = |i: usize| old.get(i).and_then(|s| new.iter().position(|n| n == s));
         self.stop_after = self.stop_after.and_then(moved);
+        let mut gone = false;
         for i in self.t.placed.iter_mut().map(|p| &mut p.index).chain(match &mut self.t.writer {
             Writer::Starting { index, .. } => Some(index),
             _ => None,
         }) {
-            match moved(*i) {
-                Some(k) => *i = k,
-                None => return true,
-            }
+            gone |= moved(*i).is_none();
+            *i = follow(old, new, *i);
+        }
+        if gone {
+            return true;
         }
         for k in 1..self.t.placed.len() {
             if self.next_of(self.t.placed[k - 1].index, queue) != Some(self.t.placed[k].index) {
@@ -1466,6 +1469,12 @@ impl Offload {
         self.write_next(last, tracks, queue);
         false
     }
+}
+
+/// Where entry `i` of `old` is in `new`; taken out, its place, within the queue, as the pipeline keeps
+/// it for the song it reads on.
+pub(crate) fn follow(old: &[u64], new: &[u64], i: usize) -> usize {
+    old.get(i).and_then(|s| new.iter().position(|n| n == s)).unwrap_or_else(|| i.min(new.len().saturating_sub(1)))
 }
 
 impl Drop for Offload {

@@ -17,7 +17,7 @@ use crate::source::{ByteSource, Cancel, OpenError};
 /// How an HLS playlist starts.
 pub(crate) const MARK: &[u8] = b"#EXTM3U";
 /// The largest playlist read: a few thousand segments.
-const MOST: u64 = 1 << 20;
+pub(crate) const MOST: u64 = 1 << 20;
 
 /// A media playlist's segments, and the size of each once read.
 pub(crate) struct Playlist {
@@ -96,13 +96,6 @@ fn address(line: &str, url: &str) -> String {
         Some(_) => format!("{}{line}", &url[..origin_end]),
         None => format!("{}/{line}", &url[..url[..path_end].rfind('/').filter(|&i| i >= origin_end).unwrap_or(origin_end)]),
     }
-}
-
-/// Reads the rest of a playlist whose first bytes `head` were read from `reader`.
-pub(crate) fn read_playlist(head: &[u8], reader: impl Read, url: &str) -> Result<Playlist, String> {
-    let mut text = head.to_vec();
-    reader.take(MOST).read_to_end(&mut text).map_err(|e| e.to_string())?;
-    Playlist::parse(&String::from_utf8_lossy(&text), url)
 }
 
 /// What a segment refused on the way (an expired URL) calls, so the next open resolves the stream anew.

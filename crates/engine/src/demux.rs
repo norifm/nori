@@ -773,7 +773,10 @@ impl Stream {
         loop {
             let packet = match reader.next_packet() {
                 Ok(Some(p)) => p,
-                Ok(None) | Err(_) => {
+                other => {
+                    if matches!(other, Err(SymphoniaError::DecodeError(_) | SymphoniaError::Unsupported(_))) {
+                        self.decode_failure = Some("The audio container has invalid or unsupported data");
+                    }
                     self.ended = true;
                     return false;
                 }
@@ -1093,9 +1096,9 @@ impl Decoding {
         Some((self.s.format.rate, self.s.format.channels, &self.floats))
     }
 
-    /// Read to the song's end.
+    /// Read to the song's end, not stopped short by damage.
     pub(crate) fn ended(&self) -> bool {
-        self.s.ended
+        self.s.ended && self.s.decode_failure.is_none()
     }
 }
 
@@ -1671,5 +1674,31 @@ mod tests {
         let (ogg_at, ogg) = open(include_bytes!("../../player/testdata/tone440.opus"), "opus");
         assert!((500_000..700_000).contains(&ogg_at) && webm_at.abs_diff(ogg_at) <= 40_000, "about the same place: {webm_at} and {ogg_at} µs");
         assert!(webm.len().abs_diff(ogg.len()) <= 4 * 48 * 40, "about the same music from there: {} and {} bytes", webm.len(), ogg.len());
+    }
+
+    /// tone440.webm with four bytes of its second cluster broken: its container fails part way.
+    fn damaged_webm() -> Vec<u8> {
+        let mut b = include_bytes!("../testdata/tone440.webm").to_vec();
+        b[5417..5421].fill(0xFF);
+        b
+    }
+
+    /// A song whose container fails part way is no whole song: its packets end with the failure, and
+    /// read back for measuring it is not read to its end.
+    #[test]
+    fn a_damaged_container_is_no_whole_song() {
+        let mut packets = Demuxed::open_packets(Box::new(io::Cursor::new(damaged_webm())), Some("webm"), 0, None).unwrap();
+        let mut n = 0;
+        while packets.packet() {
+            n += 1;
+        }
+        assert!(n > 0, "the packets before the damage");
+        assert_eq!(packets.error().map(|e| e.0), Some(PlaybackError::Audio), "the packets end failed");
+        let mut heard = 0;
+        let whole = decode_whole(Box::new(io::Cursor::new(damaged_webm())), Some("webm"), |_, _, samples| {
+            heard += samples.len();
+            true
+        });
+        assert!(heard > 0 && whole == Ok(false), "decoded up to the damage, not whole: {whole:?}");
     }
 }

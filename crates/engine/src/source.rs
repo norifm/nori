@@ -93,6 +93,7 @@ impl std::fmt::Display for OpenError {
 // ---- requests called off ----
 
 /// Time limits of a song's fetch ([`crate::Clock::waits`]), on its [`Fetching`]'s clock but for a reader's.
+/// A read's limit is set only here: outside, a `Waits` is [`Waits::default`] or a test clock's (`testing`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Waits {
     /// A request with no answer, or no next byte, for this long is called off ([`OpenError::TimedOut`]).
@@ -102,7 +103,7 @@ pub struct Waits {
     pub retry_ms: u64,
     /// A read waiting this long of real time for bytes fails; None: it waits until they come or the song
     /// fails (a test's clock, which cannot see real time).
-    pub read_ms: Option<u64>,
+    pub(crate) read_ms: Option<u64>,
 }
 
 impl Default for Waits {
@@ -744,6 +745,9 @@ struct State {
     /// its first bytes.
     asked: Option<(Instant, u64)>,
     answer_ms: Option<f64>,
+    /// Readers woken, counted as they are woken.
+    #[cfg(test)]
+    readers_woken: usize,
 }
 
 impl State {
@@ -1155,7 +1159,10 @@ enum Awaits {
 /// One song's bytes, shared by its loader thread and readers.
 struct Loaded {
     state: Mutex<State>,
-    cv: Condvar,
+    /// Readers blocked on the song wait on this.
+    readers: Condvar,
+    /// The loader's thread waits on this; a reader asking for its bytes wakes only it.
+    fetch: Condvar,
     /// Its running request, cancelled when the song is let go.
     cancel: Cancel,
     retry_ms: u64,
@@ -1504,7 +1511,7 @@ impl Loader {
         let until = Instant::now() + nori_testdir::STUCK;
         let mut s = self.0.state.lock();
         while s.blocked < n {
-            assert!(!self.0.cv.wait_until(&mut s, until).timed_out() || s.blocked >= n, "{} readers wait, not {n}", s.blocked);
+            assert!(!self.0.fetch.wait_until(&mut s, until).timed_out() || s.blocked >= n, "{} readers wait, not {n}", s.blocked);
         }
     }
 }
@@ -1522,7 +1529,7 @@ impl Drop for Loader {
 
 impl Loaded {
     fn new(fetching: &Arc<Fetching>, state: State, waits: Waits) -> Loaded {
-        Loaded { state: Mutex::new(state), cv: Condvar::new(), cancel: Cancel::stalling_after(fetching, waits.stall_ms), retry_ms: waits.retry_ms, read_timeout: waits.read_ms.map(Duration::from_millis), fetching: fetching.clone() }
+        Loaded { state: Mutex::new(state), readers: Condvar::new(), fetch: Condvar::new(), cancel: Cancel::stalling_after(fetching, waits.stall_ms), retry_ms: waits.retry_ms, read_timeout: waits.read_ms.map(Duration::from_millis), fetching: fetching.clone() }
     }
 
     fn now(&self) -> Instant {
@@ -1541,14 +1548,14 @@ impl Loaded {
         }
         let until = Instant::now() + d;
         let mut s = self.state.lock();
-        while !s.closed && !self.cv.wait_for(&mut s, until.saturating_duration_since(Instant::now())).timed_out() {}
+        while !s.closed && !self.fetch.wait_for(&mut s, until.saturating_duration_since(Instant::now())).timed_out() {}
         !s.closed
     }
 
     /// Something that moves the fetching changed: wakes the loader's thread, or the platform pushing.
     fn stir(&self, s: &mut State) {
         self.working(s);
-        self.notify(s);
+        self.fetch.notify_all();
         if let Some(w) = s.pusher.take() {
             w.wake();
         }
@@ -1572,7 +1579,12 @@ impl Loaded {
                 }
             }
         }
-        self.cv.notify_all();
+        let _woken = self.readers.notify_all();
+        #[cfg(test)]
+        {
+            s.readers_woken += _woken;
+        }
+        self.fetch.notify_all();
     }
 
     /// Blocks a reader on the song, at most `limit`; whether that ran out. An opening's thread, blocked on
@@ -1584,9 +1596,9 @@ impl Loaded {
             self.fetching.loading(false);
         }
         let timed_out = match limit {
-            Some(d) => self.cv.wait_for(s, d).timed_out(),
+            Some(d) => self.readers.wait_for(s, d).timed_out(),
             None => {
-                self.cv.wait(s);
+                self.readers.wait(s);
                 false
             }
         };
@@ -1605,7 +1617,7 @@ impl Loaded {
             s.idle = true;
             self.fetching.loading(false);
         }
-        self.cv.wait(s);
+        self.fetch.wait(s);
     }
 
     /// Reads the song from the source's files instead of memory when they hold exactly as many bytes as
@@ -2265,7 +2277,7 @@ mod tests {
         let mut s = l.0.state.lock();
         s.blocked += 1;
         while !f(&s) {
-            assert!(!l.0.cv.wait_until(&mut s, until).timed_out() || f(&s), "{what}");
+            assert!(!l.0.fetch.wait_until(&mut s, until).timed_out() || f(&s), "{what}");
         }
         s.blocked -= 1;
     }
@@ -2614,7 +2626,8 @@ mod tests {
             assert!(l.error().is_none(), "not a failure: {:?}", l.error());
             assert_eq!(l.length(), says.then_some(3_000_000), "the real length, or none known (says {says})");
             assert_eq!(l.shortened(), 1);
-            assert_eq!(s.opens.lock().iter().filter(|&&o| o == probe).count(), 1, "asked once: {:?}", s.opens.lock());
+            let opens = s.opens.lock().clone();
+            assert_eq!(opens.iter().filter(|&&o| o == probe).count(), 1, "asked once: {opens:?}");
 
             r.seek(SeekFrom::Start(2_999_000)).unwrap();
             let tail = read(&mut r, 1000);
@@ -2668,18 +2681,42 @@ mod tests {
         assert!(l.error().is_none());
     }
 
+    /// Answers only when let, so all readers are waiting.
+    struct Late(Arc<Counting>, Arc<Signal>);
+
+    impl ByteSource for Late {
+        fn open(&self, url: &str, from: u64) -> Result<Body, OpenError> {
+            self.1.reach(1);
+            self.0.open(url, from)
+        }
+    }
+
+    /// Readers waiting for bytes that do not come sleep: one asking for its bytes wakes the loader's
+    /// thread, not the others.
+    #[test]
+    fn waiting_readers_sleep() {
+        let answer = Arc::new(Signal::default());
+        let l = start(Arc::new(Late(server(2_000_000), answer.clone())), "song", LOAD, Some(20_000));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (gave, gave_up) = std::sync::mpsc::channel();
+        for _ in 0..8 {
+            let (mut r, gave) = (l.reader_until(stop.clone()), gave.clone());
+            std::thread::spawn(move || gave.send(r.read(&mut [0u8; 16]).is_err()));
+        }
+        until(&l, "eight readers wait on the bytes", |s| s.blocked == 9);
+        assert_eq!(l.0.state.lock().readers_woken, 0, "no reader was woken while no bytes came");
+        stop.store(true, Ordering::Release);
+        l.nudge();
+        assert!((0..8).all(|_| gave_up.recv_timeout(STUCK).expect("the nudge wakes the readers")));
+        // Not woken by the song failing: the held source fails at its own deadline.
+        assert_eq!(l.error(), None, "the readers gave up before the song failed");
+        answer.bump();
+    }
+
     #[test]
     fn abandoned_readers() {
         // Regression: readers giving up left the wanted one asleep until its timeout (music stopped at a
         // song's end).
-        /// Answers only when let, so all readers are waiting.
-        struct Late(Arc<Counting>, Arc<Signal>);
-        impl ByteSource for Late {
-            fn open(&self, url: &str, from: u64) -> Result<Body, OpenError> {
-                self.1.reach(1);
-                self.0.open(url, from)
-            }
-        }
         let blocked = |l: &Loader| l.0.state.lock().blocked;
         let answer = Arc::new(Signal::default());
         let l = start(Arc::new(Late(server(2_000_000), answer.clone())), "song", LOAD, Some(20_000));

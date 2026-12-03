@@ -106,7 +106,7 @@ impl Ahead {
     }
 
     /// Fetching among `fetching`'s, on whose clock its requests stall.
-    pub fn within(fetching: Arc<Fetching>) -> Arc<Ahead> {
+    pub(crate) fn within(fetching: Arc<Fetching>) -> Arc<Ahead> {
         Arc::new(Ahead { fetching, ..Ahead::default() })
     }
 

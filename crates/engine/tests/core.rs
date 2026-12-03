@@ -844,6 +844,17 @@ struct Cdn {
     asked: Mutex<Vec<(String, u64, bool)>>,
     refuse: Mutex<Option<String>>,
     forgot: Mutex<Vec<String>>,
+    /// The playlist's connection drops after its first bytes, once.
+    cut: Mutex<bool>,
+}
+
+/// A connection reset.
+struct Reset;
+
+impl Read for Reset {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::ConnectionReset.into())
+    }
 }
 
 /// The song's bytes: 300 + 200 + 100, byte `i` being `i % 251`.
@@ -867,7 +878,11 @@ impl Cdn {
             for k in 0..SEGMENTS.len() {
                 text += &format!("#EXTINF:10.0,\nseg{k}.mp3?sig={n}&amp;k=1\n");
             }
-            (text + "#EXT-X-ENDLIST\n").into_bytes()
+            let text = (text + "#EXT-X-ENDLIST\n").into_bytes();
+            if std::mem::take(&mut *self.cut.lock()) {
+                return Ok(Body { start: 0, len: None, reader: Box::new(Cursor::new(text[..10].to_vec()).chain(Reset)) });
+            }
+            text
         } else if let Some(k) = path.strip_suffix(".mp3").and_then(|p| p.rsplit("seg").next()).and_then(|k| k.parse::<usize>().ok()) {
             // An ID3v2 tag of 6 bytes (syncsafe size), as an HLS segment's timestamp is carried.
             let mut b = b"ID3\x04\x00\x00\x00\x00\x00\x06PRIV!!".to_vec();
@@ -940,6 +955,28 @@ fn a_playlist_is_known_by_its_first_bytes() {
         assert_eq!((body.start, body.len), (from, Some(1000)));
         assert_eq!(read_all(body), song_bytes(from, 1000));
     }
+}
+
+/// A playlist whose connection drops after its first bytes is the network's failure: asked again, the
+/// song plays.
+#[test]
+fn a_playlist_cut_off_is_asked_again() {
+    use nori_engine::testing::Still;
+    let cdn = Arc::new(Cdn::default());
+    *cdn.cut.lock() = true;
+    let resolving = Arc::new(nori_engine::core::Resolving::new(cdn.clone(), Arc::new(Hls::default())));
+    let mut waits = nori_engine::Clock::waits(&Still);
+    waits.retry_ms = 1;
+    let fetching = Arc::new(nori_engine::Fetching::timed(Still));
+    let loader = nori_engine::Loader::start_within(&fetching, resolving, "hls:song".into(), [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, waits, nori_player::pipeline::Patience::Full);
+    let mut reader = loader.reader();
+    let (read_to, read) = std::sync::mpsc::channel();
+    // `Still` reads have no deadline: a retry that never comes would hang the read, not fail it.
+    std::thread::spawn(move || {
+        let mut got = Vec::new();
+        let _ = read_to.send(reader.read_to_end(&mut got).map(|_| got).map_err(|e| e.to_string()));
+    });
+    assert_eq!(read.recv_timeout(nori_testdir::STUCK).expect("the read ends"), Ok(song_bytes(0, 600)));
 }
 
 /// A segment refused on the way (its URL expired) is an error of the body and reports the address refused;

@@ -166,12 +166,16 @@ pub struct Store {
 impl Store {
     /// Opens the store in `dir` (created if needed), the stream cache limited to `limit` bytes.
     pub fn open(dir: impl Into<PathBuf>, limit: u64) -> io::Result<Arc<Store>> {
-        Store::open_within(dir, limit, Arc::default())
+        Store::opened(dir.into(), limit, Arc::default())
     }
 
     /// [`Store::open`], its fetching ahead among `fetching`'s, on whose clock its requests stall.
+    #[cfg(feature = "testing")]
     pub fn open_within(dir: impl Into<PathBuf>, limit: u64, fetching: Arc<crate::source::Fetching>) -> io::Result<Arc<Store>> {
-        let dir = dir.into();
+        Store::opened(dir.into(), limit, fetching)
+    }
+
+    fn opened(dir: PathBuf, limit: u64, fetching: Arc<crate::source::Fetching>) -> io::Result<Arc<Store>> {
         fs::create_dir_all(dir.join(STREAM))?;
         // Partial entries from an earlier run are stale.
         if let Ok(entries) = fs::read_dir(dir.join(STREAM)) {
@@ -432,9 +436,15 @@ impl Store {
             let mut h = self.held.lock();
             // Count first, so the new entry is counted once.
             self.count(&mut h);
-            if fs::rename(part, self.stream_path(key)).is_err() {
+            let entry = self.stream_path(key);
+            // A whole entry written again (the fetching ahead finished it first) is replaced, not added to.
+            let replaced = fs::metadata(&entry).map_or(0, |m| m.len());
+            if fs::rename(part, &entry).is_err() {
                 let _ = fs::remove_file(part);
                 return false;
+            }
+            if let Some(b) = h.bytes.as_mut() {
+                *b = b.saturating_sub(replaced);
             }
             self.order.lock().touch(key);
             self.trim(&mut h, len);
@@ -660,6 +670,19 @@ mod tests {
         drop(w);
         assert!(!s.writing("b:0"));
         assert!(fs::read_dir(s.dir.join(STREAM)).unwrap().count() == 1, "an entry let go leaves nothing behind");
+    }
+
+    /// A song written again over its whole entry (the fetching ahead finished it as the player began its
+    /// own copy) is counted once: no other song goes for it.
+    #[test]
+    fn an_entry_written_again_is_counted_once() {
+        let d = dir("store-again");
+        let s = Store::open(d.path(), 300).unwrap();
+        // a's second copy is shorter: 100 + 50 + 150 fit.
+        for (key, bytes) in [("a:0", 100), ("b:0", 100), ("a:0", 50), ("c:0", 150)] {
+            put(&s, key, bytes);
+        }
+        assert!(s.peek("b:0").is_some(), "three songs fit");
     }
 
     #[test]

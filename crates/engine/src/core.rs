@@ -410,7 +410,10 @@ impl Resolving {
             let reader = Box::new(std::io::Cursor::new(head).chain(reader));
             return Ok(crate::source::Body { reader, ..body });
         }
-        let playlist = hls::read_playlist(&head, reader, served).map_err(|e| OpenError::Refused(format!("Could not play the HLS playlist: {e}")))?;
+        // A read cut short is the network's, tried again; a playlist that can't be played is refused.
+        let mut text = head;
+        reader.take(hls::MOST).read_to_end(&mut text).map_err(|e| OpenError::Failed(e.to_string()))?;
+        let playlist = hls::Playlist::parse(&String::from_utf8_lossy(&text), served).map_err(|e| OpenError::Refused(format!("Could not play the HLS playlist: {e}")))?;
         if !named {
             // Its text went into the client's cache as the song's; the song is its segments.
             self.bytes.forget(address);
@@ -542,6 +545,18 @@ struct Work {
     threads: Vec<JoinHandle<()>>,
 }
 
+impl Work {
+    /// Starts workers until `want` run; one the system refuses ends the try (the next
+    /// [`Downloader::start`] tries again).
+    fn staff(&mut self, want: usize, mut start: impl FnMut() -> std::io::Result<JoinHandle<()>>) {
+        while self.running < want {
+            let Ok(t) = start() else { return };
+            self.running += 1;
+            self.threads.push(t);
+        }
+    }
+}
+
 /// Connections in a row that bring no bytes before a download fails.
 const DOWNLOAD_TRIES: u32 = 3;
 const DOWNLOAD_CHUNK: usize = 64 * 1024;
@@ -583,14 +598,10 @@ impl Downloader {
             self.core().transfers().with(|t| t.followed(id, transfers::QUEUED, now));
         }
         let want = slots.max(1).min(pending.len());
-        while w.running < want {
-            w.running += 1;
+        w.staff(want, || {
             let me = self.clone();
-            match std::thread::Builder::new().name("nori-download".into()).spawn(move || me.run()) {
-                Ok(t) => w.threads.push(t),
-                Err(_) => w.running -= 1,
-            }
-        }
+            std::thread::Builder::new().name("nori-download".into()).spawn(move || me.run())
+        });
     }
 
     /// Reads back from disk the downloaded songs lacking a measurement (`Core::download_unanalysed`);
@@ -1659,6 +1670,19 @@ mod tests {
 
     fn ids(v: &[&str]) -> Vec<ItemKey> {
         v.iter().map(|s| ItemKey::own(*s)).collect()
+    }
+
+    /// A download worker the system refuses to start ends the try at once: the queue waits for the next
+    /// start.
+    #[test]
+    fn a_refused_worker_ends_the_try() {
+        let (said, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut w = Work::default();
+            w.staff(2, || Err(std::io::Error::other("refused")));
+            said.send(w.running).unwrap();
+        });
+        assert_eq!(done.recv_timeout(nori_testdir::STUCK).expect("the try ends"), 0, "none runs");
     }
 
     #[test]

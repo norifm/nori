@@ -57,6 +57,8 @@ fn rig(name: &str) -> Rig {
     let plugins = nori_plugins::open(dir.join("plugins"), settings.clone(), Arc::new(nori_plugins::testing::Quiet));
     plugins.install(&fixture("")).unwrap();
     plugins.turn(FIXTURE.into(), true);
+    // Its start asks for URLs of its own: over before a test watches the connections (a call waits behind it).
+    assert_eq!(block_on(plugins.worker(FIXTURE).unwrap().call(|_, _| Ok(1))), Some(1));
     let kinds = Kinds::with_plugins(plugins.clone());
     Rig { _dir: dir, plugins, kinds, settings, path }
 }

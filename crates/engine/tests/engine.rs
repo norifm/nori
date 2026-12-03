@@ -393,15 +393,16 @@ impl common::Device for Card {
             return false;
         }
         self.started = true;
+        // A device holding music plays on from it, whatever the ring holds; it counts its own underruns.
+        if self.deep > 0 {
+            return self.held_tick();
+        }
         // Short of a block: count an underrun rather than record silence.
         if feed.available() < BLOCK && !feed.ending() {
             self.underruns.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         let ch = feed.format().channels;
-        if self.deep > 0 {
-            return self.held_tick();
-        }
         let waits = feed.engine_waits();
         if self.float {
             self.floats.resize(BLOCK * ch, 0.0);
@@ -1379,7 +1380,8 @@ fn a_pause_says_the_place_heard() {
     assert!(said.is_some_and(|ms| (ms - stopped).abs() < 300), "said paused at {said:?} ms, stopped at {stopped} ms");
 }
 
-/// A new queue started at the same index says its song, playing and paused.
+/// A new queue started at the same index says its song with the jump to it, playing and paused, the
+/// edit taken in a turn before the jump.
 #[test]
 fn new_queue_at_same_index_says_song() {
     for paused in [false, true] {
@@ -1396,16 +1398,48 @@ fn new_queue_at_same_index_says_song() {
         let from = rig.events.lock().len();
         rig.queue.lock().set(vec![ItemKey::own("b"), ItemKey::own("c")], Some(0), false, 0);
         rig.engine.queue_changed();
+        rig.time.clock.settle();
         let jump = rig.engine.go_to(0, 0);
-        // The song may be said in a turn of its own, before the jump is taken; the jump then lands on it.
-        let said = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Song { index: 0, id, .. } if id.id == "b"));
-        let landed = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Position { index: 0, jumps, .. } if *jumps >= jump));
-        assert!(rig.wait_for(5, |r| said(r) && landed(r)), "paused {paused}: {:?}", &rig.events.lock()[from..]);
+        let said = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Song { index: 0, id, jumps, .. } if id.id == "b" && *jumps >= jump));
+        assert!(rig.wait_for(5, said), "paused {paused}: {:?}", &rig.events.lock()[from..]);
         assert_eq!(rig.engine.status().id.map(|k| k.id).as_deref(), Some("b"), "paused {paused}");
         rig.engine.play();
         rig.run(2_000);
         let songs = rig.events.lock()[from..].iter().filter(|e| matches!(e, Event::Song { .. })).count();
         assert_eq!(songs, 1, "said once, paused {paused}: {:?}", &rig.events.lock()[from..]);
+        rig.engine.stop();
+    }
+}
+
+/// A new queue says only the song it starts with, the edit taken in a turn before the start, wherever
+/// the song heard went: kept at a lower or higher index, or gone, its index in the new queue or past it.
+#[test]
+fn new_queue_says_only_its_first_song() {
+    let tones: Vec<Vec<i16>> = (61..66).map(|seed| music(20.0, seed)).collect();
+    let songs: Vec<(&str, &[i16])> = ["a", "b", "c", "d", "e"].into_iter().zip(tones.iter().map(Vec::as_slice)).collect();
+    // The song heard in [a, b, c], the new queue and its start.
+    let cases: [(usize, &[&str], usize); 5] = [
+        (2, &["c", "d"], 1),
+        (0, &["d", "e", "a"], 1),
+        (2, &["d", "e", "a"], 0),
+        (2, &["d", "e"], 0),
+        (0, &["d", "e", "b"], 2),
+    ];
+    for (heard, new, start) in cases {
+        let rig = Rig::new(&songs, prefs_off(), Settings::default());
+        rig.queue.lock().set(["a", "b", "c"].map(ItemKey::own).to_vec(), Some(heard), false, 0);
+        rig.engine.queue_changed();
+        rig.engine.play_at(heard, 0);
+        assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 3));
+        let from = rig.events.lock().len();
+        rig.queue.lock().set(new.iter().map(|&id| ItemKey::own(id)).collect(), Some(start), false, 0);
+        rig.engine.queue_changed();
+        rig.time.clock.settle();
+        rig.engine.play_at(start, 0);
+        let said = |r: &Rig| r.events.lock()[from..].iter().filter_map(|e| if let Event::Song { index, id, .. } = e { Some((*index, id.id.clone())) } else { None }).collect::<Vec<_>>();
+        assert!(rig.wait_for(5, |r| !said(r).is_empty()));
+        rig.run(2_000);
+        assert_eq!(said(&rig), [(start, new[start].to_string())], "{heard} of [a, b, c] heard, {new:?} from {start}");
         rig.engine.stop();
     }
 }
@@ -2557,7 +2591,8 @@ fn sound_changes_seamlessly() {
     for (what, a, first, steps, late_ms) in cases {
         let (rig, live, asked) = stepped(&[("a", &a)], prefs_off(), first.clone(), &steps);
         heard_as_rendered(&rig, &live, &a, &first, &steps, &asked, late_ms);
-        assert_eq!(rig.server.requests.lock().len(), 1, "{what}: {:?}", rig.server.requests.lock());
+        let requests = rig.server.requests.lock().clone();
+        assert_eq!(requests.len(), 1, "{what}: {requests:?}");
         if what == "silence skipping" {
             assert!(rig.heard.lock().len() < a.len() - RATE as usize * 2 * 3, "the first silence mostly skipped");
         }
@@ -3293,6 +3328,29 @@ fn songs_queued_near_end() {
     assert!(app.log().iter().any(|l| l.contains("holding the ending")), "{:?}", app.log());
 }
 
+/// An ending made again while a device holds seconds of it (a phone's AudioTrack holds 10 s): the music
+/// goes on into the new ending and the device never runs dry.
+#[test]
+fn an_ending_made_again_on_a_deep_output_never_runs_dry() {
+    for hold_ms in [2_000, 10_000] {
+        let (a, b) = (music(60.0, 80), music(30.0, 81));
+        let app = Measuring::new(TransitionPrefs { auto_mix: true, auto_mix_max_s: 8, ..prefs_off() });
+        let files = [("a", &a), ("b", &b)].iter().map(|(id, s)| (id.to_string(), wav(s), (s.len() / 2) as i64 * 1000 / RATE as i64)).collect();
+        let rig = Rig::build(files, app.clone(), Settings { auto_mix: true, ..Settings::default() }, Extra { pace: Some(5.0), hold_ms: Some(hold_ms), ..Extra::default() });
+        rig.queue.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
+        rig.engine.queue_changed();
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(30, |r| r.engine.status().position_ms >= 48_000), "{hold_ms}: {:?}", rig.engine.status());
+        let _ = rig.queue.lock().add(vec![ItemKey::own("b")], nori_player::playlist::Hand::Next);
+        rig.engine.queue_changed();
+        assert!(rig.wait_for(120, Rig::ended), "{hold_ms}: {:?} {:?}", rig.events.lock(), app.log());
+        assert!(made_again(&app), "{hold_ms}: the ending held was made for nothing after a: {:?}", app.log());
+        let order: Vec<String> = rig.events.lock().iter().filter_map(|e| if let Event::Song { id, .. } = e { Some(id.id.clone()) } else { None }).collect();
+        assert_eq!(order, ["a", "b"], "{hold_ms}");
+        assert_eq!(rig.waits(), 0, "{hold_ms} ms held: never runs dry");
+    }
+}
+
 #[test]
 fn play_next_after_read_on_is_played() {
     // Gapless at 55 s the output holds a's end and c's start; play next remakes c's start as b's.
@@ -3674,7 +3732,8 @@ fn repeat_one_with_automix_plays_on() {
     let (i2, p2) = place(&rig);
     assert_eq!((i1, i2), (Some(0), Some(0)));
     assert!(p1 < 30_000 && p2 >= p1 + 2_500, "plays on from the start: {p1} -> {p2}");
-    assert_eq!(rig.events.lock().iter().filter(|e| matches!(e, Event::Looped { .. })).count(), 1, "one loop: {:?}", rig.events.lock());
+    let events = rig.events.lock().clone();
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::Looped { .. })).count(), 1, "one loop: {events:?}");
     assert!(!rig.ended());
     rig.engine.stop();
 }
