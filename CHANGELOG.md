@@ -6,7 +6,7 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
-## [1.3.0] - 2026-12-02
+## [1.3.0] - 2026-12-03
 
 ### Added
 
@@ -23,10 +23,15 @@ hand. Versions follow [semantic versioning](https://semver.org).
 ### Fixed
 
 - Search no longer crashes when a newer answer comes in (#200)
+- Closing the Android app while another device plays ends its media card and its control of that device (#208)
+- Windows media controls show the song's cover (#209)
+- A jam guest is told who ended the jam
 - The queue no longer crashes when it shrinks while shown
 - The Android player turned on its side shows its cover again and keeps clear of the navigation buttons
 - Shuffle on an artist starts playing instead of staying on loading
 - A queue of songs that cannot play stops and says why, instead of loading forever
+- A server refusing every stream stops within seconds and says why, instead of loading each song in turn
+- Android says why playback stopped, as the other clients do
 - Playback recovers after a server error was cached as a song
 - Android keeps each profile's queue across a profile switch, and never starts the next one by itself
 - Requests and downloads after a network change no longer wait on a dead connection
