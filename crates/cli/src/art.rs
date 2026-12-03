@@ -32,11 +32,21 @@ type Kept = Vec<(String, StatefulProtocol, Arc<Image>)>;
 pub struct Art {
     picker: Picker,
     covers: Kept,
+    /// The profile whose covers these are: two servers may number their covers alike.
+    profile: String,
 }
 
 impl Art {
     pub fn new(picker: Picker) -> Art {
-        Art { picker, covers: Vec::new() }
+        Art { picker, covers: Vec::new(), profile: String::new() }
+    }
+
+    /// Keeps the covers for profile `id`, letting another profile's go.
+    pub fn of_profile(&mut self, id: &str) {
+        if self.profile != id {
+            self.covers.clear();
+            self.profile = id.to_string();
+        }
     }
 
     /// Adds a decoded cover under `key`, evicting the oldest past the cap.

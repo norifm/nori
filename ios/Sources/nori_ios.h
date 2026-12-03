@@ -132,7 +132,7 @@ void nori_ios_foreground(void);
 /// Drops decoded covers.
 void nori_ios_memory_warning(void);
 
-/// Closes the open session and opens the active saved server: NULL, or an error to free.
+/// Closes the open session and opens the active saved server in its place: as nori_ios_open answers. Reopens take turns.
 char *nori_ios_reopen(const char *data_dir);
 
 /// The saved servers as JSON to free: [{id, label, url, active, kind, waits, icon, letter}]; an empty
@@ -219,6 +219,7 @@ int32_t nori_ios_pair(const char *link);
 #define NORI_PAIR_STARTED 0
 #define NORI_PAIR_NOT_A_CODE 1
 #define NORI_PAIR_CLOSED 2
+#define NORI_PAIR_FAILED 3
 /// Why pairing failed, as NORI_REPORT_PAIRED's count says it.
 #define NORI_PAIR_FAILED_NOT_A_CODE 0
 #define NORI_PAIR_FAILED_OWN 1
@@ -399,7 +400,7 @@ typedef struct LyricClock LyricClock;
 LyricClock *nori_ios_lyric_clock(const char *song, int64_t position_ms);
 int32_t nori_ios_lyric_sweeps(LyricClock *clock);
 void nori_ios_lyric_advance(LyricClock *clock, int64_t position_ms, int32_t sweep, int32_t force, NoriLyricStep *out);
-/// A tap on `line`: lit at once; the position to seek to.
+/// A tap on `line`: lit at once; the position to seek to, -1 for none.
 int64_t nori_ios_lyric_tap(LyricClock *clock, int32_t line);
 void nori_ios_lyric_free(LyricClock *clock);
 float nori_ios_lyric_strength(int32_t synced, int32_t line, int32_t active);
@@ -458,7 +459,7 @@ int32_t nori_ios_setup_answer(uint32_t step, uint32_t answer);
 
 /// The first run's welcome (`WelcomeFlow`), held as a handle: new, freed, an event taken (NORI_WELCOME_*;
 /// `kind` the kind toggled or added) answering NORI_WELCOME_NOTHING or NORI_WELCOME_QUESTIONS, and its
-/// state as JSON {picked: [kind], one} to free, `one` the kind whose form shows now or null.
+/// state as JSON {picked: [kind], one} to free, `one` the kind whose form shows now or null. A NULL handle (new failed) is none.
 typedef struct NoriWelcome NoriWelcome;
 #define NORI_WELCOME_TOGGLED 0
 #define NORI_WELCOME_CONTINUE 1
@@ -518,7 +519,7 @@ char *nori_ios_autoeq_apply(const char *name, const char *source, const char *fo
 uint64_t nori_ios_keep_now(uint64_t token);
 /// JSON to free: {items: [{a, more, on?, id?, name?, named?}], details}.
 char *nori_ios_song_menu(uint64_t list, int32_t index, int32_t starred, int32_t player);
-/// Radio blocks and answers the songs played (-1 failed); otherwise 1 done.
+/// Radio blocks and answers the songs played (-1 failed); otherwise 1 done. -1 when it failed.
 int32_t nori_ios_song_act(uint64_t list, int32_t index, int32_t action, int32_t on);
 /// The server's link to the song, to free; NULL when none. Blocks.
 char *nori_ios_song_share(uint64_t list, int32_t index);
@@ -671,6 +672,7 @@ int32_t nori_ios_jam_join(const char *link, const char *name);
 #define NORI_JOIN_CLOSED 2
 #define NORI_JOIN_OWN 3
 #define NORI_JOIN_ENDED 4
+#define NORI_JOIN_FAILED 5
 /// Leaves the jam; report 21 once the guest profile is dropped (flag 1: open the active profile, the
 /// user's own again; 0: none is saved).
 void nori_ios_jam_leave(void);

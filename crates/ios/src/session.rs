@@ -109,16 +109,13 @@ pub struct Report {
 
 pub type ReportFn = unsafe extern "C" fn(*const Report);
 
-struct Hold {
-    session: Mutex<Session>,
-}
-
 struct Mail {
     q: Mutex<VecDeque<Said>>,
     cv: Condvar,
 }
 
-static SESSION: Mutex<Option<Arc<Hold>>> = Mutex::new(None);
+/// The session itself is shared, never locked: a door asking the server holds up no other door.
+static SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
 static MAIL: OnceLock<Mail> = OnceLock::new();
 static OUT: Once = Once::new();
 static HOOK: Mutex<Option<ReportFn>> = Mutex::new(None);
@@ -597,9 +594,7 @@ fn start_queue(
             session.close();
             return Err(OpenError::Other("already open".into()));
         }
-        *slot = Some(Arc::new(Hold {
-            session: Mutex::new(session),
-        }));
+        *slot = Some(Arc::new(session));
     }
     OUT.call_once(|| {
         std::thread::Builder::new()
@@ -610,7 +605,12 @@ fn start_queue(
     Ok(())
 }
 
-fn open_saved(dir: &Path, server_id: &str) -> Result<(), OpenError> {
+/// Opens saved server `server_id` (empty: the active one) under `dir` through `start`.
+fn open_saved(
+    dir: &Path,
+    server_id: &str,
+    start: impl FnOnce(Arc<nori_core::queue::Session>, SavedServer) -> Result<(), OpenError>,
+) -> Result<(), OpenError> {
     if held().is_some() {
         return Err(OpenError::Other("already open".into()));
     }
@@ -627,11 +627,105 @@ fn open_saved(dir: &Path, server_id: &str) -> Result<(), OpenError> {
         nori_core::cert::forget_unused_client_certs(&dir.to_string_lossy(), servers);
     }
     let profile = saved(&prefs, server_id).ok_or_else(|| "no saved server".to_string())?;
-    start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)), Session::open)?;
+    start(queue, profile)?;
     if BACKGROUND.load(Ordering::Relaxed) {
         with_session(|s| s.in_sight(false));
     }
     Ok(())
+}
+
+/// A session on this device's sound card, finding nearby devices through Bonjour.
+fn on_device(dir: &Path) -> impl FnOnce(Arc<nori_core::queue::Session>, SavedServer) -> Result<(), OpenError> + '_ {
+    move |queue, profile| {
+        start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)), Session::open)
+    }
+}
+
+/// Closes the open session, if any, and opens the active saved server under `dir` through `start`, on a
+/// turn of `turns`.
+fn reopen(
+    dir: &Path,
+    turns: &Turns,
+    start: impl FnOnce(Arc<nori_core::queue::Session>, SavedServer) -> Result<(), OpenError>,
+) -> Result<(), OpenError> {
+    let _turn = turns.take();
+    // The saved list may have been changed through another handle on the database.
+    with_session(|s| s.core.session.settings.writer.flush());
+    let next = crate::account::opened(dir).ok().and_then(|(_, p)| p.active_server().cloned());
+    closing(|s| s.close_for(next.as_ref()));
+    crate::pages::forget_lists();
+    open_saved(dir, "", start)
+}
+
+/// Opening a session takes turns, so two never open on one database and output: a reopen closes the
+/// session and opens the next in one turn.
+static TURNS: Turns = Turns::new();
+
+/// Turns in the order they were asked for.
+struct Turns {
+    /// Turns asked for, and the one whose it is.
+    count: Mutex<(u64, u64)>,
+    moved: Condvar,
+}
+
+impl Turns {
+    const fn new() -> Self {
+        Turns {
+            count: Mutex::new((0, 0)),
+            moved: Condvar::new(),
+        }
+    }
+
+    /// Waits for the caller's turn, which ends when the answer drops (on a panic too).
+    fn take(&self) -> Turn<'_> {
+        let mut count = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = count.0;
+        count.0 += 1;
+        self.moved.notify_all();
+        while count.1 != mine {
+            count = self.moved.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+        Turn(self)
+    }
+}
+
+struct Turn<'a>(&'a Turns);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.count.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
+        self.0.moved.notify_all();
+    }
+}
+
+#[cfg(test)]
+impl Turns {
+    /// Waits until `ready` holds of the turns asked for; [`Turns::look`] has it look again.
+    fn wait_until(&self, what: &str, ready: impl Fn(u64) -> bool) {
+        let count = self.count.lock().unwrap();
+        let (_count, waited) = self.moved.wait_timeout_while(count, nori_testdir::STUCK, |c| !ready(c.0)).unwrap();
+        assert!(!waited.timed_out(), "waited for {what}");
+    }
+
+    fn look(&self) {
+        let _count = self.count.lock().unwrap();
+        self.moved.notify_all();
+    }
+}
+
+/// A door's answer to opening a profile with `open`: NULL once open; otherwise JSON to free, `{kind,
+/// said}`: why, as far as the core names it (`storage`, `repairing`, `noProvider`, else `other`), and what
+/// went wrong in English. A panic is a failure too, never an open.
+fn open_answer(open: impl FnOnce() -> Result<(), OpenError>) -> *mut c_char {
+    let opened = nori_core::door::door_or(Err(OpenError::Other("opening stopped on a bug".into())), open);
+    let Err(e) = opened else { return std::ptr::null_mut() };
+    let kind = match e.unopened() {
+        nori_core::Unopened::Storage => "storage",
+        nori_core::Unopened::Repairing => "repairing",
+        nori_core::Unopened::NoProvider => "noProvider",
+        nori_core::Unopened::Other => "other",
+    };
+    c(&serde_json::json!({ "kind": kind, "said": e.to_string() }).to_string()).into_raw()
 }
 
 fn text(p: *const c_char) -> Option<String> {
@@ -644,29 +738,22 @@ fn text(p: *const c_char) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn err_ptr(msg: &str) -> *mut c_char {
-    c(msg).into_raw()
-}
-
 /// `p` as an owned string; empty for NULL or invalid UTF-8.
 pub(crate) fn c_text(p: *const c_char) -> String {
     text(p).unwrap_or_default()
 }
 
-fn held() -> Option<Arc<Hold>> {
+fn held() -> Option<Arc<Session>> {
     SESSION.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The open session's server and core, for a request made without holding the session.
+/// The open session's server and core.
 pub(crate) fn server() -> Option<(Arc<nori_core::client::Client>, Arc<nori_core::Core>)> {
     with_session(|s| (s.client.clone(), s.core.clone()))
 }
 
 pub(crate) fn with_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
-    held().map(|h| {
-        let s = h.session.lock().unwrap_or_else(|p| p.into_inner());
-        f(&s)
-    })
+    held().map(|s| f(&s))
 }
 
 /// Saves the queue, stops playback and empties the slot, the settings' writes in the database first, as
@@ -680,8 +767,8 @@ fn close() {
 /// Takes the open session, if any, and ends it with `how`.
 fn closing(how: impl FnOnce(&Session)) {
     let gone = SESSION.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(h) = gone {
-        how(&h.session.lock().unwrap_or_else(|p| p.into_inner()));
+    if let Some(s) = gone {
+        how(&s);
     }
 }
 
@@ -698,9 +785,7 @@ pub unsafe extern "C" fn nori_ios_on_report(cb: Option<ReportFn>) {
 }
 
 /// Opens the saved server `server_id` (empty: the active one) under `data_dir` and starts playback's
-/// session. `NULL` on success; otherwise JSON to free with `nori_ios_free`, `{kind, said}`: why, as far as
-/// the core names it (`storage`, `repairing`, `noProvider`, else `other`), and what went wrong in English.
-/// A failure leaves no session open.
+/// session. As [`open_answer`]; a failure leaves no session open.
 ///
 /// # Safety
 /// Both pointers are NUL-terminated UTF-8, or `NULL`.
@@ -710,23 +795,12 @@ pub unsafe extern "C" fn nori_ios_open(
     server_id: *const c_char,
 ) -> *mut c_char {
     nori_core::door::door(|| {
-        let failed = |e: OpenError| {
-            let kind = match e.unopened() {
-                nori_core::Unopened::Storage => "storage",
-                nori_core::Unopened::Repairing => "repairing",
-                nori_core::Unopened::NoProvider => "noProvider",
-                nori_core::Unopened::Other => "other",
-            };
-            err_ptr(&serde_json::json!({ "kind": kind, "said": e.to_string() }).to_string())
-        };
-        let Some(dir) = text(data_dir).filter(|d| !d.is_empty()) else {
-            return failed(OpenError::Other("unreadable path".into()));
-        };
-        let id = text(server_id).unwrap_or_default();
-        match open_saved(Path::new(&dir), &id) {
-            Ok(()) => std::ptr::null_mut(),
-            Err(e) => failed(e),
-        }
+        open_answer(|| {
+            let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
+            let id = text(server_id).unwrap_or_default();
+            let _turn = TURNS.take();
+            open_saved(Path::new(&dir), &id, on_device(Path::new(&dir)))
+        })
     })
 }
 
@@ -743,26 +817,18 @@ pub unsafe extern "C" fn nori_ios_keep_log(dir: *const c_char, utc_offset_min: i
     })
 }
 
-/// Closes the open session, if any, and opens the active saved server in its place. As
-/// [`nori_ios_open`] for the answer.
+/// Closes the open session, if any, and opens the active saved server in its place: the answer as
+/// [`nori_ios_open`]'s. Reopens take turns.
 ///
 /// # Safety
 /// `data_dir` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_reopen(data_dir: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        let Some(dir) = text(data_dir).filter(|d| !d.is_empty()) else {
-            return err_ptr("unreadable path");
-        };
-        // The saved list may have been changed through another handle on the database.
-        with_session(|s| s.core.session.settings.writer.flush());
-        let next = crate::account::opened(Path::new(&dir)).ok().and_then(|(_, p)| p.active_server().cloned());
-        closing(|s| s.close_for(next.as_ref()));
-        crate::pages::forget_lists();
-        match open_saved(Path::new(&dir), "") {
-            Ok(()) => std::ptr::null_mut(),
-            Err(e) => err_ptr(&e.to_string()),
-        }
+        open_answer(|| {
+            let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
+            reopen(Path::new(&dir), &TURNS, on_device(Path::new(&dir)))
+        })
     })
 }
 
@@ -1157,8 +1223,7 @@ mod tests {
     /// Puts `songs` in the open session's downloads as `seconds` long WAV files.
     fn downloaded(songs: &[Song], seconds: u32) {
         let bytes = crate::output::sim::wav(seconds);
-        let h = super::held().unwrap();
-        let s = h.session.lock().unwrap();
+        let s = super::held().unwrap();
         s.core.download_queue(songs.to_vec()).unwrap();
         s.core
             .download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()])
@@ -1300,8 +1365,7 @@ mod tests {
         downloaded(&songs, 20);
         let at = mark();
         {
-            let h = super::held().unwrap();
-            let s = h.session.lock().unwrap();
+            let s = super::held().unwrap();
             s.play(songs, 0, false, None);
         }
 
@@ -1335,8 +1399,7 @@ mod tests {
         super::nori_ios_cycle_repeat();
         super::nori_ios_shuffle(1);
         {
-            let h = super::held().unwrap();
-            let s = h.session.lock().unwrap();
+            let s = super::held().unwrap();
             let (repeat, lit, len) = s.core.session.playlist(|p| (p.repeat(), p.lit(), p.len()));
             assert_eq!((repeat, lit, len), (2, true, 2));
         }
@@ -1346,32 +1409,28 @@ mod tests {
         expect(at, REPORT_STATE, |r| r.state == STATE_PAUSED);
 
         let first = {
-            let h = super::held().unwrap();
-            let s = h.session.lock().unwrap();
+            let s = super::held().unwrap();
             s.core
                 .session
                 .playlist(|p| p.ids().first().cloned().unwrap())
         };
         super::nori_ios_remove(0);
         {
-            let h = super::held().unwrap();
-            let s = h.session.lock().unwrap();
+            let s = super::held().unwrap();
             assert_eq!(s.core.session.playlist(|p| p.len()), 1);
         }
         let back = CString::new(first.text().into_owned()).unwrap();
         unsafe { super::nori_ios_put_back(back.as_ptr()) };
         super::nori_ios_move(0, 1);
         let ids = {
-            let h = super::held().unwrap();
-            let s = h.session.lock().unwrap();
+            let s = super::held().unwrap();
             s.core.session.playlist(|p| p.ids().to_vec())
         };
         assert_eq!(ids.len(), 2);
 
         super::nori_ios_background();
         {
-            let h = super::held().unwrap();
-            let s = h.session.lock().unwrap();
+            let s = super::held().unwrap();
             let saved = s.core.load_queue().unwrap();
             let saved_ids: Vec<_> = saved.songs.iter().map(nori_core::Keyed::key).collect();
             assert_eq!(saved_ids, ids);
@@ -1396,8 +1455,7 @@ mod tests {
         assert_eq!(crate::pages::nori_ios_preset(bass as u32), 0, "the same curve again changes nothing");
         assert_eq!(crate::pages::nori_ios_preset(999), 0);
         {
-            let h = super::held().unwrap();
-            let s = h.session.lock().unwrap();
+            let s = super::held().unwrap();
             let p = s.core.session.settings.current().unwrap();
             assert!(p.eq_enabled);
             assert!(p.eq_graphic[0] > p.eq_graphic[p.eq_graphic.len() - 1], "{:?}", p.eq_graphic);
@@ -1424,8 +1482,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(album_order(), "newest");
-        let reopened = super::held().unwrap();
-        let s = reopened.session.lock().unwrap();
+        let s = super::held().unwrap();
         assert_eq!(s.core.load_queue().unwrap().songs.len(), ids.len());
     }
 
@@ -1530,8 +1587,7 @@ mod tests {
         let songs = vec![Song { duration: 60, ..song("a") }];
         downloaded(&songs, 60);
         let ipod = {
-            let h = super::held().unwrap();
-            let s = h.session.lock().unwrap();
+            let s = super::held().unwrap();
             assert!(s.setting("remoteControl", "true").is_some());
             s.remote().expect("remote control on").id()
         };
@@ -1598,7 +1654,7 @@ mod tests {
                 phone.clone().send(ipod.clone(), Op::LibraryMarks { marks: vec![nori_core::remote::wire::LibraryMark { kind, id: "a".into(), on, source: None }] });
                 expect(at, super::REPORT_STARRED, |_| true);
                 let h = super::held().unwrap();
-                assert_eq!(h.session.lock().unwrap().core.starred(kind, "a", !on), on);
+                assert_eq!(h.core.starred(kind, "a", !on), on);
             }
         }
 
@@ -1624,7 +1680,8 @@ mod tests {
         phone.clone().stop();
     }
 
-    /// A request the server holds leaves the session free for the doors the main thread calls.
+    /// A request the server holds leaves the session free: while each door that asks the server waits for
+    /// its answer, the door the main thread calls on every report answers at once.
     #[test]
     fn a_slow_server_never_holds_the_session() {
         use std::io::{Read, Write};
@@ -1632,7 +1689,7 @@ mod tests {
         let _one = one_session();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
-        let (asked, share_asked) = channel();
+        let (asked, requests) = channel::<String>();
         /// The connections the server holds unanswered; dropping it closes them.
         struct Held(std::sync::Arc<Mutex<Vec<std::net::TcpStream>>>);
         impl Drop for Held {
@@ -1649,20 +1706,17 @@ mod tests {
                 while !head.ends_with(b"\r\n\r\n") && conn.read(&mut b).is_ok_and(|n| n == 1) {
                     head.push(b[0]);
                 }
-                let share = String::from_utf8_lossy(&head).contains("createShare");
-                let trickle = conn.try_clone().unwrap();
+                let mut trickle = conn.try_clone().unwrap();
                 holds.lock().unwrap_or_else(|p| p.into_inner()).push(conn);
-                if share {
-                    // Answers a byte a second, so the request neither times out nor ends while it is held.
-                    let (mut trickle, holding) = (trickle, holds.clone());
-                    std::thread::spawn(move || {
-                        let _ = trickle.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
-                        while !holding.lock().unwrap_or_else(|p| p.into_inner()).is_empty() && trickle.write_all(b" ").is_ok() {
-                            std::thread::park_timeout(Duration::from_secs(1));
-                        }
-                    });
-                    let _ = asked.send(());
-                }
+                // Answers a byte a second, so the request neither times out nor ends while it is held.
+                let holding = holds.clone();
+                std::thread::spawn(move || {
+                    let _ = trickle.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
+                    while !holding.lock().unwrap_or_else(|p| p.into_inner()).is_empty() && trickle.write_all(b" ").is_ok() {
+                        std::thread::park_timeout(Duration::from_secs(1));
+                    }
+                });
+                let _ = asked.send(String::from_utf8_lossy(&head).lines().next().unwrap_or_default().to_string());
             }
         });
         let dir = nori_testdir::TempDir::new("ios-slow-server");
@@ -1677,15 +1731,29 @@ mod tests {
         )
         .unwrap();
         let list = crate::pages::keep_list(81, vec![song("a")], None);
-        std::thread::spawn(move || unsafe { crate::nori_ios_free(crate::menu::nori_ios_song_share(list, 0)) });
-        share_asked.recv_timeout(nori_testdir::STUCK).expect("the share request reached the server");
-        let (now, got_now) = channel();
-        std::thread::spawn(move || {
-            let raw = crate::pages::nori_ios_now();
-            unsafe { crate::nori_ios_free(raw) };
-            let _ = now.send(());
-        });
-        assert!(got_now.recv_timeout(nori_testdir::STUCK).is_ok(), "the main thread waited for the server");
+        let free = |p: *mut std::ffi::c_char| unsafe { crate::nori_ios_free(p) };
+        type Door = Box<dyn FnOnce() + Send>;
+        let doors: [(&str, Door); 4] = [
+            ("createShare", Box::new(move || free(crate::menu::nori_ios_song_share(list, 0)))),
+            ("getMusicFolders", Box::new(move || free(crate::pages::nori_ios_music_folders()))),
+            ("getPlayQueue", Box::new(move || free(crate::offer::nori_ios_queue_offer()))),
+            ("search3", Box::new(|| {
+                let query = CString::new("slow").unwrap();
+                unsafe { crate::pages::nori_ios_read(90, crate::pages::PAGE_SEARCH, query.as_ptr()) };
+            })),
+        ];
+        for (endpoint, door) in doors {
+            std::thread::spawn(door);
+            let deadline = Instant::now() + nori_testdir::STUCK;
+            while !requests.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("{endpoint} reached the server")).contains(endpoint) {}
+            let (now, got_now) = channel();
+            std::thread::spawn(move || {
+                let raw = crate::pages::nori_ios_now();
+                unsafe { crate::nori_ios_free(raw) };
+                let _ = now.send(());
+            });
+            assert!(got_now.recv_timeout(nori_testdir::STUCK).is_ok(), "the main thread waited for {endpoint}");
+        }
     }
 
     #[test]
@@ -1708,4 +1776,97 @@ mod tests {
         let prefs = super::with_session(|s| s.core.session.settings.current().unwrap()).unwrap();
         assert_eq!(prefs.auto_mix, AutoMixMode::Dj);
     }
+
+    /// A directory whose database holds the test profile, in use.
+    fn saved_profile(name: &str) -> nori_testdir::TempDir {
+        let dir = nori_testdir::TempDir::new(name);
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&nori_host::db_path(dir.path())).unwrap();
+        prefs.servers = vec![profile()];
+        prefs.active_server_id = "test".into();
+        settings.put(prefs);
+        settings.writer.flush();
+        dir
+    }
+
+    /// Opens a session with a file for its sound card.
+    fn on_file(
+        dir: &std::path::Path,
+    ) -> impl FnOnce(std::sync::Arc<nori_core::queue::Session>, SavedServer) -> Result<(), nori_host::session::OpenError> + '_ {
+        move |queue, profile| {
+            super::start_queue(dir, queue, profile, Box::new(WavOutput::new(dir.join("heard.wav"), 2.0)), true, None, nori_host::session::Session::open)
+        }
+    }
+
+    fn answer(p: *mut std::ffi::c_char) -> serde_json::Value {
+        assert!(!p.is_null(), "opened");
+        let v = serde_json::from_str(&copy_c(p)).unwrap();
+        unsafe { crate::nori_ios_free(p) };
+        v
+    }
+
+    /// A profile switch that fails says why as the launch's open does: the kind the app words, and what
+    /// went wrong.
+    #[test]
+    fn a_failed_reopen_says_why_as_an_open_does() {
+        let _one = one_session();
+        let dir = nori_testdir::TempDir::new("ios-reopen-none");
+        let path = CString::new(dir.path().to_str().unwrap()).unwrap();
+        let opened = answer(unsafe { super::nori_ios_open(path.as_ptr(), std::ptr::null()) });
+        let reopened = answer(unsafe { super::nori_ios_reopen(path.as_ptr()) });
+        assert_eq!(reopened, opened);
+        assert_eq!((reopened["kind"].as_str(), reopened["said"].as_str()), (Some("other"), Some("no saved server")));
+    }
+
+    /// A panic while a profile opens answers a failure, never an open, and frees its turn.
+    #[test]
+    fn a_panic_while_opening_answers_a_failure() {
+        let _one = one_session();
+        let dir = saved_profile("ios-open-panic");
+        let turns = super::Turns::new();
+        let failed = answer(super::open_answer(|| super::reopen(dir.path(), &turns, |_, _| panic!("a bug"))));
+        assert_eq!(failed["kind"], "other", "{failed}");
+        assert!(super::held().is_none());
+        let _close = Close;
+        assert!(super::open_answer(|| super::reopen(dir.path(), &turns, on_file(dir.path()))).is_null(), "the next turn opens");
+    }
+
+    /// Two profile switches at once (two quick edits of the group in use) open one after the other: both
+    /// open, and never two sessions at once.
+    #[test]
+    fn reopens_take_turns() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc::channel;
+        let _one = one_session();
+        let dir = saved_profile("ios-reopen-turns");
+        let _close = Close;
+        let turns = super::Turns::new();
+        let (entered, first_in) = channel();
+        let (go, first_go) = channel::<()>();
+        let second_done = AtomicBool::new(false);
+        let (dir, turns) = (&dir, &turns);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(move || {
+                super::reopen(dir.path(), turns, |queue, profile| {
+                    entered.send(()).unwrap();
+                    first_go.recv_timeout(nori_testdir::STUCK).expect("let go");
+                    on_file(dir.path())(queue, profile)
+                })
+            });
+            first_in.recv_timeout(nori_testdir::STUCK).expect("the first reopen opens");
+            let second = scope.spawn(|| {
+                let opened = super::reopen(dir.path(), turns, on_file(dir.path()));
+                second_done.store(true, Ordering::SeqCst);
+                turns.look();
+                opened
+            });
+            // The second waits for its turn, or (without turns) opens beside the first.
+            turns.wait_until("the second reopen", |asked| asked >= 2 || second_done.load(Ordering::SeqCst));
+            go.send(()).unwrap();
+            let (first, second) = (first.join().unwrap(), second.join().unwrap());
+            assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+        });
+        assert!(super::held().is_some());
+    }
+
 }

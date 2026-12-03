@@ -1562,6 +1562,18 @@ fn covers_sent_once() {
     }
 }
 
+/// Two servers may number their covers alike: another profile's picture of `c1` is not this one's.
+#[test]
+fn another_profile_draws_its_own_covers() {
+    let mut art = crate::art::Art::new(ratatui_image::picker::Picker::halfblocks());
+    art.of_profile("one");
+    art.put("c1".into(), &std::sync::Arc::new(nori_covers::memory::Image { width: 8, height: 8, pixels: vec![9u8; 8 * 8 * 4].into_boxed_slice() }));
+    art.of_profile("one");
+    assert!(art.get("c1").is_some(), "the same profile opened again keeps its covers");
+    art.of_profile("two");
+    assert!(art.get("c1").is_none());
+}
+
 /// The play/pause button by the song playing, as drawn.
 fn button(s: &str) -> &'static str {
     let bar = s.lines().rev().find(|l| l.contains("First")).expect("the song playing is drawn");

@@ -21,6 +21,8 @@ pub const JOIN_CLOSED: i32 = 2;
 pub const JOIN_OWN: i32 = 3;
 /// The invite is to a jam this iPod opened, ended since. One the server says ended is reported as flag 2.
 pub const JOIN_ENDED: i32 = 4;
+/// Joining stopped on a bug.
+pub const JOIN_FAILED: i32 = 5;
 
 const JAM_REQUEST: i32 = 0;
 const JAM_JOINED: i32 = 1;
@@ -124,7 +126,7 @@ pub extern "C" fn nori_ios_jam() -> *mut c_char {
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_jam_join(link: *const c_char, name: *const c_char) -> i32 {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(JOIN_FAILED, || {
         let (link, name) = (c_text(link).trim().to_string(), c_text(name));
         if !nori_core::remote::is_invite(&link) {
             return JOIN_NOT_AN_INVITE;

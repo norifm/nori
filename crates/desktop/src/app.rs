@@ -257,6 +257,8 @@ struct Lists {
 /// its arrival bumps `covers-rev` so pictures look again. Least recently drawn are evicted first.
 #[derive(Default)]
 struct Art {
+    /// The profile whose covers these are: two servers may number their covers alike.
+    profile: String,
     images: HashMap<CoverKey, (Image, Instant)>,
     mosaics: HashMap<Vec<String>, Mosaic>,
     /// Page colours of large covers, by cover id.
@@ -284,6 +286,13 @@ impl Mosaic {
 }
 
 impl Art {
+    /// Keeps the covers for profile `id`, letting another profile's go.
+    fn of_profile(&mut self, id: &str) {
+        if self.profile != id {
+            *self = Self { profile: id.to_string(), ..Self::default() };
+        }
+    }
+
     /// Requests the covers found missing with `request`, which gives no ticket when none can be fetched
     /// now: those are forgotten, to be asked again when next drawn. Requests for covers off screen since
     /// `now - GONE` are cancelled.
@@ -2016,8 +2025,10 @@ impl App {
             self.update_plugins();
             return self.choose_provider();
         }
+        let id = profile.id.clone();
         match Session::open(&self.root, profile, self.tx.clone(), self.mpris.clone()) {
             Ok(s) => {
+                self.art.borrow_mut().of_profile(&id);
                 self.show_repair();
                 s.check();
                 s.update_check(false);
@@ -8394,6 +8405,19 @@ pub(crate) mod tests {
             assert!(!art.images.contains_key(&CoverKey { id: "0".into(), size }));
             assert!(art.images.contains_key(&CoverKey { id: (limit + 19).to_string(), size }));
         }
+    }
+
+    /// Two servers may number their covers alike: another profile's picture of `al-1` is not this one's.
+    #[test]
+    fn another_profile_draws_its_own_covers() {
+        let mut art = Art::default();
+        let key = CoverKey { id: "al-1".into(), size: CoverSize::Card };
+        art.of_profile("one");
+        art.insert(key.clone(), Image::default(), None, Instant::now());
+        art.of_profile("one");
+        assert!(art.images.contains_key(&key), "the same profile opened again keeps its covers");
+        art.of_profile("two");
+        assert!(!art.images.contains_key(&key));
     }
 
     #[test]

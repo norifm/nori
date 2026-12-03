@@ -108,9 +108,17 @@ token and an index, so songs never cross the ABI twice.
   (`nori-ios-out`). Their kinds are the `REPORT_` constants in `session.rs`.
 - A door that reaches the network blocks. The header marks those doors, and Swift calls them off the
   main thread.
+- No door holds up another while it waits on the network. The open session is shared, never locked, so
+  `nori_ios_now` answers while a search or a folder list waits on a slow server. A test holds each server
+  door's request open and asks.
 - Nothing generates the header. You keep it in step with the Rust doors by hand. The same holds for
   `NoriGrant` in `ios/Sound/NoriAudio.h` and `AudioGrant` in `output.rs`.
 - The render path pulls and stamps. It does not lock or allocate. A test counts its allocations.
+- A panic in a door answers the door's failure, never its success. `nori_core::door::door` answers zero
+  or NULL, so a door whose zero or NULL means success (`nori_ios_login`, `nori_ios_open`) names its
+  failure with `door_or`.
+- Opening a session takes turns (`Turns` in `session.rs`). A reopen closes the session and opens the
+  next in one turn, so two never open on one database and output.
 
 ## Where to change things
 

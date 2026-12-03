@@ -10,13 +10,24 @@ enum CoverCache {
 
     static func key(_ id: String, _ px: Int) -> NSString { "\(id)@\(px)" as NSString }
 
-    static func put(_ image: UIImage, _ id: String, _ px: Int) {
+    /// The profiles opened so far: a picture asked for under another profile is not kept, since two
+    /// servers may number their covers alike.
+    private(set) static var opened = 0
+
+    /// Keeps `image` for cover `id` at `px`, asked for while `asked` profiles had opened.
+    static func put(_ image: UIImage, _ id: String, _ px: Int, asked: Int) {
+        guard asked == opened else { return }
         let cost = Int(image.size.width * image.scale * image.size.height * image.scale * 4)
         images.setObject(image, forKey: key(id, px), cost: cost)
     }
 
     static func trim() {
         images.removeAllObjects()
+    }
+
+    static func profileOpened() {
+        opened += 1
+        trim()
     }
 }
 
@@ -153,8 +164,9 @@ final class CoverView: UIView {
         }
         // A picture in memory comes while the request is made: drawn at once, without a fade.
         var asking = true, standing = false, came = false
+        let asked = CoverCache.opened
         let t = Core.shared.cover(id, px: px) { [weak self] image, standIn in
-            if !standIn, let image { CoverCache.put(image, id, px) }
+            if !standIn, let image { CoverCache.put(image, id, px, asked: asked) }
             guard let self, self.shown == key else { return }
             let still = asking || UIAccessibility.isReduceMotionEnabled
             if standIn {

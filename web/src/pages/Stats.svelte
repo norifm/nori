@@ -4,7 +4,7 @@
   // A wide window sets the plates beside the plays and the top lists two across (the core's `stats_page`).
   import { untrack } from "svelte";
   import { ask } from "../rpc";
-  import { reading } from "../state/library.svelte";
+  import { library, reading } from "../state/library.svelte";
   import { W } from "../words";
   import Cover from "../ui/Cover.svelte";
   import Page from "../ui/Page.svelte";
@@ -31,8 +31,10 @@
   let choices = $state<Choices>();
   let period = $state<string>();
   let source = $state<string>();
-  /** How the server account's plays stood when first asked for; they are asked for once a visit. */
-  let server = $state<string | null>(null);
+  /** How the server account's plays stood when first asked for, and the profile's opening they are of:
+   * asked for once a visit of each profile. */
+  let synced = $state.raw<{ opened: number; said: string } | null>(null);
+  const server = $derived(synced?.opened === library.opened ? synced.said : null);
   const shownPeriod = $derived(period ?? choices?.opened);
   const shownSource = $derived(source ?? choices?.sources[0]);
 
@@ -41,9 +43,10 @@
     const c = await offered;
     choices = c;
     const from = s ?? c.sources[0];
-    const sync = from === "ServerAccount" && untrack(() => server) === null;
+    const [opened, said] = untrack(() => [library.opened, server] as const);
+    const sync = from === "ServerAccount" && said === null;
     const d = JSON.parse(await ask<string>("stats", p ?? c.opened, from, sync)) as Stats;
-    if (d.server) server = d.server;
+    if (d.server) synced = { opened, said: d.server };
     return d;
   });
 

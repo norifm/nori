@@ -3,7 +3,7 @@
 // which reads them (crates/web files.rs). A picked folder's handle is kept by its profile's id, so a later
 // visit reads it again once the browser allows it; a folder from the input is picked again each visit.
 
-import { ask, handFolder } from "../rpc";
+import { ask, handFolder, indexStopped } from "../rpc";
 import { library } from "./library.svelte";
 
 /** One file of the folder as the worker takes it: `path` from the folder's name on. */
@@ -90,7 +90,7 @@ class Folder {
     this.name = picked.name;
     this.handle = picked.handle ?? this.handle;
     library.changed();
-    await ask("sync_index").catch(() => {});
+    await ask("sync_index").catch(indexStopped);
     library.changed();
     if (turn === this.turn) await this.opened();
   }

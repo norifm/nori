@@ -100,6 +100,7 @@ final class DevicesSheet: Sheet {
             switch link.withCString({ nori_ios_pair($0) }) {
             case NORI_PAIR_STARTED: Toast.show(Say.pairing)
             case NORI_PAIR_NOT_A_CODE: Toast.show(Say.pairFailed(NORI_PAIR_FAILED_NOT_A_CODE, name: ""))
+            case NORI_PAIR_FAILED: Toast.show(Say.failed)
             default: break
             }
         })
@@ -147,6 +148,7 @@ enum JamJoin {
         case NORI_JOIN_OWN: Toast.show(Say.ownJam)
         case NORI_JOIN_ENDED: Toast.show(Say.jamInviteEnded)
         case NORI_JOIN_CLOSED: Core.shared.inviteWaiting = link
+        case NORI_JOIN_FAILED: Toast.show(Say.failed)
         default: break
         }
     }

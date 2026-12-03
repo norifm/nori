@@ -189,7 +189,6 @@ impl Live {
 impl Nori {
     pub(crate) fn enter(&self, profile: SavedServer) -> Result<(), JsValue> {
         self.leave_for(Some(&profile));
-        self.opening(&profile);
         let live = &self.live;
         let (said, wake) = (live.said.clone(), live.wake.clone());
         let out: nori_host::session::Out = Arc::new(move |s| {
@@ -930,6 +929,7 @@ fn note(n: &Note) -> Value {
         Note::SongsFailed(e) => json!({ "what": "songsFailed", "error": net_failure(e) }),
         Note::NothingToPutBack => json!({ "what": "nothingToPutBack" }),
         Note::StarFailed(e) => json!({ "what": "starFailed", "error": net_failure(e) }),
+        Note::IndexStopped(e) => json!({ "what": "indexStopped", "error": net_failure(e) }),
         _ => json!({ "what": "other" }),
     }
 }

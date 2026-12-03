@@ -1148,7 +1148,8 @@ fn seeks_land() {
 #[test]
 fn a_jump_says_its_song_before_it_lands() {
     let (a, b, c) = (music(20.0, 64), music(20.0, 65), music(20.0, 66));
-    let cases: [(&str, bool, fn(&Engine) -> u64); 5] = [
+    type Jump = fn(&Engine) -> u64;
+    let cases: [(&str, bool, Jump); 5] = [
         ("a skip playing", false, |e| e.skip_to(2, 0)),
         ("a skip paused", true, |e| e.skip_to(2, 0)),
         ("a tap", false, |e| e.go_to(2, 0)),
@@ -1347,6 +1348,29 @@ fn pause_fades_to_silence_heard() {
     let c = rig.card.lock();
     assert!(c.paused_us + 10_000 >= c.loud_until_us, "paused at {} µs, music heard until {} µs", c.paused_us, c.loud_until_us);
     assert!(rig.heard.lock().iter().any(|&v| v > 2000 && v < 6000), "a ramp down, not a cut");
+}
+
+/// A seek while a pause still fades lands where asked and stands there: the fade heard is of the music
+/// before it. A place said to run on from the seek would be sent to the other devices and never heard.
+#[test]
+fn a_seek_while_a_pause_fades_stands_where_asked() {
+    let a = vec![8000i16; RATE as usize * 2 * 60];
+    let extra = Extra { periods: Some((RATE as usize / 100, 250_000)), ..Extra::default() };
+    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings { fade_ms: 150, ..Settings::default() }, extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 3));
+    rig.engine.pause();
+    rig.run(20);
+    let s = rig.engine.status();
+    assert!(s.positions_at(s.at + Duration::from_secs(10), s.buffering).0 > s.position_ms, "the pause still fades: {s:?}");
+    rig.engine.seek(30_000);
+    let stands = |what: &str| {
+        let s = rig.engine.status();
+        assert_eq!(s.positions_at(s.at + Duration::from_secs(10), s.buffering).0, 30_000, "{what}: {s:?}");
+    };
+    stands("pressed");
+    rig.run(20);
+    stands("taken");
 }
 
 /// Behind a device that plays each pull later (a cpal stream over Bluetooth), the place said follows the

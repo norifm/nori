@@ -600,6 +600,8 @@ impl Engine {
             s.index = Some(index);
             s.position_ms = ms.max(0);
             s.at = Instant::now();
+            // Where it lands stands: a pause's fade still heard is of the music before it.
+            s.fading_until = None;
             if play {
                 s.state = State::Playing;
             }
@@ -719,6 +721,8 @@ impl Engine {
             if s.index.is_some() {
                 s.position_ms = ms.max(0);
                 s.at = Instant::now();
+                // Where it lands stands: a pause's fade still heard is of the music before it.
+                s.fading_until = None;
             }
         });
     }
@@ -3081,6 +3085,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.write_status(i, there.map_or(ms, |t| t.1), Instant::now(), |s| {
                 s.switching = false;
                 s.path = s.path.unheard();
+                // The place chosen stands: a pause's fade still heard is of the music before it.
+                s.fading_until = None;
                 if let Some((playing, _)) = there {
                     s.state = if playing { State::Playing } else { State::Paused };
                     s.buffering = false;

@@ -1,7 +1,7 @@
 // A local files profile in headless Chrome, with no server (web/serve.py over web/dist): the welcome's
 // local files picked, and its Continue choosing a folder of FLAC files ffmpeg makes; then its albums, their
 // covers (a folder's picture and one a file holds), search and a song played from its file; after a
-// reload the folder is read again without being asked for. A headless browser has no folder picker: a
+// reload the folder is read again without being asked for, and switching away and back keeps it. A headless browser has no folder picker: a
 // folder in the origin's private file system, filled with the files, stands in for the system's. Exits
 // non-zero when something is off, and prints what it saw.
 //
@@ -155,6 +155,9 @@ expect(again - before >= 2, "after a reload its songs play from their files");
 // "Far Song One" look alike, so each names its member on its cover, in the worker's answer and drawn.
 await ask("login", `${new URL(url).origin}/.`, "admin", "admin");
 const server = JSON.parse(await ask("profiles")).list.find((p) => p.on);
+// Back to the folder's profile from the server's: its folder is still handed, not asked for or walked again.
+await ask("profile_open", open.id);
+expect((await ask("local_waits")) == null, "switching back to the folder's profile keeps its folder");
 const group = await ask("group_new", "Both");
 await ask("member_add", group, open.id);
 await ask("member_add", group, server.id);

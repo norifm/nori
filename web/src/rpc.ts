@@ -64,6 +64,13 @@ export function onSaid(f: (s: Said) => void) {
   listeners.push(f);
 }
 
+/** A `sync_index` that failed is said as the session's own index note says it (`indexStopped`). */
+export function indexStopped(e: unknown) {
+  if (e instanceof Elsewhere) return;
+  const said: Said = { kind: "note", note: { what: "indexStopped", error: e instanceof RpcError ? e.failure : { kind: "other" } } };
+  listeners.forEach((l) => l(said));
+}
+
 /** `f` runs once the player worker answers (the first time, and after a crash). */
 export function onPlayerUp(f: () => void) {
   up.push(f);
@@ -199,7 +206,7 @@ async function replace(b: Build, answered: boolean) {
   if (player) {
     up.forEach((f) => f());
     // Here, not before: this worker stays, where a call on the core's would hold up the move or be cut.
-    send("sync_index", []).catch(() => {});
+    send("sync_index", []).catch(indexStopped);
   }
 }
 

@@ -1018,7 +1018,8 @@ final class LyricsCard: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard synced, let clock else { return }
         // The line lights at once; the clock stands while the engine waits for bytes.
-        nori_ios_seek(nori_ios_lyric_tap(clock, Int32(indexPath.row)))
+        let at = nori_ios_lyric_tap(clock, Int32(indexPath.row))
+        if at >= 0 { nori_ios_seek(at) }
         tick(force: true)
     }
 }
@@ -1088,9 +1089,10 @@ final class NowPlaying: NSObject {
             // memory comes during the request, and goes into `info` below.
             let px = PlayerCard.coverPx
             var asking = true
+            let asked = CoverCache.opened
             _ = Core.shared.cover(id, px: px) { [weak self] image, standIn in
                 guard let image else { return }
-                if !standIn { CoverCache.put(image, id, px) }
+                if !standIn { CoverCache.put(image, id, px, asked: asked) }
                 guard let self, case .asked(id, let shown) = self.art else { return }
                 let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 if standIn {

@@ -438,12 +438,14 @@ pub extern "C" fn nori_ios_welcome_new() -> *mut WelcomeFlow {
 }
 
 /// # Safety
-/// `flow` came from [`nori_ios_welcome_new`] and is not used after.
+/// `flow` is NULL (`nori_ios_welcome_new` failed) or came from [`nori_ios_welcome_new`], and is not used after.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_welcome_free(flow: *mut WelcomeFlow) {
     nori_core::door::door(|| {
-        // SAFETY: the caller's.
-        drop(unsafe { Box::from_raw(flow) });
+        if !flow.is_null() {
+            // SAFETY: the caller's.
+            drop(unsafe { Box::from_raw(flow) });
+        }
     })
 }
 
@@ -451,12 +453,12 @@ pub unsafe extern "C" fn nori_ios_welcome_free(flow: *mut WelcomeFlow) {
 /// answers what the app does next. The iPod offers no plugins, so nothing is ever to install.
 ///
 /// # Safety
-/// `flow` came from [`nori_ios_welcome_new`]; `kind` is NUL-terminated UTF-8, or NULL.
+/// `flow` is NULL or came from [`nori_ios_welcome_new`]; `kind` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_welcome_on(flow: *mut WelcomeFlow, event: i32, kind: *const c_char) -> i32 {
     nori_core::door::door(|| {
         // SAFETY: the caller's.
-        let flow = unsafe { &mut *flow };
+        let Some(flow) = (unsafe { flow.as_mut() }) else { return WELCOME_NOTHING };
         let kind = || ServerKind::from_id(&text(kind));
         let event = match event {
             WELCOME_TOGGLED => kind().map(|kind| WelcomeEvent::Toggled { source: WelcomeSource::Kind { kind } }),
@@ -476,12 +478,12 @@ pub unsafe extern "C" fn nori_ios_welcome_on(flow: *mut WelcomeFlow, event: i32,
 /// `one` the kind whose form shows now, or null.
 ///
 /// # Safety
-/// `flow` came from [`nori_ios_welcome_new`].
+/// `flow` is NULL or came from [`nori_ios_welcome_new`].
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_welcome(flow: *const WelcomeFlow) -> *mut c_char {
     nori_core::door::door(|| {
         // SAFETY: the caller's.
-        let flow = unsafe { &*flow };
+        let Some(flow) = (unsafe { flow.as_ref() }) else { return std::ptr::null_mut() };
         let picked: Vec<String> = flow.picked.iter().filter_map(|s| if let WelcomeSource::Kind { kind } = s { Some(kind.id().to_string()) } else { None }).collect();
         owned(&serde_json::json!({ "picked": picked, "one": flow.one().map(|k| k.id().to_string()) }).to_string()).into_raw()
     })
@@ -610,7 +612,7 @@ pub unsafe extern "C" fn nori_ios_login(
     form: *const c_char,
     detail: *mut *mut c_char,
 ) -> i32 {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(LOGIN_OTHER, || {
         if !detail.is_null() {
             unsafe { *detail = std::ptr::null_mut() };
         }
@@ -750,7 +752,7 @@ pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_scrobble_itself(data_dir: *const c_char, id: *const c_char) -> i32 {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(-1, || {
         let Ok(settings) = live_settings(Path::new(&text(data_dir))) else { return -1 };
         let (prefs, id) = (settings.current().unwrap_or_default(), text(id));
         let Some(profile) = prefs.servers.iter().find(|s| s.id == id) else { return -1 };
@@ -822,6 +824,10 @@ pub extern "C" fn nori_ios_scrobbler_kinds() -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_scrobbler_approval(form: *const c_char, code: *mut i32, detail: *mut *mut c_char) -> *mut c_char {
     nori_core::door::door(|| {
+        if !code.is_null() {
+            // A panic answers NULL with this.
+            unsafe { *code = LOGIN_OTHER };
+        }
         if !detail.is_null() {
             unsafe { *detail = std::ptr::null_mut() };
         }
@@ -853,7 +859,7 @@ pub unsafe extern "C" fn nori_ios_scrobbler_approval(form: *const c_char, code: 
 /// The strings are NUL-terminated UTF-8, or NULL. `detail` is NULL or a pointer this function writes.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_add_scrobbler(data_dir: *const c_char, id: *const c_char, form: *const c_char, detail: *mut *mut c_char) -> i32 {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(LOGIN_OTHER, || {
         if !detail.is_null() {
             unsafe { *detail = std::ptr::null_mut() };
         }

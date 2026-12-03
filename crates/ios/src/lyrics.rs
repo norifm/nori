@@ -91,14 +91,14 @@ pub unsafe extern "C" fn nori_ios_lyric_advance(
     })
 }
 
-/// A tap on `line`: lit at once; the position to seek to.
+/// A tap on `line`: lit at once; the position to seek to, -1 for none.
 ///
 /// # Safety
 /// As [`clock`].
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_lyric_tap(c: *mut LyricClock, line: i32) -> i64 {
-    nori_core::door::door(|| {
-        unsafe { clock(c) }.map_or(0, |c| c.tap(line.max(0) as usize))
+    nori_core::door::door_or(-1, || {
+        unsafe { clock(c) }.map_or(-1, |c| c.tap(line.max(0) as usize))
     })
 }
 

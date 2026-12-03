@@ -787,6 +787,8 @@ export const W = localized({
   tapToPlay: "Click to play here",
   queued: (n: number, next: boolean) => (next ? tp("queued_next", n, "%d song plays next", "%d songs play next") : tp("queued_end", n, "%d song added to the queue", "%d songs added to the queue")),
   songsFailed: "The songs could not be fetched.",
+  /** The offline index stopped reading the library, and why: the server's problem, or what was said. */
+  indexStopped: (error: unknown) => [t("The offline index stopped"), serverProblem(error) ?? failure(error).detail].filter(Boolean).join(". "),
   starFailed: (error: unknown) => `${t("Couldn’t update the favorite.")} ${serverProblem(error) ?? t("Try again.")}`,
   offline: "The server cannot be reached.",
   waitingForServer: "Waiting for the server…",

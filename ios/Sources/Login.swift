@@ -359,7 +359,6 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
             DispatchQueue.main.async {
                 self.spinner.stopAnimating()
                 if code == NORI_LOGIN_OK {
-                    Core.shared.opened()
                     if opened == nil {
                         if let added = self.added { added() } else { self.navigationController?.popViewController(animated: true) }
                         return

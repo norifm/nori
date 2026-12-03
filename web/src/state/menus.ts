@@ -108,7 +108,9 @@ export async function newPlaylist(profile: string | null | undefined) {
 
 /** The sleep timer's choices; the timer itself is the core's. */
 async function sleepMenu() {
+  const still = ui.still();
   const choices = JSON.parse(await ask<string>("sleep_choices")) as { minutes: number; end: boolean; songs: number }[];
+  if (!still()) return;
   ui.menu({ title: W.sleepTimer }, [choices.map((c) => ({ label: W.sleepChoice(c.minutes, c.end, c.songs), run: () => ask("sleep_pick", c.minutes, c.end, c.songs) }))]);
 }
 
@@ -160,6 +162,7 @@ export async function songMenu(s: Song, at: Anchor, { play, extra = [], inPlayer
   // search's (`searched`, its results), else the pages'; none while that is not known.
   const profile = inPlayer || queued ? player.nowProfile : searched ? search.profile : library.shown;
   if (profile === undefined) return;
+  const still = ui.still();
   const lyrics = inPlayer && !!player.shown && player.shown.song === s.key;
   const page = inPlayer ? "" : route.top;
   const { items: actions, quality } = JSON.parse(await ask<string>("menu", JSON.stringify(s), inPlayer, lyrics, page, route.arg)) as { items: MenuAction[]; quality: string | null };
@@ -170,6 +173,7 @@ export async function songMenu(s: Song, at: Anchor, { play, extra = [], inPlayer
     });
   const first: Item[] = play ? [{ label: W.play, icon: "play", run: play }] : [];
   const own = await extra;
+  if (!still()) return;
   ui.menu(
     { title: s.title, line: s.line || s.artist, cover: s.cover ?? "", glyphs: of("Title"), quality: quality ?? undefined },
     [[...first, ...of("Line", false), ...own], of("Names"), of("Line", true)],

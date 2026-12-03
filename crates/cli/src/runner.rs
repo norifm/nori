@@ -276,6 +276,9 @@ impl Runner {
             self.update_plugins();
             return app.session_ended();
         }
+        if let Some(a) = &mut self.art {
+            a.of_profile(&profile.id);
+        }
         let o = Open {
             root: &self.root,
             profile,

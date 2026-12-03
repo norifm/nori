@@ -92,9 +92,10 @@ fn song_at(token: u64, index: i32) -> Option<Song> {
     list_song(token, usize::try_from(index).ok()?)
 }
 
-/// Plays a radio seeded by `song`, from its source: the songs played, or -1 when it could not be asked.
+/// Plays a radio seeded by `song`, from its source: the songs played, 0 with no profile open, or -1 when
+/// it could not be asked.
 fn play_radio(song: Song) -> i32 {
-    let Some((client, _)) = server() else { return -1 };
+    let Some((client, _)) = server() else { return 0 };
     let songs = client.in_source(&song.source)
         .and_then(|from| nori_core::transport::block_on(from.radio(song.id)));
     match songs {
@@ -102,7 +103,7 @@ fn play_radio(song: Song) -> i32 {
         Ok(songs) => {
             let songs = nori_core::sources::songs_of_source(songs, &song.source);
             let n = i32::try_from(songs.len()).unwrap_or(i32::MAX);
-            with_session(|s| s.play_radio(songs)).map_or(-1, |()| n)
+            with_session(|s| s.play_radio(songs)).map_or(0, |()| n)
         }
         Err(error) => {
             let (code, detail) = crate::account::fail(error);
@@ -158,11 +159,12 @@ pub extern "C" fn nori_ios_song_menu(list: u64, index: i32, starred: i32, player
 
 /// Does menu line `action` (its `a`) for song `index` of list `list`; `on` for the heart and leaving it out of mixes. Lines the
 /// client draws itself (album, artist, playlist, sleep timer, share, details) do nothing here. Radio
-/// blocks: the songs played, -1 when the server could not be asked. Otherwise 1 done.
+/// blocks: the songs played, 0 when there is nothing to play (the list or the profile is gone), -1 when
+/// the server could not be asked (a note says why). Otherwise 1 done. -1 when it failed.
 #[no_mangle]
 pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32) -> i32 {
-    nori_core::door::door(|| {
-        let Some(song) = song_at(list, index) else { return if action == 11 { -1 } else { 0 } };
+    nori_core::door::door_or(-1, || {
+        let Some(song) = song_at(list, index) else { return 0 };
         if action == 11 {
             return play_radio(song);
         }
@@ -431,6 +433,11 @@ mod tests {
 
     fn codes(v: &Value) -> Vec<i64> {
         v["items"].as_array().unwrap().iter().map(|i| i["a"].as_i64().unwrap()).collect()
+    }
+
+    #[test]
+    fn radio_from_a_list_that_is_gone_has_nothing_to_play() {
+        assert_eq!(nori_ios_song_act(u64::MAX, 0, 11, 0), 0);
     }
 
     #[test]

@@ -204,10 +204,11 @@ enum SongMenu {
     /// The playlists, a new one first: `add` puts what was asked about into the playlist whose `ref` it is
     /// given, and `create` into a new one of the name it is given.
     private static func pickPlaylist(token: UInt64, index: Int32, from host: UIViewController, add: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?, create: @escaping (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?) {
-        off({ takeAction(nori_ios_playlist_choices(token, index)) }) { (result: Result<[[String: Any]], BridgeFailure>) in
-            let playlists = (try? result.get())?.map(Item.init) ?? []
-            let sheet = Sheet(Say.addToPlaylist)
+        // The sheet opens at once and the playlists fill it once read, as on Android.
+        let sheet = Sheet(Say.addToPlaylist)
+        let fill = { (playlists: [Item], quiet: String?) in
             sheet.add(Say.newPlaylist) { newPlaylist(from: host, create: create) }
+            if let quiet { sheet.add(quiet, enabled: false) {} }
             for p in playlists {
                 sheet.add(p.title) {
                     off({ p.ref.withCString { takeAction(add($0)) } }) { (result: Result<Bool, BridgeFailure>) in
@@ -219,7 +220,14 @@ enum SongMenu {
                     }
                 }
             }
-            sheet.show(from: host)
+        }
+        fill([], "…")
+        sheet.show(from: host)
+        off({ takeAction(nori_ios_playlist_choices(token, index)) }) { (result: Result<[[String: Any]], BridgeFailure>) in
+            switch result {
+            case .success(let rows): sheet.refill { fill(rows.map(Item.init), nil) }
+            case .failure(let error): sheet.refill { fill([], error.code.map { Say.failure($0, error.detail) } ?? Say.failed) }
+            }
         }
     }
 

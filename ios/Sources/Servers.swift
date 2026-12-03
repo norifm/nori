@@ -253,13 +253,8 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
             } else {
                 DispatchQueue.global(qos: .userInitiated).async {
                     // A member of the group in use: the group opens again without it.
-                    let remade = forget() == 1
-                    let failed = remade ? Core.reopen() : nil
-                    DispatchQueue.main.async {
-                        if remade { Core.shared.opened() }
-                        if let failed { Toast.show(failed) }
-                        self?.load()
-                    }
+                    if forget() == 1 { Core.reopen() }
+                    DispatchQueue.main.async { self?.load() }
                 }
             }
         }
@@ -310,13 +305,10 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         nameEnd = [spinner]
         DispatchQueue.global(qos: .userInitiated).async {
             change()
-            let left = (dataDirectory().path.withCString { takenJSON(nori_ios_servers($0)) } as? [Any])?.count ?? 0
-            let failed = Core.reopen()
+            Core.reopen()
             DispatchQueue.main.async {
                 self.switching = false
                 self.nameEnd = []
-                Core.shared.opened()
-                if let failed, left > 0 { Toast.show(failed) }
                 self.load()
             }
         }
@@ -368,12 +360,8 @@ final class GroupPage: TablePage {
         DispatchQueue.global(qos: .userInitiated).async {
             dataDirectory().path.withCString { d in id.withCString { g in member.withCString { nori_ios_group_member(d, g, $0, by, remove ? 1 : 0) } } }
             let active = (dataDirectory().path.withCString { takenJSON(nori_ios_servers($0)) } as? [[String: Any]] ?? []).contains { $0["id"] as? String == id && $0["active"] as? Bool == true }
-            let failed = active ? Core.reopen() : nil
-            DispatchQueue.main.async {
-                if active { Core.shared.opened() }
-                if let failed { Toast.show(failed) }
-                self.load()
-            }
+            if active { Core.reopen() }
+            DispatchQueue.main.async { self.load() }
         }
     }
 

@@ -30,13 +30,21 @@ final class HistoryPage: PageController {
 /// lists. The core counts it all (`nori_ios_read`, NORI_PAGE_STATS).
 final class StatsPage: CardsPage {
     private var token: UInt64 = 0
-    /// How the server account's plays stood when first asked for; they are asked for once a visit.
+    /// How the server account's plays stood when first asked for; they are asked for once a visit of each
+    /// profile.
     private var server: String?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = Say.listening
         set([])
+        read(nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(opened), name: .noriOpened, object: nil)
+    }
+
+    /// Another profile opened: its stats, its server's plays asked for again.
+    @objc private func opened() {
+        server = nil
         read(nil)
     }
 
@@ -52,6 +60,14 @@ final class StatsPage: CardsPage {
     }
 
     private func show(_ d: [String: Any]) {
+        if d["closed"] != nil {
+            let u = Core.shared.unopened
+            return set([padded(EmptyState(title: u?.name ?? Say.noServer, detail: u?.reason ?? Say.noServerDetail), top: 40, bottom: 0)])
+        }
+        if let code = d["error"] as? Int {
+            let said = Say.pageFailure(Int32(code), d["detail"] as? String)
+            return set([padded(EmptyState(title: said.title, detail: said.detail), top: 40, bottom: 0)])
+        }
         if let s = d["server"] as? String { server = s }
         let periods = d["periods"] as? [String] ?? []
         let sources = d["sources"] as? [String] ?? []

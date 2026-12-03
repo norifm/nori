@@ -458,13 +458,6 @@ impl Nori {
         }
     }
 
-    /// Profile `profile` opening: only its folder and its members' stay handed.
-    fn opening(&self, profile: &SavedServer) {
-        let servers = self.app.settings.prefs(|p| p.servers.clone());
-        let ids: Vec<String> = std::iter::once(profile.id.clone()).chain(nori_core::settings::group_members(servers, profile.clone()).into_iter().map(|m| m.id)).collect();
-        self.files.opened(&ids);
-    }
-
     fn saved(&self, id: &str) -> Result<SavedServer, JsValue> {
         self.app.settings.prefs(|p| p.servers.iter().find(|s| s.id == id).cloned()).ok_or_else(|| error(format!("no profile {id}")))
     }
@@ -776,7 +769,7 @@ impl Nori {
     /// library of files again (`any_rescans`), as the session does.
     pub async fn sync_index(&self) -> Result<(), JsValue> {
         let Some(client) = self.client().filter(|c| c.core().any_rescans() || c.core().any_empty_index()) else { return Ok(()) };
-        client.sync_library().await.map(|_| ()).map_err(|e| error(e.to_string()))
+        client.sync_library().await.map(|_| ()).map_err(net_error)
     }
 
     /// The search box now holds `text`: what it shows, the offline index's answer at once
@@ -1446,7 +1439,6 @@ fn settings_row(r: &settings_pages::SettingsRow, stored: &Stored) -> Option<Valu
 impl Nori {
     fn enter(&self, profile: SavedServer) -> Result<(), JsValue> {
         self.leave();
-        self.opening(&profile);
         let core = nori_core::Core::new(db(), nori_core::settings::server_db_id(&profile.id), self.app.clone()).map_err(|e| unopened(&profile, e.unopened(), e))?;
         core.use_kinds(self.kinds());
         core.configure_profile(profile.clone()).map_err(|e| unopened(&profile, e.unopened(), e))?;

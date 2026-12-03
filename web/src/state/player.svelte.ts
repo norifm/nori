@@ -321,6 +321,7 @@ class Player {
         if (n.what === "queued") ui.say(W.queued(n.songs ?? 0, !!n.next));
         else if (n.what === "songsFailed") ui.say(W.songsFailed);
         else if (n.what === "starFailed") ui.say(W.starFailed(n.error));
+        else if (n.what === "indexStopped") ui.say(W.indexStopped(n.error));
       } else if (s.kind === "reachable" && !s.ok) ui.say(W.offline);
     });
     // What the sound card heard, asked for when read (the headless check's), so nothing is sent while playing.

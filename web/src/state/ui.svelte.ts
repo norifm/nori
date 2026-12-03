@@ -193,8 +193,19 @@ class Ui {
     });
   }
 
+  /** Bumped by `closeAll`. */
+  private closings = 0;
+
+  /** Whether nothing closed every menu (`closeAll`: another page, another profile) since this was called: a
+   * menu whose lines are still being read when one did belongs to what was shown before, and is not opened. */
+  still(): () => boolean {
+    const at = this.closings;
+    return () => at === this.closings;
+  }
+
   /** The page changed: no menu or dialog opened over the last one stays open over this one. */
   closeAll() {
+    this.closings++;
     this.open = null;
     this.prompt?.done(null);
     this.confirming?.done(false);

@@ -191,6 +191,8 @@ pub const PAIR_STARTED: i32 = 0;
 pub const PAIR_NOT_A_CODE: i32 = 1;
 /// No session is open, or remote control is off.
 pub const PAIR_CLOSED: i32 = 2;
+/// Pairing stopped on a bug.
+pub const PAIR_FAILED: i32 = 3;
 
 /// Why pairing failed, as a `REPORT_PAIRED` says it.
 fn pair_error_code(e: PairError) -> i32 {
@@ -213,7 +215,7 @@ fn pair_error_code(e: PairError) -> i32 {
 /// `link` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_pair(link: *const c_char) -> i32 {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(PAIR_FAILED, || {
         let link = c_text(link).trim().to_string();
         if !nori_core::remote::pairing_valid(link.clone()) {
             return PAIR_NOT_A_CODE;

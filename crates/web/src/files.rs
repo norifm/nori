@@ -2,9 +2,9 @@
 //! as `File`s (the page walks the folder, from its handle or an `<input webkitdirectory>`), read here
 //! through `FileReaderSync`, which a Dedicated Worker may block on. Their covers are blob addresses.
 //!
-//! Each local profile is a folder of its own, kept by the profile's id: a group may hold several. Each
-//! profile reads through its own folder ([`WebFolder`]), at the paths in that folder its index has always
-//! kept.
+//! Each local profile is a folder of its own, kept by the profile's id for the visit: a group may hold
+//! several, and switching away and back finds it still handed. Each profile reads through its own folder
+//! ([`WebFolder`]), at the paths in that folder its index has always kept.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -68,17 +68,6 @@ impl WebFiles {
             was.let_go();
         }
         Ok(())
-    }
-
-    /// Profiles `ids` open (one and its group's members): the folders of others are let go.
-    pub fn opened(&self, ids: &[String]) {
-        let mut handed = self.0.borrow_mut();
-        let going: Vec<String> = handed.keys().filter(|id| !ids.contains(id)).cloned().collect();
-        for id in going {
-            if let Some(f) = handed.remove(&id) {
-                f.let_go();
-            }
-        }
     }
 
     /// Whether profile `id`'s folder's files are handed.
