@@ -38,15 +38,32 @@ impl KWeighting {
 
     /// The sum of the squares of `x` filtered.
     fn sum_of_squares(&mut self, x: &[f32]) -> f64 {
-        let (a, b, s) = (self.a, self.b, &mut self.state);
+        let [_, a1, a2, a3, a4] = self.a;
+        let [b0, b1, b2, b3, b4] = self.b;
+        let [_, mut s1, mut s2, mut s3, mut s4] = self.state;
         let mut sum = 0.0;
-        for &v in x {
-            // The newest state last: only its product waits on the sample before.
-            s[0] = v as f64 - a[4] * s[4] - a[3] * s[3] - a[2] * s[2] - a[1] * s[1];
-            let y = b[0] * s[0] + b[1] * s[1] + b[2] * s[2] + b[3] * s[3] + b[4] * s[4];
-            (s[4], s[3], s[2], s[1]) = (s[3], s[2], s[1], s[0]);
+        let (chunks, rest) = x.as_chunks::<4>();
+        for &[v0, v1, v2, v3] in chunks {
+            // Keep `a1 * s1` last so the loop-carried `s1 -> s0` path is one multiply and one subtract.
+            let t0 = (v0 as f64 - (a4 * s4 + a3 * s3 + a2 * s2)) - a1 * s1;
+            let y0 = b0 * t0 + (b1 * s1 + b2 * s2) + (b3 * s3 + b4 * s4);
+            let t1 = (v1 as f64 - (a4 * s3 + a3 * s2 + a2 * s1)) - a1 * t0;
+            let y1 = b0 * t1 + (b1 * t0 + b2 * s1) + (b3 * s2 + b4 * s3);
+            let t2 = (v2 as f64 - (a4 * s2 + a3 * s1 + a2 * t0)) - a1 * t1;
+            let y2 = b0 * t2 + (b1 * t1 + b2 * t0) + (b3 * s1 + b4 * s2);
+            let t3 = (v3 as f64 - (a4 * s1 + a3 * t0 + a2 * t1)) - a1 * t2;
+            let y3 = b0 * t3 + (b1 * t2 + b2 * t1) + (b3 * t0 + b4 * s1);
+            sum += (y0 * y0 + y1 * y1) + (y2 * y2 + y3 * y3);
+            (s4, s3, s2, s1) = (t0, t1, t2, t3);
+        }
+        for &v in rest {
+            let s0 = (v as f64 - (a4 * s4 + a3 * s3 + a2 * s2)) - a1 * s1;
+            let y = b0 * s0 + (b1 * s1 + b2 * s2) + (b3 * s3 + b4 * s4);
+            (s4, s3, s2, s1) = (s3, s2, s1, s0);
             sum += y * y;
         }
+        let s = &mut self.state;
+        *s = [s1, s1, s2, s3, s4];
         // A decaying silence would otherwise run on in subnormals, slow on some CPUs.
         for v in s.iter_mut().filter(|v| v.abs() < f64::EPSILON) {
             *v = 0.0;

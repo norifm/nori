@@ -129,7 +129,7 @@ impl Shelf {
 /// none (as far as a 4th-order high-pass at the cut takes them, and no further above it), dB.
 const SWAP_KILL_DB: f64 = -48.0;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Coef {
     b0: f64,
     b1: f64,
@@ -165,12 +165,24 @@ impl Coef {
         Coef { b0: l(self.b0, to.b0), b1: l(self.b1, to.b1), b2: l(self.b2, to.b2), a1: l(self.a1, to.a1), a2: l(self.a2, to.a2) }
     }
 
-    #[inline]
+    #[inline(always)]
     fn run(&self, s: &mut [f64; 2], x: f64) -> f64 {
         let y = self.b0 * x + s[0];
-        s[0] = self.b1 * x - self.a1 * y + s[1];
+        s[0] = (self.b1 * x + s[1]) - self.a1 * y;
         s[1] = self.b2 * x - self.a2 * y;
         y
+    }
+
+    /// [`Coef::run`] over a stereo pair in registers (both channels independent).
+    #[inline(always)]
+    fn run_stereo(&self, s0: &mut [f64; 2], s1: &mut [f64; 2], x: [f64; 2]) -> [f64; 2] {
+        let y0 = self.b0 * x[0] + s0[0];
+        let y1 = self.b0 * x[1] + s0[1];
+        s0[0] = (self.b1 * x[0] + s1[0]) - self.a1 * y0;
+        s0[1] = (self.b1 * x[1] + s1[1]) - self.a1 * y1;
+        s1[0] = self.b2 * x[0] - self.a2 * y0;
+        s1[1] = self.b2 * x[1] - self.a2 * y1;
+        [y0, y1]
     }
 
     /// Two cascaded sections on channel `c`.
@@ -242,6 +254,35 @@ impl SweepFilter {
         let y = self.coef.run(&mut self.state[1][c], y);
         x * (1.0 - wet) + y * wet
     }
+
+    /// Runs a stereo chunk `[p0..p0 + buf.len()]` in registers; retunes every [`SWEEP_STEP`] frames.
+    fn run_stereo_run(&mut self, rate: f64, entry: u64, p0: u64, buf: &mut [[f64; 2]]) {
+        let p_end = p0 + buf.len() as u64;
+        if p_end <= self.span.start {
+            return;
+        }
+        let inv_entry = 1.0 / entry as f64;
+        let mut s00 = [self.state[0][0][0], self.state[0][1][0]];
+        let mut s01 = [self.state[0][0][1], self.state[0][1][1]];
+        let mut s10 = [self.state[1][0][0], self.state[1][1][0]];
+        let mut s11 = [self.state[1][0][1], self.state[1][1][1]];
+        let start = self.span.start.saturating_sub(p0) as usize;
+        for (k, x) in buf.iter_mut().enumerate().skip(start) {
+            let p = p0 + k as u64;
+            if (p - self.span.start).is_multiple_of(SWEEP_STEP) {
+                self.retune(rate, p);
+            }
+            let wet = ((p - self.entry_from.min(p)) as f64 * inv_entry).min(1.0);
+            if wet > 0.0 {
+                let y = self.coef.run_stereo(&mut s00, &mut s01, *x);
+                let y = self.coef.run_stereo(&mut s10, &mut s11, y);
+                let dry = 1.0 - wet;
+                *x = [x[0] * dry + y[0] * wet, x[1] * dry + y[1] * wet];
+            }
+        }
+        (self.state[0][0], self.state[0][1]) = ([s00[0], s01[0]], [s00[1], s01[1]]);
+        (self.state[1][0], self.state[1][1]) = ([s10[0], s11[0]], [s10[1], s11[1]]);
+    }
 }
 
 /// A sample type the mixer reads and writes.
@@ -281,6 +322,7 @@ const FADE_RUN: u64 = 32;
 struct FadeRun {
     start: u64,
     end: u64,
+    inv_span: f64,
     from: Fades,
     to: Fades,
 }
@@ -309,7 +351,7 @@ impl FadeRun {
     /// How far frame `p` is through the run, 0..1.
     #[inline]
     fn t(&self, p: u64) -> f64 {
-        (p - self.start) as f64 / (self.end - self.start) as f64
+        (p - self.start) as f64 * self.inv_span
     }
 
     /// One of the gains, `t` through the run; only the ones a frame uses are worked out.
@@ -480,6 +522,43 @@ impl Mixer {
     /// Mixes `inc` into `out` in place.
     pub fn process<T: Sample>(&mut self, out: &mut [T], inc: &[T]) {
         let ch = self.ch;
+        let frames = (out.len() / ch).min(inc.len() / ch);
+        if frames == 0 {
+            return;
+        }
+        if self.pos >= self.len {
+            let n = frames * ch;
+            out[..n].copy_from_slice(&inc[..n]);
+            self.pos += frames as u64;
+            return;
+        }
+        if ch == 2 {
+            let mut o = [[0.0f64; 2]; FADE_RUN as usize];
+            let mut i = [[0.0f64; 2]; FADE_RUN as usize];
+            let (out_pairs, inc_pairs) = (&mut out.as_chunks_mut::<2>().0[..frames], &inc.as_chunks::<2>().0[..frames]);
+            let mut at = 0;
+            while at < frames {
+                if self.pos >= self.len {
+                    out_pairs[at..].copy_from_slice(&inc_pairs[at..]);
+                    self.pos += (frames - at) as u64;
+                    return;
+                }
+                if !(self.fades.start..self.fades.end).contains(&self.pos) {
+                    self.fades = self.fade_run(self.pos);
+                }
+                let n = ((self.fades.end - self.pos) as usize).min(frames - at);
+                for (k, (&fo, &fi)) in out_pairs[at..at + n].iter().zip(&inc_pairs[at..at + n]).enumerate() {
+                    o[k] = [fo[0].to_f64(), fo[1].to_f64()];
+                    i[k] = [fi[0].to_f64(), fi[1].to_f64()];
+                }
+                self.mix_stereo_run(&mut o[..n], &mut i[..n]);
+                for (fo, &v) in out_pairs[at..at + n].iter_mut().zip(&o[..n]) {
+                    *fo = [T::from_f64(v[0]), T::from_f64(v[1])];
+                }
+                at += n;
+            }
+            return;
+        }
         let (mut o, mut i) = ([0f64; MAX_CHANNELS], [0f64; MAX_CHANNELS]);
         for (fo, fi) in out.chunks_exact_mut(ch).zip(inc.chunks_exact(ch)) {
             for c in 0..ch {
@@ -502,6 +581,44 @@ impl Mixer {
 
     fn process_le<const W: usize>(&mut self, out: &mut [u8], inc: &[u8], load: impl Fn([u8; W]) -> f64, store: impl Fn(f64) -> [u8; W]) {
         let (ch, fb) = (self.ch, self.ch * W);
+        let frames = (out.len() / fb).min(inc.len() / fb);
+        if frames == 0 {
+            return;
+        }
+        if self.pos >= self.len {
+            let n = frames * fb;
+            out[..n].copy_from_slice(&inc[..n]);
+            self.pos += frames as u64;
+            return;
+        }
+        if ch == 2 {
+            let mut o = [[0.0f64; 2]; FADE_RUN as usize];
+            let mut i = [[0.0f64; 2]; FADE_RUN as usize];
+            let out_s = &mut out.as_chunks_mut::<W>().0.as_chunks_mut::<2>().0[..frames];
+            let inc_s = &inc.as_chunks::<W>().0.as_chunks::<2>().0[..frames];
+            let mut at = 0;
+            while at < frames {
+                if self.pos >= self.len {
+                    out_s[at..].copy_from_slice(&inc_s[at..]);
+                    self.pos += (frames - at) as u64;
+                    return;
+                }
+                if !(self.fades.start..self.fades.end).contains(&self.pos) {
+                    self.fades = self.fade_run(self.pos);
+                }
+                let n = ((self.fades.end - self.pos) as usize).min(frames - at);
+                for (k, (&fo, &fi)) in out_s[at..at + n].iter().zip(&inc_s[at..at + n]).enumerate() {
+                    o[k] = [load(fo[0]), load(fo[1])];
+                    i[k] = [load(fi[0]), load(fi[1])];
+                }
+                self.mix_stereo_run(&mut o[..n], &mut i[..n]);
+                for (fo, &v) in out_s[at..at + n].iter_mut().zip(&o[..n]) {
+                    *fo = [store(v[0]), store(v[1])];
+                }
+                at += n;
+            }
+            return;
+        }
         let (mut o, mut i) = ([0f64; MAX_CHANNELS], [0f64; MAX_CHANNELS]);
         let sample = |f: &[u8], c: usize| -> [u8; W] { f[c * W..c * W + W].try_into().unwrap() };
         for (fo, fi) in out.chunks_exact_mut(fb).zip(inc.chunks_exact(fb)) {
@@ -512,6 +629,148 @@ impl Mixer {
             for c in 0..ch {
                 fo[c * W..c * W + W].copy_from_slice(&store(o[c]));
             }
+        }
+    }
+
+    /// Mixes a stereo run `o` (outgoing) and `i` (incoming) wholly inside the current `self.fades` run,
+    /// leaving the mixed stereo frames in `o` and advancing `self.pos`.
+    fn mix_stereo_run(&mut self, o: &mut [[f64; 2]], i: &mut [[f64; 2]]) {
+        let p0 = self.pos;
+        let n = o.len();
+        self.pos += n as u64;
+        let (rate, entry) = (self.rate, self.sweep_entry);
+        if let Some(f) = self.high_pass.as_mut() {
+            f.run_stereo_run(rate, entry, p0, o);
+        }
+        if let Some(f) = self.low_pass.as_mut() {
+            f.run_stereo_run(rate, entry, p0, o);
+        }
+        let start = self.fades.start;
+        let inv_span = self.fades.inv_span;
+        let from = self.fades.from;
+        let to = self.fades.to;
+        if self.highs_in.is_some() {
+            let mut s0 = [self.highs_state[0][0], self.highs_state[1][0]];
+            let mut s1 = [self.highs_state[0][1], self.highs_state[1][1]];
+            if from.highs_in == to.highs_in {
+                let shelf = from.highs_in;
+                for x in i.iter_mut() {
+                    *x = shelf.run_stereo(&mut s0, &mut s1, *x);
+                }
+            } else {
+                for (k, x) in i.iter_mut().enumerate() {
+                    let t = (p0 + k as u64 - start) as f64 * inv_span;
+                    let shelf = from.highs_in.lerp(&to.highs_in, t);
+                    *x = shelf.run_stereo(&mut s0, &mut s1, *x);
+                }
+            }
+            (self.highs_state[0], self.highs_state[1]) = ([s0[0], s1[0]], [s0[1], s1[1]]);
+        }
+        if self.duck.is_some() && (from.duck > 0.0 || to.duck > 0.0) {
+            let coef = self.duck_coef;
+            let mut s0 = [self.duck_state[0][0], self.duck_state[1][0]];
+            let mut s1 = [self.duck_state[0][1], self.duck_state[1][1]];
+            let duck0 = from.duck;
+            let duck_d = to.duck - from.duck;
+            for (k, x) in i.iter_mut().enumerate() {
+                let t = (p0 + k as u64 - start) as f64 * inv_span;
+                let duck = duck0 + duck_d * t;
+                if duck > 0.0 {
+                    let bp = coef.run_stereo(&mut s0, &mut s1, *x);
+                    x[0] -= duck * bp[0];
+                    x[1] -= duck * bp[1];
+                }
+            }
+            (self.duck_state[0], self.duck_state[1]) = ([s0[0], s1[0]], [s0[1], s1[1]]);
+        }
+        let (out0, out_d) = (from.out, to.out - from.out);
+        let (inc0, inc_d) = (from.inc, to.inc - from.inc);
+        let (held0, held_d) = (from.held, to.held - from.held);
+        if let Some((d, fb, wet)) = self.echo {
+            let (echo0, echo_d) = (from.echo, to.echo - from.echo);
+            let mut epos = self.echo_pos;
+            for (k, (fo, &fi)) in o.iter_mut().zip(i.iter()).enumerate() {
+                let t = (p0 + k as u64 - start) as f64 * inv_span;
+                let g_out = out0 + out_d * t;
+                let g_in = inc0 + inc_d * t;
+                let held = held0 + held_d * t;
+                let left = echo0 + echo_d * t;
+                let idx = epos * 2;
+                let (rep0, rep1) = (self.echo_buf[idx], self.echo_buf[idx + 1]);
+                let (o0, o1) = (fo[0] * g_out * held, fo[1] * g_out * held);
+                self.echo_buf[idx] = o0 + rep0 * fb;
+                self.echo_buf[idx + 1] = o1 + rep1 * fb;
+                let w = wet * left;
+                *fo = [o0 + rep0 * w + fi[0] * g_in * held, o1 + rep1 * w + fi[1] * g_in * held];
+                epos += 1;
+                if epos == d {
+                    epos = 0;
+                }
+            }
+            self.echo_pos = epos;
+            return;
+        }
+        if self.swap.is_some() {
+            let mut so00 = [self.swap_state[0][0][0][0], self.swap_state[0][0][1][0]];
+            let mut so01 = [self.swap_state[0][0][0][1], self.swap_state[0][0][1][1]];
+            let mut so10 = [self.swap_state[0][1][0][0], self.swap_state[0][1][1][0]];
+            let mut so11 = [self.swap_state[0][1][0][1], self.swap_state[0][1][1][1]];
+            let mut ho0 = [self.hold_state[0][0][0], self.hold_state[0][1][0]];
+            let mut ho1 = [self.hold_state[0][0][1], self.hold_state[0][1][1]];
+
+            let mut si00 = [self.swap_state[1][0][0][0], self.swap_state[1][0][1][0]];
+            let mut si01 = [self.swap_state[1][0][0][1], self.swap_state[1][0][1][1]];
+            let mut si10 = [self.swap_state[1][1][0][0], self.swap_state[1][1][1][0]];
+            let mut si11 = [self.swap_state[1][1][0][1], self.swap_state[1][1][1][1]];
+            let mut hi0 = [self.hold_state[1][0][0], self.hold_state[1][1][0]];
+            let mut hi1 = [self.hold_state[1][0][1], self.hold_state[1][1][1]];
+
+            let steady_lo = from.low_out == to.low_out && from.low_in == to.low_in && from.shelf == to.shelf;
+            if steady_lo {
+                let (low_out, low_in, shelf) = (from.low_out, from.low_in, from.shelf);
+                for (k, (fo, &fi)) in o.iter_mut().zip(i.iter()).enumerate() {
+                    let t = (p0 + k as u64 - start) as f64 * inv_span;
+                    let g_out = out0 + out_d * t;
+                    let g_in = inc0 + inc_d * t;
+                    let x = low_out.run_stereo(&mut so00, &mut so01, *fo);
+                    let x = low_out.run_stereo(&mut so10, &mut so11, x);
+                    let x = shelf.run_stereo(&mut ho0, &mut ho1, x);
+                    let y = low_in.run_stereo(&mut si00, &mut si01, fi);
+                    let y = low_in.run_stereo(&mut si10, &mut si11, y);
+                    let y = shelf.run_stereo(&mut hi0, &mut hi1, y);
+                    *fo = [x[0] * g_out + y[0] * g_in, x[1] * g_out + y[1] * g_in];
+                }
+            } else {
+                for (k, (fo, &fi)) in o.iter_mut().zip(i.iter()).enumerate() {
+                    let t = (p0 + k as u64 - start) as f64 * inv_span;
+                    let g_out = out0 + out_d * t;
+                    let g_in = inc0 + inc_d * t;
+                    let low_out = from.low_out.lerp(&to.low_out, t);
+                    let low_in = from.low_in.lerp(&to.low_in, t);
+                    let shelf = from.shelf.lerp(&to.shelf, t);
+                    let x = low_out.run_stereo(&mut so00, &mut so01, *fo);
+                    let x = low_out.run_stereo(&mut so10, &mut so11, x);
+                    let x = shelf.run_stereo(&mut ho0, &mut ho1, x);
+                    let y = low_in.run_stereo(&mut si00, &mut si01, fi);
+                    let y = low_in.run_stereo(&mut si10, &mut si11, y);
+                    let y = shelf.run_stereo(&mut hi0, &mut hi1, y);
+                    *fo = [x[0] * g_out + y[0] * g_in, x[1] * g_out + y[1] * g_in];
+                }
+            }
+            (self.swap_state[0][0][0], self.swap_state[0][0][1]) = ([so00[0], so01[0]], [so00[1], so01[1]]);
+            (self.swap_state[0][1][0], self.swap_state[0][1][1]) = ([so10[0], so11[0]], [so10[1], so11[1]]);
+            (self.hold_state[0][0], self.hold_state[0][1]) = ([ho0[0], ho1[0]], [ho0[1], ho1[1]]);
+            (self.swap_state[1][0][0], self.swap_state[1][0][1]) = ([si00[0], si01[0]], [si00[1], si01[1]]);
+            (self.swap_state[1][1][0], self.swap_state[1][1][1]) = ([si10[0], si11[0]], [si10[1], si11[1]]);
+            (self.hold_state[1][0], self.hold_state[1][1]) = ([hi0[0], hi1[0]], [hi0[1], hi1[1]]);
+            return;
+        }
+        for (k, (fo, &fi)) in o.iter_mut().zip(i.iter()).enumerate() {
+            let t = (p0 + k as u64 - start) as f64 * inv_span;
+            let g_out = out0 + out_d * t;
+            let g_in = inc0 + inc_d * t;
+            let held = held0 + held_d * t;
+            *fo = [(fo[0] * g_out + fi[0] * g_in) * held, (fo[1] * g_out + fi[1] * g_in) * held];
         }
     }
 
@@ -527,15 +786,18 @@ impl Mixer {
         let (out, inc) = (fade(self.curve, self.out_fade.progress(p), true), fade(self.curve, self.in_fade.progress(p), false));
         let held = 1.0 / (out * out + inc * inc).sqrt().max(1.0);
         let (trim_out, trim_in) = trims(self.gap_db, p as f64 / self.len.max(1) as f64);
-        // Beat-matched kicks land together and add up, so their lows change hands at equal gain. Other lows add in
-        // power: they change hands at equal power, held to the power of one song under the fades.
-        let swapped = self.swap.map_or(0.0, |s| raised_cos(s.progress(p)));
-        let (lows_out, lows_in) = if self.matched {
-            (1.0 - swapped, swapped)
+        let (low_out, low_in, shelf) = if let Some(s) = self.swap {
+            let swapped = raised_cos(s.progress(p));
+            let (lows_out, lows_in) = if self.matched {
+                (1.0 - swapped, swapped)
+            } else {
+                let (o, i) = ((1.0 - swapped).sqrt(), swapped.sqrt());
+                let k = ((out * out + inc * inc).min(1.0) / (out * out * o * o + inc * inc * i * i).max(f64::MIN_POSITIVE)).sqrt();
+                (k * o, k * i)
+            };
+            (self.swap_section(lows_out), self.swap_section(lows_in), self.hold_shelf.high(held))
         } else {
-            let (o, i) = ((1.0 - swapped).sqrt(), swapped.sqrt());
-            let k = ((out * out + inc * inc).min(1.0) / (out * out * o * o + inc * inc * i * i).max(f64::MIN_POSITIVE)).sqrt();
-            (k * o, k * i)
+            (Coef::default(), Coef::default(), Coef::default())
         };
         // All of the incoming voice band is held down until the release, none after.
         let duck = match self.duck {
@@ -546,9 +808,9 @@ impl Mixer {
             out: out * self.out_gain * db_to_gain(trim_out),
             inc: inc * db_to_gain(trim_in),
             held,
-            low_out: self.swap_section(lows_out),
-            low_in: self.swap_section(lows_in),
-            shelf: self.hold_shelf.high(held),
+            low_out,
+            low_in,
+            shelf,
             highs_in: self.highs_in.map_or_else(Coef::default, |(span, floor)| self.highs_shelf.high(floor + (1.0 - floor) * raised_cos(span.progress(p)))),
             duck,
             echo: 1.0 - raised_cos(self.echo_out.progress(p)),
@@ -563,7 +825,7 @@ impl Mixer {
         let h = self.highs_in.map_or_else(Span::default, |h| h.0);
         let bends = [o.start, o.start + 1, o.end, i.start, i.start + 1, i.end, s.start, s.end, d.start, d.end, e.start, e.end, h.start, h.end];
         let end = bends.into_iter().filter(|&b| b > p).fold((p + FADE_RUN).min(self.len), u64::min);
-        FadeRun { start: p, end, from: self.fades_at(p), to: self.fades_at(end) }
+        FadeRun { start: p, end, inv_span: 1.0 / (end - p).max(1) as f64, from: self.fades_at(p), to: self.fades_at(end) }
     }
 
     /// Mixes one frame: outgoing `o` and incoming `i` in, the mix out in `o`.

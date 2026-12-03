@@ -106,7 +106,12 @@ pub struct Analyzer {
     n: usize,
     cn: usize,
     fft: Arc<dyn Fft<f32>>,
+    /// Half-size complex FFT (`cn / 2`) for the purely real chroma transform.
     cfft: Arc<dyn Fft<f32>>,
+    /// `exp(-2πi k / cn)` for the bins unpacked from [`Self::cfft`].
+    ctwiddle: Vec<Complex32>,
+    /// Inclusive bin range unpacked from [`Self::cfft`] for chroma, pitch and tuning.
+    mag_range: (usize, usize),
     win: Vec<f32>,
     cwin: Vec<f32>,
     /// Normalisers turning |X|² into the mean square of the windowed frame, and |X| into a sine amplitude.
@@ -118,6 +123,8 @@ pub struct Analyzer {
     buf: Vec<Complex32>,
     cbuf: Vec<Complex32>,
     scratch: Vec<Complex32>,
+    /// Cached `buf[k].norm_sqr()` for bins `0..n/2`, reused across onset, vocal and low-band sums.
+    bin_pow: Vec<f32>,
     /// Bin range per flux band; bins are ascending so each band is contiguous.
     bands: Vec<(usize, usize)>,
     low_bins: usize,
@@ -153,7 +160,8 @@ impl Analyzer {
         let hop = ((HOP_S * sr).round() as usize).max(1);
         let mut planner = FftPlanner::<f32>::new();
         let fft = planner.plan_fft_forward(n);
-        let cfft = planner.plan_fft_forward(cn);
+        let chalf = cn / 2;
+        let cfft = planner.plan_fft_forward(chalf);
         let scratch_len = fft.get_immutable_scratch_len().max(cfft.get_immutable_scratch_len());
         let (win, cwin) = (hann(n), hann(cn));
         let wsum: f32 = win.iter().sum();
@@ -199,6 +207,14 @@ impl Analyzer {
         // Sized for the whole song plus slack so nothing reallocates while it plays.
         let expected_ms = if expected_ms == 0 { UNKNOWN_LENGTH_MS } else { expected_ms + expected_ms / 20 + 10_000 };
         let tune_bins = (((TUNING_LO_HZ / cbin_hz).ceil() as usize).max(2), ((CHROMA_HI_HZ / cbin_hz) as usize).min(cn / 2 - 2));
+        let (plo, phi) = (pitch_map.first().map_or(0, |m| m.0 as usize), pitch_map.last().map_or(0, |m| m.0 as usize));
+        let mag_range = (plo.min(tune_bins.0 - 1).max(1), phi.max(tune_bins.1 + 1).min(chalf - 1));
+        let ctwiddle: Vec<Complex32> = (0..=mag_range.1)
+            .map(|k| {
+                let a = -std::f64::consts::TAU * k as f64 / cn as f64;
+                Complex32::new(a.cos() as f32, a.sin() as f32)
+            })
+            .collect();
         let frames = (expected_ms as f64 / 1000.0 / HOP_S) as usize + 16;
         let blocks = (expected_ms / 100) as usize + 4;
         Analyzer {
@@ -220,15 +236,18 @@ impl Analyzer {
             cn,
             fft,
             cfft,
+            ctwiddle,
+            mag_range,
             win,
             cwin,
             pow_norm: 2.0 / (n as f32 * w2),
             amp_norm: 2.0 / wsum,
             camp_norm: 2.0 / cwsum,
-            input: vec![Complex32::default(); cn],
+            input: vec![Complex32::default(); n.max(chalf)],
             buf: vec![Complex32::default(); n],
-            cbuf: vec![Complex32::default(); cn],
+            cbuf: vec![Complex32::default(); chalf],
             scratch: vec![Complex32::default(); scratch_len],
+            bin_pow: vec![0.0; n / 2],
             bands,
             low_bins,
             vocal_bins,
@@ -294,7 +313,45 @@ impl Analyzer {
     /// vocal curve uses to keep to the middle of the image.
     fn feed_stereo(&mut self, mid: &[f32], side: &[f32]) {
         self.meter.feed(mid);
-        for (v, s) in mid.iter().zip(side) {
+        let len = mid.len().min(side.len());
+        if self.dec == 2 && self.acc_n == 0 && mid[..len].iter().all(|v| v.is_finite()) && side[..len].iter().all(|v| v.is_finite()) {
+            let pairs = len / 2;
+            let (m_pairs, m_rem) = mid[..len].as_chunks::<2>();
+            let (s_pairs, s_rem) = side[..len].as_chunks::<2>();
+            let cn_mask = self.cn - 1;
+            let n_mask = self.n - 1;
+            let mut k = 0;
+            while k < pairs {
+                let run = (self.hop - self.since_hop).min(pairs - k);
+                let mut written = self.written;
+                let mut side_until = self.side_until;
+                for (&[m0, m1], &[s0, s1]) in m_pairs[k..k + run].iter().zip(&s_pairs[k..k + run]) {
+                    let s = (s0 + s1) * 0.5;
+                    self.ring[written & cn_mask] = (m0 + m1) * 0.5;
+                    self.side_ring[written & n_mask] = s;
+                    if s != 0.0 {
+                        side_until = written + self.n;
+                    }
+                    written += 1;
+                }
+                self.written = written;
+                self.side_until = side_until;
+                self.since_hop += run;
+                k += run;
+                if self.since_hop == self.hop {
+                    self.since_hop = 0;
+                    self.frame();
+                }
+            }
+            if let (&[v], &[s]) = (m_rem, s_rem) {
+                self.acc = v;
+                self.side_acc = s;
+                self.acc_n = 1;
+            }
+            self.samples += len as u64;
+            return;
+        }
+        for (v, s) in mid[..len].iter().zip(&side[..len]) {
             let v = if v.is_finite() { *v } else { 0.0 };
             let s = if s.is_finite() { *s } else { 0.0 };
             self.acc += v;
@@ -306,7 +363,7 @@ impl Analyzer {
                 self.push(v, s);
             }
         }
-        self.samples += mid.len() as u64;
+        self.samples += len as u64;
     }
 
     /// Interleaved frames of `channels` samples, averaged to mono; `load` converts a sample to [-1, 1]. Stereo also
@@ -353,12 +410,37 @@ impl Analyzer {
         }
     }
 
-    /// Copies the last `len` samples, windowed, into `out`.
+    /// Copies the last `len` samples, windowed, into `out` (split at ring wrap to vectorize).
     fn window_into(ring: &[f32], written: usize, win: &[f32], out: &mut [Complex32]) {
         let (cn, len) = (ring.len(), win.len());
-        let start = written.wrapping_sub(len);
-        for (i, (o, w)) in out.iter_mut().zip(win).enumerate() {
-            *o = Complex32::new(ring[start.wrapping_add(i) & (cn - 1)] * w, 0.0);
+        let start = written.wrapping_sub(len) & (cn - 1);
+        let first = (cn - start).min(len);
+        for ((o, &r), &w) in out[..first].iter_mut().zip(&ring[start..start + first]).zip(&win[..first]) {
+            *o = Complex32::new(r * w, 0.0);
+        }
+        for ((o, &r), &w) in out[first..].iter_mut().zip(&ring[..len - first]).zip(&win[first..]) {
+            *o = Complex32::new(r * w, 0.0);
+        }
+    }
+
+    /// Copies the whole `ring` (`cn` real samples), windowed, packed as even/odd pairs into `cn / 2` complex slots.
+    fn window_real_into(ring: &[f32], written: usize, win: &[f32], out: &mut [Complex32]) {
+        let cn = ring.len();
+        let start = written.wrapping_sub(cn) & (cn - 1);
+        let first = cn - start;
+        let first_pairs = first / 2;
+        for ((o, &[r0, r1]), &[w0, w1]) in out[..first_pairs].iter_mut().zip(ring[start..].as_chunks::<2>().0).zip(win.as_chunks::<2>().0) {
+            *o = Complex32::new(r0 * w0, r1 * w1);
+        }
+        if first.is_multiple_of(2) {
+            for ((o, &[r0, r1]), &[w0, w1]) in out[first_pairs..].iter_mut().zip(ring[..start].as_chunks::<2>().0).zip(win[first..].as_chunks::<2>().0) {
+                *o = Complex32::new(r0 * w0, r1 * w1);
+            }
+        } else {
+            out[first_pairs] = Complex32::new(ring[cn - 1] * win[first - 1], ring[0] * win[first]);
+            for ((o, &[r0, r1]), &[w0, w1]) in out[first_pairs + 1..].iter_mut().zip(ring[1..start].as_chunks::<2>().0).zip(win[first + 1..].as_chunks::<2>().0) {
+                *o = Complex32::new(r0 * w0, r1 * w1);
+            }
         }
     }
 
@@ -366,9 +448,21 @@ impl Analyzer {
     fn window_pair_into(ring: &[f32], side: &[f32], written: usize, win: &[f32], out: &mut [Complex32]) {
         let (cn, n) = (ring.len(), side.len());
         let start = written.wrapping_sub(n);
-        for (i, (o, w)) in out.iter_mut().zip(win).enumerate() {
-            let at = start.wrapping_add(i);
-            *o = Complex32::new(ring[at & (cn - 1)] * w, side[at & (n - 1)] * w);
+        let mut r_at = start & (cn - 1);
+        let mut s_at = start & (n - 1);
+        let mut done = 0;
+        while done < n {
+            let chunk = (cn - r_at).min(n - s_at).min(n - done);
+            let dst = &mut out[done..done + chunk];
+            let rs = &ring[r_at..r_at + chunk];
+            let ss = &side[s_at..s_at + chunk];
+            let ws = &win[done..done + chunk];
+            for (((o, &r), &s), &w) in dst.iter_mut().zip(rs).zip(ss).zip(ws) {
+                *o = Complex32::new(r * w, s * w);
+            }
+            done += chunk;
+            r_at = (r_at + chunk) & (cn - 1);
+            s_at = (s_at + chunk) & (n - 1);
         }
     }
 
@@ -398,27 +492,31 @@ impl Analyzer {
         let mut fsum = 0f64;
         let mut flux_low = 0f32;
         let bin_hz = self.sr / self.n as f64;
-        for (bin, c) in self.buf[..self.n / 2].iter().enumerate().skip(1) {
+        let half = self.n / 2;
+        let bp = &mut self.bin_pow[..half];
+        bp[0] = 0.0;
+        for (bin, (dst, c)) in bp[1..].iter_mut().zip(&self.buf[1..half]).enumerate() {
             let p = c.norm_sqr();
+            *dst = p;
             total += p;
-            fsum += bin as f64 * bin_hz * p as f64;
+            fsum += (bin + 1) as f64 * p as f64;
         }
-        for c in &self.buf[self.vocal_bins.clone()] {
-            vocal += c.norm_sqr();
+        fsum *= bin_hz;
+        for &p in &bp[self.vocal_bins.clone()] {
+            vocal += p;
         }
-        for bin in 1..self.low_bins.min(self.n / 2) {
-            let p = self.buf[bin].norm_sqr();
+        for (prev, &p) in self.prev_low[1..self.low_bins.min(half)].iter_mut().zip(&bp[1..]) {
             low += p;
             let l = (1.0 + GAMMA * p.sqrt() * self.amp_norm).ln();
-            flux_low += (l - self.prev_low[bin]).max(0.0);
-            self.prev_low[bin] = l;
+            flux_low += (l - *prev).max(0.0);
+            *prev = l;
         }
         let mut flux = 0f32;
         for (b, &(lo, hi)) in self.bands.iter().enumerate() {
             if hi <= lo {
                 continue;
             }
-            let p: f32 = self.buf[lo..hi].iter().map(|c| c.norm_sqr()).sum();
+            let p: f32 = bp[lo..hi].iter().sum();
             let l = (1.0 + GAMMA * (p / (hi - lo) as f32).sqrt() * self.amp_norm).ln();
             flux += (l - self.prev[b]).max(0.0);
             self.level[b] = l;
@@ -435,11 +533,17 @@ impl Analyzer {
             if self.hops == 0 {
                 self.f.chroma_t0 = (self.written as f64 - self.cn as f64 / 2.0) / self.sr;
             }
-            Self::window_into(&self.ring, self.written, &self.cwin, &mut self.input);
-            self.cfft.process_immutable_with_scratch(&self.input, &mut self.cbuf, &mut self.scratch);
-            let (lo, hi) = (self.pitch_map.first().map_or(0, |m| m.0 as usize), self.pitch_map.last().map_or(0, |m| m.0 as usize));
-            for i in lo.min(self.tune_bins.0 - 1)..=hi.max(self.tune_bins.1 + 1).min(self.mags.len() - 1) {
-                self.mags[i] = self.cbuf[i].norm() * self.camp_norm;
+            let chalf = self.cn / 2;
+            Self::window_real_into(&self.ring, self.written, &self.cwin, &mut self.input[..chalf]);
+            self.cfft.process_immutable_with_scratch(&self.input[..chalf], &mut self.cbuf, &mut self.scratch);
+            let (lo, hi) = self.mag_range;
+            for k in lo..=hi {
+                let z = self.cbuf[k];
+                let zc = self.cbuf[chalf - k].conj();
+                let even = (z + zc) * 0.5;
+                let odd = Complex32::new((z.im - zc.im) * 0.5, (zc.re - z.re) * 0.5);
+                let xk = even + self.ctwiddle[k] * odd;
+                self.mags[k] = xk.norm() * self.camp_norm;
             }
             let mut c = [0f32; 12];
             for &(bin, pc, w) in &self.chroma_map {
