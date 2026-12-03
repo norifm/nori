@@ -737,6 +737,24 @@ enum Say {
     static var supportThanks: String { L("Thank you") }
     static var supportInSafari: String { L("Finish in Safari, or scan to pay on your phone") }
     static var supportOtherCurrency: String { L("Your monthly support is in another currency") }
+    /// A currency support is offered in, by its code; the library's English `name` for another.
+    static func currency(_ code: String, name: String) -> String {
+        switch code {
+        case "EUR": return L("Euro")
+        case "USD": return L("US Dollar")
+        case "GBP": return L("British Pound")
+        case "PLN": return L("Polish Zloty")
+        case "CHF": return L("Swiss Franc")
+        case "CZK": return L("Czech Koruna")
+        case "SEK": return L("Swedish Krona")
+        case "NOK": return L("Norwegian Krone")
+        case "DKK": return L("Danish Krone")
+        case "CAD": return L("Canadian Dollar")
+        case "AUD": return L("Australian Dollar")
+        case "JPY": return L("Japanese Yen")
+        default: return name
+        }
+    }
     static var supportFailed: String { L("The support service didn't answer") }
     static var freeSoftware: String { L("nori is free software") }
     static var rustCore: String { L("Rust core") }

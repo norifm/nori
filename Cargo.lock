@@ -4977,6 +4977,7 @@ dependencies = [
  "ratatui",
  "ratatui-image",
  "rqrr",
+ "serde_json",
  "unicode-width",
  "windows-sys 0.61.2",
 ]

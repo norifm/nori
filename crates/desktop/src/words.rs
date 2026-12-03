@@ -1,6 +1,6 @@
 //! User-facing wording for numbers and errors (mirrors the terminal's text.rs).
 
-use crate::i18n_gen::{tr, tr_plural};
+use crate::i18n_gen::{tr, tr_dyn, tr_plural};
 use nori_core::numbers;
 use nori_core::pages::{ReleaseGroup, ReleaseKind};
 use nori_core::profiles::CurveNotice;
@@ -146,24 +146,42 @@ pub fn scrobbler_approval_failed(e: &NetError) -> &'static str {
     }
 }
 
-pub const SHOW_ALL: &str = "Show all";
+pub fn show_all() -> &'static str {
+    tr("Show all")
+}
 
-pub const PLUGIN_PATH: &str = "A .noriplugin file or a plugin folder";
+pub fn plugin_path() -> &'static str {
+    tr("A .noriplugin file or a plugin folder")
+}
 #[cfg(test)]
-pub const NO_PLUGINS: &str = "No plugins installed.";
+pub fn no_plugins() -> &'static str {
+    tr("No plugins installed.")
+}
 #[cfg(test)]
-pub const UPDATES: &str = "Updates";
+pub fn updates() -> &'static str {
+    tr("Updates")
+}
 #[cfg(test)]
-pub const INSTALLED_LIST: &str = "Installed";
-pub const ALL: &str = "All";
+pub fn installed_list() -> &'static str {
+    tr("Installed")
+}
+pub fn all() -> &'static str {
+    tr("All")
+}
 #[cfg(test)]
-pub const NONE_FOUND: &str = "No plugins found";
+pub fn none_found() -> &'static str {
+    tr("No plugins found")
+}
 /// The pages an artist's about part links to, by their own names.
 pub const LAST_FM: &str = "last.fm";
 pub const MUSICBRAINZ: &str = "MusicBrainz";
 #[cfg(test)]
-pub const RESTART: &str = "Restart";
-pub const MOVE_UP: &str = "Move up";
+pub fn restart() -> &'static str {
+    tr("Restart")
+}
+pub fn move_up() -> &'static str {
+    tr("Move up")
+}
 
 /// A category of plugins, as its page is called.
 pub fn category(c: nori_plugins::Category) -> &'static str {
@@ -174,17 +192,33 @@ pub fn category(c: nori_plugins::Category) -> &'static str {
         nori_plugins::Category::Other => tr("More"),
     }
 }
-pub const MOVE_DOWN: &str = "Move down";
-pub const REMOVE: &str = "Remove";
+pub fn move_down() -> &'static str {
+    tr("Move down")
+}
+pub fn remove() -> &'static str {
+    tr("Remove")
+}
 // A profile's Edit page, under its form: its account, and where its plays go.
-pub const NEW_GROUP: &str = "New group";
+pub fn new_group() -> &'static str {
+    tr("New group")
+}
 #[cfg(test)]
-pub const ADD_MEMBER: &str = "Add profile";
+pub fn add_member() -> &'static str {
+    tr("Add profile")
+}
 #[cfg(test)]
-pub const SCROBBLING_HINT: &str = "Plays go to each one that’s on, whatever this profile plays from";
-pub const SAVE: &str = "Save";
-pub const BACKUP_SAVED: &str = "Backup saved";
-pub const BACKUP_PASSWORD: &str = "The backup's password";
+pub fn scrobbling_hint() -> &'static str {
+    tr("Plays go to each one that’s on, whatever this profile plays from")
+}
+pub fn save() -> &'static str {
+    tr("Save")
+}
+pub fn backup_saved() -> &'static str {
+    tr("Backup saved")
+}
+pub fn backup_password() -> &'static str {
+    tr("The backup's password")
+}
 
 /// Asks for the file a backup is saved to, or restored from.
 pub fn backup_path(restore: bool) -> &'static str {
@@ -223,14 +257,24 @@ pub fn restored(r: &nori_core::backup::Restored) -> String {
     }));
     said.join(" · ")
 }
-pub const INSTALL: &str = "Install";
+pub fn install() -> &'static str {
+    tr("Install")
+}
 #[cfg(test)]
-pub const UPDATE: &str = "Update";
+pub fn update() -> &'static str {
+    tr("Update")
+}
 #[cfg(test)]
-pub const INSTALLING: &str = "Installing…";
-pub const PLUGIN_INSTALLED: &str = "Plugin installed";
+pub fn installing() -> &'static str {
+    tr("Installing…")
+}
+pub fn plugin_installed() -> &'static str {
+    tr("Plugin installed")
+}
 #[cfg(test)]
-pub const GET_PLUGINS: &str = "Get plugins";
+pub fn get_plugins() -> &'static str {
+    tr("Get plugins")
+}
 
 /// The first run's words: the welcome, its sign-ins, and the questions once a profile is in.
 pub fn first_run() -> crate::FirstRunWords {
@@ -251,7 +295,9 @@ pub fn first_run() -> crate::FirstRunWords {
 pub fn welcome_refused(names: &[String]) -> String {
     tr("Couldn't install {value}").replace("{value}", &names.join(", "))
 }
-pub const BACKUP_WORKING: &str = "Working…";
+pub fn backup_working() -> &'static str {
+    tr("Working…")
+}
 
 /// A first-run question's title.
 pub fn setup_step(step: nori_core::setup::SetupStep) -> &'static str {
@@ -286,22 +332,40 @@ pub fn profile_waits(name: &str, wait: nori_core::providers::ProfileWait) -> Str
         W::NoPlugins => tr("This profile plays from {name}, a plugin, which can’t run here.").replace("{name}", name),
     }
 }
-pub const CONTINUE_AS_GUEST: &str = "Continue as guest";
-/// The button that adds a provider and opens its sign-in.
+pub fn continue_as_guest() -> &'static str {
+    tr("Continue as guest")
+}
+/// The button that adds a provider and opens its sign-in; the title of its sign-in window.
 pub fn provider_sign_in(name: &str) -> String {
     tr("Sign in to {name}").replace("{name}", name)
 }
-pub const LOOKING: &str = "Looking…";
-pub const ADD_REPO: &str = "Add repo";
-pub const ADD: &str = "Add";
+pub fn looking() -> &'static str {
+    tr("Looking…")
+}
+pub fn add_repo() -> &'static str {
+    tr("Add repo")
+}
+pub fn add() -> &'static str {
+    tr("Add")
+}
 pub const REPO_HINT: &str = "user/repo or https://…/index.json";
-pub const RENAME_REPO: &str = "Rename repo";
-pub const RENAME: &str = "Rename";
-pub const TRUST_REPO: &str = "This repo isn’t nori’s. Its plugins can do what their pages say; add it only if you trust it.";
+pub fn rename_repo() -> &'static str {
+    tr("Rename repo")
+}
+pub fn rename() -> &'static str {
+    tr("Rename")
+}
+pub fn trust_repo() -> &'static str {
+    tr("This repo isn’t nori’s. Its plugins can do what their pages say; add it only if you trust it.")
+}
 
-pub const REMOVE_PLUGIN_NOTE: &str = "Its settings go with it.";
+pub fn remove_plugin_note() -> &'static str {
+    tr("Its settings go with it.")
+}
 #[cfg(test)]
-pub const INSTALLED_ON: &str = "It turns on once installed.";
+pub fn installed_on() -> &'static str {
+    tr("It turns on once installed.")
+}
 
 /// The name the ask sheet sends back when a removal of downloads is confirmed.
 pub const REMOVE_DOWNLOADS: &str = "remove-downloads";
@@ -565,7 +629,9 @@ pub fn preview_group(kind: nori_core::search::SearchKind) -> &'static str {
 }
 
 /// The top result's head in the search field's preview.
-pub const TOP_RESULT_GROUP: &str = "TOP RESULT";
+pub fn top_result_group() -> &'static str {
+    tr("TOP RESULT")
+}
 
 /// A kind's chip on the search page.
 pub fn search_kind(kind: nori_core::search::SearchKind) -> &'static str {
@@ -607,10 +673,16 @@ pub fn search_fallback(reason: Option<&str>) -> String {
     }
 }
 
-pub const ALL_RESULTS: &str = "All results";
+pub fn all_results() -> &'static str {
+    tr("All results")
+}
 /// Home's title.
-pub const LISTEN_NOW: &str = "Listen now";
-pub const MIXING: &str = "MIXING";
+pub fn listen_now() -> &'static str {
+    tr("Listen now")
+}
+pub fn mixing() -> &'static str {
+    tr("MIXING")
+}
 
 /// What to say about a device's AutoEQ curve, and the button's word.
 pub fn curve_notice(n: &CurveNotice) -> (String, &'static str) {
@@ -748,10 +820,18 @@ pub fn stat_kind(k: nori_core::browse::StatKind) -> &'static str {
     }
 }
 
-pub const TOP_SONGS: &str = "Top songs";
-pub const TOP_ARTISTS: &str = "Top artists";
-pub const TOP_ALBUMS: &str = "Top albums";
-pub const TOP_GENRES: &str = "Top genres";
+pub fn top_songs() -> &'static str {
+    tr("Top songs")
+}
+pub fn top_artists() -> &'static str {
+    tr("Top artists")
+}
+pub fn top_albums() -> &'static str {
+    tr("Top albums")
+}
+pub fn top_genres() -> &'static str {
+    tr("Top genres")
+}
 
 pub fn album_sort(sort: nori_core::browse::AlbumSort) -> &'static str {
     use nori_core::browse::AlbumSort;
@@ -904,7 +984,9 @@ pub fn download_failure(why: Option<nori_core::transfers::DownloadFailure>) -> S
     }.into()
 }
 
-pub const LYRICS_FAILED: &str = "Could not load lyrics.";
+pub fn lyrics_failed() -> &'static str {
+    tr("Could not load lyrics.")
+}
 
 pub fn update_failed(e: &NetError) -> String {
     let why = match e {
@@ -1055,9 +1137,15 @@ pub fn lyrics_shift(ms: i64) -> String {
     format!("{:+.2} s", ms as f64 / 1000.0)
 }
 
-pub const EXCLUDED_FROM_MIXES: &str = "Left out of mixes";
-pub const BACK_IN_MIXES: &str = "Back in mixes";
-pub const SHARE_FAILED: &str = "The server made no link";
+pub fn excluded_from_mixes() -> &'static str {
+    tr("Left out of mixes")
+}
+pub fn back_in_mixes() -> &'static str {
+    tr("Back in mixes")
+}
+pub fn share_failed() -> &'static str {
+    tr("The server made no link")
+}
 
 pub fn added_to_playlist(name: &str) -> String {
     tr("Added to {name}").replace("{name}", name)
@@ -1088,8 +1176,12 @@ pub fn playlist_deleted(name: &str) -> String {
     tr("Deleted {name}").replace("{name}", name)
 }
 
-pub const REMOVE_FROM_PLAYLIST: &str = "Remove from playlist";
-pub const MOVED: &str = "Moved";
+pub fn remove_from_playlist() -> &'static str {
+    tr("Remove from playlist")
+}
+pub fn moved() -> &'static str {
+    tr("Moved")
+}
 
 /// A playlist of source `source`, which takes only that source's songs.
 pub fn takes_only_its_songs(source: &str) -> String {
@@ -1159,7 +1251,9 @@ pub fn mix_name(n: nori_core::mixes::board::MixName) -> &'static str {
 }
 
 /// The devices panel's first row, which brings the music back.
-pub const THIS_COMPUTER: &str = "This computer";
+pub fn this_computer() -> &'static str {
+    tr("This computer")
+}
 
 /// The kinds' words, for telling devices of one name apart.
 pub fn kind_words() -> nori_core::remote::KindWords {
@@ -1279,12 +1373,22 @@ pub fn jam_waiting(host: &str) -> String {
 }
 
 /// Beside a song a guest asked for, in the lists.
-pub const ASKED: &str = "Asked";
-pub const JAM_GUEST: &str = "Jam";
-pub const NOT_AN_INVITE: &str = "That is not a jam invite. Paste the whole link the host sent you.";
-pub const JAM_LEFT: &str = "You left the jam";
+pub fn asked() -> &'static str {
+    tr("Asked")
+}
+pub fn jam_guest() -> &'static str {
+    tr("Jam")
+}
+pub fn not_an_invite() -> &'static str {
+    tr("That is not a jam invite. Paste the whole link the host sent you.")
+}
+pub fn jam_left() -> &'static str {
+    tr("You left the jam")
+}
 /// Beside a jam guest's song while it paused its own listening: play joins the jam again.
-pub const JAM_PAUSED_HERE: &str = "Paused here · Jam still playing";
+pub fn jam_paused_here() -> &'static str {
+    tr("Paused here · Jam still playing")
+}
 
 pub fn jam_ended(host: Option<&str>) -> String {
     host.map_or(tr("The jam ended").into(), |h| tr("{h} ended the jam").replace("{h}", h))
@@ -1304,7 +1408,9 @@ pub fn jam_asked(from: &str) -> String {
 }
 
 /// Under a provider's song asked for: accepting it makes the server download it.
-pub const JAM_DOWNLOADS: &str = "Downloaded to your server if accepted";
+pub fn jam_downloads() -> &'static str {
+    tr("Downloaded to your server if accepted")
+}
 
 pub fn jam_role(role: nori_core::remote::wire::Role) -> &'static str {
     use nori_core::remote::wire::Role;
@@ -1326,7 +1432,9 @@ pub fn jam_along(l: nori_core::remote::Listening) -> &'static str {
     }
 }
 
-pub const JAM_UNSUPPORTED: &str = "Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.";
+pub fn jam_unsupported() -> &'static str {
+    tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.")
+}
 pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     use nori_core::remote::JamError;
     let action = if hosting { tr("start") } else { tr("join") };
@@ -1371,7 +1479,9 @@ pub fn cleared(songs: usize) -> String {
         .replace("%1$d", &songs.to_string())
 }
 
-pub const LINK_COPIED: &str = "Link copied";
+pub fn link_copied() -> &'static str {
+    tr("Link copied")
+}
 
 pub fn paired_with(name: &str) -> String {
     tr("Paired with {name}").replace("{name}", name)
@@ -1447,8 +1557,12 @@ pub fn form_option(what: nori_core::providers::FormField) -> [&'static str; 3] {
 }
 
 /// What an entry of the sign-in form says when nothing is set, and a client certificate when one is.
-pub const NOTHING_SET: &str = "None";
-pub const CERT_SET: &str = "Imported";
+pub fn nothing_set() -> &'static str {
+    tr("None")
+}
+pub fn cert_set() -> &'static str {
+    tr("Imported")
+}
 
 /// Why a client certificate was not taken.
 pub fn cert_error(e: nori_core::cert::CertError) -> &'static str {
@@ -1464,7 +1578,9 @@ pub fn cert_error(e: nori_core::cert::CertError) -> &'static str {
 }
 
 /// What the certificate's sheet asks for before Save.
-pub const CERT_FILE_MISSING: &str = "Type the path of a .p12 file.";
+pub fn cert_file_missing() -> &'static str {
+    tr("Type the path of a .p12 file.")
+}
 
 /// Why the proxy's fields are not a proxy.
 pub fn proxy_error(e: nori_core::proxy::ProxyError) -> &'static str {
@@ -1514,18 +1630,26 @@ pub fn code_words(service: &str) -> crate::CodeWords {
 }
 
 #[cfg(test)]
-pub const OPEN_IN_BROWSER: &str = "Open in browser";
+pub fn open_in_browser() -> &'static str {
+    tr("Open in browser")
+}
 #[cfg(test)]
-pub const COPY_LINK: &str = "Copy link";
-pub const CODE_COPIED: &str = "Code copied";
+pub fn copy_link() -> &'static str {
+    tr("Copy link")
+}
+pub fn code_copied() -> &'static str {
+    tr("Code copied")
+}
 #[cfg(test)]
-pub const BROWSER_UNAVAILABLE: &str = "Couldn’t open the browser. Copy the link to open it yourself.";
+pub fn browser_unavailable() -> &'static str {
+    tr("Couldn’t open the browser. Copy the link to open it yourself.")
+}
 
 /// Why the sign-in window did not open, over the pasting it falls back to.
 pub fn no_sign_in_window(why: nori_sign_in_window::NoWindow) -> &'static str {
     match why {
         nori_sign_in_window::NoWindow::Unavailable => tr("The sign-in window could not open here. Paste cookies from a browser instead."),
-        nori_sign_in_window::NoWindow::ProxyUnsupported => tr("On macOS, a profile with a proxy signs in by pasting. Paste cookies from a browser instead."),
+        nori_sign_in_window::NoWindow::ProxyUnsupported => tr("The sign-in window can’t go through this profile’s proxy. Paste cookies from a browser instead."),
         nori_sign_in_window::NoWindow::NoTls => tr("The sign-in window can’t open secure pages here: install glib-networking. Paste cookies from a browser instead."),
     }
 }
@@ -1601,7 +1725,9 @@ pub fn autoeq_for(output: &str) -> String {
     tr("For {output}").replace("{output}", output)
 }
 
-pub const AUTOEQ_NO_CURVE: &str = "AutoEQ has no curve for these headphones.";
+pub fn autoeq_no_curve() -> &'static str {
+    tr("AutoEQ has no curve for these headphones.")
+}
 
 /// A saved profile's line: the devices it is used on by itself.
 pub fn profile_use(outputs: &[String]) -> String {
@@ -1636,7 +1762,9 @@ pub fn identities_title(kind: nori_core::providers::IdentityKind) -> &'static st
     }
 }
 
-pub const IDENTITY_FAILED: &str = "Could not switch";
+pub fn identity_failed() -> &'static str {
+    tr("Could not switch")
+}
 
 /// The downloads' progress card in words: its title, the line under it, and how long and how fast.
 pub fn progress(p: &nori_core::transfers::Progress) -> [String; 3] {
@@ -1720,19 +1848,37 @@ pub fn support_failed(e: &NetError) -> String {
 
 // Settings › About, as Android's: what this is and what it is built out of; the first row copies it all.
 #[cfg(test)]
-pub const SUPPORT_TITLE: &str = "Support nori";
+pub fn support_title() -> &'static str {
+    tr("Support nori")
+}
 #[cfg(test)]
-pub const COPY_IT: &str = "Copy";
-pub const REPORT_COPIED: &str = "Copied";
+pub fn copy_it() -> &'static str {
+    tr("Copy")
+}
+pub fn report_copied() -> &'static str {
+    tr("Copied")
+}
 #[cfg(test)]
-pub const UNDER_THE_HOOD: &str = "Under the hood";
+pub fn under_the_hood() -> &'static str {
+    tr("Under the hood")
+}
 #[cfg(test)]
-pub const OPEN_SOURCE: &str = "Open source";
+pub fn open_source() -> &'static str {
+    tr("Open source")
+}
 #[cfg(test)]
-pub const FREE_SOFTWARE: &str = "nori is free software";
-pub const LICENCE_LINE: &str = "AGPL-3.0 license · Copyright (c) 2026 norifm";
-pub const LICENCES: &str = "Licenses";
-pub const CLOSE: &str = "Close";
+pub fn free_software() -> &'static str {
+    tr("nori is free software")
+}
+pub fn licence_line() -> &'static str {
+    tr("AGPL-3.0 license · Copyright (c) 2026 norifm")
+}
+pub fn licences() -> &'static str {
+    tr("Licenses")
+}
+pub fn close() -> &'static str {
+    tr("Close")
+}
 
 /// A group of the licenses page, by what its credits are part of.
 pub fn credit_group(g: crate::settings::CreditGroup) -> &'static str {
@@ -1773,6 +1919,67 @@ pub fn about_facts(version: &str, debug: bool, os: &str, arch: &str) -> AboutFac
     ];
     let report = std::iter::once(format!("{title} ({build})")).chain(parts.iter().map(|(what, line)| format!("{what}: {line}"))).collect::<Vec<_>>().join("\n");
     AboutFacts { title, build, parts, report }
+}
+
+/// `template` in the app's language, its one placeholder (`{name}` or `%1$s`) filled with `value`.
+pub fn filled(template: &str, value: &str) -> String {
+    let t = tr_dyn(template);
+    match (t.find('{'), t.find('}')) {
+        (Some(a), Some(b)) if a < b => format!("{}{value}{}", &t[..a], &t[b + 1..]),
+        _ => android_form(t, value),
+    }
+}
+
+/// Puts a window's words through the table: `L10n.t`, and `L10n.f` for a sentence around one value.
+pub fn bind(l10n: crate::L10n<'_>) {
+    l10n.on_tr(|s| tr_dyn(&s).into());
+    l10n.on_fill(|s, value| filled(&s, &value).into());
+    l10n.set_bound(true);
+}
+
+/// An Android string's value filled: its `%1$s` with `value`, its `%%` a percent sign.
+pub fn android_form(template: &str, value: &str) -> String {
+    template.replace("%1$s", value).replace("%%", "%")
+}
+
+/// `n` songs put in the queue: to play next, or at its end (Android's words).
+pub fn queued(next: bool, n: u64) -> String {
+    if next {
+        tr_plural("queued_next", n, "%d song plays next", "%d songs play next")
+    } else {
+        tr_plural("queued_end", n, "%d song added to the queue", "%d songs added to the queue")
+    }
+}
+
+/// `n` songs being downloaded (Android's words).
+pub fn downloading(n: u64) -> String {
+    tr_plural("said_downloading", n, "Downloading %d song", "Downloading %d songs")
+}
+
+/// Why nothing on the equalizer page reaches the sound.
+pub fn eq_bypass(why: nori_core::settings::EqBypass) -> &'static str {
+    match why {
+        nori_core::settings::EqBypass::BitPerfect => tr("Bit-perfect USB output is active, so nothing here touches the audio."),
+        nori_core::settings::EqBypass::Output => tr("No processing on this output: nothing here changes the sound. Turn it off in Settings, under Sound."),
+    }
+}
+
+/// Under the lyrics: where they came from (`source`, as [`lyrics_origin`] says it), in Android's words.
+pub fn lyrics_credit(source: &str) -> String {
+    android_form(tr("From %1$s"), source)
+}
+
+pub fn no_lyrics_for_song() -> &'static str {
+    tr("No lyrics for this song")
+}
+
+/// The monthly support row while a payment runs, and the line its sheet opens on.
+pub fn support_monthly_on() -> &'static str {
+    tr("On")
+}
+
+pub fn support_every_month() -> &'static str {
+    tr("Every month")
 }
 
 #[cfg(test)]
@@ -1886,7 +2093,7 @@ mod tests {
         p.key = None;
         assert!(preview_note(&p, false, &[]).contains(&"Unsigned".to_string()));
         let last = |turns_on| preview_note(&p, turns_on, &[]).last().cloned();
-        assert_eq!((last(false).as_deref(), last(true).as_deref()), (Some("Unsigned"), Some(INSTALLED_ON)), "only what turns on says so");
+        assert_eq!((last(false).as_deref(), last(true).as_deref()), (Some("Unsigned"), Some(installed_on())), "only what turns on says so");
     }
 
     #[test]
@@ -1919,5 +2126,92 @@ mod tests {
         assert_eq!(plural_for("pl", "songs", 2, "%d song", "%d songs"), "2 utwory");
         assert_eq!(plural_for("pl", "songs", 5, "%d song", "%d songs"), "5 utworów");
         assert_eq!(plural_for("pl", "songs", 22, "%d song", "%d songs"), "22 utwory");
+    }
+
+    /// Every screen drawn in Spanish shows no English the catalog translates. Run in a process of its
+    /// own: the language is the process's.
+    #[test]
+    fn every_screen_reads_in_spanish() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["words::tests::screens_in_spanish", "--exact", "--ignored", "--test-threads=1", "--nocapture"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    #[test]
+    #[ignore = "run by every_screen_reads_in_spanish, in a process of its own"]
+    fn screens_in_spanish() {
+        use crate::{Panel, View};
+        use i_slint_backend_testing::{AccessibleRole, ElementQuery};
+        use slint::ComponentHandle;
+        let es: serde_json::Value = serde_json::from_str(include_str!("../../../i18n/es.json")).unwrap();
+        // The English the catalog turns into other words: names it keeps (AutoMix, nori) are no sign.
+        let english: std::collections::HashSet<&str> = es["strings"].as_object().unwrap().iter().filter(|(en, tr)| tr.as_str() != Some(en.as_str()) && en.chars().filter(|c| c.is_alphabetic()).count() > 2).map(|(en, _)| en.as_str()).collect();
+        // Every word the Spanish catalog uses: a drawn word outside it is a literal no entry translates.
+        fn walk(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+            match v {
+                serde_json::Value::String(s) => out.extend(s.split(|c: char| !c.is_alphabetic()).map(str::to_lowercase)),
+                serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+                serde_json::Value::Object(o) => o.values().for_each(|v| walk(v, out)),
+                _ => {}
+            }
+        }
+        let mut spanish = std::collections::HashSet::new();
+        walk(&es, &mut spanish);
+        // Names no language changes.
+        let names = ["nori"];
+        let bare = |text: &str| -> Vec<String> {
+            text.split(|c: char| !c.is_alphabetic())
+                .filter(|w| w.len() > 2 && w.chars().all(|c| c.is_ascii_alphabetic()) && !spanish.contains(&w.to_lowercase()) && !names.iter().any(|n| n.eq_ignore_ascii_case(w)))
+                .map(str::to_string)
+                .collect()
+        };
+        crate::i18n_gen::set_language("es");
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        )))
+        .unwrap();
+        let ui = crate::app::tests::window();
+        crate::eq::fill(&ui, &nori_core::settings::StoredPrefs::default());
+        ui.window().set_size(slint::LogicalSize::new(1280.0, 900.0));
+        ui.show().unwrap();
+        // The pills are windows of their own, each with its words bound.
+        let (top, bar) = (crate::TopBar::new().unwrap(), crate::PlayerBar::new().unwrap());
+        bind(top.global::<crate::L10n>());
+        bind(bar.global::<crate::L10n>());
+        top.window().set_size(slint::LogicalSize::new(1000.0, 48.0));
+        bar.window().set_size(slint::LogicalSize::new(1000.0, 72.0));
+        top.show().unwrap();
+        bar.show().unwrap();
+        let views = [View::Home, View::Search, View::Albums, View::Artists, View::Playlists, View::Songs, View::Page, View::Login, View::Settings, View::Equalizer, View::Shelf, View::ForYou, View::Favorites, View::Support, View::Genres, View::History, View::Downloads, View::Stats, View::Decades];
+        let mut left = Vec::new();
+        let mut look = |what: String| {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+            let found = [ElementQuery::from_root(&ui), ElementQuery::from_root(&top), ElementQuery::from_root(&bar)].into_iter().flat_map(|q| q.match_descendants().match_accessible_role(AccessibleRole::Text).find_all());
+            for t in found {
+                let shown = t.computed_opacity() > 0.0 && t.size().width > 0.0;
+                let Some(text) = t.accessible_label().filter(|_| shown) else { continue };
+                if english.contains(text.trim()) {
+                    left.push(format!("{what}: {text}"));
+                }
+                left.extend(bare(&text).into_iter().map(|w| format!("{what}: {w} (in no catalog entry, in “{text}”)")));
+            }
+        };
+        for v in views {
+            ui.set_view(v);
+            look(format!("{v:?}"));
+        }
+        ui.set_full_player(true);
+        for p in [Panel::Queue, Panel::Lyrics, Panel::Devices] {
+            ui.set_full_panel(p);
+            look(format!("Now Playing, {p:?}"));
+        }
+        left.sort();
+        left.dedup();
+        assert!(left.is_empty(), "English in Spanish:\n{}", left.join("\n"));
     }
 }

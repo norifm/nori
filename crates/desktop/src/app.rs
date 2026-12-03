@@ -138,10 +138,10 @@ fn show_stats(ui: &AppWindow, page: &nori_core::browse::StatsPage, server_histor
     let line = |title: &str, sub: String, plays: u32, art: &Option<String>| crate::RankLine { title: title.into(), sub: sub.into(), count: fmt(plays).into(), art: art.clone().unwrap_or_default().into() };
     let entries = |v: &[nori_core::TopEntry], timed: bool| v.iter().map(|t| line(&t.name, if timed { nori_core::numbers::clock(t.listened_ms / 1000, false) } else { String::new() }, t.plays, &t.cover_art)).collect::<Vec<_>>();
     let tops = [
-        (words::TOP_SONGS, st.top_songs.iter().map(|t| line(&t.song.title, t.song.artist.clone(), t.plays, &t.song.cover_art)).collect::<Vec<_>>(), false),
-        (words::TOP_ARTISTS, entries(&st.top_artists, !server), true),
-        (words::TOP_ALBUMS, entries(&st.top_albums, false), false),
-        (words::TOP_GENRES, entries(&st.top_genres, false), false),
+        (words::top_songs(), st.top_songs.iter().map(|t| line(&t.song.title, t.song.artist.clone(), t.plays, &t.song.cover_art)).collect::<Vec<_>>(), false),
+        (words::top_artists(), entries(&st.top_artists, !server), true),
+        (words::top_albums(), entries(&st.top_albums, false), false),
+        (words::top_genres(), entries(&st.top_genres, false), false),
     ];
     let tops = tops.into_iter().filter(|(_, rows, _)| !rows.is_empty()).map(|(title, rows, round)| crate::TopList { title: title.into(), rows: ModelRc::new(VecModel::from(rows)), round });
     ui.set_stats_tops(ModelRc::new(VecModel::from(tops.collect::<Vec<_>>())));
@@ -821,6 +821,7 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
 /// The player pill's window; its buttons forward to the main window.
 fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) -> Option<PlayerBar> {
     let bar = PlayerBar::new().map_err(|e| nori_core::alog::info(&format!("no player window: {e}"))).ok()?;
+    words::bind(bar.global::<crate::L10n>());
     bar.on_art(move |id, size, _rev| art(id, size));
     bar.on_toggle(to_main(ui, |m| m.invoke_toggle()));
     bar.on_star(to_main(ui, |m| m.invoke_star()));
@@ -870,6 +871,7 @@ fn library_tabs(rules: &nori_core::browse::ProfileRules) -> LibraryTabs {
 
 fn top(ui: &AppWindow) -> Option<TopBar> {
     let bar = TopBar::new().map_err(|e| nori_core::alog::info(&format!("no top pill: {e}"))).ok()?;
+    words::bind(bar.global::<crate::L10n>());
     bar.on_go(to_main_with(ui, |m, v| m.invoke_go(v)));
     bar.on_open_profiles(to_main(ui, |m| m.invoke_show_profiles()));
     bar.on_search_edited(to_main_with(ui, |m, text| m.invoke_search_edited(text)));
@@ -1091,12 +1093,10 @@ pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instanc
 pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefCell<App>> {
     let shelves = Rc::new(VecModel::from(Vec::new()));
     ui.set_shelves(ModelRc::from(shelves.clone()));
-    let l10n = ui.global::<crate::L10n>();
-    l10n.on_tr(|s| crate::i18n_gen::tr_dyn(&s).into());
-    l10n.set_bound(true);
-    ui.set_greeting(crate::i18n_gen::tr(words::LISTEN_NOW).into());
-    ui.set_show_all_text(crate::i18n_gen::tr(words::SHOW_ALL).into());
-    ui.set_mixing_label(crate::i18n_gen::tr(words::MIXING).into());
+    words::bind(ui.global::<crate::L10n>());
+    ui.set_greeting(crate::words::listen_now().into());
+    ui.set_show_all_text(crate::words::show_all().into());
+    ui.set_mixing_label(crate::words::mixing().into());
     ui.set_first_run_words(words::first_run());
     ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
     ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
@@ -1406,7 +1406,7 @@ fn login_form(kinds: &nori_core::providers::Kinds, info: &nori_core::providers::
     let account = step == FirstStep::Account;
     LoginKind {
         sign_in: if account { words::provider_sign_in(&w.name).into() } else { SharedString::default() },
-        guest: if account { words::CONTINUE_AS_GUEST.into() } else { SharedString::default() },
+        guest: if account { words::continue_as_guest().into() } else { SharedString::default() },
         name: w.name.into(),
         note: about.unwrap_or(w.note).into(),
         add: w.add.into(),
@@ -1577,13 +1577,13 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_toggle_shuffle, h, |a| {
         let on = !a.ui().get_shuffle();
         a.on_session(|s| s.shuffle(on));
-        a.say(if on { "Shuffle on" } else { "Shuffle off" }, false);
+        a.say(if on { crate::i18n_gen::tr("Shuffle on") } else { crate::i18n_gen::tr("Shuffle off") }, false);
         a.follow();
     });
     on!(ui.on_cycle_repeat, h, |a| {
         a.on_session(|s| s.cycle_repeat());
         let shown = a.session.as_ref().map_or(0, |s| s.now().repeat);
-        a.say(["Repeat off", "Repeat one", "Repeat all"][shown.min(2) as usize], false);
+        a.say([crate::i18n_gen::tr("Repeat off"), crate::i18n_gen::tr("Repeat one"), crate::i18n_gen::tr("Repeat all")][shown.min(2) as usize], false);
         a.follow();
     });
     on!(ui.on_lyric_tapped, h, |a, line| a.lyric_tapped(line));
@@ -1639,7 +1639,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         }
     });
     on!(jam.on_copy_link, h, |a| a.jam_copy_link());
-    on!(ui.on_copy_pairing, h, |a| a.copy(a.ui().get_pairing_link().into(), words::LINK_COPIED));
+    on!(ui.on_copy_pairing, h, |a| a.copy(a.ui().get_pairing_link().into(), words::link_copied()));
     on!(jam.on_leave, h, |a| a.leave_jam());
     on!(ui.on_forget_device, h, |a, id| {
         if let Some(remote) = a.session.as_ref().and_then(|s| s.remote()) {
@@ -1951,7 +1951,7 @@ impl App {
                 // The output opens with the engine, so a new device applies from the next start.
                 self.root.app.settings.keep_app_value(session::own::DEVICE, v.clone());
                 self.facts.device = v;
-                self.say("The new output is used from the next start", false);
+                self.say(crate::i18n_gen::tr("The new output is used from the next start"), false);
                 self.settings_shown();
             }
             Target::Setting(name) => self.setting(name, &v),
@@ -2215,7 +2215,7 @@ impl App {
 
     fn copy_code(&self) {
         if let SignInShown::Code { code: Some(c), .. } = &self.sign_in.shown {
-            self.copy(c.code.clone(), words::CODE_COPIED);
+            self.copy(c.code.clone(), words::code_copied());
         }
     }
 
@@ -2335,8 +2335,8 @@ impl App {
             }
             View::Licences => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
-                ui.set_licences_title(words::LICENCES.into());
-                ui.set_licence_close(words::CLOSE.into());
+                ui.set_licences_title(words::licences().into());
+                ui.set_licence_close(words::close().into());
                 ui.set_licence_rows(crate::settings::licence_rows(&prefs, &self.facts, crate::look::Today::now()));
                 None
             }
@@ -3126,7 +3126,7 @@ impl App {
         let marks = self.session.as_ref().map(|s| s.download_glyphs(&ids, page)).unwrap_or_default();
         let stars = self.session.as_ref().is_some_and(|s| s.rules().stars);
         let row = |(i, s): (usize, &Song)| SongRow {
-            by: if self.asked.contains(&s.id) { words::ASKED.into() } else { SharedString::default() },
+            by: if self.asked.contains(&s.id) { words::asked().into() } else { SharedString::default() },
             mark: match marks.get(i) {
                 Some(DownloadGlyph::Done) => 2,
                 Some(DownloadGlyph::Ring | DownloadGlyph::Failed) => 1,
@@ -3843,9 +3843,9 @@ impl App {
             let at = lines.iter().position(|l| l.kind == 7).map_or(lines.len(), |p| p + 1);
             lines.splice(at..at, edits.into_iter().map(|e| {
                 let (title, kind) = match e {
-                    PlaylistEdit::MoveUp => (words::MOVE_UP, 20),
-                    PlaylistEdit::MoveDown => (words::MOVE_DOWN, 21),
-                    PlaylistEdit::Remove => (words::REMOVE_FROM_PLAYLIST, 18),
+                    PlaylistEdit::MoveUp => (words::move_up(), 20),
+                    PlaylistEdit::MoveDown => (words::move_down(), 21),
+                    PlaylistEdit::Remove => (words::remove_from_playlist(), 18),
                 };
                 SongGo { title: title.into(), kind, id: SharedString::default(), place: SongPlace::Main, enabled: true, filled: false }
             }));
@@ -4053,7 +4053,7 @@ impl App {
             12 | 19 => {
                 let done = self.session.as_ref().is_some_and(|s| s.core.mix_excluded_set(nori_core::Keyed::key(&one), how == 12).is_ok());
                 if done {
-                    self.say(if how == 12 { words::EXCLUDED_FROM_MIXES } else { words::BACK_IN_MIXES }, false);
+                    self.say(if how == 12 { words::excluded_from_mixes() } else { words::back_in_mixes() }, false);
                 }
             }
             13 => self.share(one.source, one.id),
@@ -4116,7 +4116,7 @@ impl App {
                 ui.set_lyrics_lines(l.lines());
                 ui.set_lyrics_lane(l.lane());
                 ui.set_lyrics_synced(l.synced());
-                ui.set_lyrics_note(if l.is_empty() { "No lyrics for this song".into() } else { l.credit(&|id| self.plugin_name(id)).into() });
+                ui.set_lyrics_note(if l.is_empty() { words::no_lyrics_for_song().into() } else { l.credit(&|id| self.plugin_name(id)).into() });
                 ui.set_lyrics_waiting(false);
                 self.lyrics = Some(l);
                 self.lyrics_sheet(false);
@@ -4126,14 +4126,14 @@ impl App {
             LyricsNow::Looking { .. } => {
                 self.lyrics = None;
                 ui.set_lyrics_active(-1);
-                ui.set_lyrics_note("Looking for lyrics…".into());
+                ui.set_lyrics_note(crate::i18n_gen::tr("Looking for lyrics…").into());
                 ui.set_lyrics_waiting(true);
             }
             LyricsNow::Failed { .. } | LyricsNow::NoSong => {
                 self.lyrics = None;
                 ui.set_lyrics_lines(ModelRc::default());
                 ui.set_lyrics_active(-1);
-                ui.set_lyrics_note(if matches!(now, LyricsNow::Failed { .. }) { words::LYRICS_FAILED.into() } else { "".into() });
+                ui.set_lyrics_note(if matches!(now, LyricsNow::Failed { .. }) { words::lyrics_failed().into() } else { "".into() });
                 ui.set_lyrics_waiting(false);
             }
         }
@@ -4235,7 +4235,7 @@ impl App {
     fn edit_playlist(&self, index: usize, edit: PlaylistEdit) {
         let Some(p) = self.page_playlist().cloned() else { return };
         let songs = self.page_songs.iter().map(|s| s.id.clone()).collect();
-        let done = if edit == PlaylistEdit::Remove { words::removed_from_playlist(&p.name) } else { words::MOVED.into() };
+        let done = if edit == PlaylistEdit::Remove { words::removed_from_playlist(&p.name) } else { words::moved().into() };
         let change = PlaylistChange::Changed(p.id.clone());
         self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Edit { songs, index: index as u32, edit }), done, change);
     }
@@ -4468,7 +4468,7 @@ impl App {
             ui.set_login_form(LoginKind { name: words::profile_label(&profile, self.kinds()).into(), note: SharedString::default(), ..words });
             let form = crate::form::Form::open(&ui, info.clone(), nori_core::providers::FirstStep::Form, profile.clone(), false);
             let mut kind = ui.get_login_form();
-            kind.add = if form.saves() { words::SAVE.into() } else { SharedString::default() };
+            kind.add = if form.saves() { words::save().into() } else { SharedString::default() };
             ui.set_login_form(kind);
             self.form = Some(form);
             self.add_on(AddEvent::Edit { kind: info.kind.clone() });
@@ -4906,19 +4906,19 @@ impl App {
 
     /// Asks for a line of text: the sheet sends it back by `name` (`setting_typed`).
     fn ask_field(&self, title: &str, name: &str, secret: bool) {
-        self.ask_sheet(title, "", name, crate::i18n_gen::tr(words::SAVE), Some(""), secret);
+        self.ask_sheet(title, "", name, crate::words::save(), Some(""), secret);
     }
 
     /// What the ask sheet took for a backup: its file, then its password, which makes or restores it.
     fn backup_typed(&mut self, act: Act, text: String) {
         match act {
-            Act::Backup { restore } if !text.trim().is_empty() => self.ask_field(words::BACKUP_PASSWORD, &crate::settings::backup_password(restore, text.trim()), true),
+            Act::Backup { restore } if !text.trim().is_empty() => self.ask_field(words::backup_password(), &crate::settings::backup_password(restore, text.trim()), true),
             Act::BackupPassword { restore: false, path } => {
                 let tx = self.tx.clone();
                 self.root.make_backup(path.into(), text, move |r| tx.send(Msg::BackedUp(r)));
             }
             Act::BackupPassword { restore: true, path } => {
-                self.welcome_restore(words::BACKUP_WORKING, false, true);
+                self.welcome_restore(words::backup_working(), false, true);
                 let tx = self.tx.clone();
                 self.root.restore_backup(path.into(), text, move |r| tx.send(Msg::Restored(r.map(Box::new))));
             }
@@ -4929,7 +4929,7 @@ impl App {
     /// Asks before downloads `ids` are removed: the sheet's button sends it back to [`App::remove_asked`].
     fn ask_remove(&mut self, ids: Vec<nori_core::ItemKey>) {
         let (title, note) = words::remove_downloads(ids.len());
-        self.ask_sheet(&title, note, words::REMOVE_DOWNLOADS, words::REMOVE, None, false);
+        self.ask_sheet(&title, note, words::REMOVE_DOWNLOADS, words::remove(), None, false);
         self.removing = ids;
     }
 
@@ -5016,10 +5016,10 @@ impl App {
                 let Some(at) = self.plugged.cards.iter().position(|c| c.id == id) else { return };
                 host.place(id, (at as i32 + by).max(0) as u32);
             }
-            PluginAct::Remove(id) => return self.confirm(&words::remove_plugin(&self.plugin_name(&id)), words::REMOVE_PLUGIN_NOTE, words::REMOVE, PluginAct::Remove(id)),
-            PluginAct::Install => return ask(words::PLUGIN_PATH, PluginAct::Install.name(), false),
+            PluginAct::Remove(id) => return self.confirm(&words::remove_plugin(&self.plugin_name(&id)), words::remove_plugin_note(), words::remove(), PluginAct::Remove(id)),
+            PluginAct::Install => return ask(words::plugin_path(), PluginAct::Install.name(), false),
             PluginAct::AddRepo => {
-                self.ask_sheet(words::ADD_REPO, words::TRUST_REPO, &PluginAct::AddRepo.name(), words::ADD, Some(""), false);
+                self.ask_sheet(words::add_repo(), words::trust_repo(), &PluginAct::AddRepo.name(), words::add(), Some(""), false);
                 let ui = self.ui();
                 ui.set_ask_placeholder(words::REPO_HINT.into());
                 ui.set_ask_stays(true);
@@ -5027,11 +5027,11 @@ impl App {
             }
             PluginAct::RemoveRepo(url) => {
                 let name = self.plugged.repos.iter().find(|r| r.url == url).map_or_else(|| url.clone(), words::repo_name);
-                return self.confirm(&words::remove_plugin(&name), "", words::REMOVE, PluginAct::RemoveRepo(url));
+                return self.confirm(&words::remove_plugin(&name), "", words::remove(), PluginAct::RemoveRepo(url));
             }
             PluginAct::RenameRepo(url) => {
                 let Some(name) = self.plugged.repos.iter().find(|r| r.url == url).and_then(|r| r.name.clone()) else { return };
-                return self.ask_sheet(words::RENAME_REPO, "", &PluginAct::RenameRepo(url).name(), words::RENAME, Some(name.as_str()), false);
+                return self.ask_sheet(words::rename_repo(), "", &PluginAct::RenameRepo(url).name(), words::rename(), Some(name.as_str()), false);
             }
             PluginAct::Open(url) => return nori_host::desktop::open_in_browser(&url),
             PluginAct::Browser => return self.plugin_pages(|s| s.push(crate::settings::PluginPage::Browser)),
@@ -5105,7 +5105,7 @@ impl App {
             PluginAct::AddRepo if !text.trim().is_empty() && !self.plugged.adding_repo => {
                 self.plugged.adding_repo = true;
                 let ui = self.ui();
-                ui.set_ask_status(words::LOOKING.into());
+                ui.set_ask_status(words::looking().into());
                 ui.set_ask_failed(false);
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-repo", move || tx.send(Msg::RepoAdded(nori_core::transport::block_on(host.add_repo(text)))));
@@ -5314,7 +5314,7 @@ impl App {
         let Some(&kind) = nori_core::scrobblers::scrobbler_kinds().get(i) else { return };
         let fields: Vec<ScrobblerField> = nori_core::scrobblers::scrobbler_fields(kind).into_iter().map(|a| a.field).collect();
         let ui = self.ui();
-        let key = if fields.contains(&ScrobblerField::Token) { "User token" } else if fields.contains(&ScrobblerField::ApiKey) { "API key" } else { "" };
+        let key = if fields.contains(&ScrobblerField::Token) { crate::i18n_gen::tr("User token") } else if fields.contains(&ScrobblerField::ApiKey) { crate::i18n_gen::tr("API key") } else { "" };
         ui.set_scrobbler_key_label(key.into());
         ui.set_scrobbler_key_hidden(fields.contains(&ScrobblerField::Token));
         ui.set_scrobbler_asks_secret(fields.contains(&ScrobblerField::Secret));
@@ -5422,7 +5422,7 @@ impl App {
         ui.set_signin_page_url(start.as_str().into());
         ui.set_signin_link_note("".into());
         let tx = self.tx.clone();
-        let title = format!("Sign in to {}", words::provider_of(self.kinds(), &kind).name);
+        let title = words::provider_sign_in(&words::provider_of(self.kinds(), &kind).name);
         let done = move |id, result: Result<Option<String>, _>| {
             tx.send(Msg::SignInWindowDone(id, result.map(|cookies| cookies.map(|cookies| account.sign_in(cookies)))));
         };
@@ -5537,7 +5537,7 @@ impl App {
             return self.pair(link);
         }
         if !nori_core::remote::is_invite(&link) {
-            return ui.set_join_error(words::NOT_AN_INVITE.into());
+            return ui.set_join_error(words::not_an_invite().into());
         }
         ui.set_join_busy(true);
         ui.set_join_error("".into());
@@ -5554,7 +5554,7 @@ impl App {
         ui.set_join_busy(false);
         ui.set_join_open(false);
         ui.set_join_link("".into());
-        let guest = nori_host::jam_joined(&self.root.app.settings, pass, words::JAM_GUEST);
+        let guest = nori_host::jam_joined(&self.root.app.settings, pass, words::jam_guest());
         self.open(guest, None);
     }
 
@@ -5563,7 +5563,7 @@ impl App {
         if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {
             r.jam_leave();
         }
-        self.left(words::JAM_LEFT);
+        self.left(words::jam_left());
     }
 
     /// The guest profile is dropped, and the user's own opened again; `said` says why.
@@ -5632,7 +5632,7 @@ impl App {
             }
             Msg::Playlist { text, change } => self.playlist_changed(&text, change),
             Msg::PlaylistRefused(why) => self.say(&self.refusal_line(&why), true),
-            Msg::Shared(Some(link)) => self.copy(link, words::LINK_COPIED),
+            Msg::Shared(Some(link)) => self.copy(link, words::link_copied()),
             Msg::Choices(songs, choices) => {
                 let ui = self.ui();
                 if ui.get_picker_open() && ui.get_picker_loading() && self.picking == songs {
@@ -5652,9 +5652,9 @@ impl App {
                 self.offer.found(offer, here, playing);
                 self.offer_shown();
             }
-            Msg::Shared(None) => self.say(words::SHARE_FAILED, true),
+            Msg::Shared(None) => self.say(words::share_failed(), true),
             Msg::Ask { text, action } => self.ask(&text, &action, Asked::Curve),
-            Msg::Update { version, page } => self.ask(&format!("nori {version} is out"), "Get it", Asked::Page(page)),
+            Msg::Update { version, page } => self.ask(&crate::i18n_gen::tr("nori {version} is out").replace("{version}", &version), crate::i18n_gen::tr("Get it"), Asked::Page(page)),
             Msg::AnalysisOffer(offer) => {
                 let (title, why, time) = words::analysis_offer(&offer);
                 let ui = self.ui();
@@ -5728,7 +5728,7 @@ impl App {
                 self.read_identities();
             }
             Msg::IdentityChosen(Err(e)) => {
-                self.say(&format!("{} ({e})", words::IDENTITY_FAILED), true);
+                self.say(&format!("{} ({e})", words::identity_failed()), true);
                 self.read_identities();
             }
             Msg::Starred => {
@@ -5767,7 +5767,7 @@ impl App {
                         }
                         Err(e) => words::sound_error(&e).into(),
                     },
-                    Ok(None) => words::AUTOEQ_NO_CURVE.into(),
+                    Ok(None) => words::autoeq_no_curve().into(),
                     Err(e) => e,
                 };
                 ui.set_eq_autoeq_note(note.into());
@@ -5786,7 +5786,7 @@ impl App {
                 self.plugins_read();
                 match r {
                     Ok(id) => {
-                        self.say(words::PLUGIN_INSTALLED, false);
+                        self.say(words::plugin_installed(), false);
                         if self.add.page == (AddPage::Offered { plugin: id.clone() }) {
                             self.close_plugins();
                             self.provider_turned_on(id);
@@ -5799,7 +5799,7 @@ impl App {
             Msg::PluginPreview(Ok(p)) => {
                 self.plugged.getting = None;
                 self.plugins_shown();
-                self.confirm(&words::install_version(&p.card.name, &p.card.version), &words::preview_note(&p, self.add.page == (AddPage::Offered { plugin: p.card.id.clone() }) || !self.plugged.cards.iter().any(|c| c.id == p.card.id), &self.plugged.repos).join("\n\n"), words::INSTALL, crate::settings::PluginAct::InstallPreview);
+                self.confirm(&words::install_version(&p.card.name, &p.card.version), &words::preview_note(&p, self.add.page == (AddPage::Offered { plugin: p.card.id.clone() }) || !self.plugged.cards.iter().any(|c| c.id == p.card.id), &self.plugged.repos).join("\n\n"), words::install(), crate::settings::PluginAct::InstallPreview);
                 self.preview = Some(p);
             }
             Msg::PluginPreview(Err(e)) => {
@@ -5899,7 +5899,7 @@ impl App {
                 self.devices_shown();
             }
             Msg::BackedUp(r) => match r {
-                Ok(()) => self.say(words::BACKUP_SAVED, false),
+                Ok(()) => self.say(words::backup_saved(), false),
                 Err(f) => self.say(&words::backup_failed(&f), true),
             },
             Msg::Restored(Ok(r)) => {
@@ -6365,7 +6365,7 @@ impl App {
                 let d = self.output_device().expect("just found");
                 (false, 2, d.level.map_or_else(|| d.name.clone(), |l| words::with_level(&d.name, l)))
             }
-            _ if self.output.is_empty() => (false, 0, words::THIS_COMPUTER.to_string()),
+            _ if self.output.is_empty() => (false, 0, words::this_computer().to_string()),
             _ => {
                 let look = output_look(self.output.clone());
                 let glyph = match look.glyph {
@@ -6521,14 +6521,16 @@ impl App {
             if let Some(p) = self.root.app.settings.current() {
                 crate::i18n_gen::set_language(p.language.resolve(&nori_core::settings::system_locale_from_env()));
                 let ui = self.ui();
-                ui.set_greeting(crate::i18n_gen::tr(words::LISTEN_NOW).into());
-                ui.set_show_all_text(crate::i18n_gen::tr(words::SHOW_ALL).into());
-                ui.set_mixing_label(crate::i18n_gen::tr(words::MIXING).into());
+                ui.set_greeting(crate::words::listen_now().into());
+                ui.set_show_all_text(crate::words::show_all().into());
+                ui.set_mixing_label(crate::words::mixing().into());
                 ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
                 ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
                 ui.set_first_run_words(words::first_run());
-                let l10n = ui.global::<crate::L10n>();
-                l10n.set_rev(l10n.get_rev().wrapping_add(1));
+                let windows = [Some(ui.global::<crate::L10n>()), self.player.as_ref().map(|b| b.global()), self.top.as_ref().map(|b| b.global())];
+                for l10n in windows.into_iter().flatten() {
+                    l10n.set_rev(l10n.get_rev().wrapping_add(1));
+                }
             }
         }
         self.settings_shown();
@@ -6719,7 +6721,7 @@ impl App {
         show_in(ui.get_paired(), paired, |m| ui.set_paired(m));
         g.set_on(remote.is_some() && !unsupported && !guest);
         g.set_guest(guest);
-        g.set_note(if unsupported { words::JAM_UNSUPPORTED.into() } else { "".into() });
+        g.set_note(if unsupported { words::jam_unsupported().into() } else { "".into() });
         g.set_hosting(view.as_ref().is_some_and(|v| v.hosting));
         g.set_along(view.as_ref().is_some_and(|v| v.along));
         g.set_remote_songs(view.as_ref().is_some_and(|v| v.remote_songs));
@@ -6747,7 +6749,7 @@ impl App {
         }
         let strip = shown.as_ref().map_or_else(String::new, |s| s.strip.clone());
         // Paused here while the jam plays on: play joins it again.
-        let strip = if self.jam_controls.is_some_and(|c| c.paused_here) { words::JAM_PAUSED_HERE.to_string() } else { strip };
+        let strip = if self.jam_controls.is_some_and(|c| c.paused_here) { words::jam_paused_here().to_string() } else { strip };
         g.set_strip(strip.into());
         g.set_listening(shown.as_ref().map_or_else(String::new, |s| s.listening.clone()).into());
         let (people, asks) = shown.map_or_else(Default::default, |s| (s.people, s.asks));
@@ -6771,7 +6773,7 @@ impl App {
     }
 
     fn jam_copy_link(&self) {
-        self.copy(self.jam_link.clone(), words::LINK_COPIED);
+        self.copy(self.jam_link.clone(), words::link_copied());
     }
 
     fn copy(&self, text: String, said: &str) {
@@ -7063,7 +7065,7 @@ impl App {
     fn setting_action(&mut self, name: &str) {
         match Act::of(name) {
             Some(Act::Equalizer) => self.go(View::Equalizer),
-            Some(Act::CopyReport) => self.copy(crate::settings::about_report(), words::REPORT_COPIED),
+            Some(Act::CopyReport) => self.copy(crate::settings::about_report(), words::report_copied()),
             Some(Act::Licences) => self.go(View::Licences),
             Some(Act::Licence(at)) => {
                 let Some((name, owner, terms, text)) = crate::settings::licence(at) else { return };
@@ -7091,12 +7093,12 @@ impl App {
             // A group's Edit is its members.
             Some(Act::Edit(id)) if self.root.app.settings.current().is_some_and(|p| p.servers.iter().any(|s| s.id == id && s.is_group())) => self.open_sources_dialog(id),
             Some(Act::Edit(id)) => self.edit_profile(id),
-            Some(Act::NewGroup) => self.ask_field(crate::i18n_gen::tr(words::NEW_GROUP), crate::settings::GROUP_NAME, false),
+            Some(Act::NewGroup) => self.ask_field(crate::words::new_group(), crate::settings::GROUP_NAME, false),
             Some(Act::Remove(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
                 let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return };
                 let (title, note) = words::remove_profile(&words::profile_label(p, self.kinds()));
-                self.ask_sheet(&title, note, &format!("{}{id}", crate::settings::REMOVE_PROFILE), crate::i18n_gen::tr(words::REMOVE), None, false);
+                self.ask_sheet(&title, note, &format!("{}{id}", crate::settings::REMOVE_PROFILE), crate::words::remove(), None, false);
             }
             Some(Act::Rename(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
@@ -7110,7 +7112,7 @@ impl App {
             Some(Act::BackupPassword { .. }) => {}
             Some(Act::CheckUpdate) => {
                 self.on_session(|s| s.update_check(true));
-                self.say("Checking…", false);
+                self.say(crate::i18n_gen::tr("Checking…"), false);
             }
             Some(Act::Chore(c)) => {
                 self.on_session(|s| s.action(c));
@@ -7448,7 +7450,7 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
     ui.set_search_preview_at(-1);
     // The chips: All and the kinds found; the scopes where providers' results are mixed in.
-    let chips: Vec<SharedString> = if v.kinds.is_empty() { Vec::new() } else { std::iter::once(words::ALL).chain(v.kinds.iter().map(|&k| words::search_kind(k))).map(SharedString::from).collect() };
+    let chips: Vec<SharedString> = if v.kinds.is_empty() { Vec::new() } else { std::iter::once(words::all()).chain(v.kinds.iter().map(|&k| words::search_kind(k))).map(SharedString::from).collect() };
     ui.set_search_chips(ModelRc::new(VecModel::from(chips)));
     ui.set_search_chip(v.kind.and_then(|k| v.kinds.iter().position(|&c| c == k)).map_or(0, |i| i as i32 + 1));
     let scopes = nori_core::search::search_scopes();
@@ -7477,13 +7479,13 @@ fn preview_cards(lines: &[nori_core::search::PreviewLine], found: &nori_core::Se
     lines
         .iter()
         .map(|l| match *l {
-            PreviewLine::Top => words_card(-1, words::TOP_RESULT_GROUP),
+            PreviewLine::Top => words_card(-1, words::top_result_group()),
             PreviewLine::Head { kind } => words_card(-1, words::preview_group(kind)),
             PreviewLine::Artist { at } => artist_card(&found.artists[at as usize]),
             PreviewLine::Album { at } => album_card(&found.albums[at as usize]),
             PreviewLine::Playlist { at } => playlist_card(&found.playlists[at as usize]),
             PreviewLine::Song { at } => song_card(&found.songs[at as usize]),
-            PreviewLine::All => words_card(5, words::ALL_RESULTS),
+            PreviewLine::All => words_card(5, words::all_results()),
         })
         .collect()
 }
@@ -7774,6 +7776,7 @@ pub(crate) mod tests {
         // A page stands at once: Slint builds a page on its first draw or look, and a test reading it then would
         // read the start of its change of page. That change's own test gives it the core's time.
         ui.global::<Motion>().set_page(0);
+        words::bind(ui.global::<crate::L10n>());
         ui
     }
 
@@ -10272,8 +10275,8 @@ pub(crate) mod tests {
         ui.set_signin_code_first(true);
         ui.set_signin_window_too(true);
         ui.set_signin_code_words(words::code_words("SoundCloud"));
-        ui.set_open_in_browser_text(words::OPEN_IN_BROWSER.into());
-        ui.set_copy_link_text(words::COPY_LINK.into());
+        ui.set_open_in_browser_text(words::open_in_browser().into());
+        ui.set_copy_link_text(words::copy_link().into());
         let did = Rc::new(RefCell::new(Vec::new()));
         for (name, seen) in ["code", "open", "copy", "link", "window", "open-cookie-page"].map(|n| (n, did.clone())) {
             let heard = move || seen.borrow_mut().push(name);
@@ -10313,7 +10316,7 @@ pub(crate) mod tests {
         ui.set_signin_code("UJ6MYK".into());
         ui.set_signin_link("https://a.example/activate/UJ6MYK".into());
         assert_eq!(pressed(), ["copy", "link", "open"]);
-        ui.set_signin_link_note(words::BROWSER_UNAVAILABLE.into());
+        ui.set_signin_link_note(words::browser_unavailable().into());
         assert_eq!(pressed(), ["copy", "link", "open"], "browser failure keeps the code and link usable");
         ui.set_signin_code_expired(true);
         assert_eq!(pressed(), ["code"], "a new code");
@@ -10334,7 +10337,7 @@ pub(crate) mod tests {
         let info = |fields, sign_in| ProviderInfo { kind: ServerKind::Plugin { id: "a.b".into() }, fields, sign_in, identities: None };
         let web = || vec![SignIn::WebPage { start_url: "https://a.example".into() }];
         let page = login_form(&Kinds::builtin(), &info(Vec::new(), web()), Some("Music from A"), nori_core::providers::FirstStep::Account);
-        assert_eq!((page.guest.as_str(), page.sign_in.as_str(), page.note.as_str()), (words::CONTINUE_AS_GUEST, "Sign in to a.b", "Music from A"));
+        assert_eq!((page.guest.as_str(), page.sign_in.as_str(), page.note.as_str()), (words::continue_as_guest(), "Sign in to a.b", "Music from A"));
         let form = login_form(&Kinds::builtin(), &info(vec![FieldSpec { what: FormField::Address, advanced: false }], web()), None, nori_core::providers::FirstStep::Form);
         assert_eq!((form.guest.as_str(), form.name.as_str()), ("", "a.b"), "titled with the provider");
     }
@@ -10426,7 +10429,7 @@ pub(crate) mod tests {
         ))).unwrap();
         let ui = window();
         ui.window().set_size(slint::PhysicalSize::new(1280, 820));
-        ui.set_mixing_label(words::MIXING.into());
+        ui.set_mixing_label(words::mixing().into());
         // Home's For you is read: no placeholder shimmers behind the player.
         ui.set_picks_loaded(true);
         ui.set_has_song(true);
@@ -10583,8 +10586,8 @@ pub(crate) mod tests {
             let ui = window();
             ui.window().set_size(slint::PhysicalSize::new(1280, 820));
             ui.set_picks_loaded(true);
-            ui.set_show_all_text(words::SHOW_ALL.into());
-    ui.set_mixing_label(words::MIXING.into());
+            ui.set_show_all_text(words::show_all().into());
+    ui.set_mixing_label(words::mixing().into());
             let shelf = cards((0..100).map(|i| Card { id: i.to_string().into(), art: i.to_string().into(), ..Default::default() }));
             ui.set_shelf_cards(shelf.clone());
             ui.set_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Recently played".into(), loaded: true, cards: shelf, ..Default::default() }])));

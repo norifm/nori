@@ -164,7 +164,7 @@ impl App {
             (MenuAct::RenamePlaylist, _) => {
                 if let Some(d) = self.own_playlist() {
                     let target = Target::PlaylistName(d.playlist.clone());
-                    self.overlay = Some(Overlay::Input { title: crate::text::RENAME_PLAYLIST.into(), text: d.playlist.name.clone(), secret: false, target });
+                    self.overlay = Some(Overlay::Input { title: crate::text::rename_playlist().into(), text: d.playlist.name.clone(), secret: false, target });
                 }
             }
             (MenuAct::Plugin(e), _) => {
@@ -199,7 +199,7 @@ impl App {
         let (playlist, songs) = (d.playlist.clone(), d.songs.iter().map(|s| s.id.clone()).collect());
         let said = match e {
             PlaylistEdit::Remove => crate::text::removed_from(&d.playlist.name),
-            PlaylistEdit::MoveUp | PlaylistEdit::MoveDown => crate::text::MOVED.into(),
+            PlaylistEdit::MoveUp | PlaylistEdit::MoveDown => crate::text::moved().into(),
         };
         self.cmds.push(Cmd::EditPlaylist { playlist, change: nori_host::session::PlaylistChange::Edit { songs, index: at as u32, edit: e }, said });
     }
@@ -226,13 +226,13 @@ impl App {
     pub(crate) fn pick_playlist(&mut self, songs: Vec<Song>) {
 
         self.cmds.push(Cmd::Load(crate::backend::Req::PlaylistChoices(songs.clone())));
-        self.overlay = Some(Overlay::Picker { title: crate::text::LOADING_PLAYLISTS.into(), options: Vec::new(), sel: Sel::default(), target: Target::Playlist { songs, choices: Vec::new() } });
+        self.overlay = Some(Overlay::Picker { title: crate::text::loading_playlists().into(), options: Vec::new(), sel: Sel::default(), target: Target::Playlist { songs, choices: Vec::new() } });
     }
 
     /// Asks before downloads `ids` are removed.
     pub(crate) fn ask_remove(&mut self, ids: Vec<nori_core::ItemKey>) {
         let (title, note) = crate::text::remove_downloads(ids.len());
-        self.overlay = Some(Overlay::Confirm { link: None, title, lines: vec![note.into()], yes: crate::text::REMOVE.into(), cmd: Box::new(Cmd::DownloadRemove(ids)) });
+        self.overlay = Some(Overlay::Confirm { link: None, title, lines: vec![note.into()], yes: crate::text::remove().into(), cmd: Box::new(Cmd::DownloadRemove(ids)) });
     }
 }
 
@@ -242,7 +242,7 @@ impl App {
         let running = self.shared.sleep() != nori_core::sleep::Sleep::Off;
         let choices = nori_core::menus::sleep_choices(running);
         let options = choices.iter().enumerate().map(|(i, c)| (crate::text::sleep_choice(c), i.to_string())).collect();
-        self.overlay = Some(Overlay::Picker { title: crate::text::SLEEP_TIMER.into(), options, sel: Sel::default(), target: Target::Sleep(choices) });
+        self.overlay = Some(Overlay::Picker { title: crate::text::sleep_timer().into(), options, sel: Sel::default(), target: Target::Sleep(choices) });
     }
 }
 

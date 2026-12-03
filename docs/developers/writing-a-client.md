@@ -219,8 +219,9 @@ The clients apply the rule as follows:
   login, and bypasses `proxy_bypass_rules()`. The desktop and terminal apps pass the proxy to the
   sign-in window, where wry gives it to WebKitGTK and WebView2 without a bypass list. Sign-in pages are
   public pages, so the bypass does not matter there.
-- WKWebView takes a proxy only from macOS 14, and the desktop app runs from macOS 11. So on macOS, a
-  profile with a proxy opens no sign-in window: `SignInWindow::open` returns
+- No web view there takes the proxy's login, and WKWebView takes a proxy at all only from macOS 14,
+  while the desktop app runs from macOS 11. So a profile whose proxy has a login, and on macOS any
+  profile with a proxy, opens no sign-in window: `SignInWindow::open` returns
   `NoWindow::ProxyUnsupported`, and the client says that the account signs in by pasting.
 - WebKitGTK takes TLS from GIO's glib-networking module. Where GIO can't find it (not installed, or
   `GIO_MODULE_DIR` pointing elsewhere), every https page shows only "TLS support is not available".

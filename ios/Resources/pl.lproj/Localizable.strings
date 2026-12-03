@@ -56,7 +56,7 @@
 "Albums" = "Albumy";
 "All" = "Wszystkie";
 "All devices" = "Wszystkie urządzenia";
-"All pass" = "Wszystkie spełniają warunki";
+"All pass" = "Wszechprzepustowy";
 "All time" = "Od początku";
 "Allow nori on %@ in Safari, then come back and tap Done." = "Zezwól nori na dostęp w %@ w Safari, wróć tutaj i wybierz Gotowe.";
 "Amount" = "Kwota";
@@ -72,6 +72,7 @@
 "At least %@" = "Co najmniej %@";
 "At most %@" = "Co najwyżej %@";
 "August" = "Sierpień";
+"Australian Dollar" = "Dolar australijski";
 "AutoEQ curves" = "Krzywe AutoEQ";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "Brak krzywej AutoEQ dla tego modelu. Zniknie z listy.";
 "AutoEQ measures headphones and publishes a correction curve for each: 850 kB from github.com, then searched on this iPod." = "AutoEQ mierzy słuchawki i publikuje krzywe korekcji. Lista z github.com zajmuje 850 kB. Wyszukiwanie odbywa się na iPod.";
@@ -90,8 +91,10 @@
 "Between songs" = "Między utworami";
 "Blends each song into the next, on the beat" = "Płynnie łączy kolejne utwory w rytmie";
 "Both sides" = "Obie strony";
+"British Pound" = "Funt brytyjski";
 "Built in" = "Wbudowany";
 "Can't reach %@. Is it on this network, with remote control on?" = "Brak połączenia z %@. Sprawdź, czy urządzenie jest w tej sieci i ma włączone zdalne sterowanie.";
+"Canadian Dollar" = "Dolar kanadyjski";
 "Cancel" = "Anuluj";
 "Card and receipts" = "Karta i potwierdzenia";
 "Choose an amount" = "Wybierz kwotę";
@@ -139,7 +142,9 @@
 "Crossfade (seconds)" = "Płynne przejście (sekundy)";
 "Crossfade, AutoMix, queue" = "Płynne przejścia, AutoMix, kolejka";
 "Currency" = "Waluta";
+"Czech Koruna" = "Korona czeska";
 "DJ" = "DJ";
+"Danish Krone" = "Korona duńska";
 "Database error. %@" = "Błąd bazy danych. %@";
 "Day" = "Dzień";
 "December" = "Grudzień";
@@ -170,6 +175,7 @@
 "Ends %@" = "Koniec: %@";
 "Equalizer" = "Korektor";
 "Equalizer, volume, output" = "Korektor, głośność, wyjście";
+"Euro" = "Euro";
 "Every month" = "Co miesiąc";
 "Exclude from mixes" = "Pomiń w miksach";
 "Excluded from mixes" = "Pomijane w miksach";
@@ -232,6 +238,7 @@
 "Jam" = "Wspólne słuchanie";
 "Jam · %@ · %@" = "Wspólne słuchanie · %@ · %@";
 "January" = "Styczeń";
+"Japanese Yen" = "Yen japoński";
 "Join" = "Dołącz";
 "Join a Jam" = "Dołącz do wspólnego słuchania";
 "Joining…" = "Dołączanie…";
@@ -290,6 +297,7 @@
 "Move down" = "Przesuń w dół";
 "Move up" = "Przesuń w górę";
 "MusicBrainz" = "MusicBrainz";
+"My playlists" = "Moje playlisty";
 "Name" = "Nazwa";
 "Name: value" = "Nazwa: wartość";
 "Narrower" = "Węższy";
@@ -311,6 +319,7 @@
 "No profile yet" = "Brak profilu";
 "No profiles yet" = "Jeszcze bez profili";
 "None" = "Brak";
+"Norwegian Krone" = "Korona norweska";
 "Not Now" = "Nie teraz";
 "Not playing here" = "Tutaj nic nie gra";
 "Notch" = "Zaporowy";
@@ -367,6 +376,7 @@
 "Plays from a plugin, which can’t run here" = "Utwór pochodzi z wtyczki, która tutaj nie działa";
 "Plays go to each one that’s on, whatever this profile plays from." = "Odtworzenia trafiają do wszystkich włączonych usług, niezależnie od źródła muzyki.";
 "Plugin" = "Wtyczka";
+"Polish Zloty" = "Złoty polski";
 "Prefer word-timed lyrics" = "Preferuj teksty synchronizowane słowo po słowie";
 "Presets" = "Profile";
 "Previous" = "Poprzedni";
@@ -421,6 +431,7 @@
 "Server not found. Check the address." = "Nie znaleziono serwera. Sprawdź adres.";
 "Settings" = "Ustawienia";
 "Share link" = "Udostępnij link";
+"Shared playlists" = "Udostępnione playlisty";
 "Shared secret" = "Wspólny sekret";
 "Show translations" = "Pokaż tłumaczenia";
 "Shuffle" = "Losowo";
@@ -460,8 +471,10 @@
 "Sundays" = "niedziele";
 "Support nori" = "Wesprzyj nori";
 "Surprised" = "Zdziwiony";
+"Swedish Krona" = "Korona szwedzka";
 "Swipe left" = "Przesuń w lewo";
 "Swipe right" = "Przesuń w prawo";
+"Swiss Franc" = "Frank szwajcarski";
 "System" = "System";
 "Talking" = "Mówienie";
 "Thank you" = "Dziękujemy";
@@ -544,6 +557,7 @@
 "Try Again" = "Spróbuj ponownie";
 "Tuesdays" = "wtorki";
 "Tune the sound for these headphones?" = "Dopasować dźwięk do tych słuchawek?";
+"US Dollar" = "Dolar amerykański";
 "Undo" = "Cofnij";
 "Unfavorite" = "Usuń z ulubionych";
 "Up next" = "Następne w kolejce";

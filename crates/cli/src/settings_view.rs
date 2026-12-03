@@ -1696,7 +1696,7 @@ fn about(own: &Own) -> Vec<Section> {
         title: "nori".into(),
         rows: vec![
             info(tr("Version"), env!("CARGO_PKG_VERSION").into()),
-            info(tr("nori is free software"), text::LICENCE_LINE.into()),
+            info(tr("nori is free software"), text::licence_line().into()),
             info(tr("Terminal client"), tr("ratatui over crossterm; covers through ratatui-image").into()),
             info(tr("Pictures drawn with"), own.protocol.clone()),
             info(tr("Data kept in"), own.data.clone()),

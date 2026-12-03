@@ -103,6 +103,8 @@
     <string name="untitled">Bez tytułu</string>
     <string name="library_your_albums">Twoje albumy</string>
     <string name="library_your_playlists">Twoje playlisty</string>
+    <string name="my_playlists">Moje playlisty</string>
+    <string name="shared_playlists">Udostępnione playlisty</string>
     <string name="smart_playlists">Inteligentne playlisty</string>
     <string name="shuffle_songs">Losuj utwory</string>
     <string name="shuffle_albums">Losuj albumy</string>
@@ -570,6 +572,9 @@
     <string name="waiting_for_server">Oczekiwanie na serwer…</string>
     <string name="playback_error_output">Nie udało się otworzyć wyjścia audio</string>
     <string name="playback_error_network">Brak połączenia z serwerem</string>
+    <string name="playback_error_source">Serwer nie wysłał tego utworu</string>
+    <string name="playback_error_audio">Dźwięk tego utworu jest nieobsługiwany lub uszkodzony</string>
+    <string name="playback_error_missing_file">Brak pliku utworu</string>
     <string name="playback_error_other">Nie udało się odtworzyć utworu</string>
     <string name="up_next">Następny w kolejce</string>
     <string name="sleep_end_of_track">Wyłącznik · koniec utworu</string>
@@ -796,7 +801,7 @@
     <string name="band_high_pass">Górnoprzepustowy</string>
     <string name="band_band_pass">Pasmowoprzepustowy</string>
     <string name="band_notch">Zaporowy</string>
-    <string name="band_all_pass">Wszystkie spełniają warunki</string>
+    <string name="band_all_pass">Wszechprzepustowy</string>
     <string name="band_low_shelf_slope">Półkowy dolny (nachylenie)</string>
     <string name="band_high_shelf_slope">Półkowy górny (nachylenie)</string>
     <string name="channel_both">Oba</string>

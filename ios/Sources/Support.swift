@@ -236,7 +236,7 @@ final class SupportPage: CardsPage {
         limit.text = !least.isEmpty ? Say.supportLeast(least) : !most.isEmpty ? Say.supportMost(most) : nil
         monthly.isOn = choice["monthly"] as? Bool ?? false
         let code = choice["currency"] as? String
-        currency.value.text = (page["currencies"] as? [[String: String]])?.first { $0["code"] == code }?["name"]
+        currency.value.text = (page["currencies"] as? [[String: String]])?.first { $0["code"] == code }.map { Say.currency($0["code"] ?? "", name: $0["name"] ?? "") }
         currency.value.isHidden = false
         let amount = choice["amount"] as? String
         give.set(amount.map { Say.supportGive($0, monthly: monthly.isOn) } ?? Say.supportChoose, nil)
@@ -408,7 +408,7 @@ final class CurrencyPage: CardsPage {
     override func viewDidLoad() {
         super.viewDidLoad()
         set([GroupCard(all.map { c in
-            GroupRow(c["name"] ?? "", value: c["code"] == chosen ? "✓" : c["code"]) { [weak self] in
+            GroupRow(Say.currency(c["code"] ?? "", name: c["name"] ?? ""), value: c["code"] == chosen ? "✓" : c["code"]) { [weak self] in
                 self?.picked(c["code"] ?? "")
                 self?.navigationController?.popViewController(animated: true)
             }

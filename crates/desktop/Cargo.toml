@@ -74,3 +74,5 @@ nori-testdir = { path = "../testdir" }
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-skia"] }
 # The search page's states saved as pictures (search_tests.rs).
 png = "0.18"
+# The catalog, read by the Spanish screens test (words.rs).
+serde_json = "1"

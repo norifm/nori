@@ -63,7 +63,7 @@ impl SongLyrics {
     pub fn credit(&self, plugin_name: &dyn Fn(&str) -> String) -> String {
         match &self.pick.origin {
             LyricsOrigin::Server => String::new(),
-            other => format!("Lyrics from {}", crate::words::lyrics_origin(other, plugin_name)),
+            other => crate::words::lyrics_credit(&crate::words::lyrics_origin(other, plugin_name)),
         }
     }
 

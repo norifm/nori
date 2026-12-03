@@ -12,8 +12,13 @@ export global L10n {
     in property <int> rev: 0;
     in property <bool> bound: false;
     pure callback tr(string) -> string;
+    pure callback fill(string, string) -> string;
     public pure function t(s: string) -> string {
         root.bound && root.rev >= 0 ? root.tr(s) : s
+    }
+    // `s` translated, its one placeholder (`{name}` or `%1$s`) filled with `value`.
+    public pure function f(s: string, value: string) -> string {
+        root.bound && root.rev >= 0 ? root.fill(s, value) : s
     }
 }
 // The Android app's typefaces, from its resources.
@@ -3863,7 +3868,7 @@ component ShelfSong inherits Moving {
 // The column heads over a table of SongLines: the same sums as its columns.
 component SongHeads inherits Rectangle {
     property <length> cols: self.width - 8px - 12px - 44px - 90px - 4 * 12px;
-    for h in [{ t: "Song", x: 0, w: 0.4, g: 0 }, { t: "Artist", x: 0.4, w: 0.3, g: 1 }, { t: "Album", x: 0.7, w: 0.3, g: 2 }]: Text {
+    for h in [{ t: L10n.t("Song"), x: 0, w: 0.4, g: 0 }, { t: L10n.t("Artist"), x: 0.4, w: 0.3, g: 1 }, { t: L10n.t("Album"), x: 0.7, w: 0.3, g: 2 }]: Text {
         x: 8px + 44px + 12px + root.cols * h.x + h.g * 12px;
         width: root.cols * h.w;
         text: h.t;
@@ -4731,7 +4736,7 @@ component JamHeader inherits VerticalLayout {
         }
         Text {
             horizontal-stretch: 1;
-            text: Jam.guest ? Jam.host + "’s Jam" : "Jam";
+            text: Jam.guest ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Jam");
             color: Theme.text;
             font-size: 15px;
             font-weight: 700;
@@ -4757,7 +4762,7 @@ component JamHeader inherits VerticalLayout {
                     height: 13px;
                 }
                 hl := Text {
-                    text: Jam.here ? "Playing here" : "Listen here";
+                    text: Jam.here ? L10n.t("Playing here") : L10n.t("Listen here");
                     color: Jam.here ? Theme.accent : Theme.text;
                     font-size: 12px;
                     font-weight: 600;
@@ -4861,7 +4866,7 @@ component JamHeader inherits VerticalLayout {
         }
     }
     if Jam.asks.length > 0: Text {
-        text: Jam.guest ? "You asked for" : "Asked for";
+        text: Jam.guest ? L10n.t("You asked for") : L10n.t("Asked for");
         color: Theme.dim;
         font-size: 12px;
         font-weight: 600;
@@ -5237,7 +5242,7 @@ component QueueView inherits Rectangle {
             padding-bottom: 4px;
             Text {
                 horizontal-stretch: 1;
-                text: root.from != "" ? "From " + root.from : "";
+                text: root.from != "" ? L10n.f("From %1$s", root.from) : "";
                 color: Theme.dim;
                 font-size: 12px;
                 vertical-alignment: center;
@@ -5282,7 +5287,7 @@ component QueueView inherits Rectangle {
                 // Its buttons show while the pointer is over the row.
                 property <bool> hot: qt.has-hover || rm.hovered;
                 // A caption over the first song played, and over the first after the one playing.
-                property <string> caption: i == 0 && s.played ? "HISTORY" : i > 0 && root.queue[i - 1].playing ? "PLAYING NEXT" : "";
+                property <string> caption: i == 0 && s.played ? L10n.t("HISTORY") : i > 0 && root.queue[i - 1].playing ? L10n.t("PLAYING NEXT") : "";
                 property <length> caption-h: self.caption == "" ? 0 : 34px;
                 height: s.leaving || !self.opened ? 0 : self.caption-h + 54px;
                 opacity: s.leaving || !self.opened ? 0 : 1;
@@ -6751,7 +6756,7 @@ component DevicesView inherits Rectangle {
                     clicked => { root.pick(p.id); }
                     IconButton {
                         accessible-role: button;
-                        accessible-label: "Forget " + p.name;
+                        accessible-label: L10n.f("Forget %1$s", p.name);
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.xmark;
                         size: 28px;
@@ -6763,7 +6768,7 @@ component DevicesView inherits Rectangle {
                 if root.pairing-link != "": PanelRow {
                     icon: Icons.plus;
                     title: L10n.t("Pair a device…");
-                    line: "Show this computer’s code, or enter another’s";
+                    line: L10n.t("Show this computer’s code, or enter another’s");
                     clicked => { root.show-pairing(); }
                 }
                 // The jam: starting one, or the one on (its row opens it in the queue panel) and ending it.
@@ -6776,8 +6781,8 @@ component DevicesView inherits Rectangle {
                 }
                 if Jam.on || Jam.hosting: PanelRow {
                     icon: Icons.community;
-                    title: Jam.hosting ? "Your Jam" : "Start a jam";
-                    line: Jam.hosting ? Jam.strip : "Others join with a link and ask for songs";
+                    title: Jam.hosting ? L10n.t("Your Jam") : L10n.t("Start a jam");
+                    line: Jam.hosting ? Jam.strip : L10n.t("Others join with a link and ask for songs");
                     lit: Jam.hosting;
                     clicked => {
                         if Jam.hosting {
@@ -6799,7 +6804,7 @@ component DevicesView inherits Rectangle {
                 if !Jam.guest: PanelRow {
                     icon: Icons.plus;
                     title: L10n.t("Join a Jam…");
-                    line: "With the invite link someone sent you";
+                    line: L10n.t("With the invite link someone sent you");
                     clicked => { root.join-jam(); }
                 }
             }
@@ -7271,7 +7276,7 @@ component EqualizerPage inherits Flickable {
             if root.graphic: HorizontalLayout {
                 spacing: 8px;
                 for n in root.layouts: Chip {
-                    text: n + " bands";
+                    text: L10n.f("{value} bands", n);
                     lit: root.count == n;
                     clicked => { root.set("eqLayout", n); }
                 }
@@ -7428,7 +7433,7 @@ component EqualizerPage inherits Flickable {
             }
         }
         Text {
-            text: !root.on ? "" : root.chosen >= 0 && root.chosen < root.bands.length ? "" : root.graphic ? "Drag a point, or click it to set it exactly." : root.bands.length == 0 ? "Click the curve to add a band." : "Drag a band to move it, click it to edit it, or click the curve to add one.";
+            text: !root.on ? "" : root.chosen >= 0 && root.chosen < root.bands.length ? "" : root.graphic ? L10n.t("Drag a point, or click it to set it exactly.") : root.bands.length == 0 ? L10n.t("Click the curve to add a band.") : L10n.t("Drag a band to move it, click it to edit it, or click the curve to add one.");
             visible: self.text != "";
             height: self.text != "" ? self.preferred-height : 0;
             color: Theme.dim;
@@ -7537,7 +7542,7 @@ component EqualizerPage inherits Flickable {
                 Rectangle {
                     width: 10px;
                 }
-                for c[ci] in ["Both sides", "Left", "Right"]: Chip {
+                for c[ci] in [L10n.t("Both sides"), L10n.t("Left"), L10n.t("Right")]: Chip {
                     text: c;
                     lit: root.pick.channel == ci;
                     clicked => { root.set-band(root.chosen, root.pick.x, root.pick.gain, root.pick.q, root.pick.kind, ci, true); }
@@ -7577,7 +7582,7 @@ component EqualizerPage inherits Flickable {
                 moved(v, last) => { root.set-band(root.chosen, root.pick.x, v, root.pick.q, root.pick.kind, root.pick.channel, last); }
             }
             LevelRow {
-                label: root.pick.kind == 8 || root.pick.kind == 9 ? "Slope" : "Q";
+                label: root.pick.kind == 8 || root.pick.kind == 9 ? L10n.t("Slope") : "Q";
                 shown: root.pick.shape;
                 typed-in: true;
                 typed(t) => { root.typed(root.chosen, 2, t); }
@@ -7639,7 +7644,7 @@ component EqualizerPage inherits Flickable {
             if root.autoeq-count == 0: HorizontalLayout {
                 alignment: start;
                 SmallButton {
-                    text: root.autoeq-busy ? "Downloading…" : "Download the list";
+                    text: root.autoeq-busy ? L10n.t("Downloading…") : L10n.t("Download the list");
                     enabled: !root.autoeq-busy;
                     clicked => { root.autoeq-download(); }
                 }
@@ -7735,7 +7740,7 @@ component EqualizerPage inherits Flickable {
             HorizontalLayout {
                 spacing: 8px;
                 Field {
-                    placeholder: "Save the sound as…";
+                    placeholder: L10n.t("Save the sound as…");
                     text <=> root.profile-name;
                     accepted => {
                         root.profile-save(root.profile-name);
@@ -7767,13 +7772,13 @@ component EqualizerPage inherits Flickable {
         }
         ToggleLine {
             title: L10n.t("Mono");
-            detail: "Both channels summed, for one-earbud listening";
+            detail: L10n.t("Both channels summed, for one-earbud listening");
             on: root.mono;
             toggled(v) => { root.set("mono", v ? "true" : "false"); }
         }
         ToggleLine {
             title: L10n.t("Limiter");
-            detail: "Catches what a boost or a positive ReplayGain would clip. Adds 5 ms of delay; below the ceiling the audio passes through untouched.";
+            detail: L10n.t("Catches what a boost or a positive ReplayGain would clip. Adds 5 ms of delay; below the ceiling the audio passes through untouched.");
             on: root.limiter;
             toggled(v) => { root.set("limiter", v ? "true" : "false"); }
         }
@@ -8345,7 +8350,7 @@ component PageActions inherits HorizontalLayout {
                 height: 18px;
             }
             Text {
-                text: root.pausing ? "Pause" : "Play";
+                text: root.pausing ? L10n.t("Pause") : L10n.t("Play");
                 color: Theme.pill-ink;
                 font-size: 15px;
                 font-weight: 600;
@@ -8834,7 +8839,7 @@ component TopContent inherits Rectangle {
                     }
                     if root.search-text == "" && (root.named || input.has-focus): Text {
                         x: 0;
-                        text: input.has-focus ? "Artists, albums and songs" : "Search";
+                        text: input.has-focus ? L10n.t("Artists, albums and songs") : L10n.t("Search");
                         color: input.has-focus ? Theme.faint : Theme.dim;
                         vertical-alignment: center;
                     }
@@ -9267,7 +9272,7 @@ export component AppWindow inherits Window {
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
     property <bool> list-empty: (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0);
-    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? "For you" : root.view == View.albums ? "Albums" : root.view == View.artists ? "Artists" : root.view == View.playlists ? "Playlists" : root.view == View.songs ? "Songs" : root.view == View.genres ? "Genres" : root.view == View.favorites ? "Favorites" : root.view == View.page && root.page-kind == PageLayout.album ? "Album" : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? "Mix" : "Playlist") : "";
+    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.for-you ? L10n.t("For you") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
     // its releases; Play and Shuffle play it.
@@ -10068,22 +10073,22 @@ export component AppWindow inherits Window {
                             }
                             if root.login-form.asks-name: Field {
                                 icon: Icons.user;
-                                placeholder: "Name (optional)";
+                                placeholder: L10n.t("Name (optional)");
                                 text <=> root.login-name;
                             }
                             if root.login-form.asks-address: Field {
                                 icon: Icons.server;
-                                placeholder: "Server address";
+                                placeholder: L10n.t("Server address");
                                 text <=> root.login-url;
                             }
                             if root.login-form.asks-user: Field {
                                 icon: Icons.user;
-                                placeholder: "User name";
+                                placeholder: L10n.t("User name");
                                 text <=> root.login-user;
                             }
                             if root.login-form.asks-password: Field {
                                 icon: Icons.key;
-                                placeholder: "Password";
+                                placeholder: L10n.t("Password");
                                 secret: true;
                                 text <=> root.login-password;
                                 accepted => {
@@ -10152,7 +10157,7 @@ export component AppWindow inherits Window {
                                 if root.login-form.guest != "": Capsule {
                                     width: form-column.width;
                                     size: 44px;
-                                    text: root.login-busy ? "Signing in…" : root.login-form.sign-in;
+                                    text: root.login-busy ? L10n.t("Signing in…") : root.login-form.sign-in;
                                     clicked => {
                                         if !root.login-busy {
                                             root.setting-action("provider-sign-in");
@@ -10162,7 +10167,7 @@ export component AppWindow inherits Window {
                                 if root.login-form.guest == "" && root.login-form.add != "": Capsule {
                                     width: form-column.width;
                                     size: 44px;
-                                    text: root.login-busy ? "Signing in…" : root.login-form.add;
+                                    text: root.login-busy ? L10n.t("Signing in…") : root.login-form.add;
                                     clicked => {
                                         if !root.login-busy {
                                             root.login();
@@ -10497,7 +10502,7 @@ export component AppWindow inherits Window {
                         padding-top: Chrome.top-room;
                         padding-bottom: Chrome.bottom-room;
                         icon: Icons.search;
-                        title: root.search-nothing ? "Nothing found" : "Search";
+                        title: root.search-nothing ? L10n.t("Nothing found") : L10n.t("Search");
                     }
                     VerticalLayout {
                         Remembered {
@@ -10824,7 +10829,7 @@ export component AppWindow inherits Window {
                             ways: root.album-sort-ways;
                             order: root.album-sort;
                             ordered(i) => { root.album-sort-chosen(i); }
-                            filter: root.favorites-offered ? "Favorites" : "";
+                            filter: root.favorites-offered ? L10n.t("Favorites") : "";
                             filtered: root.albums-favorites;
                             filter-toggled => { root.albums-favorites-toggled(); }
                             meta-offered: root.albums-filter-offered;
@@ -10868,7 +10873,7 @@ export component AppWindow inherits Window {
                         ways: root.album-sort-ways;
                         order: root.album-sort;
                         ordered(i) => { root.album-sort-chosen(i); }
-                        filter: root.view == View.albums && root.favorites-offered ? "Favorites" : "";
+                        filter: root.view == View.albums && root.favorites-offered ? L10n.t("Favorites") : "";
                         filtered: root.albums-favorites;
                         filter-toggled => { root.albums-favorites-toggled(); }
                         meta-offered: root.view == View.albums && root.albums-filter-offered;
@@ -11181,7 +11186,7 @@ export component AppWindow inherits Window {
                                 ways: root.song-sort-ways;
                                 order: root.song-sort;
                                 ordered(i) => { root.song-sort-chosen(i); }
-                                filter: root.favorites-offered ? "Favorites" : "";
+                                filter: root.favorites-offered ? L10n.t("Favorites") : "";
                                 filtered: root.songs-favorites;
                                 filter-toggled => { root.songs-favorites-toggled(); }
                                 meta-offered: root.songs-filter-offered;
@@ -11851,7 +11856,7 @@ export component AppWindow inherits Window {
                                         alignment: start;
                                         spacing: 2px;
                                         if root.page-bio != "" && (about.open || bio.preferred-height > about.closed): TextButton {
-                                            text: about.open ? "Less" : "More";
+                                            text: about.open ? L10n.t("Less") : L10n.t("More");
                                             clicked => { about.open = !about.open; }
                                         }
                                         for l in root.page-links: TextButton {
@@ -12341,7 +12346,7 @@ export component AppWindow inherits Window {
                     height: 34px;
                     border-radius: 17px;
                     icon: Icons.search;
-                    placeholder: "Find in " + root.list-name;
+                    placeholder: L10n.f("Find in {value}", root.list-name);
                     text <=> root.find-text;
                     edited(t) => { root.find-edited(t); }
                 }
@@ -12458,7 +12463,7 @@ export component AppWindow inherits Window {
                     height: 120px;
                     x: 24px;
                     width: parent.width - 48px;
-                    text: root.lyrics-note != "" ? root.lyrics-note : "No lyrics";
+                    text: root.lyrics-note != "" ? root.lyrics-note : L10n.t("No lyrics");
                     opacity: root.lyrics-note-shown;
                     animate opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
                     color: Theme.dim;
@@ -13195,7 +13200,7 @@ export component AppWindow inherits Window {
             if root.full-panel == Panel.lyrics && (root.lyrics-lines.length == 0 || root.lyrics-waiting): Text {
                 x: root.width / 2 + 20px;
                 width: root.width / 2 - 100px;
-                text: root.lyrics-note != "" ? root.lyrics-note : "No lyrics for this song";
+                text: root.lyrics-note != "" ? root.lyrics-note : L10n.t("No lyrics for this song");
                 opacity: root.lyrics-note-shown;
                 animate opacity { duration: Motion.reduced ? 0ms : 180ms; enabled: !Motion.reduced; easing: ease-out; }
                 color: Theme.dim;
@@ -13851,7 +13856,7 @@ export component AppWindow inherits Window {
                 }
                 InfoLine {
                     label: L10n.t("Battery");
-                    value: "A lot. Best while charging";
+                    value: L10n.t("A lot. Best while charging");
                     divider: false;
                 }
             }
@@ -13874,7 +13879,7 @@ export component AppWindow inherits Window {
         }
 
         if root.key-open: Dialog {
-            title: root.key-title + " key";
+            title: L10n.f("%1$s key", root.key-title);
             dismissed => { root.key-open = false; }
             Field {
                 height: 34px;
@@ -13882,7 +13887,7 @@ export component AppWindow inherits Window {
                 clip: true;
                 icon: Icons.key;
                 secret: true;
-                placeholder: "Key";
+                placeholder: L10n.t("Key");
                 text <=> root.key-text;
                 init => { self.take-focus(); }
                 accepted => {
@@ -14093,7 +14098,7 @@ export component AppWindow inherits Window {
                         border-radius: MenuShape.inner;
                         clip: true;
                         icon: Icons.plus;
-                        placeholder: "Playlist name";
+                        placeholder: L10n.t("Playlist name");
                         text <=> root.picker-name;
                         init => { self.take-focus(); }
                         accepted => {
@@ -14148,7 +14153,7 @@ export component AppWindow inherits Window {
                 border-radius: 8px;
                 clip: true;
                 icon: Icons.edit-pencil;
-                placeholder: "Name";
+                placeholder: L10n.t("Name");
                 text <=> root.rename-name;
                 init => { self.take-focus(); }
                 accepted => { root.rename-playlist(root.asked-playlist-id, root.rename-name); }
@@ -14182,7 +14187,7 @@ export component AppWindow inherits Window {
             dismissed => { root.login-proxy-open = false; }
             Field {
                 icon: Icons.antenna-signal;
-                placeholder: "SOCKS5 address (host:port)";
+                placeholder: L10n.t("SOCKS5 address (host:port)");
                 text <=> proxy-sheet.address;
                 init => { self.take-focus(); }
                 edited => { root.login-proxy-error = ""; }
@@ -14190,14 +14195,14 @@ export component AppWindow inherits Window {
             }
             Field {
                 icon: Icons.user;
-                placeholder: "User (optional)";
+                placeholder: L10n.t("User (optional)");
                 text <=> proxy-sheet.user;
                 edited => { root.login-proxy-error = ""; }
                 accepted => { proxy-sheet.save(); }
             }
             Field {
                 icon: Icons.key;
-                placeholder: "Password";
+                placeholder: L10n.t("Password");
                 secret: true;
                 text <=> proxy-sheet.password;
                 edited => { root.login-proxy-error = ""; }
@@ -14244,7 +14249,7 @@ export component AppWindow inherits Window {
             dismissed => { root.login-cert-open = false; }
             Field {
                 icon: Icons.folder;
-                placeholder: "Path of the .p12 file";
+                placeholder: L10n.t("Path of the .p12 file");
                 text <=> cert-sheet.path;
                 init => { self.take-focus(); }
                 edited => { root.login-cert-error = ""; }
@@ -14252,7 +14257,7 @@ export component AppWindow inherits Window {
             }
             Field {
                 icon: Icons.key;
-                placeholder: "Its password";
+                placeholder: L10n.t("Its password");
                 secret: true;
                 text <=> cert-sheet.password;
                 edited => { root.login-cert-error = ""; }
@@ -14325,7 +14330,7 @@ export component AppWindow inherits Window {
                             size: 28px;
                             icon: 16px;
                             accessible-role: button;
-                            accessible-label: "Remove " + folder.name;
+                            accessible-label: L10n.f("Remove {name}", folder.name);
                             accessible-action-default => { root.folder-removed(i); }
                             clicked => { root.folder-removed(i); }
                         }
@@ -14473,7 +14478,7 @@ export component AppWindow inherits Window {
         }
 
         if root.scrobbler-step > 0: Dialog {
-            title: root.scrobbler-step == 1 ? "Add a scrobbler" : "Add " + root.scrobbler-kinds[root.scrobbler-adding].name;
+            title: root.scrobbler-step == 1 ? L10n.t("Add a scrobbler") : L10n.f("Add {name}", root.scrobbler-kinds[root.scrobbler-adding].name);
             sheet-width: 460px;
             dismissed => { root.scrobbler-step = 0; }
             if root.scrobbler-step == 1: VerticalLayout {
@@ -14504,17 +14509,17 @@ export component AppWindow inherits Window {
                     init => { self.take-focus(); }
                 }
                 if root.scrobbler-asks-secret: Field {
-                    placeholder: "Shared secret";
+                    placeholder: L10n.t("Shared secret");
                     secret: true;
                     text <=> root.scrobbler-secret;
                 }
                 if root.scrobbler-asks-user: Field {
-                    placeholder: "User";
+                    placeholder: L10n.t("User");
                     text <=> root.scrobbler-user;
                     init => { if root.scrobbler-key-label == "" { self.take-focus(); } }
                 }
                 if root.scrobbler-asks-user: Field {
-                    placeholder: "Password";
+                    placeholder: L10n.t("Password");
                     secret: true;
                     text <=> root.scrobbler-password;
                     accepted => { root.scrobbler-sign-in(); }
@@ -14541,7 +14546,7 @@ export component AppWindow inherits Window {
                         padding: 6px;
                         spacing: 6px;
                         Field {
-                            placeholder: "Address (optional)";
+                            placeholder: L10n.t("Address (optional)");
                             text <=> root.scrobbler-url;
                             accepted => { root.scrobbler-sign-in(); }
                         }
@@ -14553,7 +14558,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.scrobbler-page != "": Wrapped {
-                    text: "Allow nori on " + root.scrobbler-kinds[root.scrobbler-adding].name + " in your browser, then press Done.";
+                    text: L10n.f("Allow nori on {value} in your browser, then press Done.", root.scrobbler-kinds[root.scrobbler-adding].name);
                     color: Theme.dim;
                     font-size: 12px;
                 }
@@ -14587,10 +14592,10 @@ export component AppWindow inherits Window {
                         clicked => { root.scrobbler-step = 1; }
                     }
                     Capsule {
-                        text: root.scrobbler-busy ? "Connecting…"
-                            : !root.scrobbler-browser ? "Add"
-                            : root.scrobbler-page != "" ? "Done"
-                            : "Continue on " + root.scrobbler-kinds[root.scrobbler-adding].name;
+                        text: root.scrobbler-busy ? L10n.t("Connecting…")
+                            : !root.scrobbler-browser ? L10n.t("Add")
+                            : root.scrobbler-page != "" ? L10n.t("Done")
+                            : L10n.f("Continue on %1$s", root.scrobbler-kinds[root.scrobbler-adding].name);
                         clicked => { root.scrobbler-sign-in(); }
                     }
                 }
@@ -14738,7 +14743,7 @@ export component AppWindow inherits Window {
         }
 
         if root.delete-open: Dialog {
-            title: "Delete “" + root.asked-playlist-name + "”?";
+            title: L10n.f("Delete “%1$s”?", root.asked-playlist-name);
             dismissed => { root.delete-open = false; }
             Text {
                 text: L10n.t("This can’t be undone.");
@@ -14813,7 +14818,7 @@ export component AppWindow inherits Window {
                     clicked => { root.join-open = false; }
                 }
                 Capsule {
-                    text: root.join-busy ? "Joining…" : "Join";
+                    text: root.join-busy ? L10n.t("Joining…") : L10n.t("Join");
                     icon: Icons.community;
                     clicked => {
                         if !root.join-busy {
@@ -14829,14 +14834,14 @@ export component AppWindow inherits Window {
             sheet-width: 440px;
             dismissed => { root.signin-closed(); }
             Text {
-                text: root.signin-user != "" ? root.signin-service : "Sign in to " + root.signin-service;
+                text: root.signin-user != "" ? root.signin-service : L10n.f("Sign in to {name}", root.signin-service);
                 color: Theme.text;
                 font-size: 17px;
                 font-weight: 600;
                 horizontal-alignment: center;
             }
             if root.signin-user != "": Text {
-                text: "Signed in as " + root.signin-user;
+                text: L10n.f("Signed in as {name}", root.signin-user);
                 color: Theme.dim;
                 font-size: 13px;
                 horizontal-alignment: center;
@@ -14991,7 +14996,7 @@ export component AppWindow inherits Window {
                 }
             }
             if root.signin-user == "" && !root.signin-code-step: Text {
-                text: root.signin-busy ? "Finish signing in in the window that opened." : root.signin-ended ? root.signin-service + " signed you out. Sign in again to see your library and likes." : "See your own Home, your library and your likes. Music plays without it too.";
+                text: root.signin-busy ? L10n.t("Finish signing in in the window that opened.") : root.signin-ended ? L10n.f("{name} signed you out. Sign in again to see your library and likes.", root.signin-service) : L10n.t("See your own Home, your library and your likes. Music plays without it too.");
                 color: Theme.dim;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -15000,7 +15005,7 @@ export component AppWindow inherits Window {
             if root.signin-user == "" && !root.signin-code-step: HorizontalLayout {
                 alignment: center;
                 Capsule {
-                    text: root.signin-busy ? "Signing in…" : root.signin-code-first ? root.signin-code-words.with-code : "Sign in";
+                    text: root.signin-busy ? L10n.t("Signing in…") : root.signin-code-first ? root.signin-code-words.with-code : L10n.t("Sign in");
                     icon: Icons.user;
                     clicked => {
                         if root.signin-code-first {
@@ -15313,7 +15318,7 @@ export component AppWindow inherits Window {
                     clicked => { root.pairing-open = false; }
                 }
                 Capsule {
-                    text: root.pair-busy ? "Pairing…" : "Pair";
+                    text: root.pair-busy ? L10n.t("Pairing…") : L10n.t("Pair");
                     icon: Icons.smartphone-device;
                     clicked => {
                         if !root.pair-busy {
@@ -15326,7 +15331,7 @@ export component AppWindow inherits Window {
 
         // Forgetting one paired device, asked first.
         if root.forget-open: Dialog {
-            title: "Forget " + root.forgetting.name + "?";
+            title: L10n.f("Forget {name}?", root.forgetting.name);
             dismissed => { root.forget-open = false; }
             Text {
                 text: L10n.t("It stops controlling this computer, and this computer it. Pair again to undo.");

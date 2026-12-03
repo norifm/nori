@@ -1325,7 +1325,7 @@ fn the_account_sheet_signs_in_with_a_code() {
     assert!(matches!(a.cmds.pop(), Some(Cmd::CopyLink(url)) if url == "https://a.example/activate/AB12"));
     key(&mut a, KeyCode::Char('o'));
     assert!(matches!(a.cmds.pop(), Some(Cmd::OpenSignInLink(url)) if url == "https://a.example/activate/AB12"));
-    a.handle(Msg::Note { text: crate::text::BROWSER_UNAVAILABLE.into(), error: true });
+    a.handle(Msg::Note { text: crate::text::browser_unavailable().into(), error: true });
     let failed = draw(&mut a, 100, 30);
     assert!(failed.contains("Couldn’t open the browser") && failed.contains("l copy link") && a.checks_code(), "{failed}");
     a.handle(Msg::CodeStep { code: 1, event: SignInEvent::CodeExpired });
@@ -1873,7 +1873,7 @@ fn devices_panel() {
     let mut a = app();
     key(&mut a, KeyCode::Char('C'));
     assert!(!a.full, "nothing to show while remote control and jams are off");
-    assert!(a.note.as_ref().is_some_and(|n| n.0 == crate::text::REMOTE_OFF));
+    assert!(a.note.as_ref().is_some_and(|n| n.0 == crate::text::remote_off()));
     key(&mut a, KeyCode::Char('F'));
     assert!(!draw(&mut a, 160, 30).lines().next().unwrap().contains("Devices"), "no tab either");
     key(&mut a, KeyCode::Esc);
@@ -1989,10 +1989,10 @@ fn jam_header_and_requests_in_the_queue() {
     assert!(!s.contains("⏎ add · d no"), "the keys only on the request chosen:\n{s}");
     // The note is whole under the provider's song and wraps in a narrower panel.
     let under = |s: &str, n: usize| s.lines().skip_while(|l| !l.contains("Wish · asked")).skip(1).take(n).map(str::trim).collect::<Vec<_>>().join(" ");
-    assert_eq!(under(&s, 1), crate::text::JAM_DOWNLOADS, "{s}");
-    assert_eq!(s.matches(crate::text::JAM_DOWNLOADS).count(), 1, "only under the provider's song:\n{s}");
+    assert_eq!(under(&s, 1), crate::text::jam_downloads(), "{s}");
+    assert_eq!(s.matches(crate::text::jam_downloads()).count(), 1, "only under the provider's song:\n{s}");
     let narrow = draw(&mut a, 36, 40);
-    assert_eq!(under(&narrow, 2), crate::text::JAM_DOWNLOADS, "wrapped:\n{narrow}");
+    assert_eq!(under(&narrow, 2), crate::text::jam_downloads(), "wrapped:\n{narrow}");
     assert!(row("Song 2").contains("Song 2 · Gus  Artist") && !row("Song 3").contains("· Gus"), "who asked for it:\n{s}");
     assert!(s.contains("End the jam") && s.contains("Jam · 2 listening"), "{s}");
 
@@ -2036,10 +2036,10 @@ fn a_jam_starts_around_the_song_picked() {
     key(&mut a, KeyCode::Down);
     a.cmds.clear();
     key(&mut a, KeyCode::Char('i'));
-    assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == crate::text::JAMS_OFF), "jams off");
+    assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == crate::text::jams_off()), "jams off");
     a.devices = crate::app::Devices { on: true, jam_start: Some(nori_core::remote::JamStart::Unsupported), ..Default::default() };
     key(&mut a, KeyCode::Char('i'));
-    assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == crate::text::JAM_UNSUPPORTED), "no relay");
+    assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == crate::text::jam_unsupported()), "no relay");
 
     a.devices = crate::app::Devices { on: true, jam_start: Some(nori_core::remote::JamStart::Offered), ..Default::default() };
     key(&mut a, KeyCode::Char('i'));
@@ -2101,7 +2101,7 @@ fn the_invite_code_scans_from_the_screen() {
 
     // Too small a window: the link alone, and why.
     let s = draw(&mut a, 60, 20);
-    assert!(s.contains(crate::text::INVITE_ROOM) && !s.contains('▀'), "{s}");
+    assert!(s.contains(crate::text::invite_room()) && !s.contains('▀'), "{s}");
 }
 
 /// A jam Desk hosts and this terminal is a guest in, as Gus: Dee listens too, and each asked for a song.
@@ -2141,18 +2141,18 @@ fn joining_a_jam_with_its_invite_link() {
     key(&mut a, KeyCode::Enter);
     let s = draw(&mut a, 120, 30);
     dump("join", &s);
-    assert!(s.contains(crate::text::JOIN_HOW) && s.contains("hello▏") && s.contains("That is not a jam invite"), "{s}");
+    assert!(s.contains(crate::text::join_how()) && s.contains("hello▏") && s.contains("That is not a jam invite"), "{s}");
     assert!(a.cmds.is_empty());
     a.handle(Msg::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)));
     a.handle(Msg::Paste(link.into()));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds, [Cmd::JoinJam(link.into())]);
-    assert!(draw(&mut a, 120, 30).contains(crate::text::JOINING));
+    assert!(draw(&mut a, 120, 30).contains(crate::text::joining()));
     key(&mut a, KeyCode::Char('x'));
     assert!(matches!(&a.overlay, Some(Overlay::Join { text, .. }) if text == link), "no typing while it joins");
     a.handle(Msg::Joined(Err(crate::text::jam_join_failed(&nori_host::JoinError::Failed(nori_core::remote::JamError::Request { error: nori_core::transport::NetError::Http { status: 404 } })))));
     let s = draw(&mut a, 120, 30);
-    assert!(s.contains("The host could not find the jam.") && s.contains("fresh link.") && !s.contains(crate::text::JOINING), "{s}");
+    assert!(s.contains("The host could not find the jam.") && s.contains("fresh link.") && !s.contains(crate::text::joining()), "{s}");
     key(&mut a, KeyCode::Esc);
     assert!(a.overlay.is_none());
 
@@ -2166,7 +2166,7 @@ fn joining_a_jam_with_its_invite_link() {
     // And from the settings, under Other devices.
     a.go(View::Settings);
     let pages = a.settings.pages(&a.prefs.clone()).to_vec();
-    let at = SettingsView::lines(&pages).iter().position(|l| matches!(l, Line::Row(Row::Button { title, .. }) if title == crate::text::JAM_JOIN)).expect("the button");
+    let at = SettingsView::lines(&pages).iter().position(|l| matches!(l, Line::Row(Row::Button { title, .. }) if title == crate::text::jam_join())).expect("the button");
     while a.settings.row.at < at {
         key(&mut a, KeyCode::Down);
     }
@@ -2221,7 +2221,7 @@ fn a_guests_controls_go_by_its_role() {
         playing: false, paused_here: true });
     let s = draw(&mut a, 160, 30);
     dump("guest-paused-here", &s);
-    assert!(s.contains(" ▶ ") && s.contains(crate::text::JAM_PAUSED_HERE), "play, and paused here:\n{s}");
+    assert!(s.contains(" ▶ ") && s.contains(crate::text::jam_paused_here()), "play, and paused here:\n{s}");
     a.full = true;
     let s = draw(&mut a, 160, 30);
     assert!(!s.contains('⏮') && !s.contains("Shuffle"), "play only:\n{s}");
@@ -3545,7 +3545,7 @@ fn the_first_screen_opens_the_plugins() {
     assert_eq!(a.view, View::Login);
     with_profile(&mut a);
     let s = draw(&mut a, 100, 40);
-    assert!(s.contains("Plugins ›") && s.contains("p plugins") && !s.contains(crate::text::WELCOME_TITLE), "adding another profile chooses plainly:\n{s}");
+    assert!(s.contains("Plugins ›") && s.contains("p plugins") && !s.contains(crate::text::welcome_title()), "adding another profile chooses plainly:\n{s}");
     let r = hit_rect(&a, Hit::Button(Button::LoginPlugins));
     a.handle(Msg::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: r.x, row: r.y, modifiers: KeyModifiers::NONE }, moment()));
     assert_eq!(a.view, View::Settings);
@@ -3753,6 +3753,63 @@ fn pages_are_read_again_once_the_index_fills() {
     assert!(a.cmds.iter().any(|c| matches!(c, Cmd::Load(Req::Albums { .. }))), "{:?}", a.cmds);
 }
 
+/// The list open when the index fills is read again in place: what it shows, its cursor and its `/`
+/// filter stay until the newer answer replaces the rows.
+#[test]
+fn the_open_list_keeps_its_place_when_the_index_fills() {
+    let mut a = app();
+    a.go(View::Artists);
+    let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), ..Default::default() };
+    let mut artists = vec![artist("1", "Alpha Waves"), artist("2", "Kestrel"), artist("3", "Wave Rider")];
+    a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(artists.clone()))));
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "wave");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Down);
+    let at = a.library.artists_sel.at;
+    a.cmds.clear();
+    a.handle(Msg::Indexed("Offline index: 4 songs, 2 albums, 4 artists".into()));
+    assert!(a.cmds.contains(&Cmd::Load(Req::Artists)), "read again: {:?}", a.cmds);
+    let s = draw(&mut a, 120, 36);
+    assert!(s.contains("Wave Rider") && !s.contains("Kestrel"), "still shown, filtered:\n{s}");
+    assert_eq!((a.library.artists_filter.text.as_str(), a.library.artists_sel.at), ("wave", at));
+    // The index found one more, shown through the same filter.
+    artists.push(artist("4", "Waveform"));
+    a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(artists))));
+    let s = draw(&mut a, 120, 36);
+    assert!(s.contains("Waveform") && !s.contains("Kestrel"), "{s}");
+    assert_eq!((a.library.artists_filter.text.as_str(), a.library.artists_sel.at), ("wave", at), "the answer keeps the place");
+}
+
+/// A list scrolled past its first page, read again once the index fills, keeps its rows and its cursor
+/// while each page comes back, the pages it had read asked for in turn.
+#[test]
+fn a_list_read_past_its_first_page_keeps_its_place_when_the_index_fills() {
+    let mut a = app();
+    a.go(View::Songs);
+    let at = |offset| match songs_req() {
+        Req::Songs { sort, starred, filter, .. } => Req::Songs { sort, starred, filter, offset },
+        _ => unreachable!(),
+    };
+    let page = |from: u32, name: &str| (from..from + 100).map(|i| song(&i.to_string(), &format!("{name} {i}"), 100)).collect::<Vec<_>>();
+    a.handle(Msg::Data(at(0), Ok(Data::Songs(page(0, "Old"), false))));
+    key(&mut a, KeyCode::End);
+    assert!(a.cmds.contains(&Cmd::Load(at(100))), "the second page, near the end: {:?}", a.cmds);
+    a.handle(Msg::Data(at(100), Ok(Data::Songs(page(100, "Old"), false))));
+    a.library.songs_sel.at = 150;
+    a.cmds.clear();
+    a.handle(Msg::Indexed("Offline index: 200 songs".into()));
+    assert!(a.cmds.contains(&Cmd::Load(at(0))), "{:?}", a.cmds);
+    a.cmds.clear();
+    a.handle(Msg::Data(at(0), Ok(Data::Songs(page(0, "New"), false))));
+    let titles = |a: &App| a.library.songs.ready().map(|v| v.iter().map(|s| s.title.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!((titles(&a).len(), a.library.songs_sel.at), (200, 150), "the rows after the first page stay");
+    assert!(a.cmds.contains(&Cmd::Load(at(100))), "the page the cursor is on, read again now: {:?}", a.cmds);
+    a.handle(Msg::Data(at(100), Ok(Data::Songs(page(100, "New"), false))));
+    assert_eq!(titles(&a)[a.library.songs_sel.at], "New 150");
+    assert_eq!(titles(&a).len(), 200);
+}
+
 /// An API key takes the place of the user and password: their lines go while one is typed.
 #[test]
 fn an_api_key_stands_in_for_the_user_and_password() {
@@ -3782,7 +3839,7 @@ fn nothing_to_ask_adds_at_once() {
     use nori_core::providers::flow::{AddFlow, AddPage, AddSend};
     a.login.flow = AddFlow { page: AddPage::Adding { kind: kind.clone() }, send: AddSend::Sending { added: Some(nori_core::providers::AfterAdding::Remind) } };
     let s = draw(&mut a, 100, 40);
-    assert!(s.contains(crate::text::WELCOME_TITLE) && !s.contains("Connect"), "no lone button:\n{s}");
+    assert!(s.contains(crate::text::welcome_title()) && !s.contains("Connect"), "no lone button:\n{s}");
     a.handle(Msg::LoggedIn(Err("no way".into())));
     let s = draw(&mut a, 100, 40);
     assert!(s.contains("no way") && !a.login_choosing(), "its page, with why:\n{s}");
@@ -3924,7 +3981,7 @@ fn choosing_an_offer_installs_or_turns_it_on() {
 
 #[test]
 fn a_backup_asks_for_its_file_then_its_password() {
-    for (restore, title) in [(false, crate::text::BACK_UP), (true, crate::text::RESTORE)] {
+    for (restore, title) in [(false, crate::text::back_up()), (true, crate::text::restore())] {
         let mut a = plugins_app(Vec::new(), vec![official()], Default::default());
         select_row(&mut a, |r| matches!(r, Row::Action { title: t, .. } if t == title));
         key(&mut a, KeyCode::Enter);
@@ -4201,9 +4258,9 @@ fn paired_devices_are_listed_picked_forgotten_and_paired_with_a_reason_when_not(
     let s = draw(&mut a, 120, 30);
     dump("paired", &s);
     let row = |name: &str| s.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name} missing:\n{s}")).to_string();
-    assert!(row(crate::text::PAIRED_TITLE).trim() == crate::text::PAIRED_TITLE, "{s}");
+    assert!(row(crate::text::paired_title()).trim() == crate::text::paired_title(), "{s}");
     assert!(row("Desk").contains("computer · nearby") && row("Pixel").contains("phone · not nearby · seen 3 days ago"), "{s}");
-    assert!(row(crate::text::PAIR_DEVICE).contains(crate::text::PAIR_DEVICE), "{s}");
+    assert!(row(crate::text::pair_device()).contains(crate::text::pair_device()), "{s}");
 
     // Enter on a paired device that answers picks it, as on a device above; on one that does not, says so.
     let to = |a: &mut crate::app::App, row| {
@@ -4243,10 +4300,10 @@ fn paired_devices_are_listed_picked_forgotten_and_paired_with_a_reason_when_not(
     a.handle(Msg::Paste(code.clone()));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Pair(code.clone())));
-    assert!(draw(&mut a, 120, 40).contains(crate::text::PAIRING));
+    assert!(draw(&mut a, 120, 40).contains(crate::text::pairing()));
     a.handle(Msg::Paired(Err(crate::text::pair_failed(PairError::Unreachable, Some("Desk")))));
     let s = draw(&mut a, 120, 40);
-    assert!(s.contains("Can't reach Desk") && !s.contains(crate::text::PAIRING), "{s}");
+    assert!(s.contains("Can't reach Desk") && !s.contains(crate::text::pairing()), "{s}");
     key(&mut a, KeyCode::Enter);
     a.handle(Msg::Paired(Ok("Desk".into())));
     assert!(a.overlay.is_none() && a.note.as_ref().is_some_and(|n| n.0 == "Paired with Desk"));
@@ -4330,7 +4387,7 @@ fn support_types_other_picks_a_currency_and_gives_in_the_browser() {
     assert!(matches!(a.overlay, Some(Overlay::Thanks { season: nori_look::theme::Season::Autumn })));
     let s = draw(&mut a, 90, 50);
     dump("support-thanks", &s);
-    assert!(s.contains(crate::text::SUPPORT_THANKS));
+    assert!(s.contains(crate::text::support_thanks()));
     key(&mut a, KeyCode::Esc);
     assert!(a.overlay.is_none());
     a.handle(Msg::SupportRefreshed);
@@ -4375,7 +4432,7 @@ fn the_welcome_picks_where_the_music_is() {
         let p = StoredPrefs { theme: mode, ..a.prefs.clone() };
         a.prefs_changed(p.clone(), p);
         let s = draw(&mut a, 90, 30);
-        assert!(s.contains(crate::text::WELCOME_TITLE) && s.contains("WHERE'S YOUR MUSIC?") && s.contains(crate::text::RESTORE) && !s.contains("秋"), "{s}");
+        assert!(s.contains(crate::text::welcome_title()) && s.contains("WHERE'S YOUR MUSIC?") && s.contains(crate::text::restore()) && !s.contains("秋"), "{s}");
         let marks = |s: &str| s.lines().filter(|l| l.contains("OpenSubsonic") || l.contains("Test")).map(|l| (l.contains('○'), l.contains('●'))).collect::<Vec<_>>();
         assert_eq!(marks(&s), [(true, false), (true, false)], "nothing picked:\n{s}");
         key(&mut a, KeyCode::Char('c'));
@@ -4402,7 +4459,7 @@ fn the_welcome_picks_where_the_music_is() {
     a.overlay = None;
     a.say("Wrong password", true);
     let s = draw(&mut a, 90, 30);
-    let restore = s.lines().position(|l| l.contains(crate::text::RESTORE)).unwrap();
+    let restore = s.lines().position(|l| l.contains(crate::text::restore())).unwrap();
     assert!(s.lines().nth(restore + 1).is_some_and(|l| l.contains("Wrong password")), "under it:\n{s}");
 }
 
@@ -4445,12 +4502,12 @@ fn several_sources_sign_in_from_a_list() {
     assert_eq!(a.cmds.split_off(0), vec![Cmd::Plugin(crate::app::PluginCmd::InstallPicked(vec![radio.id.clone()]))], "the offer installs, with no sheet");
     let s = draw(&mut a, 90, 30);
     dump("welcome-installing", &s);
-    assert!(s.contains(crate::text::INSTALLING) && s.lines().any(|l| l.contains("Radio") && l.contains("···")), "{s}");
+    assert!(s.contains(crate::text::installing()) && s.lines().any(|l| l.contains("Radio") && l.contains("···")), "{s}");
     a.handle(Msg::PickedInstalled { plugin: radio.id.clone(), on: false });
     assert_eq!(a.welcome.page, WelcomePage::SigningIn);
     let s = draw(&mut a, 90, 30);
     dump("welcome-sign-in", &s);
-    assert!(s.contains(crate::text::WELCOME_SIGN_IN) && s.contains("Couldn't install Radio") && s.matches(crate::text::WELCOME_CONNECT).count() == 2, "{s}");
+    assert!(s.contains(crate::text::welcome_sign_in()) && s.contains("Couldn't install Radio") && s.matches(crate::text::welcome_connect()).count() == 2, "{s}");
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.welcome.page, WelcomePage::SigningIn, "no Continue before a profile is in");
     key(&mut a, KeyCode::Enter);
@@ -4462,7 +4519,7 @@ fn several_sources_sign_in_from_a_list() {
     assert_eq!(a.view, View::Login, "the other sign-ins stay over the app");
     let s = draw(&mut a, 90, 30);
     dump("welcome-signed-in", &s);
-    assert!(s.lines().any(|l| l.contains("OpenSubsonic") && l.contains('✓')) && s.matches(crate::text::WELCOME_CONNECT).count() == 1, "{s}");
+    assert!(s.lines().any(|l| l.contains("OpenSubsonic") && l.contains('✓')) && s.matches(crate::text::welcome_connect()).count() == 1, "{s}");
     key(&mut a, KeyCode::Char('c'));
     assert!(a.setup.is_some() && a.view == View::Home, "the questions");
 }
@@ -4568,7 +4625,7 @@ fn the_look_is_taken_as_it_is_picked() {
         key(&mut a, KeyCode::Char('s'));
         let s = draw(&mut a, 90, 30);
         dump(&format!("setup-look-{name}"), &s);
-        for words in ["Make it yours", "SEASON", "Spring", "Winter", "Follow the calendar", "THEME", "Appearance", "System", "Day", "Night", "Midnight", crate::text::SETUP_START, "‹ Back"] {
+        for words in ["Make it yours", "SEASON", "Spring", "Winter", "Follow the calendar", "THEME", "Appearance", "System", "Day", "Night", "Midnight", crate::text::setup_start(), "‹ Back"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
         assert!(!s.contains("Skip"), "none on the last:\n{s}");
@@ -4717,23 +4774,6 @@ fn artists_filter_as_typed() {
     assert_eq!(a.view, View::Search);
 }
 
-/// The offline index filled reads the artists again, the filter typed kept.
-#[test]
-fn a_filled_index_keeps_the_artists_filter() {
-    let mut a = app();
-    a.go(View::Artists);
-    let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), ..Default::default() };
-    a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(vec![artist("1", "Alpha Waves"), artist("2", "Kestrel")]))));
-    key(&mut a, KeyCode::Char('/'));
-    chars(&mut a, "wave");
-    a.cmds.clear();
-    a.handle(Msg::Indexed("indexed".into()));
-    assert!(a.cmds.contains(&Cmd::Load(Req::Artists)), "{:?}", a.cmds);
-    a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(vec![artist("1", "Alpha Waves"), artist("2", "Kestrel"), artist("3", "Waveform")]))));
-    let s = draw(&mut a, 120, 36);
-    assert!(s.contains("Alpha Waves") && s.contains("Waveform") && !s.contains("Kestrel"), "{s}");
-}
-
 /// A year of listening, as the core counts it.
 fn stats_page(source: nori_core::browse::StatsSource) -> nori_core::browse::StatsPage {
     use nori_core::{ListeningStats, TopEntry, TopSong};
@@ -4802,6 +4842,30 @@ fn history_opens_the_listening_stats() {
     assert!(draw(&mut a, 120, 40).contains("plays on your server account"));
     key(&mut a, KeyCode::Esc);
     assert_eq!(a.view, View::History);
+}
+
+/// `c` clears the queue elsewhere: on History it clears the history only when pressed twice in a row,
+/// the first press saying so; another key in between drops it. The labelled button clears at once.
+#[test]
+fn history_clears_on_a_second_c() {
+    let mut a = app();
+    a.rules.sections.push(nori_core::browse::LibrarySection::History);
+    a.go(View::History);
+    a.handle(Msg::Data(Req::History(None), Ok(Data::History(nori_core::browse::HistoryPage { entries: Vec::new(), next: None }))));
+    let cleared = |a: &App| a.cmds.iter().filter(|c| **c == Cmd::ClearHistory).count();
+    key(&mut a, KeyCode::Char('c'));
+    let s = draw(&mut a, 120, 36);
+    dump("history-clear-asked", &s);
+    assert_eq!(cleared(&a), 0, "one press clears nothing");
+    assert!(s.contains(crate::text::history_clear_again()), "{s}");
+    key(&mut a, KeyCode::Char('j'));
+    assert!(!draw(&mut a, 120, 36).contains(crate::text::history_clear_again()), "another key drops it");
+    key(&mut a, KeyCode::Char('c'));
+    assert_eq!(cleared(&a), 0, "asked again after another key");
+    key(&mut a, KeyCode::Char('c'));
+    assert_eq!(cleared(&a), 1, "the second c in a row clears");
+    a.do_action(crate::keys::Action::ClearHistory);
+    assert_eq!(cleared(&a), 2, "the button clears at once");
 }
 
 #[test]
@@ -4987,4 +5051,138 @@ fn an_unfavorited_song_leaves_favorites() {
     assert!(!a.cmds.contains(&Cmd::Load(Req::Favorites)), "not shown: not read");
     a.go(View::Favorites);
     assert!(a.cmds.contains(&Cmd::Load(Req::Favorites)), "read again when shown");
+}
+
+/// A Spanish user sees no English: every screen and the keys' help, drawn in Spanish, show none of the
+/// catalog's English words that Spanish words differently. The language is the whole app's, so the screens
+/// are drawn in a process of their own ([`screens_in_spanish`]).
+#[test]
+fn every_screen_reads_in_spanish() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["tests::screens_in_spanish", "--exact", "--ignored", "--test-threads=1", "--nocapture"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// English words a screen must not show in Spanish: those the catalog translates to something else.
+fn english_words() -> Vec<(String, String)> {
+    let es: serde_json::Value = serde_json::from_str(include_str!("../../../i18n/es.json")).unwrap();
+    let strings = es["strings"].as_object().unwrap();
+    strings
+        .iter()
+        .filter_map(|(en, v)| Some((en.clone(), v.as_str()?.to_string())))
+        .filter(|(en, es)| en != es && en.chars().filter(|c| c.is_alphabetic()).count() > 2 && !en.contains(['{', '%']))
+        .collect()
+}
+
+/// Every word the Spanish catalog uses, in lower case: a drawn word outside it is a literal no catalog
+/// entry translates.
+fn spanish_words() -> std::collections::HashSet<String> {
+    fn walk(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+        match v {
+            serde_json::Value::String(s) => out.extend(s.split(|c: char| !c.is_alphabetic()).map(str::to_lowercase)),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let es: serde_json::Value = serde_json::from_str(include_str!("../../../i18n/es.json")).unwrap();
+    let mut out = std::collections::HashSet::new();
+    walk(&es, &mut out);
+    out
+}
+
+/// The words on a drawn screen no Spanish entry has: plain-letter words of three letters or more, not one
+/// of `names` (the test's own data, key names, names no language changes), and not the start or the end
+/// of a Spanish word (one the layout cut).
+fn bare_on(screen: &str, spanish: &std::collections::HashSet<String>, names: &[&str]) -> Vec<String> {
+    screen
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| w.len() > 2 && w.chars().all(|c| c.is_ascii_alphabetic()) && !names.contains(w))
+        .filter(|w| {
+            let w = w.to_lowercase();
+            !spanish.iter().any(|s| s.starts_with(&w) || s.ends_with(&w))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// The English left on a drawn screen: a part of a line between wide gaps or `·` that is an English word,
+/// or an English sentence (of three words or more) anywhere.
+fn english_on(screen: &str, words: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in screen.lines() {
+        let line: String = line.chars().map(|c| if matches!(c, '│' | '─' | '╭' | '╮' | '╰' | '╯' | '▏' | '▸' | '▾' | '›' | '‹') { ' ' } else { c }).collect();
+        for part in line.split("  ").flat_map(|p| p.split(" · ")) {
+            let part = part.trim();
+            let part = part.rsplit_once(" (").filter(|(_, n)| n.trim_end_matches(')').parse::<u32>().is_ok()).map_or(part, |(p, _)| p);
+            if words.iter().any(|(en, _)| en == part) {
+                found.push(part.to_string());
+            }
+        }
+        for (en, _) in words.iter().filter(|(en, _)| en.matches(' ').count() >= 2) {
+            if line.contains(en.as_str()) && !found.contains(en) {
+                found.push(en.clone());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "run by every_screen_reads_in_spanish, in a process of its own"]
+fn screens_in_spanish() {
+    crate::i18n_gen::set_language("es");
+    let words = english_words();
+    let spanish = spanish_words();
+    // The test's own data, key names, and names no language changes.
+    let names = ["Kestrel", "Kept", "Ana", "Lux", "Lumen", "Mine", "Theirs", "Someone", "ann", "bob", "pgup", "pgdn", "shift", "space", "delete", "nori"];
+    let mut a = app();
+    a.rules.sections.extend([nori_core::browse::LibrarySection::History, nori_core::browse::LibrarySection::Downloads]);
+    let mut left = Vec::new();
+    let mut look = |a: &mut App, name: &str| {
+        let s = draw(a, 120, 40);
+        dump(&format!("es-{name}"), &s);
+        left.extend(english_on(&s, &words).into_iter().map(|w| format!("{name}: {w}")));
+        left.extend(bare_on(&s, &spanish, &names).into_iter().map(|w| format!("{name}: {w} (in no catalog entry)")));
+    };
+    for view in [View::Home, View::Artists, View::Genres, View::Favorites, View::History, View::Stats, View::Downloads, View::Equalizer, View::Settings, View::Search, View::Support] {
+        a.go(view);
+        look(&mut a, view.name());
+    }
+    a.go(View::Albums);
+    // Names no word of the catalog has.
+    a.handle(Msg::Data(albums_req(), Ok(Data::Albums(vec![album("a1", "Kestrel")]))));
+    look(&mut a, "albums");
+    a.go(View::Songs);
+    a.handle(Msg::Data(songs_req(), Ok(Data::Songs(vec![Song { artist: "Ana Lux".into(), album: "Lumen".into(), ..song("1", "Kept", 100) }], true))));
+    look(&mut a, "songs");
+    a.go(View::Playlists);
+    let playlist = |id: &str, owner: &str| nori_core::Playlist { id: id.into(), name: id.into(), owner: Some(owner.into()), ..Default::default() };
+    a.prefs.servers = vec![nori_core::settings::SavedServer { id: "in-use".into(), user: "ann".into(), ..Default::default() }];
+    a.prefs.active_server_id = "in-use".into();
+    a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(vec![playlist("Mine", "ann"), playlist("Theirs", "bob")]))));
+    look(&mut a, "playlists");
+    a.go(View::History);
+    a.handle(Msg::Data(Req::History(None), Ok(Data::History(nori_core::browse::HistoryPage { entries: Vec::new(), next: None }))));
+    key(&mut a, KeyCode::Char('c'));
+    look(&mut a, "history-clear");
+    a.full = true;
+    for panel in [Panel::Playing, Panel::Queue, Panel::Lyrics] {
+        a.panel = panel;
+        look(&mut a, &format!("{panel:?}"));
+    }
+    a.full = false;
+    key(&mut a, KeyCode::Char('?'));
+    for page in 0..6 {
+        if let Some(Overlay::Help { scroll }) = &mut a.overlay {
+            *scroll = page * 30;
+        }
+        look(&mut a, &format!("help-{page}"));
+    }
+    left.sort();
+    left.dedup();
+    assert!(left.is_empty(), "English on Spanish screens:\n{}", left.join("\n"));
 }

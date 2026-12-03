@@ -1,6 +1,7 @@
 //! The event loop: terminal input, engine events and worker results arrive on one channel; the screen
 //! is drawn only after something arrived or a timer (`App::next_wake`) fired. Idle, it blocks.
 
+use crate::i18n_gen::tr;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 
@@ -669,7 +670,7 @@ impl Runner {
             Msg::Overridden => prefs_changed(app),
             // The plugin installed is shown, and asked to be turned on, from its card.
             Msg::Installed(_) => self.plugin(app, crate::app::PluginCmd::Read),
-            Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::BACKUP_SAVED.into()), r.is_err()),
+            Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::backup_saved().into()), r.is_err()),
             Msg::Restored(Ok(r)) => {
                 let said = crate::text::restored(r);
                 match (&self.session, r.settings.prefs.active_server()) {
@@ -740,7 +741,7 @@ impl Runner {
             }
             // The guest profile opens in place of the user's own, which opens again on leaving.
             Msg::Joined(Ok(pass)) => {
-                let guest = nori_host::jam_joined(&self.root.app.settings, pass.clone(), crate::text::JAM_GUEST);
+                let guest = nori_host::jam_joined(&self.root.app.settings, pass.clone(), crate::text::jam_guest());
                 prefs_changed(app);
                 return self.open(app, guest, None, View::Home);
             }
@@ -939,8 +940,8 @@ impl Runner {
                 self.root.app.settings.keep_app_value(own::DEVICE, name.clone());
                 app.settings.own.device = name.clone();
                 app.settings.invalidate();
-                let said = if name.is_empty() { "the system default".to_string() } else { name };
-                app.say(format!("Output device: {said}, from the next start"), false);
+                let said = if name.is_empty() { tr("the system default").to_string() } else { name };
+                app.say(tr("Output device: {name}, from the next start").replace("{name}", &said), false);
                 return;
             }
             Cmd::Paint(on) => {
@@ -963,7 +964,7 @@ impl Runner {
                     self.art = None;
                     self.tickets.clear();
                 }
-                app.say(if on { "Covers on (from the next song; restart to fetch covers again)" } else { "Covers off" }, false);
+                app.say(if on { tr("Covers on (from the next song; restart to fetch covers again)") } else { tr("Covers off") }, false);
                 return;
             }
             Cmd::OfferSignIn => {
@@ -995,7 +996,7 @@ impl Runner {
                         return;
                     };
                     let tx = self.tx.clone();
-                    let title = format!("Sign in to {}", crate::text::provider_of(&app.settings.own.kinds, kind).name);
+                    let title = crate::text::provider_sign_in(&crate::text::provider_of(&app.settings.own.kinds, kind).name);
                     let proxy = app.prefs.active_server().and_then(|p| p.proxy.clone());
                     let opened = nori_sign_in_window::SignInWindow::open(app.settings.own.kinds.clone(), kind.clone(), title, start, proxy, move |id, result| {
                         let result = result.map(|cookies| cookies.map(|cookies| account.sign_in(cookies)));
@@ -1143,8 +1144,11 @@ impl Runner {
                         app.cmds.push(Cmd::Load(crate::backend::Req::Facts));
                     }
                 } else if let Some(active) = settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == profile) {
-                    let here = app.view;
+                    let (here, row, facts) = (app.view, app.settings.row, std::mem::take(&mut app.settings.facts));
                     self.open(app, active, None, here);
+                    // The page as it was, its cursor on the group, until the group's own facts replace these.
+                    app.settings.row = row;
+                    app.settings.set_facts(facts);
                 }
                 return;
             }
@@ -1360,8 +1364,8 @@ impl Runner {
                     }
                 });
             }
-            Cmd::CopyLink(text) => copy(app, text, crate::text::LINK_COPIED),
-            Cmd::CopyCode(text) => copy(app, text, crate::text::CODE_COPIED),
+            Cmd::CopyLink(text) => copy(app, text, crate::text::link_copied()),
+            Cmd::CopyCode(text) => copy(app, text, crate::text::code_copied()),
             Cmd::CheckUpdate => s.update_check(true),
             Cmd::SupportGive(choice) => {
                 let (client, tx) = (s.account().client().clone(), self.tx.clone());
@@ -1642,19 +1646,40 @@ mod tests {
     }
 
     /// A member added to the group in use joins it in place, the session open as it was, on the page it
-    /// was changed from; Home is asked again once it shows: no page stands on what the group held before.
+    /// was changed from; one taken out opens the group again there, the cursor where it was; Home is asked
+    /// again once it shows: no page stands on what the group held before.
     #[test]
-    fn a_member_added_joins_the_group_where_it_was() {
+    fn a_member_change_keeps_the_group_where_it_was() {
         let dir = nori_testdir::TempDir::new("cli-runner-member");
         let (mut r, mut app, rx) = runner(&dir, vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")]);
+        // The group listed last: a page opened afresh puts its cursor on the first profile.
+        let mut prefs = r.root.app.settings.current().unwrap();
+        prefs.servers.rotate_left(1);
+        r.root.app.settings.put(prefs);
+        prefs_changed(&mut app);
         settings_page(&mut r, &mut app, &rx);
         let session = r.session.as_ref().map(|s| s.id);
+        // The cursor on the group's row, as for its members picker.
+        let pages = app.settings.pages(&app.prefs.clone()).to_vec();
+        let at = crate::settings_view::SettingsView::lines(&pages).iter().position(|l| matches!(l, crate::settings_view::Line::Row(crate::settings_view::Row::Server { id, .. }) if id == "g")).expect("the group's row");
+        app.settings.row.at = at;
         r.carry(&mut app, Cmd::Member { profile: "g".into(), change: MemberChange::Add("b".into()) });
         assert_eq!(r.session.as_ref().map(|s| s.id), session, "the same session, playing on");
         let s = draw(&mut app, 140, 40);
         dump("member-change", &s);
         assert_eq!(app.view, View::Settings, "the page it was changed from:\n{s}");
+        assert_eq!(app.settings.row.at, at, "the cursor where the change was made:\n{s}");
+        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Facts, _)));
+        draw(&mut app, 140, 40);
+        assert_eq!(app.settings.row.at, at, "and once the group's facts are read");
         assert!(r.session.as_ref().unwrap().core.rules_of(&Some("b".into())).is_some(), "the member added is a source of the group open");
+        // A member taken out opens the group again, the page and its cursor as they were.
+        r.carry(&mut app, Cmd::Member { profile: "g".into(), change: MemberChange::Remove("b".into()) });
+        let s = draw(&mut app, 140, 40);
+        assert_eq!((app.view, app.settings.row.at), (View::Settings, at), "after a member taken out:\n{s}");
+        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Facts, _)));
+        draw(&mut app, 140, 40);
+        assert_eq!(app.settings.row.at, at, "and once the group's facts are read again");
         key(&mut app, KeyCode::Char('1'));
         assert!(app.cmds.contains(&Cmd::Load(crate::backend::Req::Home)), "{:?}", app.cmds);
         answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Home, _)));

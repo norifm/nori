@@ -1,8 +1,8 @@
 //! A provider's sign-in page for a desktop client, in a window of its own: the client's own program run
 //! again with `--sign-in`, so a client ships as one binary. The window ([`window`]) writes each page's
 //! address and cookies to stdout; [`SignInWindow`] reads them in the client and hands over the cookies
-//! once the provider says the account is signed in. The page goes through the profile's proxy, without
-//! its login: no web view here takes one.
+//! once the provider says the account is signed in. The page goes through the profile's proxy; a proxy
+//! with a login is refused ([`NoWindow::ProxyUnsupported`]), as no web view here takes one.
 
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
@@ -39,16 +39,17 @@ pub struct SignInWindow(Child);
 pub enum NoWindow {
     /// The provider has no page, or no window can start here.
     Unavailable,
-    /// The profile has a proxy and this system's web view takes none: it signs in by pasting.
+    /// The profile's proxy is one this system's web view can't use (one with a login, or any on macOS):
+    /// it signs in by pasting.
     ProxyUnsupported,
     /// The system's web view has no TLS (WebKitGTK without glib-networking): no https page would open.
     NoTls,
 }
 
-/// Whether a window through a proxy (`proxied`) is refused here: WKWebView takes a proxy from macOS 14
-/// (wry's `mac-proxy`), and nori runs from macOS 11.
-fn refused(proxied: bool) -> Option<NoWindow> {
-    (cfg!(target_os = "macos") && proxied).then_some(NoWindow::ProxyUnsupported)
+/// Whether a window through `proxy` is refused here: no web view takes a proxy's login, and WKWebView
+/// takes a proxy at all only from macOS 14 (wry's `mac-proxy`), while nori runs from macOS 11.
+fn refused(proxy: Option<&SavedProxy>) -> Option<NoWindow> {
+    proxy.is_some_and(|p| p.login.is_some() || cfg!(target_os = "macos")).then_some(NoWindow::ProxyUnsupported)
 }
 
 impl SignInWindow {
@@ -58,7 +59,7 @@ impl SignInWindow {
         kinds: Arc<Kinds>, kind: ServerKind, title: String, start: String, proxy: Option<SavedProxy>,
         done: impl FnOnce(u32, Result<Option<String>, NoWindow>) + Send + 'static,
     ) -> Result<SignInWindow, NoWindow> {
-        if let Some(why) = refused(proxy.is_some()) {
+        if let Some(why) = refused(proxy.as_ref()) {
             return Err(why);
         }
         SignInWindow::start(kinds, kind, title, start, proxy, done).ok_or(NoWindow::Unavailable)
@@ -127,6 +128,7 @@ impl Drop for SignInWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nori_core::proxy::ProxyLogin;
 
     #[test]
     fn a_child_that_exits_before_the_web_view_is_ready_reports_failure() {
@@ -137,11 +139,14 @@ mod tests {
         assert_eq!(read_window(&b"ready\nhttps://a.example\tSID=abc\n"[..], signed_in), Ok(Some("SID=abc".into())));
     }
 
-    /// Only macOS, whose web view takes no proxy here, refuses a window through one; without a proxy no
-    /// system does.
+    /// A proxy with a login is refused everywhere (no web view takes one); one without, only on macOS.
     #[test]
-    fn a_proxy_is_refused_only_where_the_web_view_takes_none() {
-        let proxied = if cfg!(target_os = "macos") { Some(NoWindow::ProxyUnsupported) } else { None };
-        assert_eq!((refused(true), refused(false)), (proxied, None));
+    fn a_proxy_is_refused_where_the_web_view_cannot_use_it() {
+        let proxy = |login: Option<ProxyLogin>| SavedProxy { host: "proxy.example".into(), port: 1080, login };
+        let with_login = proxy(Some(ProxyLogin { user: "u".into(), password: "p".into() }));
+        let bare = if cfg!(target_os = "macos") { Some(NoWindow::ProxyUnsupported) } else { None };
+        assert_eq!(refused(Some(&with_login)), Some(NoWindow::ProxyUnsupported));
+        assert_eq!(refused(Some(&proxy(None))), bare);
+        assert_eq!(refused(None), None);
     }
 }

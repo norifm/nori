@@ -111,12 +111,22 @@ pub fn proxy_error(e: nori_core::proxy::ProxyError) -> &'static str {
         ProxyError::Login => tr("The proxy's login goes in its user and password fields, and a password needs a user."),
     }
 }
-pub const ADVANCED: &str = "Advanced settings";
-pub const ADVANCED_KEYS: &str = "tab next · enter show or hide · esc choose again";
-/// [`ADVANCED_KEYS`] on a saved profile's form.
-pub const ADVANCED_EDIT_KEYS: &str = "tab next · enter show or hide · esc back";
-pub const PROXY: &str = "Proxy";
-pub const PROXY_NONE: &str = "none";
+pub fn advanced() -> &'static str {
+    tr("Advanced settings")
+}
+pub fn advanced_keys() -> &'static str {
+    tr("tab next · enter show or hide · esc choose again")
+}
+/// [`advanced_keys`] on a saved profile's form.
+pub fn advanced_edit_keys() -> &'static str {
+    tr("tab next · enter show or hide · esc back")
+}
+pub fn proxy() -> &'static str {
+    tr("Proxy")
+}
+pub fn proxy_none() -> &'static str {
+    tr("none")
+}
 pub const PROXY_HINT: &str = "host:port";
 
 /// A login field's name on its line.
@@ -171,7 +181,9 @@ pub fn login_keys(what: nori_core::providers::FormField, editing: bool) -> &'sta
 }
 
 /// A client certificate set, on its line.
-pub const CERT_SET: &str = "imported";
+pub fn cert_set() -> &'static str {
+    tr("imported")
+}
 
 /// Why the certificate's popup did not take what was typed.
 pub fn cert_wrong(e: crate::app::CertWrong) -> &'static str {
@@ -186,11 +198,21 @@ pub fn cert_wrong(e: crate::app::CertWrong) -> &'static str {
         crate::app::CertWrong::Refused(CertError::Unsupported) => tr("This certificate is encrypted in a way nori doesn't read."),
     }
 }
-pub const PROXY_KEYS: &str = "tab next field · enter save · esc cancel";
-pub const PROXY_KEYS_SET: &str = "tab next field · enter save · esc cancel · ctrl+d remove";
-pub const PROVIDER_CHOOSE: &str = "Choose a provider";
-pub const CONTINUE_AS_GUEST: &str = "Continue as guest";
-pub const ACCOUNT_KEYS: &str = "enter sign in · g continue as guest · esc choose again";
+pub fn proxy_keys() -> &'static str {
+    tr("tab next field · enter save · esc cancel")
+}
+pub fn proxy_keys_set() -> &'static str {
+    tr("tab next field · enter save · esc cancel · ctrl+d remove")
+}
+pub fn provider_choose() -> &'static str {
+    tr("Choose a provider")
+}
+pub fn continue_as_guest() -> &'static str {
+    tr("Continue as guest")
+}
+pub fn account_keys() -> &'static str {
+    tr("enter sign in · g continue as guest · esc choose again")
+}
 /// The button that adds a provider and opens its sign-in.
 pub fn provider_sign_in(name: &str) -> String {
     tr("Sign in to {name}").replace("{name}", name)
@@ -205,24 +227,44 @@ pub fn provider_about(kind: &ServerKind) -> Option<&'static str> {
     }
 }
 #[cfg(test)]
-pub const WELCOME_TITLE: &str = "Welcome to nori";
-pub const WELCOME_KEYS: &str = "↑ ↓ choose · enter pick · c continue · r restore · q quit";
+pub fn welcome_title() -> &'static str {
+    tr("Welcome to nori")
+}
+pub fn welcome_keys() -> &'static str {
+    tr("↑ ↓ choose · enter pick · c continue · r restore · q quit")
+}
 #[cfg(test)]
-pub const WELCOME_SIGN_IN: &str = "Sign in";
-pub const WELCOME_CONNECT: &str = "Connect";
-pub const WELCOME_SIGN_IN_KEYS: &str = "↑ ↓ choose · enter connect · c continue · esc back";
-pub const INSTALLING: &str = "Installing…";
+pub fn welcome_sign_in() -> &'static str {
+    tr("Sign in")
+}
+pub fn welcome_connect() -> &'static str {
+    tr("Connect")
+}
+pub fn welcome_sign_in_keys() -> &'static str {
+    tr("↑ ↓ choose · enter connect · c continue · esc back")
+}
+pub fn installing() -> &'static str {
+    tr("Installing…")
+}
 
 /// The plugins picked on the welcome that would not install, by name.
 pub fn welcome_refused(names: &[String]) -> String {
     tr("Couldn't install {value}").replace("{value}", &names.join(", "))
 }
-pub const SETUP_BACK: &str = "Back";
-pub const SETUP_SKIP: &str = "Skip";
-pub const SETUP_CONTINUE: &str = "Continue";
+pub fn setup_back() -> &'static str {
+    tr("Back")
+}
+pub fn setup_skip() -> &'static str {
+    tr("Skip")
+}
+pub fn setup_continue() -> &'static str {
+    tr("Continue")
+}
 /// The albums the AutoMix preview plays (the core's `setup_covers` are their sleeves).
 pub const SETUP_ALBUMS: [&str; 4] = ["The Miseducation of Lauryn Hill", "1992 Deluxe", "channel ORANGE", "CASIOPEA"];
-pub const SETUP_START: &str = "Start listening";
+pub fn setup_start() -> &'static str {
+    tr("Start listening")
+}
 
 /// A first-run page's title.
 pub fn setup_step(step: nori_core::setup::SetupStep) -> &'static str {
@@ -256,15 +298,23 @@ pub fn setup_keys(look: bool, back: bool) -> String {
     }
     keys.join(" · ")
 }
-pub const PROVIDER_SAVED_KEYS: &str = "↑ ↓ choose · enter open · tab saved profiles · p plugins · esc back · q quit";
-pub const PLUGINS: &str = "Plugins";
-pub const FROM_A_PLUGIN: &str = "From a plugin";
+pub fn provider_saved_keys() -> &'static str {
+    tr("↑ ↓ choose · enter open · tab saved profiles · p plugins · esc back · q quit")
+}
+pub fn plugins() -> &'static str {
+    tr("Plugins")
+}
+pub fn from_a_plugin() -> &'static str {
+    tr("From a plugin")
+}
 /// The device a speaker is reached through.
 pub fn through(device: &str) -> String {
     tr("through {device}").replace("{device}", device)
 }
 
-pub const PLUGIN_INSTALLED: &str = "Plugin installed";
+pub fn plugin_installed() -> &'static str {
+    tr("Plugin installed")
+}
 /// Why a profile of plugin `name`'s kind doesn't open here.
 pub fn profile_waits(name: &str, wait: nori_core::providers::ProfileWait) -> String {
     use nori_core::providers::ProfileWait as W;
@@ -286,8 +336,12 @@ pub fn category(c: nori_plugins::Category) -> &'static str {
         nori_plugins::Category::Other => tr("More"),
     }
 }
-pub const SIMILAR_ARTISTS: &str = "Similar artists";
-pub const LESS: &str = "Less";
+pub fn similar_artists() -> &'static str {
+    tr("Similar artists")
+}
+pub fn less() -> &'static str {
+    tr("Less")
+}
 /// The pages an artist's about part links to, by their own names.
 pub const LAST_FM: &str = "last.fm";
 pub const MUSICBRAINZ: &str = "MusicBrainz";
@@ -299,8 +353,12 @@ pub fn plugin_stopped(stopped: nori_plugins::Stopped) -> &'static str {
         nori_plugins::Stopped::ThisStart => tr("Off until nori starts again"),
     }
 }
-pub const LOOKING: &str = "Looking…";
-pub const INSTALL: &str = "Install";
+pub fn looking() -> &'static str {
+    tr("Looking…")
+}
+pub fn install() -> &'static str {
+    tr("Install")
+}
 
 /// Plugins updated on their own: each one's name and new version.
 pub fn update_to(version: &str) -> String {
@@ -344,29 +402,63 @@ pub fn plugins_updated(updated: &[(String, String)]) -> String {
     tr("Updated {value}").replace("{value}", &each.join(", "))
 }
 #[cfg(test)]
-pub const BACK_UP: &str = "Back up";
+pub fn back_up() -> &'static str {
+    tr("Back up")
+}
 #[cfg(test)]
-pub const RESTORE: &str = "Restore a backup";
-pub const BACKUP_SAVED: &str = "Backup saved";
-pub const BACKUP_PASSWORD: &str = "The backup's password";
+pub fn restore() -> &'static str {
+    tr("Restore a backup")
+}
+pub fn backup_saved() -> &'static str {
+    tr("Backup saved")
+}
+pub fn backup_password() -> &'static str {
+    tr("The backup's password")
+}
 
 // About's license, as Android's.
-pub const LICENCE_LINE: &str = "AGPL-3.0 license · Copyright (c) 2026 norifm";
+pub fn licence_line() -> &'static str {
+    tr("AGPL-3.0 license · Copyright (c) 2026 norifm")
+}
 // About's credits, by what they are part of.
 
 // The Support page.
-pub const SUPPORT_TITLE: &str = "Support nori";
-pub const SUPPORT_LINE: &str = "nori is and always will be free.";
-pub const SUPPORT_AMOUNT: &str = "Amount";
-pub const SUPPORT_OTHER: &str = "Other";
-pub const SUPPORT_EVERY_MONTH: &str = "Every month";
-pub const SUPPORT_CURRENCY: &str = "Currency";
-pub const SUPPORT_MONTHLY: &str = "Monthly support";
-pub const SUPPORT_CARD: &str = "Card and receipts";
-pub const SUPPORT_STOP: &str = "Stop";
-pub const SUPPORT_KEEP: &str = "Keep going";
-pub const SUPPORT_THANKS: &str = "Thank you";
-pub const SUPPORT_IN_BROWSER: &str = "Finish in your browser, or open this link:";
+pub fn support_title() -> &'static str {
+    tr("Support nori")
+}
+pub fn support_line() -> &'static str {
+    tr("nori is and always will be free.")
+}
+pub fn support_amount() -> &'static str {
+    tr("Amount")
+}
+pub fn support_other() -> &'static str {
+    tr("Other")
+}
+pub fn support_every_month() -> &'static str {
+    tr("Every month")
+}
+pub fn support_currency() -> &'static str {
+    tr("Currency")
+}
+pub fn support_monthly_title() -> &'static str {
+    tr("Monthly support")
+}
+pub fn support_card() -> &'static str {
+    tr("Card and receipts")
+}
+pub fn support_stop() -> &'static str {
+    tr("Stop")
+}
+pub fn support_keep() -> &'static str {
+    tr("Keep going")
+}
+pub fn support_thanks() -> &'static str {
+    tr("Thank you")
+}
+pub fn support_in_browser() -> &'static str {
+    tr("Finish in your browser, or open this link:")
+}
 
 /// The Give button: what `choice` comes to, or that nothing payable is chosen.
 pub fn support_give(choice: &nori_core::support::SupportChoice) -> String {
@@ -447,14 +539,18 @@ pub fn restored(r: &nori_core::backup::Restored) -> String {
 }
 
 pub const REPO_HINT: &str = "user/repo or https://…/index.json";
-pub const TRUST_REPO: &str = "This repo isn't nori's. Its plugins can do what their pages say; add it only if you trust it.";
+pub fn trust_repo() -> &'static str {
+    tr("This repo isn't nori's. Its plugins can do what their pages say; add it only if you trust it.")
+}
 
 /// A question's keys: enter does `yes`.
 pub fn confirm_keys(yes: &str) -> String {
     tr("enter {value} · esc cancel").replace("{value}", &(yes.to_lowercase()).to_string())
 }
 
-pub const REMOVE: &str = "Remove";
+pub fn remove() -> &'static str {
+    tr("Remove")
+}
 
 /// Asks before removing `name`: a plugin, a repo, a profile or a group.
 pub fn remove_asked(name: &str) -> String {
@@ -506,7 +602,9 @@ pub fn from_repo(url: &str, repos: &[nori_plugins::Repo]) -> String {
         None => tr("From nori's own repo, which keeps it up to date.").into(),
     }
 }
-pub const INSTALLED_ON: &str = "It turns on once installed.";
+pub fn installed_on() -> &'static str {
+    tr("It turns on once installed.")
+}
 
 /// What a plugin is, from the extension points it fills and whether it overrides nori's values.
 pub fn plugin_is(points: &[String], overrides: bool) -> String {
@@ -624,7 +722,9 @@ pub fn plugin_refused(r: &nori_plugins::Refusal) -> String {
     }
 }
 
-pub const UNSIGNED: &str = "Unsigned";
+pub fn unsigned() -> &'static str {
+    tr("Unsigned")
+}
 
 /// What repairing the app's damaged data did, said from the start until the user closes it.
 pub fn repaired(repair: &nori_core::db::repair::Repair) -> String {
@@ -1101,7 +1201,9 @@ pub fn eq_bypass(why: EqBypass) -> &'static str {
     }
 }
 
-pub const ANALYZE: &str = "Analyze";
+pub fn analyze() -> &'static str {
+    tr("Analyze")
+}
 
 /// The question when downloaded songs are offered an analysis: its title, and its lines.
 pub fn analysis_offer(o: &nori_core::automix::AnalysisOffer) -> (String, Vec<String>) {
@@ -1147,7 +1249,9 @@ pub fn playback_error(kind: nori_core::model::PlaybackError) -> &'static str {
     }
 }
 
-pub const LOADING_PLAYLISTS: &str = "Loading playlists…";
+pub fn loading_playlists() -> &'static str {
+    tr("Loading playlists…")
+}
 
 pub fn playlist_load_failed(e: &NetError) -> String {
     let why = match e {
@@ -1192,7 +1296,9 @@ pub fn download_failure(why: nori_core::transfers::DownloadFailure) -> String {
     }.into()
 }
 
-pub const LYRICS_FAILED: &str = "Could not load lyrics.";
+pub fn lyrics_failed() -> &'static str {
+    tr("Could not load lyrics.")
+}
 
 pub fn update_failed(e: &NetError) -> String {
     let why = match e {
@@ -1272,9 +1378,13 @@ pub fn decade(start: u32) -> String {
     format!("{start}s")
 }
 
-pub const ALL_GENRES: &str = "All genres";
+pub fn all_genres() -> &'static str {
+    tr("All genres")
+}
 
-pub const SEARCH_ALL: &str = "All";
+pub fn search_all() -> &'static str {
+    tr("All")
+}
 
 /// The server search failed; the offline results stay.
 pub fn search_fallback(reason: Option<&str>) -> String {
@@ -1286,7 +1396,7 @@ pub fn search_fallback(reason: Option<&str>) -> String {
 
 // ---- other devices and jams ----
 
-/// The keys the bottom line shows, as (key, what it does), by what has them.
+/// The keys the bottom line shows, as (key, what it does, a word of the catalog), by what has them.
 pub mod hints {
     type Hints = &'static [(&'static str, &'static str)];
     pub const HOME: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("/", "search"), ("1-9", "go"), ("F", "player"), ("?", "keys")];
@@ -1321,35 +1431,85 @@ pub mod hints {
     pub const NOTICE: Hints = &[("esc", "close")];
 }
 
-pub const LISTEN_NOW: &str = "Listen now";
-pub const SHOW_ALL: &str = "Show all";
-pub const PLAY: &str = "Play";
-pub const SHUFFLE: &str = "Shuffle";
-pub const CLEAR: &str = "Clear";
+pub fn listen_now() -> &'static str {
+    tr("Listen now")
+}
+pub fn show_all() -> &'static str {
+    tr("Show all")
+}
+pub fn play() -> &'static str {
+    tr("Play")
+}
+pub fn shuffle() -> &'static str {
+    tr("Shuffle")
+}
+pub fn clear() -> &'static str {
+    tr("Clear")
+}
 /// In the queue's head: the whole queue into a playlist.
-pub const SAVE: &str = "Save";
-pub const UP_NEXT: &str = "Playing next";
-pub const BACK: &str = "Back";
-pub const VOLUME: &str = "Volume";
-pub const NOTHING_PLAYING: &str = "Nothing playing";
+pub fn save() -> &'static str {
+    tr("Save")
+}
+pub fn up_next() -> &'static str {
+    tr("Playing next")
+}
+pub fn back() -> &'static str {
+    tr("Back")
+}
+pub fn volume() -> &'static str {
+    tr("Volume")
+}
+pub fn nothing_playing() -> &'static str {
+    tr("Nothing playing")
+}
 /// Beside a provider's song: playing it makes the server fetch it.
-pub const REMOTE: &str = "remote";
-pub const OFFLINE: &str = "offline";
-pub const UNREACHABLE: &str = "unreachable";
+pub fn remote() -> &'static str {
+    tr("remote")
+}
+pub fn offline() -> &'static str {
+    tr("offline")
+}
+pub fn unreachable() -> &'static str {
+    tr("unreachable")
+}
 
-pub const SORT_BY: &str = "Sort by";
+pub fn sort_by() -> &'static str {
+    tr("Sort by")
+}
 /// Over a list showing only the favorites.
-pub const FAVORITES_ONLY: &str = "Favorites only";
-pub const FILTER_ALBUMS: &str = "Filter albums";
-pub const FILTER_SONGS: &str = "Filter songs";
-pub const FILTER_VALUES: &str = "Filter values";
-pub const CLEAR_FILTERS: &str = "Clear filters";
-pub const ANY: &str = "Any";
-pub const COMPILATIONS: &str = "Compilations";
-pub const NOT_COMPILATIONS: &str = "Not compilations";
-pub const NO_METADATA_FILTERS: &str = "No metadata filters in this library";
-pub const MY_PLAYLISTS: &str = "My playlists";
-pub const SHARED_PLAYLISTS: &str = "Shared playlists";
+pub fn favorites_only() -> &'static str {
+    tr("Favorites only")
+}
+pub fn filter_albums() -> &'static str {
+    tr("Filter albums")
+}
+pub fn filter_songs() -> &'static str {
+    tr("Filter songs")
+}
+pub fn filter_values() -> &'static str {
+    tr("Filter values")
+}
+pub fn clear_filters() -> &'static str {
+    tr("Clear filters")
+}
+pub fn any() -> &'static str {
+    tr("Any")
+}
+pub fn compilations() -> &'static str {
+    tr("Compilations")
+}
+pub fn not_compilations() -> &'static str {
+    tr("Not compilations")
+}
+pub fn no_metadata_filters() -> &'static str {
+    tr("No metadata filters in this library")
+}
+pub fn my_playlists() -> &'static str {
+    tr("My playlists")
+}
+pub fn shared_playlists() -> &'static str {
+    tr("Shared playlists")
+}
 
 /// Active metadata filter labels for display in the list header.
 pub fn filter_chips(f: &nori_core::browse::LibraryFilter) -> Vec<String> {
@@ -1374,9 +1534,15 @@ pub fn filter_chips(f: &nori_core::browse::LibraryFilter) -> Vec<String> {
     }
     out
 }
-pub const FOR_YOU: &str = "For you";
-pub const SAVE_AS_PLAYLIST: &str = "Save as playlist";
-pub const NEW_PLAYLIST: &str = "New playlist";
+pub fn for_you() -> &'static str {
+    tr("For you")
+}
+pub fn save_as_playlist() -> &'static str {
+    tr("Save as playlist")
+}
+pub fn new_playlist() -> &'static str {
+    tr("New playlist")
+}
 
 /// A playlist the picker offers: its name and what it has of the `asked` songs (its song count when none).
 pub fn playlist_choice(c: &nori_core::menus::PlaylistChoice, asked: usize, source_name: impl Fn(&Option<String>) -> String) -> String {
@@ -1393,8 +1559,12 @@ pub fn playlist_choice(c: &nori_core::menus::PlaylistChoice, asked: usize, sourc
     };
     format!("{} · {holds}", c.playlist.name)
 }
-pub const ADD_TO_PLAYLIST: &str = "Add to playlist";
-pub const SLEEP_TIMER: &str = "Sleep timer";
+pub fn add_to_playlist() -> &'static str {
+    tr("Add to playlist")
+}
+pub fn sleep_timer() -> &'static str {
+    tr("Sleep timer")
+}
 
 /// One of the sleep timer's choices: "30 minutes", "End of track", "After 3 songs", or "Off" (all zeros).
 pub fn sleep_choice(c: &nori_core::menus::SleepChoice) -> String {
@@ -1405,7 +1575,9 @@ pub fn sleep_choice(c: &nori_core::menus::SleepChoice) -> String {
         _ => tr("Off").into(),
     }
 }
-pub const MORE: &str = "More";
+pub fn more() -> &'static str {
+    tr("More")
+}
 
 /// Songs added to a playlist: "Added to Road trip".
 pub fn added_to(name: &str) -> String {
@@ -1457,8 +1629,12 @@ pub fn menu_act(a: &crate::menu::MenuAct, missing: usize) -> String {
     }
 }
 
-pub const RENAME_PLAYLIST: &str = "Rename playlist";
-pub const MOVED: &str = "Moved";
+pub fn rename_playlist() -> &'static str {
+    tr("Rename playlist")
+}
+pub fn moved() -> &'static str {
+    tr("Moved")
+}
 
 /// A song taken out of a playlist: "Removed from Road trip".
 pub fn removed_from(name: &str) -> String {
@@ -1505,9 +1681,15 @@ pub fn release_shelf(g: &nori_core::pages::ReleaseGroup) -> String {
         ReleaseKind::Tagged => format!("{}s", g.tag),
     }
 }
-pub const CONTINUE: &str = "Continue";
-pub const RESUME: &str = "Resume";
-pub const CLOSE: &str = "Close";
+pub fn continue_label() -> &'static str {
+    tr("Continue")
+}
+pub fn resume() -> &'static str {
+    tr("Resume")
+}
+pub fn close() -> &'static str {
+    tr("Close")
+}
 
 /// Where the offered queue stands: "Artist · 3 of 12".
 pub fn offer_place(artist: &str, at: u32, of: usize) -> String {
@@ -1556,13 +1738,27 @@ pub fn song_sort(name: &str) -> &'static str {
     }
 }
 
-pub const LISTENING_STATS: &str = "Listening stats";
-pub const CLEAR_HISTORY: &str = "Clear history";
-pub const WHEN_YOU_LISTEN: &str = "When you listen";
-pub const TOP_SONGS: &str = "Top songs";
-pub const TOP_ARTISTS: &str = "Top artists";
-pub const TOP_ALBUMS: &str = "Top albums";
-pub const TOP_GENRES: &str = "Top genres";
+pub fn listening_stats() -> &'static str {
+    tr("Listening stats")
+}
+pub fn clear_history() -> &'static str {
+    tr("Clear history")
+}
+pub fn when_you_listen() -> &'static str {
+    tr("When you listen")
+}
+pub fn top_songs() -> &'static str {
+    tr("Top songs")
+}
+pub fn top_artists() -> &'static str {
+    tr("Top artists")
+}
+pub fn top_albums() -> &'static str {
+    tr("Top albums")
+}
+pub fn top_genres() -> &'static str {
+    tr("Top genres")
+}
 
 /// Whose plays the listening stats count, as their choice names it.
 pub fn stats_source(s: nori_core::browse::StatsSource) -> &'static str {
@@ -1675,29 +1871,63 @@ pub fn output_name(output: &str) -> String {
 pub fn signed_out_again(name: &str) -> String {
     tr("{name} signed you out. Sign in again to see your library and likes.").replace("{name}", name)
 }
-pub const SIGN_IN_WHY: &str = "See your own Home, your library and your likes. Music plays without it too.";
-pub const SIGN_IN_KEYS: &str = "enter sign in · p paste cookies · esc close";
-pub const SIGN_IN_KEYS_ENDED: &str = "enter sign in · p paste cookies · d don't show again · esc close";
-pub const SIGNED_IN_KEYS: &str = "enter sign out · esc close";
-pub const SIGN_IN_CODE_KEYS: &str = "enter get a code · w sign-in window · p paste cookies · esc close";
-pub const SIGN_IN_CODE_KEYS_ENDED: &str = "enter get a code · w sign-in window · p paste cookies · d don't show again · esc close";
-pub const CODE_ASKING: &str = "Getting a code…";
+pub fn sign_in_why() -> &'static str {
+    tr("See your own Home, your library and your likes. Music plays without it too.")
+}
+pub fn sign_in_keys() -> &'static str {
+    tr("enter sign in · p paste cookies · esc close")
+}
+pub fn sign_in_keys_ended() -> &'static str {
+    tr("enter sign in · p paste cookies · d don't show again · esc close")
+}
+pub fn signed_in_keys() -> &'static str {
+    tr("enter sign out · esc close")
+}
+pub fn sign_in_code_keys() -> &'static str {
+    tr("enter get a code · w sign-in window · p paste cookies · esc close")
+}
+pub fn sign_in_code_keys_ended() -> &'static str {
+    tr("enter get a code · w sign-in window · p paste cookies · d don't show again · esc close")
+}
+pub fn code_asking() -> &'static str {
+    tr("Getting a code…")
+}
 /// Where a code is allowed, at the source called `name`.
 pub fn code_how(name: &str) -> String {
     tr("Open this page in a browser where you're signed in to {name}, and allow nori:").replace("{name}", name)
 }
-pub const CODE_WAITING: &str = "Waiting for you to allow it…";
-pub const CODE_EXPIRED: &str = "This code expired.";
-pub const SCROBBLER_LINK_KEYS: &str = "o open in browser · l copy link";
-pub const CODE_KEYS: &str = "o open in browser · l copy link · c copy code · esc close";
-pub const PASTE_LINK_KEYS: &str = "ctrl-o open in browser · ctrl-l copy link";
-pub const LINK_COPIED: &str = "Link copied";
-pub const CODE_COPIED: &str = "Code copied";
+pub fn code_waiting() -> &'static str {
+    tr("Waiting for you to allow it…")
+}
+pub fn code_expired() -> &'static str {
+    tr("This code expired.")
+}
+pub fn scrobbler_link_keys() -> &'static str {
+    tr("o open in browser · l copy link")
+}
+pub fn code_keys() -> &'static str {
+    tr("o open in browser · l copy link · c copy code · esc close")
+}
+pub fn paste_link_keys() -> &'static str {
+    tr("ctrl-o open in browser · ctrl-l copy link")
+}
+pub fn link_copied() -> &'static str {
+    tr("Link copied")
+}
+pub fn code_copied() -> &'static str {
+    tr("Code copied")
+}
 
 #[cfg(test)]
-pub const BROWSER_UNAVAILABLE: &str = "Couldn’t open the browser. Copy the link to open it yourself.";
-pub const CODE_AGAIN_KEYS: &str = "enter get a new code · esc close";
-pub const SIGNING_IN: &str = "Finish signing in in the window that opened.";
+pub fn browser_unavailable() -> &'static str {
+    tr("Couldn’t open the browser. Copy the link to open it yourself.")
+}
+pub fn code_again_keys() -> &'static str {
+    tr("enter get a new code · esc close")
+}
+pub fn signing_in() -> &'static str {
+    tr("Finish signing in in the window that opened.")
+}
 /// The numbered steps, one a line, to copy a signed-in browser's request for the paste sign-in, at the service
 /// called `service`.
 pub fn paste_steps(service: &str) -> String {
@@ -1710,7 +1940,9 @@ pub fn paste_steps(service: &str) -> String {
     ];
     steps.iter().enumerate().map(|(n, step)| format!("{}. {step}", n + 1)).collect::<Vec<_>>().join("\n")
 }
-pub const PASTE_KEYS: &str = "enter signs in · esc back";
+pub fn paste_keys() -> &'static str {
+    tr("enter signs in · esc back")
+}
 /// The line pointing at the guide to copying the request, with screenshots, at `url`.
 pub fn paste_guide(url: &str) -> String {
     tr("Guide with screenshots: {url}").replace("{url}", url)
@@ -1720,14 +1952,20 @@ pub fn no_sign_in_window(why: crate::app::NoWindow) -> &'static str {
     match why {
         crate::app::NoWindow::Unavailable => tr("The sign-in window couldn't open here. Paste cookies from a browser instead."),
         #[cfg(feature = "sign-in-window")]
-        crate::app::NoWindow::ProxyUnsupported => tr("On macOS, a profile with a proxy signs in by pasting. Paste cookies from a browser instead."),
+        crate::app::NoWindow::ProxyUnsupported => tr("The sign-in window can’t go through this profile’s proxy. Paste cookies from a browser instead."),
         #[cfg(feature = "sign-in-window")]
         crate::app::NoWindow::NoTls => tr("The sign-in window can’t open secure pages here: install glib-networking. Paste cookies from a browser instead."),
     }
 }
-pub const THIS_COMPUTER: &str = "This computer";
-pub const NOISE_CONTROL: &str = "Noise control";
-pub const DEVICE_SETTINGS: &str = "Device settings";
+pub fn this_computer() -> &'static str {
+    tr("This computer")
+}
+pub fn noise_control() -> &'static str {
+    tr("Noise control")
+}
+pub fn device_settings() -> &'static str {
+    tr("Device settings")
+}
 
 /// Headphones a plugin controls: their name, battery and noise control.
 pub fn headphones_line(d: &nori_plugins::ControlledDevice) -> String {
@@ -1746,7 +1984,9 @@ pub fn asset_state(a: &nori_plugins::AssetLine) -> String {
         AssetState::Failed => tr("Couldn't download").into(),
     }
 }
-pub const REACHES_BLUETOOTH: &str = "Reaches Bluetooth devices.";
+pub fn reaches_bluetooth() -> &'static str {
+    tr("Reaches Bluetooth devices.")
+}
 
 pub fn noise(n: nori_plugins::Noise) -> &'static str {
     use nori_plugins::Noise;
@@ -1770,7 +2010,9 @@ pub fn battery(b: &nori_plugins::Battery) -> String {
     }
     [("L", b.left), ("R", b.right), (tr("Case"), b.case)].iter().filter_map(|(w, v)| v.map(|v| format!("{w} {v}%"))).collect::<Vec<_>>().join(" · ")
 }
-pub const REMOTE_OFF: &str = "Remote control and jams are off: switch them on in Settings, under Other devices";
+pub fn remote_off() -> &'static str {
+    tr("Remote control and jams are off: switch them on in Settings, under Other devices")
+}
 
 /// What a plugin's cast is, beside its device's name.
 pub fn cast_line(c: &nori_plugins::Cast) -> String {
@@ -1825,14 +2067,28 @@ pub fn device_line(d: &RemoteDevice) -> String {
     }
 }
 
-pub const JAM_START: &str = "Start a jam";
-pub const JAM_END: &str = "End the jam";
-pub const JAM_INVITE: &str = "invite";
-pub const JAM_DECIDE: &str = "⏎ add · d no";
+pub fn jam_start() -> &'static str {
+    tr("Start a jam")
+}
+pub fn jam_end() -> &'static str {
+    tr("End the jam")
+}
+pub fn jam_invite() -> &'static str {
+    tr("invite")
+}
+pub fn jam_decide() -> &'static str {
+    tr("⏎ add · d no")
+}
 /// Under a provider's song asked for: accepting it makes the server download it.
-pub const JAM_DOWNLOADS: &str = "Downloaded to your server if accepted";
-pub const JAMS_OFF: &str = "Jams are off: switch them on in Settings, under Other devices";
-pub const JAM_UNSUPPORTED: &str = "Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.";
+pub fn jam_downloads() -> &'static str {
+    tr("Downloaded to your server if accepted")
+}
+pub fn jams_off() -> &'static str {
+    tr("Jams are off: switch them on in Settings, under Other devices")
+}
+pub fn jam_unsupported() -> &'static str {
+    tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.")
+}
 pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     use nori_core::remote::JamError;
     let action = if hosting { tr("start") } else { tr("join") };
@@ -1856,20 +2112,44 @@ pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     };
     message(tr("Could not {action} the jam. {help}"), &[("action", action.to_string()), ("help", help.to_string())])
 }
-pub const INVITE_TITLE: &str = " Invite to the jam · any key closes ";
-pub const INVITE_HOW: &str = "Scan with a phone's camera, or send the link:";
-pub const INVITE_ROOM: &str = "Make the window bigger to show the QR code.";
+pub fn invite_title() -> &'static str {
+    tr(" Invite to the jam · any key closes ")
+}
+pub fn invite_how() -> &'static str {
+    tr("Scan with a phone's camera, or send the link:")
+}
+pub fn invite_room() -> &'static str {
+    tr("Make the window bigger to show the QR code.")
+}
 
 // A guest's.
-pub const JAM_GUEST: &str = "Jam";
-pub const JAM_JOIN: &str = "Join a jam";
-pub const JOIN_TITLE: &str = " Join a jam · enter joins, esc drops ";
-pub const ADD_REPO_TITLE: &str = " Add repo · enter adds, esc drops ";
-pub const JOIN_HOW: &str = "Paste the invite link the host sent you:";
-pub const JOINING: &str = "Joining…";
-pub const NOT_AN_INVITE: &str = "That is not a jam invite. Paste the whole link the host sent you.";
-pub const JAM_LEAVE: &str = "Leave the jam";
-pub const JAM_LEFT: &str = "You left the jam";
+pub fn jam_guest() -> &'static str {
+    tr("Jam")
+}
+pub fn jam_join() -> &'static str {
+    tr("Join a jam")
+}
+pub fn join_title() -> &'static str {
+    tr(" Join a jam · enter joins, esc drops ")
+}
+pub fn add_repo_title() -> &'static str {
+    tr(" Add repo · enter adds, esc drops ")
+}
+pub fn join_how() -> &'static str {
+    tr("Paste the invite link the host sent you:")
+}
+pub fn joining() -> &'static str {
+    tr("Joining…")
+}
+pub fn not_an_invite() -> &'static str {
+    tr("That is not a jam invite. Paste the whole link the host sent you.")
+}
+pub fn jam_leave() -> &'static str {
+    tr("Leave the jam")
+}
+pub fn jam_left() -> &'static str {
+    tr("You left the jam")
+}
 
 /// What to say about a device's AutoEQ curve, with the key that answers it.
 pub fn curve_notice(n: &CurveNotice) -> String {
@@ -1882,16 +2162,30 @@ pub fn curve_notice(n: &CurveNotice) -> String {
 pub fn jam_ended(host: Option<&str>) -> String {
     host.map_or(tr("The jam ended").into(), |h| tr("{h} ended the jam").replace("{h}", h))
 }
-pub const LISTEN_HERE: &str = "Listen here";
-pub const PLAYING_HERE: &str = "Playing here";
-pub const LISTEN_KEYS: &str = "⏎ listen";
-pub const STOP_KEYS: &str = "⏎ stop";
-pub const YOU_ASKED: &str = "You asked for";
+pub fn listen_here() -> &'static str {
+    tr("Listen here")
+}
+pub fn playing_here() -> &'static str {
+    tr("Playing here")
+}
+pub fn listen_keys() -> &'static str {
+    tr("⏎ listen")
+}
+pub fn stop_keys() -> &'static str {
+    tr("⏎ stop")
+}
+pub fn you_asked() -> &'static str {
+    tr("You asked for")
+}
 /// Beside a song a guest asked for, until the host takes it.
-pub const ASKED: &str = "Asked";
+pub fn asked() -> &'static str {
+    tr("Asked")
+}
 
 /// Under a jam guest's player while it paused its own listening: play joins the jam again.
-pub const JAM_PAUSED_HERE: &str = "Paused here · Jam still playing";
+pub fn jam_paused_here() -> &'static str {
+    tr("Paused here · Jam still playing")
+}
 
 /// Why a jam was not joined.
 pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
@@ -1948,9 +2242,15 @@ pub fn jam_asked(from: &str) -> String {
     tr(" · asked by {from}").replace("{from}", from)
 }
 
-pub const JAM_SETTINGS: &str = "Jam settings";
-pub const JAM_SETTINGS_KEY: &str = "s  Jam settings";
-pub const JAM_SETTINGS_BACK: &str = "Esc  Back to invite";
+pub fn jam_settings() -> &'static str {
+    tr("Jam settings")
+}
+pub fn jam_settings_key() -> &'static str {
+    tr("s  Jam settings")
+}
+pub fn jam_settings_back() -> &'static str {
+    tr("Esc  Back to invite")
+}
 
 pub fn room_settings(along: bool, remote_songs: bool) -> [String; 2] {
     let state = |on| if on { tr("on") } else { tr("off") };
@@ -1960,14 +2260,30 @@ pub fn room_settings(along: bool, remote_songs: bool) -> [String; 2] {
     ]
 }
 
-pub const PAIRED_TITLE: &str = "PAIRED DEVICES";
-pub const PAIR_DEVICE: &str = "Pair a device";
-pub const PAIR_TITLE: &str = " Pair a device · enter pairs, esc closes ";
-pub const PAIR_SHOW: &str = "Scan this code with nori on your other device, or paste its pairing link below.";
-pub const PAIR_ROOM: &str = "Make the window bigger to show this computer's code.";
-pub const PAIRING: &str = "Pairing…";
-pub const FORGET: &str = "Forget";
-pub const FORGET_HOW: &str = "It stops controlling this computer, and this computer it. Pair again to undo.";
+pub fn paired_title() -> &'static str {
+    tr("PAIRED DEVICES")
+}
+pub fn pair_device() -> &'static str {
+    tr("Pair a device")
+}
+pub fn pair_title() -> &'static str {
+    tr(" Pair a device · enter pairs, esc closes ")
+}
+pub fn pair_show() -> &'static str {
+    tr("Scan this code with nori on your other device, or paste its pairing link below.")
+}
+pub fn pair_room() -> &'static str {
+    tr("Make the window bigger to show this computer's code.")
+}
+pub fn pairing() -> &'static str {
+    tr("Pairing…")
+}
+pub fn forget() -> &'static str {
+    tr("Forget")
+}
+pub fn forget_how() -> &'static str {
+    tr("It stops controlling this computer, and this computer it. Pair again to undo.")
+}
 
 pub fn forget_title(name: &str) -> String {
     tr("Forget {name}?").replace("{name}", name)
@@ -2008,6 +2324,35 @@ pub fn pair_failed(e: nori_core::remote::PairError, name: Option<&str>) -> Strin
         PairError::TimedOut => tr("{at_start} didn't answer in time.").replace("{at_start}", at_start),
         PairError::Refused => tr("{at_start} turned the code down. Paste the one it shows now.").replace("{at_start}", at_start),
     }
+}
+
+/// An Android string's value filled: its `%1$s` with `value`, its `%%` a percent sign.
+pub fn android_form(template: &str, value: &str) -> String {
+    template.replace("%1$s", value).replace("%%", "%")
+}
+
+/// `n` songs put in the queue: to play next, or at its end (Android's words).
+pub fn queued(next: bool, n: u64) -> String {
+    if next {
+        tr_plural("queued_next", n, "%d song plays next", "%d songs play next")
+    } else {
+        tr_plural("queued_end", n, "%d song added to the queue", "%d songs added to the queue")
+    }
+}
+
+/// `n` songs being downloaded (Android's words).
+pub fn downloading(n: u64) -> String {
+    tr_plural("said_downloading", n, "Downloading %d song", "Downloading %d songs")
+}
+
+/// What the offline index holds once it fills.
+pub fn indexed(t: &nori_core::IngestStats) -> String {
+    message(tr("Offline index: {songs}, {albums}, {artists}"), &[("songs", count(t.songs as u64, "song", "songs")), ("albums", count(t.albums as u64, "album", "albums")), ("artists", count(t.artists as u64, "artist", "artists"))])
+}
+
+/// The first `c` on History: a second clears it.
+pub fn history_clear_again() -> &'static str {
+    tr("Press c again to clear the history")
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use nori_core::settings::{EqMode, StoredPrefs, EQ_RANGES};
 use nori_core::{EqKind, PresetKind};
 use slint::{Model, ModelRc, SharedString, VecModel};
 
+use crate::i18n_gen::tr;
 use crate::{AppWindow, EqBandRow};
 
 /// "+1.5", "−3.0": the core's decibels with a typographic minus.
@@ -16,27 +17,27 @@ pub fn signed(v: f32) -> String {
 
 pub fn preset_name(kind: PresetKind) -> &'static str {
     match kind {
-        PresetKind::Flat => "Flat",
-        PresetKind::BassBoost => "Bass boost",
-        PresetKind::BassCut => "Bass cut",
-        PresetKind::TrebleBoost => "Treble boost",
-        PresetKind::TrebleCut => "Treble cut",
-        PresetKind::VocalBoost => "Vocal boost",
-        PresetKind::Loudness => "Loudness",
-        PresetKind::SmallSpeakers => "Small speakers",
+        PresetKind::Flat => tr("Flat"),
+        PresetKind::BassBoost => tr("Bass boost"),
+        PresetKind::BassCut => tr("Bass cut"),
+        PresetKind::TrebleBoost => tr("Treble boost"),
+        PresetKind::TrebleCut => tr("Treble cut"),
+        PresetKind::VocalBoost => tr("Vocal boost"),
+        PresetKind::Loudness => tr("Loudness"),
+        PresetKind::SmallSpeakers => tr("Small speakers"),
     }
 }
 
 fn kind_name(k: EqKind) -> &'static str {
     match k {
-        EqKind::Peaking => "Peak",
-        EqKind::LowShelf | EqKind::LowShelfSlope => "Low shelf",
-        EqKind::HighShelf | EqKind::HighShelfSlope => "High shelf",
-        EqKind::LowPass => "Low pass",
-        EqKind::HighPass => "High pass",
-        EqKind::BandPass => "Band pass",
-        EqKind::Notch => "Notch",
-        EqKind::AllPass => "All pass",
+        EqKind::Peaking => tr("Peak"),
+        EqKind::LowShelf | EqKind::LowShelfSlope => tr("Low shelf"),
+        EqKind::HighShelf | EqKind::HighShelfSlope => tr("High shelf"),
+        EqKind::LowPass => tr("Low pass"),
+        EqKind::HighPass => tr("High pass"),
+        EqKind::BandPass => tr("Band pass"),
+        EqKind::Notch => tr("Notch"),
+        EqKind::AllPass => tr("All pass"),
     }
 }
 
@@ -161,8 +162,8 @@ pub fn kind_names() -> Vec<SharedString> {
         EqKind::HighShelfSlope,
     ]
     .map(|k| match k {
-        EqKind::LowShelfSlope => "Low shelf (slope)".into(),
-        EqKind::HighShelfSlope => "High shelf (slope)".into(),
+        EqKind::LowShelfSlope => tr("Low shelf (slope)").into(),
+        EqKind::HighShelfSlope => tr("High shelf (slope)").into(),
         k => kind_name(k).into(),
     })
     .to_vec()
@@ -186,17 +187,17 @@ pub fn fill(ui: &AppWindow, p: &StoredPrefs) {
     ui.set_eq_balance(p.balance);
     ui.set_eq_balance_label(
         match (p.balance * 100.0).round() as i32 {
-            0 => "center".to_string(),
-            n if n < 0 => format!("L {}%", -n),
-            n => format!("R {n}%"),
+            0 => tr("center").to_string(),
+            n if n < 0 => crate::words::android_form(tr("L %1$s%%"), &(-n).to_string()),
+            n => crate::words::android_form(tr("R %1$s%%"), &n.to_string()),
         }
         .into(),
     );
     ui.set_eq_mono(p.mono);
     ui.set_eq_limiter(p.limiter);
     ui.set_eq_ceiling(p.limiter_threshold_db);
-    ui.set_eq_ceiling_label(format!("Ceiling {} dB", signed(p.limiter_threshold_db)).into());
-    ui.set_eq_bypass(if p.sound_bypass { "No processing on this output, so nothing here changes the sound. Turn it off in Settings, under Sound." } else { "" }.into());
+    ui.set_eq_ceiling_label(crate::words::android_form(tr("Ceiling %1$s dB"), &signed(p.limiter_threshold_db)).into());
+    ui.set_eq_bypass(nori_core::settings::eq_bypass(p.bit_perfect, p.sound_bypass).map_or("", crate::words::eq_bypass).into());
     let r = EQ_RANGES;
     ui.set_eq_ranges(ModelRc::new(VecModel::from(vec![r.gain.min, r.gain.max, r.preamp.min, r.preamp.max, r.balance.min, r.balance.max, r.limiter.min, r.limiter.max, r.q.min, r.q.max])));
 }

@@ -19,6 +19,7 @@ pub use nori_host::Fetch;
 use nori_look::cover::CoverColours;
 use nori_output_cpal::CpalOutput;
 
+use crate::i18n_gen::tr;
 use crate::words::{net_error, songs};
 use crate::AppWindow;
 
@@ -367,11 +368,11 @@ impl Session {
 /// Why a page has nothing, in words.
 fn page_failed(e: &PageFailed) -> String {
     match e {
-        PageFailed::Nothing => "The server sent nothing for this page".into(),
+        PageFailed::Nothing => tr("The server sent nothing for this page").into(),
         PageFailed::Net(e) => net_error(e),
-        PageFailed::NotDownloaded => "Album is no longer downloaded".into(),
+        PageFailed::NotDownloaded => tr("Album is no longer downloaded").into(),
         PageFailed::Stored(e) => e.to_string(),
-        PageFailed::EmptyMix => "This mix has nothing in it yet".into(),
+        PageFailed::EmptyMix => tr("This mix has nothing in it yet").into(),
     }
 }
 
@@ -392,7 +393,7 @@ fn worded(s: Said) -> Msg {
         Said::Overridden => Msg::Overridden,
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => Msg::Update { version, page },
-            UpdateFound::Latest(latest) => note(format!("You have the latest version ({latest})"), false),
+            UpdateFound::Latest(latest) => note(crate::words::android_form(tr("You have the latest version (%1$s)"), &latest), false),
             UpdateFound::Failed(e) => note(crate::words::update_failed(&e), true),
         },
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
@@ -401,22 +402,22 @@ fn worded(s: Said) -> Msg {
             Msg::Ask { text, action: action.into() }
         }
         Said::Note(n) => match n {
-            Note::Queued { next, songs: n } => note(format!("{}: {}", if next { "Playing next" } else { "Added to the queue" }, songs(n)), false),
-            Note::NothingToPlay => note("Nothing to play".into(), false),
-            Note::SongsFailed(e) => note(format!("Could not load the songs: {}", net_error(&e)), true),
-            Note::NothingToPutBack => note("Nothing to put back".into(), false),
-            Note::Downloading(n) => note(format!("Downloading {}", songs(n)), false),
-            Note::DownloadFailed(e) => note(format!("Could not download the library: {e}"), true),
-            Note::StarFailed(e) => note(format!("Could not change the favorite: {}", net_error(&e)), true),
-            Note::Indexing => note("Filling the offline index…".into(), false),
-            Note::Indexed(t) => Msg::Indexed(format!("Offline index: {} songs", t.songs)),
-            Note::IndexStopped(e) => note(format!("The offline index stopped: {}", net_error(&e)), true),
-            Note::CurveFailed(e) => note(format!("Could not fetch the AutoEQ curve: {}", net_error(&e)), true),
+            Note::Queued { next, songs: n } => note(crate::words::queued(next, n as u64), false),
+            Note::NothingToPlay => note(tr("Nothing to play").into(), false),
+            Note::SongsFailed(e) => note(tr("Could not load the songs: {why}").replace("{why}", &net_error(&e)), true),
+            Note::NothingToPutBack => note(tr("Nothing to put back").into(), false),
+            Note::Downloading(n) => note(crate::words::downloading(n as u64), false),
+            Note::DownloadFailed(e) => note(tr("Could not download the library: {why}").replace("{why}", &e.to_string()), true),
+            Note::StarFailed(e) => note(tr("Could not change the favorite: {why}").replace("{why}", &net_error(&e)), true),
+            Note::Indexing => note(tr("Filling the offline index…").into(), false),
+            Note::Indexed(t) => Msg::Indexed(tr("Offline index: {songs}").replace("{songs}", &songs(t.songs as usize))),
+            Note::IndexStopped(e) => note(tr("The offline index stopped: {why}").replace("{why}", &net_error(&e)), true),
+            Note::CurveFailed(e) => note(tr("Could not fetch the AutoEQ curve: {why}").replace("{why}", &net_error(&e)), true),
             Note::Done(chore) => note(
                 match chore {
-                    Chore::ClearStream => "Cleared the streamed music",
-                    Chore::ClearLyrics => "Cleared the lyrics found online",
-                    _ => "Cleared the covers",
+                    Chore::ClearStream => tr("Cleared the streamed music"),
+                    Chore::ClearLyrics => tr("Cleared the lyrics found online"),
+                    _ => tr("Cleared the covers"),
                 }
                 .into(),
                 false,

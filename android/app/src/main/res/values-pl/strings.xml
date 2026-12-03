@@ -167,7 +167,7 @@
     <string name="settings_section_asked_order">W kolejności zgłoszeń</string>
     <string name="settings_lyrics_sources_note">Teksty z serwera zawsze mają pierwszeństwo. Z pozostałych źródeł wybierane jest najlepsze dopasowanie. Przy remisie decyduje kolejność.</string>
     <string name="settings_lyrics_sources_note_off">Wyłączone, gdy nie wyszukujesz brakujących tekstów w sieci.</string>
-    <string name="settings_service_key">klucz %1$s</string>
+    <string name="settings_service_key">Klucz %1$s</string>
     <string name="settings_betterlyrics_key_ask">Opcjonalnie. Klucz pozwala BetterLyrics znaleźć też teksty spoza zapisanej bazy.</string>
     <string name="settings_key_change">Nowy klucz zastąpi zapisany. Zapisz puste pole, aby go usunąć.</string>
     <string name="settings_add_key">Dodaj klucz</string>

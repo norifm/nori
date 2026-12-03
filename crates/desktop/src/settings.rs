@@ -929,7 +929,7 @@ fn about(updates: Vec<(String, Vec<Row>)>) -> Vec<(String, Vec<Row>)> {
     let nori = vec![fact(&f.title, &f.build, tr("Copy"), COPY_REPORT)];
     let hood = f.parts.iter().map(|(what, line)| fact(what, line, "", "")).collect();
     let open = vec![
-        fact(tr("nori is free software"), words::LICENCE_LINE, "AGPL-3.0", ""),
+        fact(tr("nori is free software"), words::licence_line(), "AGPL-3.0", ""),
         Row { kind: PAGE, name: LICENCES.into(), title: tr("Licenses").into(), detail: tr("The libraries, fonts and data this app is made of, and their terms").into(), enabled: true, ..Default::default() },
     ];
     let mut groups = vec![("nori".to_string(), nori)];
@@ -2219,7 +2219,7 @@ mod tests {
         assert_eq!(rows[3].4, "", "accounts take the plays");
         let alone = shown(&SavedServer { scrobblers: Vec::new(), ..sv }, false);
         assert_eq!(alone.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["", "scrobbler-add"]);
-        assert_eq!(alone[1].4, crate::words::SCROBBLING_HINT, "nothing takes the plays yet");
+        assert_eq!(alone[1].4, crate::words::scrobbling_hint(), "nothing takes the plays yet");
         for part in [ProfilePart::Account, ProfilePart::ServerScrobbles, ProfilePart::Scrobbler("a".into()), ProfilePart::RemoveScrobbler("a".into()), ProfilePart::AddScrobbler, ProfilePart::OpenAddSource, ProfilePart::NewSource] {
             assert_eq!(ProfilePart::of(&part.name()), Some(part.clone()));
         }
@@ -2238,7 +2238,7 @@ mod tests {
         let prefs = StoredPrefs { servers: vec![home.clone(), saved("a"), saved("b"), c.clone()], ..Default::default() };
         let rows: Vec<(String, String, Vec<String>)> = source_rows(&kinds, &plugged, &home, &prefs).iter().map(|r| (r.name.clone(), r.title.clone(), r.options.iter().map(|o| o.1.clone()).collect())).collect();
         let row = |name: &str, title: &str, options: &[&str]| (name.to_string(), title.to_string(), options.iter().map(|o| o.to_string()).collect::<Vec<_>>());
-        assert_eq!(rows, [row("a", "a", &["edit:a", "source-later:a", "source-remove:a"]), row("b", "b", &["edit:b", "source-earlier:b", "source-remove:b"]), row("source-open", words::ADD_MEMBER, &[])]);
+        assert_eq!(rows, [row("a", "a", &["edit:a", "source-later:a", "source-remove:a"]), row("b", "b", &["edit:b", "source-earlier:b", "source-remove:b"]), row("source-open", words::add_member(), &[])]);
         // Under a member, who signs in as its own row on the list says it, as Android's: not its provider's name.
         let local = SavedServer { id: "l".into(), kind: ServerKind::Local, ..Default::default() };
         let mixed = SavedServer { members: vec!["a".into(), "l".into()], ..home.clone() };
@@ -2286,7 +2286,7 @@ mod tests {
     #[test]
     fn the_plugins_tab_without_plugins_offers_to_get_some() {
         let top = plugin_top(&Plugged::default(), false);
-        assert_eq!((top.title.as_str(), top.about.as_str(), top.action.as_str()), ("", words::NO_PLUGINS, words::GET_PLUGINS));
+        assert_eq!((top.title.as_str(), top.about.as_str(), top.action.as_str()), ("", words::no_plugins(), words::get_plugins()));
         assert_eq!(PluginAct::of(&top.action_name), Some(PluginAct::Browser));
         assert!(plugin_list(&Plugged::default(), false).is_empty());
     }
@@ -2297,7 +2297,7 @@ mod tests {
         let mut expected = vec!["Profiles", "Playback", "Sound", "Appearance", "Lyrics", "Library", "Downloads and storage", "Plugins", "About"];
         // A build given the support service's address (the nightly, a release) ends with its tab.
         if nori_core::support::support_service().is_some() {
-            expected.push(words::SUPPORT_TITLE);
+            expected.push(words::support_title());
         }
         assert_eq!(names(false), expected);
         assert!(!names(true).contains(&"Library"), "a jam guest has no library settings to show");
@@ -2310,14 +2310,14 @@ mod tests {
         let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
         let about = groups(&Default::default(), &StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), SettingsPage::About, OCTOBER);
         let titles: Vec<&str> = about.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(titles, ["nori", "Updates", words::UNDER_THE_HOOD, words::OPEN_SOURCE]);
+        assert_eq!(titles, ["nori", "Updates", words::under_the_hood(), words::open_source()]);
         let version = &about[0].1[0];
-        assert_eq!((version.kind, version.title.as_str(), version.button.as_str()), (FACT, concat!("nori ", env!("CARGO_PKG_VERSION")), words::COPY_IT));
+        assert_eq!((version.kind, version.title.as_str(), version.button.as_str()), (FACT, concat!("nori ", env!("CARGO_PKG_VERSION")), words::copy_it()));
         assert!(version.detail.starts_with("Desktop "), "the client and platform under it: {}", version.detail);
         assert_eq!(Act::of(&version.name), Some(Act::CopyReport));
         assert_eq!(about[2].1.len(), 4, "playback, library, AutoMix and the interface");
         let open = &about[3].1;
-        assert_eq!((open[0].title.as_str(), open[0].button.as_str()), (words::FREE_SOFTWARE, "AGPL-3.0"));
+        assert_eq!((open[0].title.as_str(), open[0].button.as_str()), (words::free_software(), "AGPL-3.0"));
         assert_eq!((open[1].kind, Act::of(&open[1].name)), (PAGE, Some(Act::Licences)));
     }
 
@@ -2475,17 +2475,17 @@ mod tests {
             plugin_groups(p, false).into_iter().flat_map(|(_, rows)| rows).filter(|r| r.kind == PLUGIN).map(|r| (r.title, r.button, r.control)).collect()
         };
         let row = |id: &str, button: &str, control: &str| (id.to_string(), button.to_string(), control.to_string());
-        assert_eq!(offered(&p), [row("a.one", words::INSTALLING, ""), row("b.two", words::UPDATE, "")]);
+        assert_eq!(offered(&p), [row("a.one", words::installing(), ""), row("b.two", words::update(), "")]);
         p.stack = vec![PluginPage::Plugin("a.one".into())];
         let top = plugin_top(&p, false);
-        assert_eq!((top.action.as_str(), top.action_name.as_str()), (words::INSTALLING, ""));
+        assert_eq!((top.action.as_str(), top.action_name.as_str()), (words::installing(), ""));
         let versions: Vec<bool> = plugin_groups(&p, false).into_iter().flat_map(|(_, rows)| rows).filter(|r| r.kind == ACTION).map(|r| r.enabled).collect();
         assert_eq!(versions, [false, false]);
 
         p.getting = None;
         assert_eq!(PluginAct::of(&plugin_top(&p, false).action_name), Some(PluginAct::Get(0, 0)));
         p.stack = vec![PluginPage::Browser];
-        assert_eq!(offered(&p), [row("a.one", words::INSTALL, "plugin-get:0:0"), row("b.two", words::UPDATE, "plugin-get:1:0")]);
+        assert_eq!(offered(&p), [row("a.one", words::install(), "plugin-get:0:0"), row("b.two", words::update(), "plugin-get:1:0")]);
     }
 
     /// The list is a line per plugin, whose control is apart from what opening it does, and updates
@@ -2502,7 +2502,7 @@ mod tests {
         };
         let groups = plugin_groups(&p, true);
         let titles: Vec<&str> = groups.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(titles, [words::UPDATES, words::INSTALLED_LIST]);
+        assert_eq!(titles, [words::updates(), words::installed_list()]);
         let update = &groups[0].1;
         assert_eq!(update.len(), 1, "one kept at its version waits for nothing");
         assert_eq!((update[0].line.as_str(), PluginAct::of(&update[0].control)), ("1.0.0 → 2.0.0", Some(PluginAct::Get(0, 0))));
@@ -2522,9 +2522,9 @@ mod tests {
         let crashed = PluginCard { enabled: false, stopped: Some(nori_plugins::Stopped::Crashed), ..plugin_card("a.crashed", Vec::new()) };
         let p = Plugged { cards: vec![crashed], ..Default::default() };
         let row = &plugin_groups(&p, false)[0].1[0];
-        assert_eq!((row.line.as_str(), row.button.as_str(), PluginAct::of(&row.control)), (words::plugin_stopped(nori_plugins::Stopped::Crashed), words::RESTART, Some(PluginAct::TurnOn("a.crashed".into()))));
+        assert_eq!((row.line.as_str(), row.button.as_str(), PluginAct::of(&row.control)), (words::plugin_stopped(nori_plugins::Stopped::Crashed), words::restart(), Some(PluginAct::TurnOn("a.crashed".into()))));
         let head = &plugin_page(&p, "a.crashed")[0].1[0];
-        assert_eq!((head.kind, head.button.as_str(), PluginAct::of(&head.name)), (ACTION, words::RESTART, Some(PluginAct::TurnOn("a.crashed".into()))));
+        assert_eq!((head.kind, head.button.as_str(), PluginAct::of(&head.name)), (ACTION, words::restart(), Some(PluginAct::TurnOn("a.crashed".into()))));
     }
 
     /// The browser searches through the core and shows by name, while a row's Install still names the
@@ -2553,7 +2553,7 @@ mod tests {
         p.query = "z.la".into();
         assert_eq!(lines(&p).len(), 1);
         p.query = "nothing".into();
-        assert_eq!(plugin_groups(&p, false)[0].1[0].title, words::NONE_FOUND);
+        assert_eq!(plugin_groups(&p, false)[0].1[0].title, words::none_found());
         p.repos.truncate(1);
         assert_eq!(slint::Model::row_count(&plugin_top(&p, false).chips), 0, "one repo needs no chips");
     }

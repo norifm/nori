@@ -1,5 +1,6 @@
 //! The session behind the screen (nori-host's), its reports worded as [`Msg`]s, and the screens' reads.
 
+use crate::i18n_gen::tr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -25,7 +26,7 @@ use nori_output_cpal::CpalOutput;
 use ratatui::crossterm::event::{KeyEvent, MouseEvent};
 
 use crate::settings_view::{Facts, Storage};
-use crate::text::{count, net_error};
+use crate::text::net_error;
 
 pub use nori_core::transport::block_on;
 
@@ -292,7 +293,7 @@ pub struct Downloads {
 /// (a server is tried through its second address, then with legacy auth, which the profile then keeps).
 pub fn check_login(root: &Root, draft: SavedServer, how: nori_core::settings::SignIn) -> Result<SavedServer, String> {
     root.log_in(draft, how).map_err(|e| match net_error(&e) {
-        e if e.is_empty() => "the server did not answer".to_string(),
+        e if e.is_empty() => tr("the server did not answer").to_string(),
         e => e,
     })
 }
@@ -510,7 +511,7 @@ impl Session {
         if let Some(r) = self.remote() {
             r.jam_leave();
         }
-        let _ = self.tx.send(Msg::Left(crate::text::JAM_LEFT.into()));
+        let _ = self.tx.send(Msg::Left(crate::text::jam_left().into()));
     }
 }
 
@@ -529,8 +530,8 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Curve(n) => note(crate::text::curve_notice(&n), false),
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
         Said::Update(found) => match found {
-            UpdateFound::Newer { version, page } => note(format!("nori {version} is out: {page}"), false),
-            UpdateFound::Latest(latest) => note(format!("You have the latest version ({latest})"), false),
+            UpdateFound::Newer { version, page } => note(tr("nori {version} is out: {page}").replace("{version}", &version).replace("{page}", &page), false),
+            UpdateFound::Latest(latest) => note(crate::text::android_form(tr("You have the latest version (%1$s)"), &latest), false),
             UpdateFound::Failed(e) => note(crate::text::update_failed(&e), true),
         },
         Said::Engine(e) => Msg::Engine(e),
@@ -538,22 +539,22 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Search(v) => Msg::Search(v),
         Said::Reachable(r) => Msg::Reachable(r.map_err(|e| unreachable(&e))),
         Said::Note(n) => match n {
-            Note::Queued { next, songs } => note(format!("{}: {}", if next { "Playing next" } else { "Added to the queue" }, count(songs as u64, "song", "songs")), false),
-            Note::NothingToPlay => note("Nothing to play".into(), false),
-            Note::SongsFailed(e) => note(format!("Could not load the songs: {}", net_error(&e)), true),
-            Note::NothingToPutBack => note("Nothing to put back".into(), false),
-            Note::Downloading(n) => note(format!("Downloading {}", count(n as u64, "song", "songs")), false),
-            Note::DownloadFailed(e) => note(format!("Could not download: {e}"), true),
-            Note::StarFailed(e) => note(format!("Could not change the favorite: {}", net_error(&e)), true),
-            Note::Indexing => note("Filling the offline index…".into(), false),
-            Note::Indexed(t) => Msg::Indexed(format!("Offline index: {} songs, {} albums, {} artists", t.songs, t.albums, t.artists)),
-            Note::IndexStopped(e) => note(format!("The offline index stopped: {}", net_error(&e)), true),
-            Note::CurveFailed(e) => note(format!("Could not fetch the AutoEQ curve: {}", net_error(&e)), true),
+            Note::Queued { next, songs } => note(crate::text::queued(next, songs as u64), false),
+            Note::NothingToPlay => note(tr("Nothing to play").into(), false),
+            Note::SongsFailed(e) => note(tr("Could not load the songs: {why}").replace("{why}", &net_error(&e)), true),
+            Note::NothingToPutBack => note(tr("Nothing to put back").into(), false),
+            Note::Downloading(n) => note(crate::text::downloading(n as u64), false),
+            Note::DownloadFailed(e) => note(tr("Could not download: {why}").replace("{why}", &e.to_string()), true),
+            Note::StarFailed(e) => note(tr("Could not change the favorite: {why}").replace("{why}", &net_error(&e)), true),
+            Note::Indexing => note(tr("Filling the offline index…").into(), false),
+            Note::Indexed(t) => Msg::Indexed(crate::text::indexed(&t)),
+            Note::IndexStopped(e) => note(tr("The offline index stopped: {why}").replace("{why}", &net_error(&e)), true),
+            Note::CurveFailed(e) => note(tr("Could not fetch the AutoEQ curve: {why}").replace("{why}", &net_error(&e)), true),
             Note::Done(chore) => note(
                 match chore {
-                    Chore::ClearStream => "Cleared the streamed music",
-                    Chore::ClearLyrics => "Cleared the lyrics found online",
-                    _ => "Cleared the covers",
+                    Chore::ClearStream => tr("Cleared the streamed music"),
+                    Chore::ClearLyrics => tr("Cleared the lyrics found online"),
+                    _ => tr("Cleared the covers"),
                 }
                 .into(),
                 false,
@@ -601,21 +602,21 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
 /// Why a page has nothing, in words.
 fn page_failed(e: &PageFailed) -> String {
     match e {
-        PageFailed::Nothing => "The server sent nothing for this page".into(),
+        PageFailed::Nothing => tr("The server sent nothing for this page").into(),
         PageFailed::Net(e) => unreachable(e),
-        PageFailed::NotDownloaded => "Album is no longer downloaded".into(),
+        PageFailed::NotDownloaded => tr("Album is no longer downloaded").into(),
         PageFailed::Stored(e) => e.to_string(),
-        PageFailed::EmptyMix => "This mix has nothing in it yet".into(),
+        PageFailed::EmptyMix => tr("This mix has nothing in it yet").into(),
     }
 }
 
 /// An unreachable server in words.
 fn unreachable(e: &NetError) -> String {
     match net_error(e) {
-        e if e.is_empty() => "The server did not answer".into(),
+        e if e.is_empty() => tr("The server did not answer").into(),
         // Already a full sentence.
         e if e.ends_with(['.', '?']) => e,
-        e => format!("The server did not answer: {e}"),
+        e => tr("The server did not answer: {why}").replace("{why}", &e),
     }
 }
 

@@ -63,6 +63,13 @@ jobs:
               echo windows=false
             fi
           } >> "$GITHUB_OUTPUT"
+  # Every word a client shows has its Spanish and Polish, and the generated tables match the catalog.
+  words:
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/i18n.py check
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'

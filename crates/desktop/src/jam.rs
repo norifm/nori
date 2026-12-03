@@ -41,7 +41,7 @@ pub fn shown(v: &JamView) -> Shown {
             request: p.request.to_string().into(),
             title: p.song.title.as_str().into(),
             line: if v.hosting { words::jam_asked(&p.from_name) } else { words::jam_waiting(&host) }.into(),
-            note: if p.provider && v.hosting { words::JAM_DOWNLOADS.into() } else { Default::default() },
+            note: if p.provider && v.hosting { words::jam_downloads().into() } else { Default::default() },
             art: p.song.cover_art.clone().unwrap_or_default().into(),
         })
         .collect();

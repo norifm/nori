@@ -92,16 +92,16 @@ impl Support {
         let c = &self.choice;
         match self.line(supporter)? {
             Line::Monthly => {
-                use crate::text::{SUPPORT_CARD, SUPPORT_KEEP, SUPPORT_MONTHLY, SUPPORT_STOP};
-                let title = format!("{SUPPORT_MONTHLY} · {}", crate::text::support_monthly(supporter.ends));
-                let then = if supporter.ends.is_some() { (SUPPORT_KEEP, "keep") } else { (SUPPORT_STOP, "stop") };
-                let options = [(SUPPORT_CARD, "card"), then].map(|(words, value)| (words.to_string(), value.to_string())).to_vec();
+                use crate::text::{support_card, support_keep, support_monthly_title, support_stop};
+                let title = format!("{} · {}", support_monthly_title(), crate::text::support_monthly(supporter.ends));
+                let then = if supporter.ends.is_some() { (support_keep(), "keep") } else { (support_stop(), "stop") };
+                let options = [(support_card(), "card"), then].map(|(words, value)| (words.to_string(), value.to_string())).to_vec();
                 Some(Opened::Overlay(Overlay::Picker { title, options, sel: Sel::default(), target: Target::SupportMonthly }))
             }
             Line::Amount => {
                 self.choose(c.currency.code.clone(), c.cadence, SupportPick::Other);
                 let text = self.choice.other.clone();
-                Some(Opened::Overlay(Overlay::Input { title: crate::text::SUPPORT_OTHER.into(), text, secret: false, target: Target::SupportOther }))
+                Some(Opened::Overlay(Overlay::Input { title: crate::text::support_other().into(), text, secret: false, target: Target::SupportOther }))
             }
             Line::EveryMonth => {
                 self.toggle_monthly();
@@ -110,8 +110,8 @@ impl Support {
             Line::Currency => {
                 let all = support_currencies();
                 let at = all.iter().position(|x| x.code == c.currency.code).unwrap_or(0);
-                let options = all.iter().map(|x| (format!("{}  {}", x.code, nori_host::support::currency_name(&x.code)), x.code.clone())).collect();
-                Some(Opened::Overlay(Overlay::Picker { title: crate::text::SUPPORT_CURRENCY.into(), options, sel: Sel::on(at), target: Target::SupportCurrency }))
+                let options = all.iter().map(|x| (format!("{}  {}", x.code, crate::i18n_gen::tr_dyn(nori_host::support::currency_name(&x.code))), x.code.clone())).collect();
+                Some(Opened::Overlay(Overlay::Picker { title: crate::text::support_currency().into(), options, sel: Sel::on(at), target: Target::SupportCurrency }))
             }
             Line::Give => c.amount.map(|_| Opened::Cmds(vec![Cmd::SupportGive(Box::new(c.clone()))])),
         }

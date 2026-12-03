@@ -10,7 +10,7 @@ Reads i18n/<lang>.json and generates:
 Usage:
   python3 tools/i18n.py extract    # refresh i18n/en.json from Android XML + tr()/t() calls
   python3 tools/i18n.py generate   # generate all client artifacts from i18n/*.json
-  python3 tools/i18n.py check      # validate placeholders, plurals, and generated files
+  python3 tools/i18n.py check      # validate placeholders, plurals, every client word translated, generated files
 """
 
 from __future__ import annotations
@@ -42,7 +42,8 @@ ANDROID_XMLS = [
 ]
 
 RUST_TR_RE = re.compile(r'\btr\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
-SLINT_TR_RE = re.compile(r'\bL10n\.t\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
+# `L10n.t("…")`, and `L10n.f("…", value)` for a sentence around one value.
+SLINT_TR_RE = re.compile(r'\bL10n\.[tf]\(\s*"((?:[^"\\]|\\.)*)"\s*[,)]')
 WEB_T_RE = re.compile(r'\btf?\(\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\))')
 SWIFT_L_RE = re.compile(r'\bLF?\(\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\))')
 PLURAL_CALL_RE = re.compile(
@@ -533,6 +534,31 @@ def render_ios_stringsdict(loc: dict) -> str:
     return "\n".join(lines)
 
 
+def client_words() -> dict[str, set[str]]:
+    """Every word each client looks up in the catalog."""
+    android, _, _, _ = parse_android_sources()
+    return {
+        "Android": set(android),
+        "desktop": scan_code_keys(desktop_sources(), RUST_TR_RE) | scan_code_keys(desktop_slint_sources(), SLINT_TR_RE),
+        "terminal": scan_code_keys(cli_sources(), RUST_TR_RE),
+        "web": web_word_literals(),
+        "iPod": scan_code_keys(ios_sources(), SWIFT_L_RE),
+    }
+
+
+def untranslated(lang: str, loc: dict, words: dict[str, set[str]], plurals: set[str], arrays: set[str]) -> list[str]:
+    """A word a client shows that `lang` has no entry for: the client would show it in English."""
+    have = loc.get("strings", {})
+    errors = []
+    for word in sorted(set().union(*words.values())):
+        if any(c.isalpha() for c in word) and word not in have:
+            used = ", ".join(c for c, ws in words.items() if word in ws)
+            errors.append(f"{lang}: no translation of {word!r} ({used}); add it to i18n/{lang}.json")
+    errors += [f"{lang}: no translation of plural {n!r}" for n in sorted(plurals - set(loc.get("plurals", {})))]
+    errors += [f"{lang}: no translation of array {n!r}" for n in sorted(arrays - set(loc.get("arrays", {})))]
+    return errors
+
+
 def build_outputs() -> tuple[dict[Path, str], list[str]]:
     en = load_catalog(I18N_DIR / "en.json")
     _, _, _, android_per_file = parse_android_sources()
@@ -556,11 +582,10 @@ def build_outputs() -> tuple[dict[Path, str], list[str]]:
             if content:
                 outputs[dst_fn(lang)] = content
 
-    # Desktop & CLI generated Rust tables
-    desk_keys = scan_code_keys(desktop_sources(), RUST_TR_RE) | scan_code_keys(desktop_slint_sources(), SLINT_TR_RE)
-    cli_keys = scan_code_keys(cli_sources(), RUST_TR_RE)
-    outputs[ROOT / "crates/desktop/src/i18n_gen.rs"] = render_rust_table(locales, desk_keys or None)
-    outputs[ROOT / "crates/cli/src/i18n_gen.rs"] = render_rust_table(locales, cli_keys or None)
+    # Desktop & CLI generated Rust tables: the whole catalog, as words reach `tr` through constants and
+    # tables too (`tr(name)`), which no scan of `tr("…")` finds.
+    outputs[ROOT / "crates/desktop/src/i18n_gen.rs"] = render_rust_table(locales, None)
+    outputs[ROOT / "crates/cli/src/i18n_gen.rs"] = render_rust_table(locales, None)
 
     # Web lazy locale JSON bundles
     web_keys = web_word_literals()
@@ -591,6 +616,12 @@ def cmd_generate() -> int:
 
 def cmd_check() -> int:
     outputs, errors = build_outputs()
+    _, plurals, arrays, _ = parse_android_sources()
+    plurals = set(plurals) | set(scan_plural_calls(desktop_sources() + cli_sources() + web_sources() + ios_sources()))
+    words = client_words()
+    for p in sorted(I18N_DIR.glob("*.json")):
+        if p.stem != "en":
+            errors.extend(untranslated(p.stem, load_catalog(p), words, plurals, set(arrays)))
     for path, expected in sorted(outputs.items()):
         if not path.exists():
             errors.append(f"missing generated file: {path.relative_to(ROOT)}")
