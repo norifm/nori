@@ -22,6 +22,21 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- Groups play, sign in and jam as the right member, and a group's Home fills like a single profile's
+- Saving a profile or adding a member to a group keeps the profile in use playing
+- Android downloads stay with the profile that saved them, never use another profile's proxy, and go when their profile is removed
+- Upgrading keeps a local profile's favorites, plays and saved queue; one damaged stored entry no longer breaks a page, a list or the upgrade
+- Backups carry the client certificate
+- Spanish and Polish show on every screen, and about 85 wrong Spanish translations say what they mean
+- Covers no longer stay blank after scrolling away and back, and a network timeout no longer hides lyrics for half an hour
+- Playback holds through damaged songs, a queue changed while playing and a full cache
+- Offloaded playback gives a song the server refused once more at its turn, and keeps its place
+- Every player says when it waits for the server, and song menus act on the song they were opened on
+- Plugin installs, decisions and calls hold when something goes wrong
+- The desktop never opens beside an app still holding its data, and remote control holds through sleep and busy moments
+- Playing here what another device played no longer flashes the old song (#90)
+- Album pages keep their colors (#155)
+- The web no longer stalls, and iPod and web profiles open, switch and fail with a reason
 - Search no longer crashes when a newer answer comes in (#200)
 - Closing the Android app while another device plays ends its media card and its control of that device (#208)
 - Windows media controls show the song's cover (#209)
