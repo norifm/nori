@@ -1,14 +1,16 @@
 //! Song preparation and AutoMix analysis: the enabled plugins exporting `preparation` or `automix`
 //! hear the songs as the player reads them (the one decode), on a thread of their own. The player's
 //! tap copies samples into a feed made when the song starts and never waits: what the feed can't take
-//! is dropped, and the plugin is told where the samples it gets start. The thread wakes when a feed is
-//! half full and at the song's end, and sleeps while no song is read. What a plugin makes is kept in
-//! memory for the last few songs: prepared data goes to its sound stage, analysis data to its `refine`.
+//! (it is full, or the thread is taking a block from it) is dropped, and the plugin is told where the
+//! samples it gets start. The thread wakes when a feed is half full and at the song's end, and sleeps
+//! while no song is read. What a plugin makes is kept in memory for the last few songs: prepared data
+//! goes to its sound stage, analysis data to its `refine`.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::Thread;
 
 use nori_model::{ItemKey, Keyed, Song};
 use nori_player::pcm::Format;
@@ -41,6 +43,8 @@ pub type Songs = Arc<dyn Fn(&ItemKey) -> Option<Song> + Send + Sync>;
 /// The plugins that hear songs, and what they made. Made at first need, while one is enabled.
 pub struct Preparation {
     to: Mutex<mpsc::Sender<Job>>,
+    /// The thread that hears the songs, woken by their feeds.
+    hears: Thread,
     prepared: Arc<Mutex<Made>>,
     analysed: Arc<Mutex<Made>>,
     /// The song being heard, told when it is done.
@@ -60,7 +64,10 @@ struct Job {
 /// Samples on their way from the player's tap to the thread.
 struct Feed {
     ring: Mutex<Ring>,
-    ready: Condvar,
+    /// The ring is half full or the song ended: the thread takes what it holds. It waits without the
+    /// ring, so the tap finds it taken only while a block is copied out.
+    ready: AtomicBool,
+    thread: Thread,
     /// No plugin wants the song: the tap copies nothing.
     unwanted: AtomicBool,
 }
@@ -83,9 +90,21 @@ enum End {
 }
 
 impl Feed {
-    fn new(format: Format, from: u64) -> Feed {
+    fn new(format: Format, from: u64, thread: Thread) -> Feed {
         let ring = Ring { samples: vec![0.0; format.rate as usize * format.channels.max(1) * FEED_S], len: 0, at: from, end: None };
-        Feed { ring: Mutex::new(ring), ready: Condvar::new(), unwanted: AtomicBool::new(false) }
+        Feed { ring: Mutex::new(ring), ready: AtomicBool::new(false), thread, unwanted: AtomicBool::new(false) }
+    }
+
+    fn wake(&self) {
+        self.ready.store(true, Ordering::Release);
+        self.thread.unpark();
+    }
+
+    /// Parks the thread until the tap wakes it.
+    fn wait(&self) {
+        while !self.ready.swap(false, Ordering::AcqRel) {
+            std::thread::park();
+        }
     }
 }
 
@@ -114,8 +133,10 @@ impl Tap for FeedTap {
             r.samples[from..from + interleaved.len()].copy_from_slice(interleaved);
             r.len += interleaved.len();
         }
-        if r.len * 2 >= r.samples.len() {
-            self.feed.ready.notify_one();
+        let half = r.len * 2 >= r.samples.len();
+        drop(r);
+        if half {
+            self.feed.wake();
         }
     }
 
@@ -123,7 +144,7 @@ impl Tap for FeedTap {
         if let Ok(mut r) = self.feed.ring.lock() {
             r.end = Some(End::Whole);
         }
-        self.feed.ready.notify_one();
+        self.feed.wake();
     }
 }
 
@@ -132,26 +153,31 @@ impl Drop for FeedTap {
         if let Ok(mut r) = self.feed.ring.lock() {
             r.end.get_or_insert(End::Cut);
         }
-        self.feed.ready.notify_one();
+        self.feed.wake();
     }
 }
 
 impl Preparation {
-    /// Over `hearers`, finding songs with `songs`.
-    pub(crate) fn start(hearers: Vec<Hearer>, songs: Songs) -> Arc<Preparation> {
+    /// Over `hearers`, finding songs with `songs`; None without a thread for it.
+    pub(crate) fn start(hearers: Vec<Hearer>, songs: Songs) -> Option<Arc<Preparation>> {
         let (to, jobs) = mpsc::channel::<Job>();
         let (prepared, analysed, wake): (Arc<Mutex<Made>>, Arc<Mutex<Made>>, Wake) = Default::default();
         let hearing: Arc<(Mutex<Option<ItemKey>>, Condvar)> = Arc::default();
         let (p, a, w, h) = (prepared.clone(), analysed.clone(), wake.clone(), hearing.clone());
-        let _ = std::thread::Builder::new().name("nori-prepare".into()).spawn(move || {
-            for job in jobs {
-                *h.0.lock().expect("not poisoned") = Some(job.song.key());
-                hear(&hearers, job, &p, &a, &w);
-                *h.0.lock().expect("not poisoned") = None;
-                h.1.notify_all();
-            }
-        });
-        Arc::new(Preparation { to: Mutex::new(to), prepared, analysed, hearing, wake, songs })
+        let hears = std::thread::Builder::new()
+            .name("nori-prepare".into())
+            .spawn(move || {
+                for job in jobs {
+                    *h.0.lock().expect("not poisoned") = Some(job.song.key());
+                    hear(&hearers, job, &p, &a, &w);
+                    *h.0.lock().expect("not poisoned") = None;
+                    h.1.notify_all();
+                }
+            })
+            .ok()?
+            .thread()
+            .clone();
+        Some(Arc::new(Preparation { to: Mutex::new(to), hears, prepared, analysed, hearing, wake, songs }))
     }
 
     /// Plugin `plugin`'s AutoMix analysis data for song `id`, if it made any; while the song is still
@@ -197,10 +223,12 @@ fn hear(hearers: &[Hearer], job: Job, prepared: &Mutex<Made>, analysed: &Mutex<M
     let ch = channels as usize;
     let mut block = Vec::new();
     loop {
+        feed.wait();
         let (at, end) = {
             let mut r = feed.ring.lock().expect("not poisoned");
-            while r.len * 2 < r.samples.len() && r.end.is_none() {
-                r = feed.ready.wait(r).expect("not poisoned");
+            // Woken again while it took the last block.
+            if r.len * 2 < r.samples.len() && r.end.is_none() {
+                continue;
             }
             block.clear();
             let len = r.len;
@@ -251,7 +279,7 @@ fn hear(hearers: &[Hearer], job: Job, prepared: &Mutex<Made>, analysed: &Mutex<M
 impl Preparing for Preparation {
     fn tap(&self, id: &ItemKey, format: Format, from: u64) -> Option<Box<dyn Tap>> {
         let song = (self.songs)(id)?;
-        let feed = Arc::new(Feed::new(format, from));
+        let feed = Arc::new(Feed::new(format, from, self.hears.clone()));
         self.to.lock().expect("not poisoned").send(Job { song, format, from, feed: feed.clone() }).ok()?;
         Some(Box::new(FeedTap { feed, next: from, channels: format.channels.max(1) }))
     }

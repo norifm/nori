@@ -362,7 +362,7 @@ impl Plugins {
                 let found = songs.lock().expect("not poisoned").as_ref().and_then(|f| f(id));
                 Some(found.unwrap_or_else(|| nori_model::Song::only_key(id.clone())))
             });
-            *made = Some(prepare::Preparation::start(hearers, find));
+            *made = prepare::Preparation::start(hearers, find);
         }
         made.clone()
     }
