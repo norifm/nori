@@ -55,8 +55,8 @@ jobs:
             else
               echo ipod=false
             fi
-            # The media controls' crate and what it is built from; the host's cover for them, and the covers
-            # its tests read.
+            # The media controls' crate and what it is built from; the host's cover for them and its one-app
+            # lock, and the covers its tests read.
             if [ "$(touches '^crates/(host|covers)/')" = true ] || [ -z "$crates" ] || grep -qE '(^| )nori-mpris( |$)' <<< "$crates"; then
               echo windows=true
             else
@@ -147,7 +147,7 @@ jobs:
           key: windows-media
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo test --locked -j4 -p nori-mpris
-      - run: cargo test --locked -j4 -p nori-host --lib -- remote::tests
+      - run: cargo test --locked -j4 -p nori-host --lib -- remote::tests desktop::instance::tests
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'

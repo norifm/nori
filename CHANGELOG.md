@@ -25,6 +25,7 @@ hand. Versions follow [semantic versioning](https://semver.org).
 - Search no longer crashes when a newer answer comes in (#200)
 - Closing the Android app while another device plays ends its media card and its control of that device (#208)
 - Windows media controls show the song's cover (#209)
+- Starting nori again on a computer shows the running window instead of opening a second one (#210)
 - A jam guest is told who ended the jam
 - The queue no longer crashes when it shrinks while shown
 - The Android player turned on its side shows its cover again and keeps clear of the navigation buttons

@@ -24,6 +24,7 @@ type Renderer = SkiaWGPU30Renderer;
 #[cfg(not(target_os = "linux"))]
 type LayerTexture = (wgpu::Texture, wgpu::TextureView);
 use slint::{LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedString};
+use nori_host::desktop::instance::Ask;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -64,6 +65,8 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 enum Wake {
     Call(Box<dyn FnOnce() + Send>),
     Quit,
+    /// A later launch asked for the window (nori_host::desktop::instance).
+    Show(Ask),
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -407,6 +410,14 @@ impl Compositor {
     #[cfg(target_os = "windows")]
     pub fn on_window(&self, f: impl FnOnce(isize) + 'static) {
         *self.0.on_window.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Shows the window for each later launch's ask, from any thread: un-minimized, raised and focused.
+    pub fn shower(&self) -> impl Fn(Ask) + Send + 'static {
+        let proxy = self.0.proxy.clone();
+        move |ask| {
+            let _ = proxy.send_event(Wake::Show(ask));
+        }
     }
 
     /// Puts `text` on the system clipboard, where it stays after the call.
@@ -885,6 +896,21 @@ impl ApplicationHandler<Wake> for Runner {
         match event {
             Wake::Call(f) => f(),
             Wake::Quit => el.exit(),
+            Wake::Show(ask) => {
+                // Out of the cell: restoring a window may hand events back to this runner before it returns.
+                let window = self.shared.window.borrow().clone();
+                if let Some(w) = window {
+                    w.set_visible(true);
+                    w.set_minimized(false);
+                    w.focus_window();
+                    // Wayland lets no window raise itself: there the system marks it as asking for attention.
+                    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    if matches!(w.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Wayland(_))) {
+                        w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+                    }
+                }
+                ask.answer();
+            }
         }
     }
 

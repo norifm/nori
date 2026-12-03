@@ -16,6 +16,8 @@ use nori_output_cpal::{CpalOutput, Volume};
 use crate::session::{Open, Out, Session};
 use crate::Level;
 
+pub mod instance;
+
 /// A calendar date, and whether the zone it is in lies south of the equator (the seasons turn half a year
 /// later there).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

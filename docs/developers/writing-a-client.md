@@ -68,6 +68,9 @@ adds what the terminal app and the desktop app share:
 - MPRIS on Linux and Now Playing on macOS (`nori-mpris`)
 - mdns-sd, the plugin host, and Bluetooth on Linux and macOS
 - `nori_host::desktop::Root`, which logs in, removes profiles, installs plugins and makes backups
+- `nori_host::desktop::instance`, one desktop app per data folder. The desktop app claims its folder
+  before it opens anything there. A later launch on the same folder asks the running app to show its
+  window over a loopback port, then exits. The terminal app doesn't claim the folder.
 
 ## What the core already does
 

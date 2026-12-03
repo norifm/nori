@@ -24,6 +24,7 @@ mod sung;
 mod words;
 
 use nori_core::settings::SavedServer;
+use nori_host::desktop::instance::Claim;
 
 use nori_desktop_ui::*;
 
@@ -62,7 +63,20 @@ fn main() -> Result<(), String> {
         }
     }
     std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+    // One app per data directory: a later launch shows the running app's window and ends. `held` keeps
+    // the directory until main returns.
+    let held = match nori_host::desktop::instance::claim(&data) {
+        Ok(Claim::Held(held)) => Ok(held),
+        Ok(Claim::Shown) => return Ok(()),
+        Ok(Claim::Unanswered) => return Err(format!("nori is running on {} and did not answer", data.display())),
+        // Quit and started again at once: this launch opens beside the old app's last moments.
+        Ok(Claim::Ending) => Err(std::io::Error::other("the app that holds it is ending")),
+        Err(e) => Err(e),
+    };
     nori_host::keep_log(&data);
+    if let Err(e) = &held {
+        nori_core::alog::info(&format!("desktop: started without the one-app lock: {e}"));
+    }
     let root = std::sync::Arc::new(nori_host::desktop::Root::new(&data));
     let mut prefs = root.open_settings().map_err(|e| format!("the settings: {e}"))?;
     i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
@@ -79,6 +93,9 @@ fn main() -> Result<(), String> {
         nori_host::profile_picked(&root.app.settings, &id);
     }
     let compositor = compositor::install()?;
+    if let Ok(held) = &held {
+        held.serve(compositor.shower());
+    }
     let ui = AppWindow::new().map_err(|e| e.to_string())?;
     // Held for the whole run: the exit hook only has a weak handle.
     let _app = app::start(&ui, root, compositor);
