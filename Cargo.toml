@@ -48,6 +48,39 @@ opt-level = 2
 [profile.dev.package.nori-lyrics]
 opt-level = 2
 
+[profile.dev.package.nori-android]
+opt-level = 2
+
+[profile.dev.package.signalsmith-stretch]
+opt-level = 2
+
+[profile.dev.package.i-slint-core]
+opt-level = 2
+
+[profile.dev.package.i-slint-renderer-skia]
+opt-level = 2
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.harfrust]
+opt-level = 2
+
+[profile.dev.package.parley]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.usvg]
+opt-level = 2
+
 [profile.dev.package.symphonia]
 opt-level = 2
 
@@ -180,6 +213,9 @@ opt-level = 2
 inherits = "dev"
 debug = false
 incremental = false
+
+[profile.android-dev.package.nori-android]
+opt-level = 1
 
 # Local optimized builds (`cargo run --release`): fast code, rebuilt in seconds after an edit.
 [profile.release]
