@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::Thread;
+use std::task::Waker;
 
 use nori_model::{ItemKey, Keyed, Song};
 use nori_player::pcm::Format;
@@ -43,8 +43,8 @@ pub type Songs = Arc<dyn Fn(&ItemKey) -> Option<Song> + Send + Sync>;
 /// The plugins that hear songs, and what they made. Made at first need, while one is enabled.
 pub struct Preparation {
     to: Mutex<mpsc::Sender<Job>>,
-    /// The thread that hears the songs, woken by their feeds.
-    hears: Thread,
+    /// Wakes the thread that hears the songs, for their feeds.
+    hears: Waker,
     prepared: Arc<Mutex<Made>>,
     analysed: Arc<Mutex<Made>>,
     /// The song being heard, told when it is done.
@@ -67,7 +67,7 @@ struct Feed {
     /// The ring is half full or the song ended: the thread takes what it holds. It waits without the
     /// ring, so the tap finds it taken only while a block is copied out.
     ready: AtomicBool,
-    thread: Thread,
+    hears: Waker,
     /// No plugin wants the song: the tap copies nothing.
     unwanted: AtomicBool,
 }
@@ -90,14 +90,16 @@ enum End {
 }
 
 impl Feed {
-    fn new(format: Format, from: u64, thread: Thread) -> Feed {
+    fn new(format: Format, from: u64, hears: Waker) -> Feed {
         let ring = Ring { samples: vec![0.0; format.rate as usize * format.channels.max(1) * FEED_S], len: 0, at: from, end: None };
-        Feed { ring: Mutex::new(ring), ready: AtomicBool::new(false), thread, unwanted: AtomicBool::new(false) }
+        Feed { ring: Mutex::new(ring), ready: AtomicBool::new(false), hears, unwanted: AtomicBool::new(false) }
     }
 
+    /// Wakes the thread once, as the feed becomes ready: it may be waiting for a plugin's answer.
     fn wake(&self) {
-        self.ready.store(true, Ordering::Release);
-        self.thread.unpark();
+        if !self.ready.swap(true, Ordering::AcqRel) {
+            self.hears.wake_by_ref();
+        }
     }
 
     /// Parks the thread until the tap wakes it.
@@ -177,6 +179,7 @@ impl Preparation {
             .ok()?
             .thread()
             .clone();
+        let hears = nori_tasks::unparks(hears);
         Some(Arc::new(Preparation { to: Mutex::new(to), hears, prepared, analysed, hearing, wake, songs }))
     }
 
@@ -290,5 +293,45 @@ impl Preparing for Preparation {
 
     fn on_prepared(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         *self.wake.lock().expect("not poisoned") = Some(wake);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct Count(AtomicUsize);
+
+    impl std::task::Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_feed_wakes_its_thread_once_each_time_it_becomes_ready() {
+        let woken = Arc::new(Count(AtomicUsize::new(0)));
+        let format = Format { rate: 10, channels: 1, encoding: nori_player::pcm::Encoding::Float };
+        let feed = Arc::new(Feed::new(format, 0, Waker::from(woken.clone())));
+        let mut tap = FeedTap { feed: feed.clone(), next: 0, channels: 1 };
+        let woke = || woken.0.load(Ordering::Relaxed);
+        // 80 samples hold; ready at 40, then full, then each buffer refused.
+        for _ in 0..30 {
+            tap.samples(&[0.5; 10]);
+        }
+        assert_eq!(woke(), 1, "woken again by buffers after it was ready");
+        feed.wait();
+        feed.ring.lock().unwrap().len = 0;
+        for _ in 0..4 {
+            tap.samples(&[0.5; 10]);
+        }
+        assert_eq!(woke(), 2, "ready again once taken");
+        tap.end();
+        assert_eq!(woke(), 2, "its end is seen with what it holds");
     }
 }

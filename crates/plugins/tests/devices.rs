@@ -446,6 +446,17 @@ fn a_device_not_ready_when_offered_is_offered_again() {
 }
 
 #[test]
+fn a_device_offered_to_a_plugin_that_cannot_start_is_offered_again() {
+    let (_dir, _session, _fake, plugins) = open("plugins-device-no-start", vec![device("AA", "Test Buds Pro")]);
+    let clock = clocked(&plugins);
+    plugins.install(&fixture("headphones,fails-to-start")).unwrap();
+    // Calls run in order: once this one is through, the offer before it is.
+    assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), None, "it never started");
+    clock.settle();
+    assert_eq!(clock.waits().len(), 1, "the offer ended and waits to try again");
+}
+
+#[test]
 fn looking_again_finds_a_device_it_gave_up_on() {
     let (_dir, session, fake, plugins) = open("plugins-device-look", vec![device("AA", "Test Buds Pro")]);
     let clock = clocked(&plugins);

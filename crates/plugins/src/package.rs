@@ -59,43 +59,293 @@ pub(crate) fn files(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
 }
 
 /// Installs the plugin at `from` into its folder under `root`, replacing an older version but its
-/// store, cache and assets, once `admits` lets its manifest in.
-pub(crate) fn install(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), Refusal>) -> Result<Manifest, Refusal> {
+/// store, cache and assets, once `admits` lets its manifest in. The plugins folder stays held while the
+/// result lives, from before `admits` until the caller has published what it installed.
+pub(crate) fn install(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), Refusal>) -> Result<Swapped, Refusal> {
+    stage(from, root, admits)?.promote()
+}
+
+/// A plugin put in place, the plugins folder still held.
+pub(crate) struct Swapped {
+    pub(crate) manifest: Manifest,
+    _installing: fs::File,
+}
+
+/// What a plugin keeps across its versions.
+const KEPT: [&str; 3] = ["store", "cache", "assets"];
+
+/// Held over an install and over [`recover`], by every nori sharing the plugins folder `root` (the
+/// terminal and the desktop share one): while it is free, what an install leaves beside the plugins was
+/// left by one that stopped.
+fn installing(root: &Path) -> std::io::Result<fs::File> {
+    fs::create_dir_all(root)?;
+    let file = fs::File::options().read(true).write(true).create(true).truncate(false).open(root.join(".install.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// A plugin written and checked beside the installed version (`.<id>.staged`), the plugins folder
+/// held until it is in place. Dropped unpromoted, it is removed.
+struct Staged {
+    manifest: Manifest,
+    staging: PathBuf,
+    folder: PathBuf,
+    /// The installed version set aside while the new one goes in (`.<id>.old`).
+    old: PathBuf,
+    /// Taken out once the plugin is in place.
+    installing: Option<fs::File>,
+}
+
+fn unwritable(e: std::io::Error) -> Refusal {
+    Refusal::Unreadable(format!("Could not save the plugin files: {e}"))
+}
+
+/// Writes the plugin at `from` beside the installed version and checks it there, the plugins folder
+/// held from before `admits` reads what is installed.
+fn stage(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), Refusal>) -> Result<Staged, Refusal> {
     let files = files(from)?;
     let get = |n: &str| files.iter().find(|(name, _)| name == n).map(|(_, b)| b);
     let wasm = get("plugin.wasm").ok_or_else(|| Refusal::Unreadable("The plugin package is missing plugin.wasm".into()))?;
     let section = Manifest::section(wasm)?;
     let manifest = Manifest::of_section(&section)?;
-    admits(&manifest)?;
     if manifest.extends("sound-stage") && manifest.stage.is_none() {
         return Err(Refusal::Unreadable("The plugin manifest is missing the sound stage slot".into()));
     }
-    // Written beside the old version first, and checked there.
-    let staging: PathBuf = root.join(format!(".{}.new", manifest.id));
-    let _ = fs::remove_dir_all(&staging);
-    let unwritable = |e: std::io::Error| Refusal::Unreadable(format!("Could not save the plugin files: {e}"));
-    fs::create_dir_all(staging.join("strings")).map_err(unwritable)?;
+    let installing = installing(root).map_err(unwritable)?;
+    admits(&manifest)?;
+    recovered(root);
+    let at = |what: &str| root.join(format!(".{}.{what}", manifest.id));
+    let (staging, old, folder) = (at("staged"), at("old"), root.join(&manifest.id));
+    let staged = Staged { manifest, staging, folder, old, installing: Some(installing) };
+    fs::create_dir_all(staged.staging.join("strings")).map_err(unwritable)?;
     for (name, bytes) in &files {
-        fs::write(staging.join(name), bytes).map_err(unwritable)?;
+        fs::write(staged.staging.join(name), bytes).map_err(unwritable)?;
     }
     // Read at every start in place of the wasm.
-    fs::write(staging.join(MANIFEST), &section).map_err(unwritable)?;
-    let component = runtime::component(&staging).inspect_err(|_| {
-        let _ = fs::remove_dir_all(&staging);
-    })?;
-    let missing = runtime::missing(&component);
+    fs::write(staged.staging.join(MANIFEST), &section).map_err(unwritable)?;
+    let missing = runtime::missing(&runtime::component(&staged.staging)?);
     if !missing.is_empty() {
-        let _ = fs::remove_dir_all(&staging);
         return Err(Refusal::Needs(missing));
     }
-    let folder = root.join(&manifest.id);
-    let _lock = crate::store::Store::new(&folder).lock().map_err(unwritable)?;
-    for kept in ["store", "cache", "assets"] {
-        if folder.join(kept).exists() {
-            let _ = fs::rename(folder.join(kept), staging.join(kept));
+    Ok(staged)
+}
+
+/// The steps that put a staged plugin in place, in order. Stopped after any of them, [`recover`] leaves
+/// the plugin with its store, cache and assets: the old version before [`Step::PutIn`], the new after.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// The installed folder becomes `.<id>.old`.
+    SetAside,
+    /// The staged folder becomes the installed one.
+    PutIn,
+    /// What the old version kept moves into the new one, and the old one goes.
+    Restore,
+}
+
+const STEPS: [Step; 3] = [Step::SetAside, Step::PutIn, Step::Restore];
+
+impl Staged {
+    /// Puts the plugin in the installed version's place with its store, cache and assets. On a failure
+    /// before it is in, the installed version is put back; after, what it kept is moved at the next
+    /// [`recover`].
+    fn promote(mut self) -> Result<Swapped, Refusal> {
+        let lock = crate::store::Store::new(&self.folder).lock().map_err(unwritable)?;
+        for step in STEPS {
+            self.take(step).map_err(unwritable)?;
+        }
+        drop(lock);
+        let installing = self.installing.take().expect("held until promoted");
+        Ok(Swapped { manifest: self.manifest.clone(), _installing: installing })
+    }
+
+    fn take(&self, step: Step) -> std::io::Result<()> {
+        match step {
+            Step::SetAside => match fs::rename(&self.folder, &self.old) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+            Step::PutIn => fs::rename(&self.staging, &self.folder).inspect_err(|_| {
+                let _ = fs::rename(&self.old, &self.folder);
+            }),
+            Step::Restore => match self.old.exists() {
+                true => put_back(&self.old, &self.folder),
+                false => Ok(()),
+            },
         }
     }
-    let _ = fs::remove_dir_all(&folder);
-    fs::rename(&staging, &folder).map_err(unwritable)?;
-    Ok(manifest)
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.staging);
+    }
+}
+
+/// Puts what `holder` keeps of a plugin in `folder`: the whole of it when the folder is missing, else
+/// each entry of its store, cache and assets the folder lacks; then removes it, unless it still holds
+/// some of them (the folder's own entries of the same names), which it keeps for the next [`recover`].
+fn put_back(holder: &Path, folder: &Path) -> std::io::Result<()> {
+    if !folder.exists() {
+        return fs::rename(holder, folder);
+    }
+    for kept in KEPT {
+        merge(&holder.join(kept), &folder.join(kept))?;
+    }
+    match KEPT.iter().any(|k| holder.join(k).exists()) {
+        true => Ok(()),
+        false => fs::remove_dir_all(holder),
+    }
+}
+
+/// Moves each entry of directory `from` that `to` lacks into it, and `from` goes once it is empty.
+fn merge(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.exists() {
+        return Ok(());
+    }
+    if !to.exists() {
+        return fs::rename(from, to);
+    }
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let into = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            merge(&entry.path(), &into)?;
+        } else if !into.exists() {
+            fs::rename(entry.path(), into)?;
+        }
+    }
+    match fs::remove_dir(from) {
+        Err(e) if e.kind() != std::io::ErrorKind::DirectoryNotEmpty => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Finishes or undoes what installs that stopped (nori stopped during one) left under `root`, waiting
+/// for an install under way in another nori sharing the folder.
+pub(crate) fn recover(root: &Path) {
+    if let Ok(_installing) = installing(root) {
+        recovered(root);
+    }
+}
+
+/// [`recover`], the plugins folder held: an installed version set aside goes back or gives the new one
+/// its store, cache and assets; a staged one is removed. `.<id>.new`, where nori before 1.3 staged and
+/// moved the data into, is put back like a version set aside when it holds data or the plugin's folder
+/// is gone.
+fn recovered(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else { return };
+    let mut left: Vec<(String, String)> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let (id, what) = name.strip_prefix('.')?.rsplit_once('.')?;
+            matches!(what, "old" | "new" | "staged").then(|| (id.to_string(), what.to_string()))
+        })
+        .collect();
+    // Versions set aside first: a staged one beside it is the install that set it aside.
+    left.sort_by_key(|(_, what)| what != "old");
+    for (id, what) in left {
+        let (holder, folder) = (root.join(format!(".{id}.{what}")), root.join(&id));
+        let holds = |p: &Path| KEPT.iter().any(|k| p.join(k).exists());
+        let back = what == "old" || (what == "new" && (holds(&holder) || !folder.exists()));
+        let _ = if back { put_back(&holder, &folder) } else { fs::remove_dir_all(&holder) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{fixture, FIXTURE};
+
+    /// A plugin installed under `root` with a value in its store.
+    fn installed(root: &Path) -> PathBuf {
+        install(&fixture(""), root, |_| Ok(())).unwrap();
+        let folder = root.join(FIXTURE);
+        fs::create_dir_all(folder.join("store")).unwrap();
+        fs::write(folder.join("store/kept"), b"value").unwrap();
+        folder
+    }
+
+    fn kept(folder: &Path) {
+        assert!(folder.join(MANIFEST).exists() && folder.join("plugin.wasm").exists(), "the plugin is there");
+        assert_eq!(fs::read(folder.join("store/kept")).unwrap(), b"value", "with its data");
+    }
+
+    /// The folders under `root`.
+    fn left(root: &Path) -> Vec<String> {
+        let mut left: Vec<String> = fs::read_dir(root).unwrap().map(|e| e.unwrap()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        left
+    }
+
+    #[test]
+    fn two_installs_of_one_plugin_at_once_keep_it_and_its_data() {
+        let root = nori_testdir::TempDir::new("plugins-two-installs");
+        let folder = installed(root.path());
+        // A local install and a repo update.
+        let other = root.path().to_path_buf();
+        let second = std::thread::spawn(move || install(&fixture(""), &other, |_| Ok(())).map(|_| ()));
+        install(&fixture(""), root.path(), |_| Ok(())).unwrap();
+        assert_eq!(second.join().unwrap(), Ok(()));
+        kept(&folder);
+        assert_eq!(left(root.path()), [FIXTURE], "nothing staged is left");
+    }
+
+    fn open(root: &Path) -> std::sync::Arc<crate::Plugins> {
+        crate::open(root.to_path_buf(), nori_settings::settings_store::Settings::new(), std::sync::Arc::new(crate::testing::Quiet))
+    }
+
+    #[test]
+    fn an_install_stopped_after_any_step_leaves_the_plugin_and_its_data() {
+        for stop in 0..=STEPS.len() {
+            let root = nori_testdir::TempDir::new("plugins-install-stopped");
+            let folder = installed(root.path());
+            let mut staged = stage(&fixture(""), root.path(), |_| Ok(())).unwrap();
+            for step in &STEPS[..stop] {
+                staged.take(*step).unwrap();
+            }
+            // nori stops here: its lock goes with it, and nothing else runs.
+            drop(staged.installing.take());
+            std::mem::forget(staged);
+            drop(open(root.path()));
+            kept(&folder);
+            assert_eq!(left(root.path()), [FIXTURE], "stopped after {:?}", STEPS[..stop].last());
+        }
+    }
+
+    #[test]
+    fn plugins_opened_at_any_step_of_an_install_wait_for_it() {
+        for at in 0..=STEPS.len() {
+            let root = nori_testdir::TempDir::new("plugins-open-beside");
+            let folder = installed(root.path());
+            // The desktop installs while the terminal opens the same folder.
+            let staged = stage(&fixture(""), root.path(), |_| Ok(())).unwrap();
+            for step in &STEPS[..at] {
+                staged.take(*step).unwrap();
+            }
+            let other = root.path().to_path_buf();
+            let opening = std::thread::spawn(move || drop(open(&other)));
+            for step in &STEPS[at..] {
+                staged.take(*step).unwrap();
+            }
+            drop(staged);
+            opening.join().unwrap();
+            kept(&folder);
+            assert_eq!(left(root.path()), [FIXTURE], "opened after {:?}", STEPS[..at].last());
+        }
+    }
+
+    #[test]
+    fn data_the_new_version_already_has_keeps_the_old_versions_too() {
+        let root = nori_testdir::TempDir::new("plugins-put-back");
+        let (holder, folder) = (root.path().join(".p.old"), root.path().join("p"));
+        for (dir, name) in [(&holder, "old-only"), (&holder, "both"), (&folder, "both")] {
+            fs::create_dir_all(dir.join("store")).unwrap();
+            fs::write(dir.join("store").join(name), name).unwrap();
+        }
+        put_back(&holder, &folder).unwrap();
+        assert_eq!(fs::read(folder.join("store/old-only")).unwrap(), b"old-only", "moved in");
+        assert!(holder.join("store/both").exists(), "what the folder has too is kept where it was");
+    }
 }

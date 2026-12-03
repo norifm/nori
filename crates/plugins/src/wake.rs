@@ -35,7 +35,7 @@ impl Plugins {
         let on = self.running();
         let wakes: BTreeSet<WakeEvent> = on.iter().flat_map(|i| self.wanted(&i.manifest.id).into_iter().filter(|e| i.manifest.wake.contains(e))).collect();
         let commands: Vec<Command> = on.iter().flat_map(|i| i.manifest.commands.iter().map(|c| Command { plugin: i.manifest.id.clone(), command: c.clone() })).collect();
-        let mut told = self.told.lock().expect("not poisoned");
+        let mut told = crate::held(&self.told);
         let now = (wakes.into_iter().collect::<Vec<_>>(), commands);
         if *told != now {
             self.side.wake(&now.0);

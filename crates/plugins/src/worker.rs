@@ -4,9 +4,9 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 
-use wasmtime::component::Component;
+use wasmtime::component::{Component, Linker};
 use wasmtime::Store;
 
 use crate::host::Caller;
@@ -31,18 +31,48 @@ type Opening = Arc<dyn Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + S
 
 type ProviderAnswer = Option<Option<ProviderInfo>>;
 
-/// Completes the first info request when its job runs or is dropped.
-struct InfoReply(Arc<OnceLock<ProviderAnswer>>);
+/// How long a provider's info asked again waits behind the calls before it: a form being opened waits
+/// no longer, and shows the answer at its next look.
+const INFO_AGAIN_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A provider's info asked of its instance: its answer once it comes.
+#[derive(Default)]
+struct InfoAsked {
+    answer: Mutex<Option<ProviderAnswer>>,
+    came: Condvar,
+    /// Asked after the first ask had no answer, behind whatever calls were queued then.
+    again: bool,
+}
+
+impl InfoAsked {
+    fn set(&self, answer: ProviderAnswer) {
+        self.answer.lock().expect("not poisoned").get_or_insert(answer);
+        self.came.notify_all();
+    }
+
+    /// Its answer; None while an ask again is still on its way after [`INFO_AGAIN_WAIT`].
+    fn wait(&self) -> Option<ProviderAnswer> {
+        let answer = self.answer.lock().expect("not poisoned");
+        let answer = match self.again {
+            false => self.came.wait_while(answer, |a| a.is_none()).expect("not poisoned"),
+            true => self.came.wait_timeout_while(answer, INFO_AGAIN_WAIT, |a| a.is_none()).expect("not poisoned").0,
+        };
+        answer.clone()
+    }
+}
+
+/// Completes an info request when its job runs or is dropped.
+struct InfoReply(Arc<InfoAsked>);
 
 impl InfoReply {
     fn send(self, answer: ProviderAnswer) {
-        let _ = self.0.set(answer);
+        self.0.set(answer);
     }
 }
 
 impl Drop for InfoReply {
     fn drop(&mut self) {
-        let _ = self.0.get_or_init(|| None);
+        self.0.set(None);
     }
 }
 
@@ -51,14 +81,15 @@ impl Drop for InfoReply {
 pub struct Worker {
     jobs: mpsc::Sender<Job>,
     opening: Arc<Mutex<Option<Opening>>>,
-    /// A provider's info, set by its first call: None when it didn't answer, or is no provider.
-    info: Arc<OnceLock<ProviderAnswer>>,
+    /// A provider's info, asked as its first call and again after it didn't answer; None for a plugin
+    /// that is no provider.
+    info: Arc<Mutex<Option<Arc<InfoAsked>>>>,
 }
 
 impl Worker {
-    /// Each job on its thread is marked as a call of the plugin's (`mark`), for safe mode.
-    pub(crate) fn start(manifest: Arc<Manifest>, dir: PathBuf, component: Component, shared: runtime::Shared, mark: Mark) -> Result<Worker, Refusal> {
-        let linker = runtime::linker(&component)?;
+    /// Each job on its thread is marked as a call of the plugin's (`mark`), for safe mode. The plugin is
+    /// compiled there, before its first call: a caller never waits for it.
+    pub(crate) fn start(manifest: Arc<Manifest>, dir: PathBuf, shared: runtime::Shared, mark: Mark) -> Result<Worker, Refusal> {
         let provider = manifest.extends("provider");
         let (jobs, rx) = mpsc::channel::<Job>();
         let name = format!("plugin {}", manifest.id);
@@ -67,13 +98,21 @@ impl Worker {
         std::thread::Builder::new()
             .name(name)
             .spawn(move || {
+                // Compiled once it can be.
+                let mut compiled: Option<(Component, Linker<Host>)> = None;
                 // A fresh instance (the first, or one after a call failed), started when it has a lifecycle.
-                let make = || -> wasmtime::Result<Running> {
+                let mut make = || -> wasmtime::Result<Running> {
+                    let (component, linker) = match compiled.as_ref() {
+                        Some(c) => c,
+                        None => compiled.insert(compile(&dir).map_err(wasmtime::Error::msg)?),
+                    };
                     let mut store = runtime::store(manifest.clone(), &dir, shared.clone(), mark.clone());
                     store.set_fuel(runtime::CALL_FUEL)?;
-                    let plugin = Plugin::instantiate(&mut store, &component, &linker)?;
+                    let plugin = Plugin::instantiate(&mut store, component, linker)?;
                     if manifest.extends("lifecycle") {
                         plugin.nori_plugin_lifecycle().call_start(&mut store)?;
+                        // What it started and never took is no first call's.
+                        store.data_mut().started.call_ended();
                     }
                     Ok(Running { store, plugin })
                 };
@@ -95,24 +134,42 @@ impl Worker {
                 }
             })
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
-        let info: Arc<OnceLock<ProviderAnswer>> = Arc::default();
+        let worker = Worker { jobs, opening, info: Arc::default() };
         if provider {
-            let reply = InfoReply(info.clone());
-            let _ = jobs.send(Box::new(move |running| {
-                reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
-            }));
-        } else {
-            let _ = info.set(None);
+            *worker.info.lock().expect("not poisoned") = Some(worker.ask_info(false));
         }
-        Ok(Worker { jobs, opening, info })
+        Ok(worker)
+    }
+
+    fn ask_info(&self, again: bool) -> Arc<InfoAsked> {
+        let asked = Arc::new(InfoAsked { again, ..InfoAsked::default() });
+        let reply = InfoReply(asked.clone());
+        let _ = self.jobs.send(Box::new(move |running| {
+            reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
+        }));
+        asked
     }
 
     /// The provider's info as it said it (what its add form asks, how its account signs in); None
-    /// when it didn't answer (it can't start, or trapped). It never changes while the plugin runs, so
-    /// it is asked once, as its first call, and asking here never waits behind the plugin's other
-    /// calls (a read on its way over the network).
+    /// when it didn't answer (it can't start, or trapped), and asked again on the next look, as a fresh
+    /// instance may answer. It never changes while the plugin runs, so it is asked as its first call,
+    /// and the first ask never waits behind the plugin's other calls (a read on its way over the
+    /// network); an ask again waits for them at most [`INFO_AGAIN_WAIT`], then answers None until it comes.
     pub fn provider_info(&self) -> Option<Option<ProviderInfo>> {
-        self.info.wait().clone()
+        let asked = self.info.lock().expect("not poisoned").clone()?;
+        match asked.wait() {
+            Some(Some(said)) => return Some(said),
+            None => return None,
+            Some(None) => {}
+        }
+        let again = {
+            let mut info = self.info.lock().expect("not poisoned");
+            if info.as_ref().is_some_and(|i| Arc::ptr_eq(i, &asked)) {
+                *info = Some(self.ask_info(true));
+            }
+            info.clone()?
+        };
+        again.wait().flatten()
     }
 
     /// Tells the instance `f` now, and each fresh one (started after a failed call) before its calls:
@@ -173,6 +230,13 @@ impl Worker {
     }
 }
 
+/// The plugin in `dir`, compiled and linked.
+fn compile(dir: &std::path::Path) -> Result<(Component, Linker<Host>), Refusal> {
+    let component = runtime::component(dir)?;
+    let linker = runtime::linker(&component)?;
+    Ok((component, linker))
+}
+
 /// Lets the call go when its caller does.
 struct Leaves(Arc<Caller>);
 
@@ -186,33 +250,23 @@ impl Drop for Leaves {
 pub(crate) const DECIDE_FUEL: u64 = 2_000_000_000;
 
 impl Worker {
-    /// Runs `f` on the plugin's thread with a decider's fuel and waits at most `budget` on `clock` for
-    /// it; None past it, or when its call failed. An answer that comes later is dropped, and a call
-    /// whose caller has gone by its turn is skipped.
-    pub(crate) fn decide<R: Send + 'static>(&self, clock: &dyn nori_tasks::Tasks, budget: std::time::Duration, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
-        let (began, begun) = futures_channel::oneshot::channel();
+    /// Runs `f` on the plugin's thread with a decider's fuel; None when its call failed. Dropped before
+    /// its turn (its caller's budget spent, [`crate::Plugins::within`]), the call is skipped.
+    pub(crate) async fn decide<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         let (answer, answered) = futures_channel::oneshot::channel();
         let job: Job = Box::new(move |running| {
+            // Its caller has gone: the thread goes on to what is still awaited.
+            if answer.is_canceled() {
+                return;
+            }
             let Some(r) = running.as_mut() else { return };
             if r.store.set_fuel(DECIDE_FUEL).is_err() {
                 return;
             }
-            // Its caller has gone (it waited past its budget): the thread goes on to what is still awaited.
-            if began.send(()).is_err() {
-                return;
-            }
             let _ = answer.send(attempt(running, f));
         });
-        let out_of_time = clock.sleep(budget);
         self.jobs.send(job).ok()?;
-        let mut got = None;
-        let asked = async {
-            if begun.await.is_ok() {
-                got = answered.await.ok().flatten();
-            }
-        };
-        nori_tasks::block_on(crate::timers::before(asked, out_of_time));
-        got
+        answered.await.ok().flatten()
     }
 }
 

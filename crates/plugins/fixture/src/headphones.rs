@@ -104,6 +104,11 @@ impl DeviceControl for Headphones {
 }
 
 impl Lifecycle for Headphones {
+    fn start(&mut self) {
+        #[cfg(feature = "fails-to-start")]
+        panic!("told to");
+    }
+
     fn changed(&mut self, row: String, value: Value) {
         if row == "quiet" {
             self.quiet = true;

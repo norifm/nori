@@ -167,6 +167,63 @@ fn a_first_start_that_fails_keeps_the_install() {
     assert_eq!(again.installed().len(), 1, "kept in the index");
 }
 
+/// Two versions of one plugin installed at once, either started first: what nori lists is the version on
+/// disk, as the next start reads it.
+#[test]
+fn two_versions_installed_at_once_list_the_one_installed() {
+    let versions = [fixture(""), fixture("rows-only")];
+    for first in [0, 1] {
+        let dir = nori_testdir::TempDir::new("plugins-two-versions");
+        let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default()));
+        std::thread::scope(|s| {
+            for k in [first, 1 - first] {
+                let (plugins, from) = (&plugins, &versions[k]);
+                s.spawn(move || plugins.install(from).unwrap());
+            }
+        });
+        let listed = plugins.installed().into_iter().map(|i| i.manifest).collect::<Vec<_>>();
+        let on_disk = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default())).installed().into_iter().map(|i| i.manifest).collect::<Vec<_>>();
+        assert_eq!(listed, on_disk, "{} started first", ["the plain one", "rows-only"][first]);
+    }
+}
+
+/// A provider that couldn't start (its store unwritable for a moment) is asked its info again: its add
+/// form isn't left empty for the instance's life, nor kept waiting behind the plugin's other calls.
+#[test]
+fn a_provider_that_could_not_start_is_asked_its_info_again() {
+    let dir = nori_testdir::TempDir::new("plugins-info-again");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    // Started, so its thread writes nothing more as it ends.
+    assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), Some(1));
+    plugins.turn(ID.into(), false);
+    let store = dir.path().join(ID).join("store");
+    std::fs::remove_dir_all(&store).unwrap();
+    std::fs::write(&store, b"").unwrap();
+    plugins.turn(ID.into(), true);
+    let worker = plugins.worker(ID).unwrap();
+    assert!(worker.provider_info().is_none(), "its start fails writing its store");
+    std::fs::remove_file(&store).unwrap();
+    assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(1))), Some(1), "it starts now");
+
+    // A call holds its thread in a request.
+    let held = Arc::new(Held::default());
+    plugins.set_transport(Some(held.clone()));
+    let mut busy = Box::pin(worker.call(|s, p| p.nori_plugin_lifecycle().call_action(s, "put")));
+    assert!(std::future::Future::poll(busy.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+    assert_eq!(held.until(|w| w.asked == 1).asked, 1);
+    let (reply, answer) = std::sync::mpsc::channel();
+    let reading = worker.clone();
+    std::thread::spawn(move || reply.send(reading.provider_info().is_none()));
+    assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(true), "the empty form while it is busy");
+
+    drop(busy);
+    assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(2))), Some(2));
+    assert!(worker.provider_info().is_some_and(|said| said.is_some()), "asked again, it answered");
+}
+
 #[test]
 fn provider_info_returns_after_a_host_panic() {
     let dir = nori_testdir::TempDir::new("plugins-start-panic");
@@ -265,6 +322,24 @@ fn a_request_never_taken_frees_its_place_when_its_call_ends() {
     assert_eq!(said("together"), ["200 one|200 two"]);
 }
 
+/// Requests a plugin's start left on their way free their places before its first call.
+#[test]
+fn requests_left_unclaimed_by_a_start_are_no_first_calls() {
+    let dir = nori_testdir::TempDir::new("plugins-start-unclaimed");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    plugins.set(ID.into(), "start-unclaimed".into(), Value::Switch(true));
+    let w = plugins.worker(ID).unwrap();
+    // A failed call: the next one makes a fresh instance, whose start leaves every place taken.
+    assert_eq!(nori_tasks::block_on(w.call(|_, _| -> wasmtime::Result<()> { Err(wasmtime::Error::msg("failed")) })), None);
+    plugins.act(ID.into(), "together".into());
+    assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1));
+    let said = session.notices.lock().unwrap().iter().find(|(w, _)| w == "together").map(|(_, a)| a.clone());
+    assert_eq!(said, Some(vec!["200 one|200 two".to_string()]));
+}
+
 /// A plugin's request goes with its own method, headers and bytes, and its answer's headers come back.
 #[test]
 fn a_request_keeps_its_method_body_and_answers_headers() {
@@ -291,9 +366,8 @@ fn its_lifecycle_overrides_and_reaches_only_its_hosts() {
     let session = Arc::new(Session::default());
     let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
     plugins.set_transport(Some(session.web.clone()));
+    // New, it is on and starts at once.
     plugins.install(&fixture("")).unwrap();
-    assert!(plugins.overrides().is_empty());
-    plugins.turn(ID.into(), true);
     let w = plugins.worker(ID).unwrap();
     // Calls run in order: once this one answers, `start` has run.
     assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1));
@@ -896,4 +970,45 @@ fn a_call_given_up_drops_its_requests() {
     assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "the next call goes on");
     // Each request is dropped on its own thread, in no order with the next call.
     assert_eq!(held.until(|w| w.dropped == 2).dropped, 2, "both requests dropped");
+}
+
+/// A call given up while the plugin waits in a request it sent and waits for itself (`http.fetch`)
+/// lets it go too.
+#[test]
+fn a_call_given_up_drops_the_request_it_waits_in() {
+    let dir = nori_testdir::TempDir::new("plugins-given-up-fetch");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    plugins.turn(ID.into(), true);
+    let w = plugins.worker(ID).unwrap();
+    assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1), "started over the web that answers");
+    let held = Arc::new(Held::default());
+    plugins.set_transport(Some(held.clone()));
+    let mut given_up = Box::pin(w.call(|s, p| p.nori_plugin_lifecycle().call_action(s, "put")));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(given_up.as_mut(), &mut cx).is_pending());
+    assert_eq!(held.until(|w| w.asked == 1).asked, 1, "its request on its way");
+    drop(given_up);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let next = w.clone();
+    std::thread::spawn(move || tx.send(nori_tasks::block_on(next.call(|_, _| Ok(2)))));
+    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "the next call goes on");
+    assert_eq!(held.until(|w| w.dropped == 1).dropped, 1, "its request dropped");
+}
+
+#[test]
+fn waiting_for_no_requests_answers_at_once() {
+    let dir = nori_testdir::TempDir::new("plugins-wait-none");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    let w = plugins.worker(ID).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(nori_tasks::block_on(w.call(|s, p| p.nori_plugin_lifecycle().call_action(s, "wait-none")))));
+    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(())), "its thread held for good");
+    let said = session.notices.lock().unwrap().iter().find(|(w, _)| w == "waited").map(|(_, a)| a.clone());
+    assert_eq!(said, Some(vec![u64::MAX.to_string()]));
 }

@@ -274,6 +274,18 @@ impl Tasks for Native {
             crate::block_on(waited)
         }
     }
+
+    fn block_within(&self, within: Duration, mut waited: Pin<&mut (dyn Future<Output = ()> + Send + '_)>) -> bool {
+        if self.shared.state().simulated.is_none() {
+            return crate::block_within(within, waited);
+        }
+        // The test's clock: the executor fires the timer once the test moves the clock past it.
+        let mut out_of_time = self.sleep(within);
+        crate::block_on(std::future::poll_fn(|cx| match out_of_time.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(false),
+            Poll::Pending => waited.as_mut().poll(cx).map(|()| true),
+        }))
+    }
 }
 
 fn run(shared: &Shared) {
@@ -380,6 +392,38 @@ mod tests {
     use crate::Notify;
     use nori_testdir::STUCK;
     use std::sync::mpsc::channel;
+
+    /// An answer that comes once the budget has passed, before the waiting thread looks again, is too
+    /// late: on the real clock and on a simulated one.
+    #[test]
+    fn a_wait_past_its_budget_ends_without_what_came_after() {
+        let within = Duration::from_millis(20);
+        let start = std::time::Instant::now();
+        let real = Native::new("test-within-real").unwrap();
+        let late = std::future::poll_fn(|_| if start.elapsed() >= within { Poll::Ready(()) } else { Poll::Pending });
+        assert!(!real.block_within(within, std::pin::pin!(late)), "real clock");
+
+        let simulated = Arc::new(Native::simulated("test-within-simulated", 0).unwrap());
+        let (clock, mut polls) = (simulated.clone(), 0);
+        let late = std::future::poll_fn(move |cx| {
+            if clock.now_us() >= within.as_micros() as i64 {
+                return Poll::Ready(());
+            }
+            polls += 1;
+            match polls {
+                // Polled again once the budget's timer waits.
+                1 => cx.waker().wake_by_ref(),
+                // The clock passes while this thread waits.
+                2 => {
+                    let clock = clock.clone();
+                    std::thread::spawn(move || clock.pass(within));
+                }
+                _ => {}
+            }
+            Poll::Pending
+        });
+        assert!(!simulated.block_within(within, std::pin::pin!(late)), "simulated clock");
+    }
 
     /// On the real clock a timer wakes its task; in what order timers fire is the simulated clock's test.
     #[test]

@@ -354,26 +354,43 @@ impl Around {
             }
             return;
         };
+        let mut next = Unanswered(Some((self, rest, device)));
         w.post(move |s, p| {
+            let Some((_, _, device)) = next.0.as_ref() else { return Ok(()) };
             let handles = p.nori_plugin_device_control().call_handles(&mut *s, &device.id);
             if !matches!(handles, Ok(true)) {
-                self.ask(rest, device);
                 return handles.map(|_| ());
             }
-            self.controls.fresh_tries(&device.id);
+            let Some((around, _, device)) = next.0.take() else { return Ok(()) };
+            around.controls.fresh_tries(&device.id);
             // It went, or its plugin was turned off, while the plugin was answering.
-            if !self.me.upgrade().is_some_and(|me| me.may_control(&id, &device.id)) {
-                self.controls.finish_offer(&device.id);
+            if !around.me.upgrade().is_some_and(|me| me.may_control(&id, &device.id)) {
+                around.controls.finish_offer(&device.id);
                 return p.nori_plugin_device_control().call_gone(s, &device.id);
             }
-            let now_us = self.me.upgrade().map_or(0, |me| me.tasks().now_us());
-            if self.controls.take(&device, &id, now_us) {
-                self.gate.active(&id, Active::Device, true);
-                self.side.devices_changed();
-                self.refresh(s, p, &device.id)?;
+            let now_us = around.me.upgrade().map_or(0, |me| me.tasks().now_us());
+            if around.controls.take(&device, &id, now_us) {
+                around.gate.active(&id, Active::Device, true);
+                around.side.devices_changed();
+                around.refresh(s, p, &device.id)?;
             }
             Ok(())
         });
+    }
+}
+
+/// An offer to the plugin asked: dropped before that plugin took the device (it declined, trapped,
+/// couldn't start, or its thread has gone), it moves on to the next plugin.
+struct Unanswered(Option<Offer>);
+
+/// Who offers, the plugins left to ask, and the device.
+type Offer = (Around, std::vec::IntoIter<(String, Worker)>, BtDevice);
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        if let Some((around, rest, device)) = self.0.take() {
+            around.ask(rest, device);
+        }
     }
 }
 

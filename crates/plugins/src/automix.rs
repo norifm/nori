@@ -14,7 +14,7 @@ use crate::convert::song_out;
 use crate::runtime::points::automix as w;
 use crate::Plugins;
 
-/// How long a plan, a refinement or a pair's mixing may take before nori's stands, on the plugin host's clock.
+/// How long a plan, a refinement or a pair's mixing may take before nori's stands.
 const BUDGET: Duration = Duration::from_millis(100);
 
 /// The planner's way to the plugins; it holds them weakly, as the plugins outlive no profile.
@@ -90,7 +90,7 @@ impl Mixing for PluginMixing {
         for id in deciding {
             let Some(worker) = plugins.worker(&id) else { continue };
             let (o, i) = (o.clone(), i.clone());
-            if let Some(a) = worker.decide(&*plugins.tasks(), BUDGET, move |s, p| p.nori_plugin_deciders().call_mixes(s, &o, &i, answer)).flatten() {
+            if let Some(a) = plugins.within(BUDGET, worker.decide(move |s, p| p.nori_plugin_deciders().call_mixes(s, &o, &i, answer))).flatten() {
                 answer = a;
             }
         }
@@ -109,7 +109,7 @@ impl Mixing for PluginMixing {
         planning.into_iter().find_map(|id| {
             let worker = plugins.worker(&id)?;
             let (o, i, a, b, t) = (o.clone(), i.clone(), a.clone(), b.clone(), t);
-            let p = worker.decide(&*plugins.tasks(), BUDGET, move |s, p| p.nori_plugin_automix().call_plan(s, &o, &i, a.as_ref(), b.as_ref(), t)).flatten()?;
+            let p = plugins.within(BUDGET, worker.decide(move |s, p| p.nori_plugin_automix().call_plan(s, &o, &i, a.as_ref(), b.as_ref(), t))).flatten()?;
             Some(Proposal {
                 kind: kind_in(p.kind),
                 out_start_ms: p.out_start_ms as i64,
@@ -135,7 +135,7 @@ impl Mixing for PluginMixing {
             let data = plugins.preparation().and_then(|p| p.analysis(song, &id, BUDGET * 10));
             let worker = plugins.worker(&id)?;
             let (s, a) = (s.clone(), a.clone());
-            let r = worker.decide(&*plugins.tasks(), BUDGET, move |st, p| p.nori_plugin_automix().call_refine(st, &s, &a, data.as_deref())).flatten()?;
+            let r = plugins.within(BUDGET, worker.decide(move |st, p| p.nori_plugin_automix().call_refine(st, &s, &a, data.as_deref()))).flatten()?;
             Some(Refined {
                 bpm: r.bpm as f64,
                 bpm_confidence: r.bpm_confidence,

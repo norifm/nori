@@ -23,6 +23,8 @@ struct Client {
     sign_ins: Mutex<Vec<String>>,
     screen_watched: Mutex<Vec<bool>>,
     allows_provider_songs: bool,
+    /// Its platform throws (a panic, through uniffi) when next told the wakes.
+    throws_on_wake: std::sync::atomic::AtomicBool,
 }
 
 impl Side for Client {
@@ -46,6 +48,9 @@ impl Side for Client {
         true
     }
     fn wake(&self, events: &[WakeEvent]) {
+        if self.throws_on_wake.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            panic!("the platform threw");
+        }
         self.wakes.lock().unwrap().push(events.to_vec());
     }
     fn commands(&self, commands: &[Command]) {
@@ -391,6 +396,17 @@ fn assets_are_fetched_on_wifi_or_when_the_user_allows_mobile_data() {
     r.plugins.uninstall(ID.into());
     r.plugins.install(&fixture("")).unwrap();
     assert_eq!(r.plugins.assets(ID.into())[0].state, AssetState::Missing);
+}
+
+#[test]
+fn a_client_that_threw_as_it_was_told_the_wakes_is_told_them_again() {
+    let r = Rig::new("plugins-wake-threw", Client::default(), Web::default());
+    r.plugins.turn(ID.into(), false);
+    r.client.throws_on_wake.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.plugins.turn(ID.into(), true))).is_err());
+    r.plugins.turn(ID.into(), false);
+    r.plugins.turn(ID.into(), true);
+    assert_eq!(r.client.commands.lock().unwrap().last(), Some(&vec![Command { plugin: ID.into(), command: "ping".into() }]));
 }
 
 #[test]

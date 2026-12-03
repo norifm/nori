@@ -157,7 +157,7 @@ impl sockets::HostTcp for Host {
             .with_no_client_auth();
         let Some(Stream::Plain(mut sock)) = tcp.stream.take() else { return Err(error(types::ErrorKind::Refused, "already TLS")) };
         let mut conn = ClientConnection::new(Arc::new(config), name).map_err(|e| error(types::ErrorKind::Other, e.to_string()))?;
-        let _ = sock.set_read_timeout(Some(handshake_wait));
+        sock.set_read_timeout(Some(handshake_wait)).map_err(failed)?;
         while conn.is_handshaking() {
             if let Err(e) = conn.complete_io(&mut sock) {
                 // The socket is no use after a failed handshake: it stays closed.

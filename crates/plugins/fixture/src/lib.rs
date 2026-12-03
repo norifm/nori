@@ -105,14 +105,11 @@ impl Lifecycle for Test {
             nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "put", &heard);
         }
         if id == "unclaimed" {
-            // Started, then dropped before its answer, as a race's loser is.
-            let mut sent = Box::pin(nori_plugin_sdk::fetching::send(Request { method: Method::Get, url: "https://allowed.example/unclaimed".into(), headers: Vec::new(), body: None, timeout_ms: None }));
-            let polled = std::future::Future::poll(sent.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop()));
-            let heard = match polled {
-                std::task::Poll::Ready(Err(e)) => format!("{:?}", e.kind),
-                _ => "started".into(),
-            };
-            nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "unclaimed", &[heard]);
+            nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "unclaimed", &[unclaimed()]);
+        }
+        if id == "wait-none" {
+            let first = nori_plugin_sdk::http::wait(&[]);
+            nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "waited", &[first.to_string()]);
         }
         if id == "together" {
             let heard = fetch_together("https://allowed.example/together/one", "https://allowed.example/together/two");
@@ -128,6 +125,10 @@ impl Lifecycle for Test {
         let _ = settings::override_(&[("playback.pitch".into(), Value::Level(2.0))]).map(|_| panic!("not its key"));
         let heard = [fetch("https://allowed.example/a"), fetch("https://elsewhere.example/b")].join("|");
         store::set("heard", heard.as_bytes()).unwrap();
+        // Told to (its row `start-unclaimed` set), it leaves as many requests unclaimed as a call may.
+        if store::get("nori/row/start-unclaimed").is_some() {
+            (0..16).for_each(|_| drop(unclaimed()));
+        }
         #[cfg(feature = "unlinked")]
         unlinked::nori::plugin::made_up::ping();
     }
@@ -164,6 +165,15 @@ impl SoundStage for Test {
     fn restore(&mut self, bytes: Vec<u8>) {
         // SAFETY: a number.
         unsafe { state::restore(&mut self.blocks, &bytes) }
+    }
+}
+
+/// A request started, then dropped before its answer, as a race's loser is: "started", or why it wasn't.
+fn unclaimed() -> String {
+    let mut sent = Box::pin(nori_plugin_sdk::fetching::send(Request { method: Method::Get, url: "https://allowed.example/unclaimed".into(), headers: Vec::new(), body: None, timeout_ms: None }));
+    match std::future::Future::poll(sent.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())) {
+        std::task::Poll::Ready(Err(e)) => format!("{:?}", e.kind),
+        _ => "started".into(),
     }
 }
 

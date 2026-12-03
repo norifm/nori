@@ -222,7 +222,7 @@ pub(crate) struct Multicast(Arc<Lan>);
 
 impl Drop for Multicast {
     fn drop(&mut self) {
-        let mut i = self.0.inner.lock().expect("not poisoned");
+        let mut i = self.0.inner();
         i.multicast -= 1;
         if i.multicast == 0 {
             self.0.side.multicast(false);
@@ -239,12 +239,13 @@ impl Lan {
         *self.waits.lock().expect("not poisoned")
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn set_waits(&self, waits: PeerWaits) {
         *self.waits.lock().expect("not poisoned") = waits;
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().expect("not poisoned")
+        crate::held(&self.inner)
     }
 
     /// The host a lost sink's plugin is told through.
@@ -261,12 +262,12 @@ impl Lan {
     }
 
     pub(crate) fn set_cards(&self, cards: Cards) {
-        *self.cards.lock().expect("not poisoned") = Some(cards);
+        *crate::held(&self.cards) = Some(cards);
     }
 
     /// Where nori's music plays from now on.
     fn card(&self, card: Card) {
-        match self.cards.lock().expect("not poisoned").as_ref() {
+        match crate::held(&self.cards).as_ref() {
             Some(cards) => cards(card),
             None => nori_model::alog::info("plugins: no engine takes a cast's audio here"),
         }
@@ -278,18 +279,21 @@ impl Lan {
 
     pub(crate) fn multicast(self: &Arc<Self>) -> Multicast {
         let mut i = self.inner();
-        i.multicast += 1;
-        if i.multicast == 1 {
+        if i.multicast == 0 {
             self.side.multicast(true);
         }
+        i.multicast += 1;
         Multicast(self.clone())
     }
 
     pub(crate) fn browse(&self, id: &str, kind: &str) {
         let mut i = self.inner();
         let asked = i.browsing.entry(kind.to_string()).or_default();
-        if asked.insert(id.to_string()) && asked.len() == 1 {
-            self.side.browse(kind, true);
+        if !asked.contains(id) {
+            if asked.is_empty() {
+                self.side.browse(kind, true);
+            }
+            asked.insert(id.to_string());
         }
     }
 
@@ -626,5 +630,69 @@ mod tests {
         for (from, heard) in [("192.168.1.2:9", "192.168.1.2"), ("[::ffff:192.168.1.2]:9", "192.168.1.2"), ("[fe80::1%4]:9", "fe80::1%4"), ("[fd00::2]:9", "fd00::2")] {
             assert_eq!(host_of(from.parse().unwrap()), heard, "{from}");
         }
+    }
+
+    /// A client whose platform throws (a panic, through uniffi) the first time it is asked to hold the
+    /// multicast lock and to browse; what it took after.
+    #[derive(Default)]
+    struct Throws {
+        thrown: Mutex<BTreeSet<&'static str>>,
+        told: Mutex<Vec<String>>,
+    }
+
+    impl Throws {
+        fn asked(&self, what: &'static str, said: String) {
+            if self.thrown.lock().unwrap().insert(what) {
+                panic!("the platform threw");
+            }
+            self.told.lock().unwrap().push(said);
+        }
+    }
+
+    impl Side for Throws {
+        fn stored(&self, _: &str) -> Option<crate::Value> {
+            None
+        }
+        fn effective(&self, _: &str) -> Option<crate::Value> {
+            None
+        }
+        fn laid(&self, _: &str) {}
+        fn status(&self, _: &str, _: &str, _: &str, _: &[String]) {}
+        fn shown(&self, _: &str, _: &str, _: bool, _: bool) {}
+        fn notice(&self, _: &str, _: bool, _: &str, _: &[String]) {}
+        fn multicast(&self, on: bool) {
+            self.asked(if on { "multicast" } else { "multicast off" }, format!("multicast {on}"));
+        }
+        fn browse(&self, kind: &str, on: bool) {
+            self.asked(if on { "browse" } else { "browse off" }, format!("browse {kind} {on}"));
+        }
+    }
+
+    #[test]
+    fn a_platform_that_threw_once_is_asked_again() {
+        let side = Arc::new(Throws::default());
+        let lan = Lan::new(side.clone(), Weak::new(), Arc::default());
+        fn threw(f: impl FnOnce()) -> bool {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err()
+        }
+        assert!(threw(|| drop(lan.multicast())));
+        assert!(threw(|| lan.browse("a", "_x._tcp")));
+        let held = lan.multicast();
+        lan.browse("a", "_x._tcp");
+        assert_eq!(*side.told.lock().unwrap(), ["multicast true", "browse _x._tcp true"]);
+        assert!(threw(|| drop(held)));
+        assert!(threw(|| lan.stop_browsing("a", "_x._tcp")));
+        drop(lan.multicast());
+        lan.browse("b", "_x._tcp");
+        lan.stop_browsing("b", "_x._tcp");
+        assert_eq!(side.told.lock().unwrap()[2..], ["multicast true", "multicast false", "browse _x._tcp true", "browse _x._tcp false"]);
+
+        lan.set_cards(Box::new(|_| panic!("a bug in the engine")));
+        assert!(threw(|| lan.card(Card::Here)));
+        let (took, card) = std::sync::mpsc::channel();
+        let took = Mutex::new(took);
+        lan.set_cards(Box::new(move |c| took.lock().unwrap().send(matches!(c, Card::Here)).unwrap()));
+        lan.card(Card::Here);
+        assert_eq!(card.try_recv(), Ok(true));
     }
 }

@@ -236,13 +236,22 @@ impl Started {
     }
 
     /// The call that started the requests left has ended: no one will take their answers, so they
-    /// free their places.
+    /// free their places, and what still comes for it (a late answer, its caller leaving) goes nowhere.
     pub(crate) fn call_ended(&mut self) {
+        if self.caller.is_some() || !self.answers.is_empty() {
+            (self.sent, self.came) = std::sync::mpsc::channel();
+        }
         self.answers.clear();
     }
 
     fn gone(&self) -> bool {
         self.caller.as_ref().is_some_and(|c| c.gone.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// What drops a request of the call running when its caller goes: None for a call no one leaves;
+    /// an error once it has gone.
+    fn ending(&self) -> Result<Option<futures_channel::oneshot::Receiver<()>>, types::Error> {
+        self.caller.as_ref().map(|c| c.on_its_way().ok_or_else(caller_gone)).transpose()
     }
 }
 
@@ -259,6 +268,20 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
+    /// Ends when the caller goes; None once it has. Checked under the lock [`Caller::leave`] clears
+    /// the requests under, so none starts unseen as it goes.
+    fn on_its_way(&self) -> Option<futures_channel::oneshot::Receiver<()>> {
+        let mut on_their_way = self.on_their_way.lock().expect("not poisoned");
+        if self.gone.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        // Those answered dropped their ends.
+        on_their_way.retain(|end| !end.is_canceled());
+        let (end, ended) = futures_channel::oneshot::channel();
+        on_their_way.push(end);
+        Some(ended)
+    }
+
     pub(crate) fn leave(&self) {
         self.gone.store(true, std::sync::atomic::Ordering::Release);
         self.on_their_way.lock().expect("not poisoned").clear();
@@ -295,20 +318,18 @@ impl Host {
     }
 }
 
-/// `exchange` sent through `transport`, waited for.
-fn sent(transport: &dyn Transport, exchange: Exchange) -> Answered {
-    answered(nori_tasks::block_on(transport.send(exchange)))
-}
-
-/// [`sent`], dropped as soon as `ended` is (its caller has gone).
-fn sent_until(transport: &dyn Transport, exchange: Exchange, ended: futures_channel::oneshot::Receiver<()>) -> Answered {
+/// `exchange` sent through `transport`, waited for; dropped as soon as `ended` is (its caller has gone),
+/// and never sent once it has.
+fn sent(transport: &dyn Transport, exchange: Exchange, ended: Option<futures_channel::oneshot::Receiver<()>>) -> Answered {
     let mut send = std::pin::pin!(transport.send(exchange));
     let mut ended = ended;
     nori_tasks::block_on(std::future::poll_fn(|cx| {
-        if let std::task::Poll::Ready(r) = send.as_mut().poll(cx) {
-            return std::task::Poll::Ready(answered(r));
+        if let Some(ended) = ended.as_mut() {
+            if std::pin::Pin::new(ended).poll(cx).is_ready() {
+                return std::task::Poll::Ready(Err(caller_gone()));
+            }
         }
-        std::pin::Pin::new(&mut ended).poll(cx).map(|_| Err(caller_gone()))
+        send.as_mut().poll(cx).map(answered)
     }))
 }
 
@@ -326,47 +347,39 @@ fn answered(r: Result<nori_net::transport::TransportResponse, TransportError>) -
 
 impl http::Host for Host {
     fn fetch(&mut self, request: http::Request) -> Answered {
-        if self.started.gone() {
-            return Err(caller_gone());
-        }
+        // Its host looked up first: a caller that goes meanwhile is seen before anything is sent.
         let (transport, exchange) = self.exchange(request)?;
-        self.mark.waiting(|| sent(&*transport, exchange))
+        let ended = self.started.ending()?;
+        self.mark.waiting(|| sent(&*transport, exchange, ended))
     }
 
     fn start(&mut self, request: http::Request) -> Result<u64, types::Error> {
-        if self.started.gone() {
-            return Err(caller_gone());
-        }
         if self.started.answers.len() >= STARTED_MAX {
             return Err(error(types::ErrorKind::Refused, format!("more than {STARTED_MAX} requests on their way")));
         }
         let (transport, exchange) = self.exchange(request)?;
+        let ended = self.started.ending()?;
         let s = &mut self.started;
         let id = s.next;
         s.next += 1;
         s.answers.insert(id, None);
         let to = s.sent.clone();
-        let ended = s.caller.as_ref().map(|c| {
-            let (end, ended) = futures_channel::oneshot::channel();
-            c.on_their_way.lock().expect("not poisoned").push(end);
-            ended
-        });
         std::thread::Builder::new()
             .name(format!("plugin {} http", self.id))
             .spawn(move || {
-                let answer = match ended {
-                    Some(ended) => sent_until(&*transport, exchange, ended),
-                    None => sent(&*transport, exchange),
-                };
-                let _ = to.send(Some((id, answer)));
+                let _ = to.send(Some((id, sent(&*transport, exchange, ended))));
             })
             .map_err(|e| error(types::ErrorKind::Network, e.to_string()))?;
         Ok(id)
     }
 
     /// An id never started (or already taken) counts as answered: [`http::Host::take`] says so. Once the
-    /// call's caller has gone, every request still on its way is.
+    /// call's caller has gone, every request still on its way is. Waiting for none answers at once, with
+    /// an id never started.
     fn wait(&mut self, ids: Vec<u64>) -> u64 {
+        if ids.is_empty() {
+            return u64::MAX;
+        }
         loop {
             let gone = self.started.gone();
             let s = &mut self.started;
@@ -482,6 +495,64 @@ impl parts::Host for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A call with a caller who may leave, and one with none (a post, a hook) that left a request on its way.
+    #[test]
+    fn a_call_that_ended_leaves_nothing_for_the_next() {
+        for with_caller in [true, false] {
+            let mut started = Started::default();
+            let caller = Arc::new(Caller::default());
+            if with_caller {
+                started.answering(Some(caller.clone()));
+            } else {
+                started.answers.insert(0, None);
+            }
+            let late = started.sent.clone();
+            started.call_ended();
+            started.answering(None);
+            caller.leave();
+            let _ = late.send(Some((0, Err(caller_gone()))));
+            assert!(started.came.try_recv().is_err(), "its caller leaving, or a late answer, is kept for no one (with a caller: {with_caller})");
+        }
+    }
+
+    /// Counts what it is asked to send.
+    #[derive(Default)]
+    struct Counted(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Transport for Counted {
+        async fn get(&self, _: String, _: u32) -> Result<nori_net::transport::TransportResponse, TransportError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(nori_net::transport::TransportResponse { status: 200, body: Vec::new(), headers: Vec::new() })
+        }
+        async fn send(&self, e: Exchange) -> Result<nori_net::transport::TransportResponse, TransportError> {
+            self.get(e.url, e.timeout_ms).await
+        }
+        fn address_changed(&self) {}
+        fn network(&self) -> nori_net::transport::Network {
+            nori_net::transport::Network::Unmetered
+        }
+    }
+
+    #[test]
+    fn a_request_whose_caller_left_before_it_went_is_never_sent() {
+        let caller = Caller::default();
+        let ended = caller.on_its_way();
+        caller.leave();
+        let transport = Counted::default();
+        assert!(sent(&transport, Exchange::default(), ended).is_err());
+        assert_eq!(transport.0.load(std::sync::atomic::Ordering::Relaxed), 0, "nothing went");
+    }
+
+    #[test]
+    fn requests_answered_leave_nothing_behind_in_a_long_call() {
+        let caller = Caller::default();
+        for _ in 0..100 {
+            drop(caller.on_its_way());
+        }
+        assert_eq!(caller.on_their_way.lock().unwrap().len(), 1, "only the last one's end");
+    }
 
     #[test]
     fn values_keep_through_the_store_and_hosts_read_from_urls() {
