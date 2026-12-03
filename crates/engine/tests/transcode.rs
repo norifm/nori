@@ -247,15 +247,9 @@ fn webm_seek_lands_in_its_cached_copy() {
     // YouTube's WebM Opus, whole in the phone's cache: a seek while it plays is heard from where it
     // lands, and the copy is kept.
     let Some([_, b, _]) = songs() else { return };
-    let dir = nori_testdir::TempDir::new("webm");
-    let a = dir.join("a.webm");
-    let made = std::process::Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", &format!("sine=frequency=440:sample_rate=48000:duration={A_SECS}"), "-ac", "2", "-c:a", "libopus", "-b:a", "192k"])
-        .arg(&a)
-        .status()
-        .is_ok_and(|s| s.success());
-    assert!(made, "ffmpeg made a.webm");
-    let phone = Arc::new(Phone { songs: HashMap::from([("a".into(), Arc::new(std::fs::read(a).unwrap())), ("b".into(), b.clone())]), forgot: Mutex::default() });
+    let input = format!("sine=frequency=440:sample_rate=48000:duration={A_SECS}");
+    let a = common::ffmpeg_cached("webm", &[], None, &["-f", "lavfi", "-i", &input, "-ac", "2", "-c:a", "libopus", "-b:a", "192k"]).expect("ffmpeg made a.webm");
+    let phone = Arc::new(Phone { songs: HashMap::from([("a".into(), Arc::new(a)), ("b".into(), b.clone())]), forgot: Mutex::default() });
     let rig = Rig::new(phone.clone(), false, Virtual::default());
     let heard = rig.play_a_then(0, || {
         assert!(rig.time.until(Duration::from_secs(20), || rig.card.heard.lock().len() >= 5 * 48_000 * 2), "a plays");

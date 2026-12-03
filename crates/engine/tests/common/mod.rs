@@ -68,11 +68,77 @@ pub fn beat(hz: f64) -> Vec<i16> {
 
 /// Whether ffmpeg is installed; says so when not (tests that need encoded songs pass without it).
 pub fn ffmpeg() -> bool {
-    let there = std::process::Command::new("ffmpeg").arg("-version").output().is_ok_and(|o| o.status.success());
-    if !there {
-        eprintln!("ffmpeg is not installed: skipped");
+    ffmpeg_version().is_some()
+}
+
+/// The installed ffmpeg's first version line, cached once per process; None when ffmpeg is absent.
+fn ffmpeg_version() -> Option<&'static str> {
+    static VER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    VER.get_or_init(|| {
+        let out = std::process::Command::new("ffmpeg").arg("-version").output().ok()?;
+        if !out.status.success() {
+            eprintln!("ffmpeg is not installed: skipped");
+            return None;
+        }
+        Some(String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").to_string())
+    })
+    .as_deref()
+}
+
+/// 128-bit content digest (two independent FNV-1a passes) for test fixture cache keys.
+fn fixture_digest(parts: &[&[u8]]) -> String {
+    let mut h1 = 0xcbf2_9ce4_8422_2325u64;
+    let mut h2 = 0x1000_0000_01b3_c0deu64;
+    for part in parts {
+        for &b in *part {
+            h1 = (h1 ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            h2 = (h2.rotate_left(7) ^ b as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+        h1 = (h1 ^ 0xff).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = (h2 ^ 0xff).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     }
-    there
+    format!("{h1:016x}{h2:016x}")
+}
+
+/// Disk-cached deterministic ffmpeg output under `target/test-fixtures/ffmpeg/`, shared across nextest
+/// processes. `input` is optional raw input bytes written to a temp file passed after `input_args`.
+pub fn ffmpeg_cached(ext: &str, input_args: &[&str], input: Option<&[u8]>, out_args: &[&str]) -> Option<Vec<u8>> {
+    let ver = ffmpeg_version()?;
+    let mut parts: Vec<&[u8]> = vec![ver.as_bytes(), ext.as_bytes()];
+    parts.extend(input_args.iter().map(|s| s.as_bytes()));
+    parts.push(b"--");
+    parts.extend(out_args.iter().map(|s| s.as_bytes()));
+    if let Some(bytes) = input {
+        parts.push(b"--in--");
+        parts.push(bytes);
+    }
+    let key = fixture_digest(&parts);
+    let cache_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/ffmpeg");
+    let path = if ext.is_empty() { cache_dir.join(&key) } else { cache_dir.join(format!("{key}.{ext}")) };
+    if let Ok(bytes) = std::fs::read(&path) {
+        return Some(bytes);
+    }
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let tmp = nori_testdir::TempDir::new("ffmpeg-cache");
+    let out = if ext.is_empty() { tmp.join("out") } else { tmp.join(format!("out.{ext}")) };
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]).args(input_args);
+    if let Some(bytes) = input {
+        let raw = tmp.join("in.raw");
+        std::fs::write(&raw, bytes).unwrap();
+        cmd.arg(&raw);
+    }
+    let ok = cmd.args(out_args).arg(&out).status().is_ok_and(|s| s.success());
+    if !ok {
+        return None;
+    }
+    let bytes = std::fs::read(&out).unwrap();
+    let part = cache_dir.join(format!("{key}-{}.part", std::process::id()));
+    if std::fs::write(&part, &bytes).is_ok() {
+        let _ = std::fs::rename(&part, &path);
+        let _ = std::fs::remove_file(&part);
+    }
+    Some(bytes)
 }
 
 /// A core transport that answers every API call with a 500, noting what it was asked: resolving songs

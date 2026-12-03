@@ -45,16 +45,11 @@ fn made(dir: &Path, name: &str, secs: u32, hz: u32, codec: &[&str], ext: &str) -
     m.to_vec()
 }
 
-fn encode(dir: &Path, name: &str, secs: u32, hz: u32, codec: &[&str], ext: &str) -> Vec<u8> {
-    let out = dir.join(format!("{name}.{ext}"));
-    let ok = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", &format!("sine=frequency={hz}:sample_rate=44100:duration={secs}"), "-ac", "2"])
-        .args(codec)
-        .arg(&out)
-        .status()
-        .is_ok_and(|s| s.success());
-    assert!(ok, "ffmpeg made {name}");
-    std::fs::read(out).unwrap()
+fn encode(_dir: &Path, name: &str, secs: u32, hz: u32, codec: &[&str], ext: &str) -> Vec<u8> {
+    let input = format!("sine=frequency={hz}:sample_rate=44100:duration={secs}");
+    let mut args = vec!["-f", "lavfi", "-i", &input, "-ac", "2"];
+    args.extend_from_slice(codec);
+    common::ffmpeg_cached(ext, &[], None, &args).unwrap_or_else(|| panic!("ffmpeg made {name}"))
 }
 
 /// A temporary directory.

@@ -8,7 +8,6 @@ use crate::common;
 
 use std::io::Read;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,16 +35,10 @@ pub(crate) fn songs() -> Option<&'static [Arc<Vec<u8>>; 3]> {
 }
 
 /// A tone of `secs` as 192 kbps Ogg Opus.
-fn opus(dir: &Path, name: &str, secs: u32, hz: u32) -> Vec<u8> {
-    let out = dir.join(format!("{name}.opus"));
-    let ok = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", &format!("sine=frequency={hz}:sample_rate=48000:duration={secs}"), "-ac", "2"])
-        .args(["-c:a", "libopus", "-b:a", "192k"])
-        .arg(&out)
-        .status()
-        .is_ok_and(|s| s.success());
-    assert!(ok, "ffmpeg made {name}");
-    std::fs::read(out).unwrap()
+fn opus(_dir: &Path, name: &str, secs: u32, hz: u32) -> Vec<u8> {
+    let input = format!("sine=frequency={hz}:sample_rate=48000:duration={secs}");
+    common::ffmpeg_cached("opus", &[], None, &["-f", "lavfi", "-i", &input, "-ac", "2", "-c:a", "libopus", "-b:a", "192k"])
+        .unwrap_or_else(|| panic!("ffmpeg made {name}"))
 }
 
 /// How a body from the server ends.
