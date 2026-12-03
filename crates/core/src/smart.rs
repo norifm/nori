@@ -14,7 +14,7 @@ impl Core {
         let c = self.db.lock();
         let mut st = c.prepare_cached("SELECT id, name, json FROM smart_playlists WHERE server=sid() ORDER BY updated_ms DESC, id")?;
         let rows = st.query_map([], |r| Ok(SmartPlaylist { id: r.get(0)?, name: r.get(1)?, json: r.get(2)?, builtin: None }))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(crate::db::decoded(rows, "smart playlists")?)
     }
 
     /// Stores a validated definition; an empty `id` creates a new one. Returns the id.

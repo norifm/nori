@@ -111,8 +111,11 @@ impl Core {
         let rows = st.query_map(params![include_skipped, limit, after.started_ms, after.row], |r| {
             Ok((HistoryEntry { song: db::items::song(r, 5)?, started_ms: r.get(0)?, heard_ms: r.get(1)?, completed: r.get(2)?, skipped: r.get(3)? }, HistoryAfter { started_ms: r.get(0)?, row: r.get(4)? }))
         })?;
-        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        let next = rows.last().filter(|_| rows.len() == limit as usize).map(|(_, at)| *at);
+        let rows: Vec<_> = rows.collect();
+        let full = rows.len() == limit as usize;
+        let rows = db::decoded(rows, "history")?;
+        // After a row that doesn't decode the next page starts past the last one that does.
+        let next = rows.last().filter(|_| full).map(|(_, at)| *at);
         Ok((rows.into_iter().map(|(e, _)| e).collect(), next))
     }
 

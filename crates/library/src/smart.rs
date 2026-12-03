@@ -639,17 +639,19 @@ pub fn run(c: &Connection, def: &Def, downloaded: &[String], offset: usize, limi
 
     let budget = def.limit_ms.unwrap_or(i64::MAX);
     let (mut page, mut position, mut total_ms) = (Vec::new(), if windowed { offset } else { 0 }, 0i64);
+    let mut left = db::Undecodable::new("smart playlist");
     while let Some(r) = rows.next()? {
         if cap.is_some_and(|cap| position >= cap) || (!count_all && page.len() >= limit) {
             break;
         }
-        let (rowid, duration_s): (i64, Option<i64>) = (r.get(0)?, r.get(1)?);
+        let read = || -> rusqlite::Result<(i64, Option<i64>)> { Ok((r.get(0)?, r.get(1)?)) };
+        let Some((rowid, duration_s)) = left.kept(read())? else { continue };
         total_ms = total_ms.saturating_add(duration_s.unwrap_or(0) * 1000);
         if total_ms > budget {
             break;
         }
         if position >= offset && page.len() < limit {
-            page.extend(song(c, rowid)?);
+            page.extend(left.kept(song(c, rowid))?.flatten());
         }
         position += 1;
     }

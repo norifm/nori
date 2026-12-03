@@ -12,7 +12,7 @@ impl Core {
     pub fn mix_excluded_songs(&self) -> Result<Vec<ItemKey>> {
         let c = self.db.lock();
         let mut q = c.prepare_cached(&format!("SELECT nullif(server, sid()), song_id FROM mix_excluded WHERE server {}", db::IN_PROFILE))?;
-        let keys = q.query_map([], |r| db::key_of(r, 0))?.collect::<rusqlite::Result<_>>()?;
+        let keys = db::decoded(q.query_map([], |r| db::key_of(r, 0))?, "mix exclusions")?;
         Ok(keys)
     }
 

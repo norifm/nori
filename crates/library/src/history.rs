@@ -148,8 +148,10 @@ fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) 
             db::items::SONG
         ))?;
         let mut rows = st.query(p)?;
+        let mut left = db::Undecodable::new("listening stats");
         while let Some(r) = rows.next()? {
-            let (plays, skips, ms, indexed): (u32, u32, i64, Option<String>) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            let read = || -> rusqlite::Result<(u32, u32, i64, Option<String>)> { Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)) };
+            let Some((plays, skips, ms, indexed)) = left.kept(read())? else { continue };
             out.plays += plays;
             out.skips += skips;
             out.listened_ms += ms;
@@ -159,7 +161,7 @@ fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) 
             out.distinct_songs += 1;
             // Not indexed: the index was dropped (server change) after the listen. It still counts, it just has no name.
             if indexed.is_some() {
-                songs.push(TopSong { song: db::items::song(r, 3)?, plays, listened_ms: ms });
+                songs.extend(left.kept(db::items::song(r, 3))?.map(|song| TopSong { song, plays, listened_ms: ms }));
             }
         }
     }
@@ -186,8 +188,10 @@ fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) 
 
     let mut st = c.prepare_cached(&format!("WITH p AS ({plays}) SELECT hour, count(*) FROM p WHERE skipped=0 GROUP BY hour"))?;
     let mut rows = st.query(p)?;
+    let mut left = db::Undecodable::new("listening stats");
     while let Some(r) = rows.next()? {
-        let (hour, n): (i64, u32) = (r.get(0)?, r.get(1)?);
+        let read = || -> rusqlite::Result<(i64, u32)> { Ok((r.get(0)?, r.get(1)?)) };
+        let Some((hour, n)) = left.kept(read())? else { continue };
         out.plays_per_hour[hour.clamp(0, 23) as usize] += n;
     }
 
@@ -195,7 +199,8 @@ fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) 
     let mut rows = st.query(p)?;
     let (mut prev, mut run) = (i64::MIN, 0u32);
     while let Some(r) = rows.next()? {
-        let (day, n): (i64, u32) = (r.get(0)?, r.get(1)?);
+        let read = || -> rusqlite::Result<(i64, u32)> { Ok((r.get(0)?, r.get(1)?)) };
+        let Some((day, n)) = left.kept(read())? else { continue };
         // Day 0 (1970-01-01) was a Thursday.
         out.plays_per_weekday[(day + 3).rem_euclid(7) as usize] += n;
         out.active_days += 1;
@@ -204,14 +209,15 @@ fn summarize(c: &Connection, plays: &str, p: &[&dyn rusqlite::ToSql], top: u32) 
         prev = day;
     }
 
-    out.first_play = c
+    let first = c
         .prepare_cached(&format!(
             "WITH p AS ({plays}) SELECT p.at, p.heard_ms, p.completed, p.skipped, {} FROM p JOIN items i ON i.server=p.server AND i.kind=2 AND i.id=p.song_id
              WHERE p.skipped=0 ORDER BY p.at, p.row LIMIT 1",
             db::items::SONG
         ))?
         .query_row(p, |r| Ok(HistoryEntry { song: db::items::song(r, 4)?, started_ms: r.get(0)?, heard_ms: r.get(1)?, completed: r.get(2)?, skipped: r.get(3)? }))
-        .optional()?;
+        .optional();
+    out.first_play = left.kept(first)?.flatten();
     Ok(out)
 }
 

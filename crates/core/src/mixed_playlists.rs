@@ -14,7 +14,7 @@ impl Core {
         let ids: Vec<String> = {
             let c = self.db.lock();
             let mut st = c.prepare_cached("SELECT id FROM mixed_playlists WHERE server=sid() ORDER BY changed_ms DESC, id")?;
-            let ids = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let ids = crate::db::decoded(st.query_map([], |r| r.get(0))?, "nori's playlists")?;
             ids
         };
         Ok(ids.into_iter().filter_map(|id| self.mixed_playlist(id).ok().flatten()).map(|d| d.playlist).collect())

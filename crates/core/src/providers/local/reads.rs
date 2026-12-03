@@ -21,17 +21,17 @@ const SEPARATOR: char = std::path::MAIN_SEPARATOR;
 
 fn songs(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Song>> {
     let sql = format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Song as i64);
-    c.prepare_cached(&sql)?.query_map(p, |r| items::song(r, 0))?.collect()
+    db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::song(r, 0))?, "local songs")
 }
 
 fn albums(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Album>> {
     let sql = format!("SELECT {ALBUM} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Album as i64);
-    c.prepare_cached(&sql)?.query_map(p, |r| items::album(r, 0))?.collect()
+    db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::album(r, 0))?, "local albums")
 }
 
 fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
     let sql = format!("SELECT {ARTIST} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Artist as i64);
-    c.prepare_cached(&sql)?.query_map(p, |r| items::artist(r, 0))?.collect()
+    db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::artist(r, 0))?, "local artists")
 }
 
 /// Albums with the plays of their songs on this device: when one was last heard, and how often.
@@ -51,7 +51,7 @@ pub(super) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
                 (AlbumSort::Random, None) => albums(c, "ORDER BY random() LIMIT ?1 OFFSET ?2", params![size, offset])?,
                 (AlbumSort::Starred, None) => albums(c, "AND starred=1 ORDER BY name_key LIMIT ?1 OFFSET ?2", params![size, offset])?,
                 (AlbumSort::ByGenre, None) => Vec::new(),
-                (sort, None) => c.prepare_cached(&crate::browse::albums_sql("i.server=sid()", sort, false))?.query_map(params![offset, size], |r| items::album(r, 0))?.collect::<rusqlite::Result<_>>()?,
+                (sort, None) => c.prepare_cached(&crate::browse::albums_sql("i.server=sid()", sort, false))?.query_map(params![offset, size], |r| items::album(r, 0)).and_then(|rows| db::decoded(rows, "local albums"))?,
             };
             Page::Albums { v }
         }
@@ -85,7 +85,7 @@ pub(super) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         }
         Read::GenreList => {
             let sql = "SELECT genre, count(*), count(DISTINCT album_id) FROM items WHERE server=sid() AND kind=2 AND genre <> '' GROUP BY genre COLLATE NOCASE ORDER BY genre COLLATE NOCASE";
-            let v = c.prepare_cached(sql)?.query_map([], |r| Ok(Genre { name: r.get(0)?, song_count: r.get(1)?, album_count: r.get(2)? }))?.collect::<rusqlite::Result<_>>()?;
+            let v = db::decoded(c.prepare_cached(sql)?.query_map([], |r| Ok(Genre { name: r.get(0)?, song_count: r.get(1)?, album_count: r.get(2)? }))?, "local genres")?;
             Page::Genres { v }
         }
         Read::Search { query, songs: s, albums: a, artists: r } => {
@@ -127,7 +127,7 @@ fn album_songs(c: &Connection, id: &str) -> rusqlite::Result<Vec<Song>> {
 /// `size` albums from `offset` of those heard on this device, by `order` of their plays, most first.
 fn played(c: &Connection, order: &str, size: i32, offset: i32) -> rusqlite::Result<Vec<Album>> {
     let sql = format!("SELECT {ALBUM} FROM items i {PLAYED} WHERE i.server=sid() AND i.kind={} ORDER BY {order} DESC LIMIT ?1 OFFSET ?2", ItemKind::Album as i64);
-    c.prepare_cached(&sql)?.query_map(params![size, offset], |r| items::album(r, 0))?.collect()
+    db::decoded(c.prepare_cached(&sql)?.query_map(params![size, offset], |r| items::album(r, 0))?, "local albums")
 }
 
 /// The playlists the sync found, with their songs as the index has them.
@@ -177,7 +177,7 @@ fn directory(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<Directory
     // Every path under it sorts between it with the separator and it with the character after that.
     let after = char::from_u32(sep as u32 + 1).expect("a separator is ASCII");
     let (from, to) = (format!("{dir}{sep}"), format!("{dir}{after}"));
-    let paths: Vec<String> = c.prepare_cached("SELECT path FROM items WHERE server=sid() AND kind=2 AND path >= ?1 AND path < ?2")?.query_map([&from, &to], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let paths: Vec<String> = db::decoded(c.prepare_cached("SELECT path FROM items WHERE server=sid() AND kind=2 AND path >= ?1 AND path < ?2")?.query_map([&from, &to], |r| r.get(0))?, "local folders")?;
     let below: BTreeSet<&str> = paths.iter().filter_map(|p| p[from.len()..].split_once(sep).map(|(sub, _)| sub)).collect();
     let folders = below.into_iter().map(|sub| folder(&format!("{from}{sub}"), sep)).collect();
     // SQLite counts a text's characters, not its bytes.

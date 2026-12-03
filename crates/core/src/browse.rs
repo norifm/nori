@@ -60,7 +60,7 @@ impl Core {
         );
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let songs = st.query_map([genre], |r| db::items::song(r, 0))?.collect::<rusqlite::Result<_>>()?;
+        let songs = db::decoded(st.query_map([genre], |r| db::items::song(r, 0))?, "genre songs")?;
         Ok(self.index_shown(songs))
     }
 
@@ -109,14 +109,15 @@ impl Core {
     pub fn songs_filtered(&self, sort: String, reversed: bool, starred_only: bool, filter: LibraryFilter, offset: u32) -> Result<SongsPage> {
         let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
         if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() {
-            let songs = self.browse_songs(key.into(), descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
-            return Ok(SongsPage { exhausted: (songs.len() as u32) < SONG_PAGE, songs: self.index_shown(songs) });
+            let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
+            return Ok(SongsPage { exhausted: (read as u32) < SONG_PAGE, songs: self.index_shown(songs) });
         }
         let (sql, args) = songs_filtered_sql(&self.indexed_rows(), key, descending != reversed, starred_only, &filter, offset, SONG_PAGE);
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
-        let songs = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(SongsPage { exhausted: (songs.len() as u32) < SONG_PAGE, songs: self.index_shown(songs) })
+        let rows: Vec<_> = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?.collect();
+        let exhausted = (rows.len() as u32) < SONG_PAGE;
+        Ok(SongsPage { exhausted, songs: self.index_shown(db::decoded(rows, "songs")?) })
     }
 
     /// A page of `limit` indexed albums at `offset` in `sort`'s order, `reversed` turning it around: the
@@ -125,7 +126,7 @@ impl Core {
         let sql = albums_sql(&self.indexed_rows(), sort, reversed);
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let albums = st.query_map(params![offset, limit], |r| db::items::album(r, 0))?.collect::<rusqlite::Result<_>>()?;
+        let albums = db::decoded(st.query_map(params![offset, limit], |r| db::items::album(r, 0))?, "albums")?;
         Ok(self.index_shown(albums))
     }
 
@@ -134,7 +135,7 @@ impl Core {
         let (sql, args) = albums_filtered_sql(&self.indexed_rows(), sort, reversed, starred_only, &filter, offset, limit);
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
-        let albums = st.query_map(rusqlite::params_from_iter(args), |r| db::items::album(r, 0))?.collect::<rusqlite::Result<_>>()?;
+        let albums = db::decoded(st.query_map(rusqlite::params_from_iter(args), |r| db::items::album(r, 0))?, "albums")?;
         Ok(self.index_shown(albums))
     }
 
@@ -243,7 +244,7 @@ impl Core {
         );
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let songs = st.query_map([years.from, years.to], |r| db::items::song(r, 0))?.collect::<rusqlite::Result<_>>()?;
+        let songs = db::decoded(st.query_map([years.from, years.to], |r| db::items::song(r, 0))?, "decade songs")?;
         Ok(self.index_shown(songs))
     }
 
@@ -976,5 +977,42 @@ pub(crate) mod tests {
         assert_eq!(song_ids(false, LibraryFilter { grouping: Some("Workout".into()), ..Default::default() }), ["s2"]);
         assert_eq!(song_ids(false, LibraryFilter { mood: Some("Calm".into()), ..Default::default() }), ["s2"], "exact mood match on songs");
         assert_eq!(song_ids(true, LibraryFilter { year_from: 2020, year_to: 2020, ..Default::default() }), ["s3"]);
+    }
+
+    /// A song or album whose row doesn't decode (a value not of its column's kind, as a damaged file
+    /// SQLite still reads leaves it) is left out of each page that lists it; the page shows the others.
+    #[test]
+    fn a_damaged_row_leaves_the_others_shown() {
+        use crate::history::tests::{listen, NOW};
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let songs = ["a", "b", "c"].map(|id| song(id, &format!("Song {id}"), "Ann", "One", "Rock", 1975));
+        let albums = ["al-a", "al-b"].map(|id| crate::Album { id: id.into(), name: id.into(), ..Default::default() });
+        db::index(&mut core.db.lock(), &[], &albums, &songs).unwrap();
+        for (k, s) in songs.iter().enumerate() {
+            listen(&core, s, NOW - (k as i64 + 1) * 60_000);
+        }
+        core.db.lock().execute("UPDATE items SET duration='long' WHERE id IN ('b', 'al-b')", []).unwrap();
+
+        let top = history::summary(&core.db.lock(), 0, NOW, 10).unwrap().top_songs;
+        let rock = LibraryFilter { genre: Some("Rock".into()), ..Default::default() };
+        let pages: [(&str, Vec<Song>); 8] = [
+            ("songs", core.songs_page(String::new(), false, false, 0, 0, 0).unwrap().songs),
+            ("songs of a genre, filtered", core.songs_filtered(String::new(), false, false, rock, 0).unwrap().songs),
+            ("a genre", core.genre_songs_indexed("Rock".into()).unwrap()),
+            ("a decade", core.decade_songs(1970).unwrap()),
+            ("search", core.local_search("song".into(), 10).unwrap().songs),
+            ("history", core.history_recent(10, None, false).unwrap().0.into_iter().map(|e| e.song).collect()),
+            ("top songs", top.into_iter().map(|t| t.song).collect()),
+            ("a smart playlist", core.smart_evaluate("{}".into(), 0, 10).unwrap()),
+        ];
+        for (page, songs) in pages {
+            let mut ids: Vec<String> = songs.into_iter().map(|s| s.id).collect();
+            ids.sort();
+            assert_eq!(ids, ["a", "c"], "{page}");
+        }
+        let mix = core.mix_instant("a".into(), 10, 1).unwrap();
+        assert!(mix[0].id == "a" && mix.iter().all(|s| s.id != "b"), "an instant mix");
+        let albums: Vec<String> = core.albums_indexed(AlbumSort::ByName, false, 0, 50).unwrap().into_iter().map(|a| a.id).collect();
+        assert_eq!(albums, ["al-a"]);
     }
 }

@@ -38,7 +38,7 @@ fn favorite(r: &rusqlite::Row, from: usize) -> rusqlite::Result<Favorite> {
 pub fn favorites(c: &Connection) -> rusqlite::Result<Vec<Favorite>> {
     let mut st = c.prepare_cached("SELECT kind, id, record, sealed_ms FROM favorites_here WHERE server=sid() ORDER BY sealed_ms DESC, id")?;
     let rows = st.query_map([], |r| favorite(r, 0))?;
-    rows.collect()
+    crate::decoded(rows, "favorites")
 }
 
 /// Keeps `f` for this profile, replacing one of its kind and id.
@@ -56,7 +56,7 @@ pub fn drop(c: &Connection, kind: ItemKind, id: &str) -> rusqlite::Result<bool> 
 pub fn every(c: &Connection) -> rusqlite::Result<Vec<(String, Favorite)>> {
     let mut st = c.prepare("SELECT server, kind, id, record, sealed_ms FROM favorites_here ORDER BY server, sealed_ms DESC, id")?;
     let rows = st.query_map([], |r| Ok((r.get(0)?, favorite(r, 1)?)))?;
-    rows.collect()
+    crate::decoded(rows, "favorites")
 }
 
 /// Keeps a backup's favorites, each under its profile id; one kept here already stays as it is.

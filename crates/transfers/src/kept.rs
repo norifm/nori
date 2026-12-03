@@ -74,12 +74,12 @@ pub fn kept(c: &mut Connection) -> rusqlite::Result<Vec<String>> {
                AND EXISTS (SELECT 1 FROM kept_songs k WHERE k.server=sid() AND k.playlist=p.id)
                AND NOT EXISTS (SELECT 1 FROM kept_songs k JOIN downloads d ON d.server=sid() AND d.id=k.song WHERE k.server=sid() AND k.playlist=p.id)",
         )?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+        .query_map([], |r| r.get(0))
+        .and_then(|rows| nori_db::decoded(rows, "kept playlists"))?;
     for id in &removed {
         let_go_in(&tx, id)?;
     }
-    let ids = tx.prepare_cached("SELECT id FROM kept_playlists WHERE server=sid() ORDER BY id")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let ids = nori_db::decoded(tx.prepare_cached("SELECT id FROM kept_playlists WHERE server=sid() ORDER BY id")?.query_map([], |r| r.get(0))?, "kept playlists")?;
     tx.commit()?;
     Ok(ids)
 }
@@ -96,7 +96,7 @@ fn let_go_in(c: &Connection, id: &str) -> rusqlite::Result<()> {
 /// left it, keeping brought, and no kept playlist holds.
 fn follow(c: &Connection, id: &str, songs: &[String], brought: &[String]) -> rusqlite::Result<Vec<String>> {
     let now: HashSet<&str> = songs.iter().map(String::as_str).collect();
-    let held: Vec<String> = c.prepare_cached("SELECT song FROM kept_songs WHERE server=sid() AND playlist=?1")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let held: Vec<String> = nori_db::decoded(c.prepare_cached("SELECT song FROM kept_songs WHERE server=sid() AND playlist=?1")?.query_map([id], |r| r.get(0))?, "kept playlists")?;
     let mut leave = c.prepare_cached("DELETE FROM kept_songs WHERE server=sid() AND playlist=?1 AND song=?2")?;
     let left: Vec<String> = held.into_iter().filter(|s| !now.contains(s.as_str())).collect();
     for song in &left {

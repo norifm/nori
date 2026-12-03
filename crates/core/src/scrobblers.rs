@@ -321,7 +321,7 @@ impl Core {
         let rows = st.query_map(params![account, BATCH as i64], |r| {
             Ok((r.get(0)?, Track { artist: r.get(1)?, title: r.get(2)?, album: r.get(3)?, duration: r.get(4)?, track: r.get(5)? }, r.get(6)?))
         })?;
-        rows.collect()
+        crate::db::decoded(rows, "scrobbles")
     }
 
     fn waiting_done(&self, rows: &[(i64, Track, i64)]) -> rusqlite::Result<()> {
@@ -820,5 +820,18 @@ mod tests {
         block(c.scrobble(ScrobbleSend { counted: Some(theirs), counted_at: 1_000, playing: None }));
         let kept = |account: &str| c.core.db.lock().query_row("SELECT count(*) FROM scrobbles_waiting WHERE account=?1", [account], |r| r.get::<_, u32>(0)).unwrap();
         assert_eq!((kept("fm"), kept("lb")), (1, 0), "m1's account alone");
+    }
+
+    /// A waiting play whose row doesn't decode (a value not of its column's kind, as a damaged file
+    /// SQLite still reads leaves it) is left out; the others are sent.
+    #[test]
+    fn a_damaged_waiting_play_leaves_the_others() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        for (id, at) in [("1", 1_000), ("2", 2_000), ("3", 3_000)] {
+            core.waiting_add("fm", &Track::of(&song(id)).unwrap(), at).unwrap();
+        }
+        core.db.lock().execute("UPDATE scrobbles_waiting SET duration='long' WHERE title='T2'", []).unwrap();
+        let titles: Vec<String> = core.waiting("fm").unwrap().into_iter().map(|(_, t, _)| t.title).collect();
+        assert_eq!(titles, ["T1", "T3"]);
     }
 }

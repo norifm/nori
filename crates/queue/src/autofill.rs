@@ -205,8 +205,8 @@ fn latest(used: &mut HashMap<String, i64>, id: String, at: i64) {
 /// Adds the (id, time) rows `sql` reads to `used`.
 fn add_uses(c: &Connection, sql: &str, args: impl rusqlite::Params, used: &mut HashMap<String, i64>) -> rusqlite::Result<()> {
     let mut st = c.prepare_cached(sql)?;
-    for row in st.query_map(args, |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-        let (id, at) = row?;
+    let rows = st.query_map(args, |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    for (id, at) in nori_db::decoded(rows, "autofill picks")? {
         latest(used, id, at);
     }
     Ok(())

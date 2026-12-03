@@ -48,6 +48,14 @@ impl Core {
         let listed = self.download_counts().pending as i32;
         self.downloads.with(|t| t.progress(listed, waiting, now))
     }
+
+    /// Every song of this profile's index, in index order.
+    fn indexed_songs(&self) -> crate::Result<Vec<crate::Song>> {
+        let c = self.db.lock();
+        let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
+        let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;
+        Ok(crate::db::decoded(rows, "songs")?)
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -63,7 +71,7 @@ impl Core {
             let c = self.db.lock();
             let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", crate::db::in_profile!(), " AND done=1 AND album_id=?1 AND nullif(server, sid()) IS ?2 ORDER BY ts DESC"), crate::db::items::SONG))?;
             let rows = st.query_map(rusqlite::params![id, source], |r| crate::db::items::song(r, 0))?;
-            rows.filter_map(|s| s.ok()).collect::<Vec<_>>()
+            crate::db::decoded(rows, "downloads")?
         };
         Ok(crate::library::downloaded_album(songs))
     }
@@ -161,14 +169,6 @@ impl Core {
         self.downloads.with(|t| t.follow_quality(self.download_kbps()));
         let rows = self.indexed_songs()?;
         self.queue_downloads(rows)
-    }
-
-    /// Every song of this profile's index, in index order.
-    fn indexed_songs(&self) -> crate::Result<Vec<crate::Song>> {
-        let c = self.db.lock();
-        let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
-        let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Downloaded songs lacking a current analysis or, with AutoMix on, the beat model's read, newest first.

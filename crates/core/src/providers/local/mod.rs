@@ -392,22 +392,32 @@ mod tests {
         assert!(v.songs.is_empty(), "a deleted file's song is gone");
     }
 
-    /// A deleted file's song id is never given to another file: the plays and the saved queue that name
-    /// it don't take that file for it. A database as 1.2.1 left it, which kept no record of the ids
-    /// given, holds them too.
+    /// A deleted file's song id is never given to another file: what names it (its plays, a saved queue,
+    /// its AutoMix analysis, a mix exclusion, its lyrics) doesn't take that file for it. A database as
+    /// 1.2.1 left it, which kept no record of the ids given, holds them too.
     #[test]
     fn a_deleted_files_id_is_not_given_again() {
-        for (as_1_2_1, played) in [(false, true), (true, true), (true, false)] {
+        let play: fn(&Client, &crate::Song) = |c, s| crate::history::tests::listen(&c.core, &crate::Song { duration: 200, ..s.clone() }, crate::history::tests::NOW - 1000);
+        type Use = fn(&Client, &crate::Song);
+        let named: [(bool, &str, Use); 7] = [
+            (false, "a play", play),
+            (true, "a play", play),
+            (true, "a saved queue", |c, s| c.core.save_queue(crate::PlayQueue { songs: vec![s.clone()], ..Default::default() }).unwrap()),
+            (true, "an analysis", |c, s| crate::automix::store::put(&c.core.db.lock(), &crate::TrackAnalysis { song_id: s.id.clone(), ..Default::default() }).unwrap()),
+            (true, "a vocal curve", |c, s| {
+                c.core.db.lock().execute("INSERT INTO vocal_curve(server, song_id, curve) VALUES(sid(), ?1, x'00')", [&s.id]).unwrap();
+            }),
+            (true, "a mix exclusion", |c, s| c.core.mix_excluded_set(crate::ItemKey { source: None, id: s.id.clone() }, true).unwrap()),
+            (true, "its lyrics", |c, s| c.core.cache_put(format!("page:lyrics/{}", s.id), b"x".to_vec()).unwrap()),
+        ];
+        for (as_1_2_1, what, name) in named {
             let dir = TempDir::new("local-ids");
             let music = dir.join("music");
             put(&music, "a.flac", &flac(440.0, &["TITLE=Gone", "ARTIST=Ann", "ALBUM=One"], None));
             let c = opened_at(&dir.join("nori.db").to_string_lossy(), &music, Arc::new(nori_local::Disk::folders()));
             block(c.sync_library()).unwrap();
             let gone = song(&c, "Gone");
-            if played {
-                crate::history::tests::listen(&c.core, &crate::Song { duration: 200, ..gone.clone() }, crate::history::tests::NOW - 1000);
-            }
-            c.core.save_queue(crate::PlayQueue { songs: vec![gone.clone()], ..Default::default() }).unwrap();
+            name(&c, &gone);
             std::fs::remove_file(music.join("a.flac")).unwrap();
             block(c.sync_library()).unwrap();
             if as_1_2_1 {
@@ -415,7 +425,7 @@ mod tests {
             }
             put(&music, "b.flac", &flac(550.0, &["TITLE=Other", "ARTIST=Cy", "ALBUM=Two"], None));
             block(c.sync_library()).unwrap();
-            assert_ne!(song(&c, "Other").id, gone.id, "as 1.2.1 left it: {as_1_2_1}, played: {played}");
+            assert_ne!(song(&c, "Other").id, gone.id, "named by {what}, as 1.2.1 left it: {as_1_2_1}");
             assert!(c.core.history_recent(10, None, false).unwrap().0.is_empty(), "the gone song's plays are no other song's");
         }
     }

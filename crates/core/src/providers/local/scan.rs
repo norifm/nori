@@ -238,7 +238,8 @@ fn keep(core: &Core, batch: Vec<Kept>) -> Result<()> {
 
 /// The highest row a file of the profile was kept as ([`ROWS`]), and at least the table's highest. A
 /// database from before the note (1.2.1) gave the rows SQLite gives, the highest again once its file was
-/// gone: its highest is the highest song the profile's plays, counts, saved queues and playlists name.
+/// gone: its highest is the highest song the profile's plays, counts, analyses, mix exclusions, cached
+/// lyrics, saved queues and playlists name.
 fn last_row(c: &Connection) -> rusqlite::Result<i64> {
     let noted: Option<i64> = db::kv_get(c, ROWS)?.and_then(|n| n.parse().ok());
     let named = match noted {
@@ -246,6 +247,9 @@ fn last_row(c: &Connection) -> rusqlite::Result<i64> {
         None => c.query_row(
             "SELECT coalesce(max(CAST(substr(id, 7) AS INTEGER)), 0) FROM (
                SELECT song_id id FROM plays WHERE server=sid() UNION ALL SELECT song_id FROM song_stats WHERE server=sid()
+               UNION ALL SELECT song_id FROM track_analysis WHERE server=sid() UNION ALL SELECT song_id FROM vocal_curve WHERE server=sid()
+               UNION ALL SELECT song_id FROM mix_excluded WHERE server=sid()
+               UNION ALL SELECT substr(key, 13) FROM cache WHERE server=sid() AND key GLOB 'page:lyrics/*'
                UNION ALL SELECT json_extract(s.value, '$.id') FROM kv, json_each(kv.value, '$.songs') s
                  WHERE kv.key='queue' AND json_valid(kv.value) AND coalesce(json_extract(s.value, '$.source'), kv.server)=sid()
                UNION ALL SELECT json_extract(m.song, '$.id') FROM mixed_playlist_songs m WHERE json_valid(m.song) AND coalesce(json_extract(m.song, '$.source'), m.server)=sid()

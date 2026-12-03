@@ -180,7 +180,7 @@ pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<Vec<A
     let rows = st.query_map(params![like, limit], |r| {
         Ok(AutoEqEntry { name: r.get(0)?, source: r.get(1)?, form: r.get(2)?, target: r.get(3)?, path: r.get(4)? })
     })?;
-    rows.collect()
+    nori_db::decoded(rows, "AutoEQ")
 }
 
 /// Lowercase letters and digits only ("WH-1000XM5" is "wh1000xm5").
@@ -244,8 +244,7 @@ pub fn matching(c: &Connection, device: &str, limit: u32) -> rusqlite::Result<Ve
     let mut st = c.prepare_cached("SELECT name, source, form, target, path FROM autoeq WHERE path NOT IN (SELECT path FROM autoeq_missing)")?;
     let rows = st.query_map([], |r| Ok(AutoEqEntry { name: r.get(0)?, source: r.get(1)?, form: r.get(2)?, target: r.get(3)?, path: r.get(4)? }))?;
     let mut hits: Vec<(u8, usize, u8, AutoEqEntry)> = Vec::new();
-    for e in rows {
-        let e = e?;
+    for e in nori_db::decoded(rows, "AutoEQ")? {
         let name = compact(&e.name);
         let model = e.name.split_once(' ').map(|(_, m)| compact(m)).unwrap_or_default();
         let fit = if name == q || model == q {
@@ -297,6 +296,17 @@ mod tests {
     use super::*;
 
     const MD: &str = "# Index\nnot an entry\n- [64 Audio U12t](./crinacle/711%20in-ear/64%20Audio%20U12t) by crinacle on 711\n- [Sennheiser HD 600](./oratory1990/over-ear/Sennheiser%20HD%20600) by oratory1990 on Harman over-ear 2018\n- [Sennheiser HD 600 balanced](./Filk/over-ear/Sennheiser%20HD%20600%20balanced) by Filk\n";
+
+    /// An entry whose row doesn't decode (a value not of its column's kind, as a damaged file SQLite still
+    /// reads leaves it) is left out of the search and the matches; the others are found.
+    #[test]
+    fn a_damaged_entry_leaves_the_others_found() {
+        let mut c = nori_db::open("", "t").unwrap();
+        store(&mut c, MD, 1).unwrap();
+        c.execute("UPDATE autoeq SET target=x'00' WHERE name='Sennheiser HD 600'", []).unwrap();
+        assert_eq!(search(&c, "hd 600", 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>(), ["Sennheiser HD 600 balanced"]);
+        assert!(matching(&c, "Sennheiser HD 600", 10).unwrap().iter().all(|e| e.name != "Sennheiser HD 600"));
+    }
 
     #[test]
     fn index() {

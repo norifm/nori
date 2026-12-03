@@ -114,6 +114,11 @@ An app that dies while the files move leaves that file whole, and the next open 
 before it checks anything: the log, the damaged file, then the new file into place. The name they
 are set aside under is kept in that file, so a log moved before the app died stays beside its file.
 
+Damage the file's own checks don't catch can leave a row whose value isn't of its column's kind. A
+page or list that reads such a row leaves it out and shows the rest (`nori_db::decoded`), and the log
+says how many rows it left out. A local scan stops at such a row instead. Leaving the row out would
+give its file a new song id, and the song would lose its plays and its seal.
+
 A profile's `Core` that meets damage as it opens (its migrations, its saved mix board) has it repaired
 then (`Settings::repair_now`, `nori_db::repair::now`). The settings close their connection, the whole
 file is checked and rebuilt, and the settings open again on the new file with this run's values. A

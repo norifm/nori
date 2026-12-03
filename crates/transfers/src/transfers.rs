@@ -1400,7 +1400,7 @@ fn profile_files(c: &Connection, server: &str) -> rusqlite::Result<Vec<String>> 
     )?;
     let rows = st.query_map([server], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, bool>(2)?)))?;
     let mut names = Vec::new();
-    for (id, named, shared) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+    for (id, named, shared) in nori_db::decoded(rows, "downloads")? {
         let named = Named::of_stored(named);
         if named != Some(Named::Song) {
             names.push(download_name(&id, server));
@@ -1483,11 +1483,7 @@ impl Held {
     fn read(&mut self, c: &Connection, source: Option<&str>) -> nori_model::Result<()> {
         let mut st = c.prepare("SELECT id, done, named FROM downloads WHERE server=coalesce(?1, sid())")?;
         let rows = st.query_map([source], |r| Ok((ItemKey { source: source.map(str::to_string), id: r.get(0)? }, Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?) })))?;
-        let (rows, unread): (Vec<_>, Vec<_>) = rows.partition(rusqlite::Result::is_ok);
-        if !unread.is_empty() {
-            alog::info(&format!("downloads: {} rows don't read, left out", unread.len()));
-        }
-        for (id, row) in rows.into_iter().flatten() {
+        for (id, row) in nori_db::decoded(rows, "downloads")? {
             if self.ids.insert(id, row).is_none() {
                 self.done += row.done as u32;
             }

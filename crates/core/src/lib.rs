@@ -427,12 +427,7 @@ impl Core {
     /// playCount or userRating; anything else is index order.
     #[allow(clippy::too_many_arguments, reason = "uniffi export: a query's parts cross the FFI as flat arguments")]
     pub fn browse_songs(&self, sort: String, descending: bool, starred_only: bool, year_from: u32, year_to: u32, offset: u32, limit: u32) -> Result<Vec<Song>> {
-        let sql = browse::songs_sql(self.indexed_members().as_deref(), &sort, descending, starred_only, year_to > 0);
-        let c = self.db.lock();
-        let mut st = c.prepare_cached(&sql)?;
-        let map = |r: &rusqlite::Row| db::items::song(r, 0);
-        let songs: rusqlite::Result<Vec<Song>> = if year_to > 0 { st.query_map(params![offset, limit, year_from, year_to], map)?.collect() } else { st.query_map(params![offset, limit], map)?.collect() };
-        Ok(songs?)
+        Ok(self.songs_read(&sort, descending, starred_only, year_from, year_to, offset, limit)?.0)
     }
 
     /// The ids of [`Self::downloads`], same order.
@@ -447,7 +442,7 @@ impl Core {
         let c = self.db.lock();
         let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", db::in_profile!(), " AND done=?1 ORDER BY ts DESC"), db::items::SONG))?;
         // A row that doesn't read (a damaged file SQLite still reads) is left out, as the profile opens.
-        let songs = st.query_map([done], |r| db::items::song(r, 0))?.filter_map(|s| s.ok()).collect();
+        let songs = db::decoded(st.query_map([done], |r| db::items::song(r, 0))?, "downloads")?;
         Ok(songs)
     }
 
@@ -469,7 +464,7 @@ impl Core {
                 outputs: r.get::<_, String>(2)?.lines().filter(|l| !l.is_empty()).map(str::to_string).collect(),
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(db::decoded(rows, "sound profiles")?)
     }
 
     pub fn profile_delete(&self, name: String) -> Result<()> {
@@ -481,7 +476,7 @@ impl Core {
         let c = self.db.lock();
         let mut st = c.prepare_cached("SELECT query FROM searches WHERE server=sid() ORDER BY ts DESC LIMIT ?1")?;
         let rows = st.query_map([crate::search::SEARCHES_KEPT], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(db::decoded(rows, "searches")?)
     }
 
     pub fn search_forget(&self) -> Result<()> {
@@ -497,6 +492,18 @@ impl Core {
 }
 
 impl Core {
+    /// [`Self::browse_songs`] with the number of rows read, those that don't decode included.
+    #[allow(clippy::too_many_arguments, reason = "browse_songs' arguments")]
+    pub(crate) fn songs_read(&self, sort: &str, descending: bool, starred_only: bool, year_from: u32, year_to: u32, offset: u32, limit: u32) -> Result<(Vec<Song>, usize)> {
+        let sql = browse::songs_sql(self.indexed_members().as_deref(), sort, descending, starred_only, year_to > 0);
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(&sql)?;
+        let map = |r: &rusqlite::Row| db::items::song(r, 0);
+        let rows: Vec<_> = if year_to > 0 { st.query_map(params![offset, limit, year_from, year_to], map)?.collect() } else { st.query_map(params![offset, limit], map)?.collect() };
+        let read = rows.len();
+        Ok((db::decoded(rows, "songs")?, read))
+    }
+
     /// The profile now plays from `ident` (a server and user); the library goes when that changed.
     pub(crate) fn serves(&self, ident: &str) -> Result<()> {
         {
@@ -592,7 +599,7 @@ impl Core {
         let tx = c.transaction()?;
         let rows: Vec<(String, String)> = {
             let mut st = tx.prepare("SELECT name, outputs FROM profiles")?;
-            let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            let r = db::decoded(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?, "sound profiles")?;
             r
         };
         for (profile, outputs) in rows {

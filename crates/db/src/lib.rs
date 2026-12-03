@@ -110,6 +110,47 @@ pub fn key_of(r: &rusqlite::Row, at: usize) -> rusqlite::Result<nori_model::Item
     Ok(nori_model::ItemKey { source: r.get(at)?, id: r.get(at + 1)? })
 }
 
+/// The rows of a read of stored data that don't decode: a value not of its column's kind, which a
+/// damaged file SQLite still reads (or an older version) left. Such a row is left out and the rest read
+/// on; any other error ends the read. Said once, as the read ends.
+pub struct Undecodable {
+    what: &'static str,
+    count: usize,
+}
+
+impl Undecodable {
+    /// For a read of `what`, for the log.
+    pub fn new(what: &'static str) -> Undecodable {
+        Undecodable { what, count: 0 }
+    }
+
+    /// `row` when it decodes, None when it is left out; another error as it is.
+    pub fn kept<T>(&mut self, row: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+        match row {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::FromSqlConversionFailure(..) | rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::IntegralValueOutOfRange(..) | rusqlite::Error::Utf8Error(..)) => {
+                self.count += 1;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl Drop for Undecodable {
+    fn drop(&mut self) {
+        if self.count > 0 {
+            alog::info(&format!("db: {} rows of {} don't read, left out", self.count, self.what));
+        }
+    }
+}
+
+/// The rows of `rows`, a read of `what`, that decode ([`Undecodable`]).
+pub fn decoded<T>(rows: impl IntoIterator<Item = rusqlite::Result<T>>, what: &'static str) -> rusqlite::Result<Vec<T>> {
+    let mut left = Undecodable::new(what);
+    rows.into_iter().filter_map(|r| left.kept(r).transpose()).collect()
+}
+
 /// Where a `server` column is one of the profile's whose songs its mixes draw from: its own, and the
 /// sources whose rules have mixes.
 pub const IN_MIXES: &str = in_mixes!();
@@ -490,9 +531,12 @@ pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<Searc
     let mut kept: [Vec<i64>; 3] = Default::default();
     let mut st = c.prepare_cached("SELECT i.rowid, i.kind FROM fts JOIN items i ON i.rowid = fts.rowid WHERE fts MATCH ?1 AND i.server = sid() ORDER BY rank")?;
     let mut rows = st.query([&q])?;
+    let mut left = Undecodable::new("search");
     while let Some(r) = rows.next()? {
-        if let Some(of_kind) = kept.get_mut(r.get::<_, i64>(1)? as usize).filter(|k| k.len() < limit as usize) {
-            of_kind.push(r.get(0)?);
+        let read = || -> rusqlite::Result<(i64, i64)> { Ok((r.get(0)?, r.get(1)?)) };
+        let Some((rowid, kind)) = left.kept(read())? else { continue };
+        if let Some(of_kind) = kept.get_mut(kind as usize).filter(|k| k.len() < limit as usize) {
+            of_kind.push(rowid);
         }
         if kept.iter().all(|k| k.len() >= limit as usize) {
             break;
@@ -510,7 +554,7 @@ pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<Searc
 /// The items at `rowids`, in that order, read from `columns` by `read`.
 fn load<T>(c: &Connection, columns: &str, rowids: &[i64], read: fn(&rusqlite::Row, usize) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
     let mut st = c.prepare_cached(&format!("SELECT {columns} FROM items i WHERE rowid = ?1"))?;
-    rowids.iter().map(|rowid| st.query_row([rowid], |r| read(r, 0))).collect()
+    decoded(rowids.iter().map(|rowid| st.query_row([rowid], |r| read(r, 0))), "search")
 }
 
 pub fn count(c: &Connection, kind: ItemKind) -> rusqlite::Result<u32> {
@@ -558,7 +602,7 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
     let songs: Vec<(String, i64, String)> = {
         let mut st = tx.prepare("SELECT playlist, at, song FROM mixed_playlist_songs WHERE server=?1")?;
         let rows = st.query_map([from], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        rows.collect::<rusqlite::Result<_>>()?
+        decoded(rows, "nori's playlists")?
     };
     tx.execute("DELETE FROM mixed_playlist_songs WHERE server=?1", [from])?;
     for (playlist, at, song) in songs {
@@ -574,7 +618,7 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
     let timings: Vec<(String, String)> = {
         let mut st = tx.prepare("SELECT key, value FROM kv WHERE server=?1 AND key >= 'lyrics_timing:' AND key < 'lyrics_timing;'")?;
         let rows = st.query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<_>>()?
+        decoded(rows, "lyric timings")?
     };
     for (key, value) in timings {
         let Some((song, hash)) = key["lyrics_timing:".len()..].rsplit_once(':') else { continue };
@@ -1002,5 +1046,20 @@ mod tests {
         assert_eq!(r.artists.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["r1"]);
         assert_eq!(r.albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["l1"]);
         assert_eq!(r.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2"]);
+    }
+
+    /// A row whose value is not of its column's kind (as a damaged file SQLite still reads leaves it) is
+    /// left out, and the read goes on; another error ends the read.
+    #[test]
+    fn a_row_that_doesnt_decode_is_left_out() {
+        let mut c = open("", "s").unwrap();
+        for (id, title) in [("s1", "love one"), ("s2", "love two"), ("s3", "love three")] {
+            song(&mut c, id, title);
+        }
+        c.execute("UPDATE items SET duration='long' WHERE id='s2'", []).unwrap();
+        let mut found: Vec<String> = search(&c, "love", 10).unwrap().songs.into_iter().map(|s| s.id).collect();
+        found.sort();
+        assert_eq!(found, ["s1", "s3"]);
+        assert!(decoded([Ok(1), Err(rusqlite::Error::QueryReturnedNoRows)], "numbers").is_err());
     }
 }

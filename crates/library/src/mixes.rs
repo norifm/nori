@@ -94,10 +94,14 @@ fn pool(c: &Connection, played_only: bool, cond: &str, mut args: Vec<Value>, ord
     let mut st = c.prepare_cached(&sql)?;
     let mut rows = st.query(rusqlite::params_from_iter(args))?;
     let mut out = Vec::new();
+    let mut left = db::Undecodable::new("mix candidates");
     while let Some(r) = rows.next()? {
-        let song = db::items::song(r, 3)?;
-        let taste = history::taste(&song, r.get(2)?, now_ms);
-        out.push(Cand { song, plays: r.get(0)?, skips: r.get(1)?, taste });
+        let read = || -> rusqlite::Result<Cand> {
+            let song = db::items::song(r, 3)?;
+            let taste = history::taste(&song, r.get(2)?, now_ms);
+            Ok(Cand { song, plays: r.get(0)?, skips: r.get(1)?, taste })
+        };
+        out.extend(left.kept(read())?);
     }
     Ok(out)
 }

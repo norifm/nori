@@ -627,7 +627,7 @@ impl Settings {
         let c = db.lock();
         let mut st = c.prepare("SELECT name, json, outputs FROM profiles ORDER BY name")?;
         let rows = st.query_map([], |r| Ok(SoundProfile { name: r.get(0)?, json: r.get(1)?, outputs: r.get::<_, String>(2)?.lines().filter(|l| !l.is_empty()).map(str::to_string).collect() }))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(db::decoded(rows, "sound profiles")?)
     }
 
     /// Saves `profiles`, each replacing one of its name.
@@ -1076,6 +1076,17 @@ mod tests {
         db::open(&at, "s").unwrap().execute("INSERT INTO kv VALUES('s', 'k', 'v')", []).unwrap();
         let kept: String = s.app_db().unwrap().lock().query_row("SELECT value FROM kv", [], |r| r.get(0)).unwrap();
         assert_eq!(kept, "v");
+    }
+
+    /// A sound profile whose row doesn't decode (a value not of its column's kind, as a damaged file
+    /// SQLite still reads leaves it) is left out; the others are listed.
+    #[test]
+    fn a_damaged_sound_profile_leaves_the_others() {
+        let dir = nori_testdir::TempDir::new("settings-damaged-profile");
+        let s = Settings::new();
+        s.open(dir.path().join("app.db").to_str().unwrap()).unwrap();
+        s.app_db().unwrap().lock().execute_batch("INSERT INTO profiles(name, json, outputs) VALUES('good', '{}', ''), ('bad', x'00', '')").unwrap();
+        assert_eq!(s.sound_profiles().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>(), ["good"]);
     }
 
     #[test]

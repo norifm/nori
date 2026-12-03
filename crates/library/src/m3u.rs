@@ -80,7 +80,7 @@ fn candidates(c: &Connection, query: Option<String>) -> rusqlite::Result<Vec<Son
     let Some(q) = query else { return Ok(Vec::new()) };
     let mut st = c.prepare_cached(&format!("SELECT {} FROM fts JOIN items i ON i.rowid = fts.rowid WHERE fts MATCH ?1 AND i.server = sid() AND i.kind = ?2 ORDER BY rank LIMIT 25", db::items::SONG))?;
     let rows = st.query_map(params![q, db::ItemKind::Song], |r| db::items::song(r, 0))?;
-    rows.collect()
+    db::decoded(rows, "playlist matches")
 }
 
 /// Among equally good names the one whose length fits is the right master; without a duration, the first.
