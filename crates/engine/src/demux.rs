@@ -1046,7 +1046,7 @@ impl Stream {
 
 /// Decodes a song whole on disk (delay and padding cut) into `each` as float buffers with rate and
 /// channels, for measuring. `each` returns whether to go on. Ok(false) when stopped or not read to the end.
-#[cfg(feature = "core")]
+#[cfg(any(feature = "core", test))]
 pub(crate) fn decode_whole(source: Box<dyn MediaSource>, hint: Option<&str>, each: impl FnMut(u32, usize, &[f32]) -> bool) -> Result<bool, String> {
     decode_from_start(source, hint, true, each)
 }

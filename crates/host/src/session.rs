@@ -2649,7 +2649,8 @@ mod tests {
             let _ = closed.0.send(s.read(&mut buf).ok());
         });
         let audio = Arc::new(Audio::new(patient::Patient::new(), false));
-        let waits = nori_engine::Waits { stall_ms: 2 * nori_testdir::STUCK.as_millis() as u64, ..Default::default() };
+        let mut waits = nori_engine::Waits::default();
+        waits.stall_ms = 2 * nori_testdir::STUCK.as_millis() as u64;
         let loader = Loader::start_within(&Arc::default(), audio, url, [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, waits, Default::default());
         asked.1.recv_timeout(nori_testdir::STUCK).expect("the request came");
         drop(loader);

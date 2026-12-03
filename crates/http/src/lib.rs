@@ -943,7 +943,8 @@ mod tests {
             let (hung_up_to, hung_up) = channel();
             let (reading_to, reading) = channel();
             let url = format!("http://127.0.0.1:{}/song", server(answers, holding_to, hung_up_to));
-            let waits = Waits { stall_ms: 10 * STUCK.as_millis() as u64, ..Waits::default() };
+            let mut waits = Waits::default();
+            waits.stall_ms = 10 * STUCK.as_millis() as u64;
             let source: Arc<dyn ByteSource> = Arc::new(Reading(http.clone(), Mutex::new(reading_to)));
             let loader = Loader::start_within(&Arc::default(), source, url, AHEAD, Some(60_000), None, None, None, waits, nori_player::pipeline::Patience::Full);
             assert_eq!(holding.recv_timeout(STUCK), Ok(()), "the server has the request");
