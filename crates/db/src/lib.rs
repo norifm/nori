@@ -306,8 +306,52 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// without calling back into Rust.
 pub fn natural_key(text: &str) -> Vec<u8> {
     let mut key = Vec::with_capacity(text.len() + 2);
-    key.extend(key_bytes(text));
+    natural_key_into(text, &mut key);
     key
+}
+
+/// Writes [`natural_key`]'s bytes into `out` (reusing its allocation).
+pub(crate) fn natural_key_into(text: &str, out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(text.len() + 2);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            if b.is_ascii_digit() {
+                let start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let mut nz = start;
+                while nz < i && bytes[nz] == b'0' {
+                    nz += 1;
+                }
+                let digits = &bytes[nz..i];
+                out.push(b'0');
+                // One byte up to 254 digits; past that 255 and four more, which still sorts after.
+                match u8::try_from(digits.len()).ok().filter(|&n| n < u8::MAX) {
+                    Some(n) => out.push(n),
+                    None => {
+                        out.push(u8::MAX);
+                        out.extend_from_slice(&u32::try_from(digits.len()).unwrap_or(u32::MAX).to_be_bytes());
+                    }
+                }
+                out.extend_from_slice(digits);
+            } else {
+                out.push(b.to_ascii_lowercase());
+                i += 1;
+            }
+        } else {
+            let c = text[i..].chars().next().expect("valid utf-8 boundary");
+            let mut buf = [0u8; 4];
+            for l in c.to_lowercase() {
+                out.extend_from_slice(l.encode_utf8(&mut buf).as_bytes());
+            }
+            i += c.len_utf8();
+        }
+    }
 }
 
 /// The bytes of `text`'s natural key: each character lowercased in UTF-8 (whose bytes keep code point
@@ -479,49 +523,104 @@ pub fn now_ms() -> i64 {
     nori_time::unix_ms()
 }
 
+/// Temporarily raises SQLite's page cache during large bulk writes (`index`, `prune`) so dirty index
+/// and FTS pages stay in memory instead of spilling to WAL mid-transaction, then restores the previous
+/// limit and releases the extra pages.
+fn with_bulk_cache<T>(c: &mut Connection, bulk: bool, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    let prev: Option<i64> = if bulk {
+        let cur: i64 = c.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+        if cur > -32_000 {
+            c.execute_batch("PRAGMA cache_size = -32000")?;
+            Some(cur)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let out = f(c);
+    if let Some(cur) = prev {
+        let _ = c.execute_batch(&format!("PRAGMA cache_size = {cur}; PRAGMA shrink_memory;"));
+    }
+    out
+}
+
 /// Stores the items in the index; the rowids of those it keeps.
 pub fn index(c: &mut Connection, artists: &[Artist], albums: &[Album], songs: &[Song]) -> rusqlite::Result<Vec<i64>> {
-    let tx = c.transaction()?;
-    let mut rows = Vec::with_capacity(artists.len() + albums.len() + songs.len());
-    let st = items::Statements::of::<Artist>();
-    for a in artists {
-        rows.extend(items::upsert(&tx, &st, a)?);
-    }
-    let st = items::Statements::of::<Album>();
-    for a in albums.iter().filter(|a| !a.is_external) {
-        rows.extend(items::upsert(&tx, &st, a)?);
-    }
-    let st = items::Statements::of::<Song>();
-    for s in songs.iter().filter(|s| !s.is_external) {
-        rows.extend(items::upsert(&tx, &st, s)?);
-    }
-    tx.commit()?;
-    Ok(rows)
+    let total = artists.len() + albums.len() + songs.len();
+    with_bulk_cache(c, total >= 256, |c| {
+        let tx = c.transaction()?;
+        let mut rows = Vec::with_capacity(total);
+        let mut scratch = items::IndexScratch::default();
+        items::upsert_all(&tx, artists.iter(), artists.len(), &mut rows, &mut scratch)?;
+        items::upsert_all(&tx, albums.iter().filter(|a| !a.is_external), albums.len(), &mut rows, &mut scratch)?;
+        items::upsert_all(&tx, songs.iter().filter(|s| !s.is_external), songs.len(), &mut rows, &mut scratch)?;
+        tx.commit()?;
+        Ok(rows)
+    })
 }
 
 /// Deletes this server's index rows other than `kept`.
 pub fn prune(c: &mut Connection, kept: &HashSet<i64>) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
+    let drop_ids: Vec<i64> = {
+        let mut st = tx.prepare("SELECT rowid FROM items WHERE server=sid()")?;
+        let mut rows = st.query([])?;
+        let mut ids = Vec::new();
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            if !kept.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
+    };
+    if drop_ids.is_empty() {
+        return tx.commit();
+    }
+    let mut drop_ids = drop_ids;
+    drop_ids.sort_unstable();
+    let prev: Option<i64> = if drop_ids.len() >= 256 {
+        let cur: i64 = tx.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+        if cur > -32_000 {
+            tx.execute_batch("PRAGMA cache_size = -32000")?;
+            Some(cur)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     {
-        let all = tx.prepare("SELECT rowid FROM items WHERE server=sid()")?.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+        // Delete FTS first, then items, so their B-tree working sets do not evict each other.
         let mut fts = tx.prepare("DELETE FROM fts WHERE rowid=?1")?;
-        let mut items = tx.prepare("DELETE FROM items WHERE rowid=?1")?;
-        for rowid in all.iter().filter(|r| !kept.contains(r)) {
+        for &rowid in &drop_ids {
             fts.execute([rowid])?;
+        }
+        let mut items = tx.prepare("DELETE FROM items WHERE rowid=?1")?;
+        for &rowid in &drop_ids {
             items.execute([rowid])?;
         }
     }
-    tx.commit()
+    let res = tx.commit();
+    if let Some(cur) = prev {
+        let _ = c.execute_batch(&format!("PRAGMA cache_size = {cur}; PRAGMA shrink_memory;"));
+    }
+    res
 }
 
 /// An FTS query where every token must prefix-match: "pin flo" finds Pink Floyd.
 fn fts_query(q: &str) -> Option<String> {
-    let toks: Vec<String> = q
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(|t| format!("\"{t}\"*"))
-        .collect();
-    (!toks.is_empty()).then(|| toks.join(" "))
+    let mut out = String::with_capacity(q.len() + 8);
+    for t in q.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push('"');
+        out.push_str(t);
+        out.push_str("\"*");
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// The best `limit` matches of each kind. One ranked pass over all kinds (the FTS table holds them
@@ -544,16 +643,19 @@ pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<Searc
     }
     let [artists, albums, songs] = kept;
     Ok(SearchResult {
-        artists: load(c, items::ARTIST, &artists, items::artist)?,
-        albums: load(c, items::ALBUM, &albums, items::album)?,
-        songs: load(c, items::SONG, &songs, items::song)?,
+        artists: load(c, items::LOAD_ARTIST, &artists, items::artist)?,
+        albums: load(c, items::LOAD_ALBUM, &albums, items::album)?,
+        songs: load(c, items::LOAD_SONG, &songs, items::song)?,
         playlists: Vec::new(),
     })
 }
 
-/// The items at `rowids`, in that order, read from `columns` by `read`.
-fn load<T>(c: &Connection, columns: &str, rowids: &[i64], read: fn(&rusqlite::Row, usize) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
-    let mut st = c.prepare_cached(&format!("SELECT {columns} FROM items i WHERE rowid = ?1"))?;
+/// The items at `rowids`, in that order, read by `sql` and `read`.
+fn load<T>(c: &Connection, sql: &str, rowids: &[i64], read: fn(&rusqlite::Row, usize) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
+    if rowids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut st = c.prepare_cached(sql)?;
     decoded(rowids.iter().map(|rowid| st.query_row([rowid], |r| read(r, 0))), "search")
 }
 
@@ -983,8 +1085,52 @@ mod tests {
         let before = c.total_changes();
         sync(&mut c, &[song.clone(), bare.clone()]);
         assert_eq!(c.total_changes() - before, 0, "nothing written again");
-        sync(&mut c, &[song, Song { title: "Angels".into(), ..bare }]);
-        assert!(c.total_changes() > before, "a changed song is written");
+        // Changing a non-FTS column writes only the items row, not FTS.
+        let mut played = bare.clone();
+        played.play_count = 7;
+        sync(&mut c, &[song.clone(), played.clone()]);
+        assert_eq!(c.total_changes() - before, 1, "only items row updated when FTS text is unchanged");
+        assert_eq!(search(&c, "angel", 5).unwrap().songs[0].play_count, 7);
+        // Changing an FTS + sorted column updates items, its sort key, and FTS.
+        let before_title = c.total_changes();
+        sync(&mut c, &[song, Song { title: "Angels".into(), ..played }]);
+        assert!(c.total_changes() > before_title + 1, "both items and FTS updated when title changes");
+        assert_eq!(search(&c, "angels", 5).unwrap().songs.len(), 1);
+        let key: Vec<u8> = c.query_row("SELECT title_key FROM items WHERE id='s2'", [], |r| r.get(0)).unwrap();
+        assert_eq!(key, natural_key("Angels"));
+    }
+
+    #[test]
+    fn bulk_sync_handles_unchanged_updates_inserts_and_duplicates() {
+        let mut c = open("", "s").unwrap();
+        let make = |n: usize, plays: u32| -> Vec<Song> {
+            (0..n).map(|i| Song { id: format!("s{i}"), title: format!("Track {i}"), artist: "Band".into(), play_count: plays, ..Song::default() }.dressed()).collect()
+        };
+        let initial = make(80, 0);
+        let r1 = index(&mut c, &[], &[], &initial).unwrap();
+        assert_eq!(r1.len(), 80);
+
+        // Unchanged bulk sync writes nothing.
+        let before = c.total_changes();
+        let r2 = index(&mut c, &[], &[], &initial).unwrap();
+        assert_eq!(r2, r1);
+        assert_eq!(c.total_changes(), before);
+
+        // Mix of unchanged, non-FTS update, FTS update, and new insert.
+        let mut next = make(82, 0);
+        next[5].play_count = 9;
+        next[10].title = "Renamed Ten".into();
+        let r3 = index(&mut c, &[], &[], &next).unwrap();
+        assert_eq!(r3.len(), 82);
+        assert_eq!(&r3[..80], &r1[..80]);
+        assert_eq!(search(&c, "Renamed Ten", 5).unwrap().songs[0].id, "s10");
+        assert_eq!(search(&c, "Track 5", 5).unwrap().songs.iter().find(|s| s.id == "s5").unwrap().play_count, 9);
+
+        // Duplicate IDs within one batch resolve to the last entry.
+        let mut with_dup = make(70, 0);
+        with_dup.push(Song { id: "s0".into(), title: "Duplicate Winner".into(), ..Song::default() }.dressed());
+        index(&mut c, &[], &[], &with_dup).unwrap();
+        assert_eq!(search(&c, "Duplicate Winner", 5).unwrap().songs[0].id, "s0");
     }
 
     #[test]
