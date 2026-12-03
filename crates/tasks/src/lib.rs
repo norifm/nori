@@ -42,6 +42,12 @@ pub trait Tasks: Send + Sync {
         nori_time::device_us()
     }
 
+    /// The wall clock, ms since the Unix epoch, as the executor keeps it ([`nori_time::unix_ms`]; a
+    /// simulated executor's own clock).
+    fn unix_ms(&self) -> i64 {
+        nori_time::unix_ms()
+    }
+
     /// Outside work that now waits for the executor's own work (a request held until something
     /// changes): while the guard lives it does not keep a simulated clock from moving. None elsewhere.
     fn waiting(&self) -> Option<Box<dyn Send>> {

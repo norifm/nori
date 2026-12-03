@@ -254,6 +254,10 @@ impl Tasks for Native {
         self.shared.state().simulated.unwrap_or_else(nori_time::device_us)
     }
 
+    fn unix_ms(&self) -> i64 {
+        self.shared.state().simulated.map_or_else(nori_time::unix_ms, |us| us / 1_000)
+    }
+
     fn waiting(&self) -> Option<Box<dyn Send>> {
         let mut s = self.shared.state();
         s.simulated?;
@@ -410,11 +414,11 @@ mod tests {
             let (tasks2, heard) = (tasks.clone(), heard.clone());
             tasks.spawn(Box::pin(async move {
                 tasks2.sleep(Duration::from_secs(s)).await;
-                heard.lock().unwrap().push((word, tasks2.now_us()));
+                heard.lock().unwrap().push((word, tasks2.now_us(), tasks2.unix_ms()));
             }));
         }
         tasks.until("both", || (heard.lock().unwrap().len() == 2).then_some(()));
-        assert_eq!(*heard.lock().unwrap(), [("early", 20_001_000), ("late", 3_600_001_000)]);
+        assert_eq!(*heard.lock().unwrap(), [("early", 20_001_000, 20_001), ("late", 3_600_001_000, 3_600_001)], "its wall clock with it");
     }
 
     #[test]

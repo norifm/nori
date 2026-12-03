@@ -146,16 +146,20 @@ fn run(agent: &Agent, req: http::Request<impl AsSendBody>, timeout_ms: u32) -> R
     agent.run(agent.configure_request(req).timeout_global(timeout).timeout_recv_response(timeout).build())
 }
 
-/// An agent with `config`, which follows no redirect: [`Agents::send`] does.
+/// An agent with `config`, which follows no redirect ([`Agents::send`] does), waiting 10 s to connect and
+/// 30 s for an answer.
 fn agent(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Agent {
+    unhurried_agent(config.timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))))
+}
+
+/// [`agent`] with no wait of its own to connect or for an answer.
+fn unhurried_agent(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Agent {
     let config = config
         .http_status_as_error(false)
         .max_redirects(0)
         .user_agent(USER_AGENT)
         // Covers, API, audio and held polls share one host.
         .max_idle_connections_per_host(8)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_recv_response(Some(Duration::from_secs(30)))
         .build();
     let connector = ().chain(ConnectProxyConnector::default()).chain(Sockets).chain(RustlsConnector::default());
     Agent::with_parts(config, connector, DefaultResolver::default())
@@ -166,6 +170,15 @@ impl Http {
     /// `http://` or `https://` one (TLS to the proxy, then CONNECT).
     pub fn new() -> Arc<Http> {
         Http::with_config(Agent::config_builder())
+    }
+
+    /// [`Http::new`] with no wait of its own to connect or for an answer: an audio request ends only when
+    /// it is cancelled, an API request at its own timeout (else its stall). For tests over real sockets,
+    /// where nothing but what they check may end a request, however slow the machine.
+    #[cfg(feature = "testing")]
+    pub fn unhurried() -> Arc<Http> {
+        let agents = Agents { plain: unhurried_agent(Agent::config_builder()), server: None, proxy_error: None };
+        Arc::new(Http { agents, members: Arc::default(), stall: stall() })
     }
 
     /// [`Http::new`] for `profile`, its client certificate kept under `data`: through its proxy where it

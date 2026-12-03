@@ -1337,7 +1337,9 @@ mod tests {
         let dir = nori_testdir::TempDir::new("sources-accounts");
         let db = dir.join("nori.db").display().to_string();
         let account = |id: &str, url: &str, user: &str| {
-            let core = Core::new(db.clone(), id.into(), Default::default()).unwrap();
+            // Its queue's clock stands still: an undo is offered however slow the machine.
+            let queue = Arc::new(crate::queue::Session::with_clock(Arc::default(), || 1_700_000_000_000));
+            let core = Core::new(db.clone(), id.into(), queue).unwrap();
             core.configure(crate::ServerConfig { url: url.into(), user: user.into(), password: "p".into(), ..Default::default() }).unwrap();
             let wire = Arc::new(Fake::default());
             let c = Client::new(core, wire.clone(), Default::default());

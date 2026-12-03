@@ -1,18 +1,22 @@
 //! nori-http for tests over real sockets whose timing is not what they check: every request waits as
-//! long as a busy machine may take, and nothing answers at [`nowhere`].
+//! long as a busy machine may take, and nothing answers at [`nowhere`]. Devices on [`Standing`] sign
+//! their LAN requests by one wall clock that stands still.
 
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, OnceLock};
 
 use nori_core::transport::{Exchange, FailureKind, Network, Transport, TransportError, TransportResponse};
 use nori_engine::{Body, ByteSource, Cancel, OpenError};
+use nori_tasks::{Native, Sleep, Task, Tasks};
+use nori_time::Duration;
 
-/// [`nori_http::Http`], each request's timeout [`nori_testdir::STUCK`].
+/// [`nori_http::Http::unhurried`], each API request's timeout twice [`nori_testdir::STUCK`]: a test's
+/// wait for what a request brings ends before the request could.
 pub struct Patient(Arc<nori_http::Http>);
 
 impl Patient {
     pub fn new() -> Arc<Patient> {
-        Arc::new(Patient(nori_http::Http::new()))
+        Arc::new(Patient(nori_http::Http::unhurried()))
     }
 }
 
@@ -32,7 +36,7 @@ fn reached(url: &str) -> Result<(), TransportError> {
 }
 
 fn timeout_ms() -> u32 {
-    nori_testdir::STUCK.as_millis() as u32
+    2 * nori_testdir::STUCK.as_millis() as u32
 }
 
 #[async_trait::async_trait]
@@ -71,5 +75,29 @@ impl ByteSource for Patient {
 
     fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
         self.0.open_live(url)
+    }
+}
+
+/// A remote's executor whose wall clock stands still, its tasks and timers a real one's: what one device
+/// signs passes another's door however slow the machine.
+pub struct Standing(Native);
+
+impl Standing {
+    pub fn new() -> Arc<Standing> {
+        Arc::new(Standing(Native::new("nori-remote").unwrap()))
+    }
+}
+
+impl Tasks for Standing {
+    fn spawn(&self, task: Task) {
+        self.0.spawn(task);
+    }
+
+    fn sleep(&self, after: Duration) -> Sleep {
+        self.0.sleep(after)
+    }
+
+    fn unix_ms(&self) -> i64 {
+        1_700_000_000_000
     }
 }

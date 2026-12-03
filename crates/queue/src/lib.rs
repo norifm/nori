@@ -45,20 +45,33 @@ pub struct Session {
     scrobbles: Mutex<Option<Arc<dyn scrobble::Scrobbles>>>,
     /// A jam hosted here lets its guests listen along ([`Session::listened_along`]).
     along: AtomicBool,
+    /// The wall clock, ms since the epoch, that times an undo's window and how long songs stay registered.
+    clock: fn() -> i64,
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Session {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(settings: Arc<Settings>) -> Session {
-        let db = Arc::new(nori_db::Profile::default());
-        let read = settings.clone();
-        let planner = Planner::new(db.clone(), Box::new(move || read.transition_prefs()));
-        Session { settings, db, planner, queue: Default::default(), store: Default::default(), controls: Default::default(), refill: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false) }
+        Session::timed(settings, nori_db::now_ms)
     }
 }
 
 impl Session {
+    /// [`Session::new`], timing its undo and its registered songs by `clock` (ms since the epoch): a
+    /// test's, which stands still.
+    #[cfg(feature = "testing")]
+    pub fn with_clock(settings: Arc<Settings>, clock: fn() -> i64) -> Session {
+        Session::timed(settings, clock)
+    }
+
+    fn timed(settings: Arc<Settings>, clock: fn() -> i64) -> Session {
+        let db = Arc::new(nori_db::Profile::default());
+        let read = settings.clone();
+        let planner = Planner::new(db.clone(), Box::new(move || read.transition_prefs()));
+        Session { settings, db, planner, queue: Default::default(), store: Default::default(), controls: Default::default(), refill: Default::default(), scrobbler: Default::default(), deciders: Default::default(), decided: Default::default(), scrobbles: Default::default(), along: AtomicBool::new(false), clock }
+    }
+
     /// Guests play in step with this device: its player says its place to the ms.
     pub fn listened_along(&self) -> bool {
         self.along.load(Ordering::Relaxed)

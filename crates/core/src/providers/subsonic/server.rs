@@ -645,8 +645,9 @@ mod tests {
         assert_eq!(head().as_deref(), Some("scrobble"), "the tenth drops it");
 
         let row = c.core.pending_list().unwrap()[0].row_id;
-        c.core.pending_put_off(row, now + OLDEST_MS - 1_000).unwrap();
-        assert_eq!(head().as_deref(), Some("scrobble"));
+        let queued: i64 = c.core.db.lock().query_row("SELECT queued_ms FROM pending WHERE rowid=?1", [row], |r| r.get(0)).unwrap();
+        c.core.pending_put_off(row, queued + OLDEST_MS - 1).unwrap();
+        assert_eq!(head().as_deref(), Some("scrobble"), "a moment short of two weeks old");
         assert_eq!(c.unsent().unwrap(), Unsent { waiting: 1, dropped: 0 });
         c.core.db.lock().execute("UPDATE pending SET queued_ms=queued_ms-?1, tried_ms=0", [OLDEST_MS]).unwrap();
         fake.answers.lock().push_back(Ok((503, vec![])));

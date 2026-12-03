@@ -760,8 +760,9 @@ mod tests {
         client(NetProfile { url: "h".into(), music_folder_ids: vec!["7".into()], ..Default::default() })
     }
 
-    /// The page kept for `read`, fresh within a day: one kept during a test is fresh however slow the
-    /// machine, one made stale is not.
+    /// The page kept for a read whose window is a few minutes (`BROWSE`), fresh within a day: one kept
+    /// during a test is fresh however slow the machine, one made stale is not. Genres keep their own
+    /// window, an hour, longer than any test runs.
     fn stored(c: &Client, read: Read) -> Stored {
         c.read_stored_within(read, DAY).unwrap()
     }
@@ -769,12 +770,12 @@ mod tests {
     #[test]
     fn freshness() {
         let (c, fake) = setup();
-        let s = stored(&c, Read::GenreList);
+        let s = c.read_stored(Read::GenreList).unwrap();
         assert!(s.page.is_none() && s.digest.is_none() && !s.fresh);
         fake.answer(GENRES);
         assert_eq!(genres(&block(c.read_fetch(Read::GenreList, s.digest, None)).unwrap()), "Rock");
 
-        let s = stored(&c, Read::GenreList);
+        let s = c.read_stored(Read::GenreList).unwrap();
         assert_eq!(genres(&s.page), "Rock");
         assert!(s.fresh);
         assert_eq!(fake.asked().len(), 1);
@@ -783,11 +784,11 @@ mod tests {
         let (c, fake) = setup();
         c.core.cache_put("page:genres".into(), GENRES.into()).unwrap();
         c.core.db.lock().execute("UPDATE cache SET ts = 0", []).unwrap();
-        let s = stored(&c, Read::GenreList);
+        let s = c.read_stored(Read::GenreList).unwrap();
         assert!(s.page.is_some() && !s.fresh);
         fake.answer(GENRES);
         assert!(block(c.read_fetch(Read::GenreList, s.digest, None)).unwrap().is_none());
-        assert!(stored(&c, Read::GenreList).fresh);
+        assert!(c.read_stored(Read::GenreList).unwrap().fresh);
 
         c.core.db.lock().execute("UPDATE cache SET ts = 0", []).unwrap();
         fake.answer(GENRES2);
@@ -814,7 +815,7 @@ mod tests {
         // Unreadable cache is stale.
         let (c, _) = setup();
         c.core.cache_put("page:genres".into(), b"garbage".to_vec()).unwrap();
-        let s = stored(&c, Read::GenreList);
+        let s = c.read_stored(Read::GenreList).unwrap();
         assert!(s.page.is_none() && s.digest.is_some() && !s.fresh);
     }
 

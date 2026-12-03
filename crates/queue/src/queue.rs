@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 
-use nori_db as db;
 use nori_model::{ItemKey, Keyed, Song};
 use nori_player::gain::{song_gain, stereo_loudness_of_mid, GainMode as PlayerGainMode, GainPrefs, GainTags as PlayerGainTags, SongLoudness};
 use nori_player::transitions::{in_album_order, WindowSong};
@@ -160,7 +159,7 @@ impl Session {
     /// Registers songs about to be queued.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "queue_register"))]
     pub fn register(&self, songs: Vec<Song>) {
-        let now = db::now_ms();
+        let now = (self.clock)();
         self.store(|s| {
             for song in songs {
                 s.songs.insert(song.key(), (song, now));
@@ -172,7 +171,7 @@ impl Session {
     /// song an undo would put back, and songs registered within [`KEEP_MS`].
     #[cfg_attr(feature = "ffi", uniffi::method(name = "queue_songs"))]
     pub fn songs(&self, ids: Vec<ItemKey>) -> Vec<Song> {
-        self.songs_at(ids, db::now_ms())
+        self.songs_at(ids, (self.clock)())
     }
 
     /// Whether registered song `id` is starred, as the server said when it was queued; false if unknown.
@@ -197,7 +196,7 @@ mod tests {
         s.register(vec![song("keep1"), song("keep2"), song("keep3"), song("taken"), song("gone")]);
         s.take(3, vec![ItemKey::own("taken")], vec![crate::playlist::Hand::No]);
         // Long after they were registered, the song just taken out is kept while its undo is offered.
-        let later = db::now_ms() + 2 * KEEP_MS;
+        let later = nori_db::now_ms() + 2 * KEEP_MS;
         s.remove_at(3, 4, later - 1_000);
         // Asking for one song keeps the rest of the queue.
         assert_eq!(s.songs_at(vec![ItemKey::own("keep1")], later)[0].duration, 200);

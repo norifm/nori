@@ -8,6 +8,10 @@ description = "nori's HTTP for the desktop: the core's Transport and the engine'
 [lib]
 name = "nori_http"
 
+[features]
+# `Http::unhurried`: no wait of its own to connect or for an answer, for tests over real sockets.
+testing = []
+
 [dependencies]
 nori-core = { path = "../core", default-features = false, features = ["cert"] }
 nori-engine = { path = "../engine" }

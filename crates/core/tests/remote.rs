@@ -93,6 +93,12 @@ impl Drop for Parked<'_> {
     }
 }
 
+/// A device's queue over `settings`, its wall clock standing still: an undo is offered however slow the
+/// machine.
+fn queue(settings: Arc<nori_core::settings_store::Settings>) -> Arc<nori_queue::Session> {
+    Arc::new(nori_queue::Session::with_clock(settings, || START_US / 1_000))
+}
+
 /// When a test starts on its simulated clock, µs.
 const START_US: i64 = 1_000_000_000_000;
 
@@ -794,7 +800,7 @@ impl Device {
     }
 
     fn found(relay: &Arc<Relay>, config: ServerConfig, kind: DeviceKind, name: &str, discovery: Option<Arc<dyn Discovery>>) -> Device {
-        Device::with(relay, config, kind, name, discovery, Default::default())
+        Device::with(relay, config, kind, name, discovery, queue(Arc::default()))
     }
 
     fn with(relay: &Arc<Relay>, config: ServerConfig, kind: DeviceKind, name: &str, discovery: Option<Arc<dyn Discovery>>, session: Arc<nori_queue::Session>) -> Device {
@@ -822,7 +828,7 @@ impl Device {
         let mut prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
         prefs.remote_control = true;
         settings.put(prefs);
-        Device::with(relay, ann(), kind, name, None, Arc::new(nori_queue::Session::new(settings)))
+        Device::with(relay, ann(), kind, name, None, queue(settings))
     }
 
     /// Moves the test's clock until `ready` gives a value.
@@ -3444,7 +3450,7 @@ fn leaving_gives_up_the_held_poll_and_leaves_nothing_waiting() {
     // A jam guest's leave goes, and stopping gives up the rest at once.
     let host = Device::account(&relay, DeviceKind::Phone, "Host");
     let pass = joined(&relay, opened(&host), "Bo".into());
-    let guest = Device::with(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Bo", None, Default::default());
+    let guest = Device::with(&relay, ServerConfig { url: pass.url, api_key: Some(pass.api_key), ..Default::default() }, DeviceKind::Guest, "Bo", None, queue(Arc::default()));
     guest.remote.clone().watch(true);
     guest.until("the jam", |r| r.jam_view());
     guest.remote.clone().jam_leave();
@@ -3516,7 +3522,7 @@ fn a_hand_over_reaches_the_device_without_waiting() {
         let relay = if nearby { Relay::absent() } else { Relay::new() };
         let made = |kind, name: &str| {
             let announced = Arc::new(Announced::default());
-            let d = Device::with(&relay, ann(), kind, name, nearby.then(|| announced.clone() as Arc<dyn Discovery>), Default::default());
+            let d = Device::with(&relay, ann(), kind, name, nearby.then(|| announced.clone() as Arc<dyn Discovery>), queue(Arc::default()));
             (d, announced)
         };
         let ((phone, phone_door), (desk, desk_door)) = (made(DeviceKind::Phone, "Phone"), made(DeviceKind::Desktop, "Desk"));

@@ -2544,6 +2544,9 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     struct Joined {
         key: String,
     }
+    // The door checks the join's signature against its own clock: this device's remote's, as its other
+    // LAN requests are signed.
+    let wall_ms = remote.as_ref().map_or_else(db::now_ms, |r| r.tasks.unix_ms());
     if let Some(own) = own_invite(settings, remote, link.clone()) {
         return Ok(own);
     }
@@ -2557,7 +2560,7 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     if let Some(local) = local {
         // The host's kind rides after the secret ([`Remote::open_lan_jam`]); the door knows the secret alone.
         let (secret, kind) = local.split_once('~').map_or((local, None), |(s, k)| (s, crate::settings::ServerKind::from_id(k)));
-        let target = lan::signed(secret, "GET", &lan::target("noriRemote.join", &[("name".into(), name), ("nonce".into(), nonce.clone())]), b"", db::now_ms());
+        let target = lan::signed(secret, "GET", &lan::target("noriRemote.join", &[("name".into(), name), ("nonce".into(), nonce.clone())]), b"", wall_ms);
         // The host's door at each of its addresses, those on this device's networks first, until one answers.
         let doors = lan::door_order(servers.iter().filter_map(|s| s.strip_prefix("http://")?.trim_end_matches('/').parse().ok()), &own_nets());
         let mut failed = None;
@@ -2771,7 +2774,15 @@ pub(crate) fn door_ips() -> Vec<std::net::IpAddr> {
 pub(crate) fn lan_jam_url(core: &crate::Core, endpoint: &str, params: &[(String, String)], method: &str, body: &[u8]) -> Option<String> {
     let jam = core.lan_jam.read();
     let (base, secret) = jam.as_ref()?;
-    Some(format!("{}{}", base.trim_end_matches('/'), lan::signed(secret, method, &lan::target(endpoint, params), body, db::now_ms())))
+    Some(format!("{}{}", base.trim_end_matches('/'), lan::signed(secret, method, &lan::target(endpoint, params), body, core.lan_wall_ms())))
+}
+
+impl crate::Core {
+    /// The wall clock this profile's LAN requests are signed by: its remote's ([`Tasks::unix_ms`], a
+    /// test's simulated one), the system's while it has none.
+    pub(crate) fn lan_wall_ms(&self) -> i64 {
+        self.remote.lock().upgrade().map_or_else(db::now_ms, |r| r.tasks.unix_ms())
+    }
 }
 
 fn remote_url(client: &Client, endpoint: &str, params: &[(String, String)], method: &str, body: &[u8]) -> String {
@@ -2790,7 +2801,7 @@ async fn deliver(client: &Client, who: &[(String, String)], o: Out) {
                 Link::Lan(base) => {
                     let Some(secret) = outgoing.to.as_deref().and_then(|to| pairing::lan_key(client, to)) else { return };
                     let dev = &who[0].1;
-                    let url = format!("{base}{}", lan::signed(&secret, "POST", &format!("/rest/noriRemote.send?dev={dev}"), json.as_bytes(), db::now_ms()));
+                    let url = format!("{base}{}", lan::signed(&secret, "POST", &format!("/rest/noriRemote.send?dev={dev}"), json.as_bytes(), client.core.lan_wall_ms()));
                     // A time exchange measures the door itself; anything else may go by the relay.
                     let timing = matches!(&outgoing.body, Some(Body::Command { op, .. }) if matches!(**op, Op::Clock { .. })) || matches!(outgoing.body, Some(Body::Clock { .. }));
                     let relayed = (!timing && !client.core.lan_only()).then(|| relay(&json));
@@ -3483,7 +3494,7 @@ impl Remote {
                 Some(s) => format!("/rest/noriRemote.poll?dev={}&since={s}&hold=1", self.id),
                 None => format!("/rest/noriRemote.poll?dev={}", self.id),
             };
-            let url = format!("{base}{}", lan::signed(&secret, "GET", &query, b"", db::now_ms()));
+            let url = format!("{base}{}", lan::signed(&secret, "GET", &query, b"", self.tasks.unix_ms()));
             let Some(got) = self.get(url, POLL_TIMEOUT_MS, |_| true).await else { return };
             let got = got.ok().and_then(|b| serde_json::from_slice::<Answer>(&b).ok());
             let received = self.now();
@@ -3747,7 +3758,7 @@ impl Remote {
                 (Timed::Device { id, .. }, Some(Link::Lan(base))) => {
                     let Some(secret) = pairing::lan_key(&self.client, &id) else { return };
                     let t1 = self.now();
-                    let url = format!("{base}{}", lan::signed(&secret, "GET", &format!("/rest/noriRemote.time?dev={}&t1={t1}", self.id), b"", db::now_ms()));
+                    let url = format!("{base}{}", lan::signed(&secret, "GET", &format!("/rest/noriRemote.time?dev={}&t1={t1}", self.id), b"", self.tasks.unix_ms()));
                     let Some(got) = self.get(url, 5_000, |_| true).await else { return };
                     let t4 = self.now();
                     match got {

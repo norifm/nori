@@ -1,6 +1,5 @@
 //! The undo of the user's last removal from the queue, a single song or a clear, for [`UNDO_MS`].
 
-use nori_db as db;
 use nori_model::{ItemKey, Song};
 
 use crate::playlist::QueueChange;
@@ -28,7 +27,7 @@ impl Session {
     /// The undo on offer: the last song taken out on its own, or what the last clear took, less than
     /// [`UNDO_MS`] ago.
     pub fn undoable(&self) -> Option<QueueUndo> {
-        self.undoable_at(db::now_ms())
+        self.undoable_at((self.clock)())
     }
 
     pub(crate) fn undoable_at(&self, now: i64) -> Option<QueueUndo> {

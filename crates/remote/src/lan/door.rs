@@ -97,16 +97,19 @@ struct Inside {
 }
 
 /// A held poll's bell, with its [`Tasks::waiting`] guard.
-type Hold = (Arc<Bell>, Option<Box<dyn Send>>);
+type Hold = (Bell, Option<Box<dyn Send>>);
 
 impl Inside {
     /// Wakes every held poll.
     fn ring(&mut self) {
-        for (_, (bell, waiting)) in self.holds.drain() {
-            drop(waiting);
-            ring(&bell);
-        }
+        self.holds.drain().for_each(|(_, hold)| ring_hold(hold));
     }
+}
+
+/// Wakes a held poll, its outside work over first: a simulated clock waits for its answer.
+fn ring_hold((bell, waiting): Hold) {
+    drop(waiting);
+    ring(&bell);
 }
 
 struct Shared {
@@ -119,26 +122,24 @@ struct Shared {
     inside: Mutex<Inside>,
     handler: Handler,
     jam: Mutex<Option<LanJam>>,
-    /// Keeps this device's clock ([`crate::clock::now_us`] but where a test simulates it) and the
-    /// door's timers.
+    /// Keeps this device's clock ([`crate::clock::now_us`] but where a test simulates it), the wall
+    /// clock requests are signed by, and the door's timers.
     tasks: Arc<dyn Tasks>,
-    /// The wall clock requests are signed by, ms since the epoch.
-    wall_ms: fn() -> i64,
 }
 
 impl Shared {
     fn admits(&self, dev: &str, method: &str, target: &str, body: &[u8], poll: bool) -> bool {
         let access = self.access.lock();
-        access.admits(dev, method, target, body, (self.wall_ms)())
+        access.admits(dev, method, target, body, self.tasks.unix_ms())
             || poll && matches!(*access, Access::Paired { .. }) && self.pairing.lock().iter().any(|pair| {
                 let (id, key) = pair.as_ref();
-                id == dev && verified(key, method, target, body, (self.wall_ms)())
+                id == dev && verified(key, method, target, body, self.tasks.unix_ms())
             })
     }
 
     /// Whether `target` was signed with `secret` within the signature's window of now.
     fn signed_with(&self, secret: &str, method: &str, target: &str, body: &[u8]) -> bool {
-        verified(secret, method, target, body, (self.wall_ms)())
+        verified(secret, method, target, body, self.tasks.unix_ms())
     }
 }
 
@@ -172,17 +173,12 @@ pub struct Door {
 }
 
 impl Door {
-    /// Listens on every interface, on a port the system picks; stamps time exchanges and keeps its timers
-    /// on `tasks`' clock.
+    /// Listens on every interface, on a port the system picks; stamps time exchanges, checks signatures
+    /// and keeps its timers on `tasks`' clocks.
     pub fn open(me: Member, access: Access, handler: Handler, pairs: Pairs, tasks: Arc<dyn Tasks>) -> std::io::Result<Door> {
-        Door::opened(me, access, handler, pairs, tasks, nori_time::unix_ms)
-    }
-
-    /// [`Door::open`], checking signatures against `wall_ms`.
-    fn opened(me: Member, access: Access, handler: Handler, pairs: Pairs, tasks: Arc<dyn Tasks>, wall_ms: fn() -> i64) -> std::io::Result<Door> {
         let listener = TcpListener::bind(("0.0.0.0", 0))?;
         let port = listener.local_addr()?.port();
-        let shared = Arc::new(Shared { access: Mutex::new(access), pairing: Mutex::default(), pairs, closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0 }), handler, jam: Mutex::new(None), tasks, wall_ms });
+        let shared = Arc::new(Shared { access: Mutex::new(access), pairing: Mutex::default(), pairs, closed: AtomicBool::new(false), live: AtomicUsize::new(0), inside: Mutex::new(Inside { seq: 1, me, events: VecDeque::new(), holds: HashMap::new(), holds_opened: 0 }), handler, jam: Mutex::new(None), tasks });
         let s = shared.clone();
         std::thread::Builder::new().name("nori-door".into()).spawn(move || accept_each(&s, listener.incoming()))?;
         Ok(Door { port, shared })
@@ -292,7 +288,7 @@ fn accept_each(s: &Arc<Shared>, accepted: impl Iterator<Item = std::io::Result<T
     }
 }
 
-fn serve(s: &Shared, conn: TcpStream) {
+fn serve(s: &Arc<Shared>, conn: TcpStream) {
     // An idle kept-alive connection ends rather than holding its thread.
     let _ = conn.set_read_timeout(Some(Duration::from_millis(HOLD_MS as u64 * 2)));
     let Ok(mut out) = conn.try_clone() else { return };
@@ -347,7 +343,7 @@ fn read_request(r: &mut impl BufRead) -> Option<(String, String, Vec<u8>)> {
 
 /// The answer to a request read at `received_us` (the device's clock) from `conn`; None when the
 /// controller hung up while its poll was held.
-fn answer(s: &Shared, conn: &TcpStream, method: &str, target: &str, body: &[u8], received_us: i64) -> Option<(&'static str, String)> {
+fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &[u8], received_us: i64) -> Option<(&'static str, String)> {
     let path = target.split('?').next().unwrap_or_default();
     if path == "/rest/noriRemote.join" {
         let mut jams = s.jam.lock();
@@ -494,17 +490,16 @@ fn asked(s: &Shared, ask: Ask) -> (&'static str, String) {
 
 /// Holds a poll while the door has nothing past `since`, until it changes, closes, [`HOLD_MS`] pass on
 /// its tasks' clock or the controller speaks again; None when it hung up.
-fn hold_poll(s: &Shared, i: &mut MutexGuard<Inside>, conn: &TcpStream, since: u64) -> Option<()> {
+fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, since: u64) -> Option<()> {
     // Checked and held under one lock, so a change or close after this rings the hold.
     if i.seq > since || s.closed.load(Ordering::Acquire) {
         return Some(());
     }
     let Ok((bell, ear)) = alarm() else { return Some(()) };
-    let bell = Arc::new(bell);
-    let _expiry = Expiry::start(&*s.tasks, bell.clone());
     let hold = i.holds_opened;
     i.holds_opened += 1;
     i.holds.insert(hold, (bell, s.tasks.waiting()));
+    let _expiry = Expiry::start(s, hold);
     let mut woke = Woke::Interrupted;
     while woke == Woke::Interrupted {
         woke = MutexGuard::unlocked(i, || wait(conn, &ear));
@@ -513,23 +508,28 @@ fn hold_poll(s: &Shared, i: &mut MutexGuard<Inside>, conn: &TcpStream, since: u6
     (woke != Woke::HungUp).then_some(())
 }
 
-/// Rings a held poll's bell once [`HOLD_MS`] pass on the door's tasks' clock; dropped before, it
-/// cancels the timer.
+/// Rings held poll `hold` once [`HOLD_MS`] pass on the door's tasks' clock, as a change rings it;
+/// dropped before, it cancels the timer.
 struct Expiry(Arc<Mutex<(Option<Sleep>, Option<Waker>)>>);
 
 impl Expiry {
-    fn start(tasks: &dyn Tasks, bell: Arc<Bell>) -> Expiry {
-        let timer = Arc::new(Mutex::new((Some(tasks.sleep(Duration::from_millis(HOLD_MS as u64))), None)));
-        let running = timer.clone();
-        tasks.spawn(Box::pin(std::future::poll_fn(move |cx| {
-            let mut t = running.lock();
-            let Some(sleep) = t.0.as_mut() else { return Poll::Ready(()) };
-            if sleep.as_mut().poll(cx).is_ready() {
-                ring(&bell);
-                return Poll::Ready(());
+    fn start(s: &Arc<Shared>, hold: u64) -> Expiry {
+        let timer = Arc::new(Mutex::new((Some(s.tasks.sleep(Duration::from_millis(HOLD_MS as u64))), None)));
+        let (running, door) = (timer.clone(), Arc::downgrade(s));
+        s.tasks.spawn(Box::pin(std::future::poll_fn(move |cx| {
+            // Let go before the door's lock: a hold ending takes that lock, then this one.
+            {
+                let mut t = running.lock();
+                let Some(sleep) = t.0.as_mut() else { return Poll::Ready(()) };
+                if sleep.as_mut().poll(cx).is_pending() {
+                    t.1 = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
             }
-            t.1 = Some(cx.waker().clone());
-            Poll::Pending
+            if let Some(held) = door.upgrade().and_then(|s| s.inside.lock().holds.remove(&hold)) {
+                ring_hold(held);
+            }
+            Poll::Ready(())
         })));
         Expiry(timer)
     }
@@ -630,11 +630,12 @@ mod tests {
     use nori_tasks::{Busy, Native};
     use std::io::Read;
 
-    /// The wall clock the tests sign requests by and their doors check signatures by.
+    /// The wall clock the tests sign requests by, where their doors' simulated clocks stand.
     const WALL_MS: i64 = 1_700_000_000_000;
 
-    fn wall() -> i64 {
-        WALL_MS
+    /// A door's clock for a test, standing at [`WALL_MS`] until the test moves it.
+    fn clock() -> Arc<Native> {
+        Arc::new(Native::simulated("door-test", WALL_MS * 1_000).unwrap())
     }
 
     /// A test's door: its timers (a hold's end) on a clock that stands still, the test's requests
@@ -654,8 +655,8 @@ mod tests {
     }
 
     fn opened_with(me: Member, access: Access, handler: Handler, pairs: Pairs) -> Opened {
-        let sim = Arc::new(Native::simulated("door-test", 5_000_000).unwrap());
-        let door = Door::opened(me, access, handler, pairs, sim.clone(), wall).unwrap();
+        let sim = clock();
+        let door = Door::open(me, access, handler, pairs, sim.clone()).unwrap();
         Opened { door, _requests: sim.busy(), sim }
     }
 
@@ -754,8 +755,8 @@ mod tests {
 
     #[test]
     fn failing_accepts_wait_and_end_with_the_door() {
-        let sim = Arc::new(Native::simulated("door-test", 0).unwrap());
-        let door = Door::opened(Member::default(), Access::Account("pw".into()), Box::new(|_, _| {}), Box::new(|_| {}), sim.clone(), wall).unwrap();
+        let sim = clock();
+        let door = Door::open(Member::default(), Access::Account("pw".into()), Box::new(|_, _| {}), Box::new(|_| {}), sim.clone()).unwrap();
         let shared = door.shared.clone();
         let tries = Arc::new(AtomicUsize::new(0));
         let counted = tries.clone();
@@ -791,6 +792,25 @@ mod tests {
         door.publish(DeviceState { playing: true, ..Default::default() });
         assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(200), "answered at the change");
         assert!(door.sim.waits().is_empty(), "the hold's timer went with it");
+    }
+
+    /// A held poll with no change answers once [`HOLD_MS`] pass on the door's clock, and that clock
+    /// waits for the answer: the poll is the door's outside work again until it is answered.
+    #[test]
+    fn a_held_poll_ends_when_its_time_passes() {
+        let sim = clock();
+        let door = Door::open(Member { id: "desk".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| {}), Box::new(|_| {}), sim.clone()).unwrap();
+        let (port, request_work) = (door.port(), sim.busy());
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let status = request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={}&hold=1", u64::MAX), "").0;
+            answered.send(status).unwrap();
+            drop(request_work);
+        });
+        held(&door, 1);
+        eventually("the hold's end is timed", || !sim.waits().is_empty());
+        sim.pass(Duration::from_millis(HOLD_MS as u64));
+        assert_eq!(answer.try_recv(), Ok(200), "answered before the clock settled");
     }
 
     #[test]
@@ -942,6 +962,7 @@ mod tests {
         let port = door.port();
         let since = first.seq;
         let polled = std::thread::spawn(move || request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={since}&hold=1"), "").1);
+        held(&door, 1);
         door.reply("phone", Body::Ack { id: 1, refusal: None });
         let a: Answer = serde_json::from_str(&polled.join().unwrap()).unwrap();
         let bodies: Vec<&Body> = a.events.iter().map(|e| &e.body).collect();

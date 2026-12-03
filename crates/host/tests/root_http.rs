@@ -26,7 +26,8 @@ fn outside_a_session_the_active_profiles_connections_are_used() {
     let root = nori_host::desktop::Root::new(dir.path());
     root.open_settings().unwrap();
     let ask = |root: &nori_host::desktop::Root| {
-        block_on(root.http().get(format!("{server}/rest/ping"), 0)).unwrap();
+        // Longer than the test waits: only the answer ends the request.
+        block_on(root.http().get(format!("{server}/rest/ping"), 2 * nori_testdir::STUCK.as_millis() as u32)).unwrap();
         heard.recv_timeout(nori_testdir::STUCK).unwrap()
     };
     assert_eq!(ask(&root), None, "no profile, plain");

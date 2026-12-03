@@ -226,7 +226,7 @@ mod native {
             let key = lan::pair_key(&code.invite, &nonce);
             let _pairing = self.inner.lock().door.as_ref().map(|door| door.pairing(code.id.clone(), key.clone()));
             let me = serde_json::to_string(&Member { id: self.id.clone(), name: self.me.name.clone(), kind: self.me.kind, state: None }).unwrap_or_default();
-            let target = lan::signed(&code.invite, "POST", &format!("/rest/noriRemote.pair?nonce={nonce}"), me.as_bytes(), db::now_ms());
+            let target = lan::signed(&code.invite, "POST", &format!("/rest/noriRemote.pair?nonce={nonce}"), me.as_bytes(), self.tasks.unix_ms());
             let mut failed = None;
             let mut other = None;
             for door in lan::door_order(code.doors, &crate::remote::own_nets()) {
@@ -270,7 +270,7 @@ mod native {
             };
             self.reopen_access();
             if let Some(base) = base {
-                let url = format!("{base}{}", lan::signed(&gone.key, "POST", &format!("/rest/noriRemote.unpair?dev={}", self.id), b"", db::now_ms()));
+                let url = format!("{base}{}", lan::signed(&gone.key, "POST", &format!("/rest/noriRemote.unpair?dev={}", self.id), b"", self.tasks.unix_ms()));
                 let client = self.client.clone();
                 self.spawn(async move {
                     let _ = client.transport.send(Exchange { url, json: Some(String::new()), timeout_ms: PAIR_TIMEOUT_MS, ..Default::default() }).await;

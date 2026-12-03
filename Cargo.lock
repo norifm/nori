@@ -5156,6 +5156,7 @@ dependencies = [
  "nori-mpris",
  "nori-output-cpal",
  "nori-plugins",
+ "nori-queue",
  "nori-remote",
  "nori-tasks",
  "nori-testdir",

@@ -757,8 +757,11 @@ pub(crate) mod tests {
         assert_eq!(remotes.playing(&status).volume, Some(40));
         remotes.level.set(0.25);
         assert_eq!((*card.lock(), remotes.playing(&status).volume), (0.25, Some(25)));
-        // Waiting for audio as the status says it: the place is held, whenever the event is followed.
-        let waiting = Status { state: State::Playing, buffering: true, position_ms: 5_000, at: nori_time::Instant::now() - nori_time::Duration::from_secs(2), ..Default::default() };
+        // Waiting for audio as the status says it: the place is held, whenever the event is followed. Two
+        // seconds ago, where the clock has run that long (on macOS and Windows it starts at boot).
+        let now = nori_time::Instant::now();
+        let at = now.checked_sub(nori_time::Duration::from_secs(2)).unwrap_or(now);
+        let waiting = Status { state: State::Playing, buffering: true, position_ms: 5_000, at, ..Default::default() };
         let p = remotes.playing(&waiting);
         assert_eq!((p.buffering, p.position_ms), (true, 5_000));
 

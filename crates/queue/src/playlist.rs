@@ -418,7 +418,7 @@ impl Session {
     /// plays the next.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_remove"))]
     pub fn remove(&self, from: u32, to: u32) -> QueueChange {
-        self.remove_at(from, to, nori_db::now_ms())
+        self.remove_at(from, to, (self.clock)())
     }
 
     /// Undo: puts back `id` if it is the last song removed on its own, less than
@@ -426,7 +426,7 @@ impl Session {
     /// the caller then inserts it itself.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_restore"))]
     pub fn restore(&self, id: ItemKey) -> QueueChange {
-        self.restore_at(&id, nori_db::now_ms())
+        self.restore_at(&id, (self.clock)())
     }
 
     /// Clears the queue: the songs after the current one in play order go, kept for
@@ -434,7 +434,7 @@ impl Session {
     /// remove the same.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_clear_upcoming"))]
     pub fn clear_upcoming(&self) -> Vec<u32> {
-        self.clear_upcoming_at(nori_db::now_ms())
+        self.clear_upcoming_at((self.clock)())
     }
 
     /// Undo: puts back everything the last removal took out (a clear's songs, or one song) if less than
@@ -442,7 +442,7 @@ impl Session {
     /// player to insert the same; empty when there is nothing to put back.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_restore_all"))]
     pub fn restore_all(&self) -> Vec<crate::undo::PutBack> {
-        self.restore_all_at(nori_db::now_ms())
+        self.restore_all_at((self.clock)())
     }
 
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_move"))]

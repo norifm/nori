@@ -2076,7 +2076,7 @@ pub(crate) fn test_open<'a>(queue: Arc<nori_core::queue::Session>, data: &'a Pat
     Open {
         queue,
         data,
-        http: nori_http::Http::new(),
+        http: patient::Patient::new(),
         member_net: Arc::new(|_: &str| None),
         profile,
         kinds: nori_core::providers::Kinds::builtin(),
@@ -2445,7 +2445,8 @@ mod tests {
     #[test]
     fn a_clear_is_undone_in_place() {
         let dir = nori_testdir::TempDir::new("host-clear");
-        let queue = Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
+        // Its clock stands still: the undo is offered however slow the machine.
+        let queue = Arc::new(nori_core::queue::Session::with_clock(nori_core::settings_store::Settings::new(), || 1_700_000_000_000));
         let profile = SavedServer { id: "own".into(), url: "http://own".into(), user: "ann".into(), ..Default::default() };
         let s = Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
         let songs: Vec<Song> = ["a", "b", "c", "d"].map(|id| Song { id: id.into(), ..Default::default() }).into();
@@ -2577,7 +2578,9 @@ mod tests {
         s.close();
     }
 
-    /// A song's request the server never answers is dropped with its song: the connection closes.
+    /// A song's request the server never answers is dropped with its song: the connection closes. The
+    /// request has no wait of its own and the loader's stall is longer than the test waits, so only
+    /// letting go can end it.
     #[test]
     fn a_song_let_go_hangs_up_its_request() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2595,8 +2598,9 @@ mod tests {
             s.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
             let _ = closed.0.send(s.read(&mut buf).ok());
         });
-        let audio = Arc::new(Audio::new(nori_http::Http::new(), false));
-        let loader = Loader::start(audio, url, [1_000, 4_000, 0, 0, 1 << 30], None, None);
+        let audio = Arc::new(Audio::new(patient::Patient::new(), false));
+        let waits = nori_engine::Waits { stall_ms: 2 * nori_testdir::STUCK.as_millis() as u64, ..Default::default() };
+        let loader = Loader::start_within(&Arc::default(), audio, url, [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, waits, Default::default());
         asked.1.recv_timeout(nori_testdir::STUCK).expect("the request came");
         drop(loader);
         assert_eq!(closed.1.recv_timeout(nori_testdir::STUCK), Ok(Some(0)), "the client hung up");

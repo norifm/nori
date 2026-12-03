@@ -73,6 +73,8 @@ async-trait = "0.1"
 if-addrs = "0.15"
 
 [dev-dependencies]
+# A queue whose undo is timed by the test.
+nori-queue = { path = "../queue", features = ["testing"] }
 # Local profiles' tests: tagged music files.
 nori-local = { path = "../local", features = ["testing"] }
 nori-player = { path = "../player", features = ["synth"] }

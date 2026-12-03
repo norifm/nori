@@ -11,7 +11,7 @@ use nori_core::settings_store::Settings;
 use nori_engine::testing::Virtual;
 use nori_remote::wire::DeviceKind;
 
-use super::patient::Patient;
+use super::patient::{Patient, Standing};
 use super::test_card::Card;
 use super::*;
 use crate::player::Playback;
@@ -66,7 +66,7 @@ fn phone(dir: &Path) -> (Arc<Remote>, Announcement) {
     client.session().register(vec![Song { id: "a".into(), title: "A".into(), duration: 200, ..Default::default() }]);
     client.session().set(vec![ItemKey::own("a")], Some(0), false, None);
     let door = Arc::new(Announced::default());
-    let phone = Remote::new(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), Some(door.clone()));
+    let phone = Remote::with_tasks(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), Some(door.clone()), Standing::new());
     phone.clone().serve(true);
     phone.clone().played(Playing { playing: true, index: Some(0), ..Default::default() });
     let announced = door.0.lock().unwrap().clone().expect("the phone's door is announced");
@@ -94,7 +94,7 @@ fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
         }
     });
     let profile = SavedServer { id: "mac".into(), kind: plugin(), ..Default::default() };
-    let open = Open { http: Patient::new(), kinds: kinds(mac_dir.path(), settings), discovery: Some(Arc::new(Announced::default())), out, ..test_open(queue, mac_dir.path(), profile, Box::new(Card::new())) };
+    let open = Open { http: Patient::new(), kinds: kinds(mac_dir.path(), settings), discovery: Some(Arc::new(Announced::default())), out, tasks: Standing::new(), ..test_open(queue, mac_dir.path(), profile, Box::new(Card::new())) };
     let mac = Session::open_on(open, Virtual::default()).unwrap();
     let remote = mac.remote().expect("remote control is on");
     let mut code = nori_remote::lan::parse_pairing(&phone.pairing_link().unwrap()).unwrap();

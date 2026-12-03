@@ -5,7 +5,7 @@ mod patient;
 
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
-use patient::{nowhere, Patient};
+use patient::{nowhere, Patient, Standing};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::client::Client;
 use nori_core::providers::StreamParts;
@@ -29,6 +29,10 @@ impl RemoteShown for Shown {
 fn wait(changed: &mpsc::Receiver<()>, ready: impl Fn() -> bool) {
     let until = Instant::now() + nori_testdir::STUCK;
     while !ready() { changed.recv_timeout(until.saturating_duration_since(Instant::now())).expect("LAN state changed before deadline"); }
+}
+/// A device's remote, signing its LAN requests by the wall clock every test device keeps.
+fn device(client: Arc<Client>, me: RemoteMe, player: Arc<dyn RemotePlayer>, shown: Arc<dyn RemoteShown>, discovery: Option<Arc<dyn remote::Discovery>>) -> Arc<Remote> {
+    Remote::with_tasks(client, me, player, shown, discovery, Standing::new())
 }
 /// A provider without a Subsonic server, whose jams are hosted on the LAN: the test plugin's.
 fn music_plugin() -> ServerKind {
@@ -69,7 +73,7 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     let host_session = host_client.session().clone();
     let (ops, received) = mpsc::channel();
     let (changes, host_changed) = mpsc::channel();
-    let host = Remote::new(host_client.clone(), RemoteMe { name: "Host".into(), kind: DeviceKind::Desktop }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None);
+    let host = device(host_client.clone(), RemoteMe { name: "Host".into(), kind: DeviceKind::Desktop }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None);
     let link = block_on(host.clone().jam_open()).unwrap().unwrap();
     let pairing = host.pairing_link().unwrap();
     assert!(!link.contains("private-account") && !link.contains("private-cookie"));
@@ -85,7 +89,13 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     let guest_settings = Settings::new();
     let guest_path = nori_host::db_path(guest_dir.path());
     guest_settings.open(&guest_path).unwrap();
-    let joined = block_on(remote::jam_join(Patient::new(), guest_settings.clone(), None, link.clone(), "Guest".into())).unwrap();
+    // The guest's own profile's remote, whose clock signs the join.
+    let home_profile = SavedServer { id: "home".into(), kind: music_plugin(), ..Default::default() };
+    let (home_ops, _) = mpsc::channel();
+    let (home_changes, _) = mpsc::channel();
+    let home = device(client(guest_path.clone(), home_profile, guest_settings.clone()), RemoteMe { name: "Guest".into(), kind: DeviceKind::Desktop }, Arc::new(Player(home_ops)), Arc::new(Shown(home_changes, Mutex::new(false))), None);
+    let joined = block_on(remote::jam_join(Patient::new(), guest_settings.clone(), Some(home.clone()), link.clone(), "Guest".into())).unwrap();
+    home.stop();
     let JamJoin::Joined { pass } = joined else { panic!("guest joined: {joined:?}") };
     assert_eq!(pass.url, here);
     let guest_profile = remote::jam_profile(pass, None, "guest".into(), "Jam".into());
@@ -96,7 +106,7 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     let (ops, _) = mpsc::channel();
     let (changes, guest_changed) = mpsc::channel();
     let guest_shown = Arc::new(Shown(changes, Mutex::new(false)));
-    let guest = Remote::new(guest_client.clone(), RemoteMe { name: "Guest".into(), kind: DeviceKind::Guest }, Arc::new(Player(ops)), guest_shown.clone(), None);
+    let guest = device(guest_client.clone(), RemoteMe { name: "Guest".into(), kind: DeviceKind::Guest }, Arc::new(Player(ops)), guest_shown.clone(), None);
     guest.clone().watch(true);
     wait(&guest_changed, || guest.jam_view().is_some_and(|v| v.members.len() == 2));
     guest.clone().jam_act(Op::Pause);
@@ -124,7 +134,7 @@ fn guests_request_over_lan_and_leave_without_an_account() {
     assert_eq!(resolver.parts(&target.url), Some(StreamParts { len: 1000, most: 100 }));
     host.clone().jam_close();
     wait(&guest_changed, || *guest_shown.1.lock().unwrap());
-    assert!(matches!(block_on(remote::jam_join(Patient::new(), guest_settings, None, link, "Later".into())).unwrap(), JamJoin::Ended));
+    assert!(matches!(block_on(remote::jam_join(Patient::new(), guest_settings, Some(guest.clone()), link, "Later".into())).unwrap(), JamJoin::Ended));
     guest.stop();
     host.stop();
 }
@@ -161,10 +171,10 @@ fn paired_devices_control_each_other_and_can_be_forgotten() {
     let (a_ops, a_commands) = mpsc::channel();
     let (a_changes, a_changed) = mpsc::channel();
     let discovery = Arc::new(Discovery::default());
-    let a = Remote::new(make(&a_dir, "a"), RemoteMe { name: "A".into(), kind: DeviceKind::Desktop }, Arc::new(Player(a_ops)), Arc::new(Shown(a_changes, Mutex::new(false))), Some(discovery.clone()));
+    let a = device(make(&a_dir, "a"), RemoteMe { name: "A".into(), kind: DeviceKind::Desktop }, Arc::new(Player(a_ops)), Arc::new(Shown(a_changes, Mutex::new(false))), Some(discovery.clone()));
     let (b_ops, _) = mpsc::channel();
     let (b_changes, b_changed) = mpsc::channel();
-    let b = Remote::new(make(&b_dir, "b"), RemoteMe { name: "B".into(), kind: DeviceKind::Terminal }, Arc::new(Player(b_ops)), Arc::new(Shown(b_changes, Mutex::new(false))), None);
+    let b = device(make(&b_dir, "b"), RemoteMe { name: "B".into(), kind: DeviceKind::Terminal }, Arc::new(Player(b_ops)), Arc::new(Shown(b_changes, Mutex::new(false))), None);
     assert_eq!(a.pairing_link(), None, "no code while the door is closed");
     a.clone().serve(true);
     let mut code = nori_remote::lan::parse_pairing(&here(a.pairing_link().unwrap())).unwrap();
@@ -217,7 +227,7 @@ fn pairing_says_why_it_failed() {
             let client = client(path, SavedServer { id: name.into(), kind: music_plugin(), ..Default::default() }, settings);
             let (ops, _) = mpsc::channel();
             let (changes, _) = mpsc::channel();
-            Remote::new(client, RemoteMe { name: name.into(), kind }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None)
+            device(client, RemoteMe { name: name.into(), kind }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None)
         })
         .collect();
     let (a, guest) = (&devices[0], &devices[1]);
@@ -235,7 +245,7 @@ fn pairing_says_why_it_failed() {
     settings.open(&path).unwrap();
     let (ops, _) = mpsc::channel();
     let (changes, _) = mpsc::channel();
-    let c = Remote::new(client(path, SavedServer { id: "c".into(), kind: music_plugin(), ..Default::default() }, settings), RemoteMe { name: "C".into(), kind: DeviceKind::Phone }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None);
+    let c = device(client(path, SavedServer { id: "c".into(), kind: music_plugin(), ..Default::default() }, settings), RemoteMe { name: "C".into(), kind: DeviceKind::Phone }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), None);
     assert_eq!(pair(&c, nori_remote::lan::pairing_link(&gone)), Err(remote::PairError::Unreachable), "nothing listens where the code says");
     assert!(c.paired().is_empty() && a.paired().is_empty());
     c.stop();
@@ -256,10 +266,10 @@ fn a_speaker_reached_through_a_device_is_cast_to_there() {
     let (a_ops, a_commands) = mpsc::channel();
     let (a_changed, _) = mpsc::channel();
     let discovery = Arc::new(Discovery::default());
-    let a = Remote::new(make(&a_dir, "a"), RemoteMe { name: "A".into(), kind: DeviceKind::Desktop }, Arc::new(Player(a_ops)), Arc::new(Shown(a_changed, Mutex::new(false))), Some(discovery.clone()));
+    let a = device(make(&a_dir, "a"), RemoteMe { name: "A".into(), kind: DeviceKind::Desktop }, Arc::new(Player(a_ops)), Arc::new(Shown(a_changed, Mutex::new(false))), Some(discovery.clone()));
     let (b_ops, _) = mpsc::channel();
     let (b_changes, b_changed) = mpsc::channel();
-    let b = Remote::new(make(&b_dir, "b"), RemoteMe { name: "B".into(), kind: DeviceKind::Terminal }, Arc::new(Player(b_ops)), Arc::new(Shown(b_changes, Mutex::new(false))), None);
+    let b = device(make(&b_dir, "b"), RemoteMe { name: "B".into(), kind: DeviceKind::Terminal }, Arc::new(Player(b_ops)), Arc::new(Shown(b_changes, Mutex::new(false))), None);
     a.clone().serve(true);
     pair(&b, here(a.pairing_link().unwrap())).unwrap();
     let announced = discovery.0.lock().unwrap().clone().unwrap();
@@ -377,7 +387,7 @@ fn scanning_a_code_pairs_both_devices() {
                 lan.0.lock().unwrap().push(Seat::default());
                 let (ops, _) = mpsc::channel();
                 let (changes, changed) = mpsc::channel();
-                let remote = Remote::new(client, RemoteMe { name: name.into(), kind }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), Some(Arc::new(Port(lan.clone(), i))));
+                let remote = device(client, RemoteMe { name: name.into(), kind }, Arc::new(Player(ops)), Arc::new(Shown(changes, Mutex::new(false))), Some(Arc::new(Port(lan.clone(), i))));
                 lan.0.lock().unwrap()[i].remote = Arc::downgrade(&remote);
                 (remote, changed)
             })

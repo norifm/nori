@@ -69,7 +69,9 @@ windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation
 [dev-dependencies]
 # A profile of a provider without remote control, for the session's tests.
 nori-core = { path = "../core", default-features = false, features = ["plugins"] }
-nori-http = { path = "../http" }
+nori-http = { path = "../http", features = ["testing"] }
+# A queue whose undo is timed by the test.
+nori-queue = { path = "../queue", features = ["testing"] }
 nori-engine = { path = "../engine", features = ["testing"] }
 nori-testdir = { path = "../testdir" }
 # The test plugin, whose provider has no Subsonic server (tests/lan_jam.rs).
