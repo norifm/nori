@@ -1067,6 +1067,18 @@ fn wear_stage(ui: &AppWindow) {
 }
 
 /// Builds the app state and wires the window. Keep the returned app alive while the window runs.
+/// Hands each later launch's ask to `show`, and the server it names to `app`, which opens it as a first
+/// launch naming it would.
+pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instance::Held, show: impl Fn(nori_host::desktop::instance::Ask) + Send + 'static) {
+    let tx = app.borrow().tx.clone();
+    held.serve(move |mut ask| {
+        if let Some(given) = ask.take_server() {
+            tx.send(Msg::ServerGiven(given));
+        }
+        show(ask);
+    });
+}
+
 pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefCell<App>> {
     let shelves = Rc::new(VecModel::from(Vec::new()));
     ui.set_shelves(ModelRc::from(shelves.clone()));
@@ -5548,6 +5560,11 @@ impl App {
                     _ => {}
                 }
                 self.follow();
+            }
+            Msg::ServerGiven(given) => {
+                if let Some(p) = nori_host::server_given(&self.root.app.settings, &given) {
+                    self.open(p, None);
+                }
             }
             Msg::Data(req, r) => {
                 self.data(req, r);

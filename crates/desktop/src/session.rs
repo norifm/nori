@@ -164,6 +164,8 @@ pub enum Msg {
     BackedUp(Result<(), nori_host::desktop::BackupFailure>),
     /// What a backup restored, or why it couldn't.
     Restored(Result<Box<nori_core::backup::Restored>, nori_host::desktop::BackupFailure>),
+    /// A later launch named this server on its command line.
+    ServerGiven(nori_host::GivenServer),
     /// A message from the session with this id; dropped once another session is open.
     From(u64, Box<Msg>),
 }

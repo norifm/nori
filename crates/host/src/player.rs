@@ -210,10 +210,11 @@ impl Handle {
     /// This device's playback.
     fn now_here(&self) -> Now {
         let (repeat, shuffle, len) = self.core.session.playlist(|p| (p.repeat(), p.lit(), p.len() as u32));
+        let held = self.remote().is_some_and(|r| r.play_held());
         let (now, id) = self.engine.status_with(|st| {
             let now = Now {
-                state: st.state,
-                playing: st.state == State::Playing,
+                state: if held { State::Playing } else { st.state },
+                playing: held || st.state == State::Playing,
                 song: None,
                 index: st.index,
                 position_ms: st.position_ms,
@@ -222,7 +223,7 @@ impl Handle {
                 pace: st.pace,
                 mixing: st.mixing,
                 mix_out: st.mix_out,
-                buffering: st.buffering,
+                buffering: held || st.buffering,
                 shuffle,
                 repeat,
                 len,

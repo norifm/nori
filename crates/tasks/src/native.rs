@@ -15,7 +15,7 @@ use std::thread::Thread;
 
 use nori_time::Duration;
 
-use crate::{Sleep, Task, Tasks};
+use crate::{Deadline, Sleep, Task, Tasks};
 
 /// An executor on a thread of its own, which ends once this is dropped and its tasks have ended.
 pub struct Native {
@@ -34,6 +34,8 @@ struct State {
     ready: VecDeque<Arc<Cell>>,
     /// By when each is due, µs on the executor's clock; the number tells apart timers due at once.
     timers: BTreeMap<(i64, u64), Waker>,
+    /// A simulated clock's [`Tasks::deadline`]s, keyed as `timers`: run by what moves the clock.
+    outside: BTreeMap<(i64, u64), Box<dyn FnOnce() + Send>>,
     next_timer: u64,
     /// Tasks spawned and not ended.
     live: usize,
@@ -49,9 +51,22 @@ struct State {
 }
 
 impl State {
-    /// The executor's clock, µs.
+    /// The executor's clock, µs: [`Tasks::now_us`]'s, so a due time read from it is when a timer fires.
     fn now(&self) -> i64 {
-        self.simulated.unwrap_or_else(|| nori_time::monotonic().as_micros() as i64)
+        self.simulated.unwrap_or_else(nori_time::device_us)
+    }
+
+    /// When the next timer or deadline is due.
+    fn next_due(&self) -> Option<i64> {
+        let timer = self.timers.keys().next().map(|(at, _)| *at);
+        let outside = self.outside.keys().next().map(|(at, _)| *at);
+        timer.into_iter().chain(outside).min()
+    }
+
+    /// The deadlines due by now, taken to be run once the state is let go.
+    fn outside_due(&mut self) -> Vec<Box<dyn FnOnce() + Send>> {
+        let now = self.now();
+        std::iter::from_fn(|| self.outside.first_entry().filter(|e| e.key().0 <= now).map(|e| e.remove())).collect()
     }
 
     /// Nothing runs or is due, inside or outside the executor.
@@ -142,20 +157,29 @@ impl Native {
 
     /// Moves a simulated clock to the next timer; false when none waits.
     pub fn advance(&self) -> bool {
-        let mut s = self.shared.state();
-        let Some(&(at, _)) = s.timers.keys().next() else { return false };
-        let now = s.simulated.as_mut().expect("a simulated executor");
-        *now = (*now).max(at);
-        drop(s);
-        self.shared.unpark();
+        let s = self.shared.state();
+        let Some(at) = s.next_due() else { return false };
+        self.moved(s, at);
         true
     }
 
-    /// How long each timer waiting has left, soonest first.
+    /// Moves a simulated clock to `at`, unless it is past it, and runs what is due then.
+    fn moved(&self, mut s: MutexGuard<'_, State>, at: i64) {
+        let now = s.simulated.as_mut().expect("a simulated executor");
+        *now = (*now).max(at);
+        let due = s.outside_due();
+        drop(s);
+        due.into_iter().for_each(|due| due());
+        self.shared.unpark();
+    }
+
+    /// How long each timer and deadline waiting has left, soonest first.
     pub fn waits(&self) -> Vec<Duration> {
         let s = self.shared.state();
         let now = s.now();
-        s.timers.keys().map(|(at, _)| Duration::from_micros((at - now).max(0) as u64)).collect()
+        let mut at: Vec<i64> = s.timers.keys().chain(s.outside.keys()).map(|(at, _)| *at).collect();
+        at.sort_unstable();
+        at.into_iter().map(|at| Duration::from_micros((at - now).max(0) as u64)).collect()
     }
 
     /// Lets `by` pass on a simulated clock, timer by timer, then settles.
@@ -163,12 +187,9 @@ impl Native {
         let until = self.now_us() + by.as_micros() as i64;
         loop {
             self.settle();
-            let mut s = self.shared.state();
-            let next = s.timers.keys().next().map(|(at, _)| *at).filter(|at| *at <= until);
-            let now = s.simulated.as_mut().expect("a simulated executor");
-            *now = next.unwrap_or(until).max(*now);
-            drop(s);
-            self.shared.unpark();
+            let s = self.shared.state();
+            let next = s.next_due().filter(|at| *at <= until);
+            self.moved(s, next.unwrap_or(until));
             if next.is_none() {
                 self.settle();
                 return;
@@ -220,6 +241,22 @@ impl Drop for Busy {
     }
 }
 
+/// A simulated [`Tasks::deadline`]; dropped, it is cancelled.
+struct Outside {
+    shared: Weak<Shared>,
+    key: (i64, u64),
+}
+
+impl Drop for Outside {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.upgrade() {
+            // Let go of the state before `due` drops: what it holds may take locks of its own.
+            let due = shared.state().outside.remove(&self.key);
+            drop(due);
+        }
+    }
+}
+
 /// See [`Tasks::waiting`]: busy again once dropped.
 struct Waiting(Weak<Shared>);
 
@@ -265,6 +302,17 @@ impl Tasks for Native {
         drop(s);
         self.shared.settled.notify_all();
         Some(Box::new(Waiting(Arc::downgrade(&self.shared))))
+    }
+
+    fn deadline(&self, after: Duration, due: Box<dyn FnOnce() + Send>) -> Deadline {
+        let mut s = self.shared.state();
+        if s.simulated.is_none() {
+            return Deadline::At(nori_time::Instant::now() + after);
+        }
+        s.next_timer += 1;
+        let key = (s.now() + after.as_micros() as i64, s.next_timer);
+        s.outside.insert(key, due);
+        Deadline::Simulated(Box::new(Outside { shared: Arc::downgrade(&self.shared), key }))
     }
 
     fn block_on(&self, waited: Pin<&mut (dyn Future<Output = ()> + Send + '_)>) {
@@ -436,6 +484,17 @@ mod tests {
             said.send(()).unwrap();
         }));
         heard.recv_timeout(STUCK).expect("the timer fired");
+    }
+
+    /// A due time read from `now_us`, as the host's queue saver keeps one, is on the clock its timers
+    /// keep.
+    #[test]
+    fn timers_keep_the_clock_now_us_reads() {
+        let tasks = Native::new("clock-test").unwrap();
+        let before = tasks.now_us();
+        let timers = tasks.shared.state().now();
+        let after = tasks.now_us();
+        assert!((before..=after).contains(&timers), "{timers} µs on the timers' clock, {before}..={after} µs read");
     }
 
     #[test]

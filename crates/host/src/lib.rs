@@ -144,6 +144,36 @@ pub fn jam_left(settings: &Settings) -> Option<SavedServer> {
     back
 }
 
+/// A server named on the command line (`--url`, `--user`, `--password`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct GivenServer {
+    pub url: String,
+    pub user: String,
+    pub password: String,
+}
+
+/// Without the password, so no log or failed assert shows it.
+impl std::fmt::Debug for GivenServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GivenServer").field("url", &self.url).field("user", &self.user).finish_non_exhaustive()
+    }
+}
+
+/// Saves `given` as a profile, unless one of its URL and user is saved (whose password it then sets,
+/// unless it gave none), and makes it the active one; the profile to open.
+pub fn server_given(settings: &Settings, given: &GivenServer) -> Option<SavedServer> {
+    let mut prefs = settings.current().unwrap_or_default();
+    let found = prefs.servers.iter().find(|s| s.url == given.url && s.user == given.user).map(|s| s.id.clone());
+    let id = found.unwrap_or_else(|| {
+        let s = SavedServer { id: nori_core::settings::new_server_id(), url: given.url.clone(), user: given.user.clone(), password: given.password.clone(), ..Default::default() };
+        prefs.servers.push(s.clone());
+        s.id
+    });
+    prefs.servers.iter_mut().filter(|s| s.id == id && !given.password.is_empty()).for_each(|s| s.password = given.password.clone());
+    settings.put(prefs);
+    profile_picked(settings, &id)
+}
+
 /// Makes saved profile `id` the active one; the profile to open, if it is saved.
 pub fn profile_picked(settings: &Settings, id: &str) -> Option<SavedServer> {
     let prefs = settings.current().unwrap_or_default();

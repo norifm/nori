@@ -3,7 +3,7 @@
 
 use nori_core::ItemKey;
 use std::sync::{mpsc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nori_core::remote::{Announcement, Discovery, Playing, Remote, RemoteMe, RemotePlayer, RemoteShown};
 use nori_core::settings::ServerKind;
@@ -112,4 +112,154 @@ fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
     assert_eq!(nori_mpris::Controls::now(&*mac), nori_mpris::Now::default(), "the system is shown nothing playing here");
     mac.close();
     phone.stop();
+}
+
+/// What a device's player showed: another device's playback, its state and its song.
+type Showing = (bool, State, Option<String>);
+
+/// What the player of the session `parts` shows.
+fn showing(parts: &Arc<Parts>) -> Showing {
+    let s = Handle::of(parts.clone());
+    let now = s.now();
+    (matches!(s.playback(), Playback::There(_)), now.state, now.song.map(|s| s.id).or_else(|| s.engine.status().id.map(|k| k.id)))
+}
+
+/// A device of the account with a session of its own: its engine on its own virtual clock, what its
+/// sound card heard, and the notices that its remote changed with what its player showed at each.
+struct Desk {
+    s: Session,
+    card: Card,
+    time: nori_engine::testing::Stepper<super::test_card::Pull>,
+    heard: mpsc::Receiver<()>,
+    shown: Arc<Mutex<Vec<Showing>>>,
+    door: Arc<Announced>,
+    _dir: nori_testdir::TempDir,
+}
+
+/// Songs every device of the test keeps: the phone's two, at 440 Hz, and the Mac's own, at 880 Hz.
+const SONGS: [(&str, f64); 3] = [("a", 440.0), ("b", 440.0), ("old", 880.0)];
+
+/// A device named `name` whose queue is `queue`, its songs downloaded, remote control on.
+fn desk(name: &str, kind: DeviceKind, queue: &[&str]) -> Desk {
+    use nori_engine::testing::{sine, wav, Stepper};
+    let dir = nori_testdir::TempDir::new("host-elsewhere-desk");
+    let settings = Settings::new();
+    let mut p = settings.open(&db_path(dir.path())).unwrap();
+    (p.remote_control, p.auto_fill, p.auto_mix, p.third_party_lookups) = (true, None, nori_core::settings::AutoMixMode::Off, false);
+    settings.put(p);
+    let session = Arc::new(nori_core::queue::Session::new(settings.clone()));
+    let (said, heard) = mpsc::channel();
+    let said = Mutex::new(said);
+    let parts: Arc<std::sync::OnceLock<std::sync::Weak<Parts>>> = Arc::default();
+    let shown: Arc<Mutex<Vec<Showing>>> = Arc::default();
+    let out: Out = {
+        let (parts, shown) = (parts.clone(), shown.clone());
+        Arc::new(move |s| {
+            if matches!(s, Said::Remote) {
+                // Read as the notice is given: a state replaced before the test reads it is kept too.
+                if let Some(p) = parts.get().and_then(std::sync::Weak::upgrade) {
+                    shown.lock().unwrap().push(showing(&p));
+                }
+                let _ = said.lock().unwrap().send(());
+            }
+        })
+    };
+    let card = Card::new();
+    let clock = Virtual::default();
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    // One account on a server no one answers: its devices find each other on the LAN alone.
+    let profile = SavedServer { id: name.to_lowercase(), url: "http://127.0.0.1:9".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+    let door = Arc::new(Announced::default());
+    let device = RemoteMe { name: name.into(), kind };
+    let open = Open { http: Patient::new(), discovery: Some(door.clone()), out, tasks: Standing::new(), device, ..test_open(session, dir.path(), profile, Box::new(card.clone())) };
+    let s = Session::open_on(open, clock).unwrap();
+    let _ = parts.set(s.weak());
+    let songs: Vec<Song> = SONGS.iter().map(|(id, _)| Song { id: (*id).into(), title: id.to_uppercase(), duration: 30, suffix: "wav".into(), ..Default::default() }).collect();
+    s.core.download_queue(songs.clone()).unwrap();
+    s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
+    for (song, (_, hz)) in songs.iter().zip(SONGS) {
+        let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, wav(44_100, &sine(44_100, hz, 30.0, 16_000.0))).unwrap();
+    }
+    s.core.session.register(songs);
+    s.core.session.set(queue.iter().map(|id| ItemKey::own(*id)).collect(), Some(0), false, None);
+    s.engine.queue_changed();
+    Desk { s, card, time, heard, shown, door, _dir: dir }
+}
+
+impl Desk {
+    /// Seconds of sound heard, and the pitch of the last second.
+    fn heard(&self) -> (f64, Option<f64>) {
+        let secs = self.card.secs();
+        (secs, (secs >= 1.0).then(|| self.card.last_second_hz()))
+    }
+
+    /// Waits for the remote's notices until `ready`, what the player showed at each kept in `shown`.
+    fn until(&self, what: &str, shown: &mut Vec<Showing>, ready: impl Fn(&Desk) -> bool) {
+        let until = Instant::now() + nori_testdir::STUCK;
+        while !ready(self) {
+            self.heard.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("{what}"));
+        }
+        shown.append(&mut self.shown.lock().unwrap());
+    }
+
+    fn remote(&self) -> Arc<Remote> {
+        self.s.remote().expect("remote control is on")
+    }
+}
+
+/// The phone plays song `a`; a Mac whose saved queue holds its own old song opens and finds it. Play
+/// pressed on the Mac, as the controls of the phone it shows, or picking the Mac to play here: one
+/// device plays the phone's song and is heard, the other shows it, and the Mac's player never shows the
+/// music stopping on the way (#90).
+#[test]
+fn play_on_a_newly_opened_device_plays_one_device() {
+    for here in [false, true] {
+        let phone = desk("Phone", DeviceKind::Phone, &["a", "b"]);
+        phone.s.engine.play_at(0, 0);
+        assert!(phone.time.until(Duration::from_secs(5), || phone.heard().1.is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the phone plays a: {:?}", phone.heard());
+        let door = phone.door.0.lock().unwrap().clone().expect("the phone's door is announced");
+
+        let mac = desk("Mac", DeviceKind::Desktop, &["old"]);
+        let remote = mac.remote();
+        mac.s.in_sight(true);
+        remote.clone().lan_found("phone".into(), vec!["127.0.0.1".into()], door.port, door.txt);
+        let mac_door = mac.door.0.lock().unwrap().clone().expect("the Mac's door is announced");
+        phone.remote().lan_found("mac".into(), vec!["127.0.0.1".into()], mac_door.port, mac_door.txt);
+        let mut shown = Vec::new();
+        mac.until("the Mac finds the phone playing", &mut shown, |m| matches!(m.s.playback(), Playback::There(_)) && m.s.now().state == State::Playing);
+        let phone_before = phone.heard().0;
+        assert!(phone.time.until(Duration::from_secs(5), || phone.heard().0 >= phone_before + 2.0), "the phone plays on once the Mac opened");
+
+        let (player, listener) = if here {
+            remote.clone().pick(None);
+            mac.until("the Mac plays the phone's song", &mut shown, |m| matches!(m.s.playback(), Playback::Here) && m.s.engine.status().state == State::Playing);
+            assert!(mac.time.until(Duration::from_secs(5), || mac.heard().1.is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the Mac plays a: {:?}", mac.heard());
+            ((&mac, "the Mac"), (&phone, "the phone"))
+        } else {
+            mac.s.resume();
+            ((&phone, "the phone"), (&mac, "the Mac"))
+        };
+        let ((player, playing), (listener, listening)) = (player, listener);
+        // The phone's state after this, seen on the Mac, follows whatever the press did.
+        let seen = player.heard().0;
+        assert!(player.time.until(Duration::from_secs(5), || player.heard().0 >= seen + 2.0), "{playing} plays on");
+        // A pause fades out first.
+        listener.time.run(Duration::from_secs(1));
+        let (quiet, _) = listener.heard();
+        listener.time.run(Duration::from_secs(2));
+        assert_eq!(listener.heard().0, quiet, "{listening} is silent");
+        if !here {
+            phone.s.seek(20_000);
+            mac.until("the Mac shows the phone's seek", &mut shown, |m| matches!(m.s.playback(), Playback::There(_)) && m.s.now().position_ms >= 20_000);
+            assert!(mac.heard().1.is_none(), "the Mac's own old song is not heard: {:?}", mac.heard());
+        } else {
+            phone.until("the phone shows the Mac playing", &mut Vec::new(), |p| matches!(p.s.playback(), Playback::There(_)) && p.s.now().state == State::Playing);
+        }
+        let first = shown.iter().position(|(_, s, _)| *s == State::Playing).expect("shown playing");
+        assert!(shown[first..].iter().all(|(_, s, _)| *s == State::Playing), "here={here}: the Mac's player showed (there, state) {shown:?}");
+        mac.s.close();
+        phone.s.close();
+    }
 }

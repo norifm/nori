@@ -12,7 +12,7 @@ name = "nori_remote"
 default = ["std"]
 # The door, the clock, jams and QR codes (made and read). Off, the frames (wire.rs), what a device admits (device.rs)
 # and the LAN's proof build on `core` and `alloc`, for microcontrollers.
-std = ["dep:nori-time", "dep:nori-tasks", "dep:parking_lot", "dep:qrcode", "dep:rqrr", "dep:getrandom", "dep:libc", "serde/std", "serde_json/std", "nori-model/std"]
+std = ["dep:nori-time", "dep:nori-tasks", "dep:parking_lot", "dep:qrcode", "dep:rqrr", "dep:getrandom", "dep:libc", "dep:windows-sys", "serde/std", "serde_json/std", "nori-model/std"]
 # The uniffi records the Android app's Kotlin bindings are generated from.
 ffi = ["std", "dep:uniffi", "nori-model/ffi"]
 
@@ -33,6 +33,10 @@ nori-model = { path = "../model", default-features = false }
 # The remote timing clock (clock.rs): CLOCK_BOOTTIME, which std does not read.
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
+
+# A held poll's wait on its connection and its bell (lan/door.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Networking_WinSock"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = { version = "0.4", optional = true }

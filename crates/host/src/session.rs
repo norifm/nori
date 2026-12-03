@@ -889,9 +889,13 @@ impl Handle {
 
     /// Plays; a queue restored but never started starts where it was.
     pub fn resume(&self) {
-        if self.there(Press::Play) {
-            return;
+        if !self.there(Press::Play) {
+            self.play_here();
         }
+    }
+
+    /// Plays here; a queue restored but never started starts where it was.
+    pub(crate) fn play_here(&self) {
         match self.restored() {
             Some((at, ms)) => self.engine.play_at(at, ms),
             None => self.engine.play(),
@@ -947,7 +951,7 @@ impl Handle {
                 return true;
             }
         }
-        let Some(e) = self.elsewhere() else { return false };
+        let Some(e) = self.elsewhere() else { return self.remote().is_some_and(|r| r.pressed_here(press)) };
         if let Some(op) = e.op(press) {
             e.send(op);
         }

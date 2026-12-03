@@ -28,6 +28,15 @@ pub type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 /// A timer: ready once its time has passed. Dropping it cancels it.
 pub type Sleep = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
+/// When a thread outside the executor stops waiting (a held request, a pause): [`Tasks::deadline`].
+pub enum Deadline {
+    /// The thread waits until then on its own: no task or timer of the executor's has a part in it.
+    At(nori_time::Instant),
+    /// A simulated clock runs the deadline's `due` once it is moved there, on the thread that moves it;
+    /// dropping this first cancels it.
+    Simulated(Box<dyn Send>),
+}
+
 /// Runs tasks and keeps time for them.
 pub trait Tasks: Send + Sync {
     /// Runs `task` until it ends.
@@ -52,6 +61,14 @@ pub trait Tasks: Send + Sync {
     /// changes): while the guard lives it does not keep a simulated clock from moving. None elsewhere.
     fn waiting(&self) -> Option<Box<dyn Send>> {
         None
+    }
+
+    /// A deadline `after` from now for a thread outside the executor, which nothing the executor runs
+    /// can hold up: on a real clock the thread waits out [`Deadline::At`] itself and `due` is dropped; a
+    /// simulated clock runs `due` when moved past it.
+    fn deadline(&self, after: Duration, due: Box<dyn FnOnce() + Send>) -> Deadline {
+        drop(due);
+        Deadline::At(nori_time::Instant::now() + after)
     }
 
     /// Runs `waited` to completion on this thread, as [`block_on`] does; a simulated executor moves its

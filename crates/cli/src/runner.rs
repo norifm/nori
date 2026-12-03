@@ -175,15 +175,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     crate::i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
     // A server given on the command line is added (or found) and made active.
     if let Some((url, user, password)) = o.login.clone() {
-        let found = prefs.servers.iter().find(|s| s.url == url && s.user == user).map(|s| s.id.clone());
-        let id = found.unwrap_or_else(|| {
-            let s = SavedServer { id: nori_core::settings::new_server_id(), url: url.clone(), user: user.clone(), password: password.clone(), ..Default::default() };
-            prefs.servers.push(s.clone());
-            s.id
-        });
-        prefs.servers.iter_mut().filter(|s| s.id == id && !password.is_empty()).for_each(|s| s.password = password.clone());
-        root.app.settings.put(prefs);
-        nori_host::profile_picked(&root.app.settings, &id);
+        nori_host::server_given(&root.app.settings, &nori_host::GivenServer { url, user, password });
         prefs = root.app.settings.current().unwrap_or_default();
     }
     if let Some(file) = &o.install_plugin {

@@ -2,12 +2,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::task::{Poll, Waker};
-use nori_tasks::{Sleep, Tasks};
-use nori_time::Duration;
+use nori_tasks::{Deadline, Tasks};
+use nori_time::{Duration, Instant};
 
 use parking_lot::{Mutex, MutexGuard};
 
@@ -123,7 +122,7 @@ struct Shared {
     handler: Handler,
     jam: Mutex<Option<LanJam>>,
     /// Keeps this device's clock ([`crate::clock::now_us`] but where a test simulates it), the wall
-    /// clock requests are signed by, and the door's timers.
+    /// clock requests are signed by, and the deadlines of the door's threads.
     tasks: Arc<dyn Tasks>,
 }
 
@@ -174,7 +173,7 @@ pub struct Door {
 
 impl Door {
     /// Listens on every interface, on a port the system picks; stamps time exchanges, checks signatures
-    /// and keeps its timers on `tasks`' clocks.
+    /// and keeps its threads' deadlines on `tasks`' clocks.
     pub fn open(me: Member, access: Access, handler: Handler, pairs: Pairs, tasks: Arc<dyn Tasks>) -> std::io::Result<Door> {
         let listener = TcpListener::bind(("0.0.0.0", 0))?;
         let port = listener.local_addr()?.port();
@@ -272,19 +271,43 @@ fn accept_each(s: &Arc<Shared>, accepted: impl Iterator<Item = std::io::Result<T
             // That connection is gone; the next is accepted at once.
             Err(e) if matches!(e.kind(), ConnectionAborted | ConnectionReset | Interrupted) => continue,
             Err(_) => {
-                nori_tasks::block_on(s.tasks.sleep(ACCEPT_PAUSE));
+                pause(s.tasks.as_ref(), ACCEPT_PAUSE);
                 continue;
             }
         };
-        if s.live.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
-            s.live.fetch_sub(1, Ordering::AcqRel);
-            continue;
-        }
-        let s = s.clone();
-        let _ = std::thread::Builder::new().name("nori-door-in".into()).spawn(move || {
-            serve(&s, conn);
-            s.live.fetch_sub(1, Ordering::AcqRel);
-        });
+        // Over the cap, the connection is closed unread.
+        let Some(serving) = Serving::of(s) else { continue };
+        // A thread that fails to start, or a `serve` that panics, drops `serving` with it.
+        let _ = std::thread::Builder::new().name("nori-door-in".into()).spawn(move || serve(&serving.0, conn));
+    }
+}
+
+/// A connection counted in [`Shared::live`] while it lives.
+struct Serving(Arc<Shared>);
+
+impl Serving {
+    /// None when [`MAX_CONNECTIONS`] are served already.
+    fn of(s: &Arc<Shared>) -> Option<Serving> {
+        let serving = Serving(s.clone());
+        // Over the cap, the guard dropped takes its count back.
+        (s.live.fetch_add(1, Ordering::AcqRel) < MAX_CONNECTIONS).then_some(serving)
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Waits `after` on `tasks`' clock, which no task of theirs holds up.
+fn pause(tasks: &dyn Tasks, after: Duration) {
+    let (ring, rung) = std::sync::mpsc::sync_channel(1);
+    match tasks.deadline(after, Box::new(move || {
+        let _ = ring.send(());
+    })) {
+        Deadline::At(at) => std::thread::sleep(at.saturating_duration_since(Instant::now())),
+        Deadline::Simulated(_pending) => drop(rung.recv()),
     }
 }
 
@@ -489,7 +512,8 @@ fn asked(s: &Shared, ask: Ask) -> (&'static str, String) {
 }
 
 /// Holds a poll while the door has nothing past `since`, until it changes, closes, [`HOLD_MS`] pass on
-/// its tasks' clock or the controller speaks again; None when it hung up.
+/// its tasks' clock or the controller speaks again; None when it hung up. The hold's thread ends it at
+/// its time itself, whatever the tasks' executor is doing.
 fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, since: u64) -> Option<()> {
     // Checked and held under one lock, so a change or close after this rings the hold.
     if i.seq > since || s.closed.load(Ordering::Acquire) {
@@ -499,50 +523,26 @@ fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, sinc
     let hold = i.holds_opened;
     i.holds_opened += 1;
     i.holds.insert(hold, (bell, s.tasks.waiting()));
-    let _expiry = Expiry::start(s, hold);
+    let door = Arc::downgrade(s);
+    // A simulated clock rings the hold as a change does.
+    let deadline = s.tasks.deadline(Duration::from_millis(HOLD_MS as u64), Box::new(move || {
+        let held = door.upgrade().and_then(|s| s.inside.lock().holds.remove(&hold));
+        if let Some(held) = held {
+            ring_hold(held);
+        }
+    }));
+    let until = match deadline {
+        Deadline::At(at) => Some(at),
+        Deadline::Simulated(_) => None,
+    };
     let mut woke = Woke::Interrupted;
     while woke == Woke::Interrupted {
-        woke = MutexGuard::unlocked(i, || wait(conn, &ear));
+        woke = MutexGuard::unlocked(i, || wait(conn, &ear, until));
     }
     i.holds.remove(&hold);
+    // Cancelled while the door's lock is held, so it cannot ring a later hold.
+    drop(deadline);
     (woke != Woke::HungUp).then_some(())
-}
-
-/// Rings held poll `hold` once [`HOLD_MS`] pass on the door's tasks' clock, as a change rings it;
-/// dropped before, it cancels the timer.
-struct Expiry(Arc<Mutex<(Option<Sleep>, Option<Waker>)>>);
-
-impl Expiry {
-    fn start(s: &Arc<Shared>, hold: u64) -> Expiry {
-        let timer = Arc::new(Mutex::new((Some(s.tasks.sleep(Duration::from_millis(HOLD_MS as u64))), None)));
-        let (running, door) = (timer.clone(), Arc::downgrade(s));
-        s.tasks.spawn(Box::pin(std::future::poll_fn(move |cx| {
-            // Let go before the door's lock: a hold ending takes that lock, then this one.
-            {
-                let mut t = running.lock();
-                let Some(sleep) = t.0.as_mut() else { return Poll::Ready(()) };
-                if sleep.as_mut().poll(cx).is_pending() {
-                    t.1 = Some(cx.waker().clone());
-                    return Poll::Pending;
-                }
-            }
-            if let Some(held) = door.upgrade().and_then(|s| s.inside.lock().holds.remove(&hold)) {
-                ring_hold(held);
-            }
-            Poll::Ready(())
-        })));
-        Expiry(timer)
-    }
-}
-
-impl Drop for Expiry {
-    fn drop(&mut self) {
-        let mut t = self.0.lock();
-        t.0 = None;
-        if let Some(task) = t.1.take() {
-            task.wake();
-        }
-    }
 }
 
 /// Why a held poll woke.
@@ -554,72 +554,73 @@ enum Woke {
     /// A signal cut the wait short: waited again.
     #[cfg_attr(not(unix), allow(dead_code))]
     Interrupted,
-    /// The controller sent more: answered now. Heard only where a hold polls the socket (unix).
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// The controller sent more: answered now.
     Spoke,
     HungUp,
 }
 
-/// Rings a held poll's ear: the near end of a socket pair, written without blocking (a full buffer has
-/// already rung).
-#[cfg(unix)]
-type Bell = std::os::unix::net::UnixStream;
-#[cfg(unix)]
-type Ear = std::os::unix::net::UnixStream;
+/// Rings a held poll's ear: a loopback socket that only hears itself, written without blocking (a full
+/// buffer has already rung).
+type Bell = Arc<UdpSocket>;
+type Ear = Arc<UdpSocket>;
 
-#[cfg(unix)]
 fn alarm() -> std::io::Result<(Bell, Ear)> {
-    let (bell, ear) = std::os::unix::net::UnixStream::pair()?;
-    bell.set_nonblocking(true)?;
+    let ear = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    ear.connect(ear.local_addr()?)?;
     ear.set_nonblocking(true)?;
-    Ok((bell, ear))
+    let ear = Arc::new(ear);
+    Ok((ear.clone(), ear))
 }
 
-#[cfg(unix)]
-fn ring(mut bell: &Bell) {
-    let _ = bell.write(&[1]);
+fn ring(bell: &Bell) {
+    let _ = bell.send(&[1]);
 }
 
-/// Waits for the ear to ring or `conn` to become readable (more sent, or hung up).
+/// Waits until the ear rings, `conn` becomes readable (more sent, or hung up) or `until` passes; with
+/// no `until`, only a ring ends the hold's time.
+fn wait(conn: &TcpStream, ear: &Ear, until: Option<Instant>) -> Woke {
+    // Rounded up, so the hold is not answered a moment before its time.
+    let timeout = until.map_or(-1, |until| until.saturating_duration_since(Instant::now()).as_micros().div_ceil(1_000).min(i32::MAX as u128) as i32);
+    let (conn_ready, ear_ready) = match readable(conn, ear, timeout) {
+        Ok(ready) => ready,
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Woke::Interrupted,
+        Err(_) => return Woke::HungUp,
+    };
+    if conn_ready {
+        return match conn.peek(&mut [0]) {
+            Ok(n) if n > 0 => Woke::Spoke,
+            _ => Woke::HungUp,
+        };
+    }
+    if ear_ready {
+        while ear.recv(&mut [0; 16]).is_ok() {}
+    }
+    Woke::Rung
+}
+
+/// Which of `conn` and `ear` became readable within `timeout_ms` (-1: no limit); neither when it passed.
 #[cfg(unix)]
-fn wait(conn: &TcpStream, mut ear: &Ear) -> Woke {
-    use std::io::Read;
+fn readable(conn: &TcpStream, ear: &UdpSocket, timeout_ms: i32) -> std::io::Result<(bool, bool)> {
     use std::os::fd::AsRawFd;
     let mut fds = [conn.as_raw_fd(), ear.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
     // SAFETY: `fds` is a valid array of two pollfds for the call's length.
-    match unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } {
-        n if n < 0 => Woke::Interrupted,
-        _ if fds[0].revents != 0 => match conn.peek(&mut [0]) {
-            Ok(n) if n > 0 => Woke::Spoke,
-            _ => Woke::HungUp,
-        },
-        _ => {
-            while ear.read(&mut [0; 16]).is_ok_and(|n| n > 0) {}
-            Woke::Rung
-        }
+    if unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) } < 0 {
+        return Err(std::io::Error::last_os_error());
     }
+    Ok((fds[0].revents != 0, fds[1].revents != 0))
 }
 
-/// Elsewhere a hold hears only the door: a controller hanging up is noticed when the hold ends.
-#[cfg(not(unix))]
-type Bell = std::sync::mpsc::Sender<()>;
-#[cfg(not(unix))]
-type Ear = std::sync::mpsc::Receiver<()>;
-
-#[cfg(not(unix))]
-fn alarm() -> std::io::Result<(Bell, Ear)> {
-    Ok(std::sync::mpsc::channel())
-}
-
-#[cfg(not(unix))]
-fn ring(bell: &Bell) {
-    let _ = bell.send(());
-}
-
-#[cfg(not(unix))]
-fn wait(_: &TcpStream, ear: &Ear) -> Woke {
-    let _ = ear.recv();
-    Woke::Rung
+#[cfg(windows)]
+fn readable(conn: &TcpStream, ear: &UdpSocket, timeout_ms: i32) -> std::io::Result<(bool, bool)> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{WSAGetLastError, WSAPoll, POLLRDNORM, SOCKET_ERROR, WSAPOLLFD};
+    let mut fds = [conn.as_raw_socket(), ear.as_raw_socket()].map(|fd| WSAPOLLFD { fd: fd as usize, events: POLLRDNORM, revents: 0 });
+    // SAFETY: `fds` is a valid array of two WSAPOLLFDs for the call's length.
+    if unsafe { WSAPoll(fds.as_mut_ptr(), 2, timeout_ms) } == SOCKET_ERROR {
+        // SAFETY: reads this thread's last socket error.
+        return Err(std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+    }
+    Ok((fds[0].revents != 0, fds[1].revents != 0))
 }
 
 #[cfg(test)]
@@ -811,6 +812,46 @@ mod tests {
         eventually("the hold's end is timed", || !sim.waits().is_empty());
         sim.pass(Duration::from_millis(HOLD_MS as u64));
         assert_eq!(answer.try_recv(), Ok(200), "answered before the clock settled");
+    }
+
+    /// A held poll ends at its time while a task blocks the door's executor: the hold's thread keeps its
+    /// own time.
+    #[test]
+    fn a_held_poll_ends_at_its_time_while_the_executor_is_blocked() {
+        let door = opened(Member { id: "desk".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| {}));
+        let (started, blocking) = std::sync::mpsc::channel();
+        let (unblock, blocked) = std::sync::mpsc::channel::<()>();
+        door.sim.spawn(Box::pin(async move {
+            started.send(()).unwrap();
+            let _ = blocked.recv();
+        }));
+        blocking.recv_timeout(nori_testdir::STUCK).unwrap();
+        let port = door.port();
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || answered.send(request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={}&hold=1", u64::MAX), "").0));
+        held(&door, 1);
+        eventually("the hold's end is timed", || !door.sim.waits().is_empty());
+        assert_eq!(door.sim.waits(), [Duration::from_millis(HOLD_MS as u64)]);
+        assert!(door.sim.advance());
+        assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(200), "answered at its time");
+        unblock.send(()).unwrap();
+    }
+
+    /// A connection whose serving panics gives its place back: the cap's places are not used up.
+    #[test]
+    fn a_connection_that_panics_gives_its_place_back() {
+        let door = opened(Member { id: "desk".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| panic!("the handler fails")));
+        let send = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
+        let target = signed("pw", "POST", "/rest/noriRemote.send?dev=phone", send.as_bytes(), WALL_MS);
+        for _ in 0..MAX_CONNECTIONS {
+            let mut c = TcpStream::connect(("127.0.0.1", door.port())).unwrap();
+            write!(c, "POST {target} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{send}", send.len()).unwrap();
+            c.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
+            let mut rest = Vec::new();
+            assert_eq!(c.read_to_end(&mut rest).map_err(|e| e.kind()), Ok(0), "closed unanswered");
+        }
+        eventually("every place is given back", || door.shared.live.load(Ordering::Acquire) == 0);
+        assert_eq!(request(door.port(), "pw", "GET", "/rest/noriRemote.poll?dev=phone", "").0, 200);
     }
 
     #[test]

@@ -105,9 +105,7 @@ impl RemotePlayer for HostPlayer {
     fn apply(&self, op: Op) {
         let h = &self.0;
         match op {
-            Op::Play => {
-                h.engine.play();
-            }
+            Op::Play => h.play_here(),
             Op::Pause => {
                 h.engine.pause();
             }

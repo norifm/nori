@@ -1103,6 +1103,8 @@ struct PendingTransfer {
     from: String,
     id: u64,
     rev: u64,
+    /// Play was pressed here while it was awaited: the queue plays when it comes.
+    held: bool,
 }
 
 /// The account's active device, as this one follows it.
@@ -1226,6 +1228,9 @@ struct Inner {
     /// The device that last handed its playback here, with its state (instance, seq) then: in that state
     /// or an older one it played before the hand-off, and is not found as the active device.
     handed_by: Option<(String, (Option<u64>, u64))>,
+    /// A queue handed here went to the player, which had the session's queue at this rev: the device it
+    /// came from shows until the player has it.
+    handed_at_rev: Option<u64>,
     /// The last command carried out from each controller, as published states say it.
     obeyed: Vec<Obeyed>,
     active: Active,
@@ -1768,6 +1773,8 @@ impl Remote {
         }
         if started {
             self.set_active(None, Becomes::Followed);
+        } else {
+            self.switch_once_handed();
         }
         if publish {
             self.publish();
@@ -1967,6 +1974,48 @@ impl Remote {
     /// followed, as is any device while nothing is queued here.
     pub fn pick(self: Arc<Self>, device: Option<String>) {
         self.pick_for(device, false);
+    }
+
+    /// A press on this device's own player; whether the remote took it. While a queue handed over is
+    /// awaited, Play is held until it comes, for [`FORESEEN_US`] at most, then plays here. Pause, or a
+    /// move to another song or place, ends the wait.
+    pub fn pressed_here(self: Arc<Self>, press: Press) -> bool {
+        let (held, took) = {
+            let mut i = self.inner.lock();
+            let Active::Awaiting(t) = &mut i.active else { return false };
+            match press {
+                Press::Play | Press::Toggle if !t.held => {
+                    t.held = true;
+                    (Some(t.id), true)
+                }
+                Press::Play => (None, true),
+                Press::Toggle | Press::Pause if t.held => {
+                    i.active.cancel_taking();
+                    (None, true)
+                }
+                Press::Next | Press::Previous | Press::Seek { .. } | Press::Jump { .. } if t.held => {
+                    i.active.cancel_taking();
+                    (None, false)
+                }
+                _ => return false,
+            }
+        };
+        if let Some(id) = held {
+            let me = self.clone();
+            self.spawn(async move {
+                me.tasks.sleep(Duration::from_micros(FORESEEN_US as u64)).await;
+                me.held_too_long(id);
+            });
+        } else {
+            self.keep_polling();
+        }
+        self.shown.changed();
+        took
+    }
+
+    /// Whether Play pressed here waits for the queue handed over: the player shows it buffering.
+    pub fn play_held(&self) -> bool {
+        self.inner.lock().active.taking().is_some_and(|t| t.held)
     }
 
     /// The account's other devices, nearby ones first; through the relay only while it answers.
@@ -2544,10 +2593,7 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     struct Joined {
         key: String,
     }
-    // The door checks the join's signature against its own clock: this device's remote's, as its other
-    // LAN requests are signed.
-    let wall_ms = remote.as_ref().map_or_else(db::now_ms, |r| r.tasks.unix_ms());
-    if let Some(own) = own_invite(settings, remote, link.clone()) {
+    if let Some(own) = own_invite(settings, remote.clone(), link.clone()) {
         return Ok(own);
     }
     let (servers, invite) = nori_remote::parse_invite(&link).ok_or(JamError::InvalidInvite)?;
@@ -2560,11 +2606,15 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     if let Some(local) = local {
         // The host's kind rides after the secret ([`Remote::open_lan_jam`]); the door knows the secret alone.
         let (secret, kind) = local.split_once('~').map_or((local, None), |(s, k)| (s, crate::settings::ServerKind::from_id(k)));
-        let target = lan::signed(secret, "GET", &lan::target("noriRemote.join", &[("name".into(), name), ("nonce".into(), nonce.clone())]), b"", wall_ms);
+        let join = lan::target("noriRemote.join", &[("name".into(), name), ("nonce".into(), nonce.clone())]);
         // The host's door at each of its addresses, those on this device's networks first, until one answers.
         let doors = lan::door_order(servers.iter().filter_map(|s| s.strip_prefix("http://")?.trim_end_matches('/').parse().ok()), &own_nets());
         let mut failed = None;
         for door in doors {
+            // The door checks the signature against its own clock: signed with this device's remote's, as
+            // its other LAN requests are, as it is sent, so a door that failed slowly before ages nothing.
+            let wall_ms = remote.as_ref().map_or_else(db::now_ms, |r| r.tasks.unix_ms());
+            let target = lan::signed(secret, "GET", &join, b"", wall_ms);
             let server = format!("http://{door}");
             // A door refuses with 401 and a JSON body, which `transport::get` would take for an answer.
             match transport.get(format!("{server}{target}"), 0).await.map(|r| r.status) {
@@ -3663,6 +3713,7 @@ impl Remote {
     fn set_active(self: &Arc<Self>, to: Option<String>, how: Becomes) {
         let browse = {
             let mut i = self.inner.lock();
+            i.handed_at_rev = None;
             if i.active.mirror().map(|m| &m.id) == to.as_ref() || (to.is_some() && i.jams()) {
                 return;
             }
@@ -3684,6 +3735,15 @@ impl Remote {
         self.retime();
         self.follow_active();
         self.keep_polling();
+    }
+
+    /// This is the active device once the player has the queue handed here: shown before, its player
+    /// would show what it held before the queue came. A player may take it later than it was given.
+    fn switch_once_handed(self: &Arc<Self>) {
+        let Some(before) = self.inner.lock().handed_at_rev else { return };
+        if self.client.core.session.playlist(|p| p.rev()) != before {
+            self.set_active(None, Becomes::Followed);
+        }
     }
 
     /// What needs another clock changed: the time keeper starts again for it, or ends.
@@ -3928,7 +3988,7 @@ impl Remote {
         }
     }
 
-    fn carry_out(self: &Arc<Self>, via: &Via, from: &str, id: u64, op: Op) -> Result<(), Refusal> {
+    fn carry_out(self: &Arc<Self>, via: &Via, from: &str, id: u64, mut op: Op) -> Result<(), Refusal> {
         let in_jam = matches!(via, Via::Relay(Some(_)) | Via::LanJam);
         if is_jam(&op) {
             let kick = match &op {
@@ -3981,6 +4041,7 @@ impl Remote {
                 }
             }
             let stale = i.active.taking().is_some_and(|t| t.from == from && t.rev != rev);
+            let held = i.active.taking().is_some_and(|t| t.held);
             let cancelled = i.active.cancel_taking();
             drop(i);
             if cancelled {
@@ -3988,6 +4049,11 @@ impl Remote {
             }
             if stale {
                 return Err(Refusal::Stale);
+            }
+            if held {
+                if let Op::Replace { play, .. } = &mut op {
+                    *play = true;
+                }
             }
         }
         // Said with the next state published, which shows what the player made of it.
@@ -4004,6 +4070,7 @@ impl Remote {
             Op::LyricsTiming { song, dir } => self.client.core.lyrics_retime(crate::ItemKey::own(song), dir),
             op => {
                 // A queue sent here plays here: this is the active device.
+                let replaced = matches!(op, Op::Replace { .. });
                 if let Op::Replace { listen, songs, mix, .. } = &op {
                     // Before the song starts: its ending mixes by the plan it came with.
                     if let Some(m) = mix {
@@ -4015,10 +4082,14 @@ impl Remote {
                     let mut i = self.inner.lock();
                     i.handed_to = None;
                     i.handed_by = i.state_of(from).map(|(s, _)| (from.to_string(), (s.instance, s.seq)));
-                    drop(i);
-                    self.set_active(None, Becomes::Followed);
                 }
-                self.player.apply(op)
+                self.player.apply(op);
+                // Once the player has the queue, which it may take later than now; its reports while it
+                // takes it come before its song does.
+                if replaced {
+                    self.inner.lock().handed_at_rev = Some(rev);
+                    self.switch_once_handed();
+                }
             }
         }
         Ok(())
@@ -4114,7 +4185,7 @@ impl Remote {
         let link = {
             let mut i = self.inner.lock();
             let link = i.peers.iter().find(|p| p.member.id == from).map_or(Link::Relay, |p| Link::Lan(p.base()));
-            i.active.take_back(PendingTransfer { from: from.clone(), id, rev });
+            i.active.take_back(PendingTransfer { from: from.clone(), id, rev, held: false });
             link
         };
         self.out(Out::send(link, Outgoing { to: Some(from), body: Some(Body::Command { id, op: Box::new(Op::Transfer { to: self.id.clone(), listen_handoff: true }) }), ..Default::default() }));
@@ -4139,6 +4210,23 @@ impl Remote {
         if released {
             self.retime();
             self.keep_polling();
+        }
+    }
+
+    /// Play was held for the queue asked for by command `id`, which has not come: it plays here.
+    fn held_too_long(self: &Arc<Self>, id: u64) {
+        let held = {
+            let mut i = self.inner.lock();
+            let held = matches!(&i.active, Active::Awaiting(t) if t.id == id && t.held);
+            if held {
+                i.active.cancel_taking();
+            }
+            held
+        };
+        if held {
+            self.keep_polling();
+            self.player.apply(Op::Play);
+            self.shown.changed();
         }
     }
 
@@ -4669,7 +4757,7 @@ mod tests {
     #[test]
     fn controls_taken_back_wait_for_the_queue_while_the_device_shows() {
         let mirror = |id: &str| Mirrored::new(id.into(), 0);
-        let taking = PendingTransfer { from: "desk".into(), id: 1, rev: 0 };
+        let taking = PendingTransfer { from: "desk".into(), id: 1, rev: 0, held: false };
         let mut a = Active::Here { discovering: true };
         a.set_mirror(Some(mirror("desk")));
         assert!(matches!(&a, Active::There(m) if m.id == "desk"), "a device mirrored ends the discovery");
