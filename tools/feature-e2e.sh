@@ -122,6 +122,18 @@ forget_added() {
   local p; for p in $added_profiles; do "$app" do "forget $p" >/dev/null; done
   added_profiles=""
 }
+# Every saved profile but the fixture's, one a line, as forget names it: another account by its user, any other
+# kind by its kind (kindTag in LoginScreen.kt; a plugin's is stored as its id).
+other_profiles() {
+  adb shell "run-as $pkg sqlite3 files/nori.db \"select value from settings where key='servers'\"" | python3 -c '
+import json, sys
+seen = set()
+for p in json.loads(json.loads(sys.stdin.read())["s"]):
+    kind = p.get("kind", "subsonic")
+    name = (p.get("user") if p.get("user") != sys.argv[1] else "") if kind == "subsonic" else kind if kind in ("local", "group") else "plugin:" + kind
+    if name and name not in seen: seen.add(name); print(name)' "$USER"
+}
+only_fixture() { local o; o=$(other_profiles) && [ -z "$o" ]; }
 # The tools/header-proxy.py processes running, stopped at the end.
 header_proxies=""
 
@@ -177,6 +189,14 @@ echo "== features end to end against $([ "$NORI_E2E_SERVER" = local ] && echo "t
 local_server_up
 adb shell am force-stop "$pkg" >/dev/null 2>&1
 app_up >/dev/null || { echo "the app did not come up"; exit 1; }
+# Profiles a run stopped halfway left (its device gone before it forgot them) take over where a check removes
+# the profile in use: the run starts with the fixture's profile the only one saved.
+leftovers=$(other_profiles)
+if [ -n "$leftovers" ]; then
+  echo "   saved profiles an earlier run left: $(paste -sd' ' <<< "$leftovers")"
+  while read -r p; do "$app" do "forget $p" >/dev/null; done <<< "$leftovers"
+  check "the fixture's profile is the only one saved" wait_until 10 only_fixture
+fi
 remember_settings offload autoMix eq remoteControl
 id=$(long_song)
 
@@ -1767,10 +1787,9 @@ PY
     for n in 02 03 04 05 06 07 08 09 10 11 12 02 03 04 05 06 07 08 09 10 11 12; do "$app" do "enqueue search:Long Track $n" >/dev/null; done
     check "a long queue plays" wait_for playing True 10
     "$app" open queue >/dev/null
-    check "its queue opens" wait_until 10 on_screen 'content-desc="Shuffle"'
     # The queue's panel, the node that holds the heading "Queue" (the player's own title, behind it, is
     # outside). rows: its rows on screen, top first, "caption" or a song's title, and its top. drag: where a
-    # push of half a row starts and ends, in the middle of the list.
+    # push of half a row starts and ends, in the middle of the list; fails until three songs are on screen.
     queue_panel() {
       ui | python3 -c '
 import re, sys, xml.etree.ElementTree as ET
@@ -1783,8 +1802,11 @@ if sys.argv[1] == "rows":
 else:
     l, t, r, b = box(panel)
     songs = [t for t, s in rows if s != "caption"]
-    print((l + r) // 2, (t + b) // 2, (songs[2] - songs[1]) // 2)' "$1"
+    print((l + r) // 2, (t + b) // 2, (songs[2] - songs[1]) // 2)' "$1" 2>/dev/null
     }
+    # The panel itself: Shuffle is on screen already from the queue opened above, before this list's panel is.
+    panel_shown() { queue_panel drag >/dev/null; }
+    check "its queue opens" wait_until 10 panel_shown
     # Up a little at a time, without a fling, until the caption's words are above where the song playing's
     # were as the list opened: by then nothing of that row is left in sight.
     first=$(queue_panel rows | head -1 | awk '{print $NF}')

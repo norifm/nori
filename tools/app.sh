@@ -23,7 +23,8 @@ for key, value in zip(('cmd', 'arg', 'value'), args):
 print(shlex.join(command))
 PYTHON
   )
-  adb shell "$cmdline" >/dev/null 2>&1 || return 1
+  # Not from stdin: adb shell would read it, eating the lines a caller's while-read loop has left.
+  adb shell "$cmdline" </dev/null >/dev/null 2>&1 || return 1
   for _ in $(seq 20); do
     local reply
     reply=$(adb logcat -d -s noritest:I | sed -n "s/^.*noritest: $request //p" | head -1)
