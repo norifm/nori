@@ -18,7 +18,7 @@ uniffi-bindgen-kotlin-jni = { git = "https://github.com/mozilla/uniffi-rs", rev 
 uniffi-bindgen-kotlin-jni-runtime = { git = "https://github.com/mozilla/uniffi-rs", rev = "aea52cbe269183afba665372c991420253cbe56e" }
 
 # No debuginfo or incremental cache by default: panic messages still print file:line via #[track_caller],
-# sccache caches every workspace crate across worktrees, and target/ stays several times smaller. Set
+# and target/ stays several times smaller. Set
 # CARGO_PROFILE_DEV_DEBUG=line-tables-only (or =true) when a backtrace or debugger needs DWARF.
 [profile.dev]
 debug = false

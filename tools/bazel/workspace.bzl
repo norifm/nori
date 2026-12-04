@@ -86,6 +86,8 @@ def workspace_crate(spec):
                 name = "unit_tests",
                 crate = ":" + target["name"],
                 rustc_flags = ["-Copt-level=2", "-Cdebug-assertions=yes", "-Coverflow-checks=yes"],
+                # Tests find their fixtures through it at run time, as under Cargo.
+                env = {"CARGO_MANIFEST_DIR": native.package_name()},
                 data = ["//:test_data"] + (["//:kotlin_sources"] if spec["name"] == "nori-android" else []),
                 aliases = spec["aliases"],
                 deps = _registry(spec, "dev") + _local(spec, "dev"),
@@ -103,6 +105,7 @@ def workspace_crate(spec):
             rustc_env = {"CARGO_MANIFEST_DIR": native.package_name()},
             rustc_env_files = [":cargo_env"],
             rustc_flags = ["-Copt-level=2", "-Cdebug-assertions=yes", "-Coverflow-checks=yes"],
+            env = {"CARGO_MANIFEST_DIR": native.package_name()},
             compile_data = data,
             data = ["//:test_data"] + (["//:workspace_sources"] if spec["name"] == "nori-testdir" and target["name"] == "testdir" else []),
             aliases = spec["aliases"],

@@ -37,7 +37,7 @@ fn unguarded(dir: &Path, named: bool, found: &mut Vec<String>) {
 
 #[test]
 fn every_door_is_guarded() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let mut found = Vec::new();
     for (crate_dir, named) in [("crates/android/src", true), ("crates/ios/src", false)] {
         unguarded(&root.join(crate_dir), named, &mut found);

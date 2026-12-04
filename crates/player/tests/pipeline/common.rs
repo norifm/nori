@@ -13,7 +13,7 @@ use nori_player::types::{AutoMixSettings, TransitionPlan};
 pub const RATE: u32 = 44_100;
 
 pub fn testdata(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/testdata/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    std::fs::read(format!("{}/testdata/{name}", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap()
 }
 
 /// Seconds to frames at [`RATE`].

@@ -412,7 +412,7 @@ mod tests {
     fn credits_complete() {
         // Every licence named is bundled for the licences page, no client's page lists one twice, and every
         // licence text bundled is named by a credit.
-        let texts = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../android/app/src/main/assets/licences"));
+        let texts = std::path::PathBuf::from(format!("{}/../../android/app/src/main/assets/licences", std::env::var("CARGO_MANIFEST_DIR").unwrap()));
         for client in [A, W, D, T, I] {
             let all = [core_credits(client), client_credits(client), data_credits(client)].concat();
             let missing: Vec<&String> = all.iter().filter_map(|c| c.file.as_ref()).filter(|f| !texts.join(format!("{f}.txt")).is_file()).collect();

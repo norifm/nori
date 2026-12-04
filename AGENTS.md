@@ -8,6 +8,7 @@ performance come first; the UI speaks nori's own design language, Nori Seasons (
 ```sh
 cargo test -j4 -p <crate>                           # one crate while iterating; never -j above 4 (the machine runs out of memory)
 tools/check.sh changed                              # tests and clippy of the crates the change reaches; each commit
+python3 tools/seed-target.py                        # a new worktree's target/ from the closest finished build (check.sh runs it)
 tools/check.sh rust --workspace                     # every Rust test (nextest), queued across worktrees; once per batch
 tools/check.sh clippy --workspace                   # none; CI fails on any; once per batch
 tools/check.sh rust-doc --workspace                 # doctests

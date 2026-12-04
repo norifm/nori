@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, HashMap};
 use nori_settings::settings::{band_from, load, save, AutoFillBasis, AutoMixMode, AutoFillKind, CompressorPreset, ControlsSide, DimIdle, DimLevel, EqMode, GainMode, HeadphoneSound, Language, Level, Motion, HideBarWhen, HomeRow, AwakeWhen, MaxRate, PrefValue, SavedQuality, SavedServer, ServerKind, StoredPrefs, SwipeAction, TapAction, ThemeMode, ThemeSeason};
 use nori_settings::settings_model::{specs, value_of};
 
-const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/stored_format.txt");
+fn golden_path() -> String {
+    format!("{}/testdata/stored_format.txt", std::env::var("CARGO_MANIFEST_DIR").unwrap())
+}
 
 /// Every setting away from its default.
 fn sample() -> StoredPrefs {
@@ -194,9 +196,9 @@ fn render() -> String {
 fn stored_format_matches_golden() {
     let now = render();
     if std::env::var_os("NORI_BLESS").is_some() {
-        std::fs::write(GOLDEN, &now).unwrap();
+        std::fs::write(golden_path(), &now).unwrap();
     }
-    let golden = std::fs::read_to_string(GOLDEN).expect("testdata/stored_format.txt");
+    let golden = std::fs::read_to_string(golden_path()).expect("testdata/stored_format.txt");
     for (a, b) in golden.lines().zip(now.lines()) {
         assert_eq!(a, b, "the stored format or the model moved");
     }

@@ -53,6 +53,14 @@ pub fn marks_released(dir: &Path) {
     }
 }
 
+/// The checkout the test runs in. Cargo and nextest run a test in its package's folder, named in
+/// `CARGO_MANIFEST_DIR`; read at run time, the library holds no checkout's path, so a copy of `target/`
+/// works in another worktree (tools/seed-target.py).
+fn checkout() -> PathBuf {
+    let start = std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from);
+    start.ancestors().find(|dir| dir.join("crates/plugins/fixture").is_dir()).expect("the test runs in nori's checkout").to_path_buf()
+}
+
 /// Root directory for cached test plugin builds and compiled artifacts, one for every checkout of this
 /// user (`$XDG_CACHE_HOME`, else `~/.cache`), so a new worktree builds no fixture another already built:
 /// each file is named by a digest of what it is made from. Without a home, the checkout's `target/`.
@@ -60,22 +68,19 @@ pub(crate) fn fixture_cache_root() -> PathBuf {
     let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")));
     match cache {
         Some(cache) => cache.join("nori-tests/plugin-fixture"),
-        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-fixture"),
+        None => checkout().join("target/plugin-fixture"),
     }
 }
 
 /// Digest of what the fixture's build reads: `features`, the toolchain and the variables Cargo builds
-/// under, Cargo's configuration files, and the fixture's, SDK's and WIT's files.
+/// under, Cargo's configuration files, and the fixture's, SDK's and WIT's files. Files in the checkout
+/// count by their path in it, so every worktree of one commit shares a digest.
 fn fixture_hash(features: &str) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut inputs = vec![
-        ("crates/plugins/fixture".to_string(), root.join("fixture")),
-        ("crates/plugin-sdk".to_string(), root.join("../plugin-sdk")),
-        ("wit".to_string(), root.join("../../wit")),
-    ];
+    let checkout = checkout();
+    let mut inputs: Vec<(String, PathBuf)> = ["crates/plugins/fixture", "crates/plugin-sdk", "wit"].into_iter().map(|p| (p.to_string(), checkout.join(p))).collect();
     // A configuration in the checkout by its place in it, so every checkout of the same files shares a digest.
-    let workspace = std::fs::canonicalize(root.join("../..")).unwrap_or_default();
-    inputs.extend(cargo_configs().into_iter().map(|p| (p.strip_prefix(&workspace).unwrap_or(&p).display().to_string(), p)));
+    let workspace = std::fs::canonicalize(&checkout).unwrap_or_else(|_| checkout.clone());
+    inputs.extend(cargo_configs().into_iter().map(|p| (p.strip_prefix(&workspace).or_else(|_| p.strip_prefix(&checkout)).unwrap_or(&p).display().to_string(), p)));
     tree_digest(format!("{features}\0{}", build_context()).as_bytes(), &inputs)
 }
 
@@ -140,7 +145,7 @@ fn tree_digest(seed: &[u8], inputs: &[(String, PathBuf)]) -> String {
 /// The test plugin built with `features`, in a plugin folder of its own.
 pub fn fixture(features: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
-    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixture");
+    let here = checkout().join("crates/plugins/fixture");
     let root = fixture_cache_root();
     let tag = if features.is_empty() { "plain".to_string() } else { features.replace([',', ' ', '/'], "_") };
     let hash = fixture_hash(features);
@@ -167,7 +172,7 @@ pub fn fixture(features: &str) -> PathBuf {
         }
     }
     // One folder per call, in the checkout's target/: tests side by side don't overwrite each other's files.
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-fixture/out").join(format!("{tag}-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+    let folder = checkout().join("target/plugin-fixture/out").join(format!("{tag}-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(folder.join("strings")).unwrap();
     std::fs::copy(&cached, folder.join("plugin.wasm")).unwrap();
     std::fs::copy(here.join("strings/en.toml"), folder.join("strings/en.toml")).unwrap();
@@ -178,7 +183,7 @@ pub fn fixture(features: &str) -> PathBuf {
 /// d9ac50703, built with `--release --target wasm32-wasip2` and `profile.release` opt-level "z", strip,
 /// LTO and one codegen unit, so it stays small. Its exports are the `@3.0.0` interfaces; it can't run here.
 pub fn older_api_package() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/test-api3.noriplugin")
+    checkout().join("crates/plugins/tests/data/test-api3.noriplugin")
 }
 
 /// Lays out [`older_api_package`] under plugins folder `dir` as an older nori left it installed: on, from

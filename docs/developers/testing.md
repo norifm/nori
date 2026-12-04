@@ -104,6 +104,9 @@ AGENTS.md has the rules for tests. These are the mechanics that trip people up.
   `Cargo.toml`, or a `#[path]` module in `tests/main.rs`.
 - A new file in `crates/player/tests/pipeline` needs a `mod` line in its `main.rs`.
 - If you forget, nori-testdir's `every_test_file_is_registered` test fails and names the file.
+- A test finds files in the checkout through `std::env::var("CARGO_MANIFEST_DIR")`, read at run time;
+  Cargo, nextest and the Bazel rules set it. `env!("CARGO_MANIFEST_DIR")` compiles one checkout's path
+  into the test, so a worktree seeded from another's `target/` builds it again.
 
 ### Keep time on the virtual clock
 
@@ -570,6 +573,7 @@ unplugged, over SSH on Wi-Fi. [iPod internals](ipod-internals.md) has the setup.
 | --- | --- |
 | `python3 tools/test-resources.py` | The shared queue: exclusion, nesting, device pools and cancellation |
 | `python3 tools/test-app.py` | `tools/app.sh`'s reply matching and shell quoting |
+| `python3 tools/test-seed-target.py` | A new worktree's copied `target/` builds only what differs and what kept the other worktree's path, in both of Cargo's layouts |
 | `python3 tools/test-mdns.py` | The remote check takes a live peer, not a cached announcement |
 | `python3 tools/test-release.py` | A release handoff works without a compiler or key, and fails on changed artifacts |
 | `python3 -m unittest discover -s tools/bazel -p 'test_*.py'` | The Bazel BUILD generator |

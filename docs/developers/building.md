@@ -65,7 +65,7 @@ The workspace defines these profiles in `Cargo.toml`:
 
 | Profile | Used by | What it is |
 | --- | --- | --- |
-| `dev` | `cargo build`, `cargo test`, `cargo clippy` | No debug info or incremental cache (`sccache` caches workspace crates across worktrees), targeted `-O2`/`-O3` on audio, DSP, codecs, image, crypto, and Slint rendering crates |
+| `dev` | `cargo build`, `cargo test`, `cargo clippy` | No debug info or incremental cache, targeted `-O2`/`-O3` on audio, DSP, codecs, image, crypto, and Slint rendering crates |
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
@@ -324,10 +324,21 @@ empty, and a workspace build turns on the desktop parts of nori-host that the iP
 ### Worktrees and disk space
 
 Each worktree has its own `target/` and Gradle `build/`, so builds in two worktrees neither overwrite
-each other's binaries nor wait on one Cargo lock. They share these caches:
+each other's binaries nor wait on one Cargo lock.
 
-- sccache keeps compiled dependencies, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). It
-  cannot cache incremental workspace crates or links.
+A new worktree starts from a copy of another worktree's build. `tools/seed-target.py` copies the
+`target/` of the worktree whose files differ least, if it built the same `Cargo.lock`. The first build
+then compiles only the files that differ, and the units that kept the other worktree's path: tests that
+find their fixtures through `env!("CARGO_MANIFEST_DIR")`, and build scripts that watch a file by its
+absolute path. `tools/check.sh` runs it when `target/` has no build yet. Run it yourself before the first
+plain `cargo` command in a new worktree.
+
+The worktrees also share these caches:
+
+- sccache keeps compiled dependencies, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). Its
+  key holds the directory a crate is built in, so another worktree misses on workspace crates and on
+  every crate that includes code generated in `OUT_DIR`. It never caches tests, binaries, build scripts,
+  proc-macros or links.
 - Gradle's build cache (`~/.gradle/caches`) keeps the native library, the bindings and the Kotlin
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.

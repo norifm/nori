@@ -270,7 +270,7 @@ mod tests {
 
     /// Every Kotlin file of the app, by path.
     fn kotlin() -> Vec<(std::path::PathBuf, String)> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
         let mut out = Vec::new();
         let mut dirs = vec![root.join("android/core/src/main/kotlin"), root.join("android/app/src/main/kotlin")];
         while let Some(d) = dirs.pop() {
