@@ -330,14 +330,14 @@ pub struct MixSpan {
 }
 
 impl MixSpan {
-    /// Where it sits on a seek bar over a song of `duration_ms`: its start and end, 0 to 1.
+    /// Where it sits on a seek bar over a song of `duration_ms`: its start and end, 0 to 1. It runs to the
+    /// bar's end: a mix that ends early cuts the rest of the song, so all of it from the mix on is the mix.
     pub fn on_bar(&self, duration_ms: i64) -> Option<(f32, f32)> {
         if duration_ms <= 0 {
             return None;
         }
-        let at = |ms: i64| (ms as f32 / duration_ms as f32).clamp(0.0, 1.0);
-        let (from, to) = (at(self.start_ms), at(self.start_ms + self.length_ms));
-        (to > from).then_some((from, to))
+        let from = (self.start_ms as f32 / duration_ms as f32).clamp(0.0, 1.0);
+        (from < 1.0).then_some((from, 1.0))
     }
 }
 
@@ -536,6 +536,7 @@ mod tests {
         let cases = [
             ((30_000, 10_000), 40_000, Some((0.75, 1.0))),
             ((30_000, 20_000), 40_000, Some((0.75, 1.0))),
+            ((20_000, 5_000), 40_000, Some((0.5, 1.0))),
             ((10_000, 5_000), 0, None),
             ((50_000, 5_000), 40_000, None),
         ];
