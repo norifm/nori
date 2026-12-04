@@ -66,6 +66,7 @@
     <string name="session_remove_favourite">Remove from favorites</string>
     <string name="session_shuffle_on">Shuffle on</string>
     <string name="session_shuffle_off">Shuffle off</string>
+    <string name="session_close">Close</string>
 
     <!-- A failure of the server or the network, by its kind (dev.nori.music.net.Failures). -->
     <string name="error_metered">This server is set to Wi-Fi only</string>

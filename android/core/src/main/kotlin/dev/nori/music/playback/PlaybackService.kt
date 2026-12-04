@@ -9,6 +9,7 @@ import dev.nori.music.ffi.queue.Hand
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.media.AudioTrack
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -87,6 +88,8 @@ class PlaybackService : MediaLibraryService() {
         const val CMD_PLUGIN_BUTTON = "nori.pluginButton"
         const val ARG_PLUGIN = "plugin"
         const val ARG_ACTION = "action"
+        /** The card's Close while this phone's music is paused or ended ([closable]): the session stops, its card goes. */
+        const val CMD_CLOSE = "nori.close"
         /** The queue's Clear, and its undo: the songs after the one playing go, or come back where they were. */
         const val CMD_CLEAR = "nori.clear"
         const val CMD_PUT_BACK_CLEARED = "nori.putBackCleared"
@@ -250,13 +253,10 @@ class PlaybackService : MediaLibraryService() {
         // core handed a failure to the bridge.
         offlineBridge = OfflineBridge(this, player, { nori.coreNow }, { nori.client }, nori.session, scope, ::applyEdit, ::skipAfterError)
         player.onBridge = ::bridge
-        // Paused a long while: the session goes idle, so nothing holds the service in the foreground and its
-        // notification goes. The queue and the place are saved first; play, a media button, the system's
-        // resume card or onPlaybackResumption (once the service is gone) picks them up.
-        player.onLongPause = {
-            persistQueue(push = false)
-            player.stop()
-        }
+        // Paused a long while: the engine let its output go and opens it again on play. The session stays
+        // paused, its notification with it (onUpdateNotificationAsync); the place is saved in case the process
+        // goes meanwhile.
+        player.onLongPause = { persistQueue(push = false) }
         player.addListener(listener)
         nori.widgets.onPlaced = ::announce
 
@@ -308,9 +308,17 @@ class PlaybackService : MediaLibraryService() {
             .apply { open?.let(::setSessionActivity) }.build()
         // The notification and the lock screen carry the app's own mark, not media3's stock play circle.
         // Its id stays media3's default (1001): the download notification lives on 2001 so the two never replace each other.
-        setMediaNotificationProvider(JamNotification(this).apply { setSmallIcon(dev.nori.music.core.R.drawable.ic_notification) })
-        // An idle player (stopped after a long pause, or failed) shows no notification, so the system's resume
-        // card stands for nori alone. With one up, SystemUI's resume browse (at unlock) adds that card beside
+        val drawn = JamNotification(this).apply { setSmallIcon(dev.nori.music.core.R.drawable.ic_notification) }
+        setMediaNotificationProvider(object : androidx.media3.session.MediaNotification.Provider by drawn {
+            // A cover that arrives after the notification was drawn: drawn again through onUpdateNotificationAsync,
+            // as for any change. media3 would post it itself, and leave the foreground by its own rule.
+            override fun createNotification(
+                mediaSession: MediaSession, mediaButtonPreferences: ImmutableList<CommandButton>,
+                actionFactory: androidx.media3.session.MediaNotification.ActionFactory, onNotificationChangedCallback: androidx.media3.session.MediaNotification.Provider.Callback,
+            ) = drawn.createNotification(mediaSession, mediaButtonPreferences, actionFactory) { triggerNotificationUpdate() }
+        })
+        // An idle player (stopped: its notification swiped away; or failed) shows no notification, so the system's
+        // resume card stands for nori alone. With one up, SystemUI's resume browse (at unlock) adds that card beside
         // it: the session's controls under the title of that moment. If Android restarted the service after the
         // process died, it may still hold the dead process's foreground (or detached) notification; clear it.
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
@@ -343,9 +351,29 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
-    /** Stopped directly: media3's teardown pauses the session's player, another device it shows included. */
+    /**
+     * Closed from Recents while nothing plays here (paused, ended, empty) or another device plays: this phone's
+     * card goes and the service leaves the foreground at once (a controller still bound, a car, keeps the
+     * service up past stopSelf), then it ends; media3's teardown pauses the session's player, another device
+     * it shows included. Music playing here goes on.
+     */
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
-        if (shown === elsewhere || !shown.playWhenReady || shown.mediaItemCount == 0) stopSelf()
+        if (shown !== elsewhere && shown.playWhenReady && shown.mediaItemCount > 0 && shown.playbackState != Player.STATE_ENDED) return
+        if (closable()) close()
+        stopSelf()
+    }
+
+    /**
+     * This phone's own music, paused or ended after it played here: its card carries Close, and it keeps the
+     * service in the foreground. A queue only prepared (a car's, restored) has not played.
+     */
+    private fun closable(): Boolean =
+        shown === controls && sounded && player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE && (!player.playWhenReady || player.playbackState == Player.STATE_ENDED)
+
+    /** The place is saved and the session stops: idle, it shows no card (setShowNotificationForIdlePlayer), and media3 takes the service out of the foreground. */
+    private fun close() {
+        persistQueue(push = false)
+        controls.stop()
     }
 
     /**
@@ -389,10 +417,12 @@ class PlaybackService : MediaLibraryService() {
         session.player = want
     }
 
-    /** Whether media3 keeps the service in the foreground: playing, or paused for less than its idle timeout. */
+    /** Whether media3 counts the session in use: playing, or paused for less than its foreground timeout. */
     private var engaged = false
     /** Whether the notification last drawn was for music wanted playing; for the log. */
     private var notifiedPlaying = false
+    /** The player sounded since it last stopped (idle): [closable]. */
+    private var sounded = false
 
     /**
      * The mirrored device named in the system's output switcher (RemoteRoute) while the session is engaged:
@@ -406,20 +436,29 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        // Listening along while the jam's host is paused: still in the foreground, so its play is heard here
-        // with the screen off (a service in the background could not start again).
-        super.onUpdateNotification(session, startInForegroundRequired || player.hostPaused)
+    /**
+     * This phone's music paused or ended ([closable]) keeps the service in the foreground with its card,
+     * however long it waits: out of it, Android stops the service a minute later (app idle), and the session,
+     * its card and the lock screen's controls go with it. The card's Close, or Hide where the system has
+     * it, stops the session. Only a service already in the foreground is kept there: a first start from the
+     * background, which Android 12+ may refuse, is media3's to decide, as is another device's or a cast's
+     * card (SystemUI hides those without telling the session). [startInForegroundRequired] is media3's own
+     * word ([engaged]).
+     */
+    override fun onUpdateNotificationAsync(session: MediaSession, startInForegroundRequired: Boolean): ListenableFuture<Void?> {
         val playing = session.player.playWhenReady
         if (startInForegroundRequired != engaged || playing != notifiedPlaying) {
             val item = session.player.currentMediaItem
-            dev.nori.music.NoriLog.i("notification: ${if (playing) "playing" else "paused"}, ${if (startInForegroundRequired) "in" else "out of"} the foreground, showing ${session.player.currentMediaItemIndex} (${item?.mediaId}) \"${item?.mediaMetadata?.title}\"")
+            dev.nori.music.NoriLog.i("notification: ${if (playing) "playing" else "paused"}${if (startInForegroundRequired) "" else ", past media3's foreground timeout"}, showing ${session.player.currentMediaItemIndex} (${item?.mediaId}) \"${item?.mediaMetadata?.title}\"")
         }
         notifiedPlaying = playing
         engaged = startInForegroundRequired
         nori.remotes.notified(engaged)
         showRoute()
+        return super.onUpdateNotificationAsync(session, startInForegroundRequired || (closable() && inForeground()))
     }
+
+    private fun inForeground() = Build.VERSION.SDK_INT < 29 || foregroundServiceType != android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
 
     override fun onDestroy() {
         dev.nori.music.NoriLog.i("playback service ends")
@@ -500,7 +539,10 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             // Sound is coming out: whatever failed before it is no longer a run (rules.rs queue_playing).
-            if (isPlaying) nori.session.queuePlaying()
+            if (isPlaying) {
+                sounded = true
+                nori.session.queuePlaying()
+            }
             observer?.playing(isPlaying)
             announce()
             scrobbler.onPlaying(isPlaying)
@@ -513,6 +555,7 @@ class PlaybackService : MediaLibraryService() {
          */
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!playWhenReady) keepQueue(dev.nori.music.ffi.queue.QueueMoment.PAUSED)
+            refreshButtons()
         }
 
         // Kept with the queue, which comes back shuffled and repeating as it was left.
@@ -543,6 +586,8 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlaybackStateChanged(state: Int) {
+            if (state == Player.STATE_IDLE) sounded = false
+            refreshButtons()
             if (state == Player.STATE_ENDED) {
                 scrobbler.onTrack(null, dev.nori.music.ffi.queue.TrackChange.ENDED, false)
                 if (nori.session.deciding()) queueEnded()
@@ -569,6 +614,7 @@ class PlaybackService : MediaLibraryService() {
     private var ownShown: dev.nori.music.ffi.model.SessionButtons? = null
     private var repeatShown = -1
     private var buttonsShown: List<NotificationButton>? = null
+    private var closeShown = false
     /** A plugin's buttons being asked for; a newer change replaces it. */
     private var buttonsAsked: kotlinx.coroutines.Job? = null
 
@@ -604,12 +650,22 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun showButtons(buttons: List<NotificationButton>, own: dev.nori.music.ffi.model.SessionButtons, repeat: Int) {
-        if (buttons == buttonsShown && own == ownShown && repeat == repeatShown) return
+        val close = closable()
+        if (buttons == buttonsShown && own == ownShown && repeat == repeatShown && close == closeShown) return
         buttonsShown = buttons
         ownShown = own
         repeatShown = repeat
-        session.setMediaButtonPreferences(buttons.map { commandButton(it, own, repeat) })
+        closeShown = close
+        session.setMediaButtonPreferences(listOfNotNull(closeButton().takeIf { close }) + buttons.map { commandButton(it, own, repeat) })
     }
+
+    /**
+     * Close, first so it takes the forward secondary slot (shuffle's, which moves to the overflow while it
+     * shows): on Android 13 and older a foreground card can be neither hidden nor swiped away.
+     */
+    private fun closeButton(): CommandButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED).setCustomIconResId(R.drawable.ic_stat_cancel)
+        .setDisplayName(nori.language.words.getString(R.string.session_close)).setSessionCommand(SessionCommand(CMD_CLOSE, Bundle.EMPTY))
+        .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build()
 
     /**
      * One button as media3 is given it. nori's seal and shuffle sit in the secondary slots the way other
@@ -777,7 +833,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun play() = jam(dev.nori.music.ffi.remote.Op.Play) {
-            // Let go after a long pause (onLongPause): opened again here.
+            // Stopped (the notification swiped away, a controller's stop), restored or failed: prepared again here.
             if (wrappedPlayer.playbackState == Player.STATE_IDLE && wrappedPlayer.mediaItemCount > 0) wrappedPlayer.prepare()
             super.play()
         }
@@ -1077,6 +1133,8 @@ class PlaybackService : MediaLibraryService() {
         // not left to the engine's word that it stopped with nothing to play, which comes on its own time
         // and may come after the next queue is installed (which would then play, "as it was").
         player.pause()
+        // Idle, so the next profile's restored queue waits for play, as at start: no notification until then.
+        player.stop()
         controls.dropAll()
         if (h != null && core != null && now != null) scope.launch(saves + NonCancellable) { dev.nori.music.logged("queue save") { if (saved(h.key)) core.queueKeep(now, position.toULong()) } }
     }
@@ -1262,7 +1320,7 @@ class PlaybackService : MediaLibraryService() {
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().add(SessionCommand(CMD_SLEEP, Bundle.EMPTY)).add(SessionCommand(CMD_TUNING, Bundle.EMPTY))
                 .add(SessionCommand(CMD_FAVOURITE, Bundle.EMPTY)).add(SessionCommand(CMD_UNFAVOURITE, Bundle.EMPTY)).add(SessionCommand(CMD_SHUFFLE, Bundle.EMPTY))
                 .add(SessionCommand(CMD_FILL_NEXT, Bundle.EMPTY)).add(SessionCommand(CMD_REPEAT, Bundle.EMPTY)).add(SessionCommand(CMD_RADIO, Bundle.EMPTY))
-                .add(SessionCommand(CMD_CLEAR, Bundle.EMPTY)).add(SessionCommand(CMD_PUT_BACK_CLEARED, Bundle.EMPTY))
+                .add(SessionCommand(CMD_CLEAR, Bundle.EMPTY)).add(SessionCommand(CMD_PUT_BACK_CLEARED, Bundle.EMPTY)).add(SessionCommand(CMD_CLOSE, Bundle.EMPTY))
                 .add(SessionCommand(CMD_PLUGIN_BUTTON, Bundle.EMPTY)).add(SessionCommand(CarTree.CMD_ITEM_NEXT, Bundle.EMPTY)).add(SessionCommand(CarTree.CMD_ITEM_QUEUE, Bundle.EMPTY))
                 .add(SessionCommand(CarTree.CMD_ITEM_FAVOURITE, Bundle.EMPTY)).add(SessionCommand(CarTree.CMD_ITEM_DOWNLOAD, Bundle.EMPTY)).build()
             if (controller.packageName != packageName) dev.nori.music.NoriLog.i("session: ${controller.packageName} connects")
@@ -1296,6 +1354,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 if (command.customAction == CMD_SHUFFLE) shown.shuffleModeEnabled = !shown.shuffleModeEnabled
                 if (command.customAction == CMD_FILL_NEXT) fillThenNext()
+                if (command.customAction == CMD_CLOSE && closable()) close()
                 if (command.customAction == CMD_CLEAR) controls.clearUpcoming()
                 if (command.customAction == CMD_PUT_BACK_CLEARED) controls.restoreAll()
                 if (command.customAction == CMD_TUNING) tuning(controller, args.getBoolean(ARG_ON))

@@ -343,8 +343,11 @@ The client notices the event. The engine and the core decide what follows.
 - **Headphones pulled out and route changes.** The engine and the core answer with `pause`,
   `pause_now`, or the device's sound profile.
 - **Going to the background.** Save the queue (`QueueMoment::Closing`).
-- **A long pause.** The engine releases its output and sends `Event::LongPause`. A platform that keeps
-  a playback session in the foreground releases it then.
+- **A long pause.** The engine releases its output and sends `Event::LongPause`; play opens it again.
+  The paused song keeps its media session and notification until the user closes them. Paused that
+  long with the app out of sight, the core's `Remote` stops polling the relay (the LAN door stays open);
+  playing, or the app coming on screen, polls again. The client tells it only what it already does:
+  `played` and `sight`.
 
 A feature only one platform can have, such as Android Auto, widgets or the iPod's lock screen, may live
 wholly in its client. What it shows still comes from the core.

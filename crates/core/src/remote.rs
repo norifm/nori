@@ -1,6 +1,7 @@
 //! Remote control and jams over a client (nori-remote has the protocol). A [`Remote`] exists only while
 //! remote control or jams are switched on, or the profile is a jam guest's; it polls the relay only
-//! while it serves (this device is controllable), watches (a device picker or jam screen is open),
+//! while it serves (this device is controllable, and plays, shows the app or was paused less than the
+//! engine's long pause), watches (a device picker or jam screen is open),
 //! mirrors the account's active device or hosts a jam, and holds each poll up to [`HOLD_MS`], so a quiet
 //! device wakes about once a minute. Nearby devices are reached through their LAN door instead of the relay.
 //!
@@ -27,6 +28,7 @@ use nori_remote::lan;
 use nori_remote::lan::Door;
 use nori_player::engine::Plan;
 use nori_player::transitions::engine_plan;
+use nori_player::transport::IDLE_RELEASE_MS;
 use nori_player::types::TransitionPlan;
 use crate::race::LyricsPick;
 use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState, Entry, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
@@ -616,8 +618,10 @@ enum Link {
 
 enum Out {
     Send(Link, Box<Outgoing>),
-    /// A GET to the relay (leaving, closing a jam, sending a member out).
+    /// A GET to the relay (closing a jam, sending a member out).
     Get(String),
+    /// This device's poll saying it no longer serves.
+    Leave(String),
 }
 
 impl Out {
@@ -1218,6 +1222,8 @@ struct Inner {
     heard_playing: HashMap<String, i64>,
     /// When music last played here, on this device's clock.
     played_last: Option<i64>,
+    /// When this device last played, left the screen or began serving, on its clock: see [`Inner::serves`].
+    stirred_at: i64,
     peers: Vec<Peer>,
     host: HostJam,
     playing: Playing,
@@ -1345,8 +1351,14 @@ impl Inner {
         self.probes_asked != self.probes_answered
     }
 
-    fn wants_relay(&self) -> bool {
-        self.probing() || self.relay != RelaySupport::Unsupported && !matches!(self.guest, GuestJam::Over) && (self.serving || self.watching || self.active.discovering() || self.active.taking().is_some() || self.follows_mirror() || self.hosted().is_some() || self.guest.listen().is_some())
+    /// Whether this device serves through the relay at `now`: while it plays, the app is on screen, or
+    /// less than the engine's long pause has passed since it stirred, so a phone paused out of sight sleeps.
+    fn serves(&self, now: i64) -> bool {
+        self.serving && (self.playing.playing || self.sight == Sight::Screen || now - self.stirred_at < IDLE_RELEASE_MS * 1_000)
+    }
+
+    fn wants_relay(&self, now: i64) -> bool {
+        self.probing() || self.relay != RelaySupport::Unsupported && !matches!(self.guest, GuestJam::Over) && (self.serves(now) || self.watching || self.active.discovering() || self.active.taking().is_some() || self.follows_mirror() || self.hosted().is_some() || self.guest.listen().is_some())
     }
 
     /// Whether the mirrored device is followed: while something here shows it, or it plays and this
@@ -1746,7 +1758,7 @@ impl Remote {
     pub fn played_read(self: Arc<Self>, read: impl FnOnce() -> Playing) {
         // The report belongs to call entry, before waiting for the session lock.
         let now = self.now();
-        let (publish, started, shown, cancelled, playing, stopped) = {
+        let (publish, started, shown, cancelled, playing, stopped, resumed) = {
             let mut i = self.inner.lock();
             let playing = read();
             let started = playing.playing && !i.playing.playing;
@@ -1759,12 +1771,15 @@ impl Remote {
 
             if playing.playing || i.playing.playing {
                 i.played_last = Some(now);
+                i.stirred_at = now;
             }
             let moved_here = started || (!i.playing.playing && (playing.index != i.playing.index || (playing.position_ms - i.playing.position_ms).abs() > POSITION_SLACK_MS));
             let cancelled = moved_here && i.active.cancel_taking();
             i.playing = playing;
             i.playing_at = Some(now);
-            (i.serving || i.hosted().is_some(), started && i.active.mirror().is_some(), shown, cancelled, playing.playing, stopped)
+            // Paused past the long pause, this device stopped polling the relay: playing, it polls again.
+            let resumed = started && i.relay_poller.is_none();
+            (i.serving || i.hosted().is_some(), started && i.active.mirror().is_some(), shown, cancelled, playing.playing, stopped, resumed)
         };
         if playing {
             self.clone().set_discovering(false);
@@ -1779,7 +1794,7 @@ impl Remote {
         if publish {
             self.publish();
         }
-        if cancelled {
+        if cancelled || resumed {
             self.keep_polling();
         }
         if shown {
@@ -1824,6 +1839,7 @@ impl Remote {
             }
             let before = i.browsing();
             i.serving = on;
+            i.stirred_at = self.now();
             i.unsaid = true;
             // A held poll saying this device serves says so again as it ends: it is asked anew.
             if !on && i.relay_poller.is_some() {
@@ -1884,6 +1900,9 @@ impl Remote {
                 return;
             }
             let before = i.browsing();
+            if i.sight == Sight::Screen {
+                i.stirred_at = self.now();
+            }
             i.sight = sight;
             (before != i.browsing()).then_some(i.browsing())
         };
@@ -2718,6 +2737,8 @@ struct Sends {
 struct Queued {
     waiting: VecDeque<Out>,
     sender: Sending,
+    /// Leaves queued or on their way: a poll saying this device serves goes after them.
+    leaving: usize,
 }
 
 /// Where the sender is.
@@ -2731,6 +2752,15 @@ enum Sending {
 }
 
 impl Sends {
+    /// Until no leave waits to reach the relay, or the sender ended.
+    async fn left(&self) {
+        self.changed.until(|| {
+            let q = self.queue.lock();
+            q.leaving == 0 || q.sender == Sending::Ended
+        })
+        .await;
+    }
+
     /// Until the sender ended.
     #[cfg(not(target_arch = "wasm32"))]
     async fn ended(&self) {
@@ -2743,7 +2773,11 @@ struct Outbox(Arc<Sends>);
 
 impl Outbox {
     fn send(&self, o: Out) {
-        self.0.queue.lock().waiting.push_back(o);
+        {
+            let mut q = self.0.queue.lock();
+            q.leaving += usize::from(matches!(o, Out::Leave(_)));
+            q.waiting.push_back(o);
+        }
         self.0.changed.notify();
     }
 }
@@ -2765,7 +2799,14 @@ async fn send_all(sends: Arc<Sends>, client: Arc<Client>, who: Vec<(String, Stri
             (q.waiting.pop_front(), q.sender == Sending::Closed)
         };
         match next {
-            Some(o) => deliver(&client, &who, o).await,
+            Some(o) => {
+                let leave = matches!(o, Out::Leave(_));
+                deliver(&client, &who, o).await;
+                if leave {
+                    sends.queue.lock().leaving -= 1;
+                    sends.changed.notify();
+                }
+            }
             None if closed => break,
             None => changed.await,
         }
@@ -2843,7 +2884,7 @@ fn remote_url(client: &Client, endpoint: &str, params: &[(String, String)], meth
 async fn deliver(client: &Client, who: &[(String, String)], o: Out) {
     let relay = |json: &str| remote_url(client, "noriRemote.send", who, "POST", json.as_bytes());
     let (url, json, timeout_ms, relayed) = match o {
-        Out::Get(url) => (url, None, SEND_TIMEOUT_MS, None),
+        Out::Get(url) | Out::Leave(url) => (url, None, SEND_TIMEOUT_MS, None),
         Out::Send(link, outgoing) => {
             let json = serde_json::to_string(&outgoing).unwrap_or_default();
             match link {
@@ -3344,7 +3385,7 @@ impl Remote {
     /// Tells the relay this device no longer serves.
     fn leave(&self) {
         if self.relay() != RelaySupport::Unsupported {
-            self.out(Out::Get(self.poll_url(None, false, false)));
+            self.out(Out::Leave(self.poll_url(None, false, false)));
         }
     }
 
@@ -3353,8 +3394,9 @@ impl Remote {
         let mut start_relay = None;
         let mut start_peers = Vec::new();
         {
+            let now = self.now();
             let mut i = self.inner.lock();
-            if i.wants_relay() {
+            if i.wants_relay(now) {
                 if i.relay_poller.is_none() {
                     let poller = i.next_id();
                     i.relay_poller = Some(poller);
@@ -3387,7 +3429,7 @@ impl Remote {
     async fn poll_relay(self: Arc<Self>, poller: u64) {
         let said_serving = self.clone().relay_polls(poller).await;
         // Its last poll, saying this device serves, may reach the relay after the leave: it goes again.
-        if said_serving && !self.inner.lock().serving {
+        if said_serving && !self.inner.lock().serves(self.now()) {
             self.leave();
         }
     }
@@ -3398,19 +3440,25 @@ impl Remote {
         let mut said_serving = false;
         let mut retry_ms = RETRY_MS;
         loop {
+            // A leave reaching the relay after this poll would take the device off its list.
+            let sends = self.out.lock().as_ref().map(|o| o.0.clone()).filter(|_| self.inner.lock().serves(self.now()));
+            if let Some(sends) = sends {
+                select(std::pin::pin!(self.given_up(|i| i.relay_poller == Some(poller))), std::pin::pin!(sends.left())).await;
+            }
             let (url, probes) = {
+                let now = self.now();
                 let mut i = self.inner.lock();
                 if i.relay_poller != Some(poller) {
                     return said_serving;
                 }
-                // A mirrored device paused out of sight: nothing else wants the relay.
-                if !i.wants_relay() {
+                // A mirrored device paused out of sight, or this one: nothing else wants the relay.
+                if !i.wants_relay(now) {
                     i.relay_poller = None;
                     return said_serving;
                 }
-                let url = self.poll_url(i.since, !first_poll && !i.relay_down, i.serving);
+                let url = self.poll_url(i.since, !first_poll && !i.relay_down, i.serves(now));
                 first_poll = false;
-                said_serving = i.serving;
+                said_serving = i.serves(now);
                 (url, i.probes_asked)
             };
             let poll = std::pin::pin!(transport::get(&*self.client.transport, url, POLL_TIMEOUT_MS));
@@ -3418,7 +3466,7 @@ impl Remote {
                 Either::Left(((), poll)) => {
                     // A poll saying this device serves may reach the relay after its leave: the leave goes
                     // again once the relay answered it (or the remote stopped).
-                    if said_serving && !self.inner.lock().serving {
+                    if said_serving && !self.inner.lock().serves(self.now()) {
                         select(std::pin::pin!(self.given_up(|_| true)), poll).await;
                     }
                     return said_serving;
@@ -3624,7 +3672,8 @@ impl Remote {
             }
             // Commands are heard from the first answer on: only then is this device's state said to the
             // relay, so no controller or guest sends it one before it can hear it.
-            if i.since.is_none() && (i.serving || i.hosted().is_some()) || i.serving && unlisted {
+            let serves = i.serves(self.now());
+            if i.since.is_none() && (serves || i.hosted().is_some()) || serves && unlisted {
                 i.unsaid = true;
                 republish = true;
             }
@@ -4395,7 +4444,8 @@ impl Remote {
                 d.publish(state.clone());
             }
             let heard = i.since.is_some();
-            (state, i.serving && heard, i.jam_room().filter(|_| heard).map(str::to_string), i.relay != RelaySupport::Unsupported)
+            // Listed on the relay only while it polls there, so a controller's command is heard.
+            (state, i.serves(self.now()) && heard, i.jam_room().filter(|_| heard).map(str::to_string), i.relay != RelaySupport::Unsupported)
         };
         if serving && relay {
             self.out(Out::send(Link::Relay, Outgoing { state: Some(state.clone()), ..Default::default() }));

@@ -364,6 +364,8 @@ pub struct Parts {
     account: crate::account::Account,
     /// The rules the client was last told of ([`Parts::account_changed`]).
     rules_shown: parking_lot::Mutex<ProfileRules>,
+    /// The app is in sight ([`Handle::in_sight`]); a remote made later starts from it.
+    seen: std::sync::atomic::AtomicBool,
     discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
     /// The AutoEQ notice said last, waiting for an answer.
     curve: parking_lot::Mutex<Option<CurveNotice>>,
@@ -570,6 +572,7 @@ impl Session {
             profile_id: o.profile.id.clone(),
             reopening,
             rules_shown: parking_lot::Mutex::new(rules),
+            seen: true.into(),
             discovery: o.discovery,
             curve: Default::default(),
             tuning: Default::default(),
@@ -985,6 +988,7 @@ impl Handle {
     /// The app came into sight or left it: a mirrored device's clock and the search for a playing
     /// device follow only while it is seen. Leaving it, what was written goes into the database's file.
     pub fn in_sight(&self, seen: bool) {
+        self.seen.store(seen, std::sync::atomic::Ordering::Relaxed);
         // The player shows on every page of a desktop client while it is seen.
         #[cfg(feature = "desktop")]
         self.player_shown(seen);
@@ -1048,7 +1052,9 @@ impl Handle {
             self.remotes.played(&self.engine);
             #[cfg(feature = "desktop")]
             self.outputs_changed();
-            if prefs.remote_control && !self.guest {
+            if !self.seen.load(std::sync::atomic::Ordering::Relaxed) {
+                r.clone().sight(nori_core::remote::Sight::Nothing);
+            } else if prefs.remote_control && !self.guest {
                 r.clone().discover_active(true);
             }
             r

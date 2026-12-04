@@ -275,3 +275,37 @@ fn play_on_a_newly_opened_device_plays_one_device() {
         phone.s.close();
     }
 }
+
+/// A device's mDNS: whether it last looked for other doors.
+#[derive(Default)]
+struct Browsing(std::sync::atomic::AtomicBool);
+
+impl Discovery for Browsing {
+    fn announce(&self, _: Option<Announcement>) {}
+    fn browse(&self, on: bool) {
+        self.0.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Remote control turned on while the app is out of sight: the remote starts as out of sight, so it
+/// neither looks for doors nor serves the relay past the long pause.
+#[test]
+fn a_remote_made_out_of_sight_starts_out_of_sight() {
+    let dir = nori_testdir::TempDir::new("host-hidden-remote");
+    let settings = Settings::new();
+    let mut p = settings.open(&db_path(dir.path())).unwrap();
+    (p.remote_control, p.auto_fill, p.third_party_lookups) = (false, None, false);
+    settings.put(p);
+    let queue = Arc::new(nori_core::queue::Session::new(settings));
+    let browsing = Arc::new(Browsing::default());
+    let profile = SavedServer { id: "desk".into(), url: "http://127.0.0.1:9".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+    let open = Open { http: Patient::new(), discovery: Some(browsing.clone()), tasks: Standing::new(), ..test_open(queue, dir.path(), profile, Box::new(Card::new())) };
+    let s = Session::open_on(open, Virtual::default()).unwrap();
+    s.in_sight(false);
+    s.setting("remoteControl", "true").expect("a setting");
+    assert!(s.remote().is_some(), "remote control is on");
+    assert!(!browsing.0.load(std::sync::atomic::Ordering::Relaxed), "looks for doors out of sight");
+    s.in_sight(true);
+    assert!(browsing.0.load(std::sync::atomic::Ordering::Relaxed), "in sight, it looks");
+    s.close();
+}

@@ -53,6 +53,7 @@
     <string name="session_remove_favourite">Quitar de favoritos</string>
     <string name="session_shuffle_on">Aleatorio activado</string>
     <string name="session_shuffle_off">Aleatorio desactivado</string>
+    <string name="session_close">Cerrar</string>
     <string name="error_metered">Este servidor está establecido en Wi-Fi solamente</string>
     <string name="error_unknown_host">No se encuentra el servidor. Comprueba la dirección.</string>
     <string name="error_connect">Nada está respondiendo en esa dirección. ¿El puerto está bien, y el servidor está funcionando?</string>

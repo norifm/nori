@@ -298,7 +298,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
      * the bridge, and says whether the music goes on (it jumped somewhere to play) or stops here.
      */
     var onBridge: (() -> Boolean)? = null
-    /** Paused a long while (nori-engine's `Event::LongPause`): the engine let its output go; the service lets the session go. */
+    /** Paused a long while (nori-engine's `Event::LongPause`): the engine let its output go, and opens it again on play. */
     var onLongPause: (() -> Unit)? = null
     /**
      * How the engine follows a jam's host (nori-engine's `Event::Following`), null while it does not. While
@@ -307,8 +307,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private var led: Followed? = null
     /** Following a jam's host. */
     val following: Boolean get() = led != null
-    /** Following a jam's host that paused, this phone not paused by its own listener. */
-    val hostPaused: Boolean get() = led == Followed.HOST_PAUSED
     /** The controls offered ([offer]). */
     private var commands: Player.Commands = COMMANDS
 
@@ -723,6 +721,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     private val drain = Runnable {
         var remoteChanged = false
+        var longPause = false
         while (true) {
             val e = RustPlayerJni.event(h)
             if (e < 0) break
@@ -741,7 +740,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
                 EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
                 EVENT_WAITING -> remoteChanged = true
-                EVENT_LONG_PAUSE -> main.post { onLongPause?.invoke() }
+                EVENT_LONG_PAUSE -> longPause = true
                 EVENT_FOCUS -> onFocusHold(arg)
                 // The engine is where a jump or seek asked: the session says that place, not its own guess.
                 EVENT_LANDED -> { arrivals.landed(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
@@ -755,6 +754,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         follow()
         invalidateState()
         if (remoteChanged) onRemoteStateChanged?.invoke()
+        // In the drain, which a release cancels: never after the player was let go.
+        if (longPause) onLongPause?.invoke()
     }
 
     private fun onState(state: EngineState) {

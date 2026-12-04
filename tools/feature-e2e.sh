@@ -8,7 +8,7 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote remote-closed jam unopened first-sign-in"
+SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote remote-closed jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
@@ -693,45 +693,71 @@ if want notification; then section "the notification's seal and shuffle"
   check "the cover opened again is read from the disk, not drawn again ($kept_bytes bytes)" drawn_still
 fi
 
-if want media-card; then section "one card for nori in the system's media controls after a long pause"
-  # At unlock SystemUI adds a resume card for each app it resumes (MediaResumeListener) from the app's
-  # recent root, even if the app already has a live card. media3 answers with a song only while the player
-  # is idle. If the idle player kept its notification, the resume card would sit beside it with the
-  # session's controls and the title of that moment. The stop is the long pause's (onLongPause) without
-  # its five minutes; the unlock broadcast needs root.
-  root_before=$(adb shell id -u | tr -d '\r')
-  [ "$root_before" = 0 ] || { adb root >/dev/null; adb wait-for-device; }
-  # One line per card of this app: "<resume|live> <song>", and "session" after a resume card the
-  # browse has given the session's token (a card made resumable when its notification went has none).
-  sysui_cards() { adb shell dumpsys activity service com.android.systemui/.SystemUIService MediaCarouselController | python3 -c "
+# The system's media controls. One line per card of this app: "<resume|live> <song>", and "session" after a
+# resume card the browse has given the session's token (a card made resumable when its notification went has none).
+sysui_cards() { adb shell dumpsys activity service com.android.systemui/.SystemUIService MediaCarouselController | python3 -c "
 import re,sys
 line=next((l for l in sys.stdin if 'visiblePlayerSortKeys:' in l),'')
 for c in line.split('MediaSortKey(')[1:]:
     if 'packageName=$pkg,' not in c: continue
     resume='resumption=true' in c
     print('resume' if resume else 'live', re.search(r'\bsong=([^,]*)',c)[1] + (' session' if resume and 'token=null' not in c else ''))"; }
-  cards_are() { [ "$(sysui_cards)" = "$1" ]; }
+cards_are() { [ "$(sysui_cards)" = "$1" ]; }
+# At unlock SystemUI adds a resume card for each app it resumes (MediaResumeListener) from the app's recent
+# root, even if the app already has a live card; the broadcast needs root.
+unlock_browse() { adb shell am broadcast -a android.intent.action.USER_UNLOCKED --ei android.intent.extra.user_handle 0 -p com.android.systemui >/dev/null; }
+# The playback notification among the active ones (not Android's archive of those taken down).
+media_notified() { adb shell cmd notification list | grep -q "|$pkg|1001|"; }
+service_foreground() { adb shell dumpsys activity services "$pkg/dev.nori.music.playback.PlaybackService" | grep -q "isForeground=true"; }
+session_title() { adb shell dumpsys media_session | grep -A25 "package=$pkg" | sed -n 's/.*description=\([^,]*\),.*/\1/p' | head -1; }
+session_position() { adb shell dumpsys media_session | grep -A25 "package=$pkg" | sed -n 's/.*state=PlaybackState {state=[A-Z_]*([0-9]*), position=\([0-9]*\),.*/\1/p' | head -1; }
+# The full quick settings open, scrolled to the media card's button $1: only there does SystemUI show a resume
+# card or one paused past its timeout. Just after Home, expand-settings may stop at the shade's top; a pull
+# down opens the rest. A swipe while the panel still opens closes it.
+qs_open() { on_screen 'content-desc="Power menu"'; }
+card_button() {
+  local size w h
+  size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${size%x*}; h=${size#*x}
+  adb shell cmd statusbar expand-settings
+  wait_until 5 qs_open || { adb shell input swipe $((w / 2)) $((h / 8)) $((w / 2)) $((h * 3 / 4)) 300; wait_until 10 qs_open; } || return 1
+  scrolled_to "content-desc=\"$1\""
+}
+
+if want media-card; then section "one card for nori in the system's media controls after a stop"
+  # media3 answers the resume browse with a song only while the player is idle. If the idle player kept its
+  # notification, the resume card would sit beside it with the session's controls and the title of that
+  # moment. The stop is what swiping the notification away sends.
+  root_before=$(adb shell id -u | tr -d '\r')
+  [ "$root_before" = 0 ] || { adb root >/dev/null; adb wait-for-device; }
   "$app" play "album:$(mix_album)" >/dev/null; sounds 20
-  "$app" do next >/dev/null; wait_for index 1 10 >/dev/null
+  # The queue restored at start may already stand where `next` leads: wait for the song to change, and for
+  # SystemUI's card, which the stop turns into the resume card.
+  played=$(field title)
+  "$app" do next >/dev/null; wait_for title '!'"$played" 10 >/dev/null
   "$app" do pause >/dev/null; wait_for playing False 10 >/dev/null
   paused_on=$(field title)
+  wait_until 10 cards_are "live $paused_on"
   adb shell cmd media_session dispatch stop >/dev/null
   check "the stopped player leaves only a resume card, on $paused_on" wait_until 10 cards_are "resume $paused_on"
   echo "     cards: $(sysui_cards | tr '\n' ';')"
-  adb shell am broadcast -a android.intent.action.USER_UNLOCKED --ei android.intent.extra.user_handle 0 -p com.android.systemui >/dev/null
+  unlock_browse
   check "SystemUI's resume browse adds no second card" wait_until 10 cards_are "resume $paused_on session"
   echo "     cards: $(sysui_cards | tr '\n' ';')"
   "$app" do resume >/dev/null; sounds 20
-  "$app" do next >/dev/null; wait_for index 2 10 >/dev/null
+  "$app" do next >/dev/null; wait_for title '!'"$paused_on" 10 >/dev/null
   adb shell cmd media_session dispatch pause >/dev/null; wait_for playing False 10 >/dev/null
   now_on=$(field title)
   check "played on, one card shows the song paused on, $now_on" wait_until 10 cards_are "live $now_on"
   echo "     cards: $(sysui_cards | tr '\n' ';')"
   # The process killed while paused: the system restarts the service, whose player comes back idle with the
   # saved queue.
+  # Paused well into the song, so that a start from its top shows.
   "$app" do resume >/dev/null; sounds 20
+  half=$(( $(field durationMs) / 2 ))
+  "$app" do "seek $half" >/dev/null; wait_for positionMs ">$(( half - 1000 ))" 10 >/dev/null
   adb shell cmd media_session dispatch pause >/dev/null; wait_for playing False 10 >/dev/null
   killed_on=$(field title)
+  killed_at=$(session_position)
   killed=$(adb shell pidof "$pkg" | tr -d '\r')
   adb shell kill -9 "$killed"
   restarted() {
@@ -739,18 +765,99 @@ for c in line.split('MediaSortKey(')[1:]:
     [ -n "$now" ] && [ "$now" != "$killed" ] && adb shell dumpsys media_session | grep -A25 "package=$pkg" | grep -q "description=$killed_on,"
   }
   wait_until 15 restarted
-  adb shell am broadcast -a android.intent.action.USER_UNLOCKED --ei android.intent.extra.user_handle 0 -p com.android.systemui >/dev/null
+  unlock_browse
   check "after the process died, the resume browse leaves one card, on $killed_on" wait_until 15 cards_are "resume $killed_on session"
   echo "     cards: $(sysui_cards | tr '\n' ';')"
+  # Play on that card with no screen of the app up: the restarted service plays the saved place.
+  adb shell input keyevent KEYCODE_HOME
+  card_button Play && tapnode content-desc Play
+  # Read as the session starts playing: within a few seconds of the saved place, not from the song's top.
+  session_playing() { adb shell dumpsys media_session | grep -A25 "package=$pkg" | grep -q 'state=PlaybackState {state=PLAYING'; }
+  wait_until 15 session_playing
+  resumed_at=$(session_position)
+  at_saved_place() { [ "$(session_title)" = "$killed_on" ] && [ "${resumed_at:-0}" -ge $(( ${killed_at:-1} - 1000 )) ] && [ "${resumed_at:-0}" -le $(( ${killed_at:-1} + 5000 )) ]; }
+  check "from $killed_on at ${killed_at}ms, where it was (${resumed_at}ms)" at_saved_place
+  check "play on the resume card sounds, the app in the background" sounds 20
+  adb shell cmd statusbar collapse
   # The app's screen up again, so that its state reads the session.
   "$app" launch >/dev/null
-  "$app" do resume >/dev/null; sounds 20
   "$app" do next >/dev/null; wait_for title '!'"$killed_on" 10 >/dev/null
   adb shell cmd media_session dispatch pause >/dev/null; wait_for playing False 10 >/dev/null
   now_on=$(field title)
   check "played on from there, one card shows $now_on" wait_until 10 cards_are "live $now_on"
   echo "     cards: $(sysui_cards | tr '\n' ';')"
   [ "$root_before" = 0 ] || { adb unroot >/dev/null; adb wait-for-device; }
+fi
+
+if want long-pause; then section "a song paused in the background keeps its notification however long it waits"
+  # Five minutes paused (IDLE_RELEASE_MS, not shortened on Android), the engine lets its output and the song's
+  # bytes go (Event::LongPause); the session stays paused. Ten minutes in, media3's foreground timeout passes,
+  # and a service out of the foreground is stopped by Android a minute later (app idle), its session and
+  # notification with it: nori's stays in the foreground while it shows a song. Through all of it one card
+  # shows the song, the resume browse at unlock adds none (media3 answers it with a song only while the
+  # player is idle), and play on the card sounds again. Ten minutes paused, SystemUI shows any app's card
+  # only in the full quick settings, below the tiles (PAUSED_MEDIA_TIMEOUT), not on the lock screen.
+  # The unlock broadcast needs root.
+  root_before=$(adb shell id -u | tr -d '\r')
+  [ "$root_before" = 0 ] || { adb root >/dev/null; adb wait-for-device; }
+  "$app" play "album:$(mix_album)" >/dev/null; sounds 20
+  adb shell input keyevent KEYCODE_HOME
+  watch_from_now
+  adb shell cmd media_session dispatch pause >/dev/null; silent 10
+  paused_on=$(session_title)
+  check "the engine lets its output go five minutes into the pause" waitfor_log "paused a long while: output released" 330
+  check "the notification of $paused_on is still posted" media_notified
+  check "one card shows $paused_on" wait_until 10 cards_are "live $paused_on"
+  check "media3's foreground timeout passes ten minutes into the pause" waitfor_log "past media3's foreground timeout" 330
+  # What Android does by itself a minute after a service leaves the foreground, now.
+  adb shell am make-uid-idle "$pkg"
+  check "the service is still in the foreground" service_foreground
+  check "the notification is still posted" media_notified
+  adb logcat -c
+  unlock_browse
+  # SystemUI drops a resume answer without a title (MediaDataLoader: "Description incomplete").
+  browse_dropped() { adb logcat -d -s MediaDataManager:D | grep -q "No MediaData result for resumption" && cards_are "live $paused_on"; }
+  check "SystemUI's resume browse adds no second card" wait_until 15 browse_dropped
+  echo "     cards: $(sysui_cards | tr '\n' ';')"
+  card_button Play && tapnode content-desc Play
+  check "play on the card sounds again" sounds 20
+  adb shell cmd statusbar collapse
+  adb shell cmd media_session dispatch pause >/dev/null; silent 10
+  [ "$root_before" = 0 ] || { adb unroot >/dev/null; adb wait-for-device; }
+fi
+
+if want paused-card; then section "a paused card closes from the system's controls, and with the app"
+  # A foreground card can be neither hidden nor swiped away on Android 13 and older: the paused card's
+  # Close stops the session, whose card and foreground go. Closing the app from Recents with its queue
+  # played to the end (still wanting to play) ends the service as a paused one does.
+  "$app" play "album:$(mix_album)" >/dev/null; sounds 20
+  adb shell input keyevent KEYCODE_HOME
+  adb shell cmd media_session dispatch pause >/dev/null; silent 10
+  check "the paused card offers Close" card_button Close
+  tapnode content-desc Close
+  adb shell cmd statusbar collapse
+  check "Close takes the notification down" wait_until 10 eval '! media_notified'
+  check "and the service out of the foreground" wait_until 10 eval '! service_foreground'
+  remember_settings autoFill
+  "$app" set autoFill off >/dev/null
+  "$app" launch >/dev/null
+  "$app" play "$PLAIN" >/dev/null; sounds 20
+  # Repeat cycles Off, All, One: pressed until Off, each press seen before the next.
+  for _ in 1 2; do
+    was=$(field repeat); [ "$was" = OFF ] && break
+    "$app" do repeat >/dev/null; wait_for repeat '!'"$was" 10 >/dev/null
+  done
+  check "repeat is off" wait_for repeat OFF 5
+  "$app" do "seek $(( $(field durationMs) - 3000 ))" >/dev/null
+  played_out() { stopped && [ "$(field playing)" = False ]; }
+  check "the queue plays to its end" wait_until 15 played_out
+  app_task() { adb shell am stack list | sed -n "s#.*taskId=\([0-9]*\): $pkg/.*#\1#p" | head -1; }
+  close_app() { local task; task=$(app_task); [ -n "$task" ] && adb shell am stack remove "$task" && wait_until 10 eval '[ -z "$(app_task)" ]'; }
+  check "the app closes from Recents" close_app
+  check "the service leaves the foreground" wait_until 10 eval '! service_foreground'
+  check "and ends" wait_until 10 eval '! service_runs'
+  check "the notification is down" eval '! media_notified'
+  restore_settings
 fi
 
 if want car-art; then section "the car's mosaic when a cover is unavailable"

@@ -67,6 +67,7 @@
     <string name="session_remove_favourite">Usuń z ulubionych</string>
     <string name="session_shuffle_on">Losowanie włączone</string>
     <string name="session_shuffle_off">Losowanie wyłączone</string>
+    <string name="session_close">Zamknij</string>
     <string name="error_metered">Połączenie z tym serwerem jest możliwe tylko przez Wi-Fi</string>
     <string name="error_unknown_host">Nie znaleziono serwera. Sprawdź adres.</string>
     <string name="error_connect">Brak odpowiedzi pod tym adresem. Sprawdź port i upewnij się, że serwer działa.</string>

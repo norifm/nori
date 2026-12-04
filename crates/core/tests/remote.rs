@@ -17,11 +17,12 @@ use nori_core::library::StarsShown;
 use nori_core::remote::{jam_join, Controls, Press, JamJoin, JamStart, Discovery, Follower, JamControls, Lead, Listening, Playing, Reach, RelaySupport, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
 use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
 use nori_player::playlist::Hand;
+use nori_player::transport::IDLE_RELEASE_MS;
 use nori_core::race::{LyricsPick, LyricsShown};
 use nori_core::{Core, ServerConfig, Song};
 use nori_model::LyricsTiming;
 use nori_remote::clock;
-use nori_remote::wire::{Answer, Body, DeviceKind, DeviceState, Event, Member, Op, Outgoing, Refusal, Role, Room};
+use nori_remote::wire::{Answer, Body, DeviceKind, DeviceState, Event, Member, Op, Outgoing, Refusal, Role, Room, HOLD_MS};
 use nori_tasks::{Busy, Native, Tasks};
 use parking_lot::Mutex;
 
@@ -153,6 +154,8 @@ struct Relay {
     doors_refuse: std::sync::atomic::AtomicBool,
     /// The devices' network is metered (mobile data).
     metered: std::sync::atomic::AtomicBool,
+    /// A held poll is answered once [`HOLD_MS`] passed, as octo-fiesta's relay answers it.
+    holds_end: std::sync::atomic::AtomicBool,
     /// LRCLIB's answer for any song.
     lrclib: Mutex<Option<String>>,
 }
@@ -209,7 +212,7 @@ impl Relay {
             lan: Mutex::default(),
             sim: Arc::new(Native::simulated("nori-remote-test", START_US).unwrap()),
             devices: Mutex::default(),
-            hub: Mutex::default(), waiting: Mutex::default(), next: AtomicU64::new(1), absent: absent.into(), lagging: Mutex::new(None), lagged: AtomicU64::new(0), door_late: Default::default(), leave_late: Default::default(), down: Default::default(), along: std::sync::atomic::AtomicBool::new(true), time: Default::default(), first_time_delay_ms: Default::default(), answers_late: AtomicU64::new(0), lose_closes: Default::default(), opens_late: Default::default(), opens: AtomicU64::new(0), first_answers_held: Default::default(), late_poll: Mutex::new(None), deaf: Mutex::new(None), doors_refuse: Default::default(), metered: Default::default(), lrclib: Default::default() })
+            hub: Mutex::default(), waiting: Mutex::default(), next: AtomicU64::new(1), absent: absent.into(), lagging: Mutex::new(None), lagged: AtomicU64::new(0), door_late: Default::default(), leave_late: Default::default(), down: Default::default(), along: std::sync::atomic::AtomicBool::new(true), time: Default::default(), first_time_delay_ms: Default::default(), answers_late: AtomicU64::new(0), lose_closes: Default::default(), opens_late: Default::default(), opens: AtomicU64::new(0), first_answers_held: Default::default(), late_poll: Mutex::new(None), deaf: Mutex::new(None), doors_refuse: Default::default(), metered: Default::default(), holds_end: Default::default(), lrclib: Default::default() })
     }
 
     /// Device `dev`'s times read `skew_us` ahead as the relay passes them on. Its states reach the relay
@@ -365,6 +368,7 @@ impl Relay {
             }
             (Some(at), false) => {
                 room.members.remove(at);
+                hub.asked.push(format!("left {dev}"));
             }
             _ => return,
         }
@@ -374,13 +378,19 @@ impl Relay {
         self.wake();
     }
 
-    /// A held poll's wait: until there is news after `since` in one of `rooms`, or the relay closed or
-    /// went down.
+    /// A held poll's wait: until there is news after `since` in one of `rooms`, the relay closed or went
+    /// down, or (with [`Relay::holds_end`]) [`HOLD_MS`] passed.
     async fn news(&self, since: u64, rooms: &[String], dev: &str) {
         let mut parked = None;
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (ends, me) = (held.clone(), self.me.clone());
+        let _hold = self.holds_end.load(Ordering::Relaxed).then(|| self.sim.deadline(Duration::from_millis(HOLD_MS.into()), Box::new(move || {
+            ends.store(true, Ordering::Relaxed);
+            if let Some(relay) = me.upgrade() { relay.wake(); }
+        })));
         std::future::poll_fn(|cx| {
             let mut hub = self.hub.lock();
-            if rooms.iter().any(|r| hub.rooms.get(r).is_none_or(|s| s.touched > since)) || hub.closed || self.down.load(Ordering::Relaxed) {
+            if rooms.iter().any(|r| hub.rooms.get(r).is_none_or(|s| s.touched > since)) || hub.closed || self.down.load(Ordering::Relaxed) || held.load(Ordering::Relaxed) {
                 return Poll::Ready(());
             }
             if parked.is_none() {
@@ -571,6 +581,7 @@ impl Transport for Relay {
         self.hub.lock().asked.push(format!("{endpoint} {} {}", params.get("id").map_or("", String::as_str), params.get("dev").map_or("", String::as_str)));
         if endpoint == "noriRemote.poll" {
             if self.leave_late.load(Ordering::Relaxed) && params.get("serve").map(String::as_str) == Some("0") {
+                self.hub.lock().asked.push(format!("leave on its way {}", params.get("dev").map_or("", String::as_str)));
                 self.sim.sleep(Duration::from_millis(250)).await;
             }
             let late = params.get("serve").filter(|s| *s == "1").and_then(|_| {
@@ -1497,7 +1508,7 @@ fn out_of_sight_on_mobile_data_a_paused_device_hears_the_relay() {
     phone.remote.clone().serve(true);
     desk.remote.clone().serve(true);
     phone.remote.clone().sight(Sight::Nothing);
-    relay.sim.pass(Duration::from_secs(400));
+    relay.sim.pass(Duration::from_secs(240));
     let id = phone.remote.id();
     assert!(relay.parked(&id), "its poll is held");
     desk.remote.clone().send(id, Op::Play);
@@ -1506,6 +1517,99 @@ fn out_of_sight_on_mobile_data_a_paused_device_hears_the_relay() {
     phone.remote.stop();
     desk.remote.stop();
     relay.close();
+}
+
+/// Paused past the engine's long pause with the app out of sight, a device polls the relay no more, so
+/// the phone sleeps; playing again or coming on screen, it polls again.
+/// A phone paused out of sight past the long pause, its relay poll stopped and left.
+fn gone_idle(relay: &Arc<Relay>) -> Device {
+    relay.holds_end.store(true, Ordering::Relaxed);
+    let phone = Device::account(relay, DeviceKind::Phone, "Phone");
+    phone.playing(&["s1", "s2"], 0);
+    phone.remote.clone().played(Playing { playing: false, position_ms: 5_000, volume: Some(40), ..Default::default() });
+    phone.remote.clone().serve(true);
+    phone.remote.clone().sight(Sight::Notification);
+    phone
+}
+
+/// Not polling the relay, a device is not listed there: what it plays changing by itself (its volume)
+/// does not list it again. Woken, it is listed and hears the commands sent to it.
+#[test]
+fn a_device_that_stopped_polling_stays_unlisted_until_woken() {
+    let relay = Relay::new();
+    let phone = gone_idle(&relay);
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.remote.clone().watch(true);
+    let id = phone.remote.id();
+    let in_room = || relay.hub.lock().rooms.values().flat_map(|r| &r.members).any(|m| m.id == id);
+    relay.sim.pass(Duration::from_millis(IDLE_RELEASE_MS as u64 + u64::from(HOLD_MS)));
+    eventually(&relay, "the phone left", || !in_room());
+    phone.remote.clone().volume_changed(Some(70));
+    relay.sim.pass(Duration::from_secs(5));
+    assert!(!in_room(), "listed again with no poll to hear it");
+    assert!(desk.remote.devices().iter().all(|d| d.id != id), "shown to the desk");
+
+    phone.remote.clone().played(Playing { playing: true, position_ms: 5_000, volume: Some(70), ..Default::default() });
+    desk.until("the phone back", |r| r.devices().into_iter().find(|d| d.id == id).and_then(|d| d.state));
+    desk.remote.clone().send(id.clone(), Op::Pause);
+    assert_eq!(phone.told(), Op::Pause);
+    relay.close();
+}
+
+/// The leave said as a device stopped polling reaches the relay late, after the device woke: it stays
+/// listed. A Play sent as it stopped is played once it woke, and once only.
+#[test]
+fn a_late_leave_does_not_unlist_a_device_woken_meanwhile() {
+    let relay = Relay::new();
+    let phone = gone_idle(&relay);
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.remote.clone().watch(true);
+    let id = phone.remote.id();
+    relay.leave_late.store(true, Ordering::Relaxed);
+    relay.sim.pass(Duration::from_millis(IDLE_RELEASE_MS as u64 - 1_000));
+    let on_way = format!("leave on its way {id}");
+    eventually(&relay, "the leave on its way", || relay.asked().contains(&on_way));
+    desk.remote.clone().send(id.clone(), Op::Play);
+    let woke = relay.asked().len();
+    phone.remote.clone().sight(Sight::Screen);
+    assert_eq!(phone.told(), Op::Play);
+    desk.until("the phone listed", |r| r.devices().into_iter().find(|d| d.id == id).and_then(|d| d.state));
+    relay.sim.pass(Duration::from_secs(5));
+    assert!(phone.ops.try_recv().is_err(), "played twice");
+    let asked = relay.asked()[woke..].to_vec();
+    let polled = asked.iter().position(|a| *a == format!("noriRemote.poll  {id}")).unwrap();
+    assert!(!asked[polled..].contains(&format!("left {id}")), "the late leave unlisted the woken phone: {asked:?}");
+    relay.close();
+}
+
+#[test]
+fn paused_past_the_long_pause_out_of_sight_a_device_stops_polling() {
+    for woken_by in ["playing", "the app on screen"] {
+        let relay = Relay::new();
+        relay.holds_end.store(true, Ordering::Relaxed);
+        let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+        phone.playing(&["s1", "s2"], 0);
+        phone.remote.clone().played(Playing { playing: false, position_ms: 5_000, volume: Some(40), ..Default::default() });
+        phone.remote.clone().serve(true);
+        phone.remote.clone().sight(Sight::Notification);
+        let id = phone.remote.id();
+        relay.sim.pass(Duration::from_millis(IDLE_RELEASE_MS as u64 - 60_000));
+        assert!(relay.parked(&id), "{woken_by}: polled while paused a short while");
+
+        relay.sim.pass(Duration::from_millis(60_000 + u64::from(HOLD_MS)));
+        assert!(!relay.parked(&id), "{woken_by}: no poll held once the long pause passed");
+        let asked = phone.polls(&relay);
+        relay.sim.pass(Duration::from_secs(600));
+        assert_eq!(phone.polls(&relay), asked, "{woken_by}: nor asked again");
+
+        match woken_by {
+            "playing" => phone.remote.clone().played(Playing { playing: true, position_ms: 5_000, volume: Some(40), ..Default::default() }),
+            _ => phone.remote.clone().sight(Sight::Screen),
+        }
+        relay.sim.pass(Duration::from_secs(1));
+        assert!(relay.parked(&id), "{woken_by}: polled again");
+        relay.close();
+    }
 }
 
 #[test]

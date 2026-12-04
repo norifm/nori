@@ -347,6 +347,9 @@ with that reason.
 | `lyrics` | Lyrics cross the binding, and the next song's arrive after an offline skip | The binding, the network going |
 | `status-bar` | The status bar's icons after a theme change (local server) | Only the system reports the window state |
 | `notification` | The session's seal and shuffle act and redraw | The media session, the cover provider |
+| `media-card` | One card for nori in the system's media controls after a stop, at unlock, and after the process died, where Play on the resume card plays the saved place with the app in the background | media3's notification and SystemUI's resume browse |
+| `long-pause` | A song paused in the background keeps its notification, the service's foreground and its one card past the engine's long pause (5 min) and media3's foreground timeout (10 min), and plays from the card | media3's notification and foreground service, Android stopping a background service, SystemUI's media controls |
+| `paused-card` | The paused card's Close takes the notification and the service's foreground down; closing the app from Recents with its queue played out ends the service | media3's notification and foreground service, SystemUI's media controls, the task removed |
 | `album-page` | The Play and Shuffle pills, and holding a song for its menu | Compose taps and gestures |
 | `artist-shuffle` | An artist's Shuffle after a queue paused 40 s in starts its song from the top and plays, not loading (local server) | media3's session turning a controller's start index into the player's (`PlayerConnection.play`) |
 | `bridge` | Downloads stand in while the server is out of reach | The network going and coming |
