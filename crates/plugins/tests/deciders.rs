@@ -1,7 +1,7 @@
 //! The deciders point over the test plugin: each decider hands it nori's answer, takes its own only
 //! where nori's check lets it, and keeps nori's past the budget.
 
-mod common;
+use crate::common;
 
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Instant;

@@ -111,18 +111,18 @@ Each bench is an ignored test. Run it with `--release`, `--ignored` and `--nocap
 | What it measures | Command |
 | --- | --- |
 | A plugin's sound stage | `cargo test --release -p nori-engine --test engine perf_stage -- --ignored --nocapture` |
-| Library index, sync, search, prune | `cargo test --release -p nori-db --test perf -- --ignored --nocapture` |
-| Cover decoding and colors | `cargo test --release -p nori-covers --test perf -- --ignored --nocapture` |
-| AutoMix analysis of a minute | `cargo test --release -p nori-player --test analysis_perf -- --ignored --nocapture` |
-| Time stretch, the port against the C++ | `cargo test --release -p nori-stretch --test perf -- --ignored --nocapture` |
-| A plugin decider, one call and a shuffle of 1000 songs | `cargo test --release -p nori-plugins --test deciders decider_calls_cost -- --ignored --nocapture` |
+| Library index, sync, search, prune | `cargo test --release -p nori-db --test db perf:: -- --ignored --nocapture` |
+| Cover decoding and colors | `cargo test --release -p nori-covers --test covers perf:: -- --ignored --nocapture` |
+| AutoMix analysis of a minute | `cargo test --release -p nori-player --test pipeline analysis_perf:: -- --ignored --nocapture` |
+| Time stretch, the port against the C++ | `cargo test --release -p nori-stretch --test stretch perf:: -- --ignored --nocapture` |
+| A plugin decider, one call and a shuffle of 1000 songs | `cargo test --release -p nori-plugins --test plugins decider_calls_cost -- --ignored --nocapture` |
 | A plugin's audio stream | `cargo test --release -p nori-plugins --lib sink::tests::a_minute_sent -- --ignored --nocapture` |
 
 These tests print a digest of their output, to compare before and after a change:
 
 | Output | Command |
 | --- | --- |
-| The time stretch | `cargo test --release -p nori-stretch --test compare digest -- --ignored --nocapture` |
+| The time stretch | `cargo test --release -p nori-stretch --test stretch compare::digest -- --ignored --nocapture` |
 | FLAC, MP3, ALAC, Vorbis and AAC decoding | `cargo test --release -p nori-engine --test engine decoders::digest -- --ignored --nocapture` |
 | Opus decoding, by mode, rate and frame length | `cargo test --release -p nori-engine --test engine decoders::opus_digest -- --ignored --nocapture` |
 

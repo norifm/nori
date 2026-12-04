@@ -19,11 +19,6 @@ path = "tests/main.rs"
 name = "host"
 path = "tests/host.rs"
 
-# Named in docs/developers/perf.md (`--test deciders`).
-[[test]]
-name = "deciders"
-path = "tests/deciders.rs"
-
 [features]
 # The test plugin, built for other crates' tests (testing.rs).
 testing = []

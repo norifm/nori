@@ -10,14 +10,10 @@ autotests = false
 [lib]
 name = "nori_engine"
 
-# engine.rs, paths.rs, radio.rs and tempo.rs run as one binary (tests/main.rs), side by side.
+# Every test file runs in one binary (tests/main.rs), side by side.
 [[test]]
 name = "engine"
 path = "tests/main.rs"
-
-[[test]]
-name = "core"
-path = "tests/core.rs"
 
 [features]
 default = ["rust-codecs"]

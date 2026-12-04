@@ -13,11 +13,6 @@ name = "nori_covers"
 name = "covers"
 path = "tests/main.rs"
 
-# Named in docs/developers/perf.md (`--test perf`).
-[[test]]
-name = "perf"
-path = "tests/perf.rs"
-
 [dependencies]
 # The platform's one GET (Transport), the covers' addresses and which of them are never kept.
 nori-core = { path = "../core", default-features = false }
