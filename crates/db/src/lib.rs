@@ -552,9 +552,9 @@ pub fn index(c: &mut Connection, artists: &[Artist], albums: &[Album], songs: &[
         let tx = c.transaction()?;
         let mut rows = Vec::with_capacity(total);
         let mut scratch = items::IndexScratch::default();
-        items::upsert_all(&tx, artists.iter(), artists.len(), &mut rows, &mut scratch)?;
-        items::upsert_all(&tx, albums.iter().filter(|a| !a.is_external), albums.len(), &mut rows, &mut scratch)?;
-        items::upsert_all(&tx, songs.iter().filter(|s| !s.is_external), songs.len(), &mut rows, &mut scratch)?;
+        items::upsert_all(&tx, artists, &mut rows, &mut scratch)?;
+        items::upsert_all(&tx, albums.iter().filter(|a| !a.is_external), &mut rows, &mut scratch)?;
+        items::upsert_all(&tx, songs.iter().filter(|s| !s.is_external), &mut rows, &mut scratch)?;
         tx.commit()?;
         Ok(rows)
     })
@@ -1131,6 +1131,57 @@ mod tests {
         with_dup.push(Song { id: "s0".into(), title: "Duplicate Winner".into(), ..Song::default() }.dressed());
         index(&mut c, &[], &[], &with_dup).unwrap();
         assert_eq!(search(&c, "Duplicate Winner", 5).unwrap().songs[0].id, "s0");
+    }
+
+    /// Steps of SQLite's virtual machine `index` takes for `songs`.
+    fn index_steps(c: &mut Connection, songs: &[Song]) -> (Vec<i64>, u64) {
+        let steps = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = steps.clone();
+        c.progress_handler(
+            64,
+            Some(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        let rows = index(c, &[], &[], songs).unwrap();
+        c.progress_handler(0, None::<fn() -> bool>).unwrap();
+        (rows, steps.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// A sync page costs what its songs do: 64 songs, or a 500-song page with some edited, take as many
+    /// steps beside a large library and another profile's as beside a small one. Each profile keeps its own
+    /// rows, search and prune.
+    #[test]
+    fn a_page_costs_what_its_songs_do() {
+        let dir = nori_testdir::TempDir::new("db-pages");
+        let songs = |range: std::ops::Range<usize>, plays: u32| -> Vec<Song> {
+            range.map(|i| Song { id: format!("s{i}"), title: format!("Song {i}"), artist: "Band".into(), play_count: if i % 7 == 0 { plays } else { 0 }, ..Song::default() }.dressed()).collect()
+        };
+        let mut small = open(&dir.join("small.db").to_string_lossy(), "s").unwrap();
+        index(&mut small, &[], &[], &songs(0..600, 0)).unwrap();
+        let big_path = dir.join("big.db").to_string_lossy().into_owned();
+        let mut big = open(&big_path, "s").unwrap();
+        let mut other = open(&big_path, "t").unwrap();
+        let mut rows = Vec::new();
+        for page in (0..8000).step_by(500) {
+            rows.extend(index(&mut big, &[], &[], &songs(page..page + 500, 0)).unwrap());
+        }
+        let theirs = index(&mut other, &[], &[], &songs(0..8000, 0)).unwrap();
+        for (page, plays) in [(0..64, 0), (0..64, 4), (0..500, 0), (0..500, 9)] {
+            let (_, few) = index_steps(&mut small, &songs(page.clone(), plays));
+            let (got, many) = index_steps(&mut big, &songs(page.clone(), plays));
+            assert_eq!(got, rows[page.clone()], "{page:?}: the rows stay");
+            assert!(many < few * 3 / 2, "{page:?} with plays {plays}: {many} steps beside 16000 rows, {few} beside 600");
+        }
+        assert_eq!(search(&big, "song 77", 5).unwrap().songs[0].play_count, 9);
+        assert_eq!(search(&other, "song 77", 5).unwrap().songs[0].play_count, 0, "the other profile's own row");
+        prune(&mut big, &rows[..100].iter().copied().collect()).unwrap();
+        let count = |c: &Connection| c.query_row("SELECT count(*) FROM items WHERE server=sid()", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((count(&big), count(&other)), (100, 8000));
+        assert_eq!(index(&mut other, &[], &[], &songs(0..8000, 0)).unwrap(), theirs);
+        assert_eq!(search(&other, "song 7777", 5).unwrap().songs.len(), 1);
     }
 
     #[test]

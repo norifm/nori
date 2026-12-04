@@ -3,7 +3,7 @@
 //! Nested fields are packed: replay gain as six little-endian f32 (NaN for none), lists as text joined
 //! by unit and record separators.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use nori_model::{Album, Artist, ArtistRef, ExplicitStatus, ItemKey, Keyed, ReplayGain, Song};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
@@ -546,23 +546,12 @@ fn diff_row(r: &Row, cols: &[RefVal<'_>], first_col: usize) -> u64 {
     changed
 }
 
-/// Stores every kept item of one kind in one batch, reusing prepared statements and scratch buffers.
-pub(crate) fn upsert_all<'a, T: Item + 'a>(
-    c: &Connection,
-    items: impl IntoIterator<Item = &'a T>,
-    hint: usize,
-    rows: &mut Vec<i64>,
-    scratch: &mut IndexScratch,
-) -> rusqlite::Result<()> {
-    let mut kept: Vec<&'a T> = Vec::with_capacity(hint);
-    for item in items {
-        let id = item.id();
-        // Provider items are not library rows.
-        if !id.is_empty() && !nori_model::is_provider_id(id) {
-            kept.push(item);
-        }
-    }
-    if kept.is_empty() {
+/// Stores every kept item of one kind in one batch, reusing prepared statements and scratch buffers. Each
+/// item is looked up by its id alone, so a page of a sync costs what its items do.
+pub(crate) fn upsert_all<'a, T: Item + 'a>(c: &Connection, items: impl IntoIterator<Item = &'a T>, rows: &mut Vec<i64>, scratch: &mut IndexScratch) -> rusqlite::Result<()> {
+    // Provider items are not library rows.
+    let mut kept = items.into_iter().filter(|item| !item.id().is_empty() && !nori_model::is_provider_id(item.id())).peekable();
+    if kept.peek().is_none() {
         return Ok(());
     }
 
@@ -571,72 +560,23 @@ pub(crate) fn upsert_all<'a, T: Item + 'a>(
     let marks = (0..written.len()).map(|k| format!("?{}", k + 3)).collect::<Vec<_>>().join(", ");
     let insert_sql = format!("INSERT INTO items(server, kind, id, {}) VALUES(sid(), ?1, ?2, {marks})", written.join(", "));
 
+    // With none of this kind yet, only an id met earlier in the batch can be there.
     let has_existing: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE server=sid() AND kind=?1)", [T::KIND], |r| r.get(0))?;
-
-    // For a bulk sync against an existing library, one sequential scan of `items` replaces tens of
-    // thousands of random index + primary-key B-tree lookups.
-    let scanned: Option<Vec<Option<(i64, u64)>>> = if has_existing && kept.len() >= 64 {
-        let mut by_id: HashMap<&'a str, usize> = HashMap::with_capacity(kept.len());
-        let mut unique = true;
-        for (i, item) in kept.iter().enumerate() {
-            if by_id.insert(item.id(), i).is_some() {
-                unique = false;
-                break;
-            }
-        }
-        if unique {
-            let mut found = vec![None; kept.len()];
-            let scan_sql = format!("SELECT id, rowid, {col_list} FROM items NOT INDEXED WHERE server=sid() AND kind=?1");
-            let mut st = c.prepare(&scan_sql)?;
-            let mut cur = st.query([T::KIND])?;
-            while let Some(r) = cur.next()? {
-                if let Some(&idx) = r.get_ref(0)?.as_str().ok().and_then(|id| by_id.get(id)) {
-                    let rowid: i64 = r.get(1)?;
-                    let mut cols = [RefVal::Null; MAX_COLS];
-                    let n = kept[idx].columns(&mut scratch.cols, &mut cols);
-                    let changed = diff_row(r, &cols[..n], 2);
-                    found[idx] = Some((rowid, changed));
-                }
-            }
-            Some(found)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let mut seen: HashSet<&'a str> = if has_existing { HashSet::new() } else { HashSet::with_capacity(kept.len()) };
-    let mut find = if scanned.is_none() {
-        let find_sql = format!("SELECT rowid, {col_list} FROM items WHERE server=sid() AND kind=?1 AND id=?2");
-        Some(c.prepare(&find_sql)?)
-    } else {
-        None
-    };
+    let mut seen: HashSet<&'a str> = HashSet::new();
+    let mut find = c.prepare(&format!("SELECT rowid, {col_list} FROM items WHERE server=sid() AND kind=?1 AND id=?2"))?;
     let mut insert = c.prepare(&insert_sql)?;
     let mut fts_insert = c.prepare("INSERT INTO fts(rowid, text) VALUES(?1, ?2)")?;
     let mut fts_replace = c.prepare("INSERT OR REPLACE INTO fts(rowid, text) VALUES(?1, ?2)")?;
     let mut updates: Vec<(u64, rusqlite::Statement<'_>)> = Vec::new();
 
-    for (idx, &item) in kept.iter().enumerate() {
+    for item in kept {
         let id = item.id();
-        if let Some(ref found) = scanned {
-            if let Some((rowid, 0)) = found[idx] {
-                rows.push(rowid);
-                continue;
-            }
-        }
         let mut cols = [RefVal::Null; MAX_COLS];
         let n = item.columns(&mut scratch.cols, &mut cols);
         let cols = &cols[..n];
 
-        let old = if let Some(ref found) = scanned {
-            found[idx]
-        } else if has_existing || !seen.insert(id) {
-            find.as_mut()
-                .expect("prepared when not scanned")
-                .query_row(rusqlite::params![T::KIND, id], |r| Ok((r.get::<_, i64>(0)?, diff_row(r, cols, 1))))
-                .optional()?
+        let old = if has_existing || !seen.insert(id) {
+            find.query_row(rusqlite::params![T::KIND, id], |r| Ok((r.get::<_, i64>(0)?, diff_row(r, cols, 1)))).optional()?
         } else {
             None
         };
