@@ -14,4 +14,8 @@ name = "nori_testdir"
 name = "testdir"
 path = "tests/main.rs"
 
+[[test]]
+name = "checkout"
+path = "tests/checkout.rs"
+
 [dependencies]
