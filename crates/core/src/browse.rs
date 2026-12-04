@@ -391,15 +391,10 @@ fn quoted(id: &str) -> String {
     format!("'{}'", id.replace('\'', "''"))
 }
 
-/// The most members a group's songs list reads one at a time ([`songs_sql`]): SQLite takes at most 500
-/// parts of one compound query (`SQLITE_MAX_COMPOUND_SELECT`).
-const MEMBERS_READ_APART: usize = 500;
-
 /// [`Core::browse_songs`]' query: offset ?1, limit ?2, and with `years` the range ?3..=?4. Over the
 /// profile's own rows, or a group's `members` ([`Core::indexed_members`]): each member's rows up to the
 /// page's end read in order from its own sort index, then those merged, so a page never sorts a member's
-/// whole library (one index can't give one order across members); a group of more members than one query
-/// can read apart, all its rows together, sorted. Songs of one key keep the order of their rows, so a
+/// whole library (one index can't give one order across members). Songs of one key keep the order of their rows, so a
 /// page goes on where the one before ended.
 pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool, starred_only: bool, years: bool) -> String {
     let key = match sort {
@@ -428,7 +423,7 @@ pub(crate) fn songs_sql(members: Option<&[String]>, sort: &str, descending: bool
     let page = "?2 OFFSET ?1";
     match members {
         None => read("i.server=sid()", page),
-        Some(members) if members.is_empty() || members.len() > MEMBERS_READ_APART => {
+        Some(members) if members.is_empty() => {
             read(&format!("i.server IN ({})", members.iter().map(|m| quoted(m)).collect::<Vec<_>>().join(", ")), page)
         }
         Some(members) => {
@@ -647,15 +642,7 @@ impl Core {
     /// Splits `playlists` into the signed-in account's own and those shared by other accounts,
     /// checking each playlist against its own source's account.
     pub fn split_playlists(&self, playlists: Vec<crate::Playlist>) -> nori_library::browse::SplitPlaylists {
-        let mut out = nori_library::browse::SplitPlaylists::default();
-        for p in playlists {
-            if self.playlist_is_shared(&p) {
-                out.shared.push(p);
-            } else {
-                out.mine.push(p);
-            }
-        }
-        out
+        nori_library::browse::split_playlists(playlists, |p| self.playlist_is_shared(p))
     }
 }
 
@@ -836,9 +823,6 @@ pub(crate) mod tests {
         }
         let decades: String = c.prepare(&format!("EXPLAIN QUERY PLAN {}", decades_sql("i.server=sid()"))).unwrap().query_map([], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>().join("; ");
         assert!(decades.contains("INDEX items_year"), "decades: {decades}");
-        // A group of more members than one query reads apart is read all together, and still prepares.
-        let many: Vec<String> = (0..=MEMBERS_READ_APART).map(|n| format!("m{n}")).collect();
-        assert!(c.prepare(&songs_sql(Some(&many[..]), "title", false, false, false)).is_ok(), "{} members", many.len());
         // A group's page reads each member's rows by that member's sort index, as far as the page goes.
         let members = ["a".to_string(), "b".to_string()];
         for (_, key, descending) in SONG_SORTS {

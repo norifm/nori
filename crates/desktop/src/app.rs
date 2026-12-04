@@ -3212,7 +3212,7 @@ impl App {
         ui.set_artists(pick(&self.lists.artists));
         let split = match &self.session {
             Some(s) => s.core.split_playlists(self.lists.playlists.clone()),
-            None => nori_core::browse::split_playlists(self.lists.playlists.clone(), None),
+            None => nori_core::browse::split_playlists(self.lists.playlists.clone(), |p| nori_core::browse::playlist_is_shared(p, None)),
         };
         let keep_playlist = |p: &nori_core::Playlist| {
             let owner = p.owner.as_deref().unwrap_or("");
