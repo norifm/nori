@@ -133,11 +133,9 @@ These properties change what the Android build makes:
 | `-PrustJniLibs=<dir>` | None | Uses a core already built, one folder per ABI, and skips Cargo |
 | `-PpretendVersion=0.3.9` | None | Builds the app as an older version, to test the updater |
 
-A debug build defaults to the host's emulator ABI and the `release` profile. Release, perf and nightly
-builds default to `arm64-v8a` and the `dist` profile.
+A debug build defaults to the host's emulator ABI and the `android-dev` profile, and leaves `BuildConfig.GIT_SHA` empty so moving `HEAD` does not invalidate Gradle's Kotlin compile or configuration caches. Release, perf and nightly builds default to `arm64-v8a`, the `dist` profile, and the current commit SHA.
 
-Gradle caches the native library and the generated bindings. The binding inputs are the crates in
-`bindingCrates` in `android/core/build.gradle.kts`: add a crate there when it exports an FFI interface.
+Gradle caches the native library and the generated bindings. The native inputs are `nativeCrates` and the binding inputs are `bindingCrates` in `android/core/build.gradle.kts` (checked by nori-testdir's `android_native_crates_cover_all_android_dependencies` test): add a crate there when `nori-android` depends on it or exports its FFI interface.
 
 ### Release APK
 
@@ -220,6 +218,7 @@ and clippy skip it.
 ```sh
 web/build.sh                       # everything into web/dist, then a size table
 web/build.sh --shell               # only the Svelte shell, over the wasm modules already built
+web/build.sh --check               # compile and type-check without wasm-opt or precompression (used by CI)
 tools/dev-server.sh                # the local Navidrome, admin/admin
 python3 web/serve.py               # http://localhost:8080, with /rest/ passed to localhost:4533
 ```
@@ -327,11 +326,12 @@ Each worktree has its own `target/` and Gradle `build/`, so builds in two worktr
 each other's binaries nor wait on one Cargo lock.
 
 A new worktree starts from a copy of another worktree's build. `tools/seed-target.py` copies the
-`target/` of the worktree whose files differ least, if it built the same `Cargo.lock`. The first build
-then compiles only the files that differ, and the units that kept the other worktree's path: tests that
-find their fixtures through `env!("CARGO_MANIFEST_DIR")`, and build scripts that watch a file by its
-absolute path. `tools/check.sh` runs it when `target/` has no build yet. Run it yourself before the first
-plain `cargo` command in a new worktree.
+`target/` of the worktree whose files differ least (using copy-on-write clones on APFS, btrfs and XFS),
+if it built the same `Cargo.lock` and this worktree has no existing build in any profile. The first
+build then compiles only the files that differ, and the units that kept the other worktree's path:
+binaries or build-script outputs containing the donor's path, and build scripts that watch a file by
+its absolute path. `tools/check.sh` runs it when `target/` has no build yet. Run it yourself before the
+first plain `cargo` command in a new worktree.
 
 The worktrees also share these caches:
 
@@ -528,11 +528,15 @@ older SDK and look.
 
 ### Caches
 
-The workflows cache Rust dependencies (`Swatinem/rust-cache`, one key per job and platform), Gradle and
-npm. Only master saves caches, and every branch reads them, so branch pushes do not evict them from
-GitHub's 10 GB. The release link (fat LTO) is never cached. `caches.yml` deletes a replaced cache, and a
-branch's caches a day after their last use.
+The workflows cache Rust dependencies and workspace crates (`Swatinem/rust-cache` with
+`cache-workspace-crates: true`, one key per job and platform), Gradle and npm. `tools/ci-mtime.py`
+records tracked file git blob SHAs and mtimes beside each cache so unchanged workspace crates stay
+fresh across checkouts while any changed file rebuilds. Only master (and `candidate/*`) saves caches
+(including `rust-fixtures`, `plugin-fixture`, `dev-music` and `ipod`), and every branch reads them, so
+branch pushes do not evict caches from GitHub's 10 GB. The release link (fat LTO) is never cached.
+`caches.yml` deletes a replaced cache, and a branch's caches a day after their last use.
 
-The test job always builds the whole workspace and runs only the affected crates' tests
-(`tools/affected.py --tests`). A build of only some crates would resolve the dependencies' features
-differently and miss the cache.
+The `rust` job builds and tests every workspace crate except `nori-desktop` and `nori-desktop-ui`,
+which build and test in parallel in the `desktop` job whenever a change reaches `nori-desktop`. Both
+keep their workspace build set fixed so dependency features match the cache master saved, while `rust`
+runs only the affected crates' tests (`tools/affected.py --tests`).
