@@ -296,3 +296,8 @@ description names every issue it settles, one per line (`Closes #12`, `Fixes #34
 only helps), and the squash commit's body is those lines alone, so GitHub links and closes them. A commit
 straight to master that settles an issue ends its subject with `(fixes #34)`. Remove the branch once
 merged.
+
+Every PR lands through GitHub's own squash merge of that PR (`gh pr merge <n> --squash`), a
+contributor's too: GitHub then shows it merged and keeps the contributor as its author. Fixes, a rebase
+or conflict resolution go onto the PR's own branch first (a fork's PR takes pushes from maintainers);
+never rebuild a PR's commit by hand, push it to master yourself, and close the PR afterwards.
