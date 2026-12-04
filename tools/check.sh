@@ -6,11 +6,21 @@ cd "$here/.."
 case "${1:-}" in
   rust) shift; exec python3 "$here/with-resource.py" build cargo nextest run --build-jobs 4 --test-threads 4 "$@" ;;
   # Tests and clippy of the crates this worktree's change reaches (tools/affected.py), against where it
-  # left master; the whole workspace when the change reaches every crate. Builds with --workspace so
-  # dependency features match the warm workspace build instead of recompiling dependencies.
+  # left master; the whole workspace when the change reaches every crate. A change that reaches a crate
+  # built with the desktop's libraries builds with --workspace, so dependency features match the warm
+  # workspace build instead of recompiling dependencies; any other builds only its crates, so it needs
+  # no desktop libraries and the iPod's host is built without the desktop parts.
   changed)
     base=$(git merge-base origin/master HEAD)
-    tests=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | python3 "$here/affected.py" --tests)
+    changes=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } )
+    crates=$(python3 "$here/affected.py" <<< "$changes")
+    if [ -n "$crates" ] && ! grep -qE -- '-p nori-(host|cli|desktop|desktop-ui|sign-in-window|output-cpal)( |$)' <<< "$crates"; then
+      # shellcheck disable=SC2086 # one word per flag
+      python3 "$here/with-resource.py" build cargo nextest run --build-jobs 4 --test-threads 4 --no-tests=pass $crates
+      # shellcheck disable=SC2086
+      exec python3 "$here/with-resource.py" build cargo clippy -j4 $crates --all-targets -- -D warnings
+    fi
+    tests=$(python3 "$here/affected.py" --tests <<< "$changes")
     python3 "$here/with-resource.py" build cargo nextest run --build-jobs 4 --test-threads 4 --workspace --no-tests=pass ${tests:+-E "$tests"}
     exec python3 "$here/with-resource.py" build cargo clippy -j4 --workspace --all-targets -- -D warnings ;;
   clippy) shift; exec python3 "$here/with-resource.py" build cargo clippy -j4 --all-targets "$@" -- -D warnings ;;

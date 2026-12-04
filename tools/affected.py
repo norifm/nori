@@ -17,6 +17,7 @@ EVERYWHERE = ("Cargo.", "vendor/", "wit/", ".cargo/", ".config/", ".github/", "t
 # Read by one crate's build or tests from outside it.
 READ_BY = {
     "android/core/": "nori-android",
+    "android/app/src/main/kotlin/": "nori-android",
     "android/app/src/main/assets/": "nori-settings",
     "android/app/src/main/res/font/": "nori-desktop",
     "docs/brand/": "nori-desktop",

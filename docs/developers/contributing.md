@@ -26,6 +26,9 @@ Before each commit, run the tests and clippy of the crates that your change reac
 tools/check.sh changed
 ```
 
+A change that reaches no desktop crate builds only the crates it reaches, so it needs no desktop
+libraries. A change that reaches one builds the whole workspace.
+
 Before a batch of commits goes to master, or before you mark a pull request ready, run the checks that
 the batch reaches:
 

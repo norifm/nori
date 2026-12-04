@@ -31,10 +31,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
       - run: tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64
       - run: sudo chmod a+rw /dev/kvm
+      # The songs are the seed script's and this ffmpeg build's.
+      - id: ffmpeg
+        run: echo "id=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: .dev/music
-          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
+          key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           NORI_E2E_SERVER: local

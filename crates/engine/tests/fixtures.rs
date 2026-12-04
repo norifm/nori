@@ -27,3 +27,12 @@ fn a_song_published_by_threads_at_once_reads_whole() {
         assert_eq!(reader.join().unwrap(), 0, "reads that found part of the song");
     });
 }
+
+/// Two ffmpeg builds of one release, configured with other encoders, make other songs.
+#[test]
+fn a_song_is_kept_per_ffmpeg_build() {
+    let opus = "ffmpeg version 8.0 Copyright (c) 2000-2025 the FFmpeg developers\nconfiguration: --enable-libopus\nlibavcodec 62.11.100\n";
+    let plain = "ffmpeg version 8.0 Copyright (c) 2000-2025 the FFmpeg developers\nconfiguration: --disable-libopus\nlibavcodec 62.11.100\n";
+    let args = ["-f", "lavfi", "-i", "sine", "-c:a", "libopus"];
+    assert_ne!(common::fixture_key(opus, "opus", &[], None, &args), common::fixture_key(plain, "opus", &[], None, &args));
+}

@@ -38,38 +38,48 @@ jobs:
           }
           case "$BEFORE" in ''|*[!0]*) ;; *) all ;; esac
           [ -n "$BEFORE" ] || all
-          files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename') || all
+          compare=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA") || all
           # The API lists 300 files at most.
-          [ "$(wc -l <<< "$files")" -lt 300 ] || all
+          [ "$(jq '.files | length' <<< "$compare")" -lt 300 ] || all
+          # A renamed file counts at its old path too: what read it there no longer finds it.
+          files=$(jq -r '.files[] | .filename, .previous_filename // empty' <<< "$compare")
           shared='^(crates/|vendor/|wit/|Cargo\.|\.cargo/|\.config/|\.github/|tools/affected\.py)'
-          # Rust's tests and builds also read these: core's native calls, the fonts, licenses, icons, the map,
-          # the web build's compression.
-          read_by_rust='^(android/core/|AGENTS\.md|android/app/src/main/assets/|android/app/src/main/res/font/|docs/brand/|web/compress\.sh)'
+          # Rust's tests and builds also read these: core's native calls and the app's Kotlin (nori-android's
+          # doors), the fonts, licenses, icons, the map, the web build's compression, the scripts that start
+          # a client (crates/testdir/tests/host_peers.rs).
+          read_by_rust='^(android/core/|android/app/src/main/kotlin/|AGENTS\.md|android/app/src/main/assets/|android/app/src/main/res/font/|docs/brand/|web/compress\.sh|tools/[^/]+\.sh$)'
+          # Every path AGENTS.md names exists (crates/testdir/tests/agents_map.rs).
+          moved=$(jq '[.files[] | select(.status == "removed" or .status == "renamed")] | length' <<< "$compare")
           touches() { grep -qE "$1" <<< "$files" && echo true || echo false; }
           # The crates a change reaches; nothing when it is every crate.
           crates=$(tools/affected.py <<< "$files") || all
+          reaches() { [ -z "$crates" ] || grep -qE "(^| )-p $1( |\$)" <<< "$crates"; }
           {
-            echo "rust=$(touches "$shared|$read_by_rust")"
+            if [ "$(touches "$shared|$read_by_rust")" = true ] || [ "$moved" -gt 0 ]; then
+              echo rust=true
+            else
+              echo rust=false
+            fi
             # web/fonts.mjs cuts the shell's fonts from Android's.
-            if [ "$(touches '^(web/|tools/wasm-clang\.sh|android/app/src/main/res/font/)')" = true ] || [ -z "$crates" ] || grep -qE '(^| )nori-web( |$)' <<< "$crates"; then
+            if [ "$(touches '^(web/|tools/(wasm-clang\.sh|with-resource\.py)|android/app/src/main/res/font/)')" = true ] || reaches nori-web; then
               echo web=true
             else
               echo web=false
             fi
             # Gradle runs uniffi-bindgen for the Kotlin bindings; no crate nori-android builds depends on it.
-            if [ "$(touches '^(android/|crates/uniffi-bindgen/|gradle|gradlew|build\.gradle\.kts|settings\.gradle\.kts|tools/(android-startup|app|feature-e2e|smoke|e2e-lib|ui-dump|dev-server)\.sh|tools/(dev-user|lying-proxy)\.py|tools/UiDump\.java)')" = true ] || [ -z "$crates" ] || grep -qE '(^| )nori-android( |$)' <<< "$crates"; then
+            if [ "$(touches '^(android/|crates/uniffi-bindgen/|gradle|gradlew|build\.gradle\.kts|settings\.gradle\.kts|tools/(android-startup|app|feature-e2e|smoke|e2e-lib|ui-dump|dev-server)\.sh|tools/(dev-user|lying-proxy|with-resource)\.py|tools/UiDump\.java)')" = true ] || reaches nori-android; then
               echo android=true
             else
               echo android=false
             fi
-            if [ "$(touches '^(ios/|tools/ipod\.sh|tools/ios-build/)')" = true ] || [ -z "$crates" ] || grep -qE '(^| )nori-ios( |$)' <<< "$crates"; then
+            # The app takes Android's fonts and license texts.
+            if [ "$(touches '^(ios/|tools/ipod\.sh|tools/ios-build/|tools/with-resource\.py|android/app/src/main/res/font/|android/app/src/main/assets/licences/)')" = true ] || reaches nori-ios; then
               echo ipod=true
             else
               echo ipod=false
             fi
-            # The media controls' crate and what it is built from; the host's cover for them and its one-app
-            # lock, and the covers its tests read.
-            if [ "$(touches '^crates/(host|covers)/')" = true ] || [ -z "$crates" ] || grep -qE '(^| )nori-mpris( |$)' <<< "$crates"; then
+            # The media controls and the host the job builds with them.
+            if reaches nori-host; then
               echo windows=true
             else
               echo windows=false
@@ -124,7 +134,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
         run: |
-          files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename') || files=
+          files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[] | .filename, .previous_filename // empty') || files=
           echo "tests=$(tools/affected.py --tests <<< "$files")" >> "$GITHUB_OUTPUT"
       # The whole workspace is built, so the dependencies match the cache master saved (building some
       # crates gives them other features, and rebuilds them); only the affected crates' tests run.
@@ -187,6 +197,7 @@ jobs:
         with:
           key: web
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
+      # A quicker link than the shipping one (fat LTO, one codegen unit), which web.yml builds on master.
       - env:
           CARGO_PROFILE_WEB_LTO: thin
           CARGO_PROFILE_WEB_CODEGEN_UNITS: '16'
@@ -195,6 +206,7 @@ jobs:
         run: |
           cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets -- -D warnings
           cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets --no-default-features -- -D warnings
+  # A debug APK (android-dev); nightly.yml and release.yml build the shipping core (dist).
   android:
     needs: changes
     if: needs.changes.outputs.android == 'true'
@@ -224,6 +236,7 @@ jobs:
           key: ipod-${{ hashFiles('tools/ios-build/**', 'Cargo.lock') }}
           restore-keys: |
             ipod-
+      # Quicker than the shipping build (fat LTO, Swift's -O -wmo), which nightly.yml and release.yml make.
       - env:
           NORI_IOS_IMAGE_BUILT: '1'
           CARGO_PROFILE_DIST_LTO: thin

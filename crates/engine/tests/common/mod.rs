@@ -86,7 +86,7 @@ pub fn ffmpeg() -> bool {
     ffmpeg_version().is_some()
 }
 
-/// The installed ffmpeg's first version line, cached once per process; None when ffmpeg is absent.
+/// The installed ffmpeg's `-version` output, cached once per process; None when ffmpeg is absent.
 fn ffmpeg_version() -> Option<&'static str> {
     static VER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     VER.get_or_init(|| {
@@ -95,7 +95,7 @@ fn ffmpeg_version() -> Option<&'static str> {
             eprintln!("ffmpeg is not installed: skipped");
             return None;
         }
-        Some(String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").to_string())
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
     })
     .as_deref()
 }
@@ -115,19 +115,27 @@ fn fixture_digest(parts: &[&[u8]]) -> String {
     format!("{h1:016x}{h2:016x}")
 }
 
-/// Disk-cached deterministic ffmpeg output under `target/test-fixtures/ffmpeg/`, shared across nextest
-/// processes. `input` is optional raw input bytes written to a temp file passed after `input_args`.
-pub fn ffmpeg_cached(ext: &str, input_args: &[&str], input: Option<&[u8]>, out_args: &[&str]) -> Option<Vec<u8>> {
-    let ver = ffmpeg_version()?;
-    let mut parts: Vec<&[u8]> = vec![ver.as_bytes(), ext.as_bytes()];
-    parts.extend(input_args.iter().map(|s| s.as_bytes()));
+/// The arguments `ffmpeg_cached` gives ffmpeg before the caller's.
+const FFMPEG_ARGS: [&str; 4] = ["-hide_banner", "-loglevel", "error", "-y"];
+
+/// The cache key of what `ffmpeg_cached` makes with the ffmpeg whose `-version` output is `version`: the
+/// whole of it, as the build's configuration and libraries decide the bytes as much as its release does.
+pub fn fixture_key(version: &str, ext: &str, input_args: &[&str], input: Option<&[u8]>, out_args: &[&str]) -> String {
+    let mut parts: Vec<&[u8]> = vec![version.as_bytes(), ext.as_bytes()];
+    parts.extend(FFMPEG_ARGS.iter().chain(input_args).map(|s| s.as_bytes()));
     parts.push(b"--");
     parts.extend(out_args.iter().map(|s| s.as_bytes()));
     if let Some(bytes) = input {
         parts.push(b"--in--");
         parts.push(bytes);
     }
-    let key = fixture_digest(&parts);
+    fixture_digest(&parts)
+}
+
+/// Disk-cached deterministic ffmpeg output under `target/test-fixtures/ffmpeg/`, shared across nextest
+/// processes. `input` is optional raw input bytes written to a temp file passed after `input_args`.
+pub fn ffmpeg_cached(ext: &str, input_args: &[&str], input: Option<&[u8]>, out_args: &[&str]) -> Option<Vec<u8>> {
+    let key = fixture_key(ffmpeg_version()?, ext, input_args, input, out_args);
     let cache_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/ffmpeg");
     let path = if ext.is_empty() { cache_dir.join(&key) } else { cache_dir.join(format!("{key}.{ext}")) };
     if let Ok(bytes) = std::fs::read(&path) {
@@ -137,7 +145,7 @@ pub fn ffmpeg_cached(ext: &str, input_args: &[&str], input: Option<&[u8]>, out_a
     let tmp = nori_testdir::TempDir::new("ffmpeg-cache");
     let out = if ext.is_empty() { tmp.join("out") } else { tmp.join(format!("out.{ext}")) };
     let mut cmd = std::process::Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]).args(input_args);
+    cmd.args(FFMPEG_ARGS).args(input_args);
     if let Some(bytes) = input {
         let raw = tmp.join("in.raw");
         std::fs::write(&raw, bytes).unwrap();

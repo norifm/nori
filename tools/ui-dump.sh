@@ -19,16 +19,20 @@ fi
 [ "${1:-}" != --build ] || exit 0
 dex_sha=$(sha256sum "$out/classes.dex" 2>/dev/null || shasum -a 256 "$out/classes.dex")
 dex_sha=${dex_sha%% *}
+# Named on the device by its digest, so every checkout runs its own dumper; pushed under another name and
+# moved, so a file of that name is whole.
+dex="/data/local/tmp/nori-ui-dump-$dex_sha.dex"
+dump="CLASSPATH=$dex app_process /system/bin dev.nori.tools.UiDump"
 push_dex() {
-  adb push "$out/classes.dex" /data/local/tmp/nori-ui-dump.dex >/dev/null 2>&1
-  adb shell -n "printf '%s' '$dex_sha' > /data/local/tmp/nori-ui-dump.sha" >/dev/null 2>&1
+  adb push "$out/classes.dex" "$dex.$$.part" >/dev/null 2>&1
+  adb shell -n "mv $dex.$$.part $dex" >/dev/null 2>&1
 }
 run_action() {
   local rc=0
-  adb shell -n "[ \"\$(cat /data/local/tmp/nori-ui-dump.sha 2>/dev/null)\" = '$dex_sha' ] || exit 99; exec env CLASSPATH=/data/local/tmp/nori-ui-dump.dex app_process /system/bin dev.nori.tools.UiDump $1" || rc=$?
+  adb shell -n "[ -f $dex ] || exit 99; exec env $dump $1" || rc=$?
   if [ "$rc" -eq 99 ]; then
     push_dex
-    exec adb shell -n "CLASSPATH=/data/local/tmp/nori-ui-dump.dex app_process /system/bin dev.nori.tools.UiDump $1"
+    exec adb shell -n "$dump $1"
   fi
   exit "$rc"
 }
@@ -47,10 +51,10 @@ if [ "${1:-}" = --set-text ]; then
   encoded=$(printf '%s' "${2:-}" | base64 | tr -d '\n')
   run_action "set-text '$encoded'"
 fi
-tree=$(adb exec-out "[ \"\$(cat /data/local/tmp/nori-ui-dump.sha 2>/dev/null)\" = '$dex_sha' ] && CLASSPATH=/data/local/tmp/nori-ui-dump.dex app_process /system/bin dev.nori.tools.UiDump || true")
+tree=$(adb exec-out "[ -f $dex ] && $dump || true")
 if [[ "$tree" != '<?xml'* ]]; then
   push_dex
-  tree=$(adb exec-out 'CLASSPATH=/data/local/tmp/nori-ui-dump.dex app_process /system/bin dev.nori.tools.UiDump')
+  tree=$(adb exec-out "$dump")
 fi
 [[ "$tree" == '<?xml'* ]] || { echo "no accessibility snapshot: $tree" >&2; exit 1; }
 printf '%s\n' "$tree"

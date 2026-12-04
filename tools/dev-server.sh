@@ -29,7 +29,9 @@ common=$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-
 if [ -n "$common" ] && [ "$(basename "$common")" = .git ]; then top=$(dirname "$common"); else top="$(cd "$(dirname "$0")/.." && pwd)"; fi
 root="${NORI_DEV_ROOT:-$top/.dev}"
 music="$root/music"
-mkdir -p "$music"
+# Files being written, outside the library the server scans and on its disk.
+parts="$root/parts"
+mkdir -p "$music" "$parts"
 engine=$(command -v docker || command -v podman || true)
 # Up to four ffmpeg jobs at once; a fifth waits for the oldest (bash 3.2 on macOS has no `wait -n`).
 jobs_pids=()
@@ -48,23 +50,37 @@ wait_jobs() {
   done
   jobs_pids=()
 }
+# ffmpeg's output written beside the library and renamed into it, so a file there is whole, even from a
+# job that outlives a run cut short; a file already there is kept.
+encode() { # encode <file> <ffmpeg options>
+  local f="$1"; shift
+  [ -e "$f" ] && return 0
+  run_job encode_now "$f" "$@"
+}
+encode_now() {
+  local f="$1" name="${1#"$music/"}"; shift
+  local part="$parts/${name//\//%}"
+  ffmpeg -loglevel error -y "$@" "$part" && mv "$part" "$f"
+}
 
-if [ -z "$(ls -A "$music")" ]; then
+seeded=0
+# Marked seeded only once every job has made its file.
+if [ ! -f "$music/.seeded" ]; then
   n=0
   for artist in "Alpha Waves" "Beta Band" "Gamma Ray Trio"; do
     for album in "First Light" "Second Wind"; do
       d="$music/$artist/$album"; mkdir -p "$d"
-      run_job ffmpeg -loglevel error -f lavfi -i "color=c=0x$(printf '%02x%02x%02x' $((n*40%256)) $((n*90%256)) $((n*150%256))):s=600x600" -frames:v 1 "$d/cover.jpg"
+      encode "$d/cover.jpg" -f lavfi -i "color=c=0x$(printf '%02x%02x%02x' $((n*40%256)) $((n*90%256)) $((n*150%256))):s=600x600" -frames:v 1
       for t in 1 2 3 4; do
         n=$((n+1)); ext=mp3; [ $((n%3)) = 0 ] && ext=flac
-        run_job ffmpeg -loglevel error -f lavfi -i "sine=frequency=$((200+n*25)):duration=$((40+n*3))" \
+        encode "$d/0$t - Track $t.$ext" -f lavfi -i "sine=frequency=$((200+n*25)):duration=$((40+n*3))" \
           -metadata title="Track $t of $album" -metadata artist="$artist" -metadata album_artist="$artist" \
-          -metadata album="$album" -metadata track="$t" -metadata date="$((2000+n))" -metadata genre="Test" \
-          "$d/0$t - Track $t.$ext"
+          -metadata album="$album" -metadata track="$t" -metadata date="$((2000+n))" -metadata genre="Test"
       done
     done
   done
   wait_jobs
+  touch "$music/.seeded"; seeded=1
 fi
 
 # Something like music for the e2e checks: a chord that moves, a beat, a little noise - so AutoMix has
@@ -72,18 +88,16 @@ fi
 song() { # song <file> <title> <artist> <album> <track> <seconds> <seed> [codec]
   local f="$1" s="$7" codec=()
   [ -n "${8:-}" ] && codec=(-c:a "$8")
-  [ -s "$f" ] && return 0
-  run_job ffmpeg -loglevel error -f lavfi -i "sine=frequency=$((110+s*7)):duration=$6" -f lavfi -i "sine=frequency=$((330+s*11)):duration=$6" \
+  encode "$f" -f lavfi -i "sine=frequency=$((110+s*7)):duration=$6" -f lavfi -i "sine=frequency=$((330+s*11)):duration=$6" \
     -f lavfi -i "anoisesrc=d=$6:c=pink:a=0.05" \
     -filter_complex "[0][1][2]amix=inputs=3,volume=2,apulsator=hz=2:amount=0.6[a]" -map "[a]" -ac 2 -ar 44100 \
     -metadata title="$2" -metadata artist="$3" -metadata album_artist="$3" -metadata album="$4" \
-    -metadata track="$5" -metadata date="${YEAR:-2024}" -metadata genre="Test" ${codec[@]+"${codec[@]}"} "$f"
+    -metadata track="$5" -metadata date="${YEAR:-2024}" -metadata genre="Test" ${codec[@]+"${codec[@]}"}
 }
-seeded=0
 d="$music/Nori E2E/Long Album"
 if [ ! -f "$d/.done" ]; then
   mkdir -p "$d"
-  run_job ffmpeg -loglevel error -y -f lavfi -i "color=c=0x406080:s=600x600" -frames:v 1 "$d/cover.jpg"
+  encode "$d/cover.jpg" -f lavfi -i "color=c=0x406080:s=600x600" -frames:v 1
   for t in $(seq 1 12); do
     ext=mp3; [ $((t%3)) = 0 ] && ext=flac
     song "$d/$(printf %02d "$t") - Long Track $(printf %02d "$t").$ext" "Long Track $(printf %02d "$t")" "Nori E2E" "Long Album" "$t" $((75 + t*5)) "$t"
@@ -94,7 +108,7 @@ fi
 d="$music/Nori E2E Two/Far Side"
 if [ ! -f "$d/.done" ]; then
   mkdir -p "$d"
-  run_job ffmpeg -loglevel error -y -f lavfi -i "color=c=0x806040:s=600x600" -frames:v 1 "$d/cover.jpg"
+  encode "$d/cover.jpg" -f lavfi -i "color=c=0x806040:s=600x600" -frames:v 1
   song "$d/01 - Far Song One.mp3" "Far Song One" "Nori E2E Two" "Far Side" 1 190 21
   song "$d/02 - Far Song Two.mp3" "Far Song Two" "Nori E2E Two" "Far Side" 2 170 22
   song "$d/03 - Far Song Three.flac" "Far Song Three" "Nori E2E Two" "Far Side" 3 150 23
@@ -104,7 +118,7 @@ fi
 d="$music/Nori Codecs/Lossless"
 if [ ! -f "$d/.done" ]; then
   mkdir -p "$d"
-  run_job ffmpeg -loglevel error -y -f lavfi -i "color=c=0x608040:s=600x600" -frames:v 1 "$d/cover.jpg"
+  encode "$d/cover.jpg" -f lavfi -i "color=c=0x608040:s=600x600" -frames:v 1
   song "$d/01 - Lossless Song.m4a" "Lossless Song" "Nori Codecs" "Lossless" 1 20 31 alac
   wait_jobs
   touch "$d/.done"; seeded=1
@@ -113,7 +127,7 @@ fi
 d="$music/Taylor Swift/Midnights (Deluxe)"
 if [ ! -f "$d/.done" ]; then
   mkdir -p "$d"
-  run_job ffmpeg -loglevel error -y -f lavfi -i "color=c=0x304050:s=600x600" -frames:v 1 "$d/cover.jpg"
+  encode "$d/cover.jpg" -f lavfi -i "color=c=0x304050:s=600x600" -frames:v 1
   YEAR=2022 song "$d/01 - Generated Song.mp3" "Generated Song" "Taylor Swift" "Midnights (Deluxe)" 1 60 41
   wait_jobs
   touch "$d/.done"; seeded=1
@@ -121,7 +135,7 @@ fi
 d="$music/Pale Ink/Paper Sleeve"
 if [ ! -f "$d/.done" ]; then
   mkdir -p "$d"
-  run_job ffmpeg -loglevel error -y -f lavfi -i "color=c=0xf4f1ea:s=600x600" -frames:v 1 "$d/cover.jpg"
+  encode "$d/cover.jpg" -f lavfi -i "color=c=0xf4f1ea:s=600x600" -frames:v 1
   song "$d/01 - Pale Song.mp3" "Pale Song" "Pale Ink" "Paper Sleeve" 1 30 51
   wait_jobs
   touch "$d/.done"; seeded=1
@@ -131,12 +145,13 @@ fi
 for track in 05 06; do
   lyrics="$music/Nori E2E/Long Album/$track - Long Track $track.lrc"
   if [ ! -f "$lyrics" ]; then
-    cat > "$lyrics" <<EOF
+    cat > "$parts/$track.lrc" <<EOF
 [00:01.00]Nori fixture $track line one
 [00:05.00]Nori fixture $track line two
 [00:10.00]Nori fixture $track line three
 [00:15.00]Nori fixture $track line four
 EOF
+    mv "$parts/$track.lrc" "$lyrics"
     seeded=1
   fi
 done

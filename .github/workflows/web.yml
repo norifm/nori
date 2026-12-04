@@ -5,9 +5,13 @@ on:
     paths:
       - web/**
       - crates/**
+      - vendor/**
       - Cargo.toml
       - Cargo.lock
+      - .cargo/**
       - android/app/src/main/res/font/**
+      - tools/wasm-clang.sh
+      - .github/actions/web-toolchain/**
       - .github/workflows/web.yml
   workflow_dispatch:
 concurrency:

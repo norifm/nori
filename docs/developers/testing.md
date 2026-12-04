@@ -27,7 +27,8 @@ Run the tiers that match your change:
 
 On a push, CI runs the jobs that can change. For Rust, `tools/affected.py` picks the changed crates
 and their dependents. Changes to `Cargo.*`, `vendor/`, `wit/`, `.cargo/`, `.config/` or `.github/`
-run all Rust tests.
+run all Rust tests. A removed or renamed file runs the Rust tests too, because a test checks the paths
+that `AGENTS.md` names. A renamed file counts at its old path and its new one.
 
 Android CI runs the Kotlin unit tests and opens the debug APK on an API 36 emulator. The search
 check replaces one visible result set with another. It exercises Compose's list rendering while
@@ -261,6 +262,8 @@ with the user `admin` and the password `admin`.
 - It runs in Docker or Podman. A Navidrome already answering on port 4533 is used as it is.
 - It makes its music with FFmpeg on its first run, in the main checkout's `.dev/`, shared by every
   worktree. `NORI_DEV_ROOT` names another folder.
+- Each file is written in `.dev/parts/` and then moved into the music, so a run that stops early leaves
+  no partial song. The next run makes the missing songs.
 - The emulator reaches it at `http://10.0.2.2:4533`.
 
 It seeds these fixtures:
