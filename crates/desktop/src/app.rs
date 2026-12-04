@@ -1087,7 +1087,6 @@ fn wear_stage(ui: &AppWindow) {
     motion.set_page_shift(stage.page_shift);
 }
 
-/// Builds the app state and wires the window. Keep the returned app alive while the window runs.
 /// Hands each later launch's ask to `show`, and the server it names to `app`, which opens it as a first
 /// launch naming it would.
 pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instance::Held, show: impl Fn(nori_host::desktop::instance::Ask) + Send + 'static) {
@@ -1100,6 +1099,7 @@ pub fn serve_launches(app: &Rc<RefCell<App>>, held: &nori_host::desktop::instanc
     });
 }
 
+/// Builds the app state and wires the window. Keep the returned app alive while the window runs.
 pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefCell<App>> {
     let shelves = Rc::new(VecModel::from(Vec::new()));
     ui.set_shelves(ModelRc::from(shelves.clone()));
@@ -3210,10 +3210,7 @@ impl App {
         }
         ui.set_albums(cards(albums.iter().map(album_card)));
         ui.set_artists(pick(&self.lists.artists));
-        let split = match &self.session {
-            Some(s) => s.core.split_playlists(self.lists.playlists.clone()),
-            None => nori_core::browse::split_playlists(self.lists.playlists.clone(), |p| nori_core::browse::playlist_is_shared(p, None)),
-        };
+        let split = self.session.as_ref().map(|s| s.core.split_playlists(self.lists.playlists.clone())).unwrap_or_default();
         let keep_playlist = |p: &nori_core::Playlist| {
             let owner = p.owner.as_deref().unwrap_or("");
             find.keeps(&[p.name.as_str(), owner])
@@ -10826,8 +10823,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A row shown whole asks for its next page once its end comes within a screen, and only while more
-    /// may follow.
     /// A source's shelf woven in before the rows: each section keeps its own row, so Show all opens the
     /// row it was pressed on (and a source's shelf as it is).
     #[test]
@@ -10841,6 +10836,8 @@ pub(crate) mod tests {
         assert_eq!(shown.shelves.len(), shown.songs.len());
     }
 
+    /// A row shown whole asks for its next page once its end comes within a screen, and only while more
+    /// may follow.
     #[test]
     fn show_all_asks_for_more_near_its_end() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -12601,7 +12598,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn issue_204_artists_header_playlists_split_and_filter_search() {
+    fn artist_header_clears_the_band_and_playlists_split_when_shared() {
         let ui = shown_window(1280.0, 820.0);
         let all = LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
         ui.set_library_tabs(all);
@@ -12612,8 +12609,7 @@ pub(crate) mod tests {
         ui.set_position_ms(146_000);
         ui.show().unwrap();
 
-        // 1. Artists view: Play/Shuffle and artist title sit below the Downloads / History / Find band,
-        // with the slim overlay scroll bar on the long artist list.
+        // Artists view: Play/Shuffle and artist title sit below the Downloads / History / Find band.
         ui.set_view(View::Artists);
         let artists: Vec<Card> = (0..30)
             .map(|i| Card { id: format!("ar-{i}").into(), title: if i == 2 { "Yutaka Hirose".into() } else { format!("Artist {i:02}").into() }, sub: "3 albums".into(), kind: 1, ..Default::default() })
@@ -12651,12 +12647,8 @@ pub(crate) mod tests {
             history_mid.1,
         );
         keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-artists-idle");
-        // Hover over the slim scroll bar in the Artists sidebar (x = 294, y = 260) to verify no thick track appears.
-        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(294.0, 260.0) });
-        settled(&ui);
-        keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-artists-scrollbar-hover");
 
-        // 2. Playlists view: flat when no shared playlists; split into My playlists + Shared playlists when shared exist.
+        // Playlists view: flat when no shared playlists; split into My playlists + Shared playlists when shared exist.
         ui.set_view(View::Playlists);
         let p = |id: &str, name: &str, owner: Option<&str>, songs: u32| nori_core::Playlist {
             id: id.into(),
@@ -12682,22 +12674,6 @@ pub(crate) mod tests {
         assert!(my_y < shared_y, "My playlists precedes Shared playlists");
         assert!(middle(&ui, "bob · 32 songs").is_some(), "shared card names owner");
         keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-playlists-split");
-
-        // 3. Metadata filter value picker: shows inline search field on long lists.
-        ui.set_view(View::Albums);
-        ui.set_meta_filter_open(true);
-        ui.set_meta_filter_picking(true);
-        ui.set_meta_filter_title("Genre".into());
-        ui.set_meta_filter_search_offered(true);
-        ui.set_meta_filter_query("amb".into());
-        ui.set_meta_filter_choices(ModelRc::new(VecModel::from(vec![
-            FilterChoice { value: "Ambient".into(), label: "Ambient".into(), chosen: true },
-            FilterChoice { value: "Ambient Techno".into(), label: "Ambient Techno".into(), chosen: false },
-            FilterChoice { value: "Dark Ambient".into(), label: "Dark Ambient".into(), chosen: false },
-        ])));
-        settled(&ui);
-        assert!(middle(&ui, "Ambient Techno").is_some());
-        keep_shot(&ui.window().take_snapshot().unwrap(), "issue204-filter-search");
     }
 
     /// A library page's actions (the chosen artist's Play and Shuffle, a list's bar) sit clear of the

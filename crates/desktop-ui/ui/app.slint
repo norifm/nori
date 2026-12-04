@@ -2641,8 +2641,6 @@ export global Scroll {
     in property <int> asked;
 }
 
-// A page's scroll that Back returns to: it starts at `Scroll.want` once its content reaches that far (pages
-// fill in after they open) or the user scrolls it, and keeps `Scroll.at`. Off (`remember`), it is a plain one.
 // A quiet overlay scroll bar for scrollable lists: no track background on hover or drag, only a thin
 // rounded pill thumb inside a comfortable invisible grab target.
 component SlimScrollBar inherits Rectangle {
@@ -2706,6 +2704,8 @@ component SlimScrollBar inherits Rectangle {
     }
 }
 
+// A page's scroll that Back returns to: it starts at `Scroll.want` once its content reaches that far (pages
+// fill in after they open) or the user scrolls it, and keeps `Scroll.at`. Off (`remember`), it is a plain one.
 component Remembered inherits Flickable {
     // Up and down only: a long title or row is cut to the page, never scrolled sideways.
     content-width: self.width;
@@ -2996,6 +2996,32 @@ component SectionTitle inherits Rectangle {
     if root.more: TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// A titled section of the Playlists page split into the account's own and shared playlists.
+component PlaylistSection inherits VerticalLayout {
+    in property <string> title;
+    in property <[Card]> cards;
+    in property <int> rev;
+    pure callback art(string, int, int) -> image;
+    callback open(Card);
+    callback play(Card);
+    spacing: 12px;
+    SectionTitle {
+        text: root.title;
+    }
+    Grid {
+        height: self.content-height;
+        pad: 0;
+        bottom: 0;
+        interactive: false;
+        remember: false;
+        cards: root.cards;
+        rev: root.rev;
+        art(a, s, r) => { return root.art(a, s, r); }
+        open(c) => { root.open(c); }
+        play(c) => { root.play(c); }
     }
 }
 
@@ -11026,45 +11052,25 @@ export component AppWindow inherits Window {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                             }
-                            if root.playlists.length > 0: VerticalLayout {
+                            if root.playlists.length > 0: PlaylistSection {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
-                                spacing: 12px;
-                                SectionTitle {
-                                    text: L10n.t("My playlists");
-                                }
-                                Grid {
-                                    height: self.content-height;
-                                    pad: 0;
-                                    bottom: 0;
-                                    interactive: false;
-                                    remember: false;
-                                    cards: root.playlists;
-                                    rev: root.covers-rev;
-                                    art(a, s, r) => { return root.art(a, s, r); }
-                                    open(c) => { root.open-playlist(c); }
-                                    play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
-                                }
+                                title: L10n.t("My playlists");
+                                cards: root.playlists;
+                                rev: root.covers-rev;
+                                art(a, s, r) => { return root.art(a, s, r); }
+                                open(c) => { root.open-playlist(c); }
+                                play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
                             }
-                            VerticalLayout {
+                            PlaylistSection {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
-                                spacing: 12px;
-                                SectionTitle {
-                                    text: L10n.t("Shared playlists");
-                                }
-                                Grid {
-                                    height: self.content-height;
-                                    pad: 0;
-                                    bottom: 0;
-                                    interactive: false;
-                                    remember: false;
-                                    cards: root.shared-playlists;
-                                    rev: root.covers-rev;
-                                    art(a, s, r) => { return root.art(a, s, r); }
-                                    open(c) => { root.open-playlist(c); }
-                                    play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
-                                }
+                                title: L10n.t("Shared playlists");
+                                cards: root.shared-playlists;
+                                rev: root.covers-rev;
+                                art(a, s, r) => { return root.art(a, s, r); }
+                                open(c) => { root.open-playlist(c); }
+                                play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
                             }
                         }
                     }
