@@ -3245,56 +3245,23 @@ fn a_plugin_says_what_it_is_before_it_is_installed() {
     nori_plugins::testing::marks_released(&dir.join("plugins"));
 }
 
-/// Enter installs only from a sheet drawn with its end showing: an Enter that came before its first draw
-/// does nothing, and on a terminal too small for the whole sheet, Enter first shows its last lines.
+/// A sheet taller than the terminal scrolls with j, and Enter goes ahead from wherever it shows.
 #[test]
-fn a_plugin_sheet_shows_every_line_before_enter_installs() {
-    let dir = nori_testdir::TempDir::new("cli-plugin-preview-small");
-    let plugins = nori_plugins::open(dir.join("plugins"), nori_core::settings_store::Settings::new(), std::sync::Arc::new(Heard::default()));
-    let preview = plugins.preview_file(nori_plugins::testing::fixture("").to_string_lossy().into_owned(), "en".into()).unwrap();
-    let mut a = plugins_app(Vec::new(), vec![official()], Default::default());
-    a.handle(Msg::Preview(Ok(preview)));
-    key(&mut a, KeyCode::Enter);
-    assert!(a.cmds.is_empty(), "installed before the sheet was drawn");
-    let s = draw(&mut a, 60, 16);
-    assert!(s.contains("enter shows the rest") && !s.contains("It turns on once installed."), "{s}");
-    key(&mut a, KeyCode::Enter);
-    assert!(a.cmds.is_empty(), "installed before the sheet was read");
-    let s = draw(&mut a, 60, 16);
-    assert!(s.contains("enter install · esc cancel") && s.contains("It turns on once installed."), "{s}");
-    key(&mut a, KeyCode::Enter);
-    assert!(matches!(a.cmds.pop(), Some(Cmd::Plugin(crate::app::PluginCmd::InstallPreview(_)))));
-    drop(plugins);
-    nori_plugins::testing::marks_released(&dir.join("plugins"));
-}
-
-/// Enter goes ahead only once every row of a sheet was on screen: on a terminal far shorter than the sheet,
-/// it shows the rows not drawn yet, those in the middle too, before it confirms.
-#[test]
-fn enter_confirms_only_once_every_row_of_a_sheet_was_drawn() {
+fn a_tall_sheet_scrolls_and_enter_confirms_at_once() {
     use crate::app::PluginCmd;
     let lines: Vec<String> = (0..12).map(|n| format!("line {n}")).collect();
     let mut a = plugins_app(Vec::new(), vec![official()], Default::default());
-    a.overlay = Some(Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title: "Allow?".into(), lines: lines.clone(), yes: "Allow".into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))) });
-    let mut drawn = String::new();
-    for _ in 0..lines.len() {
-        drawn += &draw(&mut a, 60, 12);
-        key(&mut a, KeyCode::Enter);
-        if !a.cmds.is_empty() {
-            break;
-        }
+    a.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: "Allow?".into(), lines, yes: "Allow".into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))) });
+    let s = draw(&mut a, 60, 12);
+    assert!(s.contains("line 0 ") && !s.contains("line 11 ") && s.contains("enter allow · esc cancel"), "{s}");
+    for _ in 0..24 {
+        key(&mut a, KeyCode::Char('j'));
     }
+    let s = draw(&mut a, 60, 12);
+    assert!(s.contains("line 11 ") && !s.contains("line 0 "), "{s}");
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.pop(), Some(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))));
-    let unseen: Vec<&String> = lines.iter().filter(|l| !drawn.contains(&format!("{l} "))).collect();
-    assert!(unseen.is_empty(), "confirmed with {unseen:?} never drawn");
-
-    // Too narrow for any text: nothing is drawn, so nothing confirms.
-    a.overlay = Some(Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title: "Allow?".into(), lines: lines.clone(), yes: "Allow".into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))) });
-    for _ in 0..lines.len() * 2 {
-        draw(&mut a, 4, 40);
-        key(&mut a, KeyCode::Enter);
-    }
-    assert!(a.cmds.is_empty(), "confirmed what was never drawn");
 }
 
 /// A plugin's action comes after nori's own in a song's menu, and runs on that song.

@@ -893,27 +893,6 @@ fn stats(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     put(f, Paragraph::new(lines).scroll((st.sel.at as u16, 0)), body);
 }
 
-/// `text` in rows `w` wide: broken between words, and a word wider than a row where the row ends.
-fn rows_of(text: &str, w: usize) -> Vec<String> {
-    if text.is_empty() {
-        return vec![String::new()];
-    }
-    crate::text::wrapped(text, w)
-        .into_iter()
-        .flat_map(|line| {
-            let mut rows = vec![String::new()];
-            for c in line.chars() {
-                let row = rows.last_mut().expect("one at least");
-                if !row.is_empty() && row.width() + c.width().unwrap_or(0) > w {
-                    rows.push(String::new());
-                }
-                rows.last_mut().expect("one at least").push(c);
-            }
-            rows
-        })
-        .collect()
-}
-
 /// `words` in lines at most `w` wide, broken between words.
 fn wrapped(words: &str, w: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -3066,11 +3045,11 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let shown = if *secret { "•".repeat(typed.chars().count()) } else { typed.clone() };
             put(f, Paragraph::new(format!(" {shown}▏")), inner);
         }
-        Overlay::Confirm { title, lines: said, yes, link, scroll, seen, .. } => {
+        Overlay::Confirm { title, lines: said, yes, link, scroll, .. } => {
             let w = 64.min(area.width);
             let iw = w.saturating_sub(4).max(1) as usize;
             let mut lines = Vec::new();
-            let mut add = |text: &str, style: Style| lines.extend(rows_of(text, iw).into_iter().map(|row| Line::from(Span::styled(row, style))));
+            let mut add = |text: &str, style: Style| lines.extend(text.split('\n').flat_map(|l| wrap(l, iw)).map(|row| Line::from(Span::styled(row, style))));
             for (i, l) in said.iter().enumerate() {
                 add(l, if i == 0 { Style::default().fg(t.ink) } else { t.dim() });
                 add("", t.dim());
@@ -3085,16 +3064,11 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
             // The keys stay on its last row; the text above scrolls when it is taller than the room.
             let room = inner.height.saturating_sub(1) as usize;
-            // As far as a paragraph scrolls: rows past it are never drawn, so never confirmed.
+            // As far as a paragraph scrolls.
             *scroll = (*scroll).min(rows.saturating_sub(room)).min(u16::MAX as usize);
             let text = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), height: room as u16, ..inner };
-            // Rows wrapped wider than the room drawn are not seen.
-            if text.width as usize == iw {
-                seen.drawn(iw, rows, *scroll..(*scroll + room).min(rows));
-            }
-            let keys = if seen.unseen().is_some() { crate::text::confirm_rest_keys().to_string() } else { crate::text::confirm_keys(yes) };
             put(f, Paragraph::new(lines).scroll((*scroll as u16, 0)), text);
-            put(f, Paragraph::new(Span::styled(keys, t.dim())), Rect { y: text.y + text.height, height: 1, ..text });
+            put(f, Paragraph::new(Span::styled(crate::text::confirm_keys(yes), t.dim())), Rect { y: text.y + text.height, height: 1, ..text });
         }
     }
 }

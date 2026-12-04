@@ -1242,7 +1242,7 @@ fn preview_sheet(p: nori_plugins::PluginPreview, turns_on: bool, repos: &[nori_p
     lines.extend(p.repo.as_deref().map(|url| crate::text::from_repo(url, repos)));
     lines.extend(p.key.is_none().then(|| crate::text::unsigned().to_string()));
     lines.extend(turns_on.then(|| crate::text::installed_on().to_string()));
-    Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title: crate::text::install_version(&c.name, &c.version), lines, yes: crate::text::install().into(), cmd: Box::new(Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p)))) }
+    Overlay::Confirm { scroll: 0, link: None, title: crate::text::install_version(&c.name, &c.version), lines, yes: crate::text::install().into(), cmd: Box::new(Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p)))) }
 }
 
 /// What the enabled plugins add to the screens, as last read.
@@ -1465,33 +1465,6 @@ impl QueueRow {
     }
 }
 
-/// Which rows of a sheet's text were drawn, as wrapped to the width they were drawn at.
-#[derive(Default)]
-pub struct Seen {
-    /// The width its rows were wrapped to; None before its first draw.
-    width: Option<usize>,
-    rows: Vec<bool>,
-}
-
-impl Seen {
-    /// Rows `shown` of `count`, wrapped to `width`, were drawn. At another width the rows are others, none
-    /// of them seen yet.
-    pub fn drawn(&mut self, width: usize, count: usize, shown: std::ops::Range<usize>) {
-        if self.width != Some(width) || self.rows.len() != count {
-            *self = Seen { width: Some(width), rows: vec![false; count] };
-        }
-        self.rows[shown].fill(true);
-    }
-
-    /// The first row never drawn (the first of all before its first draw); None once every one was.
-    pub fn unseen(&self) -> Option<usize> {
-        match self.width {
-            None => Some(0),
-            Some(_) => self.rows.iter().position(|seen| !seen),
-        }
-    }
-}
-
 /// A popup over the screen.
 pub enum Overlay {
     Help { scroll: usize },
@@ -1500,9 +1473,8 @@ pub enum Overlay {
     /// A text field whose text goes to `target`.
     Input { title: String, text: String, secret: bool, target: Target },
     /// A question before `cmd` is carried out: what it is about, and the word for going ahead.
-    /// `scroll`: the rows of its text scrolled past. Enter confirms only once every row was `seen`: before,
-    /// it shows the first not drawn yet.
-    Confirm { title: String, lines: Vec<String>, yes: String, cmd: Box<Cmd>, link: Option<String>, scroll: usize, seen: Seen },
+    /// `scroll`: the rows of its text scrolled past.
+    Confirm { title: String, lines: Vec<String>, yes: String, cmd: Box<Cmd>, link: Option<String>, scroll: usize },
     /// What the selection's menu offers, the song's less used actions `folded` under More until it opens.
     Menu { title: String, item: Box<Item>, lines: Vec<crate::menu::MenuLine>, folded: Vec<crate::menu::MenuLine>, sel: Sel },
     /// A new playlist's name, for `songs`.
@@ -2584,7 +2556,7 @@ impl App {
             }
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);
-                self.overlay = Some(Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads) });
+                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads) });
             }
             // The runner read the devices into `devices`, and the settings in effect.
             Msg::Remote | Msg::Overridden => {}
@@ -3457,7 +3429,7 @@ impl App {
         let title = crate::text::remove_asked(&named);
         let lines = vec![tr("What nori keeps for it on this computer goes with it.").into()];
         let emptied = groups.into_iter().map(|g| g.id).collect();
-        Some(Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title, lines, yes: tr("Remove").into(), cmd: Box::new(Cmd::PlaceProfile { id, to, emptied }) })
+        Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: tr("Remove").into(), cmd: Box::new(Cmd::PlaceProfile { id, to, emptied }) })
     }
 
     /// Saved profile `id`'s form, as Android's Edit opens it: the fields its provider asks, saved over it
@@ -3861,9 +3833,9 @@ impl App {
                 _ => self.overlay = None,
             },
             Overlay::Picker { options, sel, target, .. } => {
+                let visible_len = picker_visible_options(options, target).len();
                 if let Target::FilterValue { query, searching, .. } = target {
                     if *searching {
-                        let visible_len = picker_visible_options(options, &Target::FilterValue { albums: false, field: FilterField::Genre, query: query.clone(), searching: true }).len();
                         match k.code {
                             KeyCode::Esc => {
                                 if !query.is_empty() {
@@ -4140,19 +4112,15 @@ impl App {
                 KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
                 _ => {}
             },
-            Overlay::Confirm { cmd, link, scroll, seen, .. } => match k.code {
+            Overlay::Confirm { cmd, link, scroll, .. } => match k.code {
                 KeyCode::Char('o') if k.modifiers.is_empty() && link.is_some() => self.cmds.extend(link.clone().map(Cmd::OpenSignInLink)),
                 KeyCode::Char('l') if k.modifiers.is_empty() && link.is_some() => self.cmds.extend(link.clone().map(Cmd::CopyLink)),
                 KeyCode::Down | KeyCode::Char('j') => *scroll += 1,
                 KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-                // Drawn next from the first row not seen yet.
-                KeyCode::Enter => match seen.unseen() {
-                    Some(row) => *scroll = row,
-                    None => {
-                        self.cmds.push((**cmd).clone());
-                        self.overlay = None;
-                    }
-                },
+                KeyCode::Enter => {
+                    self.cmds.push((**cmd).clone());
+                    self.overlay = None;
+                }
                 KeyCode::Esc => self.overlay = None,
                 _ => self.dirty = false,
             },
@@ -4687,9 +4655,7 @@ impl App {
                 View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres => {
                     let len = self.library_lines().len();
                     let step = if down { 1 } else { -1 };
-                    let mut guard = 0;
-                    while matches!(self.library_line(), Some(LibLine::Gap | LibLine::PlaylistSection(_))) && guard < 4 {
-                        guard += 1;
+                    while matches!(self.library_line(), Some(LibLine::Gap | LibLine::PlaylistSection(_))) {
                         if let Some((sel, _)) = self.list() {
                             let before = sel.at;
                             sel.by(step, len);
@@ -5586,7 +5552,7 @@ impl App {
     fn forget_asked(&mut self, i: usize) {
         let Some(d) = self.devices.paired.get(i) else { return };
         let lines = vec![crate::text::forget_how().into()];
-        self.overlay = Some(Overlay::Confirm { scroll: 0, seen: Default::default(), link: None, title: crate::text::forget_title(&d.name), lines, yes: crate::text::forget().into(), cmd: Box::new(Cmd::Forget(d.id.clone())) });
+        self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: crate::text::forget_title(&d.name), lines, yes: crate::text::forget().into(), cmd: Box::new(Cmd::Forget(d.id.clone())) });
     }
 
     /// The account sheet's code step: a new code asked for, to be shown and checked.

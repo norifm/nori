@@ -568,11 +568,6 @@ pub fn confirm_keys(yes: &str) -> String {
     tr("enter {value} · esc cancel").replace("{value}", &(yes.to_lowercase()).to_string())
 }
 
-/// The keys of a sheet whose text goes on below what shows.
-pub fn confirm_rest_keys() -> &'static str {
-    tr("enter shows the rest · esc cancel")
-}
-
 pub fn remove() -> &'static str {
     tr("Remove")
 }
@@ -935,7 +930,7 @@ pub fn scrobbler_field(profile: String, form: Box<nori_core::scrobblers::Scrobbl
 /// The page to allow nori on for a `kind` account, then Done runs `cmd`, which signs in.
 pub fn scrobbler_allow(kind: nori_core::settings::ScrobblerKind, page: &str, cmd: Box<crate::app::Cmd>) -> crate::app::Overlay {
     let lines = vec![tr("Allow nori on {value} in your browser, then press enter.").replace("{value}", scrobbler(kind))];
-    crate::app::Overlay::Confirm { scroll: 0, seen: Default::default(), title: tr("Sign in on {value}").replace("{value}", scrobbler(kind)), lines, yes: tr("Done").into(), cmd, link: Some(page.into()) }
+    crate::app::Overlay::Confirm { scroll: 0, title: tr("Sign in on {value}").replace("{value}", scrobbler(kind)), lines, yes: tr("Done").into(), cmd, link: Some(page.into()) }
 }
 
 /// Why a scrobbling service gave no page to allow nori on.
