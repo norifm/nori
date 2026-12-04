@@ -9,7 +9,7 @@
 #   tools/release.sh --abi arm64-v8a    the phones' APK alone
 #   tools/release.sh --jni-libs DIR     the APK around a core already built, DIR/<abi>/ (the release workflow)
 #   tools/release.sh --no-test          skip cargo test first
-#   tools/release.sh --check-notes      only check CHANGELOG.md has this version's section (a beta needs none)
+#   tools/release.sh --check-notes      only check this version's CHANGELOG.md section and Flatpak files (a beta needs neither)
 #   tools/release.sh --no-hosts        build no desktop and CLI packages (those built already still go)
 #   tools/release.sh --allow-untested-macos  acknowledge skipped Mac execution checks on Linux
 #   tools/release.sh --docker-macos     build Mac packages in Docker even on a Mac
@@ -117,11 +117,15 @@ PY
 }
 is_beta() { [[ "$1" == *-beta.* ]]; }
 VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]?)?$'
-# A release's notes are its CHANGELOG section; a beta's are written from the commits.
+# A release's notes are its CHANGELOG section; a beta's are written from the commits. A release is what
+# Flathub builds, so its metainfo and offline crate list match CHANGELOG.md and Cargo.lock.
 notes_ready() {
-  is_beta "$1" || ./tools/changelog.py --notes "$1" >/dev/null ||
+  is_beta "$1" && return
+  ./tools/changelog.py --notes "$1" >/dev/null ||
     die "CHANGELOG.md has no section for $1.
 write one, or generate it:  tools/changelog.py --update && tools/changelog.py --release $1"
+  python3 tools/flatpak.py --check-metainfo --check-sources >/dev/null ||
+    die "the Flatpak files are out of date: python3 tools/flatpak.py --sync-metainfo --generate-sources, and commit"
 }
 if [ "$CHECK_NOTES" = 1 ]; then
   notes_ready "$(code_version)"
