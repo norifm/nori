@@ -42,8 +42,9 @@ jobs:
           # The API lists 300 files at most.
           [ "$(wc -l <<< "$files")" -lt 300 ] || all
           shared='^(crates/|vendor/|wit/|Cargo\.|\.cargo/|\.config/|\.github/|tools/affected\.py)'
-          # Rust's tests and builds also read these: core's native calls, the fonts, licenses, icons, the map.
-          read_by_rust='^(android/core/|AGENTS\.md|android/app/src/main/assets/|android/app/src/main/res/font/|docs/brand/)'
+          # Rust's tests and builds also read these: core's native calls, the fonts, licenses, icons, the map,
+          # the web build's compression.
+          read_by_rust='^(android/core/|AGENTS\.md|android/app/src/main/assets/|android/app/src/main/res/font/|docs/brand/|web/compress\.sh)'
           touches() { grep -qE "$1" <<< "$files" && echo true || echo false; }
           # The crates a change reaches; nothing when it is every crate.
           crates=$(tools/affected.py <<< "$files") || all

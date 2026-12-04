@@ -79,9 +79,7 @@ build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm | python3 -c 'import hash
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
 echo "build $build"
-# Every file beside its brotli and gzip twins, for a server to send as they are.
-find "$dist" -type f ! -name '*.woff2' ! -name '*.br' ! -name '*.gz' -print0 |
-  xargs -0 -r -P4 -I{} sh -c 'f="$1"; [ "$f.br" -nt "$f" ] || brotli -q 11 -f -k "$f"; [ "$f.gz" -nt "$f" ] || gzip -9 -f -k "$f"' _ {}
+"$here/compress.sh" "$dist"
 size "core.wasm" "$dist/pkg/core.wasm"
 size "core.js (glue)" "$dist/pkg/core.js"
 size "player.wasm" "$dist/pkg/player.wasm"
