@@ -51,22 +51,42 @@ impl Dither {
     /// `y` (full scale 1.0) as a dithered 16-bit sample.
     #[inline(always)]
     pub fn to_i16(&mut self, ch: usize, y: f64) -> i16 {
-        quantize_reg(&mut self.rng[ch % CHANNELS], y * 32768.0)
+        self.quantize(ch, y, false)
     }
 
     /// [`Dither::to_i16`] where every channel of the frame is the same signal (mono): all channels
     /// reuse channel 0's noise so they stay identical.
     #[inline(always)]
     pub fn to_i16_linked(&mut self, ch: usize, y: f64) -> i16 {
+        self.quantize(ch, y, true)
+    }
+
+    /// Branch-free (whether a sample is on the grid is as random as the music): the generator moves
+    /// on, and `last` changes, only off the grid.
+    #[inline(always)]
+    fn quantize(&mut self, ch: usize, y: f64, linked: bool) -> i16 {
         let want = y * 32768.0;
         let off_grid = want.round() != want;
-        if ch == 0 {
-            let r = &mut self.rng[0];
+        if !(linked && ch > 0) {
+            let r = &mut self.rng[ch % CHANNELS];
             let x = xorshift(*r);
             *r = select_unpredictable(off_grid, x, *r);
             self.last = select_unpredictable(off_grid, noise(x), self.last);
         }
         to_sample(want + select_unpredictable(off_grid, self.last, 0.0))
+    }
+
+    /// `last` after a stereo block of `wants` (full scale 32768): the noise of its last sample off the
+    /// grid, in the order they are heard. A generator moves only off the grid, so that noise is its own.
+    fn keep_last(&mut self, wants: impl DoubleEndedIterator<Item = [f64; 2]>) {
+        for [l, r] in wants.rev() {
+            for (want, ch) in [(r, 1), (l, 0)] {
+                if want.round() != want {
+                    self.last = noise(self.rng[ch]);
+                    return;
+                }
+            }
+        }
     }
 
     /// Dithers stereo pairs in full scale 1.0 to interleaved 16-bit samples, keeping both generators
@@ -83,6 +103,7 @@ impl Dither {
             }
         }
         (self.rng[0], self.rng[1]) = (r0, r1);
+        self.keep_last(pairs.iter().map(|&[l, r]| [l * 32768.0, r * 32768.0]));
     }
 
     /// Scales and dithers stereo 16-bit samples directly by `gain` without intermediate float buffers.
@@ -98,11 +119,11 @@ impl Dither {
             }
         }
         (self.rng[0], self.rng[1]) = (r0, r1);
+        self.keep_last(input.iter().map(|&[l, r]| [load(l) as f64 * gain, load(r) as f64 * gain]));
     }
 }
 
-/// Branch-free (whether a sample is on the grid is as random as the music): the generator moves
-/// on only off the grid.
+/// [`Dither::quantize`] with the generator in a register and no `last` (the block keeps it after).
 #[inline(always)]
 fn quantize_reg(r: &mut u32, want: f64) -> i16 {
     let off_grid = want.round() != want;

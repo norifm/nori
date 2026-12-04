@@ -1753,6 +1753,25 @@ mod tests {
         assert_eq!(y, [0; 4]);
     }
 
+    /// Mono reuses the noise the last off-grid sample took, also when the samples before it were stereo:
+    /// here a 0.5 step on the right, then a fade into mono whose first frame is on the grid on the left.
+    #[test]
+    fn mono_fade_reuses_the_stereo_noise() {
+        let mut eq = Equalizer::new(48000, 2);
+        for _ in 0..2 {
+            eq.configure_output(0.0, false, 0.0, 120.0, 0.0);
+            let mut y = [0u8; 6];
+            eq.process_bytes(&pcm(&[0, 1, 5]), &mut y, false, 0.5);
+            assert_eq!(y.to_vec(), pcm(&[0, 0, 5]), "-0.51 of noise on the right; the odd sample passes");
+            eq.configure_output(1.0, true, 0.0, 120.0, 0.0);
+            let mut y = [0u8; 4];
+            eq.process_bytes(&pcm(&[0, 1]), &mut y, false, 1.0);
+            // The fade's first frame keeps the right at 0.99999686 LSB, plus the right's last noise.
+            assert_eq!(y.to_vec(), pcm(&[0, 0]));
+            eq.reset();
+        }
+    }
+
     #[test]
     fn flat_16_bit_chain_is_bit_exact() {
         let mut eq = Equalizer::new(48000, 2);
