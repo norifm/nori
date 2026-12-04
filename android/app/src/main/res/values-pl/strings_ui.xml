@@ -463,6 +463,14 @@
     <string name="new_group">Nowa grupa</string>
     <string name="add_member">Dodaj profil</string>
     <string name="remove_from_group">Usuń z grupy</string>
+    <string name="move_to_group">Przenieś do grupy</string>
+    <string name="no_group">Bez grupy</string>
+    <string name="choose_picture">Wybierz obraz</string>
+    <string name="remove_picture">Usuń obraz</string>
+    <string name="profile_icon_own">Twój obraz</string>
+    <string name="picture_too_large">Ten obraz jest za duży</string>
+    <string name="picture_unreadable">nori nie może odczytać tego obrazu</string>
+    <string name="picture_not_kept">Nie udało się zapisać obrazu</string>
     <string name="group_empty">Jeszcze bez profili</string>
     <string name="source_sign_in">Zaloguj się do nowego źródła</string>
     <string name="source_earlier">Przesuń w górę</string>

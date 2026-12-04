@@ -562,6 +562,20 @@ pub fn remove() -> &'static str {
     tr("Remove")
 }
 
+/// Why a picture picked for a profile's mark wasn't taken.
+pub fn picture_error(e: nori_covers::PictureError) -> &'static str {
+    match e {
+        nori_covers::PictureError::TooLarge => tr("That picture is too large"),
+        nori_covers::PictureError::Unreadable => tr("nori can't read that picture"),
+        nori_covers::PictureError::NotKept => tr("The picture couldn't be saved"),
+    }
+}
+
+/// A change to the saved profiles that couldn't be written: nothing changed.
+pub fn profiles_unsaved() -> &'static str {
+    tr("Could not save the profiles.")
+}
+
 /// Asks before removing `name`: a plugin, a repo, a profile or a group.
 pub fn remove_asked(name: &str) -> String {
     tr("Remove {name}?").replace("{name}", name)
@@ -573,6 +587,7 @@ pub fn remove_asked(name: &str) -> String {
 pub fn profile_icon_name(icon: nori_core::settings::ProfileIcon, provider: &str, picture: bool, letter: &str) -> String {
     use nori_core::settings::ProfileIcon;
     match icon {
+        ProfileIcon::Picture => tr("Your picture").into(),
         ProfileIcon::Letter if picture => tr("Picture").into(),
         ProfileIcon::Letter => format!("{} · {letter}", tr("Letter")),
         ProfileIcon::Provider => provider.into(),
@@ -1428,7 +1443,7 @@ pub mod hints {
     pub const PLUGIN_BROWSER: Hints = &[("enter", "open"), ("/", "search"), ("← →", "repo"), ("esc", "back"), ("?", "keys")];
     pub const PLUGIN_REPOS: Hints = &[("enter", "add"), ("e", "rename"), ("d", "remove"), ("esc", "back"), ("?", "keys")];
     pub const SETTINGS: Hints = &[("enter", "switch"), ("← →", "change"), ("[ ]", "group"), ("?", "keys")];
-    pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("m", "scrobbling"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
+    pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("a", "to a group"), ("m", "scrobbling"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
     pub const GROUP_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("a", "members"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
     pub const SUPPORT: Hints = &[("↑ ↓", "choose"), ("← →", "change"), ("enter", "type, pick or give"), ("R", "ask again"), ("esc", "back"), ("?", "keys")];
     pub const EQUALIZER: Hints = &[("← →", "choose"), ("↑ ↓", "change"), ("enter", "switch"), ("d", "remove a band"), ("?", "keys")];

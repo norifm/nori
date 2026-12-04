@@ -23,6 +23,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -605,7 +612,10 @@ private fun OtherProfiles(vm: SettingsViewModel, profile: SavedServer) {
     }
     GroupLabel(say.profiles)
     GroupCard {
-        prefs.servers.forEach { saved ->
+        // The one that doesn't open is listed even as a group's member: it is the one to remove.
+        val listed = remember(prefs.servers) { dev.nori.music.ffi.settings.profilesListed(prefs.servers) }
+        val shown = if (listed.any { it.id == profile.id }) listed else listOf(profile) + listed
+        shown.forEach { saved ->
             val active = saved.id == profile.id
             ProfileLine(
                 vm, saved, active, divider = true, Modifier.testTag("profile-${saved.id}"),
@@ -617,7 +627,11 @@ private fun OtherProfiles(vm: SettingsViewModel, profile: SavedServer) {
     }
 }
 
-/** A group's members, in order, each with its mark and a menu editing, moving or taking it out, then a row adding another. */
+/**
+ * A group's members, in order, each with its mark (picking its icon) and a menu editing, moving or taking it
+ * out, then a row adding another. A member held and dragged onto No group, shown in that row's place while
+ * one is held, goes back on its own; the last one going asks first to remove the group.
+ */
 @Composable
 private fun MembersCard(
     vm: SettingsViewModel,
@@ -627,13 +641,30 @@ private fun MembersCard(
     onAdd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var asking by remember { mutableStateOf<ProfileMove?>(null) }
+    ProfileMoveAsk(vm, asking) { asking = it }
+    var iconFor by remember { mutableStateOf<SavedServer?>(null) }
+    ProfileIconPicker(vm, iconFor) { iconFor = null }
+    var moving by remember { mutableStateOf<SavedServer?>(null) }
+    ProfilePlaces(vm, moving) { moving = null }
+    val out = { id: String -> asking = profileMove(vm, id, dev.nori.music.ffi.settings.ProfilePlace.Alone) }
+    // The member held, how far the finger has taken it, where each row's middle and the No group row are
+    // on the screen, and whether it is over that row.
+    var held by remember { mutableStateOf<String?>(null) }
+    var heldY by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val middles = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
+    var zone by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var over by remember { mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
     GroupCard(modifier) {
         members.forEachIndexed { i, s ->
             val moves = listOfNotNull(
                 say.edit to { onEdit(s) },
                 (say.sourceEarlier to { vm.moveMember(groupId, s.id, -1) }).takeIf { i > 0 },
                 (say.sourceLater to { vm.moveMember(groupId, s.id, 1) }).takeIf { i < members.lastIndex },
-                say.removeFromGroup to { vm.removeMember(groupId, s.id) },
+                say.moveToGroup to { moving = s },
+                say.removeFromGroup to { out(s.id) },
             )
             // Called as a member is everywhere (the core's `member_label`): two accounts of one server by their accounts.
             val words = providerWords(vm, s.kind)
@@ -643,9 +674,46 @@ private fun MembersCard(
                 dev.nori.music.ffi.settings.MemberUnder.NoUser -> words.noUser
                 dev.nori.music.ffi.settings.MemberUnder.Nothing -> ""
             }
-            ProfileLine(vm, s, active = false, divider = true, Modifier.testTag("member-${s.id}"), called = called, detail = under, trailing = { MoreButton(moves) }, onClick = null)
+            val mine = held == s.id
+            val pickUp = Modifier
+                .zIndex(if (mine) 1f else 0f)
+                .onGloballyPositioned { middles[s.id] = it.boundsInRoot().center.y }
+                .graphicsLayer { translationY = if (mine) heldY else 0f }
+                .pointerInput(s.id) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            held = s.id; heldY = 0f; over = false
+                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        },
+                        onDragEnd = { if (over) out(s.id); held = null; heldY = 0f; over = false },
+                        onDragCancel = { held = null; heldY = 0f; over = false },
+                    ) { change, moved ->
+                        change.consume()
+                        heldY += moved.y
+                        val y = (middles[s.id] ?: 0f) + heldY
+                        val now = zone?.let { y in it.top..it.bottom } == true
+                        if (now != over) {
+                            over = now
+                            if (now) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        }
+                    }
+                }
+                .testTag("member-${s.id}")
+            // A member opens on its own from here, as a profile in no group does from the list.
+            val inUse = s.id == prefs.activeServerId
+            ProfileLine(
+                vm, s, active = inUse, divider = true, pickUp, called = called, detail = under,
+                onMark = { iconFor = s }, trailing = { MoreButton(moves) }, onClick = if (inUse) null else ({ vm.switchServer(s) }),
+            )
         }
-        GroupRow(say.addMember, onAdd, Modifier.testTag("add-member"), icon = Iconoir.Plus, divider = false)
+        if (held != null) {
+            val raised = if (over) MaterialTheme.colorScheme.surfaceContainerHighest else androidx.compose.ui.graphics.Color.Transparent
+            GroupRow(
+                say.noGroup, null,
+                Modifier.background(raised).onGloballyPositioned { zone = it.boundsInRoot() }.testTag("member-out"),
+                icon = Iconoir.User, divider = false,
+            )
+        } else GroupRow(say.addMember, onAdd, Modifier.testTag("add-member"), icon = Iconoir.Plus, divider = false)
     }
 }
 

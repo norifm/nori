@@ -8,7 +8,7 @@ type Sourced = { source?: string | null; sourceMarked?: boolean };
 
 class Sources {
   profiles = $state.raw<Profiles | null>(null);
-  private byId = $derived(new Map(this.profiles?.list.map((p) => [p.id, p])));
+  private byId = $derived(new Map(this.profiles?.saved.map((p) => [p.id, p])));
 
   /** Reads the saved profiles again. */
   async read() {

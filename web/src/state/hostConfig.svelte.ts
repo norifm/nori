@@ -55,7 +55,7 @@ class HostConfig {
     if (!this.navidromeUi) return;
     try {
       const profiles = JSON.parse(await ask<string>("profiles")) as Profiles;
-      const on = profiles.list.find((p) => p.on);
+      const on = profiles.saved.find((p) => p.on);
       this.sameServer = !!on && on.kind === "subsonic" && (!on.host || on.host === location.host);
     } catch {
       this.sameServer = false;

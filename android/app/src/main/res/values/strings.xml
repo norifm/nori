@@ -377,6 +377,7 @@
     <string name="profile_in_use">In use</string>
     <string name="remove_profile_title">Remove %1$s?</string>
     <string name="remove_profile_text">What nori keeps for it on this device goes with it.</string>
+    <string name="profiles_unsaved">Could not save the profiles.</string>
     <string name="settings_music_folder_detail">Libraries shown in nori. Tap one to hide it.</string>
     <string name="settings_alt_bitrate">Bitrate limit on the second address</string>
     <string name="settings_alt_bitrate_none">No limit</string>

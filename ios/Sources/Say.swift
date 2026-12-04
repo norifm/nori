@@ -439,6 +439,8 @@ enum Say {
     static var members: String { L("Profiles in the group") }
     static var addMember: String { L("Add a profile") }
     static var removeFromGroup: String { L("Remove from group") }
+    static var moveToGroup: String { L("Move to group") }
+    static var noGroup: String { L("No group") }
     static var sourceSignIn: String { L("Sign in to a new one") }
     static var edit: String { L("Edit") }
     static var groupEmpty: String { L("No profiles yet") }
@@ -454,10 +456,22 @@ enum Say {
         case .lookUp: return L("Looking up")
         case .satisfied: return L("Smiling")
         case .think: return L("Thinking")
+        case .picture: return L("Your picture")
+        }
+    }
+    static var choosePicture: String { L("Choose picture") }
+    static var removePicture: String { L("Remove picture") }
+    /// Why a picture picked for a profile's circle wasn't taken, by `nori_ios_profile_picture`'s code.
+    static func pictureError(_ code: Int32) -> String {
+        switch code {
+        case 1: return L("That picture is too large")
+        case 2: return L("nori can’t read that picture")
+        default: return L("The picture couldn’t be saved")
         }
     }
     static var profileWaitsNoPlugins: String { L("Plays from a plugin, which can’t run here") }
     static func forgetServer(_ name: String) -> String { LF("Forget %@?", name) }
+    static var profilesUnsaved: String { L("Could not save the profiles.") }
     static var forgetServerNote: String { L("Its downloads stay on this iPod until you add it again.") }
     static var forget: String { L("Forget") }
     static var rename: String { L("Rename") }

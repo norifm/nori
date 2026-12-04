@@ -26,7 +26,7 @@ pub use subsonic::login_check;
 use crate::browse::ProfileRules;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
-use crate::settings::{SavedServer, ServerKind, ServerList};
+use crate::settings::{ProfilePlace, SavedServer, ServerKind, ServerList};
 use crate::stream::{Stream, StreamQuality};
 use crate::transport::{NetError, Transport};
 use crate::Core;
@@ -784,8 +784,8 @@ fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer)
 
 /// `form` saved over profile `saved`. What the profile keeps besides its form stays as saved, as other
 /// pages may have changed it while the form was open: its id (and so its library and downloads), music
-/// folders, bitrate cap, icon, account (its user, when the form does not ask it, and picture),
-/// and scrobbling.
+/// folders, bitrate cap, icon and the picture the user picked, account (its user, when the form does not
+/// ask it, and picture), and scrobbling.
 fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> SavedServer {
     SavedServer {
         id: saved.id.clone(),
@@ -793,6 +793,7 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
         music_folder_ids: saved.music_folder_ids.clone(),
         alt_max_bit_rate: saved.alt_max_bit_rate,
         icon: saved.icon,
+        own_picture: saved.own_picture.clone(),
         picture: saved.picture.clone(),
         scrobble_off: saved.scrobble_off,
         scrobblers: saved.scrobblers.clone(),
@@ -807,6 +808,7 @@ pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &cra
     let draft = settings.prefs(|p| kinds.login_profile(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, form));
     let profile = kinds.check_profile(transport, draft).await?;
     let mut prefs = settings.current().unwrap_or_default();
+    let profile = crate::settings::checked_profile_looks(prefs.servers.clone(), profile);
     if how == crate::settings::SignIn::Added {
         prefs = profile_activated(prefs, profile.clone());
     } else {
@@ -829,11 +831,54 @@ pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: Saved
     prefs
 }
 
-/// The saved profiles group `group` can take as members: each profile it does not hold, never a group
-/// nor a jam's guest profile.
+/// The saved profiles a group can take as members: each profile in no group, never a jam's guest
+/// profile.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn members_offered(servers: Vec<SavedServer>, group: SavedServer) -> Vec<SavedServer> {
-    servers.into_iter().filter(|s| !s.is_group() && !group.members.contains(&s.id) && !nori_remote::is_guest_key(&s.api_key)).collect()
+pub fn members_offered(servers: Vec<SavedServer>) -> Vec<SavedServer> {
+    let alone = crate::settings::profiles_listed(servers);
+    alone.into_iter().filter(|s| !s.is_group() && !nori_remote::is_guest_key(&s.api_key)).collect()
+}
+
+/// Whether saved profile `id` can join a group: it is a profile, not a group nor a jam's guest.
+fn groupable(servers: &[SavedServer], id: &str) -> bool {
+    servers.iter().any(|s| s.id == id && !s.is_group() && !nori_remote::is_guest_key(&s.api_key))
+}
+
+/// What dropping one saved profile on another in a profile list does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ProfileDrop {
+    /// It joins the group it is dropped on.
+    Into,
+    /// It and the profile it is dropped on, in no group, make a new group, named as a new group is.
+    NewGroup,
+}
+
+/// What dropping saved profile `id` on `onto` does ([`ProfileDrop`]); None where that drop isn't offered:
+/// a group or a jam's guest dropped, or dropped on itself, on the group it is in, on a profile in a group,
+/// or on a guest.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_drop(servers: Vec<SavedServer>, id: String, onto: String) -> Option<ProfileDrop> {
+    let target = servers.iter().find(|s| s.id == onto)?;
+    if id == onto || !groupable(&servers, &id) {
+        return None;
+    }
+    match target.is_group() {
+        true => (!target.members.contains(&id)).then_some(ProfileDrop::Into),
+        false => (groupable(&servers, &onto) && crate::settings::profile_group(servers.clone(), onto).is_none()).then_some(ProfileDrop::NewGroup),
+    }
+}
+
+/// Where saved profile `id`'s Move to group offers to put it: each group it is not in, then on its own
+/// when it is in one. None for a group or a jam's guest: a group never goes into a group.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_places(servers: Vec<SavedServer>, id: String) -> Vec<ProfilePlace> {
+    if !groupable(&servers, &id) {
+        return Vec::new();
+    }
+    let groups = servers.iter().filter(|g| g.is_group() && !g.members.contains(&id)).map(|g| ProfilePlace::Group { group: g.id.clone() });
+    let alone = crate::settings::profile_group(servers.clone(), id.clone()).map(|_| ProfilePlace::Alone);
+    groups.chain(alone).collect()
 }
 
 /// Every request a profile's provider has nowhere to send: not an I/O failure, so a write is dropped,
@@ -1273,7 +1318,8 @@ mod tests {
         let now = SavedServer {
             music_folder_ids: vec!["3".into()],
             alt_max_bit_rate: 96,
-            icon: crate::settings::ProfileIcon::Think,
+            icon: crate::settings::ProfileIcon::Picture,
+            own_picture: Some("a1-1.png".into()),
             picture: Some("https://pictures.example.com/ann".into()),
             scrobble_off: true,
             scrobblers,
@@ -1340,15 +1386,54 @@ mod tests {
         assert!(!k.server_ready(SavedServer { url: "  ".into(), user: "u".into(), ..p }));
     }
 
-    /// A group is offered each profile it does not hold: never a group, nor a jam's guest.
-    #[test]
-    fn a_group_is_offered_the_profiles_it_lacks() {
+    fn grouping() -> Vec<SavedServer> {
         let profile = |id: &str| SavedServer { id: id.into(), ..Default::default() };
         let group = |id: &str, members: &[&str]| SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|s| s.to_string()).collect(), ..Default::default() };
         let guest = SavedServer { api_key: nori_remote::guest_key("k"), ..profile("guest") };
-        let servers = vec![group("g", &["a"]), profile("a"), profile("b"), group("h", &["b"]), guest];
-        let offered: Vec<String> = members_offered(servers.clone(), servers[0].clone()).into_iter().map(|s| s.id).collect();
-        assert_eq!(offered, ["b"], "a member of another group too");
+        vec![group("g", &["a"]), profile("a"), profile("b"), group("h", &["c"]), profile("c"), profile("d"), guest]
+    }
+
+    /// A group is offered each profile in no group: never a group, a member of another, nor a jam's guest.
+    #[test]
+    fn a_group_is_offered_the_profiles_in_no_group() {
+        let servers = grouping();
+        let offered: Vec<String> = members_offered(servers).into_iter().map(|s| s.id).collect();
+        assert_eq!(offered, ["b", "d"]);
+    }
+
+    /// A profile dropped on a group joins it; on a profile in no group, the two make a group. A group never
+    /// goes into a group, and no drop is offered on itself, its own group, a member, or with a guest.
+    #[test]
+    fn drops_are_offered_by_what_meets() {
+        let servers = grouping();
+        let drop = |id: &str, onto: &str| profile_drop(servers.clone(), id.into(), onto.into());
+        for (id, onto, want) in [
+            ("b", "g", Some(ProfileDrop::Into)),
+            ("a", "h", Some(ProfileDrop::Into)),
+            ("b", "d", Some(ProfileDrop::NewGroup)),
+            ("h", "g", None),
+            ("g", "b", None),
+            ("b", "b", None),
+            ("a", "g", None),
+            ("b", "c", None),
+            ("guest", "g", None),
+            ("b", "guest", None),
+            ("b", "gone", None),
+        ] {
+            assert_eq!(drop(id, onto), want, "{id} on {onto}");
+        }
+    }
+
+    /// Move to group offers each group a profile is not in, then on its own when it is in one; a group
+    /// and a guest go nowhere.
+    #[test]
+    fn a_profile_is_offered_the_groups_it_is_not_in() {
+        let servers = grouping();
+        let places = |id: &str| profile_places(servers.clone(), id.into());
+        let group = |g: &str| ProfilePlace::Group { group: g.into() };
+        assert_eq!(places("a"), [group("h"), ProfilePlace::Alone]);
+        assert_eq!(places("b"), [group("g"), group("h")]);
+        assert!(places("g").is_empty() && places("guest").is_empty());
     }
 
     /// A jam's guest profile lasts only while it is the one open.

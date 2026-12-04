@@ -190,7 +190,7 @@ fn a_restore_puts_back_what_it_finds() {
     kept.plugins.push(KeptPlugin { repo: None, ..kept.plugins[0].clone() });
     kept.plugins.last_mut().unwrap().id = "fm.nori.sideloaded".into();
     kept.plugins.push(KeptPlugin { id: "fm.nori.dropped".into(), ..kept.plugins[1].clone() });
-    let contents = Contents { settings: a.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new(), certificates: Vec::new() };
+    let contents = Contents { settings: a.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new() };
     let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
 
     let b = Device::new("backup-found");
@@ -210,7 +210,7 @@ fn a_restore_keeps_the_repo_failure() {
         plugins: vec![KeptPlugin { id: FIXTURE.into(), version: "0.1.0".into(), repo: Some(REPO.into()), enabled: true, held: false, key: None, store: Default::default() }],
         repos: device.plugins.kept().repos,
     };
-    let contents = Contents { settings: device.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new(), certificates: Vec::new() };
+    let contents = Contents { settings: device.settings.backed_up(), sound_profiles: Vec::new(), plugins: kept, favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new() };
     let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
     use nori_plugins::RepoProblem;
     for (status, problem) in [
@@ -289,6 +289,58 @@ fn a_client_certificate_comes_back() {
     assert_eq!(std::fs::read(b._dir.join("certs/s1-0a.p12")).unwrap(), b"the p12");
 }
 
+/// The picture picked for a profile's circle comes back with it: the backup holds its file.
+#[test]
+fn a_profile_picture_comes_back() {
+    let a = Device::new("backup-picture");
+    let server = nori_settings::settings::profile_with_picture(SavedServer { id: "s1".into(), url: "https://music.example".into(), ..SavedServer::default() }, "s1-0a.png".into());
+    a.settings.put(StoredPrefs { servers: vec![server.clone()], active_server_id: "s1".into(), ..StoredPrefs::default() });
+    nori_settings::pictures::keep_picture_file(&a._dir, "s1-0a.png", b"the png").unwrap();
+    let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
+
+    let b = Device::new("backup-picture-here");
+    b.serve(&[]);
+    let prefs = b.restore(&file, "pw").unwrap().settings.prefs;
+    assert_eq!(std::fs::read(nori_settings::pictures::picture_path(&b._dir, "s1-0a.png").unwrap()).unwrap(), b"the png");
+    assert_eq!(prefs.servers.iter().find(|s| s.id == "s1").map(|s| (s.icon, s.own_picture.clone())), Some((server.icon, server.own_picture)));
+}
+
+/// A picture that can't be written back isn't shown: its profile shows its letter.
+#[test]
+fn a_picture_not_written_back_isnt_shown() {
+    let a = Device::new("backup-picture-unwritten");
+    let server = nori_settings::settings::profile_with_picture(SavedServer { id: "s1".into(), url: "https://music.example".into(), ..SavedServer::default() }, "s1-0a.png".into());
+    a.settings.put(StoredPrefs { servers: vec![server], active_server_id: "s1".into(), ..StoredPrefs::default() });
+    nori_settings::pictures::keep_picture_file(&a._dir, "s1-0a.png", b"the png").unwrap();
+    let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
+
+    let b = Device::new("backup-picture-unwritten-here");
+    b.serve(&[]);
+    // A folder where the file would go: the write fails.
+    std::fs::create_dir_all(nori_settings::pictures::picture_path(&b._dir, "s1-0a.png").unwrap()).unwrap();
+    let prefs = b.restore(&file, "pw").unwrap().settings.prefs;
+    let s1 = prefs.servers.iter().find(|s| s.id == "s1").unwrap();
+    assert_eq!((s1.icon, s1.own_picture.clone()), (nori_settings::settings::ProfileIcon::Letter, None));
+}
+
+/// A backup's picture for a profile here that keeps its own isn't written: nothing shows it.
+#[test]
+fn a_picture_a_profile_here_replaces_isnt_written() {
+    let a = Device::new("backup-picture-replaced");
+    let backed = nori_settings::settings::profile_with_picture(SavedServer { id: "s1".into(), url: "https://music.example".into(), ..SavedServer::default() }, "s1-0a.png".into());
+    a.settings.put(StoredPrefs { servers: vec![backed], active_server_id: "s1".into(), ..StoredPrefs::default() });
+    nori_settings::pictures::keep_picture_file(&a._dir, "s1-0a.png", b"the png").unwrap();
+    let file = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
+
+    let b = Device::new("backup-picture-replaced-here");
+    b.serve(&[]);
+    let here = nori_settings::settings::profile_with_picture(SavedServer { id: "s1".into(), url: "https://music.example".into(), ..SavedServer::default() }, "s1-0b.png".into());
+    b.settings.put(StoredPrefs { servers: vec![here], active_server_id: "s1".into(), ..StoredPrefs::default() });
+    let prefs = b.restore(&file, "pw").unwrap().settings.prefs;
+    assert_eq!(prefs.servers.iter().find(|s| s.id == "s1").and_then(|s| s.own_picture.clone()).as_deref(), Some("s1-0b.png"));
+    assert!(!nori_settings::pictures::picture_path(&b._dir, "s1-0a.png").unwrap().exists());
+}
+
 #[test]
 fn a_backup_that_cant_be_opened_changes_nothing() {
     let a = set_up();
@@ -334,7 +386,7 @@ fn favorites_kept_here_come_back() {
 #[test]
 fn a_backup_without_favorites_restores() {
     let a = set_up();
-    let mut contents = serde_json::to_value(Contents { settings: a.settings.backed_up(), sound_profiles: Vec::new(), plugins: KeptPlugins::default(), favorites: Vec::new(), certificates: Vec::new() }).unwrap();
+    let mut contents = serde_json::to_value(Contents { settings: a.settings.backed_up(), sound_profiles: Vec::new(), plugins: KeptPlugins::default(), favorites: Vec::new(), certificates: Vec::new(), pictures: Vec::new() }).unwrap();
     contents.as_object_mut().unwrap().remove("favorites");
     let file = seal::seal(&serde_json::to_vec(&contents).unwrap(), "pw", CHEAP).unwrap();
     let b = Device::new("backup-before-favorites");

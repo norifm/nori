@@ -323,6 +323,7 @@
     <string name="profile_in_use">En uso</string>
     <string name="remove_profile_title">¿Quitar %1$s?</string>
     <string name="remove_profile_text">Lo que nori guarda para ello en este dispositivo va con él.</string>
+    <string name="profiles_unsaved">No se pudieron guardar los perfiles.</string>
     <string name="settings_music_folder_detail">Bibliotecas visibles en nori. Pulsa una para ocultarla.</string>
     <string name="settings_alt_bitrate">Límite de bitrate en la segunda dirección</string>
     <string name="settings_alt_bitrate_none">No hay límite</string>

@@ -652,11 +652,23 @@ class Say(private val r: Resources) {
         dev.nori.music.ffi.settings.ProfileIcon.LOOK_UP -> r.getString(R.string.profile_icon_look_up)
         dev.nori.music.ffi.settings.ProfileIcon.SATISFIED -> r.getString(R.string.profile_icon_satisfied)
         dev.nori.music.ffi.settings.ProfileIcon.THINK -> r.getString(R.string.profile_icon_think)
+        dev.nori.music.ffi.settings.ProfileIcon.PICTURE -> r.getString(R.string.profile_icon_own)
     }
+    val choosePicture: String get() = r.getString(R.string.choose_picture)
+    val removePicture: String get() = r.getString(R.string.remove_picture)
+    /** Why a picture picked for a profile's circle wasn't taken. */
+    fun pictureError(e: dev.nori.music.ffi.covers.PictureException): String = r.getString(
+        when (e) {
+            is dev.nori.music.ffi.covers.PictureException.TooLarge -> R.string.picture_too_large
+            is dev.nori.music.ffi.covers.PictureException.Unreadable -> R.string.picture_unreadable
+            is dev.nori.music.ffi.covers.PictureException.NotKept -> R.string.picture_not_kept
+        },
+    )
     val manageProfiles: String get() = r.getString(R.string.manage_profiles)
     val inUse: String get() = r.getString(R.string.profile_in_use)
     fun removeProfileTitle(name: String): String = r.getString(R.string.remove_profile_title, name)
     val removeProfileText: String get() = r.getString(R.string.remove_profile_text)
+    val profilesUnsaved: String get() = r.getString(R.string.profiles_unsaved)
     val providerGuest: String get() = r.getString(R.string.provider_guest)
     val providerSubsonicAbout: String get() = r.getString(R.string.provider_subsonic_about)
     val providerLocalAbout: String get() = r.getString(R.string.provider_local_about)
@@ -774,6 +786,8 @@ class Say(private val r: Resources) {
     val newGroup: String = r.getString(R.string.new_group)
     val addMember: String = r.getString(R.string.add_member)
     val removeFromGroup: String = r.getString(R.string.remove_from_group)
+    val moveToGroup: String = r.getString(R.string.move_to_group)
+    val noGroup: String = r.getString(R.string.no_group)
     val groupEmpty: String = r.getString(R.string.group_empty)
     val sourceSignIn: String = r.getString(R.string.source_sign_in)
     val sourceEarlier: String = r.getString(R.string.source_earlier)

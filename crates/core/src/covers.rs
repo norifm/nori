@@ -93,10 +93,16 @@ pub(crate) fn own_address(cover: &str, size: u32) -> Option<String> {
     cover.contains(ADDRESS_MARK).then(|| cover.replace(SIZE_HOLE, &size.to_string()))
 }
 
-/// `profile`'s account picture at `size` px, for its circle; None without one.
+/// The address of the picture `profile`'s circle shows at `size` px: the one the user picked, kept under
+/// `data_dir`, while its icon is that picture; its account's while its icon is its letter; None for a glyph
+/// and for a letter without a picture.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn profile_picture(profile: crate::settings::SavedServer, size: u32) -> Option<String> {
-    profile.picture.as_deref().and_then(|p| own_address(p, size))
+pub fn profile_picture(data_dir: String, profile: crate::settings::SavedServer, size: u32) -> Option<String> {
+    match profile.icon {
+        crate::settings::ProfileIcon::Picture => crate::pictures::profile_picture_path(std::path::Path::new(&data_dir), &profile).map(|p| crate::local::cover_address(&p.to_string_lossy())),
+        crate::settings::ProfileIcon::Letter => profile.picture.as_deref().and_then(|p| own_address(p, size)),
+        _ => None,
+    }
 }
 
 const ADDRESS_MARK: &str = "://";
@@ -396,6 +402,19 @@ fn uri_encode(out: &mut String, s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A circle shows the picture picked while that is its icon, read from where it is kept; its account's
+    /// beside its letter; nothing for a face.
+    #[test]
+    fn a_profile_circle_shows_its_picture() {
+        use crate::settings::{profile_with_icon, profile_with_picture, ProfileIcon, SavedServer};
+        let account = SavedServer { picture: Some("https://p.example/{size}.jpg".into()), ..SavedServer::default() };
+        let picked = profile_with_picture(account.clone(), "a-1.png".into());
+        let address = profile_picture("/data".into(), picked, 64).unwrap();
+        assert_eq!(crate::local::cover_path(&address), Some("/data/pictures/a-1.png"));
+        assert_eq!(profile_picture("/data".into(), account.clone(), 64).as_deref(), Some("https://p.example/64.jpg"));
+        assert_eq!(profile_picture("/data".into(), profile_with_icon(account, ProfileIcon::Sing), 64), None);
+    }
 
     #[test]
     fn cover_keys() {

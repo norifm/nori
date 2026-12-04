@@ -187,14 +187,19 @@ export type Equalizer = {
   bypass: string | null;
 };
 
-/** What a profile's circle shows (the core's `ProfileIcon`): its letter, its provider's mark, or a face. */
-export type ProfileIcon = "Letter" | "Provider" | "Sing" | "Surprise" | "Talking" | "LookUp" | "Satisfied" | "Think";
+/** What a profile's circle shows (the core's `ProfileIcon`): its letter, its provider's mark, a face, or
+ * the picture picked for it. */
+export type ProfileIcon = "Letter" | "Provider" | "Sing" | "Surprise" | "Talking" | "LookUp" | "Satisfied" | "Think" | "Picture";
 /** A saved profile (the worker's `profiles`): `label` its name or its address's host, `letter` the one
- * `Letter` shows, `on` the one open. */
-export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; on: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
-/** The saved profiles in their order, the icons a circle can show in the picker's order, and whether they may
- * be changed here (a jam guest's are its host's). */
-export type Profiles = { picks: boolean; icons: ProfileIcon[]; list: Profile[] };
+ * `Letter` shows, `picture` the picture's name its circle shows (null: none), `own` the one picked for it,
+ * shown or not, `on` the one open. */
+export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
+/** The groups and the profiles in no group in their order, the icons a circle can show in the picker's
+ * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
+ * group's members too. */
+export type Profiles = { picks: boolean; icons: ProfileIcon[]; list: (Profile & { /** It has a group to move to. */ moves: boolean })[]; saved: Profile[] };
+/** A place the Move to group dialog offers (`profile_places`): a group, its row, or no group (null). */
+export type ProfilePlace = { group: string | null; profile: Profile | null };
 /** A group's member: `called` what it is called among them (the core's `member_label`; "" its provider's
  * name), `under` the line under that, `noUser` when that line is its provider's words for no account
  * (the core's `member_under`). */

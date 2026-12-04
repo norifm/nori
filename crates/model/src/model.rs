@@ -196,8 +196,8 @@ pub struct Song {
     #[serde(skip)]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub line: String,
-    /// Shown with its source's mark: the list it came in has a look-alike of another source
-    /// (`merged::source_marks`). Set where sources are merged; never stored.
+    /// Shown with its source's mark: it comes from a group's member (`merged::marked`). Set where
+    /// sources are merged; never stored.
     #[serde(skip)]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub source_marked: bool,
@@ -395,8 +395,8 @@ pub struct Album {
     #[serde(skip)]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub subtitle: String,
-    /// Shown with its source's mark: the list it came in has a look-alike of another source
-    /// (`merged::source_marks`). Set where sources are merged; never stored.
+    /// Shown with its source's mark: it comes from a group's member (`merged::marked`). Set where
+    /// sources are merged; never stored.
     #[serde(skip)]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub source_marked: bool,
@@ -473,8 +473,8 @@ pub struct Artist {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub source: Option<String>,
-    /// Shown with its source's mark: the list it came in has a look-alike of another source
-    /// (`merged::source_marks`). Set where sources are merged; never stored.
+    /// Shown with its source's mark: it comes from a group's member (`merged::marked`). Set where
+    /// sources are merged; never stored.
     #[serde(skip)]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub source_marked: bool,
@@ -508,8 +508,8 @@ pub struct Playlist {
     #[serde(skip_serializing_if = "core::ops::Not::not")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub mixed: bool,
-    /// Shown with its source's mark: the list it came in has a look-alike of another source
-    /// (`merged::source_marks`). Set where sources are merged; never stored.
+    /// Shown with its source's mark: it comes from a group's member (`merged::marked`). Set where
+    /// sources are merged; never stored.
     #[serde(skip)]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub source_marked: bool,

@@ -728,6 +728,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             DevicesHost(devicesOpen) { devicesOpen = false }
             // A jam that would not start says so, whichever menu started it.
             if (prefs.remoteControl && rules.remote) JamFailures(actions)
+            LaunchedEffect(settings) { settings.profilesUnsaved.collect { actions.tell(it) } }
         }
         }
         RepairNotice(settings, noticeRoom)

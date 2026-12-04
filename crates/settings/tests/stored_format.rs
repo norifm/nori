@@ -40,6 +40,7 @@ fn sample() -> StoredPrefs {
             alt_max_bit_rate: 192,
             icon: nori_settings::settings::ProfileIcon::Satisfied,
             picture: Some("https://yt3.example/a=s{size}".into()),
+            own_picture: None,
             scrobble_off: true,
             scrobblers: vec![nori_settings::settings::SavedScrobbler {
                 id: "c3".into(),
@@ -63,7 +64,8 @@ fn sample() -> StoredPrefs {
             id: "g3".into(),
             kind: ServerKind::Group,
             name: "Everything".into(),
-            icon: nori_settings::settings::ProfileIcon::Sing,
+            icon: nori_settings::settings::ProfileIcon::Picture,
+            own_picture: Some("g3-0a1b2c3d.png".into()),
             members: vec!["a1".into(), "b2".into()],
             ..SavedServer::default()
         }],

@@ -21,7 +21,7 @@
     <div class="group">
       {#each offered as o (o.id)}
         <button class="group-row" data-offered={o.id} onclick={() => pick(o.id)}>
-          <ProfileMark icon={o.icon} letter={o.letter} kind={o.kind} />
+          <ProfileMark icon={o.icon} letter={o.letter} kind={o.kind} picture={o.picture} />
           <span class="words"><span>{labelOf(o)}</span><span class="sub">{detailOf(o)}</span></span>
         </button>
       {/each}

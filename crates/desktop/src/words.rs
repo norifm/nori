@@ -377,6 +377,15 @@ pub fn remove_downloads(n: usize) -> (String, &'static str) {
     (title, note)
 }
 
+/// Why a picture picked for a profile's circle wasn't taken.
+pub fn picture_error(e: nori_covers::PictureError) -> &'static str {
+    match e {
+        nori_covers::PictureError::TooLarge => tr("That picture is too large"),
+        nori_covers::PictureError::Unreadable => tr("nori can't read that picture"),
+        nori_covers::PictureError::NotKept => tr("The picture couldn't be saved"),
+    }
+}
+
 /// Asks before profile `name` is removed: the question, and what goes with it.
 pub fn remove_profile(name: &str) -> (String, &'static str) {
     (tr("Remove {name}?").replace("{name}", name), tr("What nori keeps for it on this computer goes with it."))
@@ -1679,6 +1688,7 @@ pub fn members_line(members: &[nori_core::settings::SavedServer], kinds: &nori_c
 pub fn profile_icon_name(icon: nori_core::settings::ProfileIcon, provider: &str, picture: bool) -> String {
     use nori_core::settings::ProfileIcon;
     match icon {
+        ProfileIcon::Picture => tr("Your picture"),
         ProfileIcon::Letter if picture => tr("Picture"),
         ProfileIcon::Letter => tr("Letter"),
         ProfileIcon::Provider => provider,

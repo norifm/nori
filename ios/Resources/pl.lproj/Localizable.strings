@@ -98,6 +98,7 @@
 "Cancel" = "Anuluj";
 "Card and receipts" = "Karta i potwierdzenia";
 "Choose an amount" = "Wybierz kwotę";
+"Choose picture" = "Wybierz obraz";
 "Chosen by" = "Wybrane przez";
 "Clear" = "Wyczyść";
 "Clear history" = "Wyczyść historię";
@@ -135,6 +136,7 @@
 "Could not reach the server to play this song." = "Brak połączenia z serwerem. Nie można odtworzyć utworu.";
 "Could not read this song from its source." = "Nie udało się odczytać tego utworu ze źródła.";
 "Could not save the download." = "Nie udało się zapisać pobranego pliku.";
+"Could not save the profiles." = "Nie udało się zapisać profili.";
 "Could not set up the local jam connection." = "Nie udało się nawiązać lokalnego połączenia do wspólnego słuchania.";
 "Couldn’t open the browser. Copy the link to open it yourself." = "Nie udało się otworzyć przeglądarki. Skopiuj link i otwórz go samodzielnie.";
 "Create" = "Utwórz";
@@ -295,6 +297,7 @@
 "Most played albums" = "Najczęściej odtwarzane albumy";
 "Most played songs" = "Najczęściej odtwarzane utwory";
 "Move down" = "Przesuń w dół";
+"Move to group" = "Przenieś do grupy";
 "Move up" = "Przesuń w górę";
 "MusicBrainz" = "MusicBrainz";
 "My playlists" = "Moje playlisty";
@@ -312,6 +315,7 @@
 "Next" = "Następny";
 "Night" = "Noc";
 "No equalizer or effects on this device" = "Bez korektora i efektów na tym urządzeniu";
+"No group" = "Bez grupy";
 "No license text to reproduce." = "Brak tekstu licencji do wyświetlenia.";
 "No lyrics for this song" = "Brak tekstu do tego utworu";
 "No mixing" = "Bez miksowania";
@@ -402,6 +406,7 @@
 "Remove from favorites" = "Usuń z ulubionych";
 "Remove from group" = "Usuń z grupy";
 "Remove from playlist" = "Usuń z playlisty";
+"Remove picture" = "Usuń obraz";
 "Remove proxy" = "Usuń proxy";
 "Remove the %lld downloaded" = "Usuń pobrane utwory (%lld)";
 "Remove the band" = "Usuń pasmo";
@@ -485,6 +490,7 @@
 "That is not a jam invite. Paste the whole link the host sent you." = "To nie jest zaproszenie do wspólnego słuchania. Wklej cały link od gospodarza.";
 "That is not a pairing link. Copy the whole link from the other device." = "To nie jest link do parowania. Skopiuj cały link z drugiego urządzenia.";
 "That is this iPod's own code." = "To kod tego iPod.";
+"That picture is too large" = "Ten obraz jest za duży";
 "That's your own jam" = "To Twoja sesja wspólnego słuchania";
 "The audio output could not play." = "Nie udało się odtworzyć dźwięku na tym wyjściu.";
 "The client certificate could not be saved." = "Nie udało się zapisać certyfikatu klienta.";
@@ -502,6 +508,7 @@
 "The other device" = "Drugie urządzenie";
 "The password doesn’t open this certificate." = "Hasło nie otwiera tego certyfikatu.";
 "The password signs in once; only the session is kept. Address: empty for Libre.fm; another GNU FM server: its API address." = "Hasło służy do jednorazowego logowania. Zapisywana jest tylko sesja. Dla Libre.fm pozostaw adres pusty, dla innego serwera GNU FM podaj adres API.";
+"The picture couldn’t be saved" = "Nie udało się zapisać obrazu";
 "The proxy could not reach the server. Check the server's address." = "Proxy nie mogło połączyć się z serwerem. Sprawdź adres serwera.";
 "The proxy did not accept the login. Check its user and password." = "Proxy odrzuciło logowanie. Sprawdź nazwę użytkownika i hasło.";
 "The proxy is host:port, SOCKS5 only. Its login goes in its user and password fields." = "Podaj proxy w formacie host:port. Obsługiwane jest tylko SOCKS5. Dane logowania wpisz w polach użytkownika i hasła.";
@@ -592,6 +599,7 @@
 "You left the jam" = "Opuszczono wspólne słuchanie";
 "You're offline" = "Jesteś offline";
 "Your monthly support is in another currency" = "Wspierasz co miesiąc w innej walucie";
+"Your picture" = "Twój obraz";
 "Your server didn’t answer. Showing the plays fetched before." = "Serwer nie odpowiedział. Wyświetlono wcześniej pobrane odtworzenia.";
 "Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login." = "Serwer nie udostępnia historii słuchania. Wymaga to Navidrome 0.59 lub nowszej wersji i logowania hasłem.";
 "about %lld h" = "około %lld h";
@@ -611,6 +619,7 @@
 "nearby" = "w pobliżu";
 "no one yet" = "jeszcze nikt";
 "nori can't save its data on this device; changes last until it closes." = "nori nie może zapisać danych na tym urządzeniu; zmiany przetrwają do jego zamknięcia.";
+"nori can’t read that picture" = "nori nie może odczytać tego obrazu";
 "nori found its data damaged and repaired it." = "nori wykrył uszkodzone dane i je naprawił.";
 "nori is and always will be free." = "nori jest i zawsze będzie darmowe.";
 "nori is free software" = "nori to wolne oprogramowanie";

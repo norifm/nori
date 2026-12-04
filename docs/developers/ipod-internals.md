@@ -55,7 +55,9 @@ These are the modules of `crates/ios/src/`:
 - `theme.rs` turns the `theme` and `season` settings into colors for the device's date and time zone. It
   also dyes a page with a cover's or a mix's color.
 - `account.rs` is the login form (`providers`, `log_in`), the first run's welcome (`WelcomeFlow`), the
-  saved servers and their icons (`ProfileIcon`), and their scrobbling accounts.
+  saved servers and their icons (`ProfileIcon`; a picture from the photos, made by nori-covers through
+  `nori_ios_profile_picture`, its circle drawn from the covers), the groups their members move between
+  (`nori_ios_place_profile`, a row's `drops`), and their scrobbling accounts.
 - `offer.rs` offers, on Home, the queue that another device left on the server (`offer::Offered`).
 - `remote.rs` is remote control: Bonjour through the app, and the devices the music can move to.
 - `jam.rs` is a jam that this iPod joined as a guest.

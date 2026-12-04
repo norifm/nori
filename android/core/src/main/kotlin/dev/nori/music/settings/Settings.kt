@@ -229,6 +229,18 @@ class Settings(private val context: Context) {
         return c.sound.eqBands.size
     }
 
+    /**
+     * Saved profile [id] moved to [to], removing the groups it empties, [agreed]: written at once by the core
+     * over the profiles in the database (`Settings::profile_place`) and taken in here. The profiles it started
+     * from, or null when it moves nowhere there. Throws the core's CoreException when the write failed, and
+     * nothing changed. Not on the main thread: it waits for the database.
+     */
+    fun profilePlaced(id: String, to: dev.nori.music.ffi.settings.ProfilePlace, agreed: List<String>): ServerList? =
+        core.profilePlace(id, to, agreed)?.let { took(it.change); it.before }
+
+    /** Saved profile [id] removed (`Settings::profile_remove`), as [profilePlaced] writes a move. */
+    fun profileRemoved(id: String): ServerList? = core.profileRemove(id)?.let { took(it.change); it.before }
+
     /** Settings changed here or worked out by the core (a device's sound, a server's list), kept as they are. */
     fun put(next: StoredPrefs) {
         if (next == state.value) return
@@ -238,9 +250,15 @@ class Settings(private val context: Context) {
         if (effect != 0u) _effects.tryEmit(effect.toInt())
     }
 
-    /** The settings as kept. The client certificates no saved profile uses go now, before a form can import one. */
+    /**
+     * The settings as kept. The client certificates and profile pictures no saved profile uses go now, before
+     * a form can import one or a picker keep one.
+     */
     private fun load(): StoredPrefs = core.open(java.io.File(context.filesDir, dbFileName()).path).also {
-        core.savedServers()?.let { servers -> dev.nori.music.ffi.cert.forgetUnusedClientCerts(context.filesDir.path, servers) }
+        core.savedServers()?.let { servers ->
+            dev.nori.music.ffi.cert.forgetUnusedClientCerts(context.filesDir.path, servers)
+            dev.nori.music.ffi.settings.forgetUnusedPictures(context.filesDir.path, servers)
+        }
         repairAsked()
     }
 

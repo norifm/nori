@@ -48,7 +48,8 @@
   const on = (...t: string[]) => t.includes(route.from);
 
   const profiles = $derived(sources.profiles);
-  const inUse = $derived(profiles?.list.find((p) => p.on));
+  // A group's member in use is listed in its group: its mark shows all the same.
+  const inUse = $derived(profiles?.saved.find((p) => p.on));
   /** A profile being added. */
   let adding = $state(false);
   /** Its name, and under it who signs in, or where when that is its name already (the desktop's). */
@@ -69,7 +70,7 @@
     const switches = list.map((p) => ({
       label: named(p),
       line: line(p),
-      mark: { icon: p.icon, letter: p.letter, kind: p.kind },
+      mark: { icon: p.icon, letter: p.letter, kind: p.kind, picture: p.picture },
       chosen: p.on,
       run: async () => {
         if (p.on) return;
@@ -98,7 +99,7 @@
   {/if}
   <a class="glyph quiet gear" class:on={on("settings", "equalizer")} aria-label={W.settings} title={W.settings} data-top="settings" href={href("settings")}><Icon name="settings" /></a>
   {#if inUse}
-    <button class="profile" id="profile-mark" aria-label={W.profiles} title={named(inUse)} aria-haspopup="menu" onclick={open}><ProfileMark icon={inUse.icon} letter={inUse.letter} kind={inUse.kind} side={28} /></button>
+    <button class="profile" id="profile-mark" aria-label={W.profiles} title={named(inUse)} aria-haspopup="menu" onclick={open}><ProfileMark icon={inUse.icon} letter={inUse.letter} kind={inUse.kind} picture={inUse.picture} side={28} /></button>
   {/if}
 </header>
 {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} />{/if}

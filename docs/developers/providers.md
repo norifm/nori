@@ -199,8 +199,10 @@ here are not indexed or synced. They go with the profile when it is removed, and
 
 A group plays from several saved profiles, its members, and browses them as one library. It is a saved
 profile of its own kind (`ServerKind::Group`), with a name and an icon picked as any profile's, and
-`SavedServer::members` lists its members in order (`settings::group_members`). The profile lists show
-groups beside the profiles, and every member stays a profile that opens on its own. Wherever a member
+`SavedServer::members` lists its members in order (`settings::group_members`). A profile is in one group
+at most. The profile lists and switchers show the groups and the profiles in no group
+(`settings::profiles_listed`); a member is listed only inside its group, where its own settings (its form,
+sign-in and icon) stay reachable, and it stays a profile that opens on its own. Wherever a member
 stands for its music (the line under a group, the source an item names), it is called among its group's
 members by `settings::member_label`: its name, else its account (`admin@host` where another member has
 the same account), else its server; a client names one with none of these by its provider. The line
@@ -211,19 +213,39 @@ who signs in under a name, the server under an account, the provider's words whe
 
 - Settings → Profiles ends with New group (`SettingsAction::NewGroup`): its name is asked, and the group is
   made empty (`settings::group_new`). A group's Edit lists its members, each edited (its own form),
-  moved or taken out (`settings::group_member_placed`, `group_member_removed`), then adds a saved profile
-  from `providers::members_offered` (`settings::servers_member_added`) or a new one signed in to there
+  moved (`settings::group_member_placed`) or taken out, then adds a profile in no group from
+  `providers::members_offered` (`settings::servers_member_added`) or a new one signed in to there
   (`SignIn::Member`). Neither changes which profile is in use: the profile in use joins a group and plays
   on, and a group not in use stays so. Removing a profile takes it out of every group
-  (`settings::servers_removed`).
+  (`settings::servers_removed`); removing a group puts its members back on their own.
+- A profile moves between groups by a drag (a long press on Android, the mouse on the desktop and the web)
+  or its menu's Move to group (`providers::profile_places`: the groups it is not in, and No group for a
+  member; the terminal's `a`, the iPod's swipe; the iPod drags too). Dropped on a group it joins it; dropped on a profile in no
+  group the two make a new group, its name asked (`providers::profile_drop`, `settings::servers_grouped`);
+  a member dragged out goes back on its own. The move is `settings::servers_profile_placed` (nori-host's
+  `profile_placed`). A profile is in at most one group, and a group never goes into a group. A move that
+  leaves groups without members (`settings::profile_place_empties`), its Remove from group too, first
+  asks to remove them: yes moves the profile and removes them, no moves nothing. The move happens only
+  when the groups it empties then are the ones agreed to; otherwise nothing moves and the client asks again.
+- A profile's circle can show a picture the user picks (`ProfileIcon::Picture`): Android's and the iPod's
+  photo pickers, a file dialog on the desktop, a file input on the web, a path in the terminal. nori-covers makes it
+  (`picture::profile_picture_kept`): a file over 20 MB is refused (`PictureError::TooLarge`, read no
+  further than `picture_read_most`), the rest decoded, center-cropped square, scaled to 256 px and kept
+  as a PNG under the data directory's `pictures/`, named by the profile and a fresh suffix
+  (`settings::pictures`), so a new picture is a new address. `core::covers::profile_picture` gives the
+  address a circle draws. The web keeps them in the origin's private files (OPFS), written by the worker.
+  Another icon lets the picture go: the settings' writer removes its file once the settings it wrote no
+  longer name it (`pictures_dropped`), and each client removes the files no profile shows as it starts
+  (`forget_unused_pictures`, the web's `pictures_unused`). A backup carries them. The terminal draws no
+  profile circles, so it names the picture.
 - A group's core holds no music: its provider (`providers/group.rs`) reads nothing and writes nowhere. Its
   rules are what any member offers (`browse::group_rules`). It keeps what is about listening: the queue
   and saved queue, Home's rows, the mixes, the history view, nori's own playlists and the recent searches.
   Each member keeps its account's things: favorites, playlists, downloads, its offline index, scrobbling.
 - A group has no offline index of its own. What reads the index (the songs list, a reversed or filtered
   album list, genres and decades with their pages, the filters' values, Home's song shelves) reads the
-  rows of the members that keep one (`Core::indexed_rows`), each item naming its member and look-alikes
-  marked; two members' copies of one song both show there. The index's size is the members' together,
+  rows of the members that keep one (`Core::indexed_rows`), each item naming its member and showing
+  its mark; two members' copies of one song both show there. The index's size is the members' together,
   and the offline search asks each member's index and merges the answers as the server answers merge
   (`Core::members_found`). A session that works offline asks no server, so the index's answer is the
   whole answer (`SearchSession::typed_offline`).
@@ -417,9 +439,8 @@ The listener's own library wins: the copy from a source that `Provider::holds` `
 Subsonic server) shows over a service's. A server's `ext-` item is a service's. Between two of a kind,
 the first source's copy shows. Items that are not one both show, each with its own `source`.
 
-A client shows an item's source only beside a look-alike from another source in the same list. A
-look-alike has the same name and artist, but is not the same item. The core sets `source_marked` on each
-item that shows its source (`merged::marked`). It does so where it merges a list: `merged`,
+In a group, every item shows the member it comes from, whether or not another member has it too. The
+core sets `source_marked` on each item that shows its source (`merged::marked`): each with a source. It does so where it merges a list: `merged`,
 `ListMerge::page`, a playlist of nori's own and the queue's view.
 
 The mark is the source profile's circle, as the profile lists show it: its picture, icon, face or letter.

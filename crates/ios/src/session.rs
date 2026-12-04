@@ -623,9 +623,11 @@ fn open_saved(
         .settings
         .open(&nori_host::db_path(dir))
         .map_err(OpenError::Database)?;
-    // No form is open while a session opens: the client certificates no saved profile uses go.
+    // No form or picker is open while a session opens: the client certificates and pictures no saved
+    // profile uses go.
     if let Some(servers) = queue.settings.saved_servers() {
-        nori_core::cert::forget_unused_client_certs(&dir.to_string_lossy(), servers);
+        nori_core::cert::forget_unused_client_certs(&dir.to_string_lossy(), servers.clone());
+        nori_core::pictures::forget_unused_pictures(dir.to_string_lossy().into(), servers);
     }
     let profile = saved(&prefs, server_id).ok_or_else(|| "no saved server".to_string())?;
     start(queue, profile)?;

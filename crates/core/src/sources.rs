@@ -1799,7 +1799,7 @@ pub(crate) mod tests {
     }
 
     /// A group keeps no index of its own: its songs list, genres, decades, their pages, the index's size
-    /// and the offline search are its indexed members', each item naming its member, look-alikes marked.
+    /// and the offline search are its indexed members', each item naming its member and showing its mark.
     #[test]
     fn a_groups_index_is_its_indexed_members() {
         let (_dir, g) = indexed_group();
@@ -1813,12 +1813,12 @@ pub(crate) mod tests {
         let page = block(g.songs_listed("TITLE".into(), false, false, 0, 0, 0)).unwrap();
         let titles: Vec<&str> = page.songs.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["Ash", "Ash", "Birch", "Coal"], "by title across the members");
-        assert_eq!(sorted(named(&page.songs)), [of("Ash", "a", true), of("Ash", "b", true), of("Birch", "b", false), of("Coal", "a", false)], "each naming its member");
+        assert_eq!(sorted(named(&page.songs)), [of("Ash", "a", true), of("Ash", "b", true), of("Birch", "b", true), of("Coal", "a", true)], "each naming its member");
         let genres: Vec<(String, u32)> = g.core.genre_tiles(10).unwrap().into_iter().map(|t| (t.name.to_lowercase(), t.song_count)).collect();
         assert_eq!(genres, [("rock".to_string(), 3), ("jazz".to_string(), 1)], "the service's shown page is no index");
         let decades: Vec<(u32, u32)> = g.core.browse_decades().unwrap().into_iter().map(|d| (d.start, d.song_count)).collect();
         assert_eq!(decades, [(2000, 1), (1990, 3)]);
-        assert_eq!(sorted(named(&block(g.genre_songs("ROCK".into())).unwrap())), [of("Ash", "a", true), of("Ash", "b", true), of("Coal", "a", false)], "a genre's page");
+        assert_eq!(sorted(named(&block(g.genre_songs("ROCK".into())).unwrap())), [of("Ash", "a", true), of("Ash", "b", true), of("Coal", "a", true)], "a genre's page");
         assert_eq!(named(&g.core.decade_songs(1990).unwrap()).len(), 3, "a decade's page");
         assert_eq!(g.core.library_facets(false).unwrap().genres, ["Jazz", "Rock"], "the filters' values");
         assert_eq!(g.core.index_size().unwrap().songs, 4, "what offline search searches");

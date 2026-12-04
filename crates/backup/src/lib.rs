@@ -1,5 +1,5 @@
-//! A backup: nori's settings (the server profiles and their passwords among them, and their client
-//! certificates' files), the saved sound profiles, the favorites kept on this device and the installed plugins (their order, being on and
+//! A backup: nori's settings (the server profiles and their passwords among them, their client
+//! certificates' files and the pictures picked for them), the saved sound profiles, the favorites kept on this device and the installed plugins (their order, being on and
 //! held, their stores with their rows, overrides and secrets), in one file sealed with a password the
 //! user sets as it is made (seal.rs). Restoring puts the settings back, the profiles and favorites here
 //! kept beside the backup's, and reinstalls the plugins from their repos.
@@ -12,6 +12,7 @@ use nori_db::favorites::Favorite;
 use nori_db::ItemKind;
 use nori_model::{alog, SoundProfile, Starrable};
 use nori_plugins::{KeptPlugins, PluginRestored, Plugins};
+use nori_settings::pictures;
 use nori_settings::settings::{restored_profile, SavedServer, SettingChange};
 use nori_settings::settings_store::{backed_prefs, Settings};
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,9 @@ struct Contents {
     /// The profiles' client certificate files, each by its name.
     #[serde(default)]
     certificates: Vec<(String, Vec<u8>)>,
+    /// The pictures picked for the profiles' circles, each by its name.
+    #[serde(default)]
+    pictures: Vec<(String, Vec<u8>)>,
 }
 
 /// A favorite kept on this device, as a backup holds it.
@@ -133,9 +137,11 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
     if password.is_empty() {
         return Err(BackupError::NoPassword);
     }
-    let servers = settings.prefs(|p| p.servers.clone());
-    let certificates = settings.data_dir().map(|dir| nori_cert::client_cert_files(&dir, &servers)).unwrap_or_default();
-    let contents = Contents { settings: settings.backed_up(), sound_profiles: settings.sound_profiles().map_err(database)?, plugins: plugins.kept(), favorites: favorites(settings)?, certificates };
+    let (backed, servers) = settings.backed_up_profiles();
+    let dir = settings.data_dir();
+    let certificates = dir.as_ref().map(|dir| nori_cert::client_cert_files(dir, &servers)).unwrap_or_default();
+    let pictures = dir.as_ref().map(|dir| pictures::picture_files(dir, &servers)).unwrap_or_default();
+    let contents = Contents { settings: backed, sound_profiles: settings.sound_profiles().map_err(database)?, plugins: plugins.kept(), favorites: favorites(settings)?, certificates, pictures };
     seal::seal(&serde_json::to_vec(&contents).expect("JSON values serialize"), password, cost)
 }
 
@@ -146,18 +152,34 @@ pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], passwo
     let contents: Contents = serde_json::from_slice(&seal::open(file, password)?).map_err(|_| BackupError::Damaged)?;
     settings.keep_sound_profiles(&contents.sound_profiles).map_err(database)?;
     // Before the profiles that use them open.
-    if let Some(dir) = settings.data_dir() {
+    let dir = settings.data_dir();
+    if let Some(dir) = &dir {
         for (name, p12) in &contents.certificates {
-            if let Err(e) = nori_cert::keep_client_cert_file(&dir, name, p12) {
+            if let Err(e) = nori_cert::keep_client_cert_file(dir, name, p12) {
                 alog::info(&format!("backup: client certificate {name}: {e}"));
             }
         }
     }
     let backed = backed_prefs(&contents.settings).servers;
-    let change = settings.restore(&contents.settings);
+    let change = settings.restore(&contents.settings, |restored| pictures_kept(dir.as_deref(), &contents.pictures, restored));
     let warning = restore_favorites(settings, &contents.favorites, &backed, &change.prefs.servers).err().map(|_| RestoreWarning::Favorites);
     let plugins = plugins.restore(contents.plugins).await;
     Ok(Restored { settings: change, plugins, warning })
+}
+
+/// Keeps under `dir` the backup's pictures the `restored` profiles show, and none another one here
+/// replaced; the names of those it couldn't keep.
+fn pictures_kept(dir: Option<&std::path::Path>, backed: &[(String, Vec<u8>)], restored: &[SavedServer]) -> Vec<String> {
+    let shown = |name: &String| restored.iter().any(|s| s.own_picture.as_ref() == Some(name));
+    backed
+        .iter()
+        .filter(|(name, _)| shown(name))
+        .filter(|(name, png)| {
+            let kept = dir.ok_or_else(|| std::io::Error::other("no data directory")).and_then(|dir| pictures::keep_picture_file(dir, name, png));
+            kept.inspect_err(|e| alog::info(&format!("backup: profile picture {name}: {e}"))).is_err()
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// [`make`] for the platform.

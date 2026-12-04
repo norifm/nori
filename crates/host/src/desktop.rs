@@ -134,14 +134,23 @@ impl Root {
         self.app.settings.writer.flush();
     }
 
-    /// Opens the settings kept under the data directory as the live ones. The client certificates no
-    /// saved profile uses go now, before a form can import one.
+    /// Opens the settings kept under the data directory as the live ones. The client certificates and
+    /// pictures no saved profile uses go now, before a form can import one.
     pub fn open_settings(&self) -> Result<nori_core::settings::StoredPrefs, nori_core::CoreError> {
         let prefs = self.app.settings.open(&crate::db_path(&self.data))?;
         if let Some(servers) = self.app.settings.saved_servers() {
-            nori_core::cert::forget_unused_client_certs(&self.data.to_string_lossy(), servers);
+            nori_core::cert::forget_unused_client_certs(&self.data.to_string_lossy(), servers.clone());
+            nori_core::pictures::forget_unused_pictures(self.data.to_string_lossy().into(), servers);
         }
         Ok(prefs)
+    }
+
+    /// Saved profile `id` showing the picture in the file at `from` on its circle, made square and kept
+    /// under the data directory (`nori_covers::profile_picture_file_kept`).
+    pub fn profile_picture_picked(&self, id: &str, from: &Path) -> Result<(), nori_covers::PictureError> {
+        let name = nori_covers::profile_picture_file_kept(&self.data, id, from)?;
+        crate::profile_picture_shown(&self.app.settings, id, name);
+        Ok(())
     }
 
     /// The active profile's connections (its proxy, its server's headers and TLS; a group's members' each
@@ -167,28 +176,42 @@ impl Root {
         Ok(crate::account::Account::new(client, self.app.settings.clone(), profile.id.clone(), pictured))
     }
 
-    /// Removes saved profile `id` and, off this thread (a library is many rows), its rows in the database.
-    /// Which profile takes over from the one in use is the core's (`settings::servers_removed`).
-    pub fn remove_profile(&self, id: &str) -> ProfileRemoved {
-        let settings = &self.app.settings;
-        let mut prefs = settings.current().unwrap_or_default();
-        let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-        let left = nori_core::settings::servers_removed(list.clone(), id.to_string());
-        let remade = nori_core::settings::in_use_remade(list, left.clone());
-        (prefs.servers, prefs.active_server_id) = (left.servers, left.active_server_id);
-        let next = prefs.active_server().cloned();
-        settings.put(prefs);
+    /// Removes saved profile `id` (`Settings::profile_remove`) and, once that is written, off this thread
+    /// (a library is many rows), its rows in the database. Which profile takes over from the one in use is
+    /// the core's (`settings::servers_removed`). An error when the removal couldn't be written: nothing
+    /// changed.
+    pub fn remove_profile(&self, id: &str) -> Result<ProfileRemoved, nori_core::CoreError> {
+        let Some(changed) = self.app.settings.profile_remove(id.to_string())? else { return Ok(ProfileRemoved::Elsewhere) };
+        self.forget(id);
+        let prefs = changed.change.prefs;
+        let after = nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() };
+        Ok(match prefs.active_server().cloned() {
+            _ if !nori_core::settings::in_use_remade(changed.before, after) => ProfileRemoved::Elsewhere,
+            Some(p) => ProfileRemoved::Opens(Box::new(p)),
+            None => ProfileRemoved::Last,
+        })
+    }
+
+    /// What the groups a move removed (`settings::servers_profile_placed`) leave, once `nori_host::profile_placed`
+    /// wrote it: their rows forgotten, and the profile that opens when the one in use before the move,
+    /// `in_use`, was among them.
+    pub fn groups_removed(&self, in_use: &str, groups: &[String]) -> ProfileRemoved {
+        groups.iter().for_each(|g| self.forget(g));
+        match self.app.settings.current().and_then(|p| p.active_server().cloned()) {
+            _ if !groups.iter().any(|g| g == in_use) => ProfileRemoved::Elsewhere,
+            Some(p) => ProfileRemoved::Opens(Box::new(p)),
+            None => ProfileRemoved::Last,
+        }
+    }
+
+    /// Removed profile `id`'s rows and downloads forgotten, off this thread.
+    fn forget(&self, id: &str) {
         let (data, server) = (self.data.clone(), id.to_string());
         crate::spawn("nori-forget", move || {
             if let Err(e) = crate::forget_profile(&data, &server) {
                 nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
             }
         });
-        match next {
-            _ if !remade => ProfileRemoved::Elsewhere,
-            Some(p) => ProfileRemoved::Opens(Box::new(p)),
-            None => ProfileRemoved::Last,
-        }
     }
 
     /// The plugins, laid over the settings, and the kinds of profile they and nori open.

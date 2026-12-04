@@ -191,7 +191,7 @@ impl Client {
             if takes { held.extend(theirs) } else { refused.extend(theirs) }
         }
         held.extend(refused);
-        // A playlist beside a look-alike of another source shows its source's mark, as in every list.
+        // A member's playlist shows its member's mark, as in every list.
         let playlists = crate::merged::marked(held.iter().map(|(p, _)| p.clone()).collect());
         let held = held.into_iter().zip(playlists).map(|((_, songs), p)| (p, songs)).collect();
         Ok(crate::menus::playlist_choices(held, &songs))

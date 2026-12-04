@@ -513,6 +513,19 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     // row's composition while a finger is on it cancels the gesture, and the rest of the drag then
     // scrolled the page instead.
     var drag by remember { mutableStateOf<RankDrag?>(null) }
+    // A profile dropped on another in no group: the two, and the new group's name asked.
+    var grouping by remember { mutableStateOf<Pair<String, String>?>(null) }
+    NoriDialog(grouping, { grouping = null }) { (onto, id) ->
+        RenameDialog("", say.newGroup, { grouping = null }, title = say.newGroup) { name -> grouping = null; if (name.isNotBlank()) vm.groupProfiles(onto, id, name) }
+    }
+    var placing by remember { mutableStateOf<ProfileMove?>(null) }
+    ProfileMoveAsk(vm, placing) { placing = it }
+    /** Profile [id] dropped on [onto]: it joins the group, or the two make a new one. */
+    fun dropped(id: String, onto: String) = when (vm.profileDrop(id, onto)) {
+        dev.nori.music.ffi.ProfileDrop.INTO -> placing = profileMove(vm, id, dev.nori.music.ffi.settings.ProfilePlace.Group(onto))
+        dev.nori.music.ffi.ProfileDrop.NEW_GROUP -> grouping = onto to id
+        null -> {}
+    }
     var fingerY by remember { mutableFloatStateOf(0f) }
     val heights = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
     /** Where row [id] starts, in pixels from the first, with the rows in [list]'s order. */
@@ -536,8 +549,10 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
         // The held row is lifted over its neighbours, so it needs the plate's own colour behind its words.
         val plate = MaterialTheme.colorScheme.surfaceContainer
+        val raised = MaterialTheme.colorScheme.surfaceContainerHighest
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val mine = drag?.id == row.id
+        val target = drag?.onto == row.id
         val following = mine && drag?.active == true
         // Where it is drawn, from the top of the list: it glides to its place in the order shown when a
         // drag moves it, and is simply there when anything else does (rows being measured, a page
@@ -566,7 +581,11 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     val l = lift.value
                     shadowElevation = 14f * l; scaleX = 1f + 0.02f * l; scaleY = 1f + 0.02f * l
                 }
-                .drawBehind { lift.value.takeIf { it > 0f }?.let { drawRect(plate.copy(alpha = plate.alpha * it)) } }
+                .drawBehind {
+                    lift.value.takeIf { it > 0f }?.let { drawRect(plate.copy(alpha = plate.alpha * it)) }
+                    // A profile held over it: it is raised to take it.
+                    if (target) drawRect(raised)
+                }
                 .onGloballyPositioned { val h = it.size.height.toFloat(); if (heights[row.id] != h) heights[row.id] = h },
         ) {
             val pickUp = if (!movable) Modifier else Modifier.pointerInput(row.id) {
@@ -579,20 +598,37 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                         val d = drag ?: return@detectDragGesturesAfterLongPress
                         // From where the finger left it; the core is told once, where it was dropped.
                         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { slot.snapTo(top(d.from, row.id) + fingerY) }
+                        if (d.onto != null) {
+                            drag = d.copy(to = d.from.indexOf(row.id), onto = null, active = false)
+                            dropped(row.id, d.onto)
+                            return@detectDragGesturesAfterLongPress
+                        }
                         val placed = d.to == d.from.indexOf(row.id) || vm.placeRanked(row, d.to)
                         drag = if (placed) d.copy(active = false) else d.copy(to = d.from.indexOf(row.id), active = false)
                     },
                     onDragCancel = {
                         val d = drag ?: return@detectDragGesturesAfterLongPress
                         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { slot.snapTo(top(d.from, row.id) + fingerY) }
-                        drag = d.copy(to = d.from.indexOf(row.id), active = false)
+                        drag = d.copy(to = d.from.indexOf(row.id), onto = null, active = false)
                     },
                 ) { change, moved ->
                     change.consume()
                     fingerY += moved.y
                     val d = drag ?: return@detectDragGesturesAfterLongPress
-                    // Its place: after every other row whose middle its own middle has passed.
                     val middle = top(d.from, row.id) + fingerY + (heights[row.id] ?: 0f) / 2f
+                    // A profile's middle over the middle of another it can be dropped on: it goes there, and
+                    // the rows stay where they are.
+                    val onto = if (row !is SettingRow.Server) null else d.shown.firstOrNull { o ->
+                        val y = top(d.shown, o)
+                        val h = heights[o] ?: 0f
+                        o != row.id && middle in (y + h * DROP_EDGE)..(y + h * (1 - DROP_EDGE)) && vm.profileDrop(row.id, o) != null
+                    }
+                    if (onto != d.onto) {
+                        drag = d.copy(onto = onto)
+                        if (onto != null) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    }
+                    if (onto != null) return@detectDragGesturesAfterLongPress
+                    // Its place: after every other row whose middle its own middle has passed.
                     var y = 0f
                     var to = 0
                     for (o in d.from) {
@@ -602,7 +638,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                         y += h
                     }
                     if (to != d.to) {
-                        drag = d.copy(to = to)
+                        drag = d.copy(to = to, onto = null)
                         haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                     }
                 }
@@ -646,7 +682,10 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     var removing by remember(row.id) { mutableStateOf(false) }
                     var picking by remember(row.id) { mutableStateOf(false) }
                     var renaming by remember(row.id) { mutableStateOf(false) }
+                    var moving by remember(row.id) { mutableStateOf(false) }
                     ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
+                    ProfilePlaces(vm, profile.takeIf { moving }) { moving = false }
+                    val moves = remember(p.servers, profile.id) { vm.profilePlaces(profile.id).isNotEmpty() }
                     NoriDialog(renaming, { renaming = false }) { RenameDialog(profile.name, profileLabel(vm, profile), { renaming = false }) { renaming = false; vm.renameProfile(profile, it) } }
                     NoriDialog(removing, { removing = false }) {
                         AlertCard(
@@ -665,8 +704,9 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                                     say.rename to { renaming = true },
                                     // A group's Edit is its members; a profile's, its form.
                                     say.edit to { if (profile.kind == dev.nori.music.ffi.settings.ServerKind.Group) group = profile.id to false else editing = profile.also(vm::openLogin) },
+                                    (say.moveToGroup to { moving = true }).takeIf { moves },
                                     say.remove to { removing = true },
-                                ))
+                                ).filterNotNull())
                             },
                             onClick = if (row.active) null else ({ vm.switchServer(profile) }),
                         )
@@ -710,11 +750,17 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     if (rows.isNotEmpty()) Section(section.title) { rows.forEachIndexed { at, row -> RowOf(at, row, divider = at < rows.lastIndex) } }
 }
 
-/** A ranked row held: [id], the order when it was picked up ([from]), the place it would go ([to]), and whether the finger is still on it. */
-private data class RankDrag(val id: String, val from: List<String>, val to: Int, val active: Boolean) {
+/**
+ * A ranked row held: [id], the order when it was picked up ([from]), the place it would go ([to]), whether the
+ * finger is still on it, and the profile it would be dropped on ([onto]) instead.
+ */
+private data class RankDrag(val id: String, val from: List<String>, val to: Int, val active: Boolean, val onto: String? = null) {
     /** The order drawn: [from] with the held row moved to [to]. */
     val shown: List<String> = from.toMutableList().apply { remove(id); add(to, id) }
 }
+
+/** How far into a row, as a share of its height from either edge, a profile held over it starts being dropped on it. */
+private const val DROP_EDGE = 0.25f
 
 /** Where the downloads are in [SettingRow.Usage.parts]. */
 private const val DOWNLOADS_PART = 1

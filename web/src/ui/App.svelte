@@ -117,7 +117,9 @@
   let gateProfiles = $state.raw<Profile[]>([]);
   let gateAdding = $state(false);
   async function gateRead() {
-    gateProfiles = (JSON.parse(await ask<string>("profiles")) as Profiles).list;
+    const p = JSON.parse(await ask<string>("profiles")) as Profiles;
+    // The one that didn't open is listed even as a group's member: it is the one to remove.
+    gateProfiles = p.list.some((s) => s.on) ? p.list : [...p.saved.filter((s) => s.on), ...p.list];
   }
   $effect(() => {
     if (ui.unopened) void gateRead();
@@ -144,6 +146,9 @@
       const opened = await ui.opening(async () => (left = await ask<string>("profile_remove", p.id)));
       if (left === "None") signedOut();
       else if (opened) enter();
+    } catch {
+      // Couldn't be written: nothing changed.
+      ui.say(W.profilesUnsaved);
     } finally {
       busy = false;
       // A removal that failed over its rows has still taken the profile off the list.
@@ -313,7 +318,7 @@
     <div class="group" id="gate-profiles">
       {#each gateProfiles as p (p.id)}
         <div class="group-row profile" data-profile={p.id}>
-          <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} />
+          <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} />
           <button class="opens" disabled={p.on || busy} onclick={() => void openOther(p)}><span class="words"><span>{gateName(p)}</span>{#if gateLine(p)}<span class="sub">{gateLine(p)}</span>{/if}</span></button>
           {#if p.on}
             <span class="in-use" title={W.inUse} aria-label={W.inUse}><Icon name="check" /></span>

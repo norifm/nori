@@ -226,6 +226,8 @@ class Nori private constructor(private val context: Context) {
     val downloads = Downloads(context, language, ::core, ::client, { coreNow }, { analyses }, lazySources, settings) { http.watch }
     val dac = BitPerfect(context, language)
     private val pluginScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    /** Where the profiles' changes a caller doesn't wait for go on, on the main thread as the UI's do. */
+    private val mainScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
     val outputs = Outputs(context, settings.core, { name, connected -> pluginScope.launch { logged("plugins: output $name") { plugins.device(name, connected) } } }) { plugins.hears(dev.nori.music.ffi.plugins.Hook.DEVICE_CONNECTED) }
     val widgets = dev.nori.music.playback.PlacedWidgets(context)
     /** A player for a plugin's looping sleeve; the screen's view model makes one when it first shows one. [onFailed] gets an HTTP status. */
@@ -281,7 +283,7 @@ class Nori private constructor(private val context: Context) {
     private fun leaveGuestProfile() {
         val list = dev.nori.music.ffi.jamReturn(settings.core, settings.value.serverList())
         val back = list.servers.firstOrNull { it.id == list.activeServerId }
-        if (back != null) activate(back) else { remotes.leave(); logout() }
+        if (back != null) activate(back) else { remotes.leave(); settings.value.server?.let { removeLater(it.id) } }
     }
 
     /** The app's own updates from its GitHub releases; nothing is asked until the app starts it. */
@@ -345,13 +347,15 @@ class Nori private constructor(private val context: Context) {
         // library and no downloads (the core's `server_for_login`).
         val draft = plugins.kinds.loginProfile(settings.value.serverList(), form)
         val old = settings.value.server
-        val accepted = try {
+        val checked = try {
             http.configure(draft)
             lifted { plugins.kinds.checkProfile(transport, draft) }
         } catch (e: Exception) {
             http.configure(old)
             throw e
         }
+        // Its icon and picture as changed while the provider checked it.
+        val accepted = dev.nori.music.ffi.settings.checkedProfileLooks(settings.value.serverList().servers, checked)
         if (how is dev.nori.music.ffi.settings.SignIn.Added) {
             activate(accepted)
             return@withContext accepted
@@ -381,7 +385,7 @@ class Nori private constructor(private val context: Context) {
         library.onServerChanged()
         library.onProfileChanged()
         remotes.refresh()
-        leftJam?.let { removeServer(it.id) }
+        leftJam?.let { removeLater(it.id) }
         rescan()
     }
 
@@ -402,6 +406,31 @@ class Nori private constructor(private val context: Context) {
         val before = settings.value.serverList()
         settings.update { p -> p.withServers(list) }
         reopenIfRemade(before)
+    }
+
+    /**
+     * Saved profile [id] moved in or out of a group, and the groups it leaves without members, those in
+     * [agreed], removed with it (the core's `servers_profile_placed`), written before what the groups kept is
+     * forgotten; whether it moved (not when the profiles changed since the user was asked). A group in use
+     * among them gives way to the next profile. Throws the core's CoreException when the move couldn't be
+     * saved: nothing moved.
+     */
+    suspend fun profilePlaced(id: String, to: dev.nori.music.ffi.settings.ProfilePlace, agreed: List<String>): Boolean {
+        val before = withContext(Dispatchers.IO) { settings.profilePlaced(id, to, agreed) } ?: return false
+        profilesGone(before, agreed)
+        return true
+    }
+
+    /**
+     * The saved profiles [gone] went from [before], written: the session open on one closes, what they kept
+     * is forgotten, and the profile in use opens again where it plays from other profiles now.
+     */
+    private fun profilesGone(before: dev.nori.music.ffi.settings.ServerList, gone: List<String>) {
+        val wasActive = before.activeServerId in gone
+        if (wasActive) { downloads.switching(); synchronized(lock) { opened = null; _unopened.value = null } }
+        gone.forEach(::forgetServer)
+        if (wasActive) { http.configure(settings.value.server); library.onServerChanged(); remotes.refresh() }
+        else reopenIfRemade(before)
     }
 
     /**
@@ -427,8 +456,12 @@ class Nori private constructor(private val context: Context) {
         }
     }
 
-    /** A profile's [icon] chosen: only what its circle shows changes. */
-    fun setProfileIcon(profile: SavedServer, icon: dev.nori.music.ffi.settings.ProfileIcon) = setProfileLook(profile.copy(icon = icon))
+    /** A profile's [icon] chosen: only what its circle shows changes; any icon but a picture lets its picture go. */
+    fun setProfileIcon(profile: SavedServer, icon: dev.nori.music.ffi.settings.ProfileIcon) =
+        setProfileLook(dev.nori.music.ffi.settings.profileWithIcon(profile, icon))
+
+    /** A profile's circle showing picture [name], kept by the core's `profile_picture_kept`. */
+    fun setProfilePicture(profile: SavedServer, name: String) = setProfileLook(dev.nori.music.ffi.settings.profileWithPicture(profile, name))
 
     /** A profile renamed; blank, it is called after its provider again. */
     fun renameProfile(profile: SavedServer, name: String) = setProfileLook(profile.copy(name = name.trim()))
@@ -445,22 +478,31 @@ class Nori private constructor(private val context: Context) {
         settings.update { p -> p.withServers(dev.nori.music.ffi.settings.serversUpdated(p.serverList(), profile)) }
     }
 
-    fun removeServer(id: String) {
-        val before = settings.value.serverList()
-        val wasActive = before.activeServerId == id
-        if (wasActive) { downloads.switching(); synchronized(lock) { opened = null; _unopened.value = null } }
-        // Which one takes over when the one in use goes is the core's (`settings::servers_remove`).
-        settings.update { p -> p.withServers(dev.nori.music.ffi.settings.serversRemoved(p.serverList(), id)) }
-        // Its rows in the app's database, and its downloads with their files; a whole library is a lot of rows,
-        // so not on this thread.
-        val db = File(context.filesDir, dev.nori.music.ffi.db.dbFileName()).path
-        Thread({ logged("forgetting a removed profile") { downloads.forget(dev.nori.music.ffi.transfers.profileForget(db, id)) } }, "nori-forget").start()
-        if (wasActive) { http.configure(settings.value.server); library.onServerChanged(); remotes.refresh() }
-        // A member of the group in use: the group opens again without it.
-        else reopenIfRemade(before)
+    /**
+     * Removes saved profile [id], written before what it kept is forgotten. Which one takes over when the one
+     * in use goes is the core's (`settings::servers_removed`); a member of the group in use: the group opens
+     * again without it. Throws the core's CoreException when the removal couldn't be saved: nothing changed.
+     */
+    suspend fun removeServer(id: String) {
+        val before = withContext(Dispatchers.IO) { settings.profileRemoved(id) } ?: return
+        profilesGone(before, listOf(id))
     }
 
-    fun logout() = settings.value.server?.let { removeServer(it.id) }
+    suspend fun logout() = settings.value.server?.let { removeServer(it.id) }
+
+    /** [removeServer] from where nothing waits for it, on the main thread; a failure is logged. */
+    private fun removeLater(id: String) {
+        mainScope.launch { logged("removing a profile") { removeServer(id) } }
+    }
+
+    /**
+     * Removed profile [id]'s rows in the app's database, and its downloads with their files; a whole library
+     * is a lot of rows, so not on this thread.
+     */
+    private fun forgetServer(id: String) {
+        val db = File(context.filesDir, dev.nori.music.ffi.db.dbFileName()).path
+        Thread({ logged("forgetting a removed profile") { downloads.forget(dev.nori.music.ffi.transfers.profileForget(db, id)) } }, "nori-forget").start()
+    }
 
     /** The account looked at for a profile other than the one in use: its id and a client of its own. */
     @Volatile private var apart: Pair<String, Client>? = null

@@ -45,6 +45,8 @@ pub const ICON_SIDE: u32 = 96;
 
 pub enum Msg {
     Engine(Event),
+    /// The picture picked for profile `id`'s circle, as kept (`nori_covers::profile_picture_file_kept`).
+    PicturePicked { id: String, picked: Result<String, nori_covers::PictureError> },
     Data(Req, Result<Data, String>),
     /// A decoded cover, with page colours for large sizes.
     /// A cover's picture, or one standing in for it while it comes.

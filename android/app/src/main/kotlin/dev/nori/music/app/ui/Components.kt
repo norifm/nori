@@ -203,7 +203,7 @@ val dev.nori.music.ffi.model.Album.rowKey: String get() = rowKey(source, id)
 val dev.nori.music.ffi.model.Artist.rowKey: String get() = rowKey(source, id)
 val dev.nori.music.ffi.model.Playlist.rowKey: String get() = if (mixed) "mixed\u001f$id" else rowKey(source, id)
 
-/** An item the core marks beside a look-alike of another source (`source_marked`): the source it comes from (null: the profile's own). */
+/** An item the core marks as a group member's (`source_marked`): the source it comes from (null: the profile's own). */
 @androidx.compose.runtime.Immutable
 data class Marked(val source: String?)
 

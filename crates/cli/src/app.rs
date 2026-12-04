@@ -227,6 +227,13 @@ pub enum Cmd {
     RemoveProfile(String),
     /// Saved profile or group `0`'s mark shows icon `1`.
     ProfileIcon(String, nori_core::settings::ProfileIcon),
+    /// Saved profile `0`'s mark shows the picture in the file at `1`, made square and kept.
+    ProfilePicture(String, String),
+    /// Saved profile `id` moved into a group or out of every group; `emptied`: the group its move empties,
+    /// removed after it.
+    PlaceProfile { id: String, to: nori_core::settings::ProfilePlace, emptied: Vec<String> },
+    /// Saved profiles `onto` and `id`, in no group, as a new group called `name`.
+    Grouped { onto: String, id: String, name: String },
     /// The account acts as its identity at this place from now on.
     ChooseIdentity(u32),
     /// Moves the music to this device, or here (None).
@@ -384,7 +391,6 @@ impl Cmd {
 pub enum MemberChange {
     Add(String),
     Move { id: String, by: i32 },
-    Remove(String),
 }
 
 /// `SoundTool` as a comparable command.
@@ -1533,6 +1539,8 @@ pub enum Target {
     Setting(String),
     /// A new group's name.
     GroupName,
+    /// The name of a new group of saved profiles `onto` and then `id`.
+    GroupWith { onto: String, id: String },
     Device,
     Preset,
     /// The playlist these songs go to: one of `choices` by index, or a new one (empty).
@@ -1566,8 +1574,13 @@ pub enum Target {
     Scrobbling(String),
     /// A line of group `0`'s members ([`crate::settings_view::SettingsView::members_menu`]).
     Members(String),
-    /// Saved profile or group `0`'s icon, by its place in `ProfileIcon::ALL`.
+    /// Saved profile or group `0`'s icon, by its place in `ProfileIcon::ALL` then its picture
+    /// ([`crate::settings_view::icon_picker`]).
     ProfileIcon(String),
+    /// The file of the picture saved profile `0`'s mark shows.
+    PictureFile(String),
+    /// Where saved profile `0` moves: a group's id, or none for no group ([`crate::settings_view::place_menu`]).
+    ProfilePlace(String),
     /// The kind of scrobbling account to add to saved profile `0`.
     ScrobblerKind(String),
     /// The next field of a scrobbling account being added to `profile`: `step` of
@@ -1625,7 +1638,14 @@ impl Target {
             }
             Target::Sleep(choices) => value.parse().ok().and_then(|i: usize| choices.get(i).copied()).map(Cmd::Sleep),
             Target::ProfileName(id) => Some(Cmd::RenameProfile(id, value)),
-            Target::ProfileIcon(id) => value.parse().ok().and_then(|at: usize| nori_core::settings::ProfileIcon::ALL.get(at).copied()).map(|icon| Cmd::ProfileIcon(id, icon)),
+            Target::ProfileIcon(id) if value == crate::settings_view::PICTURE_REMOVE => Some(Cmd::ProfileIcon(id, nori_core::settings::ProfileIcon::Letter)),
+            Target::ProfileIcon(id) => {
+                use nori_core::settings::ProfileIcon;
+                let icon = ProfileIcon::ALL.into_iter().chain([ProfileIcon::Picture]).nth(value.parse().ok()?)?;
+                Some(Cmd::ProfileIcon(id, icon))
+            }
+            Target::PictureFile(id) => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(|path| Cmd::ProfilePicture(id, path)),
+            Target::ProfilePlace(_) => None,
             Target::Scrobbling(profile) => {
                 let (what, id) = value.split_once(':')?;
                 let change = match what {
@@ -1642,7 +1662,6 @@ impl Target {
                     "add" => MemberChange::Add(id.to_string()),
                     "earlier" => MemberChange::Move { id: id.to_string(), by: -1 },
                     "later" => MemberChange::Move { id: id.to_string(), by: 1 },
-                    "remove" => MemberChange::Remove(id.to_string()),
                     _ => return None,
                 };
                 Some(Cmd::Member { profile, change })
@@ -1681,6 +1700,7 @@ impl Target {
             }
             Target::Install => Some(Cmd::Plugin(PluginCmd::Install(value.trim().to_string()))),
             Target::GroupName => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(Cmd::NewGroup),
+            Target::GroupWith { onto, id } => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(|name| Cmd::Grouped { onto, id, name }),
             Target::RepoName(url) => Some(Cmd::Plugin(PluginCmd::RenameRepo(url, value))),
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
             Target::PluginRepo => Some(Cmd::Plugin(PluginCmd::ShowRepo(Some(value).filter(|u| !u.is_empty())))),
@@ -3393,6 +3413,32 @@ impl App {
         self.provider_opened(&info);
     }
 
+    /// Saved profile `id` moving to the place picked (`value`: a group's id, none for no group), or making a
+    /// new group with the profile picked, whose name is asked.
+    fn profile_moving(&mut self, id: String, value: &str) -> Option<Overlay> {
+        use nori_core::settings::ProfilePlace;
+        if self.prefs.servers.iter().any(|s| s.id == value && !s.is_group()) {
+            return Some(Overlay::Input { title: tr("New group").into(), text: String::new(), secret: false, target: Target::GroupWith { onto: value.to_string(), id } });
+        }
+        let to = if value.is_empty() { ProfilePlace::Alone } else { ProfilePlace::Group { group: value.to_string() } };
+        self.profile_placing(id, to)
+    }
+
+    /// Saved profile `id` moving to `to`; moving a group's last member out asks first to remove the group
+    /// (each group, for a profile still in two).
+    pub(crate) fn profile_placing(&mut self, id: String, to: nori_core::settings::ProfilePlace) -> Option<Overlay> {
+        let groups = nori_core::settings::profile_place_empties(self.prefs.servers.clone(), id.clone(), to.clone());
+        if groups.is_empty() {
+            self.cmds.push(Cmd::PlaceProfile { id, to, emptied: Vec::new() });
+            return None;
+        }
+        let named = groups.iter().map(|g| crate::text::profile_label(g, &self.settings.own.kinds)).collect::<Vec<_>>().join(", ");
+        let title = crate::text::remove_asked(&named);
+        let lines = vec![tr("What nori keeps for it on this computer goes with it.").into()];
+        let emptied = groups.into_iter().map(|g| g.id).collect();
+        Some(Overlay::Confirm { link: None, title, lines, yes: tr("Remove").into(), cmd: Box::new(Cmd::PlaceProfile { id, to, emptied }) })
+    }
+
     /// Saved profile `id`'s form, as Android's Edit opens it: the fields its provider asks, saved over it
     /// without changing which profile is in use.
     pub(crate) fn edit_profile(&mut self, id: &str) {
@@ -3865,10 +3911,20 @@ impl App {
                                     None
                                 }
                                 Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
+                                Target::Members(_) if value.starts_with("open:") => {
+                                    self.cmds.push(Cmd::SwitchServer(value["open:".len()..].to_string()));
+                                    None
+                                }
                                 Target::Members(_) if value.starts_with("edit:") => {
                                     self.edit_profile(&value["edit:".len()..]);
                                     None
                                 }
+                                Target::Members(_) if value.starts_with("icon:") => crate::settings_view::member_icon_menu(&self.prefs, &self.settings.own.kinds, &value["icon:".len()..]),
+                                Target::Members(_) if value.starts_with("move:") => crate::settings_view::place_menu(&self.prefs, &self.settings.own.kinds, &value["move:".len()..]),
+                                // Out of the group as Move to group's No group, asking first when it is the last.
+                                Target::Members(_) if value.starts_with("remove:") => self.profile_moving(value["remove:".len()..].to_string(), ""),
+                                Target::ProfileIcon(id) if value == crate::settings_view::PICTURE_CHOOSE => Some(Overlay::Input { title: tr("Picture file").into(), text: String::new(), secret: false, target: Target::PictureFile(id) }),
+                                Target::ProfilePlace(id) => self.profile_moving(id, &value),
                                 Target::Members(profile) if value == "new" => {
                                     self.login.member_of = Some(profile);
                                     self.login.flow.on(AddEvent::Start);
@@ -4310,7 +4366,7 @@ impl App {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
-            Action::Enqueue if self.on_settings() => match self.settings.members_menu() {
+            Action::Enqueue if self.on_settings() => match self.settings.members_menu().or_else(|| self.settings.place_here(&self.prefs)) {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },

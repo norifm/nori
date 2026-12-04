@@ -464,6 +464,14 @@
     <string name="new_group">New group</string>
     <string name="add_member">Add profile</string>
     <string name="remove_from_group">Remove from group</string>
+    <string name="move_to_group">Move to group</string>
+    <string name="no_group">No group</string>
+    <string name="choose_picture">Choose picture</string>
+    <string name="remove_picture">Remove picture</string>
+    <string name="profile_icon_own">Your picture</string>
+    <string name="picture_too_large">That picture is too large</string>
+    <string name="picture_unreadable">nori can\'t read that picture</string>
+    <string name="picture_not_kept">The picture couldn\'t be saved</string>
     <string name="group_empty">No profiles yet</string>
     <string name="source_sign_in">Sign in to a new one</string>
     <string name="source_earlier">Move up</string>

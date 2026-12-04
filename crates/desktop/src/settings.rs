@@ -13,7 +13,7 @@ use nori_look::theme;
 
 use nori_core::providers::flow::WelcomeSource;
 use nori_core::providers::Kinds;
-use nori_core::settings::{ProfileIcon, SavedServer, ServerKind};
+use nori_core::settings::{ProfileIcon, ProfilePlace, SavedServer, ServerKind};
 use nori_plugins::{AssetLine, AssetState, Category, ControlledDevice, Offer, OfferState, Offers, PluginCard, PluginRow, ReadmeBlock, Repo, RowKind, Value};
 
 use crate::look::Today;
@@ -53,6 +53,9 @@ const FLAGS: i32 = 24;
 const PAGE: i32 = 25;
 /// A fact: its title over its line, a word at its end (`button`), pressed where it has a name.
 const FACT: i32 = 26;
+/// A group's member in its dialog: its circle, what it is called and its menu; dragged to another place,
+/// or out of the group.
+pub(crate) const MEMBER: i32 = 27;
 
 /// The appearance row's name: the theme setting, offered as segments.
 pub const APPEARANCE: &str = "appearance";
@@ -158,6 +161,12 @@ const ADD_SERVER: &str = "add-server";
 const NEW_GROUP: &str = "new-group";
 /// The ask sheet's name for a new group's name.
 pub const GROUP_NAME: &str = "group-name";
+/// The name field asking what to call the group two profiles dropped on each other make.
+pub const GROUPING_NAME: &str = "grouping-name";
+/// The ask sheet removing the group whose last member is moving out.
+pub const EMPTYING_GROUP: &str = "emptying-group";
+/// A place in the Move to group dialog: the group's id after it, none for on its own.
+const PLACE: &str = "place:";
 const BACKUP: &str = "backup";
 const RESTORE: &str = "restore";
 const CHECK_UPDATE: &str = "check-update";
@@ -196,6 +205,10 @@ pub enum Act {
     Rename(String),
     /// A server row's Remove: asked first ([`REMOVE_PROFILE`]).
     Remove(String),
+    /// A profile's Move to group: the groups it can go into, and no group.
+    Move(String),
+    /// Where the Move to group dialog puts the profile it is open for ([`place_name`]).
+    Place(ProfilePlace),
     /// Switch to the server with this id.
     Server(String),
     Chore(Chore),
@@ -220,6 +233,12 @@ impl Act {
         }
         if let Some(id) = name.strip_prefix("remove:") {
             return Some(Act::Remove(id.to_string()));
+        }
+        if let Some(id) = name.strip_prefix("move:") {
+            return Some(Act::Move(id.to_string()));
+        }
+        if let Some(group) = name.strip_prefix(PLACE) {
+            return Some(Act::Place(if group.is_empty() { ProfilePlace::Alone } else { ProfilePlace::Group { group: group.to_string() } }));
         }
         if let Some(at) = name.strip_prefix(LICENCE) {
             return at.parse().ok().map(Act::Licence);
@@ -644,11 +663,16 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             // A jam guest switches between the profiles; changing them is not its to do.
             let edits = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
             let menu = if edits {
-                vec![
-                    (tr("Rename").to_string(), format!("rename:{}", sv.id)),
-                    (tr("Edit").to_string(), format!("edit:{}", sv.id)),
-                    (tr("Remove").to_string(), format!("remove:{}", sv.id)),
+                let moves = !nori_core::providers::profile_places(p.servers.clone(), sv.id.clone()).is_empty();
+                [
+                    Some((tr("Rename").to_string(), format!("rename:{}", sv.id))),
+                    Some((tr("Edit").to_string(), format!("edit:{}", sv.id))),
+                    moves.then(|| (tr("Move to group").to_string(), format!("move:{}", sv.id))),
+                    Some((tr("Remove").to_string(), format!("remove:{}", sv.id))),
                 ]
+                .into_iter()
+                .flatten()
+                .collect()
             } else {
                 Vec::new()
             };
@@ -784,8 +808,9 @@ pub fn source_list_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, p: &
     ModelRc::new(VecModel::from(rows))
 }
 
-/// The rows of group `sv`, as Android's group sheet: each member with its mark and a menu editing, moving
-/// or taking it out, then a row opening the Add profile dialog.
+/// The rows of group `sv`, as Android's group sheet: each member with its circle (its icon picked there),
+/// opened on its own by a click, a check while in use, and a menu editing, moving or taking it out, then a
+/// row opening the Add profile dialog.
 fn source_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, p: &StoredPrefs) -> Vec<Row> {
     let sources = nori_core::settings::group_members(p.servers.clone(), sv.clone());
     let last = sources.len().saturating_sub(1);
@@ -808,17 +833,19 @@ fn source_rows(kinds: &Kinds, plugged: &Plugged, sv: &SavedServer, p: &StoredPre
             if at < last {
                 options.push((tr("Move down").to_string(), ProfilePart::SourceLater(s.id.clone()).name()));
             }
+            options.push((tr("Move to group").to_string(), format!("move:{}", s.id)));
             options.push((tr("Remove from group").to_string(), ProfilePart::RemoveSource(s.id.clone()).name()));
-            Row { kind: INFO, name: s.id.clone(), title, detail, enabled: true, options, icon: mark.icon, letter: mark.letter.into(), glyph: mark.glyph, picture: mark.picture, ..Default::default() }
+            let on = s.id == p.active_server_id;
+            Row { kind: MEMBER, name: s.id.clone(), title, detail, on, enabled: true, options, rank: at as i32, icon: mark.icon, letter: mark.letter.into(), glyph: mark.glyph, picture: mark.picture, ..Default::default() }
         })
         .collect();
     rows.push(Row { kind: BUTTON, name: ProfilePart::OpenAddSource.name(), title: tr("Add profile").into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() });
     rows
 }
 
-/// The saved profiles `sv` can take as one more source, for the Add source dialog.
-pub fn source_offered(p: &Plugged, prefs: &StoredPrefs, sv: &SavedServer, kinds: &Kinds) -> Vec<crate::ProfileItem> {
-    nori_core::providers::members_offered(prefs.servers.clone(), sv.clone())
+/// The saved profiles a group can take as one more member, for the Add source dialog.
+pub fn source_offered(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds) -> Vec<crate::ProfileItem> {
+    nori_core::providers::members_offered(prefs.servers.clone())
         .iter()
         .map(|s| {
             let (who, where_) = words::profile_lines(s, kinds);
@@ -1133,9 +1160,20 @@ pub struct Plugged {
     pub getting: Option<String>,
     /// The account pictures decoded (the profiles', their channels'), by their address.
     pub pictures: HashMap<String, slint::Image>,
+    /// The data directory, which keeps the pictures picked for profiles.
+    pub data: std::path::PathBuf,
 }
 
 impl Plugged {
+    /// The address of the picture `sv`'s circle shows, which [`Plugged::pictures`] keeps it by: the one
+    /// picked, else its account's beside its letter.
+    pub fn picture_of(&self, sv: &SavedServer) -> Option<String> {
+        match sv.icon {
+            ProfileIcon::Picture => nori_core::covers::profile_picture(self.data.to_string_lossy().into(), sv.clone(), 0),
+            _ => sv.picture.clone(),
+        }
+    }
+
     /// What the repos offer, as last read.
     pub fn offers(&self) -> &[Offer] {
         match &self.shelf {
@@ -1614,8 +1652,9 @@ fn plugin_line(p: &Plugged, id: &str, name: &str, about: Option<&str>, line: Str
 /// tile (the server glyph for nori's own provider), or a face.
 pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
     let glyph = match sv.icon {
-        ProfileIcon::Letter => {
-            let picture = sv.picture.as_ref().and_then(|a| p.pictures.get(a)).cloned().unwrap_or_default();
+        // The letter until its picture is decoded.
+        ProfileIcon::Letter | ProfileIcon::Picture => {
+            let picture = p.picture_of(sv).and_then(|a| p.pictures.get(&a)).cloned().unwrap_or_default();
             return Mark { letter: nori_core::settings::profile_letter(sv.clone(), label.into()).into(), picture, ..Default::default() };
         }
         ProfileIcon::Provider => match &sv.kind {
@@ -1637,10 +1676,10 @@ pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
     Mark { glyph, ..Default::default() }
 }
 
-/// The profiles menu's lines: every profile and group in its saved order, a group's line its members, the
-/// one in use marked where it stands.
+/// The profiles menu's lines: the groups and the profiles in no group, in their saved order, a group's
+/// line its members, the one in use marked where it stands.
 pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds) -> Vec<crate::ProfileItem> {
-    prefs.servers
+    nori_core::settings::profiles_listed(prefs.servers.clone())
         .iter()
         .map(|sv| {
             let (who, where_) = words::profile_lines(sv, kinds);
@@ -1660,11 +1699,47 @@ pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds) -> Vec<cra
         .collect()
 }
 
-/// The icons `sv`'s circle can show, each as it would show it, named (`provider` names its provider's mark).
+/// The name of `to` in the Move to group dialog ([`Act::Place`]).
+fn place_name(to: &ProfilePlace) -> String {
+    match to {
+        ProfilePlace::Group { group } => format!("{PLACE}{group}"),
+        ProfilePlace::Alone => PLACE.to_string(),
+    }
+}
+
+/// The places saved profile `id`'s Move to group dialog offers: each group it can go into, then No group,
+/// with its own circle, where it is in one.
+pub fn move_places(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds, id: &str) -> Vec<crate::ProfileItem> {
+    let Some(sv) = prefs.servers.iter().find(|s| s.id == id) else { return Vec::new() };
+    let places = nori_core::providers::profile_places(prefs.servers.clone(), id.to_string());
+    places
+        .iter()
+        .filter_map(|to| {
+            let (shown, title) = match to {
+                ProfilePlace::Group { group } => {
+                    let g = prefs.servers.iter().find(|s| &s.id == group)?;
+                    (g, words::profile_label(g, kinds))
+                }
+                ProfilePlace::Alone => (sv, tr("No group").to_string()),
+            };
+            let mark = profile_mark(p, shown, &words::profile_label(shown, kinds));
+            Some(crate::ProfileItem { name: place_name(to).into(), title: title.into(), detail: SharedString::new(), mark, on: false })
+        })
+        .collect()
+}
+
+/// The icons `sv`'s circle can show, each as it would show it, named (`provider` names its provider's mark):
+/// those offered, then the picture picked for it where it has one.
 pub fn icon_picker(p: &Plugged, sv: &SavedServer, label: &str, provider: &str) -> IconPicker {
-    let choices: Vec<IconChoice> = ProfileIcon::ALL.iter().map(|&icon| IconChoice { name: words::profile_icon_name(icon, provider, sv.picture.is_some()).into(), mark: profile_mark(p, &SavedServer { icon, ..sv.clone() }, label) }).collect();
-    let chosen = ProfileIcon::ALL.iter().position(|&i| i == sv.icon).expect("ALL holds every icon");
-    IconPicker { choices: ModelRc::new(VecModel::from(choices)), chosen: chosen as i32 }
+    let icons = picker_icons(sv);
+    let choices: Vec<IconChoice> = icons.iter().map(|&icon| IconChoice { name: words::profile_icon_name(icon, provider, sv.picture.is_some()).into(), mark: profile_mark(p, &SavedServer { icon, ..sv.clone() }, label) }).collect();
+    let chosen = icons.iter().position(|&i| i == sv.icon).map_or(-1, |at| at as i32);
+    IconPicker { choices: ModelRc::new(VecModel::from(choices)), chosen, picture: sv.own_picture.is_some() }
+}
+
+/// The icons `sv`'s picker offers, in its order: those offered, then its picture where it has one.
+pub fn picker_icons(sv: &SavedServer) -> Vec<ProfileIcon> {
+    ProfileIcon::ALL.into_iter().chain(sv.own_picture.as_ref().map(|_| ProfileIcon::Picture)).collect()
 }
 
 /// Updates waiting, and the installed plugins in their order, grey while every plugin is off.
@@ -2225,9 +2300,10 @@ mod tests {
         }
     }
 
-    /// A group's dialog lists its members (Edit, Move up/down, Remove from group) then Add profile, which
-    /// offers the profiles it lacks; no profile's Edit has members; every row's menu is Rename, Edit,
-    /// Remove, and the list ends with Add profile and New group.
+    /// A group's dialog lists its members (Edit, Move up/down, Move to group, Remove from group) then Add
+    /// profile, which offers the profiles in no group; no profile's Edit has members; the list shows the
+    /// groups and the profiles in none, each row's menu Rename, Edit, Move to group where it moves, Remove,
+    /// and ends with Add profile and New group.
     #[test]
     fn a_groups_rows_list_its_members() {
         let kinds = Kinds::builtin();
@@ -2238,14 +2314,14 @@ mod tests {
         let prefs = StoredPrefs { servers: vec![home.clone(), saved("a"), saved("b"), c.clone()], ..Default::default() };
         let rows: Vec<(String, String, Vec<String>)> = source_rows(&kinds, &plugged, &home, &prefs).iter().map(|r| (r.name.clone(), r.title.clone(), r.options.iter().map(|o| o.1.clone()).collect())).collect();
         let row = |name: &str, title: &str, options: &[&str]| (name.to_string(), title.to_string(), options.iter().map(|o| o.to_string()).collect::<Vec<_>>());
-        assert_eq!(rows, [row("a", "a", &["edit:a", "source-later:a", "source-remove:a"]), row("b", "b", &["edit:b", "source-earlier:b", "source-remove:b"]), row("source-open", words::add_member(), &[])]);
+        assert_eq!(rows, [row("a", "a", &["edit:a", "source-later:a", "move:a", "source-remove:a"]), row("b", "b", &["edit:b", "source-earlier:b", "move:b", "source-remove:b"]), row("source-open", words::add_member(), &[])]);
         // Under a member, who signs in as its own row on the list says it, as Android's: not its provider's name.
         let local = SavedServer { id: "l".into(), kind: ServerKind::Local, ..Default::default() };
         let mixed = SavedServer { members: vec!["a".into(), "l".into()], ..home.clone() };
         let mixed_prefs = StoredPrefs { servers: vec![mixed.clone(), saved("a"), local], ..Default::default() };
         let lines: Vec<(String, String)> = source_rows(&kinds, &plugged, &mixed, &mixed_prefs).into_iter().take(2).map(|r| (r.title, r.detail)).collect();
         assert_eq!(lines, [("a".to_string(), "API key".to_string()), ("Local files".to_string(), "On this computer".to_string())]);
-        let offered: Vec<String> = source_offered(&plugged, &prefs, &home, &kinds).into_iter().map(|o| o.name.to_string()).collect();
+        let offered: Vec<String> = source_offered(&plugged, &prefs, &kinds).into_iter().map(|o| o.name.to_string()).collect();
         assert_eq!(offered, ["c"]);
         let profile_rows: Vec<String> = profile_rows(&kinds, &c, true, &prefs, &Facts::default(), OCTOBER).iter().map(|r| r.name.to_string()).collect();
         assert!(!profile_rows.iter().any(|n| n == "source-open"), "a profile's Edit has no members: {profile_rows:?}");
@@ -2262,8 +2338,17 @@ mod tests {
             .collect();
         let glyphs: Vec<MarkGlyph> = groups(&Default::default(), &prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER).into_iter().flat_map(|(_, rs)| rs).filter(|r| r.kind == BUTTON).map(|r| r.glyph).collect();
         assert_eq!(glyphs, [MarkGlyph::Plus, MarkGlyph::Group], "Add profile's plus, New group's community");
-        let menu = |id: &str| (id.to_string(), vec![format!("rename:{id}"), format!("edit:{id}"), format!("remove:{id}")]);
-        assert_eq!(listed, [menu("home"), menu("a"), menu("b"), menu("c"), (ADD_SERVER.into(), vec![]), (NEW_GROUP.into(), vec![])]);
+        // The members are listed in their group; a profile in none moves into one, a group never.
+        let menu = |id: &str, moves: bool| (id.to_string(), [Some(format!("rename:{id}")), Some(format!("edit:{id}")), moves.then(|| format!("move:{id}")), Some(format!("remove:{id}"))].into_iter().flatten().collect::<Vec<_>>());
+        assert_eq!(listed, [menu("home", false), menu("c", true), (ADD_SERVER.into(), vec![]), (NEW_GROUP.into(), vec![])]);
+        assert_eq!(Act::of("move:c"), Some(Act::Move("c".into())));
+        // Move to group offers the groups a profile isn't in, then No group where it is in one; a group none.
+        let places = |id: &str| move_places(&plugged, &prefs, &kinds, id).into_iter().map(|o| (o.name.to_string(), o.title.to_string())).collect::<Vec<_>>();
+        assert_eq!(places("c"), [("place:home".to_string(), "home".to_string())]);
+        assert_eq!(places("a"), [("place:".to_string(), "No group".to_string())]);
+        assert_eq!(places("home"), []);
+        assert_eq!(Act::of("place:home"), Some(Act::Place(ProfilePlace::Group { group: "home".into() })));
+        assert_eq!(Act::of("place:"), Some(Act::Place(ProfilePlace::Alone)));
         for part in [ProfilePart::OpenAddSource, ProfilePart::AddSource("c".into()), ProfilePart::SourceEarlier("b".into()), ProfilePart::SourceLater("a".into()), ProfilePart::RemoveSource("a".into())] {
             assert_eq!(ProfilePart::of(&part.name()), Some(part.clone()));
         }

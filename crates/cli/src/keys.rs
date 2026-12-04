@@ -238,7 +238,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Values, "", Action::MoveDown, "", [(Char('J'), S), (Char('J'), N)]),
     b!(Values, "d / delete", Action::Remove, "Remove a plugin, a repo, a profile or a group", [(Char('d'), N), (Delete, N)]),
     b!(Values, "i", Action::Jam, "A profile's or a group's icon", [(Char('i'), N)]),
-    b!(Values, "a", Action::Enqueue, "A profile's sources: merge other profiles into it", [(Char('a'), N)]),
+    b!(Values, "a", Action::Enqueue, "A group's members, or the group a profile goes into", [(Char('a'), N)]),
     b!(Values, "m", Action::Menu, "A plugin's menu: move it, remove it; a profile's scrobbling accounts", [(Char('m'), N)]),
     b!(Values, "/", Action::Search, "In the plugin browser, search the plugins", [(Char('/'), N)]),
     b!(Values, "← → / h l", Action::Decrease, "Change the value (seek with , and . here)", [(Left, N), (Char('h'), N)]),

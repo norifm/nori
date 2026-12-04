@@ -2,7 +2,7 @@
   // A cover, lazily loaded, on a soft two-tone plate in the page's ink that shows while it loads; with no
   // cover the plate keeps a note (an artist's, its figure). Round for an artist; `radius` a card's or a
   // cover's corner (0 for a sleeve that runs to the edges). `mark`: the profile it comes from, where the
-  // core marks it (a group's look-alikes): its circle in the bottom corner on a plate of the page's paper,
+  // core marks it (a group member's item): its circle in the bottom corner on a plate of the page's paper,
   // centered on the corner's arc so its edge follows the corner; on a round cover, inside its edge.
   import type { Profile } from "../state/types";
   import Icon from "./Icon.svelte";
@@ -13,7 +13,7 @@
 
 <div class="cover" style:border-radius={round ? "50%" : radius} style:--corner={round ? "11px" : radius}>
   {#if src}<img {src} alt="" loading="lazy" decoding="async" />{:else}<Icon name={fallback} />{/if}
-  {#if mark}<span class="source" class:round title={mark.label} data-source={mark.id}><ProfileMark icon={mark.icon} letter={mark.letter} kind={mark.kind} side={16} /></span>{/if}
+  {#if mark}<span class="source" class:round title={mark.label} data-source={mark.id}><ProfileMark icon={mark.icon} letter={mark.letter} kind={mark.kind} picture={mark.picture} side={16} /></span>{/if}
 </div>
 
 <style>

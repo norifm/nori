@@ -35,7 +35,7 @@ nori-local = { path = "../local", features = ["ffi"] }
 nori-plugins = { path = "../plugins", features = ["ffi"] }
 nori-backup = { path = "../backup", features = ["ffi"] }
 nori-cert = { path = "../cert", features = ["ffi"] }
-nori-covers = { path = "../covers" }
+nori-covers = { path = "../covers", features = ["ffi"] }
 async-trait = "0.1"
 nori-engine = { path = "../engine", features = ["core", "plugins"] }
 libc = "0.2"

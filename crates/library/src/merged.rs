@@ -37,8 +37,7 @@ pub trait OneItem: Clone {
     /// Whether `self` and `other` are one item: the exact match.
     fn same(&self, other: &Self) -> bool;
 
-    /// What two items that are [`OneItem::same`] have alike, so a long list finds the candidates at once;
-    /// two items alike but not the same are look-alikes ([`source_marks`]).
+    /// What two items that are [`OneItem::same`] have alike, so a long list finds the candidates at once.
     fn likeness(&self) -> String;
 
     /// Its id in its source.
@@ -189,21 +188,13 @@ impl OneItem for Playlist {
     }
 }
 
-/// Which of `items`, a list shown, show their source's mark: those with a look-alike of another source
-/// in the list (the same name and artist, but not one item by the exact match, so both show), to tell
-/// the two apart. Nothing else shows a source.
-fn source_marks<T: OneItem>(items: &[T]) -> Vec<bool> {
-    let mut sources: HashMap<String, Vec<&Option<String>>> = HashMap::new();
-    for item in items {
-        sources.entry(item.likeness()).or_default().push(item.source());
-    }
-    items.iter().map(|item| sources[&item.likeness()].iter().any(|s| *s != item.source())).collect()
-}
-
-/// `items`, a list shown, each saying whether it shows its source's mark ([`source_marks`]).
+/// `items`, a list shown, each showing its source's mark where it has one: in a group, every item names
+/// the member it comes from, whether or not another member has it too.
 pub fn marked<T: OneItem>(mut items: Vec<T>) -> Vec<T> {
-    let marks = source_marks(&items);
-    items.iter_mut().zip(marks).for_each(|(item, on)| item.set_source_marked(on));
+    for item in &mut items {
+        let on = item.source().is_some();
+        item.set_source_marked(on);
+    }
     items
 }
 
@@ -467,16 +458,15 @@ mod tests {
         assert_eq!(m.page(0, 4).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["r1", "r2", "s1"]);
     }
 
-    /// Only look-alikes of two sources in one list show their sources' marks.
+    /// Every item of a member shows its member's mark, one only that member has included; one of the
+    /// profile's own shows none.
     #[test]
-    fn a_source_shows_only_beside_a_look_alike() {
+    fn every_item_of_a_member_shows_its_mark() {
         let album = |name: &str, source: Option<&str>| Album { name: name.into(), artist: "Daft Punk".into(), source: source.map(String::from), ..Default::default() };
-        let list = [album("Random Access Memories", None), album("random access  memories", Some("yt")), album("Discovery", Some("yt")), album("Homework", None), album("Homework", None)];
         let shown = |list: Vec<Album>| marked(list).into_iter().map(|a| a.source_marked).collect::<Vec<_>>();
-        assert_eq!(shown(list.to_vec()), [true, true, false, false, false], "two copies of one source show none");
-        assert_eq!(shown(vec![album("Discovery", Some("yt"))]), [false], "a source's item alone");
-        let merged_list = merged(vec![Sourced { kind: Library, items: vec![album("Homework", None)] }, Sourced { kind: Service, items: vec![Album { year: 1997, song_count: 16, ..album("Homework", Some("yt")) }, album("Alive", Some("yt"))] }]);
-        assert_eq!(merged_list.iter().map(|a| a.source_marked).collect::<Vec<_>>(), [false, false], "one item by the exact match shows once, unmarked");
+        assert_eq!(shown(vec![album("Discovery", Some("yt")), album("Homework", Some("nd")), album("Alive", None)]), [true, true, false]);
+        let merged_list = merged(vec![Sourced { kind: Library, items: vec![album("Homework", Some("nd"))] }, Sourced { kind: Service, items: vec![Album { year: 1997, song_count: 16, ..album("Homework", Some("yt")) }, album("Alive", Some("yt"))] }]);
+        assert_eq!(merged_list.iter().map(|a| (a.source.as_deref(), a.source_marked)).collect::<Vec<_>>(), [(Some("nd"), true), (Some("yt"), true)], "one item by the exact match shows once, marked");
     }
 
     #[test]

@@ -341,6 +341,7 @@
     <string name="profile_in_use">W użyciu</string>
     <string name="remove_profile_title">Usunąć %1$s?</string>
     <string name="remove_profile_text">Znikną też dane tego profilu zapisane przez nori na urządzeniu.</string>
+    <string name="profiles_unsaved">Nie udało się zapisać profili.</string>
     <string name="settings_music_folder_detail">Biblioteki widoczne w nori. Dotknij biblioteki, aby ją ukryć.</string>
     <string name="settings_alt_bitrate">Limit przepływności dla drugiego adresu</string>
     <string name="settings_alt_bitrate_none">Bez ograniczeń</string>

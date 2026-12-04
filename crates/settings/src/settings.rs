@@ -588,7 +588,8 @@ impl ServerKind {
     }
 }
 
-/// What a profile's circle shows: a letter of its name, its provider's mark, or one of a few faces.
+/// What a profile's circle shows: a letter of its name, its provider's mark, one of a few faces, or a
+/// picture the user picked ([`SavedServer::own_picture`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ProfileIcon {
@@ -601,10 +602,11 @@ pub enum ProfileIcon {
     LookUp,
     Satisfied,
     Think,
+    Picture,
 }
 
 impl ProfileIcon {
-    /// The icons offered, in the order a picker shows them.
+    /// The icons offered, in the order a picker shows them; a picture is picked from the user's files.
     pub const ALL: [ProfileIcon; 8] = [Self::Letter, Self::Provider, Self::Sing, Self::Surprise, Self::Talking, Self::LookUp, Self::Satisfied, Self::Think];
 
     /// How the settings store it.
@@ -618,11 +620,12 @@ impl ProfileIcon {
             Self::LookUp => "look-up",
             Self::Satisfied => "satisfied",
             Self::Think => "think",
+            Self::Picture => "picture",
         }
     }
 
     pub fn from_id(id: &str) -> Option<ProfileIcon> {
-        Self::ALL.into_iter().find(|i| i.id() == id)
+        Self::ALL.into_iter().chain([Self::Picture]).find(|i| i.id() == id)
     }
 }
 
@@ -630,6 +633,22 @@ impl ProfileIcon {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_icons() -> Vec<ProfileIcon> {
     ProfileIcon::ALL.to_vec()
+}
+
+/// `profile` showing `icon` on its circle: a glyph or its letter lets its own picture go.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_with_icon(profile: SavedServer, icon: ProfileIcon) -> SavedServer {
+    match icon {
+        ProfileIcon::Picture => SavedServer { icon: if profile.own_picture.is_some() { icon } else { profile.icon }, ..profile },
+        _ => SavedServer { icon, own_picture: None, ..profile },
+    }
+}
+
+/// `profile` showing picture `name` on its circle, kept under the data directory's pictures
+/// ([`crate::pictures`], nori-covers' `profile_picture_kept`).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_with_picture(profile: SavedServer, name: String) -> SavedServer {
+    SavedServer { icon: ProfileIcon::Picture, own_picture: Some(name), ..profile }
 }
 
 /// The letter a profile's circle shows: the first of who signs in, else of what it is called (`label`).
@@ -678,6 +697,10 @@ pub struct SavedServer {
     /// The signed-in account's picture as its provider says (a channel's), a cover address with its
     /// size to fill in; the letter's circle shows it.
     pub picture: Option<String>,
+    /// The picture the user picked for its circle, shown while its icon is [`ProfileIcon::Picture`]: the
+    /// file's name under the data directory's pictures ([`crate::pictures`]).
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub own_picture: Option<String>,
     /// The server or provider isn't told what plays: no scrobbles, now playing or saved queue.
     pub scrobble_off: bool,
     /// Where its plays go besides its server or provider.
@@ -1501,6 +1524,9 @@ fn server_from(v: &Value) -> Option<SavedServer> {
     let o = v.as_object()?;
     // Absent in profiles saved before there were kinds.
     let kind = o.get("kind").and_then(Value::as_str);
+    let icon = o.get("icon").and_then(Value::as_str).and_then(ProfileIcon::from_id).unwrap_or_default();
+    // A picture shows only while its file is named, by a plain file name: without one, the letter.
+    let own_picture = o.get("ownPicture").and_then(Value::as_str).filter(|n| icon == ProfileIcon::Picture && crate::pictures::plain_picture_name(n)).map(String::from);
     Some(SavedServer {
         id: text(o.get("id")?),
         kind: kind.and_then(ServerKind::from_id).unwrap_or_default(),
@@ -1520,8 +1546,9 @@ fn server_from(v: &Value) -> Option<SavedServer> {
         wifi_only: opt_bool(o, "wifiOnly"),
         music_folder_ids: folder_ids(o),
         alt_max_bit_rate: opt_i32(o, "altMaxBitRate"),
-        icon: o.get("icon").and_then(Value::as_str).and_then(ProfileIcon::from_id).unwrap_or_default(),
+        icon: if icon == ProfileIcon::Picture && own_picture.is_none() { ProfileIcon::Letter } else { icon },
         picture: o.get("picture").and_then(Value::as_str).map(String::from),
+        own_picture,
         scrobble_off: opt_bool(o, "scrobbleOff"),
         scrobblers: o.get("scrobblers").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(scrobbler_from).collect()),
         folders: o.get("folders").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(String::from).collect()),
@@ -1584,6 +1611,9 @@ fn server_json(s: &SavedServer) -> Value {
     });
     if let Some(p) = &s.picture {
         v["picture"] = p.as_str().into();
+    }
+    if let Some(p) = &s.own_picture {
+        v["ownPicture"] = p.as_str().into();
     }
     if let Some(p) = &s.proxy {
         v["proxy"] = proxy_json(p);
@@ -1881,7 +1911,7 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
             Some(())
         }
         // A profile moved to a place in the list (drag and drop): `<id>:<place>`.
-        "profilePlace" => value.rsplit_once(':').and_then(|(id, to)| servers_placed(&p.servers, id, to.trim().parse().ok()?)).map(|s| n.servers = s),
+        "profilePlace" => value.rsplit_once(':').and_then(|(id, to)| servers_placed_listed(&p.servers, id, to.trim().parse().ok()?)).map(|s| n.servers = s),
         // One service moved to a rank (drag and drop): `NETEASE:3`.
         "lyricsPlace" => service(value).and_then(|(s, to)| to.parse().ok().map(|to| n.lyrics_order = lyrics_sources::placed(p, s, to))),
         // One service moved by places: `NETEASE:-1`.
@@ -2381,6 +2411,29 @@ fn servers_placed(servers: &[SavedServer], id: &str, to: usize) -> Option<Vec<Sa
     Some(servers)
 }
 
+/// Profile `id` moved to place `to` among the profiles a list shows ([`profiles_listed`]; past the end is
+/// last), the members kept where they are; None for one the list doesn't show.
+fn servers_placed_listed(servers: &[SavedServer], id: &str, to: usize) -> Option<Vec<SavedServer>> {
+    let listed = profiles_listed(servers.to_vec());
+    listed.iter().find(|s| s.id == id)?;
+    let before = listed.iter().filter(|s| s.id != id).nth(to).map(|s| s.id.clone());
+    let mut servers = servers.to_vec();
+    let moved = servers.remove(servers.iter().position(|s| s.id == id)?);
+    let at = before.and_then(|b| servers.iter().position(|s| s.id == b)).unwrap_or(servers.len());
+    servers.insert(at, moved);
+    Some(servers)
+}
+
+/// `checked`, a profile its provider checked, with the icon and picture saved for it now: the user may
+/// have changed them while it was checked.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn checked_profile_looks(servers: Vec<SavedServer>, checked: SavedServer) -> SavedServer {
+    match servers.into_iter().find(|s| s.id == checked.id) {
+        Some(now) => SavedServer { icon: now.icon, own_picture: now.own_picture, ..checked },
+        None => checked,
+    }
+}
+
 /// A saved profile changed in place; an unknown one is not added.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_updated(list: ServerList, profile: SavedServer) -> ServerList {
@@ -2389,12 +2442,12 @@ pub fn servers_updated(list: ServerList, profile: SavedServer) -> ServerList {
 }
 
 /// A profile or group removed, and from every group's members. Removing the active one activates the
-/// first one left, or none.
+/// first one listed ([`profiles_listed`]), or none.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_removed(list: ServerList, id: String) -> ServerList {
     let was_active = list.active_server_id == id;
     let servers: Vec<SavedServer> = list.servers.into_iter().filter(|s| s.id != id).map(|s| group_member_removed(s, id.clone())).collect();
-    let active_server_id = if was_active { servers.first().map(|s| s.id.clone()).unwrap_or_default() } else { list.active_server_id };
+    let active_server_id = if was_active { profiles_listed(servers.clone()).first().map(|s| s.id.clone()).unwrap_or_default() } else { list.active_server_id };
     ServerList { servers, active_server_id }
 }
 
@@ -2450,7 +2503,10 @@ pub fn source_profile(servers: Vec<SavedServer>, active: String, source: Option<
 }
 
 /// `member` saved (in place of its namesake by id, else last) as a member of group `to`, after its
-/// others. The one in use stays in use: a profile that joins a group while it plays goes on playing.
+/// others. A profile in another group moves to `to` unless that leaves its group without members: it
+/// stays there then, as removing a group is asked first ([`profile_place_empties`]). A group, or `to` not a
+/// saved group, joins nothing. The one in use stays in use: a profile that joins a group while it plays
+/// goes on playing.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_member_added(list: ServerList, to: String, member: SavedServer) -> ServerList {
     let id = member.id.clone();
@@ -2459,10 +2515,8 @@ pub fn servers_member_added(list: ServerList, to: String, member: SavedServer) -
         Some(saved) => *saved = member,
         None => servers.push(member),
     }
-    for s in servers.iter_mut().filter(|s| s.id == to && s.is_group() && !s.members.contains(&id)) {
-        s.members.push(id.clone());
-    }
-    ServerList { servers, active_server_id: list.active_server_id }
+    let list = ServerList { servers, active_server_id: list.active_server_id };
+    servers_profile_placed(list.clone(), id, ProfilePlace::Group { group: to }, Vec::new()).unwrap_or(list)
 }
 
 /// What a sign-in is for, which says what is in use after it ([`servers_signed_in`]).
@@ -2501,7 +2555,6 @@ pub fn in_use_holds(list: ServerList, id: String) -> bool {
 }
 
 /// `group` without member `id`; anything else as it is.
-#[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn group_member_removed(mut group: SavedServer, id: String) -> SavedServer {
     group.members.retain(|s| *s != id);
     group
@@ -2518,9 +2571,111 @@ pub fn group_member_placed(mut group: SavedServer, id: String, to: u32) -> Saved
     group
 }
 
+/// The saved profiles a profile list or a switcher shows, in their order: the groups and the profiles in
+/// no group. A group's members are listed inside it ([`group_members`]).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profiles_listed(servers: Vec<SavedServer>) -> Vec<SavedServer> {
+    servers.iter().filter(|s| s.is_group() || groups_of(&servers, &s.id).next().is_none()).cloned().collect()
+}
+
+/// The group saved profile `id` is listed inside; None for a profile in no group, and for a group.
+pub fn profile_group(servers: Vec<SavedServer>, id: String) -> Option<SavedServer> {
+    groups_of(&servers, &id).next().cloned()
+}
+
+/// The groups holding saved profile `id`; a group is never in one.
+fn groups_of<'a>(servers: &'a [SavedServer], id: &'a str) -> impl Iterator<Item = &'a SavedServer> {
+    let profile = servers.iter().any(|s| s.id == id && !s.is_group());
+    servers.iter().filter(move |g| profile && g.is_group() && g.members.iter().any(|m| m == id))
+}
+
+/// Where a saved profile is moved: into a group, or out of every group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum ProfilePlace {
+    /// Into group `group`, after its members.
+    Group { group: String },
+    /// In no group, listed on its own.
+    Alone,
+}
+
+/// `list` with saved profile `id` moved to `to`: out of every group it is in, and into the group `to`
+/// names, after its members. Put back on its own, it is listed right after the group it leaves. None when
+/// nothing moves: a group, a profile not saved, a group to go into that isn't saved, or one it is in. What is
+/// in use stays in use.
+fn profile_moved(list: &ServerList, id: &str, to: &ProfilePlace) -> Option<ServerList> {
+    let into = match to {
+        ProfilePlace::Group { group } if list.servers.iter().any(|s| s.id == *group && s.is_group() && !s.members.iter().any(|m| m == id)) => Some(group.clone()),
+        ProfilePlace::Group { .. } => return None,
+        ProfilePlace::Alone => None,
+    };
+    let left = profile_group(list.servers.clone(), id.to_string()).map(|g| g.id);
+    if !list.servers.iter().any(|s| s.id == id && !s.is_group()) || (into.is_none() && left.is_none()) {
+        return None;
+    }
+    let mut servers: Vec<SavedServer> = list.servers.iter().map(|s| if Some(&s.id) == into.as_ref() { s.clone() } else { group_member_removed(s.clone(), id.to_string()) }).collect();
+    for g in servers.iter_mut().filter(|g| Some(&g.id) == into.as_ref()) {
+        g.members.push(id.to_string());
+    }
+    if let (None, Some(left)) = (&into, left) {
+        let after = servers.iter().position(|s| s.id == left).map_or(0, |at| at + 1);
+        let at = servers.iter().position(|s| s.id == id).unwrap_or_default();
+        servers = servers_placed(&servers, id, if at < after { after - 1 } else { after }).unwrap_or(servers);
+    }
+    Some(ServerList { servers, active_server_id: list.active_server_id.clone() })
+}
+
+/// The groups that moving saved profile `id` to `to` leaves without members: it is the last of each. The
+/// user agrees first to their being removed with what they keep (their name, picture, queue, Home and
+/// mixes); empty when every group keeps a member.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_place_empties(servers: Vec<SavedServer>, id: String, to: ProfilePlace) -> Vec<SavedServer> {
+    let list = ServerList { servers: servers.clone(), active_server_id: String::new() };
+    let Some(after) = profile_moved(&list, &id, &to) else { return Vec::new() };
+    let emptied = |g: &&SavedServer| after.servers.iter().any(|a| a.id == g.id && group_members(after.servers.clone(), a.clone()).is_empty());
+    groups_of(&servers, &id).filter(emptied).cloned().collect()
+}
+
+/// `list` with saved profile `id` moved to `to` ([`profile_moved`]), and without the groups it leaves
+/// without members ([`profile_place_empties`]), once they are the ones the user agreed to remove,
+/// `agreed`, by id. A group in use among them gives its place to the first profile listed, as
+/// [`servers_removed`]. None when nothing moves, or when the move would now empty other groups than those
+/// agreed to: the profiles changed since the user was asked, who is asked again. The client forgets what
+/// the removed groups kept.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn servers_profile_placed(list: ServerList, id: String, to: ProfilePlace, agreed: Vec<String>) -> Option<ServerList> {
+    let set = |mut ids: Vec<String>| {
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    let empties = profile_place_empties(list.servers.clone(), id.clone(), to.clone()).into_iter().map(|g| g.id).collect();
+    if set(empties) != set(agreed.clone()) {
+        return None;
+    }
+    Some(agreed.into_iter().fold(profile_moved(&list, &id, &to)?, servers_removed))
+}
+
+/// `list` with a new group called `name` in saved profile `onto`'s place, holding `onto` and then `id`.
+/// Both must be saved profiles in no group, and two: otherwise (one went, or joined a group, while the
+/// name was asked) the list stays as it is. What is in use stays in use.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn servers_grouped(list: ServerList, onto: String, id: String, name: String) -> ServerList {
+    let lone = |p: &str| list.servers.iter().any(|s| s.id == p && !s.is_group()) && groups_of(&list.servers, p).next().is_none();
+    let Some(at) = list.servers.iter().position(|s| s.id == onto) else { return list };
+    if onto == id || !lone(&onto) || !lone(&id) {
+        return list;
+    }
+    let group = group_new(name, vec![onto.clone(), id.clone()]);
+    let mut servers = list.servers;
+    servers.insert(at, group);
+    ServerList { servers, active_server_id: list.active_server_id }
+}
+
 /// The profiles once a backup's are restored: the backup's first, then those here, which stay as they
-/// are when the backup has one with the same id, or the same address and user. A group of the backup's
-/// holds its members as they are here ([`restored_profile`]). The profile in use stays in use; with
+/// are when the backup has one with the same id, or the same address and user, but for the backup's
+/// picture where one here has none. A group of the backup's holds its members as they are here
+/// ([`restored_profile`]), those in no group of their own here. The profile in use stays in use; with
 /// none, the backup's is.
 pub fn servers_restored(here: ServerList, backed: ServerList) -> ServerList {
     let in_use = backed.servers.iter().any(|s| s.id == backed.active_server_id).then(|| restored_profile(&here.servers, &backed.servers, &backed.active_server_id));
@@ -2531,7 +2686,31 @@ pub fn servers_restored(here: ServerList, backed: ServerList) -> ServerList {
         .filter(|b| !here.servers.iter().any(|h| same_profile(h, b)))
         .map(|b| SavedServer { members: b.members.iter().map(|m| restored_profile(&here.servers, &backed.servers, m)).collect(), ..b.clone() })
         .collect();
-    servers.extend(here.servers);
+    let restored = servers.len();
+    // One here without a picture of its own takes the backup's.
+    servers.extend(here.servers.into_iter().map(|h| match backed.servers.iter().find(|b| same_profile(&h, b) && b.own_picture.is_some()) {
+        Some(b) if h.own_picture.is_none() => SavedServer { icon: b.icon, own_picture: b.own_picture.clone(), ..h },
+        _ => h,
+    }));
+    // A restored group keeps the members that are saved profiles in no group yet: one here keeps its group,
+    // and a profile is in one group. A restored group left without members is still restored, with its
+    // name and picture: the user may give it members again.
+    let mut taken: Vec<String> = servers[restored..].iter().filter(|s| s.is_group()).flat_map(|g| g.members.clone()).collect();
+    for at in 0..restored {
+        if !servers[at].is_group() {
+            continue;
+        }
+        let members: Vec<String> = servers[at].members.clone();
+        let mut kept = Vec::new();
+        for m in members {
+            if !taken.contains(&m) && servers.iter().any(|s| s.id == m && !s.is_group()) {
+                taken.push(m.clone());
+                kept.push(m);
+            }
+        }
+        servers[at].members = kept;
+    }
+    let active_server_id = if servers.iter().any(|s| s.id == active_server_id) { active_server_id } else { profiles_listed(servers.clone()).first().map(|s| s.id.clone()).unwrap_or_default() };
     ServerList { servers, active_server_id }
 }
 
@@ -3169,6 +3348,41 @@ mod tests {
         assert_eq!(accounts.servers.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["a2", "a1"], "a service's second account is a profile of its own");
     }
 
+    /// A restored group keeps only members that are saved profiles in no other group: one here stays in its
+    /// group, the first group of the backup's takes one two of them held, and a group or a profile not saved
+    /// is no member. A group left with none is still restored, and stays in use.
+    #[test]
+    fn restored_groups_hold_profiles_in_no_other_group() {
+        let here = ServerList { servers: vec![group("g", &["a"]), profile("a")], active_server_id: "a".into() };
+        let backed = ServerList { servers: vec![group("h", &["a", "b", "g", "gone", "b"]), group("k", &["a", "b"]), profile("b")], active_server_id: "k".into() };
+        let l = servers_restored(ServerList { active_server_id: String::new(), ..here }, backed);
+        let members = |g: &str| l.servers.iter().find(|s| s.id == g).map(|s| s.members.clone());
+        assert_eq!((members("g"), members("h"), members("k")), (Some(vec!["a".to_string()]), Some(vec!["b".to_string()]), Some(vec![])));
+        assert_eq!(l.active_server_id, "k", "the backup's group in use, though it holds none");
+    }
+
+    /// A profile checked while its picture changed keeps the new picture; one not saved keeps its own.
+    #[test]
+    fn a_checked_profile_keeps_the_picture_saved_meanwhile() {
+        let saved = vec![profile_with_picture(profile("a"), "new.png".into())];
+        let checked = |id: &str| SavedServer { name: "checked".into(), ..profile_with_picture(profile(id), "old.png".into()) };
+        let kept = checked_profile_looks(saved.clone(), checked("a"));
+        assert_eq!((kept.own_picture.as_deref(), kept.name.as_str()), (Some("new.png"), "checked"));
+        assert_eq!(checked_profile_looks(saved, checked("b")).own_picture.as_deref(), Some("old.png"));
+    }
+
+    /// A profile here takes the backup's picture when it has none of its own, and keeps its own.
+    #[test]
+    fn a_restore_brings_back_a_picture_none_here_has() {
+        let pictured = |id: &str, name: &str| profile_with_picture(profile(id), name.into());
+        let here = ServerList { servers: vec![profile("a"), pictured("b", "b-here.png")], active_server_id: "a".into() };
+        let backed = ServerList { servers: vec![pictured("a", "a-backed.png"), pictured("b", "b-backed.png")], active_server_id: "a".into() };
+        let shown = |id: &str, l: &ServerList| l.servers.iter().find(|s| s.id == id).map(|s| (s.icon, s.own_picture.clone()));
+        let l = servers_restored(here, backed);
+        assert_eq!(shown("a", &l), Some((ProfileIcon::Picture, Some("a-backed.png".into()))));
+        assert_eq!(shown("b", &l), Some((ProfileIcon::Picture, Some("b-here.png".into()))));
+    }
+
     #[test]
     fn servers() {
         let s = |id: &str, name: &str| SavedServer { id: id.into(), name: name.into(), ..SavedServer::default() };
@@ -3211,6 +3425,9 @@ mod tests {
         assert_eq!(icon(serde_json::json!({"id": "a", "icon": "a-face-from-later"})), ProfileIcon::Letter);
         let pictured = SavedServer { id: "a".into(), picture: Some("https://p.example/{size}.jpg".into()), ..SavedServer::default() };
         assert_eq!(server_from(&server_json(&pictured)).unwrap().picture, pictured.picture, "the account's picture is kept");
+        let own = |name: &str| server_from(&serde_json::json!({"id": "a", "icon": ProfileIcon::Picture.id(), "ownPicture": name})).map(|s| (s.icon, s.own_picture)).unwrap();
+        assert_eq!(own("a-1.png"), (ProfileIcon::Picture, Some("a-1.png".into())));
+        assert_eq!(own("../../secret"), (ProfileIcon::Letter, None), "a name leaving the pictures is none");
         for kept in ProfileIcon::ALL {
             assert_eq!(server_from(&server_json(&SavedServer { id: "a".into(), icon: kept, ..SavedServer::default() })).unwrap().icon, kept);
         }
@@ -3233,6 +3450,13 @@ mod tests {
         assert_eq!(placed("a:9"), moved(["B", "C", "A"]), "past the end is last");
         assert_eq!(placed("b:1"), moved(["A", "B", "C"]));
         assert_eq!((placed("z:0"), placed("a:x"), placed("a")), (None, None, None));
+        // Among the rows listed: a group's member, listed in it, keeps its place and is placed nowhere.
+        let g = SavedServer { id: "g".into(), name: "G".into(), kind: ServerKind::Group, members: vec!["m".into()], ..SavedServer::default() };
+        let p = StoredPrefs { servers: vec![s("a", "A"), g, s("m", "M"), s("c", "C")], ..StoredPrefs::default() };
+        let placed = |value: &str| set_by_name(&p, "profilePlace", value).map(|c| names(&c.prefs.servers));
+        assert_eq!(placed("c:1"), Some(["A", "C", "G", "M"].map(String::from).to_vec()));
+        assert_eq!(placed("a:1"), Some(["G", "M", "A", "C"].map(String::from).to_vec()));
+        assert_eq!(placed("m:0"), None);
 
         // Login form.
         let h = parse_headers("X-Auth: a:b\n: nope\nno colon\n  CF-Id :  x  \nX-Auth: c");
@@ -3342,6 +3566,129 @@ mod tests {
         assert_eq!((ids(&removed.servers), removed.servers[0].members.clone()), (vec!["g", "b"], vec!["b".to_string()]));
         let removed = servers_removed(added, "g".into());
         assert_eq!((ids(&removed.servers), removed.active_server_id.as_str()), (vec!["a", "b"], "a"), "its members stay profiles");
+    }
+
+    /// A profile list shows the groups and the profiles in no group; a member is listed only inside its
+    /// group, and removing the group puts its members back on their own.
+    #[test]
+    fn members_are_listed_inside_their_group() {
+        let servers = vec![profile("a"), group("g", &["b", "c"]), profile("b"), profile("c"), group("h", &[]), profile("d")];
+        assert_eq!(ids(&profiles_listed(servers.clone())), ["a", "g", "h", "d"]);
+        assert_eq!(profile_group(servers.clone(), "b".into()).map(|g| g.id), Some("g".into()));
+        assert_eq!((profile_group(servers.clone(), "a".into()), profile_group(servers.clone(), "g".into())), (None, None), "on its own; a group");
+        let removed = servers_removed(ServerList { servers, active_server_id: "a".into() }, "g".into());
+        assert_eq!(ids(&profiles_listed(removed.servers)), ["a", "b", "c", "h", "d"], "its members on their own again");
+    }
+
+    /// A profile moved into a group leaves any other and comes after the members; put on its own, it is
+    /// listed right after the group it left. A group, or a group that isn't saved, moves nowhere; what is
+    /// in use stays in use.
+    #[test]
+    fn a_profile_moves_into_and_out_of_groups() {
+        let list = ServerList { servers: vec![profile("a"), group("g", &["b", "c"]), profile("b"), group("h", &["d"]), profile("c"), profile("d")], active_server_id: "b".into() };
+        let placed = |id: &str, to: ProfilePlace, agreed: &[&str]| servers_profile_placed(list.clone(), id.into(), to, agreed.iter().map(|g| g.to_string()).collect());
+        let into = |id: &str, g: &str| placed(id, ProfilePlace::Group { group: g.into() }, &[]).unwrap_or_else(|| list.clone());
+        let members = |l: &ServerList, g: &str| l.servers.iter().find(|s| s.id == g).unwrap().members.clone();
+        let joined = into("a", "g");
+        assert_eq!((members(&joined, "g"), ids(&joined.servers), joined.active_server_id.as_str()), (vec!["b".to_string(), "c".into(), "a".into()], ids(&list.servers), "b"));
+        let moved = into("b", "h");
+        assert_eq!((members(&moved, "g"), members(&moved, "h")), (vec!["c".to_string()], vec!["d".to_string(), "b".into()]), "from one group to another");
+        let alone = placed("c", ProfilePlace::Alone, &[]).unwrap();
+        assert_eq!((members(&alone, "g"), ids(&alone.servers)), (vec!["b".to_string()], vec!["a", "g", "c", "b", "h", "d"]), "after the group it left");
+        assert_eq!(ids(&placed("d", ProfilePlace::Alone, &["h"]).unwrap().servers), ["a", "g", "b", "d", "c"], "in the place of its group, which goes");
+        for (what, after) in [("a group", placed("h", ProfilePlace::Group { group: "g".into() }, &[])), ("a group not saved", placed("a", ProfilePlace::Group { group: "gone".into() }, &[])), ("a profile not saved", placed("gone", ProfilePlace::Group { group: "g".into() }, &[])), ("on its own already", placed("a", ProfilePlace::Alone, &[])), ("in that group already", placed("b", ProfilePlace::Group { group: "g".into() }, &[]))] {
+            assert_eq!(after, None, "{what}");
+        }
+    }
+
+    /// Moving a group's last member asks to remove the group first; a group that keeps a member, or a
+    /// profile in no group, asks nothing.
+    #[test]
+    fn moving_a_last_member_empties_its_group() {
+        let servers = vec![group("g", &["a", "b"]), group("h", &["c"]), profile("a"), profile("b"), profile("c"), profile("d")];
+        let empties = |id: &str, to: ProfilePlace| profile_place_empties(servers.clone(), id.into(), to).into_iter().map(|g| g.id).collect::<Vec<_>>();
+        let to_g = || ProfilePlace::Group { group: "g".into() };
+        assert_eq!(empties("c", ProfilePlace::Alone), ["h"]);
+        assert_eq!(empties("c", to_g()), ["h"], "into another group");
+        assert!(empties("a", ProfilePlace::Alone).is_empty(), "b stays");
+        assert!(empties("d", to_g()).is_empty(), "in no group");
+        assert!(empties("a", to_g()).is_empty(), "where it is");
+    }
+
+    /// A move happens only once the user agreed to remove every group it empties, as the profiles are when
+    /// it happens: a profile still in two groups from 1.3.0 empties both, and a group that gained a
+    /// member, or one that went, since the user was asked moves nothing.
+    #[test]
+    fn a_move_needs_every_emptied_group_agreed_to() {
+        let list = |servers: Vec<SavedServer>| ServerList { servers, active_server_id: "a".into() };
+        let agreed = |ids: &[&str]| ids.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+        let twice = list(vec![group("g", &["a"]), group("h", &["a"]), profile("a")]);
+        assert_eq!(profile_place_empties(twice.servers.clone(), "a".into(), ProfilePlace::Alone).into_iter().map(|g| g.id).collect::<Vec<_>>(), ["g", "h"], "both groups");
+        assert_eq!(servers_profile_placed(twice.clone(), "a".into(), ProfilePlace::Alone, agreed(&["g"])), None, "one of the two agreed to");
+        let moved = servers_profile_placed(twice.clone(), "a".into(), ProfilePlace::Alone, agreed(&["h", "g"])).unwrap();
+        assert_eq!((ids(&moved.servers), moved.active_server_id.as_str()), (vec!["a"], "a"), "out of both, which go");
+        let in_use = ServerList { servers: vec![group("g", &["a"]), profile("a"), profile("b")], active_server_id: "g".into() };
+        let moved = servers_profile_placed(in_use, "a".into(), ProfilePlace::Alone, agreed(&["g"])).unwrap();
+        assert_eq!((ids(&moved.servers), moved.active_server_id.as_str()), (vec!["a", "b"], "a"), "the group in use goes, the first profile listed in use");
+        let asked = list(vec![group("g", &["a"]), group("h", &["c"]), profile("a"), profile("b"), profile("c")]);
+        let gained = list(vec![group("g", &["a", "b"]), group("h", &["c"]), profile("a"), profile("b"), profile("c")]);
+        assert_eq!(servers_profile_placed(gained, "a".into(), ProfilePlace::Group { group: "h".into() }, agreed(&["g"])), None, "g gained b since");
+        let went = list(vec![group("g", &["a"]), profile("a"), profile("b"), profile("c")]);
+        assert_eq!(servers_profile_placed(went, "a".into(), ProfilePlace::Group { group: "h".into() }, agreed(&["g"])), None, "h went since");
+        assert_eq!(servers_profile_placed(asked.clone(), "a".into(), ProfilePlace::Group { group: "h".into() }, Vec::new()), None, "g empties, nothing agreed");
+        assert!(servers_profile_placed(asked, "a".into(), ProfilePlace::Group { group: "h".into() }, agreed(&["g"])).is_some());
+    }
+
+    /// Two profiles in no group make a new group in the first one's place, it and then the other.
+    #[test]
+    fn two_profiles_make_a_group() {
+        let list = ServerList { servers: vec![profile("a"), profile("b"), profile("c")], active_server_id: "c".into() };
+        let made = servers_grouped(list.clone(), "b".into(), "c".into(), "Both".into());
+        let g = &made.servers[1];
+        assert_eq!((g.is_group(), g.name.as_str(), g.members.clone(), made.active_server_id.as_str()), (true, "Both", vec!["b".to_string(), "c".into()], "c"));
+        assert_eq!(ids(&profiles_listed(made.servers.clone())), ["a", g.id.as_str()]);
+        assert_eq!(servers_grouped(list.clone(), "gone".into(), "a".into(), "X".into()), list, "onto a profile not saved");
+        // Each must still be a profile in no group, and two, when the name is given.
+        let grouped = ServerList { servers: vec![group("g", &["a"]), profile("a"), profile("b")], active_server_id: "b".into() };
+        for (what, onto, id) in [("onto a member", "a", "b"), ("a member dropped", "b", "a"), ("on itself", "b", "b"), ("one gone", "b", "gone"), ("onto a group", "g", "b")] {
+            assert_eq!(servers_grouped(grouped.clone(), onto.into(), id.into(), "X".into()), grouped, "{what}");
+        }
+    }
+
+    /// Signing in to a group's new member that is another group's profile moves it, unless that would
+    /// leave the other group without members: it stays there then.
+    #[test]
+    fn a_member_signed_in_keeps_one_group() {
+        let list = ServerList { servers: vec![group("g", &["a"]), group("h", &["b", "c"]), group("k", &[]), profile("a"), profile("b"), profile("c")], active_server_id: "a".into() };
+        let members = |l: &ServerList, g: &str| l.servers.iter().find(|s| s.id == g).unwrap().members.clone();
+        let stayed = servers_member_added(list.clone(), "k".into(), profile("a"));
+        assert_eq!((members(&stayed, "g"), members(&stayed, "k")), (vec!["a".to_string()], Vec::<String>::new()), "g would be left empty");
+        let moved = servers_member_added(list.clone(), "k".into(), profile("b"));
+        assert_eq!((members(&moved, "h"), members(&moved, "k")), (vec!["c".to_string()], vec!["b".to_string()]));
+        assert_eq!(servers_member_added(list.clone(), "k".into(), group("h", &["b", "c"])).servers, list.servers, "a group joins no group");
+    }
+
+    /// Removing the profile in use activates the first one listed, never a member hidden in a group.
+    #[test]
+    fn removing_the_one_in_use_activates_one_listed() {
+        let list = ServerList { servers: vec![profile("b"), group("h", &["b"]), group("g", &[]), profile("c")], active_server_id: "g".into() };
+        assert_eq!(servers_removed(list, "g".into()).active_server_id, "h");
+    }
+
+    /// A picture shows while its file is named; any other icon lets it go, and one stored without its file
+    /// is the letter.
+    #[test]
+    fn a_picture_is_an_icon_of_its_own() {
+        let pictured = profile_with_picture(profile("a"), "a-1.png".into());
+        assert_eq!((pictured.icon, pictured.own_picture.as_deref()), (ProfileIcon::Picture, Some("a-1.png")));
+        assert_eq!(server_from(&server_json(&pictured)), Some(pictured.clone()), "kept");
+        let faced = profile_with_icon(pictured.clone(), ProfileIcon::Sing);
+        assert_eq!((faced.icon, faced.own_picture), (ProfileIcon::Sing, None));
+        assert_eq!(profile_with_icon(profile("a"), ProfileIcon::Picture).icon, ProfileIcon::Letter, "no picture to show");
+        let stored = serde_json::json!({"id": "a", "icon": "picture"});
+        assert_eq!(server_from(&stored).map(|s| (s.icon, s.own_picture)), Some((ProfileIcon::Letter, None)));
+        let stored = serde_json::json!({"id": "a", "icon": "sing", "ownPicture": "a-1.png"});
+        assert_eq!(server_from(&stored).map(|s| (s.icon, s.own_picture)), Some((ProfileIcon::Sing, None)));
     }
 
     /// What is in use after a sign-in: an added profile; after a saved one's form or a group's new member,

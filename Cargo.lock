@@ -5028,6 +5028,7 @@ dependencies = [
  "nori-testdir",
  "parking_lot",
  "png",
+ "uniffi",
  "zune-core",
  "zune-jpeg",
 ]
@@ -5558,6 +5559,7 @@ dependencies = [
  "async-trait",
  "js-sys",
  "nori-core",
+ "nori-covers",
  "nori-engine",
  "nori-host",
  "nori-look",

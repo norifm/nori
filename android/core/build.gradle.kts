@@ -139,7 +139,7 @@ val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
 // Read by crates the core builds from: wit/ by the plugin host's bindings, vendor/ the patched codecs (not Skia).
 val sharedNativeInputs = files(cargoRoot.resolve("wit"), fileTree(cargoRoot.resolve("vendor")) { exclude("i-slint-renderer-skia/**") })
 // Source bindings read the exported crates, their configuration and the generator.
-val bindingCrates = listOf("android", "core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "uniffi-bindgen")
+val bindingCrates = listOf("android", "core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "uniffi-bindgen")
 val bindingInputs = fileTree(cargoRoot.resolve("crates")) {
     bindingCrates.forEach { include("$it/src/**", "$it/Cargo.toml", "$it/uniffi.toml", "$it/build.rs") }
     include("*/Cargo.toml")

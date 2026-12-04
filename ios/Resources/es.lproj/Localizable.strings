@@ -98,6 +98,7 @@
 "Cancel" = "Cancelar";
 "Card and receipts" = "Tarjeta y recibos";
 "Choose an amount" = "Elija una cantidad";
+"Choose picture" = "Elegir imagen";
 "Chosen by" = "elegido por";
 "Clear" = "Vaciar";
 "Clear history" = "Borrar historial";
@@ -135,6 +136,7 @@
 "Could not reach the server to play this song." = "No se pudo conectar con el servidor para reproducir esta canción.";
 "Could not read this song from its source." = "No se pudo leer esta canción de su fuente.";
 "Could not save the download." = "No se pudo guardar la descarga.";
+"Could not save the profiles." = "No se pudieron guardar los perfiles.";
 "Could not set up the local jam connection." = "No se pudo conectar con la Jam en la red local.";
 "Couldn’t open the browser. Copy the link to open it yourself." = "No se pudo abrir el navegador. Copia el enlace para abrirlo tú mismo.";
 "Create" = "Crear";
@@ -295,6 +297,7 @@
 "Most played albums" = "Álbumes más escuchados";
 "Most played songs" = "La mayoría de las canciones interpretadas";
 "Move down" = "Bajar";
+"Move to group" = "Mover a un grupo";
 "Move up" = "Subir";
 "MusicBrainz" = "MusicBrainz";
 "My playlists" = "Mis listas";
@@ -312,6 +315,7 @@
 "Next" = "Siguiente";
 "Night" = "Noche";
 "No equalizer or effects on this device" = "No ecualizador ni efectos en este dispositivo";
+"No group" = "Sin grupo";
 "No license text to reproduce." = "No hay texto de licencia para reproducirse.";
 "No lyrics for this song" = "No hay letras para esta canción";
 "No mixing" = "Sin mezclar";
@@ -402,6 +406,7 @@
 "Remove from favorites" = "Quitar de favoritos";
 "Remove from group" = "Quitar del grupo";
 "Remove from playlist" = "Quitar de la lista";
+"Remove picture" = "Quitar imagen";
 "Remove proxy" = "Quitar proxy";
 "Remove the %lld downloaded" = "Quitar las %lld descargadas";
 "Remove the band" = "Quitar la banda";
@@ -485,6 +490,7 @@
 "That is not a jam invite. Paste the whole link the host sent you." = "El enlace no es una invitación a una Jam. Pega el enlace completo que te envió el anfitrión.";
 "That is not a pairing link. Copy the whole link from the other device." = "Eso no es un enlace de emparejamiento. Copia el enlace completo del otro dispositivo.";
 "That is this iPod's own code." = "Ese es el código propio de este iPod.";
+"That picture is too large" = "Esa imagen es demasiado grande";
 "That's your own jam" = "Es tu propia Jam";
 "The audio output could not play." = "No se pudo reproducir el audio por esta salida.";
 "The client certificate could not be saved." = "El certificado de cliente no se puede guardar.";
@@ -502,6 +508,7 @@
 "The other device" = "El otro dispositivo";
 "The password doesn’t open this certificate." = "La contraseña no abre este certificado.";
 "The password signs in once; only the session is kept. Address: empty for Libre.fm; another GNU FM server: its API address." = "Las contraseñas se registran de una vez; sólo se mantiene la sesión. Dirección: vacía para Libre.fm; otro servidor GNU FM: su dirección API.";
+"The picture couldn’t be saved" = "No se pudo guardar la imagen";
 "The proxy could not reach the server. Check the server's address." = "El proxy no pudo llegar al servidor. Revisa la dirección del servidor.";
 "The proxy did not accept the login. Check its user and password." = "El proxy no aceptó el login. Comprueba su usuario y contraseña.";
 "The proxy is host:port, SOCKS5 only. Its login goes in its user and password fields." = "El proxy es host:port, SOCKS5 solamente. Su login va en sus campos de usuario y contraseña.";
@@ -592,6 +599,7 @@
 "You left the jam" = "Has salido de la Jam";
 "You're offline" = "Estás fuera de línea";
 "Your monthly support is in another currency" = "Su apoyo mensual está en otra moneda";
+"Your picture" = "Tu imagen";
 "Your server didn’t answer. Showing the plays fetched before." = "Tu servidor no respondió. Se muestran las reproducciones de la última consulta.";
 "Your server doesn’t share listening history. It needs Navidrome 0.59 or later and a password login." = "Su servidor no comparte la historia de la escucha. Necesita Navidrome 0.59 o posterior y un login de contraseña.";
 "about %lld h" = "alrededor de %lld h";
@@ -611,6 +619,7 @@
 "nearby" = "cerca";
 "no one yet" = "nadie todavía";
 "nori can't save its data on this device; changes last until it closes." = "nori no puede guardar sus datos en este dispositivo; los cambios duran hasta que se cierre.";
+"nori can’t read that picture" = "nori no puede leer esa imagen";
 "nori found its data damaged and repaired it." = "nori encontró sus datos dañados y los reparó.";
 "nori is and always will be free." = "nori es gratis y siempre lo será.";
 "nori is free software" = "nori es software libre";

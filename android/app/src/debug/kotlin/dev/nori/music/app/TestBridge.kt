@@ -123,7 +123,7 @@ class TestBridge : BroadcastReceiver() {
                 // (as kindTag says it) goes, as its Remove does. Not the UI's: a profile that does not open has none.
                 "forget" -> {
                     val nori = dev.nori.music.Nori.get(context)
-                    nori.settings.value.servers.filter { it.name == arg || it.user == arg || dev.nori.music.app.ui.kindTag(it.kind) == arg }.forEach { nori.removeServer(it.id) }
+                    nori.settings.value.servers.filter { it.name == arg || it.user == arg || dev.nori.music.app.ui.kindTag(it.kind) == arg }.forEach { kotlinx.coroutines.runBlocking { nori.removeServer(it.id) } }
                     "ok"
                 }
                 // An internet radio station by its address, as the server would list it:

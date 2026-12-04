@@ -388,32 +388,65 @@ if (!only || only.includes("profile")) {
   };
   const movedUp = await memberMenu(second.id, "Move up", [second.id, first.id]);
   const takenOut = await memberMenu(first.id, "Remove from group", [second.id]);
+  /** A press on `from` held and moved onto `to`, found before the press, or once the drag started where
+   * it shows only then (No group). */
+  const drag = async (from, to) => {
+    const a = await (await page.$(from)).boundingBox();
+    const before = await (await page.$(to))?.boundingBox();
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 12, { steps: 3 });
+    const b = before ?? (await (await page.waitForSelector(to)).boundingBox());
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 10 });
+    await page.mouse.up();
+  };
+  // Dragged out of the group's dialog onto No group, shown where Done stands while a member is held, the
+  // first goes back on its own; let go elsewhere, nothing moves; the last member let go there asks first,
+  // and Cancel keeps it.
   await page.click("#add-member-row");
   await member(first.id);
+  const memberRow = (id) => `#group-members [data-member="${id}"] .opens`;
+  await drag(memberRow(first.id), "#group-members h2");
+  const droppedElsewhere = await inOrder();
+  await drag(memberRow(first.id), "#member-out");
+  const draggedOut = await page.waitForFunction((a) => [...document.querySelectorAll("#group-members [data-member]")].map((x) => x.dataset.member).join() === a, { timeout: 10000 }, second.id).then(() => inOrder(), () => inOrder());
+  await drag(memberRow(second.id), "#member-out");
+  const lastAsked = await page.waitForSelector("#confirm", { timeout: 10000 }).then(() => true, () => false);
+  if (lastAsked) await page.click("#confirm .end .text-action:not(#confirm-yes)");
+  await page.waitForFunction(() => !document.querySelector("#confirm"), { timeout: 10000 });
+  const lastKept = await inOrder();
   await page.click("#group-members .end .text-action");
   await page.waitForFunction(() => !document.querySelector("#group-members"));
+  // Dragged from its label onto the group's row, the first goes back in: the row lifted under the pointer
+  // never takes the drop itself.
+  const grouped = (await profiles()).list.find((p) => p.kind === "group");
+  await drag(profileRow(first.id), profileRow(grouped.id));
+  const draggedIn = await page.waitForFunction((row) => !document.querySelector(row), { timeout: 10000 }, profileRow(first.id)).then(() => true, () => false);
   const made = (await profiles()).list.find((p) => p.kind === "group");
   await page.click(`${profileRow(made.id)} .opens`);
-  await profilesListed(3, made.id);
+  // Its members are listed in it alone.
+  await profilesListed(1, made.id);
   const groupAlbums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
   const groupEntries = await removeProfile(made.id);
-  // The group in use gone, the first opens and the list is drawn again over it.
-  await profilesListed(2, first.id);
-  await page.click(`${profileRow(second.id)} .opens`);
+  // The group in use gone, the first profile listed opens and the list is drawn again over it: the second,
+  // as taking the first out of the group put it after the group.
   await profilesListed(2, second.id);
-  // Removed while in use: the first opens again, and its library reads.
+  // Removed while in use: the first opens, and its library reads.
   await removeProfile(second.id);
   await profilesListed(1, first.id);
   const albumsAfter = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
-  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await openProfile()).icon, entries, form, services, albumsAfter, group: { members, movedUp, takenOut, named: membersNamed, sub: made.members, entries: groupEntries, albums: groupAlbums } };
+  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await openProfile()).icon, entries, form, services, albumsAfter, group: { members, movedUp, takenOut, droppedElsewhere, draggedOut, lastAsked, lastKept, named: membersNamed, sub: made.members, entries: groupEntries, albums: groupAlbums } };
   expect(drawn.length === 8 && drawn.map((d) => d.icon).join() === icons.join(), "the icon picker draws every icon in the core's order");
   expect(drawn.filter((d) => d.on).map((d) => d.icon).join() === first.icon, "the icon picker checks the icon shown");
   expect(drawn.every((d) => d.icon === "Letter" || d.glyph), "every face and the server's mark has its glyph in the sprite");
   expect(kept.icon === other && report.profile.back === first.icon, "a picked icon is kept, and the one before comes back");
   expect(openedOn === "home", "a profile opened from its row starts at its Home, as Android's does");
-  expect(entries.join() === "Rename,Edit,Remove", "a profile's menu is Rename, Edit, Remove");
+  expect(entries.join() === "Rename,Edit,Remove", "a profile's menu is Rename, Edit, Remove: no group to move it to yet");
   expect(members.join() === [first.id, second.id].join() && membersNamed === "Both Doors", "a new group lists its members in the order they were added, under its name");
   expect(movedUp === [second.id, first.id].join() && takenOut === second.id, "a member's menu, over the group's dialog, moves it and takes it out");
+  expect(droppedElsewhere === [second.id, first.id].join() && draggedOut === second.id, "a member dragged onto No group goes back on its own, and nothing moves when it's let go elsewhere");
+  expect(lastAsked && lastKept === second.id, "the last member dragged out asks first to remove the group, and Cancel keeps it");
+  expect(draggedIn, "a lone profile dragged from its label onto a group's row joins it");
   expect(made.members.length === 2, "the group's row names both members");
   expect(groupEntries.join() === "Rename,Edit,Remove", "a group's menu is Rename, Edit, Remove");
   expect(groupAlbums > 0, "an open group reads its members' library");

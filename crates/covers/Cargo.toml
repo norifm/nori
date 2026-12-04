@@ -13,7 +13,12 @@ name = "nori_covers"
 name = "covers"
 path = "tests/main.rs"
 
+[features]
+# The uniffi exports the Android app's Kotlin bindings are generated from (a profile's picture).
+ffi = ["dep:uniffi"]
+
 [dependencies]
+uniffi = { workspace = true, optional = true }
 # The platform's one GET (Transport), the covers' addresses and which of them are never kept.
 nori-core = { path = "../core", default-features = false }
 parking_lot = "0.12"

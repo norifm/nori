@@ -43,8 +43,8 @@ impl Core {
         self.is_group().then(|| self.others().into_iter().filter(|(_, c)| c.core.rules().indexed).map(|(id, _)| id).collect())
     }
 
-    /// `items`, a list read from the index, as shown: in a group two members' look-alikes each show
-    /// their member ([`nori_library::merged::marked`]).
+    /// `items`, a list read from the index, as shown: in a group each item shows its member's mark
+    /// ([`nori_library::merged::marked`]).
     pub(crate) fn index_shown<T: nori_library::merged::OneItem>(&self, items: Vec<T>) -> Vec<T> {
         if self.is_group() { nori_library::merged::marked(items) } else { items }
     }

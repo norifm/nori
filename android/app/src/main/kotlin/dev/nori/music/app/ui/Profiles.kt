@@ -41,8 +41,11 @@ import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.ffi.settings.ServerKind
 import dev.nori.music.ffi.settings.ProfileIcon
+import dev.nori.music.ffi.settings.ProfilePlace
 import dev.nori.music.ffi.settings.profileIcons
 import dev.nori.music.ffi.settings.profileLetter
+import dev.nori.music.ffi.settings.profileWithIcon
+import dev.nori.music.ffi.settings.profilesListed
 import dev.nori.music.ffi.profilePicture
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -56,14 +59,23 @@ fun profileLabel(vm: SettingsViewModel, profile: SavedServer): String {
     return profile.label.ifBlank { words.name }
 }
 
-/** A profile's mark on a circle, as its icon says: a letter (the account's picture when it has one), its provider's mark, or a face. */
+/**
+ * A profile's mark on a circle, as its icon says: a letter (the account's picture when it has one), its
+ * provider's mark, a face, or the picture the user picked for it.
+ */
 @Composable
 fun ProfileMark(profile: SavedServer, label: String, side: Dp, modifier: Modifier = Modifier, icon: ProfileIcon = profile.icon) {
     val kind = profile.kind
-    if (icon == ProfileIcon.LETTER && profile.picture != null) {
+    if (icon == ProfileIcon.LETTER || icon == ProfileIcon.PICTURE) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val dir = remember(context) { context.filesDir.path }
         val px = with(androidx.compose.ui.platform.LocalDensity.current) { side.roundToPx() }
-        Cover(remember(profile.picture, px) { profilePicture(profile, px.toUInt()) }, side, modifier, radius = side / 2)
-        return
+        // Drawn as [icon] would show it: the picker draws every icon of one profile.
+        val picture = remember(profile, icon, px) { profilePicture(dir, if (icon == profile.icon) profile else profileWithIcon(profile, icon), px.toUInt()) }
+        if (picture != null) {
+            Cover(picture, side, modifier, radius = side / 2)
+            return
+        }
     }
     if (icon == ProfileIcon.PROVIDER && kind is ServerKind.Plugin) {
         val plugins: PluginsViewModel = viewModel()
@@ -72,7 +84,7 @@ fun ProfileMark(profile: SavedServer, label: String, side: Dp, modifier: Modifie
     }
     Box(modifier.size(side).background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape), Alignment.Center) {
         when (icon) {
-            ProfileIcon.LETTER -> Text(
+            ProfileIcon.LETTER, ProfileIcon.PICTURE -> Text(
                 remember(profile, label) { profileLetter(profile, label) },
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = (side.value * 0.42f).sp, lineHeight = (side.value * 0.42f).sp, fontWeight = FontWeight.SemiBold),
             )
@@ -90,32 +102,53 @@ private fun faceGlyph(icon: ProfileIcon) = when (icon) {
     ProfileIcon.LOOK_UP -> Iconoir.EmojiLookUp
     ProfileIcon.SATISFIED -> Iconoir.EmojiSatisfied
     ProfileIcon.THINK -> Iconoir.EmojiThinkRight
-    ProfileIcon.PROVIDER, ProfileIcon.LETTER -> Iconoir.Server
+    ProfileIcon.PROVIDER, ProfileIcon.LETTER, ProfileIcon.PICTURE -> Iconoir.Server
 }
 
-/** The icons [profile]'s circle can show, in a sheet: the one shown ringed in the accent. */
+/**
+ * The icons [profile]'s circle can show, in a sheet: the one shown ringed in the accent, then its own picture
+ * where it has one. Choose picture takes one from the photo picker, the sheet open until it is kept (or says
+ * why not); Remove picture goes back to the letter.
+ */
 @Composable
 fun ProfileIconPicker(vm: SettingsViewModel, profile: SavedServer?, onDismiss: () -> Unit) {
-    NoriSheet(profile != null, onDismiss) {
+    val failed by vm.pictureFailed.collectAsStateWithLifecycle()
+    val choose = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        val shown = profile ?: return@rememberLauncherForActivityResult
+        if (uri != null) vm.choosePicture(shown, uri, onDismiss)
+    }
+    val close = { vm.pictureFailedShown(); onDismiss() }
+    NoriSheet(profile != null, close) {
         val shown = profile ?: return@NoriSheet
         val label = profileLabel(vm, shown)
         val provider = providerWords(vm, shown.kind).name
+        val own = shown.ownPicture != null
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
             SheetTitle(say.profileIcon)
             androidx.compose.foundation.layout.FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(14.dp), maxItemsInEachRow = 4,
             ) {
-                remember { profileIcons() }.forEach { icon ->
+                remember(own) { profileIcons() + listOfNotNull(ProfileIcon.PICTURE.takeIf { own }) }.forEach { icon ->
                     val chosen = icon == shown.icon
                     val ring = if (chosen) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else hairlineBorder()
                     Box(
                         Modifier.size(PICKED).clip(CircleShape).border(ring, CircleShape)
-                            .clickable { vm.setProfileIcon(shown, icon); onDismiss() }.testTag("profile-icon-${icon.name.lowercase()}")
+                            .clickable { if (!chosen) vm.setProfileIcon(shown, icon); close() }.testTag("profile-icon-${icon.name.lowercase()}")
                             .clearAndSetSemantics { contentDescription = say.profileIconName(icon, provider, shown.picture != null); selected = chosen; role = androidx.compose.ui.semantics.Role.RadioButton },
                         Alignment.Center,
                     ) { ProfileMark(shown, label, PICKED - 10.dp, icon = icon) }
                 }
+            }
+            failed?.let { e ->
+                Text(say.pictureError(e), Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            GroupCard(Modifier.padding(top = 8.dp, bottom = 16.dp)) {
+                GroupRow(say.choosePicture, {
+                    vm.pictureFailedShown()
+                    choose.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }, Modifier.testTag("choose-picture"), icon = Iconoir.MediaImage, divider = own)
+                if (own) GroupRow(say.removePicture, { vm.setProfileIcon(shown, ProfileIcon.LETTER); close() }, Modifier.testTag("remove-picture"), icon = Iconoir.Trash, divider = false)
             }
         }
     }
@@ -151,8 +184,8 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
             SheetTitle(say.profiles)
             GroupCard {
-                // Groups beside the profiles, each under its name with its members'.
-                val shown = prefs.servers
+                // The groups and the profiles in no group; a group's members are its to open.
+                val shown = remember(prefs.servers) { profilesListed(prefs.servers) }
                 shown.forEachIndexed { i, profile ->
                     val active = profile.id == prefs.activeServerId
                     ProfileLine(vm, profile, active, divider = i < shown.lastIndex, Modifier.testTag("profile-${profile.id}")) {
@@ -208,3 +241,68 @@ fun ProfileLine(
 }
 
 private val PROFILE_MARK = 40.dp
+
+/**
+ * Where saved profile [profile] can move, in a sheet (the core's `profile_places`): each group it is not in,
+ * then No group while it is in one. A move that leaves a group without members asks first to remove it
+ * ([ProfileMoveAsk]).
+ */
+@Composable
+fun ProfilePlaces(vm: SettingsViewModel, profile: SavedServer?, onDismiss: () -> Unit) {
+    var asking by remember { mutableStateOf<ProfileMove?>(null) }
+    ProfileMoveAsk(vm, asking) { asking = it }
+    NoriSheet(profile != null, onDismiss) {
+        val moving = profile ?: return@NoriSheet
+        val prefs by vm.prefs.collectAsStateWithLifecycle()
+        val places = remember(prefs.servers, moving.id) { vm.profilePlaces(moving.id) }
+        Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
+            SheetTitle(say.moveToGroup)
+            GroupCard(Modifier.padding(bottom = 16.dp)) {
+                places.forEachIndexed { i, place ->
+                    val pick = { onDismiss(); asking = profileMove(vm, moving.id, place) }
+                    when (place) {
+                        is ProfilePlace.Group -> prefs.servers.firstOrNull { it.id == place.group }?.let { g ->
+                            ProfileLine(vm, g, active = false, divider = i < places.lastIndex, Modifier.testTag("place-${g.id}"), onClick = pick)
+                        }
+                        ProfilePlace.Alone -> GroupRow(say.noGroup, pick, Modifier.testTag("place-alone"), icon = Iconoir.User, divider = i < places.lastIndex)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Saved profile [id] moving to [to]; [emptied], the groups that leave without members. */
+data class ProfileMove(val id: String, val to: ProfilePlace, val emptied: List<SavedServer>)
+
+/**
+ * Saved profile [id] moved to [to] at once, or, when that leaves groups without members, the move to ask
+ * about first.
+ */
+fun profileMove(vm: SettingsViewModel, id: String, to: ProfilePlace): ProfileMove? {
+    val emptied = vm.placeEmpties(id, to)
+    if (emptied.isNotEmpty()) return ProfileMove(id, to, emptied)
+    vm.placeProfile(id, to, emptyList())
+    return null
+}
+
+/**
+ * Asks whether to remove the groups [move] leaves without members: Remove moves the profile and removes
+ * them; Cancel moves nothing. When the groups changed meanwhile, [onAsk] asks again about the move as it is now.
+ */
+@Composable
+fun ProfileMoveAsk(vm: SettingsViewModel, move: ProfileMove?, onAsk: (ProfileMove?) -> Unit) {
+    NoriDialog(move, { onAsk(null) }) { m ->
+        AlertCard(
+            title = { Text(say.removeProfileTitle(m.emptied.map { profileLabel(vm, it) }.joinToString(", "))) },
+            text = { Text(say.removeProfileText) },
+            confirmButton = {
+                TextAction(say.remove, {
+                    onAsk(null)
+                    vm.placeProfile(m.id, m.to, m.emptied.map { it.id }) { onAsk(profileMove(vm, m.id, m.to)) }
+                }, Modifier.testTag("group-emptied-confirm"), destructive = true)
+            },
+            dismissButton = { TextAction(say.cancel, { onAsk(null) }) },
+        )
+    }
+}

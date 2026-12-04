@@ -10,6 +10,7 @@ import dev.nori.music.playback.DeviceSound
 import dev.nori.music.playback.Outputs
 import dev.nori.music.ffi.settings.StoredPrefs
 import dev.nori.music.ffi.settings.SavedServer
+import dev.nori.music.ffi.settings.ProfilePlace
 import dev.nori.music.app.ui.say
 import dev.nori.music.downloads.DownloadSubmission
 import dev.nori.music.ffi.cert.CertException
@@ -158,7 +159,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /**
      * The saved profile each of the open profile's sources is, by the id its items carry (null: the
-     * profile's own), for the mark an item shows beside a look-alike of another source (the core's
+     * profile's own), for the mark a group member's item shows (the core's
      * `source_profile`).
      */
     val sourceProfiles: StateFlow<Map<String?, SavedServer>> = nori.settings.prefs
@@ -791,8 +792,43 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun groupUi(id: String): GroupUi? {
         val servers = prefs.value.servers
         val group = servers.firstOrNull { it.id == id && it.kind == dev.nori.music.ffi.settings.ServerKind.Group } ?: return null
-        return GroupUi(group, dev.nori.music.ffi.settings.groupMembers(servers, group), dev.nori.music.ffi.membersOffered(servers, group))
+        return GroupUi(group, dev.nori.music.ffi.settings.groupMembers(servers, group), dev.nori.music.ffi.membersOffered(servers))
     }
+
+    /** What dropping saved profile [id] on [onto] does (the core's `profile_drop`); null where it isn't offered. */
+    fun profileDrop(id: String, onto: String): dev.nori.music.ffi.ProfileDrop? = dev.nori.music.ffi.profileDrop(prefs.value.servers, id, onto)
+
+    /** Where saved profile [id]'s Move to group offers to put it (the core's `profile_places`). */
+    fun profilePlaces(id: String): List<ProfilePlace> = dev.nori.music.ffi.profilePlaces(prefs.value.servers, id)
+
+    /** The groups moving saved profile [id] to [to] leaves without members, removed once the user agrees. */
+    fun placeEmpties(id: String, to: ProfilePlace): List<SavedServer> = dev.nori.music.ffi.settings.profilePlaceEmpties(prefs.value.servers, id, to)
+
+    /**
+     * Saved profile [id] moved to [to] when it empties the groups [agreed] ([placeEmpties]), which are removed;
+     * [changed] when it didn't move as the profiles changed since the user was asked.
+     */
+    fun placeProfile(id: String, to: ProfilePlace, agreed: List<String>, changed: () -> Unit = {}) = profilesChange {
+        if (!nori.profilePlaced(id, to, agreed)) changed()
+    }
+
+    private val _profilesUnsaved = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 1)
+    /** A change to the saved profiles couldn't be written, so nothing changed: what to say. */
+    val profilesUnsaved: kotlinx.coroutines.flow.SharedFlow<String> = _profilesUnsaved
+
+    /** [change] to the saved profiles, written off the main thread; a failed write is said ([profilesUnsaved]). */
+    private fun profilesChange(change: suspend () -> Unit) = viewModelScope.launch {
+        try {
+            change()
+        } catch (e: dev.nori.music.ffi.model.CoreException) {
+            dev.nori.music.NoriLog.w("could not save the profiles", e)
+            _profilesUnsaved.emit(say.profilesUnsaved)
+        }
+    }
+
+    /** Saved profiles [onto] and [id], in no group, as a new group called [name] in [onto]'s place. */
+    fun groupProfiles(onto: String, id: String, name: String) =
+        nori.sourcesChanged(dev.nori.music.ffi.settings.serversGrouped(prefs.value.serverList(), onto, id, name.trim()))
 
     /** A new group called [name], with no members yet; its id. */
     fun newGroup(name: String): String {
@@ -812,8 +848,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         dev.nori.music.ffi.settings.groupMemberPlaced(p, member, (at + by).coerceAtLeast(0).toUInt())
     }
 
-    /** Group [id] without member [member], which stays a profile of its own. */
-    fun removeMember(id: String, member: String) = changeProfile(id) { p -> dev.nori.music.ffi.settings.groupMemberRemoved(p, member) }
 
     private fun changeProfile(id: String, change: (SavedServer) -> SavedServer) {
         val list = prefs.value.serverList()
@@ -830,6 +864,50 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun signInAsMemberOf(id: String?) { memberFor = id }
     fun updateServer(profile: SavedServer) = nori.updateServer(profile)
     fun setProfileIcon(profile: SavedServer, icon: dev.nori.music.ffi.settings.ProfileIcon) = nori.setProfileIcon(profile, icon)
+
+    /** [stream]'s bytes up to [most]. */
+    private fun readAtMost(stream: java.io.InputStream, most: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (out.size() < most) {
+            val n = stream.read(buffer, 0, minOf(buffer.size, most - out.size()))
+            if (n < 0) break
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /** Where the profiles' own pictures are kept (`profile_picture`), the app's files. */
+    val dataDir: String = app.filesDir.path
+
+    private val _pictureFailed = MutableStateFlow<dev.nori.music.ffi.covers.PictureException?>(null)
+    /** Why the last picture picked was not taken, until shown. */
+    val pictureFailed: StateFlow<dev.nori.music.ffi.covers.PictureException?> = _pictureFailed
+    fun pictureFailedShown() { _pictureFailed.value = null }
+
+    /**
+     * [profile]'s circle showing the picture picked at [uri], made square and small by the core
+     * (`profile_picture_kept`), off the main thread: the file may come from a cloud provider; then [kept].
+     */
+    fun choosePicture(profile: SavedServer, uri: android.net.Uri, kept: () -> Unit) {
+        viewModelScope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { readAtMost(it, dev.nori.music.ffi.covers.pictureReadMost().toInt()) }
+                        ?: throw dev.nori.music.ffi.covers.PictureException.Unreadable()
+                    Result.success(dev.nori.music.ffi.covers.profilePictureKept(dataDir, profile.id, bytes))
+                } catch (e: dev.nori.music.ffi.covers.PictureException) {
+                    Result.failure(e)
+                } catch (e: java.io.IOException) {
+                    Result.failure(dev.nori.music.ffi.covers.PictureException.Unreadable())
+                } catch (e: SecurityException) {
+                    Result.failure(dev.nori.music.ffi.covers.PictureException.Unreadable())
+                }
+            }
+            picked.onSuccess { name -> prefs.value.servers.firstOrNull { it.id == profile.id }?.let { nori.setProfilePicture(it, name) }; kept() }
+                .onFailure { e -> _pictureFailed.value = e as dev.nori.music.ffi.covers.PictureException }
+        }
+    }
 
     /**
      * Adding a scrobbling account: signing in, why the last try failed, and the token to allow on the
@@ -885,7 +963,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun removeScrobbler(profile: SavedServer, id: String) =
         nori.setScrobblers(dev.nori.music.ffi.settings.profileScrobblerRemoved(profile, id))
     fun renameProfile(profile: SavedServer, name: String) = nori.renameProfile(profile, name)
-    fun removeServer(id: String) = nori.removeServer(id)
+    fun removeServer(id: String) = profilesChange { nori.removeServer(id) }
 
     /**
      * [profile] with the picked PKCS#12 file as its client certificate, opened with [password]: checked and kept by
@@ -907,8 +985,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     private val _folders = MutableStateFlow<List<MusicFolder>>(emptyList())
     val musicFolders: StateFlow<List<MusicFolder>> = _folders
     fun loadMusicFolders() = viewModelScope.launch { logged("music folders") { nori.library.musicFolders() }?.let { _folders.value = it } }
-
-    fun logout() = nori.logout()
 
     // ---- equalizer ----
 

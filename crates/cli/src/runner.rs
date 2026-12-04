@@ -634,6 +634,16 @@ impl Runner {
         }
     }
 
+    /// The group in use opened again on its members as they are now, where it was changed: the page as it
+    /// was, its cursor where it stood, until the group's own facts replace these.
+    fn reopen_here(&mut self, app: &mut App) {
+        let Some(active) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
+        let (here, row, facts) = (app.view, app.settings.row, std::mem::take(&mut app.settings.facts));
+        self.open(app, active, None, here);
+        app.settings.row = row;
+        app.settings.set_facts(facts);
+    }
+
     /// The profile in use opened again, as signing in or out left it.
     fn reopen(&mut self, app: &mut App) {
         let Some(profile) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
@@ -1133,7 +1143,6 @@ impl Runner {
                 match change {
                     crate::app::MemberChange::Add(id) => nori_host::member_added(settings, &profile, &id),
                     crate::app::MemberChange::Move { id, by } => nori_host::member_moved(settings, &profile, &id, by),
-                    crate::app::MemberChange::Remove(id) => nori_host::member_removed(settings, &profile, &id),
                 }
                 prefs_changed(app);
                 // A member added joins the group in use in place, playing on; else the group in use opens
@@ -1144,12 +1153,8 @@ impl Runner {
                     if app.view == View::Settings {
                         app.cmds.push(Cmd::Load(crate::backend::Req::Facts));
                     }
-                } else if let Some(active) = settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == profile) {
-                    let (here, row, facts) = (app.view, app.settings.row, std::mem::take(&mut app.settings.facts));
-                    self.open(app, active, None, here);
-                    // The page as it was, its cursor on the group, until the group's own facts replace these.
-                    app.settings.row = row;
-                    app.settings.set_facts(facts);
+                } else if settings.current().is_some_and(|pr| pr.active_server_id == profile) {
+                    self.reopen_here(app);
                 }
                 return;
             }
@@ -1157,21 +1162,81 @@ impl Runner {
                 nori_host::group_made(&self.root.app.settings, &name);
                 return prefs_changed(app);
             }
-            Cmd::ProfileIcon(id, icon) => {
-                nori_host::profile_look(&self.root.app.settings, &id, |p| p.icon = icon);
+            Cmd::Grouped { onto, id, name } => {
+                nori_host::profiles_grouped(&self.root.app.settings, &onto, &id, &name);
                 return prefs_changed(app);
+            }
+            Cmd::ProfileIcon(id, icon) => {
+                nori_host::profile_icon_set(&self.root.app.settings, &id, icon);
+                return prefs_changed(app);
+            }
+            Cmd::ProfilePicture(id, path) => {
+                match self.root.profile_picture_picked(&id, std::path::Path::new(&path)) {
+                    Ok(()) => prefs_changed(app),
+                    Err(e) => app.say(crate::text::picture_error(e), true),
+                }
+                return;
+            }
+            Cmd::PlaceProfile { id, to, emptied } => {
+                let settings = &self.root.app.settings;
+                let held = settings.prefs(|p| nori_core::settings::in_use_holds(nori_core::settings::ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, id.clone()));
+                let in_use = settings.prefs(|p| p.active_server_id.clone());
+                let goes_in_use = emptied.contains(&in_use);
+                let remade = match nori_host::profile_placed(settings, &id, to.clone(), &emptied) {
+                    Ok(Some(remade)) => remade,
+                    Ok(None) => {
+                        // The profiles changed since the user agreed: asked again, about them as they are now.
+                        prefs_changed(app);
+                        if !emptied.is_empty() {
+                            app.overlay = app.profile_placing(id, to).or(app.overlay.take());
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        nori_core::alog::info(&format!("moving a profile: {e}"));
+                        return app.say(crate::text::profiles_unsaved(), true);
+                    }
+                };
+                // The session open on a group that goes closes before its rows do.
+                if goes_in_use {
+                    if let Some(s) = self.session.take() {
+                        s.close_for(None);
+                    }
+                }
+                prefs_changed(app);
+                // The group in use takes a profile in place, playing on, as one added to it; it opens again
+                // once it lost one, unless it goes, which opens the next.
+                match self.root.groups_removed(&in_use, &emptied) {
+                    ProfileRemoved::Opens(next) => self.open(app, *next, None, View::Settings),
+                    ProfileRemoved::Last => app.session_ended(),
+                    ProfileRemoved::Elsewhere => match remade {
+                        true if held => self.reopen_here(app),
+                        true => self.profile_saved(app, &id),
+                        false => {}
+                    },
+                }
+                return;
             }
             Cmd::RemoveProfile(id) => {
                 // The session open on it closes before its rows go.
-                if self.root.app.settings.current().is_some_and(|p| p.active_server_id == id) {
+                let active = self.root.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == id);
+                if active.is_some() {
                     if let Some(s) = self.session.take() {
                         s.close_for(None);
                     }
                 }
                 match self.root.remove_profile(&id) {
-                    ProfileRemoved::Elsewhere => prefs_changed(app),
-                    ProfileRemoved::Opens(next) => self.open(app, *next, None, View::Settings),
-                    ProfileRemoved::Last => {
+                    Ok(ProfileRemoved::Elsewhere) => prefs_changed(app),
+                    Ok(ProfileRemoved::Opens(next)) => self.open(app, *next, None, View::Settings),
+                    Err(e) => {
+                        nori_core::alog::info(&format!("removing a profile: {e}"));
+                        app.say(crate::text::profiles_unsaved(), true);
+                        // Still saved: it opens again.
+                        if let Some(p) = active {
+                            self.open(app, p, None, View::Settings);
+                        }
+                    }
+                    Ok(ProfileRemoved::Last) => {
                         prefs_changed(app);
                         app.session_ended();
                     }
@@ -1424,7 +1489,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::Member { .. } | Cmd::NewGroup(_) | Cmd::ProfileIcon(..) | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
+            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::Member { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
         }
     }
 
@@ -1646,6 +1711,53 @@ mod tests {
         assert!(r.root.app.settings.current().unwrap().servers.is_empty());
     }
 
+    /// A profile moved into the group in use joins it in place, the session open as it was; the group's
+    /// last member moved out, as agreed, removes the group, which gives way to the next profile. A picture
+    /// picked shows on the profile's mark; a file that is no picture is said and changes nothing.
+    #[test]
+    fn a_profile_moves_and_takes_a_picture() {
+        use nori_core::settings::{ProfileIcon, ProfilePlace};
+        let dir = nori_testdir::TempDir::new("cli-runner-place");
+        let (mut r, mut app, rx) = runner(&dir, vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")]);
+        settings_page(&mut r, &mut app, &rx);
+        let open = r.session.as_ref().map(|s| s.id);
+        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Group { group: "g".into() }, emptied: Vec::new() });
+        let members = |r: &Runner| r.root.app.settings.current().unwrap().servers.iter().find(|s| s.id == "g").map(|g| g.members.clone());
+        assert_eq!(members(&r), Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(r.session.as_ref().map(|s| s.id), open, "the same session, playing on");
+        assert!(r.session.as_ref().unwrap().core.rules_of(&Some("b".into())).is_some(), "b is a source of the group in use");
+        // Agreed to as emptying a group it no longer empties: nothing moves or goes, and the move is asked again.
+        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Alone, emptied: vec!["g".into()] });
+        assert_eq!(members(&r), Some(vec!["a".to_string(), "b".to_string()]));
+        assert!(app.cmds.iter().any(|c| matches!(c, Cmd::PlaceProfile { emptied, .. } if emptied.is_empty())), "asked again: it empties none now");
+        app.cmds.retain(|c| !matches!(c, Cmd::PlaceProfile { .. }));
+
+        // A 2 x 1 PNG.
+        const PNG: [u8; 71] = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0xf4,
+            0x22, 0x7f, 0x8a, 0x00, 0x00, 0x00, 0x0e, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x42, 0xff, 0x01, 0x0f, 0xf9, 0x03, 0xfd, 0x85, 0x11, 0x99, 0x76, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        let file = dir.path().join("me.png");
+        std::fs::write(&file, PNG).unwrap();
+        r.carry(&mut app, Cmd::ProfilePicture("a".into(), file.to_string_lossy().into()));
+        let a = app.prefs.servers.iter().find(|s| s.id == "a").cloned().unwrap();
+        assert_eq!(a.icon, ProfileIcon::Picture);
+        assert!(nori_core::pictures::profile_picture_path(dir.path(), &a).is_some_and(|p| p.exists()), "kept under the data directory");
+        std::fs::write(&file, "no picture").unwrap();
+        r.carry(&mut app, Cmd::ProfilePicture("b".into(), file.to_string_lossy().into()));
+        assert_eq!(app.note.as_ref().map(|n| n.0.as_str()), Some(crate::text::picture_error(nori_covers::PictureError::Unreadable)));
+        assert_eq!(app.prefs.servers.iter().find(|s| s.id == "b").map(|s| s.icon), Some(ProfileIcon::Letter));
+
+        r.carry(&mut app, Cmd::PlaceProfile { id: "a".into(), to: ProfilePlace::Alone, emptied: Vec::new() });
+        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Alone, emptied: vec!["g".into()] });
+        let prefs = r.root.app.settings.current().unwrap();
+        assert_eq!(prefs.servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b", "a"], "the group goes, its members on their own where it stood");
+        assert_eq!(prefs.active_server_id, "b");
+        assert!(r.session.as_ref().is_some_and(|s| Some(s.id) != open), "the next profile opens");
+        r.session.take().unwrap().close();
+    }
+
     /// A member added to the group in use joins it in place, the session open as it was, on the page it
     /// was changed from; one taken out opens the group again there, the cursor where it was; Home is asked
     /// again once it shows: no page stands on what the group held before.
@@ -1675,7 +1787,7 @@ mod tests {
         assert_eq!(app.settings.row.at, at, "and once the group's facts are read");
         assert!(r.session.as_ref().unwrap().core.rules_of(&Some("b".into())).is_some(), "the member added is a source of the group open");
         // A member taken out opens the group again, the page and its cursor as they were.
-        r.carry(&mut app, Cmd::Member { profile: "g".into(), change: MemberChange::Remove("b".into()) });
+        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: nori_core::settings::ProfilePlace::Alone, emptied: Vec::new() });
         let s = draw(&mut app, 140, 40);
         assert_eq!((app.view, app.settings.row.at), (View::Settings, at), "after a member taken out:\n{s}");
         answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Facts, _)));

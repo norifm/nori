@@ -78,12 +78,18 @@ impl Header {
     }
 }
 
+/// zune-jpeg's options: any size a JPEG can state, so that [`check`] tells a picture too large from a
+/// damaged one before anything is decoded.
+fn jpeg_options() -> DecoderOptions {
+    DecoderOptions::default().set_max_width(usize::from(u16::MAX)).set_max_height(usize::from(u16::MAX))
+}
+
 /// Reads format, size and orientation from the headers only.
 pub fn header(bytes: &[u8]) -> Result<Header, Error> {
     let format = format(bytes).ok_or(Error::Unknown)?;
     let (width, height) = match format {
         Format::Jpeg => {
-            let mut z = zune_jpeg::JpegDecoder::new(ZCursor::new(bytes));
+            let mut z = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), jpeg_options());
             z.decode_headers().map_err(corrupt)?;
             let info = z.info().ok_or_else(|| Error::Corrupt("no header".into()))?;
             (info.width as usize, info.height as usize)
@@ -345,7 +351,7 @@ impl Decoder {
     }
 
     fn jpeg(&mut self, bytes: &[u8], t: &mut Target) -> Result<(), Error> {
-        let options = DecoderOptions::default().set_max_width(MAX_SIDE).set_max_height(MAX_SIDE);
+        let options = jpeg_options();
         let mut z = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options.jpeg_set_out_colorspace(ColorSpace::RGB));
         z.decode_headers().map_err(corrupt)?;
         let info = z.info().ok_or_else(|| Error::Corrupt("no header".into()))?;

@@ -35,7 +35,7 @@ use nori_time::Instant;
 use nori_core::client::Client;
 pub use nori_core::sources::PlaylistAt;
 use nori_core::remote::JamPass;
-use nori_core::settings::SavedServer;
+use nori_core::settings::{ProfilePlace, SavedServer, ServerList};
 use nori_core::settings_store::Settings;
 use nori_core::transport::{block_on, NetError};
 use nori_core::{Core, OriginKind, PageOrigin, Song};
@@ -150,35 +150,41 @@ impl std::fmt::Debug for GivenServer {
 /// Saves `given` as a profile, unless one of its URL and user is saved (whose password it then sets,
 /// unless it gave none), and makes it the active one; the profile to open.
 pub fn server_given(settings: &Settings, given: &GivenServer) -> Option<SavedServer> {
-    let mut prefs = settings.current().unwrap_or_default();
-    let found = prefs.servers.iter().find(|s| s.url == given.url && s.user == given.user).map(|s| s.id.clone());
-    let id = found.unwrap_or_else(|| {
-        let s = SavedServer { id: nori_core::settings::new_server_id(), url: given.url.clone(), user: given.user.clone(), password: given.password.clone(), ..Default::default() };
-        prefs.servers.push(s.clone());
-        s.id
+    let mut id = None;
+    profiles_kept(settings, |mut list| {
+        let found = list.servers.iter().find(|s| s.url == given.url && s.user == given.user).map(|s| s.id.clone());
+        let saved = found.unwrap_or_else(|| {
+            let s = SavedServer { id: nori_core::settings::new_server_id(), url: given.url.clone(), user: given.user.clone(), password: given.password.clone(), ..Default::default() };
+            list.servers.push(s.clone());
+            s.id
+        });
+        list.servers.iter_mut().filter(|s| s.id == saved && !given.password.is_empty()).for_each(|s| s.password = given.password.clone());
+        id = Some(saved);
+        Some(list)
     });
-    prefs.servers.iter_mut().filter(|s| s.id == id && !given.password.is_empty()).for_each(|s| s.password = given.password.clone());
-    settings.put(prefs);
-    profile_picked(settings, &id)
+    profile_picked(settings, &id?)
 }
 
 /// Makes saved profile `id` the active one; the profile to open, if it is saved.
 pub fn profile_picked(settings: &Settings, id: &str) -> Option<SavedServer> {
-    let prefs = settings.current().unwrap_or_default();
-    let profile = prefs.servers.iter().find(|s| s.id == id).cloned()?;
-    settings.put(nori_core::providers::profile_activated(prefs, profile.clone()));
-    Some(profile)
+    let mut picked = None;
+    profiles_kept(settings, |list| {
+        let profile = list.servers.iter().find(|s| s.id == id).cloned()?;
+        picked = Some(profile.clone());
+        let prefs = nori_core::providers::profile_activated(nori_core::settings::StoredPrefs { servers: list.servers, active_server_id: list.active_server_id, ..Default::default() }, profile);
+        Some(ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id })
+    });
+    picked
 }
 
 /// Saved profile `id` changed by `look` (its name, its icon), nothing its connection reads, so nothing
 /// reconnects.
 pub fn profile_look(settings: &Settings, id: &str, look: impl FnOnce(&mut SavedServer)) {
-    let mut prefs = settings.current().unwrap_or_default();
-    let Some(mut profile) = prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
-    look(&mut profile);
-    let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: prefs.active_server_id.clone() };
-    prefs.servers = nori_core::settings::servers_updated(list, profile).servers;
-    settings.put(prefs);
+    profiles_kept(settings, |list| {
+        let mut profile = list.servers.iter().find(|s| s.id == id).cloned()?;
+        look(&mut profile);
+        Some(nori_core::settings::servers_updated(list, profile))
+    });
 }
 
 /// Saved profile `id` renamed; blank, it is called after its provider again.
@@ -208,23 +214,64 @@ pub fn scrobbler_removed(settings: &Settings, id: &str, account: &str) {
 
 /// A new group called `name`, with no members yet, saved after the profiles; its id.
 pub fn group_made(settings: &Settings, name: &str) -> String {
-    let mut prefs = settings.current().unwrap_or_default();
     let group = nori_core::settings::group_new(name.trim().to_string(), Vec::new());
     let id = group.id.clone();
-    prefs.servers.push(group);
-    settings.put(prefs);
+    profiles_kept(settings, |mut list| {
+        list.servers.push(group);
+        Some(list)
+    });
     id
+}
+
+/// The saved profiles as `change` makes them of those written, written at once (`Settings::profiles_change`):
+/// whether the profile in use plays from other profiles now (`settings::in_use_remade`), so it opens again;
+/// None when `change` made nothing of them.
+fn profiles_changed(settings: &Settings, change: impl FnOnce(ServerList) -> Option<ServerList>) -> Result<Option<bool>, nori_core::CoreError> {
+    let changed = settings.profiles_change(change)?;
+    Ok(changed.map(|c| nori_core::settings::in_use_remade(c.before, ServerList { servers: c.change.prefs.servers, active_server_id: c.change.prefs.active_server_id })))
+}
+
+/// [`profiles_changed`] for a change that removes nothing: a write that fails leaves the profiles as they
+/// were, and is logged.
+fn profiles_kept(settings: &Settings, change: impl FnOnce(ServerList) -> Option<ServerList>) -> bool {
+    profiles_changed(settings, change).unwrap_or_else(|e| {
+        nori_core::alog::info(&format!("profiles: could not write: {e}"));
+        None
+    }) == Some(true)
 }
 
 /// Group `id` taking saved profile `member` as one more member, after its others; what is in use stays
 /// in use.
 pub fn member_added(settings: &Settings, id: &str, member: &str) {
-    let mut prefs = settings.current().unwrap_or_default();
-    let Some(saved) = prefs.servers.iter().find(|s| s.id == member).cloned() else { return };
-    let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-    let list = nori_core::settings::servers_member_added(list, id.to_string(), saved);
-    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
-    settings.put(prefs);
+    profiles_kept(settings, |list| {
+        let saved = list.servers.iter().find(|s| s.id == member).cloned()?;
+        Some(nori_core::settings::servers_member_added(list, id.to_string(), saved))
+    });
+}
+
+/// Saved profile `id` moved into a group or out of every group, and the groups it empties, `agreed`
+/// (`settings::profile_place_empties`), removed with it (`settings::servers_profile_placed`), over the
+/// profiles written (`Settings::profiles_change`). None when it didn't move: the profiles changed since the
+/// user was asked. Else whether the profile in use plays from other profiles now, or is another, so it
+/// opens again. The client forgets what the groups kept only after this returns Ok, the move written.
+pub fn profile_placed(settings: &Settings, id: &str, to: ProfilePlace, agreed: &[String]) -> Result<Option<bool>, nori_core::CoreError> {
+    profiles_changed(settings, |list| nori_core::settings::servers_profile_placed(list, id.to_string(), to, agreed.to_vec()))
+}
+
+/// Saved profiles `onto` and `id`, in no group, as a new group called `name` in `onto`'s place; whether the
+/// profile in use plays from other profiles now (`in_use_remade`).
+pub fn profiles_grouped(settings: &Settings, onto: &str, id: &str, name: &str) -> bool {
+    profiles_kept(settings, |list| Some(nori_core::settings::servers_grouped(list, onto.to_string(), id.to_string(), name.trim().to_string())))
+}
+
+/// Saved profile `id` showing picture `name` on its circle, kept by nori-covers' `profile_picture_kept`.
+pub fn profile_picture_shown(settings: &Settings, id: &str, name: String) {
+    profile_look(settings, id, |p| *p = nori_core::settings::profile_with_picture(std::mem::take(p), name));
+}
+
+/// Saved profile `id` showing `icon` on its circle; any icon but a picture lets its picture go.
+pub fn profile_icon_set(settings: &Settings, id: &str, icon: nori_core::settings::ProfileIcon) {
+    profile_look(settings, id, |p| *p = nori_core::settings::profile_with_icon(std::mem::take(p), icon));
 }
 
 /// Group `id`'s member `member` moved `by` places among its members.
@@ -234,11 +281,6 @@ pub fn member_moved(settings: &Settings, id: &str, member: &str, by: i32) {
         let to = (at as i64 + by as i64).max(0) as u32;
         *p = nori_core::settings::group_member_placed(std::mem::take(p), member.to_string(), to);
     });
-}
-
-/// Group `id` without member `member`, which stays a profile of its own.
-pub fn member_removed(settings: &Settings, id: &str, member: &str) {
-    profile_look(settings, id, |p| *p = nori_core::settings::group_member_removed(std::mem::take(p), member.to_string()));
 }
 
 /// Where a session keeps its songs, streamed and downloaded ([`nori_engine::Store`]).

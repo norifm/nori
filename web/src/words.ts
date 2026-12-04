@@ -384,10 +384,23 @@ export const W = localized({
   connecting: "Connecting…",
   removeProfileTitle: (name: string) => tf("Remove %1$s?", name),
   removeProfileLine: "What nori keeps for it on this device goes with it.",
+  profilesUnsaved: "Could not save the profiles.",
   scrobbling: "Scrobbling",
   newGroup: "New group",
   addMember: "Add profile",
   removeFromGroup: "Remove from group",
+  moveToGroup: "Move to group",
+  noGroup: "No group",
+  choosePicture: "Choose picture",
+  removePicture: "Remove picture",
+  /** Why a picture picked for a profile's circle wasn't taken (the core's `PictureError`). */
+  pictureError: (error: unknown) => {
+    switch (failure(error).failureKind) {
+      case "TooLarge": return t("That picture is too large");
+      case "Unreadable": return t("nori can't read that picture");
+      default: return t("The picture couldn't be saved");
+    }
+  },
   groupEmpty: "No profiles yet",
   /** The members a group's line names (the core's `group_line`; null: none), each by what it is called among them (`member_label`), else by its kind. */
   membersLine: (members: { label: string; kind: string }[] | null) =>
@@ -419,7 +432,7 @@ export const W = localized({
   add: "Add",
   profileIcon: "Icon",
   /** What an icon is called on the picker; a server's own mark is named after its kind of server. */
-  profileIcons: { Letter: "Letter", Provider: "OpenSubsonic", Sing: "Singing", Surprise: "Surprised", Talking: "Talking", LookUp: "Looking up", Satisfied: "Smiling", Think: "Thinking" } as Record<string, string>,
+  profileIcons: { Letter: "Letter", Provider: "OpenSubsonic", Sing: "Singing", Surprise: "Surprised", Talking: "Talking", LookUp: "Looking up", Satisfied: "Smiling", Think: "Thinking", Picture: "Your picture" } as Record<string, string>,
   plugins: "Plugins",
   pluginsGet: "Get plugins",
   pluginsEmpty: "Plugins add music sources, sounds and more.",

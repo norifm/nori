@@ -125,19 +125,23 @@ fn put(c: &Connection, prefs: &StoredPrefs) -> rusqlite::Result<()> {
 
 /// Writes the stored settings that differ between `before` and `after`, in one transaction.
 fn write_changes(c: &mut Connection, before: &StoredPrefs, after: &StoredPrefs) -> rusqlite::Result<()> {
-    let (before, after) = (save(before), save(after));
     let tx = c.transaction()?;
-    {
-        let mut put = tx.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)")?;
-        for (k, v) in after.iter().filter(|(k, v)| before.get(*k) != Some(v)) {
-            put.execute(params![k, to_json(v)])?;
-        }
-        let mut drop = tx.prepare("DELETE FROM settings WHERE key=?1")?;
-        for k in before.keys().filter(|k| !after.contains_key(*k)) {
-            drop.execute([k])?;
-        }
-    }
+    put_changes(&tx, before, after)?;
     tx.commit()
+}
+
+/// Writes the stored settings that differ between `before` and `after`, in the caller's transaction.
+fn put_changes(c: &Connection, before: &StoredPrefs, after: &StoredPrefs) -> rusqlite::Result<()> {
+    let (before, after) = (save(before), save(after));
+    let mut put = c.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)")?;
+    for (k, v) in after.iter().filter(|(k, v)| before.get(*k) != Some(v)) {
+        put.execute(params![k, to_json(v)])?;
+    }
+    let mut drop = c.prepare("DELETE FROM settings WHERE key=?1")?;
+    for k in before.keys().filter(|k| !after.contains_key(*k)) {
+        drop.execute([k])?;
+    }
+    Ok(())
 }
 
 /// What a change from `a` to `b` asks the player to apply again: each changed setting's effect bits, plus
@@ -191,18 +195,61 @@ impl SettingsStore {
         let effect = effects(&self.prefs, &prefs);
         self.prefs = prefs;
         let (db, writes, written, prefs) = (self.db.clone(), self.writes.clone(), self.written.clone(), self.prefs.clone());
+        let data_dir = self.data_dir();
         let n = writes.fetch_add(1, Ordering::SeqCst) + 1;
         self.writer.run(move || {
+            // Checked under the lock: a write made at once ([`SettingsStore::profiles_written`]) holds it.
+            let mut written = written.lock();
             if writes.load(Ordering::SeqCst) != n {
                 return;
             }
-            let mut written = written.lock();
             match write_changes(&mut db.lock(), &written, &prefs) {
-                Ok(()) => *written = prefs,
+                Ok(()) => {
+                    // The pictures the written settings no longer name go once those that named them are replaced.
+                    if let Some(dir) = &data_dir {
+                        crate::pictures::forget_pictures(dir, &crate::pictures::pictures_dropped(&written.servers, &prefs.servers));
+                    }
+                    *written = prefs
+                }
                 Err(e) => alog::info(&format!("settings: could not write: {e}")),
             }
         });
         Some(effect)
+    }
+
+    /// The data directory, where the database is the file asked for: what an in-memory copy no longer
+    /// names may still be named in the file.
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        (self.at == self.asked).then(|| std::path::Path::new(&self.asked).parent().map(std::path::Path::to_path_buf)).flatten()
+    }
+
+    /// The saved profiles as `change` makes them of those in the database, written there now with what
+    /// else changed here and is not written yet. Another app over the database (the terminal beside the
+    /// desktop) may have changed the profiles since this one read them: `change` starts from theirs, so a
+    /// change asked of older profiles undoes none of theirs, and one that no longer holds makes nothing
+    /// (`change` None). Nothing changes here when the write fails.
+    fn profiles_written(&mut self, change: impl FnOnce(ServerList) -> Option<ServerList>) -> nori_model::Result<Option<ProfilesChanged>> {
+        let mut written = self.written.lock();
+        let mut db = self.db.lock();
+        // Immediate: no other app writes between the read and the write.
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let stored = load(&read(&tx)?);
+        let before = ServerList { servers: stored.servers, active_server_id: stored.active_server_id };
+        let Some(after) = change(before.clone()) else { return Ok(None) };
+        let prefs = StoredPrefs { servers: after.servers, active_server_id: after.active_server_id, ..self.prefs.clone() };
+        let base = StoredPrefs { servers: before.servers.clone(), active_server_id: before.active_server_id.clone(), ..written.clone() };
+        put_changes(&tx, &base, &prefs)?;
+        tx.commit()?;
+        // A write queued before this one would write the profiles it read.
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        if let Some(dir) = self.data_dir() {
+            crate::pictures::forget_pictures(&dir, &crate::pictures::pictures_dropped(&before.servers, &prefs.servers));
+        }
+        *written = prefs.clone();
+        let effect = effects(&self.prefs, &prefs);
+        let server = prefs.active_server_id != self.prefs.active_server_id;
+        self.prefs = prefs.clone();
+        Ok(Some(ProfilesChanged { before, change: SettingChange { prefs, server, effect } }))
     }
 
     fn edit_sound(&mut self, sound: SoundSettings) -> Option<u32> {
@@ -341,11 +388,15 @@ impl Settings {
         kept.or_else(|| serde_json::from_str(&self.app_value(db::repair::REPAIR_KEY)?).ok())
     }
 
-    /// The saved profiles, for what is removed for being named by none of them (a client certificate no
-    /// profile uses): None while these settings may not be the saved ones ([`Settings::saved`]).
+    /// The saved profiles as the database has them, for what is removed for being named by none of them (a
+    /// client certificate or picture no profile uses): a change kept here may not be written yet, or its
+    /// write may have failed. None while these settings may not be the saved ones ([`Settings::saved`]).
     pub fn saved_servers(&self) -> Option<Vec<crate::settings::SavedServer>> {
-        let servers = self.with_prefs(|p| p.servers.clone())?;
-        self.saved().then_some(servers)
+        if !self.saved() {
+            return None;
+        }
+        let raw = read(&self.app_db()?.lock()).ok()?;
+        Some(load(&raw).servers)
     }
 
     /// The user closed what [`Settings::repair`] did. Showing it is not saying it: a notice another
@@ -396,6 +447,21 @@ impl Settings {
     /// Replaces the settings. Returns the effect bits; 0 when nothing changed or the settings are not open.
     pub fn put(&self, prefs: StoredPrefs) -> u32 {
         self.with_store(|s| s.edit(|_| prefs)).unwrap_or(0)
+    }
+
+    /// Saved profile `id` moved into a group or out of every group, and the groups it empties, `agreed`,
+    /// removed with it ([`crate::settings::servers_profile_placed`]), written at once over the profiles in
+    /// the database ([`Settings::profiles_change`]). None when it moves nowhere there: the profiles changed
+    /// since the user was asked. What the removed groups kept is forgotten only once this returns.
+    pub fn profile_place(&self, id: String, to: crate::settings::ProfilePlace, agreed: Vec<String>) -> nori_model::Result<Option<ProfilesChanged>> {
+        self.profiles_change(|list| crate::settings::servers_profile_placed(list, id, to, agreed))
+    }
+
+    /// Saved profile `id` removed ([`crate::settings::servers_removed`]), written at once over the profiles
+    /// in the database ([`Settings::profiles_change`]); None when it isn't saved there. What it kept is
+    /// forgotten only once this returns.
+    pub fn profile_remove(&self, id: String) -> nori_model::Result<Option<ProfilesChanged>> {
+        self.profiles_change(|list| list.servers.iter().any(|s| s.id == id).then(|| crate::settings::servers_removed(list, id)))
     }
 
     /// Applies an equalizer tool to the live settings. None when nothing changed or the settings are not
@@ -511,6 +577,15 @@ impl Settings {
         r
     }
 
+    /// The saved profiles as `change` makes them of those written in the database, which another app over
+    /// it may have changed, written at once with the changes queued here: None when `change` makes nothing
+    /// of them, an error when the write failed (nothing changed). Before the settings are open, None.
+    pub fn profiles_change(&self, change: impl FnOnce(ServerList) -> Option<ServerList>) -> nori_model::Result<Option<ProfilesChanged>> {
+        // The writes queued go first, so none of them is written over what this writes.
+        self.writer.flush();
+        self.write(|k| k.as_mut().map_or(Ok(None), |s| s.profiles_written(change)))
+    }
+
     /// Tells `watch` of every change from now on; None stops.
     pub fn watch(&self, watch: Option<Watch>) {
         *self.watch.write() = watch;
@@ -600,13 +675,21 @@ impl Settings {
 
     /// The settings as a backup keeps them: each stored value as the settings table holds it.
     pub fn backed_up(&self) -> serde_json::Map<String, Value> {
-        self.prefs(save).iter().map(|(k, v)| (k.clone(), json_of(v))).collect()
+        self.backed_up_profiles().0
+    }
+
+    /// [`Settings::backed_up`] and the saved profiles in it, read together: the files a backup takes for
+    /// them (pictures, certificates) are those it names.
+    pub fn backed_up_profiles(&self) -> (serde_json::Map<String, Value>, Vec<crate::settings::SavedServer>) {
+        self.prefs(|p| (save(p).iter().map(|(k, v)| (k.clone(), json_of(v))).collect(), p.servers.clone()))
     }
 
     /// Restores a backup's settings ([`Settings::backed_up`]), read as stored ones are (defaults for what
     /// it lacks, older forms moved on), the profiles here kept beside the backup's
-    /// (`settings::servers_restored`), its pins naming them so. `server`: the profile in use changed.
-    pub fn restore(&self, backed: &serde_json::Map<String, Value>) -> SettingChange {
+    /// (`settings::servers_restored`), its pins naming them so. `keep_pictures` keeps the pictures the
+    /// restored profiles show and says which of them it couldn't: a profile showing one of those shows its
+    /// letter. `server`: the profile in use changed.
+    pub fn restore(&self, backed: &serde_json::Map<String, Value>, keep_pictures: impl FnOnce(&[crate::settings::SavedServer]) -> Vec<String>) -> SettingChange {
         let restored = backed_prefs(backed);
         let here = self.prefs(StoredPrefs::clone);
         let pinned_playlists = restored
@@ -615,7 +698,12 @@ impl Settings {
             .map(|pin| nori_model::ItemKey { source: pin.source.as_deref().map(|s| crate::settings::restored_profile(&here.servers, &restored.servers, s)), id: pin.id.clone() })
             .collect();
         let list = crate::settings::servers_restored(ServerList { servers: here.servers, active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers.clone(), active_server_id: restored.active_server_id.clone() });
-        let prefs = StoredPrefs { servers: list.servers, active_server_id: list.active_server_id, pinned_playlists, ..restored };
+        let unkept = keep_pictures(&list.servers);
+        let servers = list.servers.into_iter().map(|s| match &s.own_picture {
+            Some(name) if unkept.contains(name) => crate::settings::profile_with_icon(s, crate::settings::ProfileIcon::Letter),
+            _ => s,
+        });
+        let prefs = StoredPrefs { servers: servers.collect(), active_server_id: list.active_server_id, pinned_playlists, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
         let effect = self.put(prefs.clone());
         SettingChange { prefs, server, effect }
@@ -713,6 +801,15 @@ pub enum SoundTool {
 }
 
 /// The sound after a [`SoundTool`], and the effect bits.
+/// A change to the saved profiles written at once ([`Settings::profiles_change`]): the profiles in the
+/// database it started from, and the settings after it.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ProfilesChanged {
+    pub before: ServerList,
+    pub change: SettingChange,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SoundChange {
@@ -773,6 +870,109 @@ mod tests {
         write(&mut s.db.lock(), &StoredPrefs { crossfade_sec: 4, ..s.prefs.clone() }).unwrap();
         drop(s);
         assert_eq!(open(&dir).prefs.crossfade_sec, 4);
+    }
+
+    /// Two apps over one database (the terminal beside the desktop), each with the profiles it read.
+    fn two_apps(dir: &nori_testdir::TempDir) -> (Settings, Settings) {
+        let path = dir.join("nori.db").display().to_string();
+        let (a, b) = (Settings::default(), Settings::default());
+        a.open(&path).unwrap();
+        let p = |id: &str| SavedServer { id: id.into(), ..SavedServer::default() };
+        let g = SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["m".into()], ..SavedServer::default() };
+        a.put(StoredPrefs { servers: vec![g, p("m"), p("x")], active_server_id: "x".into(), ..StoredPrefs::default() });
+        a.writer.flush();
+        b.open(&path).unwrap();
+        (a, b)
+    }
+
+    fn ids(list: &[SavedServer]) -> Vec<&str> {
+        list.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_move_keeps_what_another_app_saved_since() {
+        let dir = nori_testdir::TempDir::new("settings-profiles-other-app");
+        let (a, b) = two_apps(&dir);
+        a.change(|p| StoredPrefs { servers: [p.servers.clone(), vec![SavedServer { id: "y".into(), ..SavedServer::default() }]].concat(), ..p.clone() });
+        a.writer.flush();
+        let moved = b.profile_place("x".into(), crate::settings::ProfilePlace::Group { group: "g".into() }, Vec::new()).unwrap().unwrap();
+        assert_eq!(ids(&moved.before.servers), ["g", "m", "x", "y"], "started from the database");
+        let reopened = Settings::default();
+        let kept = reopened.open(&dir.join("nori.db").display().to_string()).unwrap();
+        assert_eq!(ids(&kept.servers), ["g", "m", "x", "y"]);
+        assert_eq!(kept.servers[0].members, ["m", "x"]);
+        assert_eq!(b.current().unwrap().servers, kept.servers, "this app has them too");
+    }
+
+    #[test]
+    fn a_removal_agreed_to_is_asked_again_once_another_app_fills_the_group() {
+        let dir = nori_testdir::TempDir::new("settings-profiles-agreed");
+        let (a, b) = two_apps(&dir);
+        a.change(|p| StoredPrefs { servers: crate::settings::servers_profile_placed(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, "x".into(), crate::settings::ProfilePlace::Group { group: "g".into() }, Vec::new()).unwrap().servers, ..p.clone() });
+        a.writer.flush();
+        // b still has g with only m: moving m out empties it, as far as b knows.
+        assert_eq!(b.profile_place("m".into(), crate::settings::ProfilePlace::Alone, vec!["g".into()]).unwrap(), None);
+        let kept = Settings::default().open(&dir.join("nori.db").display().to_string()).unwrap();
+        assert_eq!(kept.servers[0].members, ["m", "x"], "g and its members stay");
+    }
+
+    #[test]
+    fn a_profile_change_that_cant_be_written_changes_nothing() {
+        let dir = nori_testdir::TempDir::new("settings-profiles-unwritten");
+        let (a, _) = two_apps(&dir);
+        let before = a.current().unwrap();
+        a.app_db().unwrap().lock().execute("DROP TABLE settings", []).unwrap();
+        assert!(a.profile_remove("g".into()).is_err());
+        assert_eq!(a.current().unwrap(), before);
+    }
+
+    #[test]
+    fn a_write_queued_before_a_profile_change_doesnt_undo_it() {
+        let dir = nori_testdir::TempDir::new("settings-profiles-queued");
+        let path = dir.join("nori.db").display().to_string();
+        let s = Settings { writer: Writer::held(), ..Settings::default() };
+        s.open(&path).unwrap();
+        s.put(StoredPrefs { servers: vec![SavedServer { id: "a".into(), ..SavedServer::default() }], crossfade_sec: 3, ..StoredPrefs::default() });
+        s.profile_remove("a".into()).unwrap().unwrap();
+        s.writer.flush();
+        let kept = Settings::default().open(&path).unwrap();
+        assert_eq!((kept.servers.len(), kept.crossfade_sec), (0, 3));
+    }
+
+    #[test]
+    fn the_saved_profiles_are_those_written() {
+        let dir = nori_testdir::TempDir::new("settings-saved-servers");
+        let s = Settings { writer: Writer::held(), ..Settings::default() };
+        s.open(&dir.join("nori.db").display().to_string()).unwrap();
+        let shows = |name: &str| vec![crate::settings::profile_with_picture(SavedServer { id: "a".into(), ..SavedServer::default() }, name.into())];
+        s.put(StoredPrefs { servers: shows("a-1.png"), ..StoredPrefs::default() });
+        s.writer.flush();
+        s.put(StoredPrefs { servers: shows("a-2.png"), ..StoredPrefs::default() });
+        assert_eq!(s.saved_servers().unwrap(), shows("a-1.png"), "the new picture's write is still queued");
+        s.writer.flush();
+        assert_eq!(s.saved_servers().unwrap(), shows("a-2.png"));
+    }
+
+    /// A picture goes once the settings written no longer name it; one picked and not yet saved stays.
+    #[test]
+    fn a_picture_let_go_is_removed_once_written() {
+        let dir = nori_testdir::TempDir::new("settings-pictures-written");
+        // Held: a write lands only at a flush, so the assertion before one sees the picture still named.
+        let mut s = SettingsStore::open(&dir.join("nori.db").display().to_string(), Writer::held()).unwrap();
+        let kept = |name: &str| dir.join("pictures").join(name).exists();
+        for name in ["a-1.png", "a-2.png", "picked.png"] {
+            crate::pictures::keep_picture_file(dir.path(), name, b"png").unwrap();
+        }
+        let shows = |name: &str| SavedServer { id: "a".into(), ..crate::settings::profile_with_picture(SavedServer::default(), name.into()) };
+        s.edit(|p| StoredPrefs { servers: vec![shows("a-1.png")], ..p.clone() });
+        s.writer.flush();
+        s.edit(|p| StoredPrefs { servers: vec![shows("a-2.png")], ..p.clone() });
+        assert!(kept("a-1.png"), "named in the file until the change is written");
+        s.writer.flush();
+        assert_eq!((kept("a-1.png"), kept("a-2.png"), kept("picked.png")), (false, true, true));
+        s.edit(|p| StoredPrefs { servers: Vec::new(), ..p.clone() });
+        s.writer.flush();
+        assert!(!kept("a-2.png"), "its profile removed");
     }
 
     #[test]

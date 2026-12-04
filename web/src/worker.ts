@@ -65,7 +65,68 @@ const ready = (async () => {
   }));
   nori = await m.Nori.open(tell, wake);
   scope.postMessage({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player, codecs } });
+  void forgetPictures();
 })();
+
+/** What a worker reaches of the origin's private files that the DOM's types leave out. */
+type SyncFile = { truncate(size: number): void; write(data: Uint8Array, options: { at: number }): number; flush(): void; close(): void };
+type WorkerFile = { createSyncAccessHandle(): Promise<SyncFile> };
+type Names = { keys(): AsyncIterable<string> };
+
+/** The folder of the origin's private files the pictures picked for profiles' circles are kept in. */
+async function pictures(): Promise<FileSystemDirectoryHandle> {
+  return (await navigator.storage.getDirectory()).getDirectoryHandle("pictures", { create: true });
+}
+
+/** The pictures' files, changed one at a time: a sweep never runs between a picture's file made and the
+ * profile naming it. */
+let picturesBusy: Promise<unknown> = Promise.resolve();
+
+/** `change` to the pictures' files once those before it are done. */
+function inPictures<T>(change: () => Promise<T>): Promise<T> {
+  const run = picturesBusy.then(change, change);
+  picturesBusy = run.catch(() => {});
+  return run;
+}
+
+/** The picture `picked` for profile `id`'s circle, read no further than the core takes, made square by
+ * it, kept under the name it gives, then shown. */
+function pictureKept(id: string, picked: Blob) {
+  return inPictures(() => pictureWritten(id, picked));
+}
+
+async function pictureWritten(id: string, picked: Blob) {
+  const bytes = new Uint8Array(await picked.slice(0, nori!.picture_read_most() as number).arrayBuffer());
+  const [name, png] = nori!.picture_made(id, bytes) as [string, Uint8Array];
+  const handle = await (await pictures()).getFileHandle(name, { create: true });
+  const file = await (handle as unknown as WorkerFile).createSyncAccessHandle();
+  try {
+    file.truncate(0);
+    // A short write leaves the picture shown before.
+    if (file.write(png, { at: 0 }) !== png.length) throw new Error("picture not kept whole");
+    file.flush();
+  } finally {
+    file.close();
+  }
+  nori!.profile_picture(id, name);
+}
+
+/** The calls after which a picture may be one no saved profile shows: one replaced (or not kept whole),
+ * an icon changed, a profile removed. */
+const DROPS_PICTURES = new Set(["picture_kept", "profile_icon", "profile_remove", "profile_place"]);
+
+/** Removes the pictures no saved profile shows (the core's `pictures_unused`, which reads the profiles
+ * written). */
+function forgetPictures() {
+  return inPictures(picturesSwept);
+}
+
+async function picturesSwept() {
+  const folder = await pictures();
+  const names: string[] = [];
+  for await (const name of (folder as unknown as Names).keys()) names.push(name);
+  for (const name of nori!.pictures_unused(names) as string[]) await folder.removeEntry(name).catch(() => {});
+}
 void ready.catch((err) => scope.postMessage({ startupError: failure(err) }));
 
 /** The pull buffer, kept between passes; a transferred one is detached (length 0) and so replaced. */
@@ -137,6 +198,7 @@ scope.onmessage = async (e: MessageEvent) => {
     let value: unknown;
     if (call === "audio") audio(args[0] as MessagePort, args[1] as number, args[2] as number);
     else if (call === "heard") value = await diagnose();
+    else if (call === "picture_kept") value = await pictureKept(args[0] as string, args[1] as Blob);
     else {
       const f = nori![call];
       if (typeof f !== "function") throw new Error(`no call ${call}`);
@@ -148,5 +210,6 @@ scope.onmessage = async (e: MessageEvent) => {
     // A panic in Rust aborts the module: nothing it holds can be used any more.
     if (err instanceof WebAssembly.RuntimeError) scope.postMessage({ crashed: String(err) });
   }
+  if (DROPS_PICTURES.has(call)) void forgetPictures().catch(() => {});
   pump();
 };

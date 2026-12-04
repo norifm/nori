@@ -1,19 +1,22 @@
 //! Cover art: fetched through the core's [`Transport`](nori_core::transport::Transport), cached on disk
 //! ([`DiskCache`]), decoded to the drawn size ([`Decoder`]) and cached in memory ([`MemoryCache`]).
 //! [`Loader`] serves shared, cancellable requests on worker threads; [`Paint`] picks the output (RGBA
-//! rows, or Android Bitmaps in crates/android covers.rs).
+//! rows, or Android Bitmaps in crates/android covers.rs). [`picture`] makes the pictures the user picks for
+//! profiles.
 
 pub mod decode;
 pub mod disk;
 pub mod loader;
 mod lru;
 pub mod memory;
+pub mod picture;
 pub mod scale;
 
 pub use decode::{format, header, Decoder, Error as DecodeError, Format, Header};
 pub use disk::{DiskCache, Key};
 pub use loader::{Config, Error, Loader, Paint, Rgba, Shown, Ticket};
 pub use memory::{stand_in, Image, MemoryCache, Sized};
+pub use picture::{picture_read_most, profile_picture_file_kept, profile_picture_kept, square_picture, PictureError};
 pub use scale::{Alpha, Target};
 
 /// The GPU driver family a device draws with, as far as hardware bitmaps care.

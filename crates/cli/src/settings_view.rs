@@ -4,7 +4,7 @@
 
 use crate::i18n_gen::{tr, tr_plural};
 use crate::text;
-use nori_core::settings::{season_follow_value, EqLevel, EqMode, ProfileIcon, SoundBand, StoredPrefs, ThemeSeason, EQ_RANGES};
+use nori_core::settings::{season_follow_value, EqLevel, EqMode, ProfileIcon, ProfilePlace, SavedServer, SoundBand, StoredPrefs, ThemeSeason, EQ_RANGES};
 use nori_core::settings_model::{self, BeatModel, EqStatus, KeyAction, LyricsSource, SettingKind, SettingsState};
 use nori_core::settings_pages::{self, PageFacts, RowItem, SectionId, SettingsAction, SettingsClient, SettingsLink, SettingsNote, SettingsPage, SettingsPart};
 use nori_core::numbers::{self, POINT};
@@ -202,6 +202,53 @@ pub struct Page {
     pub sections: Vec<Section>,
 }
 
+/// Saved profile `id`'s icon picker: the icons it can show, then choosing a picture of its own and
+/// removing the one it has.
+pub fn icon_picker(id: &str, icons: &Icons) -> Overlay {
+    let mut options: Vec<(String, String)> = icons.names.iter().enumerate().map(|(at, name)| (name.clone(), at.to_string())).collect();
+    options.push((tr("Choose picture").into(), PICTURE_CHOOSE.into()));
+    if icons.picture {
+        options.push((tr("Remove picture").into(), PICTURE_REMOVE.into()));
+    }
+    Overlay::Picker { title: tr("Icon").into(), options, sel: Sel::on(icons.chosen.unwrap_or_default()), target: Target::ProfileIcon(id.to_string()) }
+}
+
+/// The icon picker's line choosing a picture, and the one removing it.
+pub const PICTURE_CHOOSE: &str = "picture";
+pub const PICTURE_REMOVE: &str = "picture-remove";
+
+/// The icons saved profile `sv`, called `label`, can show, as its picker names them.
+pub fn icons_of(sv: &SavedServer, label: &str, provider: &str) -> Icons {
+    let letter = nori_core::settings::profile_letter(sv.clone(), label.to_string());
+    let icons: Vec<ProfileIcon> = ProfileIcon::ALL.into_iter().chain(sv.own_picture.as_ref().map(|_| ProfileIcon::Picture)).collect();
+    let names = icons.iter().map(|&icon| text::profile_icon_name(icon, provider, sv.picture.is_some(), &letter)).collect();
+    Icons { names, chosen: icons.iter().position(|&i| i == sv.icon), picture: sv.own_picture.is_some() }
+}
+
+/// Saved profile `id`'s icon picker, from its group's menu.
+pub fn member_icon_menu(p: &StoredPrefs, kinds: &Kinds, id: &str) -> Option<Overlay> {
+    let sv = p.servers.iter().find(|s| s.id == id)?;
+    Some(icon_picker(id, &icons_of(sv, &text::profile_label(sv, kinds), &text::provider_of(kinds, &sv.kind).name)))
+}
+
+/// Saved profile `id`'s Move to group: each group it can go into, a new group with each profile it can
+/// make one with (as dropping it on that profile does), then No group where it is in one; None where it
+/// goes nowhere (a group, a jam's guest).
+pub fn place_menu(p: &StoredPrefs, kinds: &Kinds, id: &str) -> Option<Overlay> {
+    use nori_core::providers::{profile_drop, ProfileDrop};
+    let sv = p.servers.iter().find(|s| s.id == id)?;
+    let places = nori_core::providers::profile_places(p.servers.clone(), id.to_string());
+    let groups = places.iter().filter_map(|to| match to {
+        ProfilePlace::Group { group } => p.servers.iter().find(|s| &s.id == group).map(|g| (text::profile_label(g, kinds), group.clone())),
+        ProfilePlace::Alone => None,
+    });
+    let lone = nori_core::settings::profile_group(p.servers.clone(), id.to_string()).is_none();
+    let with = p.servers.iter().filter(|s| lone && profile_drop(p.servers.clone(), id.to_string(), s.id.clone()) == Some(ProfileDrop::NewGroup)).map(|s| (tr("New group with {name}").replace("{name}", &text::profile_label(s, kinds)), s.id.clone()));
+    let alone = places.contains(&ProfilePlace::Alone).then(|| (tr("No group").to_string(), String::new()));
+    let options: Vec<(String, String)> = groups.chain(with).chain(alone).collect();
+    (!options.is_empty()).then(|| Overlay::Picker { title: tr("Move {name} to a group").replace("{name}", &text::profile_label(sv, kinds)), options, sel: Sel::default(), target: Target::ProfilePlace(id.to_string()) })
+}
+
 /// The profile whose rows are kept under `profile` (`server_db`), as the server list names it.
 fn profile_name(p: &StoredPrefs, kinds: &Kinds, profile: &str) -> String {
     p.servers.iter().find(|sv| nori_core::settings::server_db_id(&sv.id) == profile).map_or_else(
@@ -294,15 +341,18 @@ pub struct Scrobbling {
 /// A group's members: those it plays from (`(id, label)` in order) and saved profiles it can take.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Members {
-    pub members: Vec<(String, String)>,
+    /// Each member's id, label, and whether it is the profile in use.
+    pub members: Vec<(String, String, bool)>,
     pub offered: Vec<(String, String)>,
 }
 
-/// The icons a profile's mark can show, in the core's order, as the picker names them; and the one it shows.
+/// The icons a profile's mark can show, in the core's order then its picture where it has one, as the
+/// picker names them; the one it shows (None: none of them), and whether it has a picture to remove.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Icons {
     pub names: Vec<String>,
-    pub chosen: usize,
+    pub chosen: Option<usize>,
+    pub picture: bool,
 }
 
 /// What the page shows beyond the settings: the terminal's own state, the kinds of profile and the
@@ -660,11 +710,17 @@ impl SettingsView {
     }
 
     /// m on a plugin: moving and removing it.
-    /// i on a profile or a group that may be changed: the icons its mark can show, the one it shows picked.
+    /// i on a profile or a group that may be changed: the icons its mark can show, the one it shows picked,
+    /// then choosing a picture of its own, and removing the one it has.
     pub fn icon_menu(&self) -> Option<Overlay> {
-        let Some(Row::Server { id, icons: Some(Icons { names, chosen }), .. }) = self.selected() else { return None };
-        let options = names.iter().enumerate().map(|(at, name)| (name.clone(), at.to_string())).collect();
-        Some(Overlay::Picker { title: tr("Icon").into(), options, sel: Sel::on(*chosen), target: Target::ProfileIcon(id.clone()) })
+        let Some(Row::Server { id, icons: Some(icons), .. }) = self.selected() else { return None };
+        Some(icon_picker(id, icons))
+    }
+
+    /// a on a profile in no group: the groups it can go into ([`place_menu`]).
+    pub fn place_here(&self, p: &StoredPrefs) -> Option<Overlay> {
+        let Some(Row::Server { id, members: None, name: Some(_), .. }) = self.selected() else { return None };
+        place_menu(p, &self.own.kinds, id)
     }
 
     /// The selected profile's scrobbling list: its server first, where it takes plays, then its accounts;
@@ -679,20 +735,25 @@ impl SettingsView {
         Some(Overlay::Picker { title: tr("Scrobbling for {label}").replace("{label}", &label.to_string()), options, sel: Sel::default(), target: Target::Scrobbling(id.clone()) })
     }
 
-    /// The selected group's members: each edited, moved or taken out, the profiles it lacks added, or a
-    /// new one signed in to.
+    /// The selected group's members: each opened on its own, edited, moved or taken out, the profiles it
+    /// lacks added, or a new one signed in to.
     pub fn members_menu(&self) -> Option<Overlay> {
         let Some(Row::Server { id, label, members: Some(Members { members, offered }), .. }) = self.selected() else { return None };
         let mut options: Vec<(String, String)> = Vec::new();
         let last = members.len().saturating_sub(1);
-        for (i, (sid, name)) in members.iter().enumerate() {
+        for (i, (sid, name, in_use)) in members.iter().enumerate() {
             options.push((tr("Edit {name}").replace("{name}", &name.to_string()), format!("edit:{sid}")));
+            if !in_use {
+                options.push((tr("Open {name}").replace("{name}", &name.to_string()), format!("open:{sid}")));
+            }
             if i > 0 {
                 options.push((tr("Move up {name}").replace("{name}", &name.to_string()), format!("earlier:{sid}")));
             }
             if i < last {
                 options.push((tr("Move down {name}").replace("{name}", &name.to_string()), format!("later:{sid}")));
             }
+            options.push((tr("Icon for {name}").replace("{name}", &name.to_string()), format!("icon:{sid}")));
+            options.push((tr("Move {name} to a group").replace("{name}", &name.to_string()), format!("move:{sid}")));
             options.push((tr("Remove {name} from the group").replace("{name}", &name.to_string()), format!("remove:{sid}")));
         }
         for (oid, name) in offered {
@@ -1627,27 +1688,26 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             }
             let label = Some(nori_core::settings::label(&sv.name, &sv.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| words.name.clone());
             let movable = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
-            let up = index.checked_sub(1).filter(|_| movable);
-            let down = Some(index + 1).filter(|to| movable && (*to as usize) < p.servers.len());
+            // Its place among the profiles listed, where it moves to (`profilePlace`).
+            let listed = nori_core::settings::profiles_listed(p.servers.clone());
+            let at = listed.iter().position(|s| s.id == sv.id)? as u32;
+            let up = at.checked_sub(1).filter(|_| movable);
+            let down = Some(at + 1).filter(|to| movable && (*to as usize) < listed.len());
             // The open profile's rules as its session has them; another's as the core reads the saved profile.
             let scrobbling = movable.then(|| {
                 let takes = if active { f.rules.scrobbles } else { kinds.rules_of(sv.clone(), false).scrobbles };
                 Scrobbling { itself: takes.then(|| (words.name.clone(), !sv.scrobble_off)), accounts: sv.scrobblers.clone() }
             });
             let members = (movable && sv.is_group()).then(|| {
-                let offered = nori_core::providers::members_offered(p.servers.clone(), sv.clone());
+                let offered = nori_core::providers::members_offered(p.servers.clone());
                 Members {
-                    members: members.iter().map(|s| (s.id.clone(), text::member_label(&members, s, kinds))).collect(),
+                    members: members.iter().map(|s| (s.id.clone(), text::member_label(&members, s, kinds), s.id == p.active_server_id)).collect(),
                     offered: offered.iter().map(|s| (s.id.clone(), text::member_label(&offered, s, kinds))).collect(),
                 }
             });
             // A group keeps no scrobbling of its own: its members' plays go to theirs.
             let scrobbling = scrobbling.filter(|_| !sv.is_group());
-            let icons = movable.then(|| {
-                let letter = nori_core::settings::profile_letter(sv.clone(), label.clone());
-                let names = ProfileIcon::ALL.iter().map(|&icon| text::profile_icon_name(icon, &words.name, sv.picture.is_some(), &letter)).collect();
-                Icons { names, chosen: ProfileIcon::ALL.iter().position(|&i| i == sv.icon).expect("ALL holds every icon") }
-            });
+            let icons = movable.then(|| icons_of(sv, &label, &words.name));
             Row::Server { id: sv.id.clone(), label, detail: parts.join(" · "), active, up, down, name: movable.then(|| sv.name.clone()), icons, scrobbling, members }
         }
         RowItem::MusicFolder { index, on, tapped } => {

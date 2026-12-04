@@ -307,8 +307,10 @@ impl Page<'_> {
 
     fn servers(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
         let p = self.p;
-        // The groups beside the profiles, in the order they are kept.
-        let mut accounts: Vec<SettingsRow> = (0..p.servers.len() as u32).map(|index| row(RowItem::Server { index })).collect();
+        // The groups beside the profiles in no group, in the order they are kept; a group's members are
+        // listed inside it.
+        let listed = crate::settings::profiles_listed(p.servers.clone());
+        let mut accounts: Vec<SettingsRow> = (0..p.servers.len() as u32).filter(|&i| listed.iter().any(|l| l.id == p.servers[i as usize].id)).map(|index| row(RowItem::Server { index })).collect();
         accounts.push(row(RowItem::Action { action: SettingsAction::AddServer }));
         accounts.push(row(RowItem::Action { action: SettingsAction::NewGroup }));
         let shown = p.active_server().map(|s| s.music_folder_ids.clone()).unwrap_or_default();
@@ -704,6 +706,16 @@ mod tests {
         assert!(!servers[0].rows.iter().any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::AddServer | SettingsAction::NewGroup })));
         let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &s, &guest);
         assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage, SectionId::Backup]);
+    }
+
+    /// The profiles page lists the groups and the profiles in no group; a member is listed in its group.
+    #[test]
+    fn a_member_is_listed_only_in_its_group() {
+        let group = SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["b".into()], ..SavedServer::default() };
+        let d = StoredPrefs { servers: vec![SavedServer { id: "a".into(), ..SavedServer::default() }, group, SavedServer { id: "b".into(), ..SavedServer::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
+        let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &state(&d, Output::default(), &model()), &facts());
+        let listed: Vec<u32> = servers[0].rows.iter().filter_map(|r| if let RowItem::Server { index } = r.item { Some(index) } else { None }).collect();
+        assert_eq!(listed, [0, 1]);
     }
 
     #[test]
