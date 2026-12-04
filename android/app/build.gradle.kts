@@ -127,6 +127,13 @@ android {
     }
 }
 
+// A debug install runs its dex uncompiled, from the APK: stored, the dex is mapped as it is; compressed,
+// every cold start inflates it first (a second of the first frame on the emulator, many on CI's). Releases
+// are compiled as they install, and keep the smaller download.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { it.packaging.dex.useLegacyPackaging.set(false) }
+}
+
 composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
 }
