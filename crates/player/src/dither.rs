@@ -66,7 +66,7 @@ impl Dither {
             *r = select_unpredictable(off_grid, x, *r);
             self.last = select_unpredictable(off_grid, noise(x), self.last);
         }
-        (want + select_unpredictable(off_grid, self.last, 0.0)).round().clamp(-32768.0, 32767.0) as i32 as i16
+        to_sample(want + select_unpredictable(off_grid, self.last, 0.0))
     }
 
     /// Dithers stereo pairs in full scale 1.0 to interleaved 16-bit samples, keeping both generators
@@ -109,10 +109,14 @@ fn quantize_reg(r: &mut u32, want: f64) -> i16 {
     let x = xorshift(*r);
     *r = select_unpredictable(off_grid, x, *r);
     let n = select_unpredictable(off_grid, noise(x), 0.0);
-    // In range after clamping; `.max().min()` lowers to hardware fmaxnm/fminnm instead of fcmp+fcsel.
-    #[allow(clippy::manual_clamp)]
-    let clamped = (want + n).round().max(-32768.0).min(32767.0);
-    clamped as i32 as i16
+    to_sample(want + n)
+}
+
+/// `v` rounded to the nearest 16-bit sample, clipped; NaN is 0. The cast saturates (and takes NaN to 0),
+/// so the clip is on integers.
+#[inline(always)]
+fn to_sample(v: f64) -> i16 {
+    (v.round() as i32).clamp(-32768, 32767) as i16
 }
 
 #[inline(always)]

@@ -1726,6 +1726,33 @@ mod tests {
         assert!(worst(&c) < floor + 10.0, "dithered: none");
     }
 
+    fn pcm(v: &[i16]) -> Vec<u8> {
+        v.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    /// Stereo 16-bit output is the dither's sample by sample: NaN is silence, infinities and overloads
+    /// clip, and the generators move on as they do one sample at a time.
+    #[test]
+    fn stereo_16_bit_dithers_sample_by_sample() {
+        let calls: [(&[i16], f32); 6] = [(&[1, 1], f32::NAN), (&[1, 3], 0.5), (&[5, -5, 0, 7], f32::INFINITY), (&[5, -5], f32::NEG_INFINITY), (&[32767, -32768], 1.0001), (&[3, 1, 9], 0.5)];
+        let mut eq = Equalizer::new(48000, 2);
+        eq.configure(&[], 0.0, 0.0);
+        let mut d = crate::dither::Dither::new();
+        for (x, gain) in calls {
+            let mut y = vec![0u8; x.len() * 2];
+            eq.process_bytes(&pcm(x), &mut y, false, gain);
+            let mut want: Vec<i16> = x.as_chunks::<2>().0.iter().flat_map(|f| [0, 1].map(|c| d.to_i16(c, f[c] as f64 / I16_SCALE * gain as f64))).collect();
+            want.extend(&x[want.len()..]);
+            assert_eq!(y, pcm(&want), "{x:?} at {gain}");
+        }
+        // Through a filter too.
+        let mut eq = Equalizer::new(48000, 2);
+        eq.configure(&[b(EqKind::Peaking, 1000.0, 3.0, 1.0)], 0.0, 0.0);
+        let mut y = [7u8; 4];
+        eq.process_bytes(&pcm(&[1, 1]), &mut y, false, f32::NAN);
+        assert_eq!(y, [0; 4]);
+    }
+
     #[test]
     fn flat_16_bit_chain_is_bit_exact() {
         let mut eq = Equalizer::new(48000, 2);
