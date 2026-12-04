@@ -229,8 +229,10 @@ if want scrobble; then section scrobble
 fi
 
 # The packed plugins (tools/pack.py's dist/<name>-<version>.noriplugin): nori-plugins' and nori-dev-plugins'.
-plugins_dist=${NORI_PLUGINS_DIST:-$here/../../nori-plugins/dist}
-dev_plugins_dist=${NORI_DEV_PLUGINS_DIST:-$here/../../nori-dev-plugins/dist}
+# Beside the main checkout, which a worktree's git names.
+checkouts=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)/../..
+plugins_dist=${NORI_PLUGINS_DIST:-$checkouts/nori-plugins/dist}
+dev_plugins_dist=${NORI_DEV_PLUGINS_DIST:-$checkouts/nori-dev-plugins/dist}
 plugin_package() { ls "$plugins_dist/$1"-[0-9]*.noriplugin "$dev_plugins_dist/$1"-[0-9]*.noriplugin 2>/dev/null | sort -V | tail -1; }
 # Orbit's package as a repo of this computer's, over HTTP the emulator reaches: its index.json beside it.
 serve_plugins() {
@@ -271,6 +273,9 @@ if want plugins; then section "plugins: a repo added and renamed, orbit installe
   # OkHttp, and a plugin's sound stage reaching the AudioTrack player at once; what plugins may do is Rust's.
   check "orbit is packed" test -n "$(plugin_package orbit)"
   check "its repo is served" serve_plugins
+fi
+# Without a served repo the rest of the section has nothing to install.
+if want plugins && [ -n "${plugins_port:-}" ]; then
   "$app" plugin reset >/dev/null
   "$app" play "$SONG" >/dev/null
   check "music sounds before any plugin" sounds 20
@@ -857,6 +862,8 @@ if want paused-card; then section "a paused card closes from the system's contro
   check "the service leaves the foreground" wait_until 10 eval '! service_foreground'
   check "and ends" wait_until 10 eval '! service_runs'
   check "the notification is down" eval '! media_notified'
+  # The sections after this one, and the settings put back, need the app up again.
+  "$app" launch >/dev/null
   restore_settings
 fi
 
