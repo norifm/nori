@@ -24,7 +24,7 @@ uniffi-bindgen-kotlin-jni-runtime = { git = "https://github.com/mozilla/uniffi-r
 debug = false
 incremental = false
 
-# Targeted optimization for audio, DSP, codecs, image decoding, crypto, and SQLite so tests and debug APKs
+# Targeted optimization for audio, DSP, codecs, image decoding, and crypto so tests and debug APKs
 # stay fast without compiling Slint, Cranelift, wgpu, or bindgen at -O2. Because profile.test inherits
 # profile.dev, clippy, doctests, and nextest share one set of dependency artifacts.
 [profile.dev.package.nori-stretch]
@@ -204,9 +204,6 @@ opt-level = 2
 [profile.dev.package.ring]
 opt-level = 2
 
-[profile.dev.package.libsqlite3-sys]
-opt-level = 2
-
 # Debug APKs (android/core/build.gradle.kts): inherits dev's targeted DSP/codec/image optimization while
 # keeping UniFFI glue, Cranelift, and tract unoptimized so debug APKs compile and link quickly.
 [profile.android-dev]
@@ -216,6 +213,11 @@ incremental = false
 
 [profile.android-dev.package.nori-android]
 opt-level = 0
+
+# The app's library is large; the tests' databases are small, and SQLite's C at -O2 takes a minute of
+# every cold host build.
+[profile.android-dev.package.libsqlite3-sys]
+opt-level = 2
 
 # Local optimized builds (`cargo run --release`): fast code, rebuilt in seconds after an edit.
 [profile.release]
