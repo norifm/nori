@@ -1158,6 +1158,17 @@ class PlaybackService : MediaLibraryService() {
         holder = Holder(key, nori.openedCore.value?.takeIf { it.first == key }?.second)
     }
 
+    /** Whether a queue is held already; one of profile [key] installed unsaved takes [core] and is saved. */
+    private fun held(key: String, core: dev.nori.music.ffi.Core): Boolean {
+        val h = holder ?: return false
+        if (h.key == key) {
+            val unsaved = h.core == null
+            h.core = core
+            if (unsaved) persistQueue(push = false)
+        }
+        return true
+    }
+
     /**
      * The queue follows the profile in use, on the main thread, each step re-reading what it decides on
      * after every wait (no lock is held across one):
@@ -1176,24 +1187,11 @@ class PlaybackService : MediaLibraryService() {
         val (key, core) = withContext(Dispatchers.IO) { dev.nori.music.logged("opening the profile") { nori.openedNow() } } ?: return
         if (key != nori.settings.value.activeServerId) return
         letGo()
-        holder?.let { h ->
-            if (h.key == key) {
-                val unsaved = h.core == null
-                h.core = core
-                if (unsaved) persistQueue(push = false)
-            }
-            return
-        }
+        if (held(key, core)) return
         val q = withContext(saves) { core.loadQueue() }
         if (key != nori.settings.value.activeServerId) return
         // Installed while it was read: that queue is this profile's.
-        holder?.let { h ->
-            if (h.key == key && h.core == null) {
-                h.core = core
-                persistQueue(push = false)
-            }
-            return
-        }
+        if (held(key, core)) return
         if (player.mediaItemCount > 0 || q.songs.isEmpty()) return
         holder = Holder(key, core)
         // Restored, it waits for play: the player is set not to want to play in this step, whatever a queue
