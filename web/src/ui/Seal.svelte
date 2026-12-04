@@ -8,9 +8,7 @@
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  // `played`: the player's song, of the profile what plays was read of; else an item of the pages'.
-  let { what, id, source, mixed = false, on, played = false }: { what: "song" | "album" | "artist" | "playlist"; id: string; source: string | null | undefined; mixed?: boolean; on: boolean; played?: boolean } = $props();
-  const of = $derived(played ? player.nowProfile : library.shown);
+  let { what, id, source, mixed = false, on }: { what: "song" | "album" | "artist" | "playlist"; id: string; source: string | null | undefined; mixed?: boolean; on: boolean } = $props();
   let stamp = $state(false);
 
   // A favorite taken off ends the stamp.
@@ -19,7 +17,6 @@
   });
 </script>
 
-<!-- For the profile its item was read of; none while that is not known. -->
 <button
   class="glyph seal"
   class:on
@@ -27,13 +24,10 @@
   title={on ? W.removeFromFavorites : W.addToFavorites}
   aria-label={on ? W.removeFromFavorites : W.addToFavorites}
   aria-pressed={on}
-  disabled={of === undefined}
   onclick={(e) => {
     e.stopPropagation();
-    const profile = of;
-    if (profile === undefined) return;
     stamp = !on;
-    void (what === "playlist" ? library.pin(id, { source, mixed }, !on, profile) : library.change({ kind: "star", what, id, source: source ?? undefined, on: !on }, profile).then(() => player.refresh()));
+    void (what === "playlist" ? library.pin(id, { source, mixed }, !on) : library.change({ kind: "star", what, id, source: source ?? undefined, on: !on }).then(() => player.refresh()));
   }}><Icon name={on ? "sealed" : "seal"} /></button
 >
 

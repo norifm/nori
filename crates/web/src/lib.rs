@@ -772,38 +772,24 @@ impl Nori {
     }
 
     /// Pins playlist `id`, kept in `source` (null: the profile's own) or as nori's own (`mixed`), in this
-    /// browser, or lets it go; Home's shelf of pinned playlists follows. `profile` as `change`'s.
-    pub fn pin_playlist(&self, id: String, source: Option<String>, mixed: bool, on: bool, profile: Option<String>) -> Result<(), JsValue> {
+    /// browser, or lets it go; Home's shelf of pinned playlists follows.
+    pub fn pin_playlist(&self, id: String, source: Option<String>, mixed: bool, on: bool) -> Result<(), JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        self.made_here(profile)?;
         let at = if mixed { nori_core::sources::PlaylistAt::Device } else { nori_core::sources::PlaylistAt::Source { source } };
         client.core().pin_playlist(id, at, on);
         Ok(())
     }
 
-    /// The saved profile open now: what a page's read is of, and so what a change made from its rows is
-    /// for (`change`'s `profile`). Null before one opens.
+    /// The saved profile open now: what a page's read is of. Null before one opens.
     pub fn open_profile(&self) -> Option<String> {
         self.app.settings.current().map(|p| p.active_server_id).filter(|id| !id.is_empty())
     }
 
-    /// A change made from the page (`change`, `pin_playlist`) names the profile whose items it was made
-    /// from (`open_profile` when they were read); one naming none, or another than the one open now, goes
-    /// nowhere: an item of no source would be the open profile's, whichever its rows were.
-    fn made_here(&self, profile: Option<String>) -> Result<(), JsValue> {
-        match profile {
-            Some(p) if Some(&p) == self.open_profile().as_ref() => Ok(()),
-            _ => Err(error("made on another profile's page")),
-        }
-    }
-
     /// Asks the server for a change to the library (`{ kind, ... }`, see `pages::Change`): playlists made,
-    /// renamed, filled, reordered or deleted, and hearts. Kept for later when offline. `profile` as
-    /// `made_here`'s.
-    pub async fn change(&self, change: String, profile: Option<String>) -> Result<(), JsValue> {
+    /// renamed, filled, reordered or deleted, and hearts. Kept for later when offline.
+    pub async fn change(&self, change: String) -> Result<(), JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let change = serde_json::from_str::<pages::Change>(&change).map_err(error)?;
-        self.made_here(profile)?;
         #[cfg(feature = "engine")]
         if let pages::Change::Star { what, id, source, on } = &change {
             if what == "song" && self.star_there(&nori_core::ItemKey { source: source.clone(), id: id.clone() }, *on) {

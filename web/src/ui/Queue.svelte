@@ -108,7 +108,7 @@
     <!-- Where what plays next comes from (the core's `QueueRows::from`). -->
     <span class="from clip">{n?.from ? W.queueFrom(n.from) : ""}</span>
     {#if offers.includes("Clear")}<button class="clear" onclick={() => void player.clear(after)}>{W.clear}</button>{/if}
-    {#if offers.includes("AddToPlaylist")}<button class="keep" aria-label={W.addToPlaylist} title={W.addToPlaylist} onclick={() => void addToPlaylist(rows as Song[], player.nowProfile)}><Icon name="plus-circle" /></button>{/if}
+    {#if offers.includes("AddToPlaylist")}<button class="keep" aria-label={W.addToPlaylist} title={W.addToPlaylist} onclick={() => void addToPlaylist(rows as Song[])}><Icon name="plus-circle" /></button>{/if}
   </div>
 {/if}
 <ol class="queue" id="queue" style:--fade-top="{FADE_TOP}px" bind:this={list} onscrollend={rested} use:sortable={{ moved: (from, to) => move(rows[from].index, rows[to].index), whole: true }}>
@@ -120,7 +120,7 @@
       class={q ? "row" : "head"}
       animate:moved
       transition:slide={{ duration: still() ? 0 : 180 }}
-      oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jump(q), queued: true }))}
+      oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jump(q) }))}
       class:current={q && at === current}
       class:past={q && at < current}
       data-row={q && n?.reorderable && at > current ? "" : undefined}
@@ -143,7 +143,7 @@
         <!-- Who asked for it in the jam. -->
         {#if q.by}<span class="by clip" title={W.jamAddedBy(q.by)}>{q.by}</span>{/if}
         {#if q.id}
-          <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), { play: () => jump(q), queued: true })}><Icon name="more-horiz" /></button>
+          <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), { play: () => jump(q) })}><Icon name="more-horiz" /></button>
         {/if}
         {#if at !== current}
           <button class="tool" data-still aria-label={W.remove} title={W.remove} onclick={() => void player.remove(q)}><Icon name="xmark" /></button>

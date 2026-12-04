@@ -63,7 +63,7 @@
       }
       case "playlist": {
         const p = f.playlists[l.at];
-        return itemMark("playlist", p.id, { title: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover }, p, !!p.editable, search.profile);
+        return itemMark("playlist", p.id, { title: p.name, line: p.songCount ? W.songCount(p.songCount) : (p.comment ?? ""), cover: p.cover }, p, !!p.editable);
       }
       default:
         return {};
@@ -74,7 +74,7 @@
   function lineMenu(e: MouseEvent, l: Line) {
     if (l.line !== "song" || !found) return;
     e.preventDefault();
-    void songMenu(found.songs[l.at], pointer(e), { play: () => choose(l), searched: true });
+    void songMenu(found.songs[l.at], pointer(e), { play: () => choose(l) });
   }
 
   function choose(l: Line) {

@@ -17,18 +17,17 @@
 </script>
 
 <Page title={W.playlists} back={!ui.wide} places sketch="Playlists" ready={!!page.data} error={page.error}>
-  <!-- Offered once the list is read: a new one is for its profile. -->
-  {#snippet head()}{#if page.profile !== undefined}<button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist(page.profile)}><Icon name="plus" />{W.newPlaylist}</button>{/if}{/snippet}
+  {#snippet head()}<button class="pill small quiet" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" />{W.newPlaylist}</button>{/snippet}
   {#if !page.data?.length}
     <p class="empty"><Icon name="playlist" />{W.noPlaylists}</p>
   {:else if shared.length}
     {#if mine.length}
       <SectionTitle title={W.myPlaylists} />
-      <Cards playlists={mine} profile={page.profile} />
+      <Cards playlists={mine} />
     {/if}
     <SectionTitle title={W.sharedPlaylists} />
-    <Cards playlists={shared} profile={page.profile} />
+    <Cards playlists={shared} />
   {:else}
-    <Cards playlists={page.data} profile={page.profile} />
+    <Cards playlists={page.data} />
   {/if}
 </Page>

@@ -511,15 +511,12 @@ found by name and artist (`web/check/fixtures.mjs`), and stop with a message nam
 
 The phases are `browse`, `lit`, `lists`, `profile`, `play`, `recolor`, `lyrics`, `skip`, `stats`, `queue`,
 `menus`, `topmark`, `storage`, `about`, `eq`, `albumfind`, `row`, `back`, `instant`, `automix`, `crossfade`,
-`codecs`, `seekbar`, `edit`, `stale`, `bound`, `crash`, `seals`, `reopen`, `tabs`, `offline`, `early` and `slowstart`.
+`codecs`, `seekbar`, `edit`, `stale`, `switch`, `crash`, `seals`, `reopen`, `tabs`, `offline`, `early` and `slowstart`.
 `stale` makes a group of two profiles of the local server, so a playlist and an album have one id in both
 members, and opens each as one member's and then the other's while that read is held: nothing of the first
-member's may show meanwhile, and an edit made then goes to the member shown. `bound` opens a second
-profile over a playlist page of the first: a change bound to the first (the profile its rows were read of)
-must be refused, as must one bound to none, the playlist left as it was, and one bound to the profile
-open must go through. It then switches from the top bar's profile menu with a search showing (the same
-query must be asked of the new profile) and renames the playlist from its page's menu (the change must name
-the profile open, and go through). `seals` stars a song on the
+member's may show meanwhile, and an edit made then goes to the member shown. `switch` opens a second
+profile from the top bar's profile menu with a search showing (the same query must be asked of the new
+profile) and renames a playlist from its page's menu (the change must go through). `seals` stars a song on the
 server itself while its album shows, then starts the player worker again over the saved queue, which reads
 the favourites: the row's seal must follow through the page's `seals` calls, with no `read`.
 

@@ -23,7 +23,7 @@
   </div>
   {#if !n?.asks}
     <OutputButton />
-    <Seal what="song" id={s.id} source={s.source} on={!!s.starred} played />
+    <Seal what="song" id={s.id} source={s.source} on={!!s.starred} />
   {/if}
   <button
     class="glyph"

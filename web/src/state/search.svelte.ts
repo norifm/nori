@@ -26,8 +26,7 @@ export type View = {
   fallback: string | null;
 };
 
-/** `profile`: the profile the view was read of, which a change made from it is for. */
-export const search = $state<{ view: View | null; text: string; recent: string[]; profile: string | null }>({ view: null, text: "", recent: [], profile: null });
+export const search = $state<{ view: View | null; text: string; recent: string[] }>({ view: null, text: "", recent: [] });
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 /** The view `call` asks the worker for; none (stale, or read while another profile opened) changes
@@ -35,14 +34,14 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 async function show(call: () => Promise<string>) {
   const got = await bound(() => call().catch(() => "null"));
   const v: View | null = got?.value ? JSON.parse(got.value) : null;
-  if (v && got) [search.view, search.profile] = [v, got.profile];
+  if (v) search.view = v;
 }
 
 /** Another profile opened: the search, its results and the text they answer go, so the same text typed
  * again is asked of the profile open now. */
 export function forgetSearch() {
   clearTimeout(timer);
-  [search.view, search.text, search.recent, search.profile] = [null, "", [], null];
+  [search.view, search.text, search.recent] = [null, "", []];
 }
 
 /** The field now holds `text`. The same text again asks nothing. */

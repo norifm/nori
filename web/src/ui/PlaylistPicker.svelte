@@ -25,20 +25,18 @@
   $effect(() => dialog?.showModal());
 
   async function add(c: PlaylistChoice) {
-    const profile = p.profile;
     close();
-    if (await changePlaylist({ kind: "addToPlaylist", playlist: c.playlist, songs: c.adds }, profile)) ui.say(W.addedTo(c.playlist.name));
+    if (await changePlaylist({ kind: "addToPlaylist", playlist: c.playlist, songs: c.adds })) ui.say(W.addedTo(c.playlist.name));
   }
   async function create() {
-    if (!p.choices) return;
     if (!typed) {
       naming = true;
       field?.focus();
       return;
     }
-    const [name, songs, profile] = [typed, p.songs, p.profile];
+    const [name, songs] = [typed, p.songs];
     close();
-    if (await changePlaylist({ kind: "createPlaylist", name, songs }, profile)) ui.say(W.addedTo(name));
+    if (await changePlaylist({ kind: "createPlaylist", name, songs })) ui.say(W.addedTo(name));
   }
 </script>
 
@@ -55,8 +53,7 @@
     <input bind:this={field} bind:value={name} placeholder={naming ? W.playlistName : W.findOrName} aria-label={naming ? W.playlistName : W.findOrName} autocomplete="off" />
   </form>
   <div class="group">
-    <!-- Once the choices are read: until then it is for no profile yet. -->
-    <button class="group-row row new" disabled={!p.choices} onclick={() => void create()}><Icon name="plus" /><span class="words">{typed ? W.newPlaylistNamed(typed) : W.newPlaylist}</span></button>
+    <button class="group-row row new" onclick={() => void create()}><Icon name="plus" /><span class="words">{typed ? W.newPlaylistNamed(typed) : W.newPlaylist}</span></button>
   </div>
   {#if found.length}
     <div class="group list">

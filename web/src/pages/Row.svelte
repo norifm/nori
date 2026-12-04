@@ -49,7 +49,7 @@
 </script>
 
 <Page title={W.homeRows[name] ?? name} back sketch="Albums" ready={!!first.data || first.data === null} error={first.error}>
-  {#if first.data?.playlists}<Cards playlists={first.data.playlists} profile={first.profile} />
+  {#if first.data?.playlists}<Cards playlists={first.data.playlists} />
   {:else if songs.length}<SongList {songs} />
   {:else if albums.length}<Cards {albums} />
   {:else if first.data !== undefined}<p class="empty"><Icon name="compact-disc" />{W.noAlbums}</p>{/if}

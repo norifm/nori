@@ -40,7 +40,7 @@
   const menu = (e: MouseEvent, s: Song, i: number) => {
     e.preventDefault();
     const list = songs;
-    void songMenu(shownAs(s), pointer(e), { play: () => play(i, list), extra: extra(s, i), searched: kind === "Search" });
+    void songMenu(shownAs(s), pointer(e), { play: () => play(i, list), extra: extra(s, i) });
   };
 </script>
 
@@ -67,7 +67,7 @@
       </button>
       <span class="seal">{#if seal(s)}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>
       <span class="len">{W.time(s.duration * 1000)}</span>
-      <button class="more" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(shownAs(s), beside(e), { play: () => play(i), extra: extra(s, i), searched: kind === "Search" })}><Icon name="more-horiz" /></button>
+      <button class="more" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(shownAs(s), beside(e), { play: () => play(i), extra: extra(s, i) })}><Icon name="more-horiz" /></button>
       {#if moved}<span class="handle" data-handle aria-label={W.reorder} title={W.reorder}><Icon name="menu" /></span>{/if}
     </li>
   {/each}

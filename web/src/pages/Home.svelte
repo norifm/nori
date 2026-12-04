@@ -86,7 +86,7 @@
     {#if s.albums.length || s.playlists.length || s.songs.length}
       <section class="shelf" data-row={s.row}>
         <SectionTitle title={W.homeRows[s.row] ?? s.row} href={href("row", s.row)} />
-        {#if s.songs.length}<SongShelf songs={s.songs} />{:else}<Cards albums={s.albums} playlists={s.playlists} row profile={page.profile} />{/if}
+        {#if s.songs.length}<SongShelf songs={s.songs} />{:else}<Cards albums={s.albums} playlists={s.playlists} row />{/if}
       </section>
     {/if}
   {/each}

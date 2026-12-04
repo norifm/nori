@@ -164,7 +164,7 @@
                 {#each songs as i (v.songs[i].key)}
                   {@const s = v.songs[i]}
                   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                  <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s), searched: true }))}>
+                  <li class:now={s.key === player.song?.key} oncontextmenu={(e) => (e.preventDefault(), void songMenu(s, pointer(e), { play: () => playOne(s) }))}>
                     <button onclick={() => playOne(s)}>
                       <span class="art"><Cover src={s.cover} radius="4px" mark={sources.mark(s)} /><Icon name="play-solid" /></span>
                       <span class="words"><span class="title clip">{s.title}</span><span class="sub clip">{#if s.isExternal}<Icon name="cloud-download" />{/if}{s.artist}</span></span>
@@ -179,7 +179,7 @@
       {/if}
       {#if items(v, "albums").length}<SectionTitle title={W.albums} /><Cards albums={items(v, "albums").map((i) => v.albums[i])} row />{/if}
       {#if items(v, "artists").length}<SectionTitle title={W.artists} /><div class="artists"><Cards artists={items(v, "artists").map((i) => v.artists[i])} row /></div>{/if}
-      {#if items(v, "playlists").length}<SectionTitle title={W.playlists} /><Cards playlists={items(v, "playlists").map((i) => v.playlists[i])} row profile={search.profile} />{/if}
+      {#if items(v, "playlists").length}<SectionTitle title={W.playlists} /><Cards playlists={items(v, "playlists").map((i) => v.playlists[i])} row />{/if}
     {:else if v.kind === "songs"}
       {#key v.query}<SongList songs={v.songs} kind="Search" id={v.query} one />{/key}
     {:else if v.kind === "albums"}
@@ -187,7 +187,7 @@
     {:else if v.kind === "artists"}
       <Cards artists={v.artists} />
     {:else}
-      <Cards playlists={v.playlists} profile={search.profile} />
+      <Cards playlists={v.playlists} />
     {/if}
   {/if}
 </Page>

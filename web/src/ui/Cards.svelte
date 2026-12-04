@@ -12,7 +12,7 @@
   import Shelf from "./Shelf.svelte";
   import { come, go, settle } from "./motion";
 
-  let { albums = [], artists = [], playlists = [], row = false, sub, profile = null }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; row?: boolean; sub?: (a: Album) => string; /** The profile the playlists were read of, which their changes are for. */ profile?: string | null } = $props();
+  let { albums = [], artists = [], playlists = [], row = false, sub }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; row?: boolean; sub?: (a: Album) => string } = $props();
 </script>
 
 {#if albums.length === 0 && artists.length === 0 && playlists.length === 0}
@@ -34,7 +34,7 @@
   {#each playlists as p (itemKey(p.id, p))}
     {@const count = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}
     {@const subText = p.shared && p.owner ? (count ? `${p.owner} · ${count}` : p.owner) : count}
-    <div class="cell" animate:settle in:come out:go><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} {profile} onopen={() => know("playlist", p)} /></div>
+    <div class="cell" animate:settle in:come out:go><Card href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} onopen={() => know("playlist", p)} /></div>
   {/each}
 {/snippet}
 

@@ -58,19 +58,19 @@
   /** Where the playlist shown is kept, which its changes go to. */
   const at = $derived<PlaylistAt>(pl ? { id: pl.id, source: pl.source, mixed: !!pl.mixed } : { id, source, mixed });
   /** What a change made now is about, taken as its control is offered: the playlist where it is kept,
-   * its rows as shown and the profile they were read of. A change made later (after a prompt, from a menu
-   * opened before) is still about these, and goes nowhere if that profile is no longer the one open. */
-  const shown = () => ({ at, ids: songs.map((s) => s.id), profile: page.profile, name: pl?.name ?? "" });
+   * and its rows as shown. A change made later (after a prompt, from a menu opened before) is still about
+   * these. */
+  const shown = () => ({ at, ids: songs.map((s) => s.id), name: pl?.name ?? "" });
   /** Row `from` dragged to `to`, of the rows as they were drawn when it was let go. */
   const moved = (from: number, to: number) => {
     const b = shown();
-    return changePlaylist({ kind: "movePlaylistSong", playlist: b.at, songIds: b.ids, from, to }, b.profile);
+    return changePlaylist({ kind: "movePlaylistSong", playlist: b.at, songIds: b.ids, from, to });
   };
   /** A row's menu: its moves and taking it out (`edit`, the core's `PlaylistEdit`), of the rows as the menu
    * found them. */
   const edits = async (_: Song, i: number): Promise<Item[]> => {
     const b = shown();
-    const edited = (edit: string) => changePlaylist({ kind: "editPlaylist", playlist: b.at, songIds: b.ids, index: i, edit }, b.profile);
+    const edited = (edit: string) => changePlaylist({ kind: "editPlaylist", playlist: b.at, songIds: b.ids, index: i, edit });
     const offered = JSON.parse(await ask<string>("playlist_edits", i, b.ids.length, !!pl?.editable)) as string[];
     const item: Record<string, Item> = {
       MoveUp: { label: W.moveUp, icon: "nav-arrow-up", run: () => edited("MoveUp") },
@@ -86,13 +86,13 @@
         label: W.rename,
         run: async () => {
           const name = await ui.ask(W.playlistName, b.name);
-          if (name) await changePlaylist({ kind: "renamePlaylist", playlist: b.at, name }, b.profile);
+          if (name) await changePlaylist({ kind: "renamePlaylist", playlist: b.at, name });
         },
       },
       {
         label: W.deletePlaylist,
         run: async () => {
-          if (await deletePlaylist(b.at, b.name, b.profile)) go("playlists");
+          if (await deletePlaylist(b.at, b.name)) go("playlists");
         },
       },
     ]);
@@ -106,7 +106,7 @@
       record={id}
       title={pl.name}
       fallback="playlist"
-      item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable && page.profile !== undefined, page.profile)}
+      item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
       label={data ? (songs.length ? W.listCaption(songs.length, data.seconds) : "") : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
       playable={!!data && songs.length > 0}
       onplay={(s) => void player.play(songs, 0, s, "Playlist", id)}

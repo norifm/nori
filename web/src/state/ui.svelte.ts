@@ -67,8 +67,7 @@ class Ui {
   /** Joining someone's jam: the sheet asking for its link. */
   joining = $state(false);
   /** Adding `songs` to a playlist: where they can go (the core's `playlist_choices`), null while read. */
-  /** Songs being added to a playlist, the choices once read, and the profile they were read of. */
-  picking = $state.raw<{ songs: SongAt[]; choices: PlaylistChoice[] | null; profile: string | null } | null>(null);
+  picking = $state.raw<{ songs: SongAt[]; choices: PlaylistChoice[] | null } | null>(null);
   /** The full player, and what it shows beside the cover (on a phone: in its place). Open, it is a step in
    * the browser's history, so Back closes it rather than leaving the page under it. */
   #full = $state(false);

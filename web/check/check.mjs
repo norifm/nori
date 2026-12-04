@@ -1261,7 +1261,7 @@ if (!only || only.includes("stale")) {
   await noPane();
   const blue = album("First Light", "Beta Band");
   const name = `Stale ${Date.now() % 100000}`;
-  await ask("change", JSON.stringify({ kind: "createPlaylist", name, songs: (await read({ kind: "album", id: blue })).songs.slice(0, 2) }), await ask("open_profile"));
+  await ask("change", JSON.stringify({ kind: "createPlaylist", name, songs: (await read({ kind: "album", id: blue })).songs.slice(0, 2) }));
   const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.find((p) => p.name === n), { timeout: 30000, polling: 250 }, name)).jsonValue();
   await hash("#/settings/Servers", "settings");
   const first = await openProfile();
@@ -1317,7 +1317,7 @@ if (!only || only.includes("stale")) {
   const albumSwap = await swap("album", blue);
   // Left as found: the playlist deleted, the group and the second profile removed, the first open.
   await unwatch();
-  await ask("change", JSON.stringify({ kind: "deletePlaylist", playlist: { id: made.id, source: first.id } }), await ask("open_profile"));
+  await ask("change", JSON.stringify({ kind: "deletePlaylist", playlist: { id: made.id, source: first.id } }));
   await hash("#/settings/Servers", "settings");
   await removeProfile(group.id);
   // The group in use gone, the first opens and the list is drawn again over it.
@@ -1387,32 +1387,17 @@ if (!only || only.includes("historyswitch")) {
   expect(toast.startsWith("Couldn’t load this page") && askedAgain, "History's next page that fails is said, and nearing the end again asks again");
 }
 
-if (!only || only.includes("bound")) {
-  // A playlist page of one profile, another opened under it: a change made from its rows (bound to the
-  // profile they were read of) goes nowhere, nor one bound to none, the playlist as it was; bound to the
-  // profile open, it goes through.
+if (!only || only.includes("switch")) {
+  // Another profile opened from the top bar's profile menu with a search showing: its results go and the
+  // same query is asked of the profile open now; on a playlist page then, its menu's Rename goes through.
   await noPane();
   await hash("#/settings/Servers", "settings");
   const first = await openProfile();
-  const name = `Bound ${Date.now() % 100000}`;
+  const name = `Switch ${Date.now() % 100000}`;
   const far = album("Far Side", "Nori E2E Two");
-  await ask("change", JSON.stringify({ kind: "createPlaylist", name, songs: (await read({ kind: "album", id: far })).songs.slice(0, 2) }), await ask("open_profile"));
+  await ask("change", JSON.stringify({ kind: "createPlaylist", name, songs: (await read({ kind: "album", id: far })).songs.slice(0, 2) }));
   const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.find((p) => p.name === n), { timeout: 30000, polling: 250 }, name)).jsonValue();
   const second = await addProfile();
-  await page.click(`${profileRow(first.id)} .opens`);
-  await profilesListed(2, first.id);
-  await hash(`#/playlist/${encodeURIComponent(made.id)}`, "playlist");
-  await page.waitForSelector("#main .songs li");
-  // The second opened under the page, before the page has heard of it.
-  await ask("profile_open", second.id);
-  const rename = (profile) => ask("change", JSON.stringify({ kind: "renamePlaylist", playlist: { id: made.id }, name: `${name} renamed` }), profile).then(() => true, () => false);
-  const refused = !(await rename(first.id)) && !(await rename(undefined));
-  const kept = (await read({ kind: "playlist", id: made.id })).playlist?.name;
-  const allowed = await rename(second.id);
-  // The page's own switch, from the top bar's profile menu, with a search showing: its results go and the
-  // same query is asked of the profile open now; on a playlist page then, its menu's Rename goes through,
-  // bound to that profile.
-  await hash("#/settings/Servers", "settings");
   await page.click(`${profileRow(first.id)} .opens`);
   await profilesListed(2, first.id);
   await hash("#/search/far%20song", "search");
@@ -1420,6 +1405,7 @@ if (!only || only.includes("bound")) {
   const unwatch = await watchCalls();
   await switchTo(second.id);
   const searchedAgain = await page.waitForFunction(() => window.sent.some((c) => c.call === "search_typed"), { timeout: 15000 }).then(() => true, () => false);
+  await unwatch();
   await hash(`#/playlist/${encodeURIComponent(made.id)}`, "playlist");
   await page.waitForSelector("#main .songs li");
   await page.click("#main .hero-actions button[aria-label='More']");
@@ -1428,20 +1414,16 @@ if (!only || only.includes("bound")) {
   await page.$eval("dialog input.field", (f) => (f.value = ""));
   await page.type("dialog input.field", `${name} again`);
   await page.keyboard.press("Enter");
-  const sent = await (await page.waitForFunction(() => window.sent.find((c) => c.call === "change" && JSON.parse(c.args[0]).kind === "renamePlaylist"), { timeout: 10000 })).jsonValue();
   const renamedAfter = await page.waitForFunction(async (id, n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).playlist?.name === n, { timeout: 30000, polling: 250 }, made.id, `${name} again`).then(() => true, () => false);
-  await unwatch();
   await hash("#/settings/Servers", "settings");
-  await ask("change", JSON.stringify({ kind: "deletePlaylist", playlist: { id: made.id } }), await ask("open_profile"));
+  await ask("change", JSON.stringify({ kind: "deletePlaylist", playlist: { id: made.id } }));
   await page.click(`${profileRow(first.id)} .opens`);
   await profilesListed(2, first.id);
   await removeProfile(second.id);
   await profilesListed(1, first.id);
-  report.bound = { refused, kept, allowed, searchedAgain, renameBound: sent.args[1], renamedAfter };
-  expect(refused && kept === name, "a change made from a page of the profile left goes nowhere, the playlist as it was");
-  expect(allowed, "a change bound to the profile open goes through");
+  report.switch = { searchedAgain, renamedAfter };
   expect(searchedAgain, "a search showing as another profile opens is asked again of that one");
-  expect(sent.args[1] === second.id && renamedAfter, "after a switch, a playlist page's Rename is bound to the profile open and goes through");
+  expect(renamedAfter, "after a switch, a playlist page's Rename goes through");
 }
 
 if (!only || only.includes("filterswitch")) {

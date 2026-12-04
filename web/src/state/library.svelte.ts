@@ -12,31 +12,18 @@ class Library {
   /** Bumped by every change: the pages read themselves again. */
   rev = $state(0);
 
-  /** Another profile opened: no page shows what it read before, and a change made from it goes nowhere. */
+  /** Another profile opened: no page shows what it read before. */
   opened = $state(0);
 
-  /** The profile the pages show (the worker's `open_profile`), which a change made from them is for;
-   * undefined while another opens, when nothing that changes the library is offered. */
-  shown = $state<string | null | undefined>(undefined);
-
-  /** Learns the profile open now, for `shown`; a later opening outranks it. */
-  async learn() {
-    const at = this.opened;
-    const profile = (await call<string | undefined>("open_profile")) ?? null;
-    if (at === this.opened) this.shown = profile;
-  }
-
-  /** Asks the server for a change (`{ kind, ... }`, crates/web pages.rs `Change`) for `profile`, the profile
-   * whose rows it was made from: the worker refuses it if that is not the one open. */
-  async change(c: Record<string, unknown>, profile: string | null | undefined) {
-    await ask("change", JSON.stringify(c), profile ?? null);
+  /** Asks the server for a change (`{ kind, ... }`, crates/web pages.rs `Change`). */
+  async change(c: Record<string, unknown>) {
+    await ask("change", JSON.stringify(c));
     this.rev++;
   }
 
-  /** Pins playlist `id`, kept where `kept` says, in this browser, or lets it go, for `profile` (as
-   * `change`). */
-  async pin(id: string, kept: Kept, on: boolean, profile: string | null | undefined) {
-    await ask("pin_playlist", id, kept.source ?? null, !!kept.mixed, on, profile ?? null);
+  /** Pins playlist `id`, kept where `kept` says, in this browser, or lets it go. */
+  async pin(id: string, kept: Kept, on: boolean) {
+    await ask("pin_playlist", id, kept.source ?? null, !!kept.mixed, on);
     this.rev++;
   }
 
@@ -45,13 +32,11 @@ class Library {
     this.rev++;
   }
 
-  /** Another profile is open: the pages read themselves again, showing nothing of the last one's meanwhile,
-   * and offer no change until the profile open is learned. Part of [`switched`]'s one step. */
+  /** Another profile is open: the pages read themselves again, showing nothing of the last one's meanwhile.
+   * Part of [`switched`]'s one step. */
   switched() {
     this.opened++;
     this.rev++;
-    this.shown = undefined;
-    void this.learn();
   }
 }
 
@@ -82,29 +67,24 @@ async function shown(top: string, error?: string) {
   else delete facts.pageError;
 }
 
-/** `read`, started at once, and the profile open while it read: null when another opened meanwhile,
- * so what it read is no one's. `read` is called before anything here waits, so what it reads of a page's
+/** `read`, started at once: null when another profile opened meanwhile, so what it read is no one's. `read` is called before anything here waits, so what it reads of a page's
  * state before its own first wait is tracked by the effect calling this, as a page's reader must be. */
-export function bound<T>(read: () => Promise<T>): Promise<{ value: T; profile: string | null } | null> {
+export function bound<T>(read: () => Promise<T>): Promise<{ value: T } | null> {
   // Asked before `read` asks anything, so the worker answers it first.
   const before = call<string | undefined>("open_profile");
   const value = read();
-  return Promise.all([before, value]).then(async ([b, v]) => {
-    const profile = b ?? null;
-    return ((await call<string | undefined>("open_profile")) ?? null) === profile ? { value: v, profile } : null;
-  });
+  return Promise.all([before, value]).then(async ([b, v]) => ((await call<string | undefined>("open_profile")) === b ? { value: v } : null));
 }
 
 /** A page's read: `asks` names what the page shows, from its props (a plain value, its JSON the key), and
  * `reader` reads it. `data` is the answer to what `asks` names now, once in: an answer to another ask, or
  * read while another profile was open, is not shown, while one read again (every visit and change) stays
- * until the newer comes. `profile` is the profile it was read of, which a change made from it is for. What
- * the reader reads besides (an order picked on the page) reads it again, the last answer kept meanwhile.
+ * until the newer comes. What the reader reads besides (an order picked on the page) reads it again, the last answer kept meanwhile.
  * Called while a component starts. */
-export function reading<A, T>(top: string, asks: () => A, reader: (ask: A) => Promise<T>): { readonly data: T | undefined; readonly error: Failure | undefined; readonly profile: string | null | undefined } {
+export function reading<A, T>(top: string, asks: () => A, reader: (ask: A) => Promise<T>): { readonly data: T | undefined; readonly error: Failure | undefined } {
   const ask = $derived(asks());
   const key = $derived(JSON.stringify([library.opened, ask]));
-  let data = $state.raw<{ key: string; data: T; profile: string | null }>();
+  let data = $state.raw<{ key: string; data: T }>();
   let error = $state.raw<{ key: string; error: Failure }>();
   $effect(() => {
     void route.visit;
@@ -114,7 +94,7 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A) => Pr
     bound(() => reader(ask)).then(
       (got) => {
         if (gone || !got) return;
-        data = { key: of, data: got.value, profile: got.profile };
+        data = { key: of, data: got.value };
         error = undefined;
         void shown(top);
       },
@@ -134,9 +114,6 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A) => Pr
     },
     get error() {
       return error?.key === key ? error.error : undefined;
-    },
-    get profile() {
-      return data?.key === key ? data.profile : undefined;
     },
   };
 }
