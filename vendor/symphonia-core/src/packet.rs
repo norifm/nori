@@ -221,6 +221,43 @@ impl<'a> From<&'a Packet> for PacketRef<'a> {
     }
 }
 
+/// NORI: Timing and track metadata of a packet whose payload is written into a caller-owned buffer.
+#[derive(Clone, Copy, Debug)]
+pub struct PacketHeader {
+    pub track_id: u32,
+    pub pts: Timestamp,
+    pub dts: Timestamp,
+    pub dur: Duration,
+    pub trim_start: Duration,
+    pub trim_end: Duration,
+}
+
+impl PacketHeader {
+    #[inline]
+    pub fn from_packet(p: &Packet) -> Self {
+        Self {
+            track_id: p.track_id,
+            pts: p.pts,
+            dts: p.dts,
+            dur: p.dur,
+            trim_start: p.trim_start,
+            trim_end: p.trim_end,
+        }
+    }
+
+    #[inline]
+    pub fn from_ref(p: PacketRef<'_>) -> Self {
+        Self {
+            track_id: p.track_id,
+            pts: p.pts,
+            dts: p.dts,
+            dur: p.dur,
+            trim_start: p.trim_start,
+            trim_end: p.trim_end,
+        }
+    }
+}
+
 mod builder {
     use crate::packet::{Packet, PacketRef};
     use crate::units::{Duration, Timestamp};
