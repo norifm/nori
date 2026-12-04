@@ -233,7 +233,11 @@ fi
 checkouts=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)/../..
 plugins_dist=${NORI_PLUGINS_DIST:-$checkouts/nori-plugins/dist}
 dev_plugins_dist=${NORI_DEV_PLUGINS_DIST:-$checkouts/nori-dev-plugins/dist}
-plugin_package() { ls "$plugins_dist/$1"-[0-9]*.noriplugin "$dev_plugins_dist/$1"-[0-9]*.noriplugin 2>/dev/null | sort -V | tail -1; }
+# The newest version in either repo: sorted by file name, not by the repo's path.
+plugin_package() {
+  ls "$plugins_dist/$1"-[0-9]*.noriplugin "$dev_plugins_dist/$1"-[0-9]*.noriplugin 2>/dev/null \
+    | awk -F/ '{ print $NF "\t" $0 }' | sort -V | tail -1 | cut -f2
+}
 # Orbit's package as a repo of this computer's, over HTTP the emulator reaches: its index.json beside it.
 serve_plugins() {
   local repo; repo=$(mktemp -d)
