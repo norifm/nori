@@ -57,6 +57,21 @@ def save(root, state_path):
     print(f"ci-mtime: saved {len(entries)} file mtimes to {state_path}", file=sys.stderr)
 
 
+def newest_fingerprint_ns(root):
+    """Newest mtime among Cargo's fingerprints in the restored target folder."""
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or root / "target")
+    newest = 0
+    # Fingerprints sit at <target>/<profile>/.fingerprint or <target>/<triple>/<profile>/.fingerprint.
+    for folder in [*target.glob("*/.fingerprint"), *target.glob("*/*/.fingerprint")]:
+        for dirpath, _, files in os.walk(folder):
+            for name in files:
+                try:
+                    newest = max(newest, os.stat(os.path.join(dirpath, name), follow_symlinks=False).st_mtime_ns)
+                except OSError:
+                    pass
+    return newest
+
+
 def restore(root, state_path):
     if not state_path.is_file():
         print(f"ci-mtime: no saved state at {state_path}; leaving mtimes unchanged", file=sys.stderr)
@@ -68,8 +83,8 @@ def restore(root, state_path):
         return
     restored = 0
     changed = 0
-    # Guarantee changed/new files are strictly newer than cached artifacts even under runner clock skew.
-    newer_ns = max(time.time_ns(), state_path.stat().st_mtime_ns + 1_000_000_000)
+    # Changed files must be newer than every cached artifact, whichever runner's clock dated it.
+    newer_ns = max(time.time_ns(), state_path.stat().st_mtime_ns, newest_fingerprint_ns(root)) + 1_000_000_000
     for rel, blob in clean_tracked(root).items():
         p = root / rel
         prev = saved.get(rel)

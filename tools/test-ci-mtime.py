@@ -95,6 +95,23 @@ class CiMtime(unittest.TestCase):
         self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(state))
         self.assertEqual(self.compiled(self.repo), ["b"])
 
+    def test_artifacts_newer_than_the_saved_state_still_rebuild_a_changed_file(self):
+        # A runner with a slow clock reused artifacts dated by a faster one, then saved its state.
+        self.run_in(self.repo, "cargo", "build", "--workspace", "--offline")
+        future_ns = time.time_ns() + 60_000_000_000
+        for p in (self.repo / "target").rglob("*"):
+            if p.is_file():
+                os.utime(p, ns=(future_ns, future_ns))
+        state = Path(self.dir.name) / "state.json"
+        self.run_in(self.repo, sys.executable, SCRIPT, "save", str(state))
+        (self.repo / "b/src/lib.rs").write_text("pub fn b() -> u32 { compile_error!(\"stale\") }\n")
+        self.run_in(self.repo, "git", "add", "b/src/lib.rs")
+        self.run_in(self.repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "broken")
+
+        self.run_in(self.repo, sys.executable, SCRIPT, "restore", str(state))
+        done = subprocess.run(["cargo", "build", "--workspace", "--offline"], cwd=self.repo, env=ENV, capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0, "the changed crate was not rebuilt")
+
 
 if __name__ == "__main__":
     unittest.main()
