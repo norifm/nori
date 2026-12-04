@@ -65,11 +65,10 @@ struct Biquad {
 
 impl Biquad {
     /// One transposed direct form II step with state `s`.
-    /// Grouping `(b1 * x + s1) - a1 * y` keeps `b1 * x + s1` off the `y -> a1 * y -> s0` critical path.
     #[inline(always)]
     fn tick(&self, s: &mut [f64; 2], x: f64) -> f64 {
         let y = self.b0 * x + s[0];
-        s[0] = (self.b1 * x + s[1]) - self.a1 * y;
+        s[0] = self.b1 * x - self.a1 * y + s[1];
         s[1] = self.b2 * x - self.a2 * y;
         y
     }
@@ -82,7 +81,7 @@ impl Biquad {
         for v in x.iter_mut() {
             let i = *v;
             let y = b0 * i + s0;
-            s0 = (b1 * i + s1) - a1 * y;
+            s0 = b1 * i - a1 * y + s1;
             s1 = b2 * i - a2 * y;
             *v = y;
         }
@@ -97,7 +96,7 @@ impl Biquad {
         for p in pairs.iter_mut() {
             let i = p[ch];
             let y = b0 * i + s0;
-            s0 = (b1 * i + s1) - a1 * y;
+            s0 = b1 * i - a1 * y + s1;
             s1 = b2 * i - a2 * y;
             p[ch] = y;
         }
@@ -118,7 +117,7 @@ impl Biquad {
                 for p in pairs.iter_mut() {
                     let x = vld1q_f64(p.as_ptr());
                     let y = vaddq_f64(vmulq_f64(b0, x), s0);
-                    s0 = vsubq_f64(vaddq_f64(vmulq_f64(b1, x), s1), vmulq_f64(a1, y));
+                    s0 = vaddq_f64(vsubq_f64(vmulq_f64(b1, x), vmulq_f64(a1, y)), s1);
                     s1 = vsubq_f64(vmulq_f64(b2, x), vmulq_f64(a2, y));
                     vst1q_f64(p.as_mut_ptr(), y);
                 }
@@ -134,8 +133,8 @@ impl Biquad {
                 let (i, j) = (p[0], p[1]);
                 let y = b0 * i + l0;
                 let z = b0 * j + r0;
-                l0 = (b1 * i + l1) - a1 * y;
-                r0 = (b1 * j + r1) - a1 * z;
+                l0 = b1 * i - a1 * y + l1;
+                r0 = b1 * j - a1 * z + r1;
                 l1 = b2 * i - a2 * y;
                 r1 = b2 * j - a2 * z;
                 *p = [y, z];
@@ -157,8 +156,8 @@ impl Biquad {
             let (i, j) = (x[0], x[1]);
             let y = f.b0 * i + s[0][0];
             let z = f.b0 * j + s[1][0];
-            s[0][0] = (f.b1 * i + s[0][1]) - f.a1 * y;
-            s[1][0] = (f.b1 * j + s[1][1]) - f.a1 * z;
+            s[0][0] = f.b1 * i - f.a1 * y + s[0][1];
+            s[1][0] = f.b1 * j - f.a1 * z + s[1][1];
             s[0][1] = f.b2 * i - f.a2 * y;
             s[1][1] = f.b2 * j - f.a2 * z;
             [y, z]
@@ -228,7 +227,7 @@ impl Biquad {
                 ($k:expr, $x:expr) => {{
                     let x = $x;
                     let y = vaddq_f64(vmulq_laneq_f64::<0>(x, b01[$k]), s0[$k]);
-                    s0[$k] = vsubq_f64(vaddq_f64(vmulq_laneq_f64::<1>(x, b01[$k]), s1[$k]), vmulq_laneq_f64::<1>(y, b2a1[$k]));
+                    s0[$k] = vaddq_f64(vsubq_f64(vmulq_laneq_f64::<1>(x, b01[$k]), vmulq_laneq_f64::<1>(y, b2a1[$k])), s1[$k]);
                     let a2y = if $k % 2 == 0 { vmulq_laneq_f64::<0>(y, a2p[$k / 2]) } else { vmulq_laneq_f64::<1>(y, a2p[$k / 2]) };
                     s1[$k] = vsubq_f64(vmulq_laneq_f64::<0>(x, b2a1[$k]), a2y);
                     y
@@ -1482,6 +1481,72 @@ mod tests {
         }
         assert!(blocked.limiter.as_ref().unwrap().meter < 1.0, "the limiter acted");
         assert!(got == want, "first difference at {:?}", got.iter().zip(&want).position(|(a, b)| a != b));
+    }
+
+    /// Every filter path runs the transposed direct form II step as written here, to the bit: one to five
+    /// filters on both sides, some on one side, mono, over blocks of none to six frames and longer, on input
+    /// whose terms cancel (1e-20 survives in the state) and on subnormal input.
+    #[test]
+    fn filters_round_as_written() {
+        fn tick(f: &Biquad, s: &mut [f64; 2], x: f64) -> f64 {
+            let y = f.b0 * x + s[0];
+            s[0] = f.b1 * x - f.a1 * y + s[1];
+            s[1] = f.b2 * x - f.a2 * y;
+            y
+        }
+        let cancel = Biquad { b0: 1.0, b1: 0.5, b2: 1.0, a1: 0.5, a2: 0.0, chans: 3 };
+        let designed: Vec<Biquad> = [b(EqKind::Peaking, 60.0, 5.0, 1.0), b(EqKind::LowShelf, 120.0, -3.0, 0.7), b(EqKind::Peaking, 700.0, -4.0, 1.4), b(EqKind::HighShelf, 8000.0, 4.0, 0.7)]
+            .iter()
+            .map(|band| Biquad::new(48000.0, band))
+            .collect();
+        let tone = (0..300).map(|i| ((i as f64 * 0.37).sin() * 0.5) as f32);
+        let mono: Vec<f32> = [1e-20, 1.0, 0.0, 0.0, f32::MIN_POSITIVE / 64.0, -f32::MIN_POSITIVE / 4096.0, 0.0].into_iter().chain(tone).collect();
+        for channels in [1, 2] {
+            for count in 1..=5 {
+                for sided in [false, true] {
+                    let mut filters: Vec<Biquad> = core::iter::once(cancel).chain(designed[..count - 1].iter().copied()).collect();
+                    if sided {
+                        if channels == 1 {
+                            continue;
+                        }
+                        // One filter on the left alone, the last on the right alone.
+                        filters[count / 2].chans = 1;
+                        filters[count - 1].chans = if count > 1 { 2 } else { 1 };
+                    }
+                    let x: Vec<f32> = mono.iter().flat_map(|&v| [v, -0.5 * v].into_iter().take(channels)).collect();
+                    let mut state = vec![[[0.0; 2]; 2]; count];
+                    let want: Vec<f32> = x
+                        .chunks(channels)
+                        .flat_map(|frame| {
+                            let mut frame = frame.to_vec();
+                            for (c, v) in frame.iter_mut().enumerate() {
+                                let mut y = *v as f64;
+                                for (f, s) in filters.iter().zip(state.iter_mut()) {
+                                    if f.chans & (1 << c) != 0 {
+                                        y = tick(f, &mut s[c], y);
+                                    }
+                                }
+                                *v = y as f32;
+                            }
+                            frame
+                        })
+                        .collect();
+                    for block in [1, 2, 3, 4, 5, 6, 64] {
+                        let mut eq = Equalizer::new(48000, channels);
+                        eq.configure(&[], 0.0, 0.0);
+                        eq.now.filters = filters.clone();
+                        eq.now.state = vec![[[0.0; 2]; MAX_CHANNELS]; count];
+                        let mut got = vec![0f32; x.len()];
+                        eq.process_f32(&[], &mut []);
+                        for (x, y) in x.chunks(block * channels).zip(got.chunks_mut(block * channels)) {
+                            eq.process_f32(x, y);
+                        }
+                        let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+                        assert!(bits(&got) == bits(&want), "{channels} channels, {count} filters, sided {sided}, blocks of {block}: first difference at {:?}", got.iter().zip(&want).position(|(a, b)| a.to_bits() != b.to_bits()));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
