@@ -101,10 +101,30 @@ impl Sample {
     }
 }
 
-/// A float sample as 16-bit, rounded (symphonia's own conversion truncates).
-#[inline]
+/// A float sample as 16-bit, rounded ties-to-even (symphonia's own conversion truncates).
+#[inline(always)]
 pub fn rounded_i16(v: f32) -> i16 {
-    (v * 32768.0).round_ties_even().clamp(-32768.0, 32767.0) as i16
+    #[cfg(target_arch = "aarch64")]
+    {
+        (v * 32768.0).round_ties_even().clamp(-32768.0, 32767.0) as i16
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        // Adding 1.5 * 2^23 puts every value in [-32768, 32767] into [2^23, 2^24) where ULP is 1,
+        // so IEEE-754 addition performs ties-to-even rounding in one instruction without libm `rintf`.
+        const MAGIC: f32 = 12_582_912.0;
+        let s = v * 32768.0;
+        let c = if s < -32768.0 {
+            -32768.0
+        } else if s > 32767.0 {
+            32767.0
+        } else if s.is_nan() {
+            0.0
+        } else {
+            s
+        };
+        (c + MAGIC).to_bits().wrapping_sub(MAGIC.to_bits()) as i32 as i16
+    }
 }
 
 /// The MP3 decoder's filterbank delay. media3 trims it with the encoder delay when a LAME header says

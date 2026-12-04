@@ -348,7 +348,7 @@ impl Feed {
 
     /// [`Feed::pull`] into 16-bit samples, for a device that takes nothing else.
     pub fn pull_i16(&mut self, out: &mut [i16]) -> usize {
-        self.pull_as(out, |v| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
+        self.pull_as(out, |v| nori_player::pcm::round_i16(v * 32768.0))
     }
 
     fn pull_as<S: Copy + Default>(&mut self, out: &mut [S], conv: impl Fn(f32) -> S) -> usize {
@@ -414,8 +414,14 @@ impl Feed {
             let run = (n - i).min(r.frames - (at + i) % r.frames) as usize * ch;
             // SAFETY: as above.
             let music = unsafe { r.samples(s, run) };
-            for (v, &m) in out[o..o + run].iter_mut().zip(music.iter()) {
-                *v = conv(m * g);
+            if g == 1.0 {
+                for (v, &m) in out[o..o + run].iter_mut().zip(music.iter()) {
+                    *v = conv(m);
+                }
+            } else {
+                for (v, &m) in out[o..o + run].iter_mut().zip(music.iter()) {
+                    *v = conv(m * g);
+                }
             }
             i += (run / ch) as u64;
         }

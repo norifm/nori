@@ -60,12 +60,36 @@ pub(crate) fn to_f32(bytes: &[u8], enc: Encoding, out: &mut Vec<f32>) {
     }
 }
 
+/// Rounds `s` (on the 16-bit scale, half away from zero) and clips to `i16`; NaN is 0.
+#[inline(always)]
+pub fn round_i16(s: f32) -> i16 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        s.round().clamp(-32768.0, 32767.0) as i16
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        const HALF_DOWN: f32 = f32::from_bits(0.5f32.to_bits() - 1);
+        let c = if s < -32768.0 {
+            -32768.0
+        } else if s > 32767.0 {
+            32767.0
+        } else if s.is_nan() {
+            0.0
+        } else {
+            s
+        };
+        // SAFETY: `c + HALF_DOWN.copysign(c)` is finite in [-32768.5, 32767.5], well within i32.
+        unsafe { (c + HALF_DOWN.copysign(c)).to_int_unchecked::<i32>() as i16 }
+    }
+}
+
 /// Encodes float samples into `out` (which must be exactly the right length).
 pub(crate) fn from_f32(samples: &[f32], enc: Encoding, out: &mut [u8]) {
     match enc {
         Encoding::Pcm16 => {
             for (d, v) in out.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
-                *d = ((v * 32768.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes();
+                *d = round_i16(v * 32768.0).to_le_bytes();
             }
         }
         Encoding::Float => {
@@ -81,8 +105,7 @@ pub fn scale(bytes: &mut [u8], enc: Encoding, gain: f32) {
     match enc {
         Encoding::Pcm16 => {
             for d in bytes.as_chunks_mut::<2>().0 {
-                let v = i16::from_le_bytes(*d) as f32 * gain;
-                *d = (v.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes();
+                *d = round_i16(i16::from_le_bytes(*d) as f32 * gain).to_le_bytes();
             }
         }
         Encoding::Float => {
@@ -211,5 +234,30 @@ impl ByteStretcher {
             }
         }
         done * w
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_i16_rounding_matches_libm() {
+        let edges = [0.0f32, 0.5, 1.0, 1.5, 2.5, 16384.5, 32766.5, 32767.0, 32767.5, 32768.0, 32768.5, 1e6, f32::INFINITY, f32::NAN];
+        for &b in &edges {
+            for sign in [-1.0f32, 1.0] {
+                let x = b * sign;
+                let samples = if x.is_finite() {
+                    [f32::from_bits(x.to_bits().saturating_sub(1)), x, f32::from_bits(x.to_bits().saturating_add(1))]
+                } else {
+                    [x, x, x]
+                };
+                for s in samples {
+                    assert_eq!(round_i16(s), s.round().clamp(-32768.0, 32767.0) as i16, "round_i16({s:?})");
+                    let v = s / 32768.0;
+                    assert_eq!(crate::decode::rounded_i16(v), (v * 32768.0).round_ties_even().clamp(-32768.0, 32767.0) as i16, "rounded_i16({v:?})");
+                }
+            }
+        }
     }
 }
