@@ -13,11 +13,28 @@ lib="$CARGO_TARGET_DIR/aarch64-apple-ios/dist/libnori_ios.a"
 
 # theos' copy of the iPhoneOS SDK: headers, .tbd stubs and Swift interfaces of iOS 16.4.
 sdk_name=iPhoneOS16.5.sdk
+sdk_url="https://github.com/theos/sdks/releases/download/master-146e41f/$sdk_name.tar.xz"
 sdk_sha256=5e0fd3f01266cce4ce012d4a99b38eb56578fca40d09edc81cd83dee958202fb
-sdk="$cache/$sdk_name"
 # The image's Swift (the Dockerfile's SWIFT): its macOS toolchain carries the iOS parts below.
+swift_name="swift-$SWIFT_VERSION-RELEASE"
+swift_url="https://download.swift.org/swift-$SWIFT_VERSION-release/xcode/$swift_name/$swift_name-osx.pkg"
 swift_pkg_sha256=ee82e57774d6650f94aa06302435d6f44a055b9411698db8ecb85d9a3bcc91d0
-swift_ios="$cache/swift-$SWIFT_VERSION-ios"
+# What Linux's toolchain lacks for iOS, as bsdtar takes it from the package's payload: Swift's compatibility
+# libraries that a deployment target below iOS 13 links, the API notes of Darwin's Dispatch and os, and
+# clang's iOS runtime library.
+swift_parts=(-s ',^\./usr/lib/swift/,,' -s ',^\./usr/lib/clang/[^/]*/lib/,,'
+  './usr/lib/swift/iphoneos/libswiftCompatibility*.a' './usr/lib/swift/apinotes/*.apinotes'
+  './usr/lib/clang/*/lib/darwin/libclang_rt.ios.a')
+
+# Each is unpacked under a name made of what it comes from (source, checksum, the code that unpacks it): a
+# cache restored from an older build never stands in for a changed one.
+source_id() { printf '%s\n' "$@" | sha256sum | cut -c1-16; }
+sdk_dir="$cache/sdk-$(source_id "$sdk_url" "$sdk_sha256")"
+sdk="$sdk_dir/$sdk_name"
+swift_ios="$cache/swift-ios-$(source_id "$swift_url" "$swift_pkg_sha256" "${swift_parts[@]}" "$(sha256sum < "$(dirname "$0")/pkg-payload.py")")"
+for old in "$cache"/sdk-* "$cache"/swift-ios-* "$cache"/iPhoneOS*.sdk "$cache"/swift-*-ios; do
+  if [ -e "$old" ] && [ "$old" != "$sdk_dir" ] && [ "$old" != "$swift_ios" ]; then rm -rf "$old"; fi
+done
 
 # Downloads $1 into $cache/$2, checked against the sha256 $3.
 fetch() {
@@ -29,25 +46,20 @@ fetch() {
 
 if [ ! -d "$sdk" ]; then
   echo "sdk: $sdk_name from theos/sdks …"
-  fetch "https://github.com/theos/sdks/releases/download/master-146e41f/$sdk_name.tar.xz" sdk.tar.xz "$sdk_sha256"
+  fetch "$sdk_url" sdk.tar.xz "$sdk_sha256"
   # Unpacked aside and moved in whole: an unpacking that failed leaves no SDK that later runs would trust.
-  rm -rf "$sdk.part" && mkdir -p "$sdk.part"
-  tar -xJf "$cache/sdk.tar.xz" -C "$sdk.part"
-  mv "$sdk.part/$sdk_name" "$sdk" && rmdir "$sdk.part"
+  rm -rf "$cache/sdk.part" && mkdir -p "$cache/sdk.part" "$sdk_dir"
+  tar -xJf "$cache/sdk.tar.xz" -C "$cache/sdk.part"
+  mv "$cache/sdk.part/$sdk_name" "$sdk" && rm -rf "$cache/sdk.part"
   rm "$cache/sdk.tar.xz"
 fi
 
-# What Linux's toolchain lacks for iOS: Swift's compatibility libraries that a deployment target below iOS 13
-# links, the API notes of Darwin's Dispatch and os, and clang's iOS runtime library.
 if [ ! -d "$swift_ios" ]; then
   echo "swift: iOS parts of swift.org's $SWIFT_VERSION macOS toolchain (1.5 GB, once) …"
-  name="swift-$SWIFT_VERSION-RELEASE"
-  fetch "https://download.swift.org/swift-$SWIFT_VERSION-release/xcode/$name/$name-osx.pkg" swift.pkg "$swift_pkg_sha256"
-  mkdir -p "$swift_ios.part"
-  python3 "$(dirname "$0")/pkg-payload.py" "$cache/swift.pkg" "$name-osx-package.pkg" |
-    bsdtar -xf - -C "$swift_ios.part" -s ',^\./usr/lib/swift/,,' -s ',^\./usr/lib/clang/[^/]*/lib/,,' \
-      './usr/lib/swift/iphoneos/libswiftCompatibility*.a' './usr/lib/swift/apinotes/*.apinotes' \
-      './usr/lib/clang/*/lib/darwin/libclang_rt.ios.a'
+  fetch "$swift_url" swift.pkg "$swift_pkg_sha256"
+  rm -rf "$swift_ios.part" && mkdir -p "$swift_ios.part"
+  python3 "$(dirname "$0")/pkg-payload.py" "$cache/swift.pkg" "$swift_name-osx-package.pkg" |
+    bsdtar -xf - -C "$swift_ios.part" "${swift_parts[@]}"
   rm "$cache/swift.pkg"
   mv "$swift_ios.part" "$swift_ios"
 fi
