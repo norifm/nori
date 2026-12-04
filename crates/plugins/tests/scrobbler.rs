@@ -1,6 +1,6 @@
 //! A plugin as a scrobble target over the test plugin (fixture/src/scrobbler.rs).
 
-mod common;
+use crate::common;
 
 use nori_model::Song;
 use nori_plugins::testing::FIXTURE;

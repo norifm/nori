@@ -2,7 +2,7 @@
 //! asked again only when what it is handed changes or it says its answer did, and its own button's
 //! press reaches its action.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;

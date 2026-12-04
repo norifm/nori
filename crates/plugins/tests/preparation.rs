@@ -1,7 +1,7 @@
 //! A real plugin's (fixture/) sound stage inputs and song slot, its song preparation and AutoMix
 //! analysis as the player's tap feeds them, and its refinements and plans.
 
-mod common;
+use crate::common;
 
 use nori_model::ItemKey;
 use nori_testdir::STUCK;

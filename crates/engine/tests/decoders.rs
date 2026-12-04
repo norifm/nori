@@ -18,7 +18,7 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
-use crate::common::ffmpeg;
+use crate::common::{ffmpeg, par_each};
 
 /// A FLAC shape: name, rate, channels, bits per sample, ffmpeg's encoder options.
 const FLAC: &[(&str, u32, usize, u32, &[&str])] = &[
@@ -149,17 +149,13 @@ fn signal(rate: u32, channels: usize, bits: u32) -> Vec<i32> {
 
 /// `pcm` encoded by ffmpeg with `args`; None without ffmpeg.
 fn encoded(pcm: &[i32], rate: u32, channels: usize, bits: u32, args: &[&str]) -> Option<Vec<u8>> {
-    let dir = nori_testdir::TempDir::new("decoders");
-    let (raw, out) = (dir.join("in.raw"), dir.join("out"));
     let (format, bytes) = match bits {
         16 => ("s16le", pcm.iter().flat_map(|&s| (s as i16).to_le_bytes()).collect::<Vec<u8>>()),
         _ => ("s32le", pcm.iter().flat_map(|&s| (s << (32 - bits)).to_le_bytes()).collect()),
     };
-    std::fs::write(&raw, bytes).unwrap();
     let (rate, channels) = (rate.to_string(), channels.to_string());
-    let input = ["-hide_banner", "-loglevel", "error", "-f", format, "-ar", &rate, "-ac", &channels, "-i"];
-    let ran = std::process::Command::new("ffmpeg").args(input).arg(&raw).args(args).arg("-y").arg(&out).status();
-    ran.is_ok_and(|s| s.success()).then(|| std::fs::read(&out).unwrap())
+    let input = ["-f", format, "-ar", &rate, "-ac", &channels, "-i"];
+    crate::common::ffmpeg_cached("", &input, Some(&bytes), args)
 }
 
 /// What the engine's decoder makes of `file`: interleaved float, and the channels.
@@ -205,11 +201,11 @@ fn flac_decodes_to_what_was_encoded() {
     if !ffmpeg() {
         return;
     }
-    for &(name, rate, channels, bits, args) in FLAC {
+    par_each(FLAC, |&(name, rate, channels, bits, args)| {
         let pcm = signal(rate, channels, bits);
         let file = encoded(&pcm, rate, channels, bits, &[args, FLAC_OUT].concat()).unwrap();
         assert_lossless(name, file, "flac", &pcm, channels, bits);
-    }
+    });
 }
 
 #[test]
@@ -217,11 +213,11 @@ fn alac_decodes_to_what_was_encoded() {
     if !ffmpeg() {
         return;
     }
-    for &(name, rate, channels, bits, frames, args) in ALAC {
+    par_each(ALAC, |&(name, rate, channels, bits, frames, args)| {
         let pcm = &signal(rate, channels, bits)[..frames * channels];
         let file = encoded(pcm, rate, channels, bits, &[args, ALAC_OUT].concat()).unwrap();
         assert_lossless(name, file, "m4a", pcm, channels, bits);
-    }
+    });
 }
 
 /// Prints a digest of what each file decodes to, a line per (codec, shape, the file's extension, file),
@@ -332,10 +328,10 @@ fn opus_decodes_every_packet() {
     if !ffmpeg() {
         return;
     }
-    for &(name, channels, args) in OPUS {
+    par_each(OPUS, |&(name, channels, args)| {
         let (out, got) = opus(channels, args);
         assert_eq!((got, out.len() >= 8 * 48_000 * channels), (channels, true), "{name}");
-    }
+    });
 }
 
 #[test]

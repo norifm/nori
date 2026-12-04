@@ -26,7 +26,7 @@ plugins {
 val shipping = gradle.startParameter.taskNames.any { t -> listOf("release", "perf", "nightly", "bundle").any { t.contains(it, ignoreCase = true) } }
 val emulatorAbi = if (System.getProperty("os.arch") in listOf("aarch64", "arm64")) "arm64-v8a" else "x86_64"
 val rustTargets = (project.findProperty("rustTargets") as String? ?: if (shipping) "arm64-v8a" else emulatorAbi).split(",")
-val rustProfile = project.findProperty("rustProfile") as String? ?: if (shipping) "dist" else "release"
+val rustProfile = project.findProperty("rustProfile") as String? ?: if (shipping) "dist" else "android-dev"
 // Cargo features of the core. `neural-beats` builds in tract for AutoMix's beat model
 // and the model's graph, without weights: with AutoMix on the core fetches the weights from the model's
 // authors once (crates/core/src/model_download.rs), and nothing of them is in the APK.
@@ -128,7 +128,9 @@ val rustEnvironment = listOf("RUSTFLAGS", "RUSTUP_TOOLCHAIN", "CC", "CXX", "CFLA
     .zip(providers.environmentVariablesPrefixedBy("CXX_")) { flags, cxx -> "$flags\n${cxx.toSortedMap()}" }
 val cargoHome = providers.environmentVariable("CARGO_HOME").orElse("${System.getProperty("user.home")}/.cargo")
 val cargoInputs = files(cargoRoot.resolve("Cargo.toml"), cargoRoot.resolve("Cargo.lock"), cargoRoot.resolve(".cargo/config"), cargoRoot.resolve(".cargo/config.toml"), cargoRoot.resolve("rust-toolchain.toml"), cargoRoot.resolve("rust-toolchain"), cargoHome.map { "$it/config" }, cargoHome.map { "$it/config.toml" })
-val nativeInputs = fileTree(cargoRoot.resolve("crates")) { exclude("**/.DS_Store", "**/tests/**", "**/benches/**", "**/examples/**") }
+val nativeInputs = fileTree(cargoRoot.resolve("crates")) { exclude("**/.DS_Store", "**/tests/**", "**/benches/**", "**/examples/**", "plugins/fixture/**") }
+// Read by crates the core builds from: wit/ by the plugin host's bindings, vendor/ the patched codecs.
+val sharedNativeInputs = files(cargoRoot.resolve("wit"), cargoRoot.resolve("vendor"))
 // Source bindings read the exported crates, their configuration and the generator.
 val bindingCrates = listOf("android", "core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "uniffi-bindgen")
 val bindingInputs = fileTree(cargoRoot.resolve("crates")) {
@@ -139,7 +141,7 @@ val bindingInputs = fileTree(cargoRoot.resolve("crates")) {
 val cargoNdkBuild = tasks.register<CargoNdkTask>("cargoNdkBuild") {
     group = "rust"
     description = "Cross-compile the Rust core for Android ABIs"
-    sources.from(cargoInputs, nativeInputs)
+    sources.from(cargoInputs, nativeInputs, sharedNativeInputs)
     toolchain.set(rustToolchain.zip(cargoNdkVersion) { rust, ndk -> "$rust\n$ndk" })
     buildEnvironment.set(rustEnvironment)
     ndkVersion.set(file("$ndkDirPath/source.properties"))

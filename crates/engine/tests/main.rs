@@ -41,6 +41,9 @@ mod transcode;
 #[cfg(feature = "core")]
 #[path = "sources.rs"]
 mod sources;
+#[cfg(feature = "core")]
+#[path = "one_fetch.rs"]
+mod one_fetch;
 #[path = "pushed.rs"]
 mod pushed;
 #[path = "on_disk.rs"]
@@ -51,3 +54,5 @@ mod later;
 mod cast;
 #[path = "decoders.rs"]
 mod decoders;
+#[path = "fixtures.rs"]
+mod fixtures;

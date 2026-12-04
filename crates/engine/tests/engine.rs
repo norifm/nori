@@ -1038,41 +1038,40 @@ fn place_follows_the_new_song() {
         ("crossfade", crossfade(6), Settings { crossfade_s: 6, ..Settings::default() }),
         ("automix", automix, Settings { auto_mix: true, ..Settings::default() }),
     ];
-    for (name, prefs, settings) in cases {
-        for skip in [false, true] {
-            let mut app = sim::App::new();
-            app.prefs = prefs;
-            app.analyses.insert("a".into(), measured("a", 120.0, 30_000));
-            app.analyses.insert("b".into(), measured("b", 120.0, 60_000));
-            let rig = Rig::with_app(&[("a", &a), ("b", &b)], app, settings.clone());
-            rig.engine.play_at(0, 0);
-            if skip {
-                assert!(rig.wait_for(30, |r| heard_in(r, &a).is_some_and(|ms| ms >= 10_000)), "{name}: a heard");
-                rig.engine.next();
-            }
-            let said = |r: &Rig| r.events.lock().iter().any(|e| matches!(e, Event::Song { id, .. } if id.id == "b"));
-            assert!(rig.wait_for(60, said), "{name}: b said: {:?}", rig.events.lock());
-            let mut compared = 0;
-            // The status's reading and the rig's clock when it was first seen: `Status::position_now` runs
-            // on the real clock, the rig on its own, so the place a screen runs on to is reckoned here.
-            let mut read: Option<(nori_time::Instant, i64)> = None;
-            for _ in 0..240 {
-                rig.run(50);
-                let s = rig.engine.status();
-                assert!(s.index == Some(1) && s.id.as_ref().is_some_and(|k| k.id == "b"), "{name}, skip {skip}: the status names b: {s:?}");
-                if read.is_none_or(|(at, _)| at != s.at) {
-                    read = Some((s.at, rig.now_ms()));
-                }
-                // While the two still sound together the ear can't be read as b's place.
-                let Some(ear) = heard_in(&rig, &b) else { continue };
-                compared += 1;
-                let since = read.map_or(0, |(_, ms)| rig.now_ms() - ms);
-                let shown = s.position_ms + if s.state == State::Playing && !s.buffering { (since as f32 * s.pace) as i64 } else { 0 };
-                assert!((shown - ear).abs() < 250, "{name}, skip {skip}: the status at {shown} ms, b heard at {ear} ms: {s:?}");
-            }
-            assert!(compared > 100, "{name}, skip {skip}: b heard alone for {compared} steps");
+    let runs: Vec<_> = cases.iter().flat_map(|(n, p, s)| [false, true].map(move |skip| (*n, *p, s.clone(), skip))).collect();
+    common::par_each(&runs, |(name, prefs, settings, skip)| {
+        let mut app = sim::App::new();
+        app.prefs = *prefs;
+        app.analyses.insert("a".into(), measured("a", 120.0, 30_000));
+        app.analyses.insert("b".into(), measured("b", 120.0, 60_000));
+        let rig = Rig::with_app(&[("a", &a), ("b", &b)], app, settings.clone());
+        rig.engine.play_at(0, 0);
+        if *skip {
+            assert!(rig.wait_for(30, |r| heard_in(r, &a).is_some_and(|ms| ms >= 10_000)), "{name}: a heard");
+            rig.engine.next();
         }
-    }
+        let said = |r: &Rig| r.events.lock().iter().any(|e| matches!(e, Event::Song { id, .. } if id.id == "b"));
+        assert!(rig.wait_for(60, said), "{name}: b said: {:?}", rig.events.lock());
+        let mut compared = 0;
+        // The status's reading and the rig's clock when it was first seen: `Status::position_now` runs
+        // on the real clock, the rig on its own, so the place a screen runs on to is reckoned here.
+        let mut read: Option<(nori_time::Instant, i64)> = None;
+        for _ in 0..240 {
+            rig.run(50);
+            let s = rig.engine.status();
+            assert!(s.index == Some(1) && s.id.as_ref().is_some_and(|k| k.id == "b"), "{name}, skip {skip}: the status names b: {s:?}");
+            if read.is_none_or(|(at, _)| at != s.at) {
+                read = Some((s.at, rig.now_ms()));
+            }
+            // While the two still sound together the ear can't be read as b's place.
+            let Some(ear) = heard_in(&rig, &b) else { continue };
+            compared += 1;
+            let since = read.map_or(0, |(_, ms)| rig.now_ms() - ms);
+            let shown = s.position_ms + if s.state == State::Playing && !s.buffering { (since as f32 * s.pace) as i64 } else { 0 };
+            assert!((shown - ear).abs() < 250, "{name}, skip {skip}: the status at {shown} ms, b heard at {ear} ms: {s:?}");
+        }
+        assert!(compared > 100, "{name}, skip {skip}: b heard alone for {compared} steps");
+    });
 }
 
 #[test]
@@ -3033,11 +3032,13 @@ impl Shown {
 
 /// The position in `song` at the end of what was heard, ms; None if another song.
 fn heard_in(rig: &Rig, song: &[i16]) -> Option<i64> {
-    let heard = rig.heard.lock().clone();
     let tail = 2 * RATE as usize / 10;
-    let end = heard.len() - heard.len() % 2;
-    let probe = heard.get(end.checked_sub(tail)?..end)?;
-    let at = (0..=song.len().checked_sub(tail)?).step_by(2).find(|&k| song[k..k + tail] == *probe)?;
+    let probe = {
+        let heard = rig.heard.lock();
+        let end = heard.len() - heard.len() % 2;
+        heard.get(end.checked_sub(tail)?..end)?.to_vec()
+    };
+    let at = (0..=song.len().checked_sub(tail)?).step_by(2).find(|&k| song[k..k + tail] == probe)?;
     Some(((at + tail) / 2) as i64 * 1000 / RATE as i64)
 }
 
@@ -3431,18 +3432,19 @@ fn next_spam_keeps_playing() {
     const SECS: f64 = 40.0;
     let songs = many(16, SECS, 900);
     let ms = (SECS * 1000.0) as i64;
-    for round in 0..4u64 {
+    let wavs: Vec<(String, Vec<u8>)> = songs.iter().map(|(id, s)| (id.clone(), wav(s))).collect();
+    let rounds = [0u64, 1, 2, 3];
+    common::par_each(&rounds, |&round| {
         let mut rng = Rng(0x9E37_79B9 + round * 7919);
         let mut roll = |max: u64| ((rng.signed() + 1.0) / 2.0 * max as f64) as u64;
         let dir = nori_testdir::TempDir::new("skips");
         let store = Store::open(dir.path(), 256 << 20).unwrap();
         let extra = Extra { store: Some(store.clone()), ..Extra::default() };
-        for (k, (id, s)) in songs.iter().enumerate() {
-            let bytes = wav(s);
+        for (k, (id, bytes)) in wavs.iter().enumerate() {
             match k % 3 {
                 0 => {
                     let mut w = store.writer(&format!("{id}:0")).unwrap();
-                    assert!(w.write(0, &bytes));
+                    assert!(w.write(0, bytes));
                     assert!(w.finish(bytes.len() as u64));
                 }
                 // Partly cached.
@@ -3456,10 +3458,10 @@ fn next_spam_keeps_playing() {
         }
         let mut app = sim::App::new();
         app.prefs = TransitionPrefs { auto_mix: true, auto_mix_max_s: 12, keep_albums: false, ..prefs_off() };
-        for (id, _) in &songs {
+        for (id, _) in &wavs {
             app.analyses.insert(id.clone(), measured(id, 120.0, ms));
         }
-        let files = songs.iter().map(|(id, s)| (id.clone(), wav(s), ms)).collect();
+        let files = wavs.iter().map(|(id, b)| (id.clone(), b.clone(), ms)).collect();
         let rig = Rig::build(files, app, Settings { auto_mix: true, ..loud_eq() }, extra);
         rig.engine.play_at(0, 0);
         assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 2), "round {round}: a plays");
@@ -3481,7 +3483,7 @@ fn next_spam_keeps_playing() {
         let at = rig.engine.status().position_ms;
         assert!(rig.wait_for(1, |r| r.engine.status().position_ms >= at + 2_000), "round {round}: and the place moves on from {at} ms: {:?}", rig.engine.status());
         rig.engine.stop();
-    }
+    });
 }
 
 #[test]
@@ -3975,18 +3977,18 @@ fn analyses_mid_hold_still_mix() {
 #[test]
 fn shuffle_near_mix_keeps_audio() {
     let songs = [("a", 200.0), ("b", 900.0), ("c", 1400.0)];
-    for (when_ms, hold_ms, seed, delay_ms) in [-100, 10, 50, 90, 110, 1_500].into_iter().flat_map(|when| {
-        [0, 2_000, 10_000].into_iter().flat_map(move |hold| {
-            [1, 7].into_iter().flat_map(move |seed| [0, 150].map(move |delay| (when, hold, seed, delay)))
-        })
-    }) {
+    let base_files: Vec<(String, Vec<u8>, i64)> = songs.iter().map(|(id, hz)| (id.to_string(), wav(&common::sine(RATE, *hz, 40.0, 6_000.0)), 40_000)).collect();
+    let cases: Vec<_> = [-100, 10, 50, 90, 110, 1_500]
+        .into_iter()
+        .flat_map(|when| [0, 2_000, 10_000].into_iter().flat_map(move |hold| [1, 7].into_iter().flat_map(move |seed| [0, 150].map(move |delay| (when, hold, seed, delay)))))
+        .collect();
+    common::par_each(&cases, |&(when_ms, hold_ms, seed, delay_ms)| {
         let what = format!("shuffle {when_ms} ms from the mix, holding {hold_ms} ms, seed {seed}, notification delayed {delay_ms} ms");
         let live = Live::new(TransitionPrefs { auto_mix: true, auto_mix_max_s: 12, keep_albums: false, ..prefs_off() });
         for (id, _) in songs {
             live.0.lock().analyses.insert(id.into(), gridless(id, 40_000, if id == "a" { 30_000 } else { 0 }, 0));
         }
-        let files = songs.iter().map(|(id, hz)| (id.to_string(), wav(&common::sine(RATE, *hz, 40.0, 6_000.0)), 40_000)).collect();
-        let rig = Rig::build(files, live.clone(), Settings { auto_mix: true, ..Settings::default() }, Extra { pace: Some(5.0), hold_ms: Some(hold_ms), ..Extra::default() });
+        let rig = Rig::build(base_files.clone(), live.clone(), Settings { auto_mix: true, ..Settings::default() }, Extra { pace: Some(5.0), hold_ms: Some(hold_ms), ..Extra::default() });
         rig.engine.play_at(0, 15_000);
         assert!(rig.wait_for(30, |_| live.0.lock().log.iter().any(|l| l.contains("transition a -> b"))), "{what}");
         let plan = live.0.lock().log.iter().find(|l| l.contains("transition a -> b")).cloned().expect("planned");
@@ -4003,7 +4005,7 @@ fn shuffle_near_mix_keeps_audio() {
         let power = |hz| levels(tail, hz).iter().sum::<f64>();
         let incoming = if power(900.0) > power(1400.0) { 900.0 } else { 1400.0 };
         fades_through(&heard, heard_ms(start - 15_000 - 1_000), 200.0, incoming, dur, &what);
-    }
+    });
 }
 
 // ---- a MixRamp fade out of a song with no beat grid, left before its end ----
@@ -4018,17 +4020,29 @@ fn gridless(id: &str, ms: i64, exit_ms: i64, head_ms: i64) -> TrackAnalysis {
 fn levels(heard: &[i16], hz: f64) -> Vec<f64> {
     let w = RATE as usize / 50;
     let tau = std::f64::consts::TAU;
-    heard.chunks_exact(2 * w).map(|c| {
-        let (mut re, mut im, mut sum) = (0.0, 0.0, 0.0);
-        for (i, v) in c.iter().step_by(2).enumerate() {
+    let mut sum = 0.0;
+    let basis: Vec<(f64, f64)> = (0..w)
+        .map(|i| {
             let h = 0.5 - 0.5 * (tau * i as f64 / w as f64).cos();
             let t = tau * hz * i as f64 / RATE as f64;
             sum += h;
-            re += *v as f64 / 32768.0 * h * t.cos();
-            im += *v as f64 / 32768.0 * h * t.sin();
-        }
-        2.0 * (re * re + im * im).sqrt() / sum
-    }).collect()
+            let s = h / 32768.0;
+            (s * t.cos(), s * t.sin())
+        })
+        .collect();
+    let scale = 2.0 / sum;
+    heard
+        .chunks_exact(2 * w)
+        .map(|c| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (v, &(hc, hs)) in c.iter().step_by(2).zip(&basis) {
+                let x = *v as f64;
+                re += x * hc;
+                im += x * hs;
+            }
+            (re * re + im * im).sqrt() * scale
+        })
+        .collect()
 }
 
 /// What the card heard from sample `from` on, the outgoing song a tone at `out_hz` mixing into the
@@ -4069,7 +4083,7 @@ enum Meddle {
 /// early: the mix is never made to fit, and runs its whole length from where it was heard.
 #[test]
 fn mixes_keep_their_length() {
-    let (a, b) = (common::sine(RATE, 200.0, 40.0, 6_000.0), common::sine(RATE, 900.0, 40.0, 6_000.0));
+    let base_files = vec![("a".to_string(), wav(&common::sine(RATE, 200.0, 40.0, 6_000.0)), 40_000), ("b".to_string(), wav(&common::sine(RATE, 900.0, 40.0, 6_000.0)), 40_000)];
     let automix = |on: bool| TransitionPrefs { auto_mix: on, auto_mix_max_s: 12, keep_albums: false, ..prefs_off() };
     use Meddle::*;
     // (ms heard from the mix's start when it comes (before it: negative), what comes, what the device holds)
@@ -4091,7 +4105,7 @@ fn mixes_keep_their_length() {
         (1_500, Seek(-2_000), 0),
         (1_500, Seek(2_500), 2_000),
     ];
-    for (when_ms, meddle, hold_ms) in cases {
+    common::par_each(&cases, |&(when_ms, meddle, hold_ms)| {
         let what = format!("{meddle:?} {when_ms} ms from the mix, the device holding {hold_ms} ms");
         let live = Live::new(automix(true));
         {
@@ -4099,8 +4113,7 @@ fn mixes_keep_their_length() {
             app.analyses.insert("a".into(), gridless("a", 40_000, 30_000, 0));
             app.analyses.insert("b".into(), gridless("b", 40_000, 0, 0));
         }
-        let files = vec![("a".to_string(), wav(&a), 40_000), ("b".to_string(), wav(&b), 40_000)];
-        let rig = Rig::build(files, live.clone(), Settings { auto_mix: true, ..Settings::default() }, Extra { pace: Some(5.0), hold_ms: Some(hold_ms), ..Extra::default() });
+        let rig = Rig::build(base_files.clone(), live.clone(), Settings { auto_mix: true, ..Settings::default() }, Extra { pace: Some(5.0), hold_ms: Some(hold_ms), ..Extra::default() });
         rig.engine.play_at(0, 15_000);
         assert!(rig.wait_for(30, |_| live.0.lock().log.iter().any(|l| l.contains("transition a -> b"))), "{what}: {:?}", live.0.lock().log);
         let plan = live.0.lock().log.iter().find(|l| l.contains("transition a -> b")).cloned().expect("planned");
@@ -4137,10 +4150,10 @@ fn mixes_keep_their_length() {
             assert_eq!(rig.heard.lock().len(), heard_ms(start - 15_000 + 40_000), "{what}: a to the mix, then the whole of b, nothing skipped");
         }
         if mixed < dur || from >= rig.heard.lock().len() {
-            continue;
+            return;
         }
         fades_through(&rig.heard.lock(), from, 200.0, 900.0, mixed, &what);
-    }
+    });
 }
 
 /// What happens while a MixRamp fade is under way ([`mixramp_fades_out_after_seek`]), so many ms after
@@ -4162,8 +4175,9 @@ enum Meanwhile {
 /// the mix as the incoming one fades in.
 #[test]
 fn mixramp_fades_out_after_seek() {
-    let x = common::sine(RATE, 3_000.0, 12.0, 6_000.0);
-    let (a, b) = (common::sine(48_000, 200.0, 40.0, 6_000.0), common::sine(48_000, 900.0, 40.0, 6_000.0));
+    let x_wav = wav(&common::sine(RATE, 3_000.0, 12.0, 6_000.0));
+    let a = common::sine(48_000, 200.0, 40.0, 6_000.0);
+    let b_wav = wav_at(&common::sine(48_000, 900.0, 40.0, 6_000.0), 48_000);
     let gentler = || {
         let bands = vec![nori_player::dsp::Band { kind: nori_player::types::EqKind::Peaking, freq: 1000.0, gain_db: 3.0, q: 1.0, channel: 0 }];
         Settings { auto_mix: true, sound: nori_engine::Sound { bands, ..Default::default() }, ..Settings::default() }
@@ -4187,16 +4201,16 @@ fn mixramp_fades_out_after_seek() {
         (8_600, 6_600, 0, 40_000, Shallow(3_000)),
         (8_600, 6_600, 1_500, 40_000, Shallow(9_000)),
     ];
-    for (head_ms, before_ms, hold_ms, end_ms, meanwhile) in cases {
+    common::par_each(&cases, |&(head_ms, before_ms, hold_ms, end_ms, meanwhile)| {
         let what = format!("head {head_ms} ms, seek {before_ms} ms before the mix, the device holding {hold_ms} ms, the music to {end_ms} ms, {meanwhile:?}");
-        let a = &a[..end_ms as usize * 48 * 2];
         let live = Live::new(TransitionPrefs { auto_mix: true, auto_mix_max_s: 12, keep_albums: false, ..prefs_off() });
         {
             let mut app = live.0.lock();
             app.analyses.insert("a".into(), gridless("a", 40_000, 30_000, 0));
             app.analyses.insert("b".into(), gridless("b", 40_000, 0, head_ms));
         }
-        let files = vec![("x".to_string(), wav(&x), 12_000), ("a".to_string(), wav_at(a, 48_000), 40_000), ("b".to_string(), wav_at(&b, 48_000), 40_000)];
+        let a = wav_at(&a[..end_ms as usize * 48 * 2], 48_000);
+        let files = vec![("x".to_string(), x_wav.clone(), 12_000), ("a".to_string(), a, 40_000), ("b".to_string(), b_wav.clone(), 40_000)];
         let rig = Rig::build(files, live.clone(), Settings { auto_mix: true, ..loud_eq() }, Extra { pace: Some(5.0), hold_ms: Some(hold_ms), ..Extra::default() });
         rig.engine.play_at(0, 0);
         assert!(rig.wait_for(30, |r| r.engine.status().index == Some(1) && r.engine.status().position_ms > 3_000), "{what}: {:?}", live.0.lock().log);
@@ -4231,7 +4245,7 @@ fn mixramp_fades_out_after_seek() {
         assert!(log.iter().any(|l| l.contains("mixing: the next track arrived")), "{what}: {log:?}");
         let mixed_ms = if matches!(meanwhile, Analysis(_)) { 5_000 } else { (start + dur).min(end_ms) - start.max(start - before_ms + 500) };
         fades_through(&rig.heard.lock(), from, 200.0, 900.0, mixed_ms, &what);
-    }
+    });
 }
 
 /// A seek near the end, as Android sends it (a jump, with or without a dip): into the music before an

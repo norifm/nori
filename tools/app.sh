@@ -9,29 +9,32 @@ set -uo pipefail
 # The one emulator, unless told otherwise: a second device attached must never be driven by accident.
 export ANDROID_SERIAL=${ANDROID_SERIAL:-emulator-5554}
 pkg=${NORI_PKG:-dev.nori.music}
+sh_quote() {
+  printf "'%s'" "${1//\'/\'\\\'\'}"
+}
 send() {
-  local request cmdline
-  request=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
-  cmdline=$(python3 - "$pkg" "$request" "$@" <<'PYTHON'
-import shlex
-import sys
-pkg, request, *args = sys.argv[1:]
-command = ['am', 'broadcast', '-n', f'{pkg}/dev.nori.music.app.TestBridge',
-           '-a', 'dev.nori.music.TEST', '--es', 'request', request]
-for key, value in zip(('cmd', 'arg', 'value'), args):
-    command.extend(['--es', key, value])
-print(shlex.join(command))
-PYTHON
-  )
+  local request cmdline keys=(cmd arg value) i=0
+  if [ -r /proc/sys/kernel/random/uuid ]; then
+    read -r request < /proc/sys/kernel/random/uuid
+    request=${request//-/}
+  else
+    request=$(printf '%04x%04x%04x%04x%04x' $$ $RANDOM $RANDOM $RANDOM $RANDOM)
+  fi
+  cmdline="am broadcast -n $(sh_quote "$pkg/dev.nori.music.app.TestBridge") -a dev.nori.music.TEST --es request $(sh_quote "$request")"
+  for val in "$@"; do
+    [ "$i" -lt 3 ] || break
+    cmdline+=" --es ${keys[$i]} $(sh_quote "$val")"
+    i=$((i + 1))
+  done
   # Not from stdin: adb shell would read it, eating the lines a caller's while-read loop has left.
   adb shell "$cmdline" </dev/null >/dev/null 2>&1 || return 1
-  for _ in $(seq 20); do
+  for _ in $(seq 100); do
     local reply
     reply=$(adb logcat -d -s noritest:I | sed -n "s/^.*noritest: $request //p" | head -1)
     if [ -n "$reply" ]; then
       printf '%s\n' "$reply"; return 0
     fi
-    sleep 0.25
+    sleep 0.05
   done
   echo "no answer (is a debug build running?)" >&2; return 1
 }

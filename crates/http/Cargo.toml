@@ -3,10 +3,15 @@ name = "nori-http"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 description = "nori's HTTP for the desktop: the core's Transport and the engine's ByteSource over one ureq agent"
 
 [lib]
 name = "nori_http"
+
+[[test]]
+name = "http"
+path = "tests/main.rs"
 
 [features]
 # `Http::unhurried`: no wait of its own to connect or for an answer, for tests over real sockets.

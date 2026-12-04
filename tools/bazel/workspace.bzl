@@ -104,7 +104,7 @@ def workspace_crate(spec):
             rustc_env_files = [":cargo_env"],
             rustc_flags = ["-Copt-level=2", "-Cdebug-assertions=yes", "-Coverflow-checks=yes"],
             compile_data = data,
-            data = ["//:test_data"] + (["//:workspace_sources"] if spec["name"] == "nori-testdir" and target["name"] == "registered" else []),
+            data = ["//:test_data"] + (["//:workspace_sources"] if spec["name"] == "nori-testdir" and target["name"] == "testdir" else []),
             aliases = spec["aliases"],
             deps = _registry(spec, ["normal", "dev"]) + _local(spec, ["normal", "dev"]) + ([":" + library] if library else []),
             proc_macro_deps = _registry(spec, ["normal", "dev"], True) + _local(spec, ["normal", "dev"], True),

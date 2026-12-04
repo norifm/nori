@@ -6,7 +6,6 @@ use crate::common;
 
 use std::io::Cursor;
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -79,16 +78,12 @@ fn decoded(d: &mut Demuxed, mut more: impl FnMut() -> bool) -> Vec<u8> {
     out
 }
 
-fn encode(dir: &Path, name: &str, secs: u32, codec: &[&str]) -> Vec<u8> {
-    let out = dir.join(name);
-    let ok = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", &format!("sine=frequency=440:sample_rate=48000:duration={secs}"), "-ac", "2"])
-        .args(codec)
-        .arg(&out)
-        .status()
-        .is_ok_and(|s| s.success());
-    assert!(ok, "ffmpeg made {name}");
-    std::fs::read(out).unwrap()
+fn encode(_dir: &Path, name: &str, secs: u32, codec: &[&str]) -> Vec<u8> {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("");
+    let input = format!("sine=frequency=440:sample_rate=48000:duration={secs}");
+    let mut args = vec!["-f", "lavfi", "-i", &input, "-ac", "2"];
+    args.extend_from_slice(codec);
+    common::ffmpeg_cached(ext, &[], None, &args).unwrap_or_else(|| panic!("ffmpeg made {name}"))
 }
 
 /// A loader of `song` (as `hint`) at `from_ms`, its bytes pushed `chunk` at a time; what it decodes

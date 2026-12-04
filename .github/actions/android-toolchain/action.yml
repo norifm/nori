@@ -1,5 +1,9 @@
 name: Android toolchain
 description: JDK, the Android SDK and NDK, Gradle, and Rust for the Android targets with cargo-ndk.
+inputs:
+  targets:
+    description: Rust Android targets to install
+    default: aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 runs:
   using: composite
   steps:
@@ -12,11 +16,15 @@ runs:
         packages: platform-tools
         log-accepted-android-sdk-licenses: false
     - uses: gradle/actions/setup-gradle@v6
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-ndk@4.1.2
     - shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
       run: |
         sdkmanager 'ndk;28.2.13676358'
         echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
         rustup update stable --no-self-update
         rustup default stable
-        rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-        cargo install --locked cargo-ndk --version 4.1.2
+        rustup target add $TARGETS

@@ -6,6 +6,8 @@ use nori_player::sim::{prefs_off, Audio, Player, Track};
 use nori_player::transitions::TransitionPrefs;
 use nori_player::types::TrackAnalysis;
 
+use crate::common::par_each;
+
 /// Thirty-two seconds of drums at `bpm` (a song needs thirty to be kept as measured), in stereo.
 fn song(id: &str, bpm: f64) -> Track {
     let mut s = Synth::new(bpm);
@@ -217,8 +219,9 @@ fn page_changes_once_per_song() {
 
 #[test]
 fn shuffle_keeps_the_audible_mix() {
+    let tracks = vec![song("a", 120.0), song("b", 123.0), song("c", 118.0), song("d", 121.0)];
     let make = |deep, seed, shuffling| {
-        let mut p = Player::with_prefs(vec![song("a", 120.0), song("b", 123.0), song("c", 118.0), song("d", 121.0)], automix());
+        let mut p = Player::with_prefs(tracks.clone(), automix());
         p.sink.deep = deep;
         for (id, bpm) in [("a", 120.0), ("b", 123.0), ("c", 118.0), ("d", 121.0)] {
             p.app.analyses.insert(id.into(), measured(id, bpm));
@@ -231,29 +234,33 @@ fn shuffle_keeps_the_audible_mix() {
         p.run_for(500);
         p
     };
-    for deep in [false, true] {
-        for (seed, delay_ms, shuffling) in (0..8).flat_map(|seed| [false, true].into_iter().flat_map(move |on| [0, 50, 500].map(move |delay| (seed, delay, on)))) {
-            let mut reference = make(deep, seed, shuffling);
+    let groups: Vec<_> = [false, true].into_iter().flat_map(|deep| (0..8).flat_map(move |seed| [false, true].map(move |on| (deep, seed, on)))).collect();
+    par_each(&groups, |&(deep, seed, shuffling)| {
+        let mut reference = make(deep, seed, shuffling);
+        assert!(reference.run_until(32_000, |p| !p.mixing()), "the original mix finishes");
+        let want_id = reference.current_id();
+        let want_samples = reference.sink.heard_samples();
+        let want_ms = reference.now_ms;
+        for delay_ms in [0, 50, 500] {
             let mut shuffled = make(deep, seed, shuffling);
             shuffled.queue.live.set_shuffle(!shuffling, seed);
             shuffled.run_for(delay_ms);
             shuffled.queue_changed();
             shuffled.replan_ending();
-            assert!(reference.run_until(32_000, |p| !p.mixing()), "the original mix finishes");
-            let elapsed = reference.now_ms - shuffled.now_ms;
-            shuffled.run_for(elapsed);
-            assert_eq!(shuffled.current_id(), reference.current_id(), "the incoming song survives shuffle: deep={deep}, seed={seed}, delay={delay_ms}, initially shuffled={shuffling}");
-            assert!(shuffled.sink.heard_samples() == reference.sink.heard_samples(), "shuffle preserves the audible mix: deep={deep}, seed={seed}, delay={delay_ms}, initially shuffled={shuffling}");
+            shuffled.run_for(want_ms - shuffled.now_ms);
+            assert_eq!(shuffled.current_id(), want_id, "the incoming song survives shuffle: deep={deep}, seed={seed}, delay={delay_ms}, initially shuffled={shuffling}");
+            assert!(shuffled.sink.heard_samples() == want_samples, "shuffle preserves the audible mix: deep={deep}, seed={seed}, delay={delay_ms}, initially shuffled={shuffling}");
             assert!(shuffled.sink.gaps.is_empty());
             assert_eq!(shuffled.sink.timestamp_jumps, 0);
         }
-    }
+    });
 }
 
 #[test]
 fn shuffle_between_turns_keeps_the_mix() {
+    let tracks = vec![song("a", 120.0), song("b", 123.0), song("c", 118.0), song("d", 121.0)];
     let make = |index| {
-        let mut p = Player::with_prefs(vec![song("a", 120.0), song("b", 123.0), song("c", 118.0), song("d", 121.0)], automix());
+        let mut p = Player::with_prefs(tracks.clone(), automix());
         p.sink.deep = true;
         for (id, bpm) in [("a", 120.0), ("b", 123.0), ("c", 118.0), ("d", 121.0)] {
             p.app.analyses.insert(id.into(), measured(id, bpm));
@@ -261,11 +268,19 @@ fn shuffle_between_turns_keeps_the_mix() {
         p.play_from(index);
         p
     };
-    for (index, lag_ms, seed) in (0..3).flat_map(|index| [100, 1000, 5000].into_iter().flat_map(move |lag| (0..4).map(move |seed| (index, lag, seed)))) {
-        let mut reference = make(index);
-        assert!(reference.run_until(40_000, |p| p.mixing()));
-        let start = reference.now_ms;
-        reference.run_for(100);
+    let refs: Vec<_> = (0..3)
+        .map(|index| {
+            let mut reference = make(index);
+            assert!(reference.run_until(40_000, |p| p.mixing()));
+            let start = reference.now_ms;
+            reference.run_for(100);
+            assert!(reference.run_until(32_000, |p| !p.mixing()));
+            (start, reference.now_ms, reference.current_id(), reference.sink.heard_samples())
+        })
+        .collect();
+    let cases: Vec<_> = (0..3).flat_map(|index| [100, 1000, 5000].into_iter().flat_map(move |lag| (0..4).map(move |seed| (index, lag, seed)))).collect();
+    par_each(&cases, |&(index, lag_ms, seed)| {
+        let (start, want_ms, ref want_id, ref want_samples) = refs[index];
         let mut shuffled = make(index);
         shuffled.run_for(start - lag_ms - shuffled.now_ms);
         assert!(!shuffled.mixing(), "first mix at {start}, shuffled at {}", shuffled.now_ms);
@@ -275,11 +290,10 @@ fn shuffle_between_turns_keeps_the_mix() {
         shuffled.queue_changed();
         shuffled.replan_ending();
         assert!(shuffled.mixing(), "a command sees the mix already audible on the output clock");
-        assert!(reference.run_until(32_000, |p| !p.mixing()));
-        shuffled.run_for(reference.now_ms - shuffled.now_ms);
-        assert_eq!(shuffled.current_id(), reference.current_id(), "seed {seed}: the audible incoming song survives");
-        assert!(shuffled.sink.heard_samples() == reference.sink.heard_samples(), "seed {seed}: a command before the next render turn preserves every sample");
+        shuffled.run_for(want_ms - shuffled.now_ms);
+        assert_eq!(shuffled.current_id(), *want_id, "seed {seed}: the audible incoming song survives");
+        assert!(shuffled.sink.heard_samples() == *want_samples, "seed {seed}: a command before the next render turn preserves every sample");
         assert!(shuffled.sink.gaps.is_empty());
         assert_eq!(shuffled.sink.timestamp_jumps, 0);
-    }
+    });
 }

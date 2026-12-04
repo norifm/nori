@@ -10,6 +10,7 @@ permissions:
 env:
   RUSTC_WRAPPER: ''
   CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
 jobs:
   debug:
     runs-on: ubuntu-24.04
@@ -21,13 +22,19 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           packages: ffmpeg
+      - uses: ./.github/actions/android-toolchain
+        with:
+          targets: x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-debug
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - uses: ./.github/actions/android-toolchain
+          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
       - run: tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64
       - run: sudo chmod a+rw /dev/kvm
+      - uses: actions/cache@v4
+        with:
+          path: .dev/music
+          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           NORI_E2E_SERVER: local

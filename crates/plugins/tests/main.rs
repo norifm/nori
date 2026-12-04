@@ -1,0 +1,13 @@
+//! nori-plugins' integration tests as one binary; `cargo test -p nori-plugins --test plugins <name>` picks any test.
+
+mod common;
+
+mod api;
+mod devices;
+mod lan;
+mod lyrics;
+mod notification;
+mod preparation;
+mod repos;
+mod scrobbler;
+mod session;

@@ -3,10 +3,15 @@ name = "nori-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 description = "What the terminal, desktop and iOS clients share around an open session: queue saves, a collection's songs, the offline index, cover colours, the output volume in dB"
 
 [lib]
 name = "nori_host"
+
+[[test]]
+name = "host"
+path = "tests/main.rs"
 
 [features]
 default = ["desktop"]

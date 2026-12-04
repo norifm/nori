@@ -322,11 +322,9 @@ fn no_level_step() {
 
 /// The loudness match's own curve for `kind`, dB per 100 ms of the mix: the incoming song alone (the
 /// outgoing one silent), with the match on (ReplayGain off) against the same with it off.
-fn trim_curve(kind: &Kind) -> (Vec<f64>, Run) {
-    let b = steady(SONG_S, 52, 0.2);
-    let quiet = silence(SONG_S);
-    let matched = run(kind, &quiet, &b, &[], false);
-    let plain = run(kind, &quiet, &b, &[], true);
+fn trim_curve(kind: &Kind, quiet: &[i16], b: &[i16]) -> (Vec<f64>, Run) {
+    let matched = run(kind, quiet, b, &[], false);
+    let plain = run(kind, quiet, b, &[], true);
     assert_eq!(matched.mix, plain.mix, "{}: {} against {}", kind.name, matched.line, plain.line);
     let (s, n) = matched.mix;
     let (lm, lp) = (levels(&left(&matched.out), s, s + n + frames(3.0)), levels(&left(&plain.out), s, s + n + frames(3.0)));
@@ -335,21 +333,24 @@ fn trim_curve(kind: &Kind) -> (Vec<f64>, Run) {
 }
 
 /// The incoming song measured louder or quieter than the song before it, by 6 dB (the most that keeps
-/// the mix long) and by 9 (the most the match turns, over a mix a loudness gap has shortened): one test
-/// each, so the four run side by side.
-/// Into songs 6 and 9 dB quieter and louder.
+/// the mix long) and by 9 (the most the match turns, over a mix a loudness gap has shortened).
 #[test]
 fn loudness_match_releases_gently() {
-    for (la, lb) in [(-8.0, -14.0), (-14.0, -8.0), (-5.0, -14.0), (-14.0, -5.0)] {
-        loudness_match_lets_go_gently(la, lb);
-    }
+    let b = steady(SONG_S, 52, 0.2);
+    let quiet = silence(SONG_S);
+    std::thread::scope(|s| {
+        for (la, lb) in [(-8.0, -14.0), (-14.0, -8.0), (-5.0, -14.0), (-14.0, -5.0)] {
+            let (quiet, b) = (&quiet, &b);
+            s.spawn(move || loudness_match_lets_go_gently(la, lb, quiet, b));
+        }
+    });
 }
 
-fn loudness_match_lets_go_gently(la: f32, lb: f32) {
+fn loudness_match_lets_go_gently(la: f32, lb: f32, quiet: &[i16], b: &[i16]) {
     let mut bad = Vec::new();
     {
         for kind in kinds(la, lb).into_iter().skip(1) {
-            let (curve, r) = trim_curve(&kind);
+            let (curve, r) = trim_curve(&kind, quiet, b);
             let known: Vec<(usize, f64)> = curve.iter().cloned().enumerate().filter(|(_, v)| v.is_finite()).collect();
             let last = known.last().map_or(0.0, |v| v.1);
             let step = known.windows(2).filter(|w| w[1].0 == w[0].0 + 1).map(|w| (w[1].1 - w[0].1).abs()).fold(0.0, f64::max);

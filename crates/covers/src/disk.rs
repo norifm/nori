@@ -298,37 +298,61 @@ mod tests {
     #[test]
     fn concurrent_ops_keep_index_synced() {
         let d = dir("race");
-        let c = std::sync::Arc::new(DiskCache::open(d.path(), 60).unwrap());
+        let c = DiskCache::open(d.path(), 60).unwrap();
         let keys: Vec<Key> = (0..3).map(|i| key(&i.to_string())).collect();
-        // Many short rounds: a later put of the same key would mask a race in one long run.
-        for round in 0..300 {
-            let go = std::sync::Arc::new(std::sync::Barrier::new(4));
-            let threads: Vec<_> = (0..4)
+        // Many short rounds: a later put of the same key would mask a race in one long run. Four threads
+        // serve every round; each waits for its next round on a channel, so a failure on either side ends
+        // the other instead of leaving it waiting.
+        std::thread::scope(|s| {
+            let workers: Vec<_> = (0..4usize)
                 .map(|t| {
-                    let (c, keys, go) = (c.clone(), keys.clone(), go.clone());
-                    std::thread::spawn(move || {
+                    let (go, rounds) = std::sync::mpsc::channel::<usize>();
+                    let (finished, done) = std::sync::mpsc::channel::<Result<(), String>>();
+                    let (c, keys) = (&c, &keys);
+                    s.spawn(move || {
+                        let payload = vec![t as u8; 10 + t * 10];
                         let mut buf = Vec::new();
-                        go.wait();
-                        for i in 0..40usize {
-                            let key = keys[(i * 7 + t + round) % keys.len()];
-                            match (i + t) % 5 {
-                                0..=2 => c.put(key, &vec![t as u8; 10 + t * 10]).unwrap(),
-                                3 => {
-                                    c.read(key, &mut buf);
+                        while let Ok(round) = rounds.recv() {
+                            let mut result = Ok(());
+                            for i in 0..40usize {
+                                let key = keys[(i * 7 + t + round) % keys.len()];
+                                match (i + t) % 5 {
+                                    0..=2 => {
+                                        if let Err(e) = c.put(key, &payload) {
+                                            result = Err(format!("put: {e}"));
+                                            break;
+                                        }
+                                    }
+                                    3 => {
+                                        c.read(key, &mut buf);
+                                    }
+                                    _ => c.remove(key),
                                 }
-                                _ => c.remove(key),
+                            }
+                            if finished.send(result).is_err() {
+                                break;
                             }
                         }
-                    })
+                    });
+                    (go, done)
                 })
                 .collect();
-            for t in threads {
-                t.join().unwrap();
+            for round in 0..300 {
+                for (go, _) in &workers {
+                    go.send(round).unwrap();
+                }
+                for (t, (_, done)) in workers.iter().enumerate() {
+                    match done.recv() {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => panic!("round {round}, thread {t}: {e}"),
+                        Err(_) => panic!("round {round}: thread {t} stopped"),
+                    }
+                }
+                if let Err(e) = agree(&c) {
+                    panic!("round {round}: {e}");
+                }
             }
-            if let Err(e) = agree(&c) {
-                panic!("round {round}: {e}");
-            }
-        }
+        });
     }
 
 }
