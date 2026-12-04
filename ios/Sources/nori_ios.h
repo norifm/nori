@@ -480,7 +480,7 @@ int32_t nori_ios_setup_answer(uint32_t step, uint32_t answer);
 
 /// The first run's welcome (`WelcomeFlow`), held as a handle: new, freed, an event taken (NORI_WELCOME_*;
 /// `kind` the kind toggled or added) answering NORI_WELCOME_NOTHING or NORI_WELCOME_QUESTIONS, and its
-/// state as JSON {picked: [kind], one} to free, `one` the kind whose form shows now or null. A NULL handle (new failed) is none.
+/// state as JSON {picked: [kind], one} to free, `one` the kind whose form shows now or null.
 typedef struct NoriWelcome NoriWelcome;
 #define NORI_WELCOME_TOGGLED 0
 #define NORI_WELCOME_CONTINUE 1
