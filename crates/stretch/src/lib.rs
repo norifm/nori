@@ -211,18 +211,16 @@ impl Stretch {
         let interval = self.stft.interval();
         let mut copied = 0;
 
-        let mut acc = [0.0f32; 8];
-        let (chunks, rem) = input[..in_frames * ch].as_chunks::<8>();
-        for c in chunks {
-            for k in 0..8 {
-                acc[k] += c[k] * c[k];
-            }
-        }
-        let mut total_energy = (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
-        for &s in rem {
-            total_energy += s * s;
-        }
-        if total_energy < NOISE_FLOOR {
+        // The energy summed channel after channel, as the original does; the sum only grows (or turns NaN),
+        // so it is sound the moment it reaches the floor.
+        let mut energy = 0f32;
+        let silent = (0..ch).all(|c| {
+            input[..in_frames * ch].iter().skip(c).step_by(ch).all(|s| {
+                energy += s * s;
+                energy < NOISE_FLOOR
+            })
+        });
+        if silent {
             if self.silence_counter >= 2 * self.stft.block_samples() {
                 if self.silence_first {
                     self.silence_first = false;
@@ -564,3 +562,32 @@ impl Stretch {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Silence is a block whose energy, summed channel after channel, is under the floor: 16 samples of
+    /// 7.9e-9 just reach it, so after enough silence to skip the vocoder they still go through it.
+    #[test]
+    fn silence_is_summed_channel_after_channel() {
+        let mut s = Stretch::preset_cheaper(2, 48_000.0);
+        let silence = vec![0f32; 9600 * 2];
+        let mut out = vec![0f32; silence.len()];
+        s.process(&silence, &mut out);
+        let x = [f32::from_bits(0x3207_d19c); 16];
+        let mut y = [0f32; 16];
+        s.process(&x, &mut y);
+        assert!(y != x, "through the vocoder, not copied: {y:?}");
+        // Just under the floor it is silence, copied through; a half frame left over is not counted.
+        let mut x = [f32::from_bits(0x3207_d19c).next_down(); 17];
+        x[16] = 0.5;
+        let mut s = Stretch::preset_cheaper(2, 48_000.0);
+        s.process(&silence, &mut out);
+        s.process(&x, &mut y);
+        assert_eq!(y, x[..16]);
+        // Nor is a half frame alone.
+        s.process(&[0.5], &mut y);
+        assert_eq!(y, [0.0; 16]);
+    }
+}
