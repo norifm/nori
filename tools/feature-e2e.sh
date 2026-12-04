@@ -775,7 +775,7 @@ if want media-card; then section "one card for nori in the system's media contro
   session_playing() { adb shell dumpsys media_session | grep -A25 "package=$pkg" | grep -q 'state=PlaybackState {state=PLAYING'; }
   wait_until 15 session_playing
   resumed_at=$(session_position)
-  at_saved_place() { [ "$(session_title)" = "$killed_on" ] && [ "${resumed_at:-0}" -ge $(( ${killed_at:-1} - 1000 )) ] && [ "${resumed_at:-0}" -le $(( ${killed_at:-1} + 5000 )) ]; }
+  at_saved_place() { [ -n "$killed_at" ] && [ -n "$resumed_at" ] && [ "$(session_title)" = "$killed_on" ] && [ "$resumed_at" -ge $(( killed_at - 1000 )) ] && [ "$resumed_at" -le $(( killed_at + 5000 )) ]; }
   check "from $killed_on at ${killed_at}ms, where it was (${resumed_at}ms)" at_saved_place
   check "play on the resume card sounds, the app in the background" sounds 20
   adb shell cmd statusbar collapse

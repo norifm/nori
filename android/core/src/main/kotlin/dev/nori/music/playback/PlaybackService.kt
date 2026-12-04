@@ -257,6 +257,12 @@ class PlaybackService : MediaLibraryService() {
         // paused, its notification with it (onUpdateNotificationAsync); the place is saved in case the process
         // goes meanwhile.
         player.onLongPause = { persistQueue(push = false) }
+        // Whether a paused guest's card keeps the foreground changes with no media3 state change of its own. The
+        // sound it heard was the host's: watching now, nothing played here keeps the service ([closable]).
+        player.onFollowingChanged = {
+            if (!player.following) sounded = false
+            triggerNotificationUpdate()
+        }
         player.addListener(listener)
         nori.widgets.onPlaced = ::announce
 
@@ -364,11 +370,12 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * This phone's own music, paused or ended after it played here: its card carries Close, and it keeps the
-     * service in the foreground. A queue only prepared (a car's, restored) has not played.
+     * This phone's own music, paused or ended after it played here or while it listens along to a jam (the
+     * host's Play must find the player): its card carries Close, and it keeps the service in the foreground.
+     * A queue only prepared (a car's, restored) has not played.
      */
     private fun closable(): Boolean =
-        shown === controls && sounded && player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE && (!player.playWhenReady || player.playbackState == Player.STATE_ENDED)
+        shown === controls && (sounded || player.following) && player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE && (!player.playWhenReady || player.playbackState == Player.STATE_ENDED)
 
     /** The place is saved and the session stops: idle, it shows no card (setShowNotificationForIdlePlayer), and media3 takes the service out of the foreground. */
     private fun close() {
@@ -440,7 +447,7 @@ class PlaybackService : MediaLibraryService() {
      * This phone's music paused or ended ([closable]) keeps the service in the foreground with its card,
      * however long it waits: out of it, Android stops the service a minute later (app idle), and the session,
      * its card and the lock screen's controls go with it. The card's Close, or Hide where the system has
-     * it, stops the session. Only a service already in the foreground is kept there: a first start from the
+     * it, stops the session. Only a service already in the foreground is kept there, or a jam guest's (it joins in sight): a first start from the
      * background, which Android 12+ may refuse, is media3's to decide, as is another device's or a cast's
      * card (SystemUI hides those without telling the session). [startInForegroundRequired] is media3's own
      * word ([engaged]).
@@ -455,7 +462,7 @@ class PlaybackService : MediaLibraryService() {
         engaged = startInForegroundRequired
         nori.remotes.notified(engaged)
         showRoute()
-        return super.onUpdateNotificationAsync(session, startInForegroundRequired || (closable() && inForeground()))
+        return super.onUpdateNotificationAsync(session, startInForegroundRequired || (closable() && (player.following || inForeground())))
     }
 
     private fun inForeground() = Build.VERSION.SDK_INT < 29 || foregroundServiceType != android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE

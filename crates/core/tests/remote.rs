@@ -1556,6 +1556,24 @@ fn a_device_that_stopped_polling_stays_unlisted_until_woken() {
     relay.close();
 }
 
+/// A jam host paused out of sight past the long pause polls for its jam only, off the account's list:
+/// back on screen it is listed at once, not once its held poll ends.
+#[test]
+fn an_idle_jam_host_back_on_screen_is_listed_at_once() {
+    let relay = Relay::new();
+    let phone = gone_idle(&relay);
+    opened(&phone);
+    let id = phone.remote.id();
+    let listed = || relay.hub.lock().rooms.get("u:ann").is_some_and(|r| r.members.iter().any(|m| m.id == id && m.state.is_some()));
+    relay.sim.pass(Duration::from_millis(IDLE_RELEASE_MS as u64 + 2 * u64::from(HOLD_MS)));
+    assert!(!listed(), "listed while idle");
+    assert!(relay.parked(&id), "polls for its jam");
+    phone.remote.clone().sight(Sight::Screen);
+    relay.sim.pass(Duration::from_secs(1));
+    assert!(listed(), "not listed until its held poll ended");
+    relay.close();
+}
+
 /// The leave said as a device stopped polling reaches the relay late, after the device woke: it stays
 /// listed. A Play sent as it stopped is played once it woke, and once only.
 #[test]

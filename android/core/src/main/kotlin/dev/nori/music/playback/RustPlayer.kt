@@ -300,6 +300,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     var onBridge: (() -> Boolean)? = null
     /** Paused a long while (nori-engine's `Event::LongPause`): the engine let its output go, and opens it again on play. */
     var onLongPause: (() -> Unit)? = null
+    /** Listening along to a jam began or ended ([following]), after the player's state took it in. */
+    var onFollowingChanged: (() -> Unit)? = null
     /**
      * How the engine follows a jam's host (nori-engine's `Event::Following`), null while it does not. While
      * it follows, wanting to play is the engine's word: the host pausing pauses here too, as a remote change.
@@ -722,6 +724,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     private val drain = Runnable {
         var remoteChanged = false
         var longPause = false
+        val wasFollowing = following
         while (true) {
             val e = RustPlayerJni.event(h)
             if (e < 0) break
@@ -756,6 +759,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         if (remoteChanged) onRemoteStateChanged?.invoke()
         // In the drain, which a release cancels: never after the player was let go.
         if (longPause) onLongPause?.invoke()
+        if (following != wasFollowing) onFollowingChanged?.invoke()
     }
 
     private fun onState(state: EngineState) {
