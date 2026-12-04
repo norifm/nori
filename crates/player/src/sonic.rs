@@ -8,13 +8,53 @@ const AMDF_FREQUENCY: i32 = 4000;
 const MINIMUM_SPEEDUP_RATE: f32 = 1.00001;
 const MINIMUM_SLOWDOWN_RATE: f32 = 0.99999;
 
+/// Exact truncating signed division by a loop-invariant positive divisor `d` for `|num| <= 32768 * d`.
+#[derive(Clone, Copy)]
+struct FastDiv {
+    d: i64,
+    /// `ceil(2^64 / d)` for `2 <= d <= 20_000_000`, 0 otherwise (falls back to `/`).
+    inv: u64,
+}
+
+impl FastDiv {
+    #[inline]
+    fn new(d: i64) -> Self {
+        let inv = if (2..=20_000_000).contains(&d) {
+            (1u128 << 64).div_ceil(d as u128) as u64
+        } else {
+            0
+        };
+        FastDiv { d, inv }
+    }
+
+    #[inline(always)]
+    fn div(self, num: i64) -> i64 {
+        if self.inv != 0 {
+            let q = ((num.unsigned_abs() as u128 * self.inv as u128) >> 64) as i64;
+            if num < 0 { -q } else { q }
+        } else {
+            num / self.d
+        }
+    }
+}
+
+/// Fractional rate-conversion cursor and ratio for [`Sample::interpolate_frames`].
+pub struct RateCursor {
+    old_pos: i64,
+    new_pos: i64,
+    old_rate: i64,
+    new_rate: i64,
+}
+
 /// Per-format arithmetic, as in media3's two implementations.
 pub trait Sample: Copy + Default + Send + 'static {
     fn overlap_add(frame_count: usize, ch: usize, out: &mut [Self], out_pos: usize, input: &[Self], down: usize, up: usize);
-    fn interpolate(input: &[Self], pos: usize, ch: usize, old_rate_pos: i64, new_rate_pos: i64, old_rate: i64, new_rate: i64) -> Self;
+    fn interpolate_frames(pitch_buf: &[Self], steps: usize, ch: usize, out: &mut [Self], out_frames: &mut usize, rate: &mut RateCursor);
     /// Returns (period, min_diff, max_diff) as media3 stores them.
     fn find_period(samples: &[Self], pos_frames: usize, ch: usize, min_period: i32, max_period: i32) -> (i32, f64, f64);
     fn down_sample(input: &[Self], pos_frames: usize, skip: usize, frame_count: usize, ch: usize, out: &mut [Self]);
+    fn decode_le(bytes: &[u8], dst: &mut [Self]);
+    fn encode_le(src: &[Self], out: &mut Vec<u8>);
 }
 
 /// Frames `from..from + count` of `out`, one slice each.
@@ -29,24 +69,79 @@ fn periods<T>(samples: &[T], p: usize, period: usize) -> (&[T], &[T]) {
 
 impl Sample for i16 {
     fn overlap_add(frame_count: usize, ch: usize, out: &mut [i16], out_pos: usize, input: &[i16], down: usize, up: usize) {
-        let n = frame_count as i32;
+        if frame_count == 0 {
+            return;
+        }
+        let n = frame_count as i64;
+        let div = FastDiv::new(n);
+        if ch == 2 {
+            let out_p = out[out_pos * 2..(out_pos + frame_count) * 2].as_chunks_mut::<2>().0;
+            let down_p = input[down * 2..].as_chunks::<2>().0;
+            let up_p = input[up * 2..].as_chunks::<2>().0;
+            for (t, ((o, &d), &u)) in out_p.iter_mut().zip(down_p).zip(up_p).enumerate() {
+                let t = t as i64;
+                let w = n - t;
+                o[0] = div.div(d[0] as i64 * w + u[0] as i64 * t) as i16;
+                o[1] = div.div(d[1] as i64 * w + u[1] as i64 * t) as i16;
+            }
+            return;
+        }
         for (t, ((o, d), u)) in frames(out, out_pos, frame_count, ch).zip(input[down * ch..].chunks_exact(ch)).zip(input[up * ch..].chunks_exact(ch)).enumerate() {
-            let t = t as i32;
+            let t = t as i64;
+            let w = n - t;
             for ((o, &d), &u) in o.iter_mut().zip(d).zip(u) {
-                *o = ((d as i32 * (n - t) + u as i32 * t) / n) as i16;
+                *o = div.div(d as i64 * w + u as i64 * t) as i16;
             }
         }
     }
 
-    fn interpolate(input: &[i16], pos: usize, ch: usize, old_rate_pos: i64, new_rate_pos: i64, old_rate: i64, new_rate: i64) -> i16 {
-        let left = input[pos] as i64;
-        let right = input[pos + ch] as i64;
-        let position = new_rate_pos * old_rate;
-        let left_position = old_rate_pos * new_rate;
-        let right_position = (old_rate_pos + 1) * new_rate;
-        let ratio = right_position - position;
-        let width = right_position - left_position;
-        ((ratio * left + (width - ratio) * right) / width) as i16
+    fn interpolate_frames(pitch_buf: &[i16], steps: usize, ch: usize, out: &mut [i16], out_frames: &mut usize, rate: &mut RateCursor) {
+        let (old_rate, new_rate) = (rate.old_rate, rate.new_rate);
+        let div = FastDiv::new(new_rate);
+        let width = new_rate;
+        let (mut old_pos, mut new_pos, mut of) = (rate.old_pos, rate.new_pos, *out_frames);
+        if ch == 2 {
+            let src = pitch_buf.as_chunks::<2>().0;
+            let dst = out.as_chunks_mut::<2>().0;
+            for pos in 0..steps {
+                let [l0, r0] = [src[pos][0] as i64, src[pos][1] as i64];
+                let [l1, r1] = [src[pos + 1][0] as i64, src[pos + 1][1] as i64];
+                let right_pos = (old_pos + 1) * new_rate;
+                while right_pos > new_pos * old_rate {
+                    let ratio = right_pos - new_pos * old_rate;
+                    let w_r = width - ratio;
+                    dst[of] = [div.div(ratio * l0 + w_r * l1) as i16, div.div(ratio * r0 + w_r * r1) as i16];
+                    new_pos += 1;
+                    of += 1;
+                }
+                old_pos += 1;
+                if old_pos == old_rate {
+                    old_pos = 0;
+                    new_pos = 0;
+                }
+            }
+        } else {
+            for pos in 0..steps {
+                let base = pos * ch;
+                let right_pos = (old_pos + 1) * new_rate;
+                while right_pos > new_pos * old_rate {
+                    let ratio = right_pos - new_pos * old_rate;
+                    let w_r = width - ratio;
+                    let ob = of * ch;
+                    for i in 0..ch {
+                        out[ob + i] = div.div(ratio * pitch_buf[base + i] as i64 + w_r * pitch_buf[base + ch + i] as i64) as i16;
+                    }
+                    new_pos += 1;
+                    of += 1;
+                }
+                old_pos += 1;
+                if old_pos == old_rate {
+                    old_pos = 0;
+                    new_pos = 0;
+                }
+            }
+        }
+        (rate.old_pos, rate.new_pos, *out_frames) = (old_pos, new_pos, of);
     }
 
     fn find_period(samples: &[i16], pos_frames: usize, ch: usize, min_period: i32, max_period: i32) -> (i32, f64, f64) {
@@ -54,7 +149,7 @@ impl Sample for i16 {
         let p = pos_frames * ch;
         for period in min_period..=max_period {
             let (a, b) = periods(samples, p, period as usize);
-            let diff = a.iter().zip(b).fold(0i32, |sum, (&x, &y)| sum.wrapping_add((x as i32 - y as i32).abs()));
+            let diff = a.iter().zip(b).fold(0u32, |sum, (&x, &y)| sum.wrapping_add(x.abs_diff(y) as u32)) as i32;
             if diff.wrapping_mul(best) < min_diff.wrapping_mul(period) {
                 min_diff = diff;
                 best = period;
@@ -69,8 +164,30 @@ impl Sample for i16 {
 
     fn down_sample(input: &[i16], pos_frames: usize, skip: usize, frame_count: usize, ch: usize, out: &mut [i16]) {
         let per = ch * skip;
+        if per == 2 {
+            for (o, &[a, b]) in out[..frame_count].iter_mut().zip(input[pos_frames * ch..].as_chunks::<2>().0) {
+                *o = ((a as i32 + b as i32) / 2) as i16;
+            }
+            return;
+        }
+        let div = FastDiv::new(per as i64);
         for (o, group) in out[..frame_count].iter_mut().zip(input[pos_frames * ch..].chunks_exact(per)) {
-            *o = (group.iter().map(|&v| v as i32).sum::<i32>() / per as i32) as i16;
+            let sum: i64 = group.iter().map(|&v| v as i64).sum();
+            *o = div.div(sum) as i16;
+        }
+    }
+
+    fn decode_le(bytes: &[u8], dst: &mut [i16]) {
+        for (o, &b) in dst.iter_mut().zip(bytes.as_chunks::<2>().0) {
+            *o = i16::from_le_bytes(b);
+        }
+    }
+
+    fn encode_le(src: &[i16], out: &mut Vec<u8>) {
+        let at = out.len();
+        out.resize(at + src.len() * 2, 0);
+        for (o, &v) in out[at..].as_chunks_mut::<2>().0.iter_mut().zip(src) {
+            *o = v.to_le_bytes();
         }
     }
 }
@@ -86,15 +203,54 @@ impl Sample for f32 {
         }
     }
 
-    fn interpolate(input: &[f32], pos: usize, ch: usize, old_rate_pos: i64, new_rate_pos: i64, old_rate: i64, new_rate: i64) -> f32 {
-        let left = input[pos];
-        let right = input[pos + ch];
-        let position = new_rate_pos * old_rate;
-        let left_position = old_rate_pos * new_rate;
-        let right_position = (old_rate_pos + 1) * new_rate;
-        let ratio = right_position - position;
-        let width = right_position - left_position;
-        (ratio as f32 * left + (width - ratio) as f32 * right) / width as f32
+    fn interpolate_frames(pitch_buf: &[f32], steps: usize, ch: usize, out: &mut [f32], out_frames: &mut usize, rate: &mut RateCursor) {
+        let (old_rate, new_rate) = (rate.old_rate, rate.new_rate);
+        let width_f = new_rate as f32;
+        let (mut old_pos, mut new_pos, mut of) = (rate.old_pos, rate.new_pos, *out_frames);
+        if ch == 2 {
+            let src = pitch_buf.as_chunks::<2>().0;
+            let dst = out.as_chunks_mut::<2>().0;
+            for pos in 0..steps {
+                let [l0, r0] = src[pos];
+                let [l1, r1] = src[pos + 1];
+                let right_pos = (old_pos + 1) * new_rate;
+                while right_pos > new_pos * old_rate {
+                    let ratio = right_pos - new_pos * old_rate;
+                    let rf = ratio as f32;
+                    let wf = (new_rate - ratio) as f32;
+                    dst[of] = [(rf * l0 + wf * l1) / width_f, (rf * r0 + wf * r1) / width_f];
+                    new_pos += 1;
+                    of += 1;
+                }
+                old_pos += 1;
+                if old_pos == old_rate {
+                    old_pos = 0;
+                    new_pos = 0;
+                }
+            }
+        } else {
+            for pos in 0..steps {
+                let base = pos * ch;
+                let right_pos = (old_pos + 1) * new_rate;
+                while right_pos > new_pos * old_rate {
+                    let ratio = right_pos - new_pos * old_rate;
+                    let rf = ratio as f32;
+                    let wf = (new_rate - ratio) as f32;
+                    let ob = of * ch;
+                    for i in 0..ch {
+                        out[ob + i] = (rf * pitch_buf[base + i] + wf * pitch_buf[base + ch + i]) / width_f;
+                    }
+                    new_pos += 1;
+                    of += 1;
+                }
+                old_pos += 1;
+                if old_pos == old_rate {
+                    old_pos = 0;
+                    new_pos = 0;
+                }
+            }
+        }
+        (rate.old_pos, rate.new_pos, *out_frames) = (old_pos, new_pos, of);
     }
 
     fn find_period(samples: &[f32], pos_frames: usize, ch: usize, min_period: i32, max_period: i32) -> (i32, f64, f64) {
@@ -119,6 +275,20 @@ impl Sample for f32 {
         let per = ch * skip;
         for (o, group) in out[..frame_count].iter_mut().zip(input[pos_frames * ch..].chunks_exact(per)) {
             *o = (group.iter().fold(0f64, |v, &x| v + x as f64) / per as f64) as f32;
+        }
+    }
+
+    fn decode_le(bytes: &[u8], dst: &mut [f32]) {
+        for (o, &b) in dst.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *o = f32::from_le_bytes(b);
+        }
+    }
+
+    fn encode_le(src: &[f32], out: &mut Vec<u8>) {
+        let at = out.len();
+        out.resize(at + src.len() * 4, 0);
+        for (o, &v) in out[at..].as_chunks_mut::<4>().0.iter_mut().zip(src) {
+            *o = v.to_le_bytes();
         }
     }
 }
@@ -221,6 +391,26 @@ impl<T: Sample> Sonic<T> {
         self.input[at..at + frames * self.ch].copy_from_slice(&samples[..frames * self.ch]);
         self.input_frames += frames;
         self.process_stream_input();
+    }
+
+    /// Decodes little-endian sample bytes straight into the input buffer and processes them.
+    pub(crate) fn queue_input_le(&mut self, bytes: &[u8]) {
+        let width = core::mem::size_of::<T>();
+        let frames = bytes.len() / (width * self.ch);
+        Self::ensure(&mut self.input, self.ch, self.input_frames, frames);
+        let at = self.input_frames * self.ch;
+        T::decode_le(bytes, &mut self.input[at..at + frames * self.ch]);
+        self.input_frames += frames;
+        self.process_stream_input();
+    }
+
+    /// Appends all ready output as little-endian bytes to `out` and empties the output buffer.
+    pub(crate) fn drain_le(&mut self, out: &mut Vec<u8>) {
+        let n = self.output_frames * self.ch;
+        if n > 0 {
+            T::encode_le(&self.output[..n], out);
+            self.output_frames = 0;
+        }
     }
 
     /// Output ready now, in frames.
@@ -345,26 +535,17 @@ impl<T: Sample> Sonic<T> {
             old_rate /= 2;
         }
         self.move_new_samples_to_pitch_buffer(original_output_frames);
-        let ch = self.ch;
-        let mut position = 0;
-        while position + 1 < self.pitch_frames {
-            while (self.old_rate_pos + 1) * new_rate > self.new_rate_pos * old_rate {
-                Self::ensure(&mut self.output, ch, self.output_frames, 1);
-                for i in 0..ch {
-                    let v = T::interpolate(&self.pitch_buf, position * ch + i, ch, self.old_rate_pos, self.new_rate_pos, old_rate, new_rate);
-                    self.output[self.output_frames * ch + i] = v;
-                }
-                self.new_rate_pos += 1;
-                self.output_frames += 1;
-            }
-            self.old_rate_pos += 1;
-            if self.old_rate_pos == old_rate {
-                self.old_rate_pos = 0;
-                self.new_rate_pos = 0;
-            }
-            position += 1;
+        let steps = self.pitch_frames.saturating_sub(1);
+        if steps > 0 && new_rate > 0 && old_rate > 0 {
+            // Exact upper bound on output frames for `steps` input steps, so `output` grows at most once.
+            let head = (((self.old_rate_pos + 1) * new_rate - self.new_rate_pos * old_rate).max(0) as u128).div_ceil(old_rate as u128) as usize;
+            let tail = (steps as u128 * new_rate as u128).div_ceil(old_rate as u128) as usize;
+            Self::ensure(&mut self.output, self.ch, self.output_frames, head + tail + 2);
+            let mut cursor = RateCursor { old_pos: self.old_rate_pos, new_pos: self.new_rate_pos, old_rate, new_rate };
+            T::interpolate_frames(&self.pitch_buf, steps, self.ch, &mut self.output, &mut self.output_frames, &mut cursor);
+            (self.old_rate_pos, self.new_rate_pos) = (cursor.old_pos, cursor.new_pos);
         }
-        self.remove_pitch_frames(self.pitch_frames.saturating_sub(1));
+        self.remove_pitch_frames(steps);
     }
 
     fn move_new_samples_to_pitch_buffer(&mut self, original_output_frames: usize) {
@@ -529,4 +710,19 @@ mod tests {
         assert_eq!(run(&mut Sonic::new(48000, 2, 1.0, 1.0, 48000), &x), x);
     }
 
+    #[test]
+    fn fast_div_matches_exact_division() {
+        for d in [1i64, 2, 3, 7, 11, 22, 64, 100, 678, 44_100, 46_421, 96_000, 1_000_000, 20_000_000, 20_000_001] {
+            let fd = FastDiv::new(d);
+            for k in [0i64, 1, 2, 17, 1000, 32767, 32768] {
+                for r in [0, 1, d / 2, d - 1] {
+                    let pos = k * d + r;
+                    if pos <= 32768 * d {
+                        assert_eq!(fd.div(pos), pos / d, "{pos} / {d}");
+                        assert_eq!(fd.div(-pos), (-pos) / d, "-{pos} / {d}");
+                    }
+                }
+            }
+        }
+    }
 }
