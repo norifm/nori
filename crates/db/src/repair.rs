@@ -536,6 +536,7 @@ pub(crate) mod held {
     use std::path::{Path, PathBuf};
 
     use nori_model::alog;
+    use nori_model::locked::Locked;
     use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
     use rusqlite::functions::FunctionFlags;
     use rusqlite::Connection;
@@ -545,7 +546,7 @@ pub(crate) mod held {
         key: PathBuf,
         count: usize,
         /// Held for its lock, shared, until the last connection closes.
-        _lease: Option<File>,
+        _lease: Option<Locked>,
     }
 
     pub(crate) struct Open {
@@ -625,9 +626,9 @@ pub(crate) mod held {
             let claimed = open.borrow().claimed.as_ref() == Some(&key);
             let lease = if claimed { None } else { lease_file(&key) };
             let lease = match lease.as_ref().map(File::try_lock_shared) {
-                None | Some(Ok(())) => lease,
+                None | Some(Ok(())) => lease.map(Locked),
                 Some(Err(TryLockError::WouldBlock)) => match lease.and_then(shared_soon) {
-                    Some(lease) => Some(lease),
+                    Some(lease) => Some(Locked(lease)),
                     None => {
                         alog::info("db: another process repairs it: not opened, for now");
                         return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), Some(REPAIRING.into())));
@@ -686,7 +687,7 @@ pub(crate) mod held {
     /// The file at `path` taken for a repair while it lasts, its lease held exclusively until it is
     /// dropped; None while another process holds it.
     pub(crate) struct Claim {
-        _lease: Option<File>,
+        _lease: Option<Locked>,
     }
 
     /// Claims the file at `path`, which no connection of this process holds, for a repair. Where the
@@ -703,7 +704,7 @@ pub(crate) mod held {
                 alog::info("db: repaired without knowing whether another process holds it");
                 None
             }
-            Some(Ok(())) => lease,
+            Some(Ok(())) => lease.map(Locked),
             Some(Err(TryLockError::WouldBlock)) => {
                 alog::info("db: another process holds it: checked and repaired at a later start");
                 return None;

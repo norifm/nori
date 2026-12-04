@@ -139,9 +139,15 @@ struct Desk {
 /// Songs every device of the test keeps: the phone's two, at 440 Hz, and the Mac's own, at 880 Hz.
 const SONGS: [(&str, f64); 3] = [("a", 440.0), ("b", 440.0), ("old", 880.0)];
 
-/// A device named `name` whose queue is `queue`, its songs downloaded, remote control on.
-fn desk(name: &str, kind: DeviceKind, queue: &[&str]) -> Desk {
-    use nori_engine::testing::{sine, wav, Stepper};
+/// The files of [`SONGS`], 30 s each.
+fn song_files() -> [Vec<u8>; 3] {
+    use nori_engine::testing::{sine, wav};
+    SONGS.map(|(_, hz)| wav(44_100, &sine(44_100, hz, 30.0, 16_000.0)))
+}
+
+/// A device named `name` whose queue is `queue`, its songs (`files`) downloaded, remote control on.
+fn desk(name: &str, kind: DeviceKind, queue: &[&str], files: &[Vec<u8>; 3]) -> Desk {
+    use nori_engine::testing::Stepper;
     let dir = nori_testdir::TempDir::new("host-elsewhere-desk");
     let settings = Settings::new();
     let mut p = settings.open(&db_path(dir.path())).unwrap();
@@ -177,10 +183,10 @@ fn desk(name: &str, kind: DeviceKind, queue: &[&str]) -> Desk {
     let songs: Vec<Song> = SONGS.iter().map(|(id, _)| Song { id: (*id).into(), title: id.to_uppercase(), duration: 30, suffix: "wav".into(), ..Default::default() }).collect();
     s.core.download_queue(songs.clone()).unwrap();
     s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
-    for (song, (_, hz)) in songs.iter().zip(SONGS) {
+    for (song, file) in songs.iter().zip(files) {
         let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, wav(44_100, &sine(44_100, hz, 30.0, 16_000.0))).unwrap();
+        std::fs::write(path, file).unwrap();
     }
     s.core.session.register(songs);
     s.core.session.set(queue.iter().map(|id| ItemKey::own(*id)).collect(), Some(0), false, None);
@@ -189,10 +195,14 @@ fn desk(name: &str, kind: DeviceKind, queue: &[&str]) -> Desk {
 }
 
 impl Desk {
-    /// Seconds of sound heard, and the pitch of the last second.
-    fn heard(&self) -> (f64, Option<f64>) {
-        let secs = self.card.secs();
-        (secs, (secs >= 1.0).then(|| self.card.last_second_hz()))
+    /// Seconds of sound heard.
+    fn secs(&self) -> f64 {
+        self.card.secs()
+    }
+
+    /// The pitch of the last second heard; None before a second was.
+    fn hz(&self) -> Option<f64> {
+        (self.card.secs() >= 1.0).then(|| self.card.last_second_hz())
     }
 
     /// Waits for the remote's notices until `ready`, what the player showed at each kept in `shown`.
@@ -215,13 +225,14 @@ impl Desk {
 /// music stopping on the way (#90).
 #[test]
 fn play_on_a_newly_opened_device_plays_one_device() {
+    let files = song_files();
     for here in [false, true] {
-        let phone = desk("Phone", DeviceKind::Phone, &["a", "b"]);
+        let phone = desk("Phone", DeviceKind::Phone, &["a", "b"], &files);
         phone.s.engine.play_at(0, 0);
-        assert!(phone.time.until(Duration::from_secs(5), || phone.heard().1.is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the phone plays a: {:?}", phone.heard());
+        assert!(phone.time.until(Duration::from_secs(5), || phone.hz().is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the phone plays a: {:?}", phone.hz());
         let door = phone.door.0.lock().unwrap().clone().expect("the phone's door is announced");
 
-        let mac = desk("Mac", DeviceKind::Desktop, &["old"]);
+        let mac = desk("Mac", DeviceKind::Desktop, &["old"], &files);
         let remote = mac.remote();
         mac.s.in_sight(true);
         remote.clone().lan_found("phone".into(), vec!["127.0.0.1".into()], door.port, door.txt);
@@ -229,13 +240,13 @@ fn play_on_a_newly_opened_device_plays_one_device() {
         phone.remote().lan_found("mac".into(), vec!["127.0.0.1".into()], mac_door.port, mac_door.txt);
         let mut shown = Vec::new();
         mac.until("the Mac finds the phone playing", &mut shown, |m| matches!(m.s.playback(), Playback::There(_)) && m.s.now().state == State::Playing);
-        let phone_before = phone.heard().0;
-        assert!(phone.time.until(Duration::from_secs(5), || phone.heard().0 >= phone_before + 2.0), "the phone plays on once the Mac opened");
+        let phone_before = phone.secs();
+        assert!(phone.time.until(Duration::from_secs(5), || phone.secs() >= phone_before + 2.0), "the phone plays on once the Mac opened");
 
         let (player, listener) = if here {
             remote.clone().pick(None);
             mac.until("the Mac plays the phone's song", &mut shown, |m| matches!(m.s.playback(), Playback::Here) && m.s.engine.status().state == State::Playing);
-            assert!(mac.time.until(Duration::from_secs(5), || mac.heard().1.is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the Mac plays a: {:?}", mac.heard());
+            assert!(mac.time.until(Duration::from_secs(5), || mac.hz().is_some_and(|hz| (hz - 440.0).abs() < 5.0)), "the Mac plays a: {:?}", mac.hz());
             ((&mac, "the Mac"), (&phone, "the phone"))
         } else {
             mac.s.resume();
@@ -243,17 +254,18 @@ fn play_on_a_newly_opened_device_plays_one_device() {
         };
         let ((player, playing), (listener, listening)) = (player, listener);
         // The phone's state after this, seen on the Mac, follows whatever the press did.
-        let seen = player.heard().0;
-        assert!(player.time.until(Duration::from_secs(5), || player.heard().0 >= seen + 2.0), "{playing} plays on");
+        let seen = player.secs();
+        assert!(player.time.until(Duration::from_secs(5), || player.secs() >= seen + 2.0), "{playing} plays on");
         // A pause fades out first.
         listener.time.run(Duration::from_secs(1));
-        let (quiet, _) = listener.heard();
+        let quiet = listener.secs();
         listener.time.run(Duration::from_secs(2));
-        assert_eq!(listener.heard().0, quiet, "{listening} is silent");
+        assert_eq!(listener.secs(), quiet, "{listening} is silent");
         if !here {
             phone.s.seek(20_000);
+            phone.time.run(Duration::from_secs(1));
             mac.until("the Mac shows the phone's seek", &mut shown, |m| matches!(m.s.playback(), Playback::There(_)) && m.s.now().position_ms >= 20_000);
-            assert!(mac.heard().1.is_none(), "the Mac's own old song is not heard: {:?}", mac.heard());
+            assert!(mac.hz().is_none(), "the Mac's own old song is not heard: {} s at {:?} Hz", mac.secs(), mac.hz());
         } else {
             phone.until("the phone shows the Mac playing", &mut Vec::new(), |p| matches!(p.s.playback(), Playback::There(_)) && p.s.now().state == State::Playing);
         }

@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use nori_model::locked::Locked;
+
 /// The file is slots of this many bytes: the first is the header (its first byte: starting), each
 /// other one plugin's calls from one [`Caller`].
 const SLOT: usize = 128;
@@ -97,9 +99,9 @@ pub(crate) fn cut(id: &str) -> &str {
 }
 
 struct Mapped {
-    /// Locked while this run has it.
-    _file: File,
     _map: memmap2::MmapMut,
+    /// Locked while this run has it; let go after the mapping.
+    _file: Locked,
     at: *mut u8,
 }
 
@@ -131,7 +133,7 @@ fn map(path: &Path) -> Option<(Mapped, Vec<u8>)> {
     // SAFETY: the file is locked by this run, so nothing else changes it under the mapping.
     let mut map = unsafe { memmap2::MmapMut::map_mut(&file) }.ok()?;
     let at = map.as_mut_ptr();
-    Some((Mapped { _file: file, _map: map, at }, old))
+    Some((Mapped { _map: map, _file: Locked(file), at }, old))
 }
 
 fn last(old: &[u8]) -> Last {
@@ -270,5 +272,17 @@ mod tests {
         assert_eq!(killed, Last { calling: Vec::new(), panicked: vec!["b.panics".into()], starting: false }, "ended by the system, only a panic is a crash");
         let (_, again) = Marks::open(path, true);
         assert_eq!(again, Some(Last { calling: Vec::new(), panicked: Vec::new(), starting: false }), "read once");
+    }
+
+    #[test]
+    fn a_process_started_meanwhile_keeps_no_hold_on_the_file() {
+        let dir = nori_testdir::TempDir::new("plugin-marks-shared");
+        let path = dir.path().join("safe");
+        let (marks, _) = Marks::open(path.clone(), true);
+        // A process started while the run has the file shares its open file until it starts its program.
+        let shared = marks.mapped.get().and_then(Option::as_ref).expect("mapped")._file.0.try_clone().unwrap();
+        drop(marks);
+        assert!(Marks::open(path, true).1.is_some(), "the next run finds the file free");
+        drop(shared);
     }
 }

@@ -138,9 +138,11 @@ jobs:
           echo "tests=$(tools/affected.py --tests <<< "$files")" >> "$GITHUB_OUTPUT"
       # The whole workspace is built, so the dependencies match the cache master saved (building some
       # crates gives them other features, and rebuilds them); only the affected crates' tests run.
-      # Every test binary at once, not one after another; nextest runs no doctests.
+      # Every test binary at once, not one after another; nextest runs no doctests. Test directories in
+      # memory: the runner's /tmp is on disk, where a file synced or renamed costs a disk write.
       - env:
           TESTS: ${{ steps.affected.outputs.tests }}
+          TMPDIR: /dev/shm
         run: cargo nextest run --workspace --no-tests=pass ${TESTS:+-E "$TESTS"}
       - run: cargo test -j4 --workspace --doc
   clippy:

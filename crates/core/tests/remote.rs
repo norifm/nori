@@ -859,7 +859,7 @@ impl Device {
 
 #[test]
 fn returning_here_does_not_wait_for_a_dead_device() {
-    for action in ["wait", "play", "play, then the queue", "edit"] {
+    for action in ["wait", "play", "play, then the queue", "edit", "stop"] {
         let relay = Relay::new();
         let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
         phone.playing(&["s1", "s2"], 0);
@@ -888,7 +888,7 @@ fn returning_here_does_not_wait_for_a_dead_device() {
         eventually(&relay, "the queue request", || request().is_some());
         let transfer = request();
         match action {
-            "play" | "play, then the queue" => {
+            "play" | "play, then the queue" | "stop" => {
                 assert!(desk.remote.clone().pressed_here(Press::Play), "Play waits for the queue awaited");
                 assert!(desk.remote.play_held());
             }
@@ -900,6 +900,12 @@ fn returning_here_does_not_wait_for_a_dead_device() {
             assert!(matches!(desk.told(), Op::Play), "Play held plays here");
             assert_eq!(relay.sim.now_us() - pressed_at, 3_000_000, "held no longer than a command shows");
             assert!(!desk.remote.play_held());
+        }
+        if action == "stop" {
+            // Neither the queue awaited nor the held Play keeps a stopping remote waiting.
+            stop(&desk);
+            relay.close();
+            continue;
         }
         // A delayed response from the previous app instance must respect what happened here.
         let outgoing = Outgoing {

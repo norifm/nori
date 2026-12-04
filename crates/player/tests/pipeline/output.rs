@@ -104,7 +104,7 @@ fn moves_while_the_next_format_waits_play_in_the_songs_format() {
     let (s48, s44, s32, m48, m44) = ((48_000, 2), (44_100, 2), (32_000, 2), (48_000, 1), (44_100, 1));
     let triples = [[s48, s48, s44], [s44, s48, s44], [s32, s48, s44], [s44, s44, s48], [s48, s48, m48], [m44, m44, s44], [s44, m44, m48]];
     let wrong = std::sync::Mutex::new(Vec::new());
-    par_each(&triples, |&[z, a, b]| {
+    par_map(&triples, |&[z, a, b]| {
         let formats = [z, a, b, a];
         // A mix plays out as it began: nothing is made again.
         for (mv, mix) in moves.into_iter().flat_map(|m| [(m, false), (m, true)]).filter(|&(m, mix)| !(mix && matches!(m, Move::NextAdded))) {

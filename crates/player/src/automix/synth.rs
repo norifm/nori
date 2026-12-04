@@ -68,15 +68,24 @@ impl Synth {
         let mut x = vec![0f64; total];
         let beats = self.beats();
         let bars = beats.len() / 4;
+        // A decaying sine: a phasor turned and shrunk each sample, set exactly at the start of each block so
+        // its rounding never adds up.
         let add = |x: &mut Vec<f64>, at: f64, freq: f64, amp: f64, decay_s: f64, len_s: f64| {
-            let s = (at * rate) as usize;
-            let n = (len_s * rate) as usize;
-            for i in 0..n {
-                if s + i >= music_end {
-                    break;
+            const BLOCK: usize = 4096;
+            let s = ((at * rate) as usize).min(music_end);
+            let n = ((len_s * rate) as usize).min(music_end - s);
+            let (turn, shrink) = (2.0 * PI * freq / rate, (-1.0 / (decay_s * rate)).exp());
+            let (step_im, step_re) = turn.sin_cos();
+            let (step_re, step_im) = (shrink * step_re, shrink * step_im);
+            for (b, block) in x[s..s + n].chunks_mut(BLOCK).enumerate() {
+                let t = (b * BLOCK) as f64 / rate;
+                let (im, re) = (2.0 * PI * freq * t).sin_cos();
+                let size = amp * (-t / decay_s).exp();
+                let (mut re, mut im) = (size * re, size * im);
+                for v in block {
+                    *v += im;
+                    (re, im) = (re * step_re - im * step_im, re * step_im + im * step_re);
                 }
-                let t = i as f64 / rate;
-                x[s + i] += amp * (-t / decay_s).exp() * (2.0 * PI * freq * t).sin();
             }
         };
         for (i, &t) in beats.iter().enumerate() {

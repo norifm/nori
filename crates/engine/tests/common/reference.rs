@@ -157,11 +157,13 @@ pub fn clicks(heard: &[i16], rate: u32, ratio: f64) -> Vec<usize> {
     let w = rate as usize / 100;
     let mut found = Vec::new();
     for c in 0..2 {
-        let x: Vec<f64> = heard.iter().skip(c).step_by(2).map(|&v| v as f64).collect();
-        let d2: Vec<f64> = x.windows(3).map(|t| (t[2] - 2.0 * t[1] + t[0]).abs()).collect();
+        let x: Vec<i32> = heard.iter().skip(c).step_by(2).map(|&v| v as i32).collect();
+        let d2: Vec<i32> = x.windows(3).map(|t| (t[2] - 2 * t[1] + t[0]).abs()).collect();
+        // The largest before each frame (from w back, to the one before its neighbor) and after it.
+        let (before, after) = (running_max(&d2, w - 1), running_max(&d2, w - 2));
         for k in w..d2.len().saturating_sub(w) {
-            let around = d2[k - w..k - 1].iter().chain(&d2[k + 2..k + w]).fold(0.0f64, |m, v| m.max(*v));
-            if d2[k] > ratio * around.max(1.0) {
+            let around = before[k - w].max(after[k + 2]).max(1);
+            if d2[k] as f64 > ratio * around as f64 {
                 found.push(k + 1);
             }
         }
@@ -169,4 +171,22 @@ pub fn clicks(heard: &[i16], rate: u32, ratio: f64) -> Vec<usize> {
     found.sort();
     found.dedup();
     found
+}
+
+/// The largest of each `len` values in a row of `d`: element `i` is that of `d[i..i + len]`. Each block
+/// of `len` keeps the largest so far from its start and to its end, so any `len` values in a row are one
+/// block's end and the next one's start.
+fn running_max(d: &[i32], len: usize) -> Vec<i32> {
+    let (mut from_start, mut to_end) = (d.to_vec(), d.to_vec());
+    for block in from_start.chunks_mut(len) {
+        for i in 1..block.len() {
+            block[i] = block[i].max(block[i - 1]);
+        }
+    }
+    for block in to_end.chunks_mut(len) {
+        for i in (1..block.len()).rev() {
+            block[i - 1] = block[i - 1].max(block[i]);
+        }
+    }
+    (0..(d.len() + 1).saturating_sub(len)).map(|i| to_end[i].max(from_start[i + len - 1])).collect()
 }

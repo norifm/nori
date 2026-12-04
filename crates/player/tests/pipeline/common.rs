@@ -171,17 +171,22 @@ pub fn reference_mix(out: &[i16], inc: &[i16], p: &TransitionPlan) -> Vec<i16> {
     dst
 }
 
-/// `f` over every item, on up to four threads.
-pub fn par_each<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
+/// `f` over every item, on up to four threads; its answers in the items' order.
+pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::with_capacity(items.len()));
     let workers = items.len().min(4);
     std::thread::scope(|s| {
         for _ in 0..workers {
-            s.spawn(|| {
-                while let Some(item) = items.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    f(item);
-                }
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                let answer = f(item);
+                done.lock().unwrap().push((i, answer));
             });
         }
     });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, answer)| answer).collect()
 }

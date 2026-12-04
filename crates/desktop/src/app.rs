@@ -9662,16 +9662,16 @@ pub(crate) mod tests {
             ui.window().take_snapshot().unwrap();
         };
         use slint::platform::{PointerEventButton::Left, WindowEvent::*};
-        // Up the names' column from the foot of the page: each press dragged 70 px up, until one moves a row.
+        // Up the names' column from the foot of the page: each touch area pressed and dragged 70 px up,
+        // until one moves a row.
         let drag = || {
-            let at = |y: f32| slint::LogicalPosition::new(500.0, y);
-            for y in (100..=780).rev().step_by(6) {
-                let y = y as f32;
-                ui.window().dispatch_event(PointerMoved { position: at(y) });
-                ui.window().dispatch_event(PointerPressed { position: at(y), button: Left });
-                ui.window().dispatch_event(PointerMoved { position: at(y - 70.0) });
+            for at in touch_points(&ui, (480.0, 100.0, 40.0, 680.0)).into_iter().rev() {
+                let up = slint::LogicalPosition::new(at.x, at.y - 70.0);
+                ui.window().dispatch_event(PointerMoved { position: at });
+                ui.window().dispatch_event(PointerPressed { position: at, button: Left });
+                ui.window().dispatch_event(PointerMoved { position: up });
                 pass(16);
-                ui.window().dispatch_event(PointerReleased { position: at(y - 70.0), button: Left });
+                ui.window().dispatch_event(PointerReleased { position: up, button: Left });
                 pass(16);
                 if !moved.borrow().is_empty() {
                     break;
@@ -10224,17 +10224,17 @@ pub(crate) mod tests {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
         };
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
-        slint::platform::update_timers_and_animations();
-        // Two rows of 68 and the head, centered in the window.
-        for y in (0..820).step_by(4) {
-            click(640.0, y as f32);
-        }
-        for x in (840..880).step_by(4) {
-            for y in (300..420).step_by(4) {
-                click(x as f32, y as f32);
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+        };
+        let press_all = || {
+            settle();
+            for at in touch_points(&ui, (0.0, 0.0, 1280.0, 820.0)) {
+                click(at.x, at.y);
             }
-        }
+        };
+        press_all();
         let got = did.borrow().clone();
         assert!(got.iter().any(|n| n == "provider-own"), "{got:?}");
         assert!(got.iter().any(|n| n == "provider-offer:a.new"), "the quiet row is chosen too: {got:?}");
@@ -10248,11 +10248,7 @@ pub(crate) mod tests {
         assert_eq!(*did.borrow(), ["provider-again"]);
         did.borrow_mut().clear();
         ui.set_login_form(LoginKind { sign_in: "Sign in".into(), guest: "Continue as guest".into(), ..Default::default() });
-        for y in (0..820).step_by(4) {
-            for x in (400..880).step_by(40) {
-                click(x as f32, y as f32);
-            }
-        }
+        press_all();
         for act in ["provider-sign-in", "provider-guest"] {
             assert!(did.borrow().iter().any(|n| n == act), "{act}: {:?}", did.borrow());
         }
@@ -10260,6 +10256,22 @@ pub(crate) mod tests {
         ui.set_login_adding(false);
         click(32.0, 60.0);
         assert!(did.borrow().is_empty(), "editing a profile, nothing to choose again");
+    }
+
+    /// The middle of each touch area drawn where it overlaps `area` (x, y, width, height), top to bottom
+    /// and left to right: a press there reaches whatever can be pressed at that place.
+    fn touch_points(ui: &AppWindow, area: (f32, f32, f32, f32)) -> Vec<slint::LogicalPosition> {
+        let (ax, ay, aw, ah) = area;
+        let mut points: Vec<slint::LogicalPosition> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "TouchArea")
+            .filter_map(|e| {
+                let (at, size) = (e.absolute_position(), e.size());
+                let (x0, y0) = (at.x.max(ax), at.y.max(ay));
+                let (x1, y1) = ((at.x + size.width).min(ax + aw), (at.y + size.height).min(ay + ah));
+                (x0 < x1 && y0 < y1).then(|| slint::LogicalPosition::new((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+            })
+            .collect();
+        points.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        points
     }
 
     /// The account sheet of a provider offering a code first: its button asks for the code, which shows
@@ -10299,12 +10311,9 @@ pub(crate) mod tests {
         let pressed = || {
             did.borrow_mut().clear();
             settle();
-            for y in (200..620).step_by(6) {
-                for x in (440..840).step_by(12) {
-                    let position = slint::LogicalPosition::new(x as f32, y as f32);
-                    ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
-                    ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
-                }
+            for position in touch_points(&ui, (440.0, 200.0, 400.0, 420.0)) {
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
             }
             let mut got = did.borrow().clone();
             got.sort();
@@ -11248,7 +11257,10 @@ pub(crate) mod tests {
         }).collect::<Vec<_>>())));
         ui.set_has_song(true);
         ui.set_now_art("playing-cover".into());
-        ui.set_queue(ModelRc::new(VecModel::from((0..500).map(|i| SongRow {
+        // More queue covers than the cache holds: drawn all at once, they would evict Home's.
+        let queued = SMALL_BYTES / (SMALL_PX * SMALL_PX * 4) as usize + 32;
+        let last = format!("queue-{}", queued - 1);
+        ui.set_queue(ModelRc::new(VecModel::from((0..queued as i32).map(|i| SongRow {
             index: i, art: format!("queue-{i}").into(), title: format!("Song {i}").into(),
             ..Default::default()
         }).collect::<Vec<_>>())));
@@ -11274,6 +11286,9 @@ pub(crate) mod tests {
                 ui.set_covers_rev(ui.get_covers_rev() + 1);
                 ui.window().take_snapshot().unwrap();
                 let pending: Vec<_> = std::mem::take(&mut art.borrow_mut().wanted);
+                if pending.is_empty() {
+                    return;
+                }
                 for key in pending {
                     art.borrow_mut().insert(key, image.clone(), None, Instant::now());
                 }
@@ -11299,7 +11314,7 @@ pub(crate) mod tests {
             load_covers();
             assert!(art.borrow().wanted.is_empty(), "an open queue keeps visible covers cached");
             assert!(requested.borrow().contains("queue-0"), "the queue loads its first cover");
-            assert!(!requested.borrow().contains("queue-499"), "offscreen queue artwork must not evict visible covers");
+            assert!(!requested.borrow().contains(&last), "offscreen queue artwork must not evict visible covers");
             requested.borrow_mut().clear();
             let position = slint::LogicalPosition::new(if full { 1100.0 } else { 1600.0 }, 500.0);
             ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
@@ -11309,7 +11324,7 @@ pub(crate) mod tests {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
             load_covers();
-            assert!(requested.borrow().contains("queue-499"), "scrolling the queue loads its last cover, full={full}");
+            assert!(requested.borrow().contains(&last), "scrolling the queue loads its last cover, full={full}");
             ui.set_full_player(false);
             ui.set_inspector(Panel::None);
             ui.window().take_snapshot().unwrap();

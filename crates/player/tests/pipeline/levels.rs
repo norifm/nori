@@ -214,10 +214,10 @@ fn songs() -> (Vec<i16>, Vec<i16>, f32, f32) {
 #[test]
 fn each_mix_kind_uses_song_gains() {
     let (a, b, ga, gb) = songs();
-    for kind in kinds(-14.0, -14.0) {
+    par_map(&kinds(-14.0, -14.0), |kind| {
         // The ideal: each song turned to its own volume first, then played with no ReplayGain at all.
-        let ideal = run(&kind, &at(&a, ga), &at(&b, gb), &[], true);
-        let got = run(&kind, &a, &b, &[("a", ga), ("b", gb)], true);
+        let ideal = run(kind, &at(&a, ga), &at(&b, gb), &[], true);
+        let got = run(kind, &a, &b, &[("a", ga), ("b", gb)], true);
         assert_eq!(got.line, ideal.line, "{}: the volumes leave the plan alone", kind.name);
         assert_eq!(got.out.len(), ideal.out.len(), "{}: and the timing", kind.name);
         let off = got.out.iter().zip(&ideal.out).map(|(g, i)| (*g as i32 - *i as i32).abs()).max().unwrap_or(0);
@@ -237,7 +237,7 @@ fn each_mix_kind_uses_song_gains() {
         let after = db(rms(&x[s + n + frames(8.0)..s + n + frames(10.0)]));
         assert!((before - own(&a, ga)).abs() < 0.1, "{}: a at {before:.2} dB, its own {:.2}", kind.name, own(&a, ga));
         assert!((after - own(&b, gb)).abs() < 0.1, "{}: b at {after:.2} dB, its own {:.2}", kind.name, own(&b, gb));
-    }
+    });
 }
 
 #[test]
@@ -247,9 +247,9 @@ fn incoming_song_at_own_level() {
     // the difference is b's own gain all the way - never a's, never none.
     let (_, b, ga, gb) = songs();
     let quiet = silence(SONG_S);
-    for kind in kinds(-14.0, -14.0) {
-        let flat = run(&kind, &quiet, &b, &[], true);
-        let got = run(&kind, &quiet, &b, &[("a", ga), ("b", gb)], true);
+    par_map(&kinds(-14.0, -14.0), |kind| {
+        let flat = run(kind, &quiet, &b, &[], true);
+        let got = run(kind, &quiet, &b, &[("a", ga), ("b", gb)], true);
         let (s, n) = got.mix;
         let (lg, lf) = (levels(&left(&got.out), s, s + n), levels(&left(&flat.out), s, s + n));
         // Where the incoming song is heard at all (the curve above −40 dB of it).
@@ -259,14 +259,14 @@ fn incoming_song_at_own_level() {
         println!("{}: b under its gain through the mix: {lo:.3}..{hi:.3} dB (its gain {:.2} dB)", kind.name, 20.0 * gb.log10());
         assert!(!diffs.is_empty(), "{}", kind.name);
         assert!((lo - 20.0 * gb.log10() as f64).abs() < 0.05 && (hi - 20.0 * gb.log10() as f64).abs() < 0.05, "{}: {lo:.3}..{hi:.3} dB", kind.name);
-    }
+    });
 }
 
 #[test]
 fn no_level_step() {
     let (a, b, ga, gb) = songs();
-    for kind in kinds(-14.0, -14.0) {
-        let got = run(&kind, &a, &b, &[("a", ga), ("b", gb)], true);
+    par_map(&kinds(-14.0, -14.0), |kind| {
+        let got = run(kind, &a, &b, &[("a", ga), ("b", gb)], true);
         let (s, n) = got.mix;
         // From the last 200 ms of the mix to 25 seconds past it: a stretch ramps back and hands
         // the song back to its own clock in there.
@@ -274,7 +274,7 @@ fn no_level_step() {
         let (step, i) = largest_move(&l);
         println!("{}: largest 100 ms move from the end of the mix on: {step:.3} dB, {:.1} s after it", kind.name, i as f64 * WIN_S - 0.2);
         assert!(step <= 1.0, "{}: the level moves {step:.2} dB in 100 ms, {:.1} s after the mix ends ({})", kind.name, i as f64 * WIN_S - 0.2, got.line);
-    }
+    });
 
     // Short song mix ends without step.
     // The server lists the outgoing song a second and a half longer than its audio (a length rounded up,
@@ -296,27 +296,26 @@ fn no_level_step() {
         b: TrackAnalysis::default(),
         logged: &["EqualPowerFade", "not analysed"],
     });
-    let mut bad = Vec::new();
-    let mut cut = 0;
-    for kind in all {
-        for replay_gain in [true, false] {
-            let listed = track("a", short).listed_as((SONG_S * 1000.0) as i64);
-            let got = run_listed(&kind, listed, &b, &[], replay_gain);
-            let (s, n) = got.mix;
-            if s + n <= end {
-                continue;
-            }
-            cut += 1;
-            let l = levels(&left(&got.out), end - frames(0.2), end + frames(1.0));
-            let (step, i) = largest_move(&l);
-            let what = format!("{} (loudness match {})", kind.name, if replay_gain { "off" } else { "on" });
-            println!("{what}: largest 100 ms move where the held audio ends: {step:.3} dB, {:.1} s after it ({})", i as f64 * WIN_S - 0.2, got.line);
-            if step > 1.0 {
-                bad.push(format!("{what}: {step:.2} dB in 100 ms, {:.1} s after the held audio ends ({})", i as f64 * WIN_S - 0.2, got.line));
-            }
+    let cases: Vec<(Kind, bool)> = all.into_iter().flat_map(|kind| [(kind.clone(), true), (kind, false)]).collect();
+    // The plans that run past the held audio: the largest move there, and what it was.
+    let cut: Vec<(f64, String)> = par_map(&cases, |(kind, replay_gain)| {
+        let listed = track("a", short).listed_as((SONG_S * 1000.0) as i64);
+        let got = run_listed(kind, listed, &b, &[], *replay_gain);
+        let (s, n) = got.mix;
+        if s + n <= end {
+            return None;
         }
-    }
-    assert!(cut >= 4, "the plans that run past the audio: {cut}");
+        let l = levels(&left(&got.out), end - frames(0.2), end + frames(1.0));
+        let (step, i) = largest_move(&l);
+        let what = format!("{} (loudness match {})", kind.name, if *replay_gain { "off" } else { "on" });
+        println!("{what}: largest 100 ms move where the held audio ends: {step:.3} dB, {:.1} s after it ({})", i as f64 * WIN_S - 0.2, got.line);
+        Some((step, format!("{what}: {step:.2} dB in 100 ms, {:.1} s after the held audio ends ({})", i as f64 * WIN_S - 0.2, got.line)))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    assert!(cut.len() >= 4, "the plans that run past the audio: {}", cut.len());
+    let bad: Vec<&String> = cut.iter().filter(|(step, _)| *step > 1.0).map(|(_, what)| what).collect();
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
@@ -403,19 +402,17 @@ fn tiny_stretch_keeps_level() {
 fn level_holds_through_each_mix() {
     let (a, b) = (steady(SONG_S, 31, 0.3), steady(SONG_S, 32, 0.3));
     let own = db(rms(&left(&a)[frames(10.0)..frames(20.0)]));
-    let mut bad = Vec::new();
-    for kind in kinds(-14.0, -14.0) {
-        let got = run(&kind, &a, &b, &[], true);
+    let held = par_map(&kinds(-14.0, -14.0), |kind| {
+        let got = run(kind, &a, &b, &[], true);
         let (s, n) = got.mix;
         let x = left(&got.out);
         let w = frames(0.4);
         let l: Vec<f64> = (s..(s + n).saturating_sub(w)).step_by(frames(WIN_S)).map(|i| db(rms(&x[i..i + w]))).collect();
         let (lo, hi) = l.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v - own), hi.max(v - own)));
         println!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line);
-        if lo < -1.0 || hi > 1.0 {
-            bad.push(format!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line));
-        }
-    }
+        (lo, hi, format!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line))
+    });
+    let bad: Vec<&String> = held.iter().filter(|(lo, hi, _)| *lo < -1.0 || *hi > 1.0).map(|(_, _, what)| what).collect();
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
@@ -426,12 +423,13 @@ fn level_glides_across_a_loudness_gap() {
     let (a, b) = (steady(SONG_S, 31, 0.4), steady(SONG_S, 32, 0.2));
     let own = |s: &[i16]| db(rms(&left(s)[frames(10.0)..frames(20.0)]));
     let (la, lb) = (own(&a), own(&b));
-    for kind in kinds(-8.0, -14.0).into_iter().filter(|k| k.name != "equal-power crossfade") {
-        let got = run(&kind, &a, &b, &[], false);
+    let mixed: Vec<Kind> = kinds(-8.0, -14.0).into_iter().filter(|k| k.name != "equal-power crossfade").collect();
+    par_map(&mixed, |kind| {
+        let got = run(kind, &a, &b, &[], false);
         let (s, n) = got.mix;
         let mid = db(rms(&left(&got.out)[s + n / 2 - frames(0.5)..s + n / 2 + frames(0.5)]));
         let want = (la + lb) / 2.0;
         println!("{}: {mid:.2} dB half way, between {la:.2} and {lb:.2} ({})", kind.name, got.line);
         assert!((mid - want).abs() < 1.5, "{}: {mid:.2} dB half way through, not near {want:.2} ({})", kind.name, got.line);
-    }
+    });
 }

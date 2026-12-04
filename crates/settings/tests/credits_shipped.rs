@@ -30,8 +30,12 @@ fn tree(package: &str, target: &str, features: &str) -> BTreeSet<String> {
 
 #[test]
 fn every_credited_crate_ships() {
-    for (client, package, target, features) in BUILDS {
-        let tree = tree(package, target, features);
+    // Each tree resolved side by side: cargo spends its time reading the workspace for each one.
+    let trees: Vec<_> = std::thread::scope(|s| {
+        let reading: Vec<_> = BUILDS.map(|(_, package, target, features)| s.spawn(move || tree(package, target, features))).into();
+        reading.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    for ((client, package, _, _), tree) in BUILDS.into_iter().zip(trees) {
         let missing: Vec<String> = credited_crates(client)
             .into_iter()
             .flat_map(|(name, crates)| crates.iter().filter(|c| !c.split('|').any(|c| tree.contains(c))).map(move |c| format!("{name}: {c}")))

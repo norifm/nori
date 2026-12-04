@@ -37,20 +37,30 @@ const BLOCK: usize = 128;
 
 /// A song `secs` long: noise and tones on the left, the sawtooth on the right, both silent within `quiet` (ms).
 fn song(secs: f64, seed: u64, quiet: Option<(i64, i64)>) -> Vec<i16> {
+    // The tones turned as phasors, set exactly every `EXACT` frames so their rounding never adds up.
+    const EXACT: usize = 4_096;
     let mut r = Rng(seed);
     let n = (secs * RATE as f64) as usize;
+    let saw_frames = (SAW_MS * RATE as i64 / 1000) as usize;
+    let turns = [220.0 * (1.0 + seed as f64 * 0.01), 1250.0].map(|hz| std::f64::consts::TAU * hz / RATE as f64);
+    let steps = turns.map(f64::sin_cos);
     let mut out = Vec::with_capacity(n * 2);
-    for i in 0..n {
-        let t = i as f64 / RATE as f64;
-        let ms = i as i64 * 1000 / RATE as i64;
-        if quiet.is_some_and(|(a, b)| (a..b).contains(&ms)) {
-            out.extend([0, 0]);
-            continue;
+    for start in (0..n).step_by(EXACT) {
+        let mut tones = turns.map(|w| (w * start as f64).sin_cos());
+        for i in start..(start + EXACT).min(n) {
+            let tone = tones[0].0 * 0.2 + tones[1].0 * 0.1;
+            for ((sin, cos), (step_sin, step_cos)) in tones.iter_mut().zip(steps) {
+                (*sin, *cos) = (*sin * step_cos + *cos * step_sin, *cos * step_cos - *sin * step_sin);
+            }
+            let ms = i as i64 * 1000 / RATE as i64;
+            if quiet.is_some_and(|(a, b)| (a..b).contains(&ms)) {
+                out.extend([0, 0]);
+                continue;
+            }
+            let phase = (i % saw_frames) as f64 / saw_frames as f64;
+            out.push(((tone + 0.1 * r.signed()) * 32767.0) as i16);
+            out.push((-SAW + 2.0 * SAW * phase) as i16);
         }
-        let tone = (std::f64::consts::TAU * 220.0 * (1.0 + seed as f64 * 0.01) * t).sin() * 0.2 + (std::f64::consts::TAU * 1250.0 * t).sin() * 0.1;
-        let phase = (i as f64 * 1000.0 / RATE as f64 % SAW_MS as f64) / SAW_MS as f64;
-        out.push(((tone + 0.1 * r.signed()) * 32767.0) as i16);
-        out.push((-SAW + 2.0 * SAW * phase) as i16);
     }
     out
 }
@@ -440,30 +450,40 @@ fn matching_audio(host: &Card, guest: &Card, ns: i64) -> Option<(f64, f64)> {
     const WINDOW: usize = 1_323;
     const REACH: i64 = 882;
     let ns = ns - REACH * 1_000_000_000 / RATE as i64;
-    let h = host.left_before(ns, WINDOW)?;
-    let power = |v: &[f32]| v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>();
-    let hp = power(&h);
+    let h: Vec<f64> = host.left_before(ns, WINDOW)?.iter().map(|&v| v as f64).collect();
+    let hp = h.iter().map(|x| x * x).sum::<f64>();
     if hp < 1e-3 {
         return None;
     }
-    let all = guest.left_before(ns + REACH * 1_000_000_000 / RATE as i64, WINDOW + 2 * REACH as usize)?;
+    let all: Vec<f64> = guest.left_before(ns + REACH * 1_000_000_000 / RATE as i64, WINDOW + 2 * REACH as usize)?.iter().map(|&v| v as f64).collect();
     let mut best = (f64::MIN, 0);
     for lag in -REACH..=REACH {
-        let g = &all[(REACH + lag) as usize..][..WINDOW];
-        let c = h.iter().zip(g).map(|(a, b)| *a as f64 * *b as f64).sum::<f64>() / (hp * power(g)).sqrt().max(1e-9);
+        let (dot, gp) = dot_and_power(&h, &all[(REACH + lag) as usize..][..WINDOW]);
+        let c = dot / (hp * gp).sqrt().max(1e-9);
         if c > best.0 {
             best = (c, lag);
         }
     }
-
     let g = &all[(REACH + best.1) as usize..][..WINDOW];
-    let error = h
-        .iter()
-        .zip(g)
-        .map(|(a, b)| (*a as f64 - *b as f64).powi(2))
-        .sum::<f64>()
-        / hp;
+    let error = h.iter().zip(g).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / hp;
     (best.0 > 0.9).then(|| (best.1 as f64 * 1000.0 / RATE as f64, error))
+}
+
+/// The sums of `h`·`g` and `g`·`g`, kept in four lanes so the loop runs on vectors.
+fn dot_and_power(h: &[f64], g: &[f64]) -> (f64, f64) {
+    let (mut dot, mut power) = ([0f64; 4], [0f64; 4]);
+    let ((hs, h_tail), (gs, g_tail)) = (h.as_chunks::<4>(), g.as_chunks::<4>());
+    for (a, b) in hs.iter().zip(gs) {
+        for k in 0..4 {
+            dot[k] += a[k] * b[k];
+            power[k] += b[k] * b[k];
+        }
+    }
+    for (a, b) in h_tail.iter().zip(g_tail) {
+        dot[0] += a * b;
+        power[0] += b * b;
+    }
+    (dot.iter().sum(), power.iter().sum())
 }
 
 fn behind_ms(host: &Card, guest: &Card, ns: i64) -> Option<f64> {

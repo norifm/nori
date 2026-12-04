@@ -25,7 +25,7 @@ debug = false
 incremental = false
 
 # Targeted optimization for audio, DSP, codecs, image decoding, crypto, and SQLite so tests and debug APKs
-# stay fast without compiling Slint, Cranelift, wgpu, or bindgen at -O2. Because profile.test inherits
+# stay fast without compiling Slint, wgpu, or bindgen at -O2. Because profile.test inherits
 # profile.dev, clippy, doctests, and nextest share one set of dependency artifacts.
 [profile.dev.package.nori-stretch]
 opt-level = 3
@@ -207,6 +207,14 @@ opt-level = 2
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
 
+# Cranelift's two heaviest crates: a test installing the test plugin on a machine without its compiled
+# code waits 0.3 s for the compiler instead of 2.3 s, for about 20 s more on a cold build.
+[profile.dev.package.cranelift-codegen]
+opt-level = 1
+
+[profile.dev.package.regalloc2]
+opt-level = 1
+
 # Debug APKs (android/core/build.gradle.kts): inherits dev's targeted DSP/codec/image optimization while
 # keeping UniFFI glue, Cranelift, and tract unoptimized so debug APKs compile and link quickly.
 [profile.android-dev]
@@ -215,6 +223,12 @@ debug = false
 incremental = false
 
 [profile.android-dev.package.nori-android]
+opt-level = 0
+
+[profile.android-dev.package.cranelift-codegen]
+opt-level = 0
+
+[profile.android-dev.package.regalloc2]
 opt-level = 0
 
 # Local optimized builds (`cargo run --release`): fast code, rebuilt in seconds after an edit.

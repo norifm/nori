@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use nori_core::locked::Locked;
+
 use crate::GivenServer;
 
 /// Locked for the app's whole run; the system frees it when the process ends, however it ends.
@@ -66,16 +68,6 @@ pub struct Held {
     /// Connections being read now, at most [`MOST_ASKING`].
     asking: Arc<AtomicUsize>,
     _lock: Locked,
-}
-
-/// A file this process locked. Dropped, it unlocks, which frees it at once: a process spawned meanwhile
-/// holds a copy of the descriptor until its exec closes it, and a lock otherwise lasts while any copy is open.
-struct Locked(File);
-
-impl Drop for Locked {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
 }
 
 /// A later launch's ask to show the window. It waits for `answer`; dropped unanswered, as an app that is

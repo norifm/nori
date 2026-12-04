@@ -86,10 +86,11 @@ impl Card {
     pub fn last_second_hz(&self) -> f64 {
         let f = self.format().expect("opened");
         let heard = self.heard.lock();
-        let left: Vec<f32> = heard.chunks_exact(f.channels).map(|c| c[0]).collect();
-        assert!(left.len() >= f.rate as usize, "a second heard: {} frames", left.len());
-        let w = &left[left.len() - f.rate as usize..];
-        w.windows(2).filter(|p| (p[0] < 0.0) != (p[1] < 0.0)).count() as f64 / 2.0
+        let frames = heard.len() / f.channels;
+        assert!(frames >= f.rate as usize, "a second heard: {frames} frames");
+        let last = &heard[(frames - f.rate as usize) * f.channels..frames * f.channels];
+        let left: Vec<f32> = last.chunks_exact(f.channels).map(|c| c[0]).collect();
+        left.windows(2).filter(|p| (p[0] < 0.0) != (p[1] < 0.0)).count() as f64 / 2.0
     }
 }
 

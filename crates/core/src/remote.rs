@@ -1620,7 +1620,7 @@ const SHARED_DEVICE_ID: &str = "remoteDeviceId";
 
 /// The lock file a remote holds for its device id while it runs (none in a browser).
 #[cfg(not(target_arch = "wasm32"))]
-type IdLock = Option<std::fs::File>;
+type IdLock = Option<nori_model::locked::Locked>;
 #[cfg(target_arch = "wasm32")]
 type IdLock = Option<()>;
 
@@ -1654,7 +1654,7 @@ fn id_lock(db: Option<&str>, key: &str) -> Option<IdLock> {
     let Some(db) = db else { return Some(None) };
     let opened = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(format!("{db}.{key}.lock"));
     let locked = opened.and_then(|file| match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(nori_model::locked::Locked(file))),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(e),
     });
@@ -2003,7 +2003,7 @@ impl Remote {
         if let Some(id) = held {
             let me = self.clone();
             self.spawn(async move {
-                me.tasks.sleep(Duration::from_micros(FORESEEN_US as u64)).await;
+                me.wait_timing(Duration::from_micros(FORESEEN_US as u64), |i| i.stopped).await;
                 me.held_too_long(id);
             });
         } else {
@@ -4196,7 +4196,7 @@ impl Remote {
         self.keep_polling();
         let me = self.clone();
         self.spawn(async move {
-            me.tasks.sleep(Duration::from_micros(FORESEEN_US as u64)).await;
+            me.wait_timing(Duration::from_micros(FORESEEN_US as u64), |i| i.stopped).await;
             me.taken_late(id);
         });
     }

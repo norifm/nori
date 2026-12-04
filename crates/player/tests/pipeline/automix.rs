@@ -6,7 +6,7 @@ use nori_player::sim::{prefs_off, Audio, Player, Track};
 use nori_player::transitions::TransitionPrefs;
 use nori_player::types::TrackAnalysis;
 
-use crate::common::par_each;
+use crate::common::par_map;
 
 /// Thirty-two seconds of drums at `bpm` (a song needs thirty to be kept as measured), in stereo.
 fn song(id: &str, bpm: f64) -> Track {
@@ -235,7 +235,7 @@ fn shuffle_keeps_the_audible_mix() {
         p
     };
     let groups: Vec<_> = [false, true].into_iter().flat_map(|deep| (0..8).flat_map(move |seed| [false, true].map(move |on| (deep, seed, on)))).collect();
-    par_each(&groups, |&(deep, seed, shuffling)| {
+    par_map(&groups, |&(deep, seed, shuffling)| {
         let mut reference = make(deep, seed, shuffling);
         assert!(reference.run_until(32_000, |p| !p.mixing()), "the original mix finishes");
         let want_id = reference.current_id();
@@ -279,7 +279,7 @@ fn shuffle_between_turns_keeps_the_mix() {
         })
         .collect();
     let cases: Vec<_> = (0..3).flat_map(|index| [100, 1000, 5000].into_iter().flat_map(move |lag| (0..4).map(move |seed| (index, lag, seed)))).collect();
-    par_each(&cases, |&(index, lag_ms, seed)| {
+    par_map(&cases, |&(index, lag_ms, seed)| {
         let (start, want_ms, ref want_id, ref want_samples) = refs[index];
         let mut shuffled = make(index);
         shuffled.run_for(start - lag_ms - shuffled.now_ms);

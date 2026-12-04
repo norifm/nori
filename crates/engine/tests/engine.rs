@@ -5,6 +5,7 @@
 use nori_player::key::ItemKey;
 use crate::common;
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -44,13 +45,16 @@ fn music(secs: f64, seed: u64) -> Vec<i16> {
 fn make_music(secs: f64, seed: u64) -> Vec<i16> {
     let mut r = Rng(seed);
     let hz = [110.0, 331.0, 1250.0].map(|h| h * (1.0 + seed as f64 * 0.01));
+    // Each partial's (cos, sin), turned by its step each frame: a sine without computing one per frame.
+    let turn = hz.map(|h| (std::f64::consts::TAU * h / RATE as f64).sin_cos());
+    let mut phase = [(1.0f64, 0.0f64); 3];
     let n = (secs * RATE as f64) as usize;
     let mut out = Vec::with_capacity(n * 2);
-    for i in 0..n {
-        let t = i as f64 / RATE as f64;
+    for _ in 0..n {
         let mut v = 0.0;
-        for (k, h) in hz.iter().enumerate() {
-            v += (std::f64::consts::TAU * h * t).sin() * 0.2 / (k + 1) as f64;
+        for (k, ((c, s), (ds, dc))) in phase.iter_mut().zip(turn).enumerate() {
+            v += *s * 0.2 / (k + 1) as f64;
+            (*c, *s) = (*c * dc - *s * ds, *s * dc + *c * ds);
         }
         out.push(((v + 0.02 * r.signed()) * 32767.0) as i16);
         out.push(((v * 0.8 - 0.02 * r.signed()) * 32767.0) as i16);
@@ -1039,6 +1043,7 @@ fn place_follows_the_new_song() {
         ("automix", automix, Settings { auto_mix: true, ..Settings::default() }),
     ];
     let runs: Vec<_> = cases.iter().flat_map(|(n, p, s)| [false, true].map(move |skip| (*n, *p, s.clone(), skip))).collect();
+    let (placed_a, placed_b) = (Placed::new(&a), Placed::new(&b));
     common::par_each(&runs, |(name, prefs, settings, skip)| {
         let mut app = sim::App::new();
         app.prefs = *prefs;
@@ -1047,7 +1052,7 @@ fn place_follows_the_new_song() {
         let rig = Rig::with_app(&[("a", &a), ("b", &b)], app, settings.clone());
         rig.engine.play_at(0, 0);
         if *skip {
-            assert!(rig.wait_for(30, |r| heard_in(r, &a).is_some_and(|ms| ms >= 10_000)), "{name}: a heard");
+            assert!(rig.wait_for(30, |r| heard_in(r, &placed_a).is_some_and(|ms| ms >= 10_000)), "{name}: a heard");
             rig.engine.next();
         }
         let said = |r: &Rig| r.events.lock().iter().any(|e| matches!(e, Event::Song { id, .. } if id.id == "b"));
@@ -1064,7 +1069,7 @@ fn place_follows_the_new_song() {
                 read = Some((s.at, rig.now_ms()));
             }
             // While the two still sound together the ear can't be read as b's place.
-            let Some(ear) = heard_in(&rig, &b) else { continue };
+            let Some(ear) = heard_in(&rig, &placed_b) else { continue };
             compared += 1;
             let since = read.map_or(0, |(_, ms)| rig.now_ms() - ms);
             let shown = s.position_ms + if s.state == State::Playing && !s.buffering { (since as f32 * s.pace) as i64 } else { 0 };
@@ -1135,7 +1140,7 @@ fn seeks_land() {
         let song = match id.id.as_str() { "a" => &a, "b" => &b, _ => &c };
         let heard = rig.heard.lock().len();
         assert!(rig.wait_for(10, |r| r.heard.lock().len() > heard + 3 * RATE as usize * 2), "{name}: music after the seek");
-        let at = heard_in(&rig, song).unwrap_or_else(|| panic!("{name}: {id} is not what plays: {:?}", rig.events.lock()));
+        let at = heard_in(&rig, &Placed::new(song)).unwrap_or_else(|| panic!("{name}: {id} is not what plays: {:?}", rig.events.lock()));
         assert!((ms + 1_000..ms + 4_000).contains(&at), "{name}: {id} plays at {at} ms, the seek asked for {ms}");
         assert_eq!(place(&rig).0, Some(index), "{name}: shown on its song");
     }
@@ -3031,15 +3036,43 @@ impl Shown {
 }
 
 /// The position in `song` at the end of what was heard, ms; None if another song.
-fn heard_in(rig: &Rig, song: &[i16]) -> Option<i64> {
+fn heard_in(rig: &Rig, song: &Placed) -> Option<i64> {
     let tail = 2 * RATE as usize / 10;
     let probe = {
         let heard = rig.heard.lock();
         let end = heard.len() - heard.len() % 2;
         heard.get(end.checked_sub(tail)?..end)?.to_vec()
     };
-    let at = (0..=song.len().checked_sub(tail)?).step_by(2).find(|&k| song[k..k + tail] == probe)?;
+    let at = song.find(&probe)?;
     Some(((at + tail) / 2) as i64 * 1000 / RATE as i64)
+}
+
+/// A stereo song, and where each of its frames a multiple of [`Placed::EVERY`] frames in is, to find a
+/// stretch in it without comparing at every frame.
+struct Placed<'a> {
+    song: &'a [i16],
+    at: HashMap<[i16; 2], Vec<usize>>,
+}
+
+impl<'a> Placed<'a> {
+    const EVERY: usize = 64;
+
+    fn new(song: &'a [i16]) -> Self {
+        let mut at: HashMap<[i16; 2], Vec<usize>> = HashMap::new();
+        for k in (0..song.len() / 2).step_by(Self::EVERY) {
+            at.entry([song[2 * k], song[2 * k + 1]]).or_default().push(2 * k);
+        }
+        Placed { song, at }
+    }
+
+    /// The first sample where `probe`, whole frames and more than [`Placed::EVERY`] of them, is in the
+    /// song: one of its first [`Placed::EVERY`] frames is an indexed one wherever it is.
+    fn find(&self, probe: &[i16]) -> Option<usize> {
+        (0..Self::EVERY)
+            .flat_map(|o| self.at.get(&[probe[2 * o], probe[2 * o + 1]]).into_iter().flatten().filter_map(move |&j| j.checked_sub(2 * o)))
+            .filter(|&k| self.song.get(k..k + probe.len()) == Some(probe))
+            .min()
+    }
 }
 
 #[test]
@@ -3065,9 +3098,9 @@ fn nexts_move_one_song_each() {
         assert_eq!(shown.changes, vec![1, 2, 3], "gap {gap}: one change per press, never back: {:?}", rig.events.lock());
         let said: Vec<usize> = rig.events.lock().iter().filter_map(|e| if let Event::Song { index, .. } = e { Some(*index) } else { None }).collect();
         assert!(said.windows(2).all(|w| w[0] < w[1]) && said.last() == Some(&3), "gap {gap}: the engine went forwards only: {said:?}");
-        let ms = heard_in(&rig, &songs[3].1).unwrap_or_else(|| panic!("gap {gap}: the ear is on d"));
+        let ms = heard_in(&rig, &Placed::new(&songs[3].1)).unwrap_or_else(|| panic!("gap {gap}: the ear is on d"));
         assert!(ms < 3_000, "gap {gap}: d from its start, {ms} ms in");
-        assert!(heard_in(&rig, &songs[4].1).is_none(), "gap {gap}: never on to e");
+        assert!(heard_in(&rig, &Placed::new(&songs[4].1)).is_none(), "gap {gap}: never on to e");
         rig.engine.stop();
     }
 
@@ -3082,7 +3115,7 @@ fn nexts_move_one_song_each() {
     assert!(rig.wait_for(5, |r| r.engine.status().index == Some(3)), "{:?}", rig.events.lock());
     rig.run(1_000);
     assert_eq!(rig.engine.status().index, Some(3), "{:?}", rig.events.lock());
-    let ms = heard_in(&rig, &songs[3].1).expect("the ear is on d");
+    let ms = heard_in(&rig, &Placed::new(&songs[3].1)).expect("the ear is on d");
     assert!(ms < 3_000, "d from its start, {ms} ms in");
     rig.engine.stop();
 }
@@ -3131,7 +3164,7 @@ fn next_before_the_end(prefs: TransitionPrefs, measured_songs: bool, name: &str)
         assert_eq!(shown.changes, vec![1], "{name} lead {lead}: one change of song: {events:?}");
         assert!(!events.iter().any(|e| matches!(e, Event::Song { index: 2, .. })), "{name} lead {lead}: never on to c: {events:?}");
         assert_eq!(rig.engine.status().index, Some(1), "{name} lead {lead}");
-        let ms = heard_in(&rig, &songs[1].1).unwrap_or_else(|| panic!("{name} lead {lead}: the ear is on b"));
+        let ms = heard_in(&rig, &Placed::new(&songs[1].1)).unwrap_or_else(|| panic!("{name} lead {lead}: the ear is on b"));
         assert!((2_000..6_000).contains(&ms), "{name} lead {lead}: b from its start, {ms} ms in");
         rig.engine.stop();
     }
@@ -3882,7 +3915,7 @@ fn seek_in_mix_plays_shown_song() {
     heard_from(&rig, heard, song, 3_000, 2 * RATE as usize).unwrap();
     let (index, ms) = place(&rig);
     assert_eq!(index, shown, "the seek bar stays on the song it showed: {:?}", rig.events.lock());
-    let at = heard_in(&rig, song).expect("the shown song plays on");
+    let at = heard_in(&rig, &Placed::new(song)).expect("the shown song plays on");
     assert!((ms - at).abs() < 150, "the seek bar at {ms}, the ear at {at}");
     assert!(!rig.engine.status().mixing, "the mix is gone");
 
@@ -3919,7 +3952,7 @@ fn seek_after_queue_edit() {
     let heard = rig.heard.lock().len();
     rig.run(2_000);
     assert!(rig.heard.lock().len() > heard + RATE as usize * 2);
-    let at = heard_in(&rig, &b).expect("b plays on");
+    let at = heard_in(&rig, &Placed::new(&b)).expect("b plays on");
     assert!((9_800..10_500).contains(&at), "b from the seek on: {at}");
     let (index, ms) = place(&rig);
     assert_eq!(index, Some(2), "b is at 2 now: {:?}", rig.events.lock());
@@ -3938,7 +3971,7 @@ fn seek_after_queue_edit() {
     rig.run(2_000);
     let (index, ms) = place(&rig);
     // What is heard and what is shown agree on one song and place.
-    match (index, heard_in(&rig, &a), heard_in(&rig, &b)) {
+    match (index, heard_in(&rig, &Placed::new(&a)), heard_in(&rig, &Placed::new(&b))) {
         (Some(0), None, Some(at)) => assert!((ms - at).abs() < 150, "b at {at}, shown {ms}"),
         (Some(0), Some(at), None) => panic!("a, gone from the queue, plays on at {at} while b is shown at {ms}"),
         other => panic!("heard and shown disagree: {other:?} {:?}", rig.events.lock()),

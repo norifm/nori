@@ -2,14 +2,29 @@
 
 /// A 16-bit stereo WAV file of interleaved `samples`.
 pub fn wav(rate: u32, samples: &[i16]) -> Vec<u8> {
-    let samples: Vec<i32> = samples.iter().map(|&v| v as i32).collect();
-    wav_bits(rate, 16, &samples)
+    let mut w = header(rate, 16, samples.len());
+    for v in samples {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w
 }
 
 /// A stereo PCM WAV file with `bits` (16 or 24) per sample.
 pub fn wav_bits(rate: u32, bits: u16, samples: &[i32]) -> Vec<u8> {
+    let mut w = header(rate, bits, samples.len());
+    for v in samples {
+        match bits {
+            16 => w.extend_from_slice(&v.to_le_bytes()[..2]),
+            _ => w.extend_from_slice(&v.to_le_bytes()[..3]),
+        }
+    }
+    w
+}
+
+/// The header of a stereo PCM WAV file of `samples` samples of `bits` each, with room for them.
+fn header(rate: u32, bits: u16, samples: usize) -> Vec<u8> {
     let width = bits as u32 / 8;
-    let data = samples.len() as u32 * width;
+    let data = samples as u32 * width;
     let mut w = Vec::with_capacity(44 + data as usize);
     w.extend_from_slice(b"RIFF");
     w.extend_from_slice(&(36 + data).to_le_bytes());
@@ -23,9 +38,6 @@ pub fn wav_bits(rate: u32, bits: u16, samples: &[i32]) -> Vec<u8> {
     w.extend_from_slice(&bits.to_le_bytes());
     w.extend_from_slice(b"data");
     w.extend_from_slice(&data.to_le_bytes());
-    for v in samples {
-        w.extend_from_slice(&v.to_le_bytes()[..width as usize]);
-    }
     w
 }
 
