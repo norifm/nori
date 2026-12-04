@@ -11,7 +11,16 @@ runs:
       with:
         distribution: temurin
         java-version: '21'
-    - uses: android-actions/setup-android@v4
+    - id: sdk
+      shell: bash
+      run: |
+        if [ -d "${ANDROID_HOME:-}/platform-tools" ] && [ -x "${ANDROID_HOME:-}/cmdline-tools/latest/bin/sdkmanager" ]; then
+          echo "preinstalled=true" >> "$GITHUB_OUTPUT"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+        fi
+    - if: steps.sdk.outputs.preinstalled != 'true'
+      uses: android-actions/setup-android@v4
       with:
         packages: platform-tools
         log-accepted-android-sdk-licenses: false
@@ -23,8 +32,15 @@ runs:
       env:
         TARGETS: ${{ inputs.targets }}
       run: |
-        sdkmanager 'ndk;28.2.13676358'
-        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+        # Reuse a preinstalled NDK 28/29 on the runner (ubuntu-24.04 ships 29.0) instead of downloading 650 MB.
+        ndk=$(ls -d "$ANDROID_HOME"/ndk/28.* "$ANDROID_HOME"/ndk/29.* 2>/dev/null | sort -V | tail -1 || true)
+        if [ -z "$ndk" ]; then
+          (set +o pipefail; yes | sdkmanager --licenses >/dev/null 2>&1 || true)
+          sdkmanager 'ndk;28.2.13676358'
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+        fi
+        echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
         rustup update stable --no-self-update
         rustup default stable
         rustup target add $TARGETS

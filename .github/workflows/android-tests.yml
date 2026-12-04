@@ -34,7 +34,8 @@ jobs:
       # The songs are the seed script's and this ffmpeg build's.
       - id: ffmpeg
         run: echo "id=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - id: dev-music
+        uses: actions/cache/restore@v4
         with:
           path: .dev/music
           key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
@@ -43,15 +44,23 @@ jobs:
           NORI_E2E_SERVER: local
         with:
           api-level: 36
-          target: google_apis
+          # Plain AOSP (no Play services or Gboard), matching tools/test-avd.sh.
+          target: default
           arch: x86_64
+          ram-size: 2048M
           disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
             # Apps draw through Vulkan, as tools/emulator.sh sets: the emulator's GL path dies under the app's drawing.
             adb shell setprop debug.hwui.renderer skiavk
             adb install android/app/build/outputs/apk/debug/app-debug.apk
             tools/android-startup.sh
             tools/feature-e2e.sh --only search
+      - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.dev-music.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .dev/music
+          key: dev-music-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tools/dev-server.sh') }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
