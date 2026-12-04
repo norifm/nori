@@ -391,7 +391,9 @@ and the perf build's self test.
 A backup (`crates/backup`) keeps the plugins as `Plugins::kept` gives them, in their order: each one's
 id, version, repo, switches and store. `Plugins::restore` fetches each plugin from its repo at the
 version backed up, else the newest that repo lists, then writes its store back. A plugin installed from
-a file does not come back. A backup leaves out `cache/` and `assets/`, which the plugin fetches again.
+a file does not come back. One installed here under another pinned key (another author's) keeps its
+own store, switches and place. A backup leaves out `cache/` and `assets/`, which the plugin fetches
+again.
 
 ## The web host
 

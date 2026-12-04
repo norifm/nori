@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{store, Plugins};
+use crate::{store, Plugins, Refusal};
 
 /// The installed plugins, in their order, and the repos the user added with their names.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -89,11 +89,12 @@ impl Plugins {
     /// Puts back the plugins `kept` holds: each fetched from its repo at its version signed by the key
     /// it pinned (else the newest so signed, else the one installed here), its store replaced by the
     /// one kept, then the order (theirs first, the others after), being on and being held as kept.
-    /// Plugins installed here and not in the backup stay.
+    /// Plugins installed here and not in the backup stay as they are, and so does one installed here
+    /// whose pinned key isn't the one kept (another author's).
     pub async fn restore(&self, kept: KeptPlugins) -> Vec<PluginRestored> {
         self.change_repos(|here| here.take_in(kept.repos));
         let shelf = if kept.plugins.is_empty() { None } else { Some(self.offers().await) };
-        let mut out = Vec::new();
+        let (mut out, mut back) = (Vec::new(), Vec::new());
         for k in &kept.plugins {
             let here = self.installed().into_iter().find(|i| i.manifest.id == k.id).map(|i| i.manifest.version.clone());
             let listed = k.repo.as_ref().and_then(|repo| shelf.as_ref()?.offers.iter().find(|o| o.id == k.id && o.repo.url == *repo));
@@ -114,7 +115,10 @@ impl Plugins {
                 },
                 None => here,
             };
+            let author = self.installed().into_iter().find(|i| i.manifest.id == k.id).map(|i| i.key);
+            let other = author.is_some_and(|key| key != k.key);
             let outcome = match &now {
+                Some(_) if other => PluginReturn::Unavailable { reason: Refusal::OtherKey.to_string() },
                 Some(v) if *v == k.version => PluginReturn::AsKept,
                 Some(v) => PluginReturn::Other { version: v.clone() },
                 None if k.repo.is_none() => PluginReturn::FromFile,
@@ -130,14 +134,14 @@ impl Plugins {
                         }),
                 },
             };
-            if now.is_some() {
+            if now.is_some() && !other {
                 crate::held(&self.workers).remove(&k.id);
                 self.lan.forget(&k.id);
                 store::Store::new(&self.folder(&k.id)).replace(&k.store);
+                back.push(k);
             }
             out.push(PluginRestored { id: k.id.clone(), version: k.version.clone(), outcome });
         }
-        let back: Vec<&KeptPlugin> = kept.plugins.iter().filter(|k| self.installed().iter().any(|i| i.manifest.id == k.id)).collect();
         {
             let mut list = self.installed.lock().expect("not poisoned");
             let (mut ordered, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|i| back.iter().any(|k| k.id == i.manifest.id));

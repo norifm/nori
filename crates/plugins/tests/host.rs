@@ -772,6 +772,40 @@ fn an_update_brings_back_no_plugin_removed_while_it_was_fetched() {
     assert!(plugins.installed().is_empty() && !dir.path().join(ID).exists(), "still removed");
 }
 
+#[test]
+fn a_restore_leaves_another_authors_plugin_as_it_is() {
+    let dir = nori_testdir::TempDir::new("plugins-restore-other-author");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    let repo = "https://friend.example/index.json";
+    add_repo(&session, &plugins, repo);
+    let pkg = package();
+    let ((sha, a, by_a), (_, b, by_b)) = (signed(&pkg, 1), signed(&pkg, 2));
+    let listed = |v: &str, key: &str, signature: &str| format!(r#"{{"version": "{v}", "api": 7, "url": "t-{v}.noriplugin", "sha256": "{sha}", "key": "{key}", "signature": "{signature}"}}"#);
+    let index = format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}, {}]}}]}}"#, listed("0.3.0", &b, &by_b), listed("0.1.0", &a, &by_a));
+    let mut serves = vec![(repo.to_string(), index.into_bytes())];
+    serves.extend(["0.1.0", "0.3.0"].map(|v| (format!("https://friend.example/t-{v}.noriplugin"), pkg.clone())));
+    *session.web.serves.lock().unwrap() = serves;
+    let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap();
+    let install = |v: &str| nori_tasks::block_on(plugins.install_version(offer.versions.iter().find(|x| x.version == v).unwrap().clone())).unwrap();
+
+    install("0.1.0");
+    plugins.set(ID.into(), "gain".into(), Value::Level(1.5));
+    plugins.turn(ID.into(), true);
+    let kept = plugins.kept();
+    plugins.uninstall(ID.into());
+    install("0.3.0");
+    plugins.turn(ID.into(), false);
+    plugins.set(ID.into(), "gain".into(), Value::Level(-0.5));
+
+    let back = nori_tasks::block_on(plugins.restore(kept));
+    assert_eq!(back[0].outcome, nori_plugins::PluginReturn::Unavailable { reason: Refusal::OtherKey.to_string() });
+    let i = &plugins.installed()[0];
+    assert_eq!((i.key.as_deref(), i.enabled), (Some(b.as_str()), false), "the other author's, still off");
+    assert_eq!(plugins.rows(ID).get("gain"), Some(&Value::Level(-0.5)), "with its own store");
+}
+
 /// Turns plugin `id` on in `dir`'s index without starting it, as a run before left it.
 fn left_on(dir: &std::path::Path, id: &str) {
     let path = dir.join("index.json");
