@@ -120,11 +120,14 @@ pub struct Resampler {
     /// The ratio in lowest terms: `num` input samples per `den` output samples.
     num: u64,
     den: u64,
+    /// Precomputed `num / den` and `num % den` so advancing `at`/`frac` needs no division.
+    step_at: i64,
+    step_frac: u64,
     /// The next output's place: input sample `at` (counted from the stream's start) and `frac / den` on.
     at: i64,
     frac: u64,
-    /// Input held, `ch` channels interleaved; the first frame is input sample `base` (negative: leading silence).
-    hist: Vec<f32>,
+    /// Input held, one contiguous lane per channel (`hist[1]` unused when `ch == 1`); sample 0 is `base` (negative: leading silence).
+    hist: [Vec<f32>; 2],
     base: i64,
     dither: Dither,
 }
@@ -141,16 +144,20 @@ impl Resampler {
         let table = (in_rate != out_rate).then(|| tables.get(in_rate as u32, out_rate as u32));
         let ch = in_ch.min(out_ch) as usize;
         let lead = table.as_ref().map_or(0, |t| t.taps / 2 - 1);
+        let num = in_rate as u64 / g;
+        let den = out_rate as u64 / g;
         Some(Resampler {
             in_ch: in_ch as usize,
             out_ch: out_ch as usize,
             ch,
             table,
-            num: in_rate as u64 / g,
-            den: out_rate as u64 / g,
+            num,
+            den,
+            step_at: (num / den) as i64,
+            step_frac: num % den,
             at: 0,
             frac: 0,
-            hist: vec![0.0; lead * ch],
+            hist: [vec![0.0; lead], if ch == 2 { vec![0.0; lead] } else { Vec::new() }],
             base: -(lead as i64),
             dither: Dither::new(),
         })
@@ -160,8 +167,12 @@ impl Resampler {
     pub fn reset(&mut self) {
         let lead = self.table.as_ref().map_or(0, |t| t.taps / 2 - 1);
         (self.at, self.frac, self.base) = (0, 0, -(lead as i64));
-        self.hist.clear();
-        self.hist.resize(lead * self.ch, 0.0);
+        self.hist[0].clear();
+        self.hist[0].resize(lead, 0.0);
+        self.hist[1].clear();
+        if self.ch == 2 {
+            self.hist[1].resize(lead, 0.0);
+        }
         self.dither.reset();
     }
 
@@ -179,7 +190,7 @@ impl Resampler {
             return Some((0, 0));
         }
         let cap = output.len() / (wo * self.out_ch);
-        let made = self.can_make(self.base + (self.hist.len() / self.ch) as i64 + n as i64);
+        let made = self.can_make(self.base + self.hist[0].len() as i64 + n as i64);
         if made > cap {
             return None;
         }
@@ -187,8 +198,137 @@ impl Resampler {
         if wi == 4 {
             keep(&mut self.hist, &input.as_chunks::<4>().0[..samples], self.in_ch, self.ch, f32::from_le_bytes);
         } else {
-            keep(&mut self.hist, &input.as_chunks::<2>().0[..samples], self.in_ch, self.ch, |b| i16::from_le_bytes(b) as f32 / 32768.0);
+            keep(&mut self.hist, &input.as_chunks::<2>().0[..samples], self.in_ch, self.ch, |b| i16::from_le_bytes(b) as f32 * (1.0 / 32768.0));
         }
+        if self.ch == 2 && self.out_ch == 2 {
+            self.render_stereo(made, output, out_enc);
+        } else {
+            self.render_general(made, output, out_enc);
+        }
+        // Drop what no output's taps reach again.
+        let keep_from = match &self.table {
+            Some(t) => self.at - (t.taps / 2 - 1) as i64,
+            None => self.at,
+        };
+        let drop = ((keep_from - self.base).max(0) as usize).min(self.hist[0].len());
+        if drop > 0 {
+            self.hist[0].drain(..drop);
+            if self.ch == 2 {
+                self.hist[1].drain(..drop);
+            }
+            self.base += drop as i64;
+        }
+        Some((n * wi * self.in_ch, made * wo * self.out_ch))
+    }
+
+    /// Stereo-to-stereo fast path: hoists table/phase/encoding dispatch out of the sample loop, uses
+    /// contiguous planar FIR dot products and register-kept stereo dithering.
+    fn render_stereo(&mut self, made: usize, output: &mut [u8], out_enc: Encoding) {
+        let (mut at, mut frac) = (self.at, self.frac);
+        let (base, den, step_at, step_frac) = (self.base, self.den, self.step_at, self.step_frac);
+        let (hl, hr) = (self.hist[0].as_slice(), self.hist[1].as_slice());
+        macro_rules! advance {
+            () => {
+                at += step_at;
+                frac += step_frac;
+                if frac >= den {
+                    frac -= den;
+                    at += 1;
+                }
+            };
+        }
+        match (&self.table, out_enc) {
+            (None, Encoding::Float) => {
+                for dst in output[..made * 8].as_chunks_mut::<8>().0.iter_mut() {
+                    let i = (at - base) as usize;
+                    dst[..4].copy_from_slice(&hl[i].to_le_bytes());
+                    dst[4..].copy_from_slice(&hr[i].to_le_bytes());
+                    advance!();
+                }
+            }
+            (None, Encoding::Pcm16) => {
+                let mut pairs = [[0f64; 2]; 64];
+                let out_pairs = output[..made * 4].as_chunks_mut::<2>().0.as_chunks_mut::<2>().0;
+                for out_chunk in out_pairs.chunks_mut(64) {
+                    for p in pairs[..out_chunk.len()].iter_mut() {
+                        let i = (at - base) as usize;
+                        *p = [hl[i].clamp(-1.0, 1.0) as f64, hr[i].clamp(-1.0, 1.0) as f64];
+                        advance!();
+                    }
+                    self.dither.stereo_to_i16(&pairs[..out_chunk.len()], out_chunk, i16::to_le_bytes);
+                }
+            }
+            (Some(t), Encoding::Float) if t.phases as u64 == den => {
+                let lead = (t.taps / 2 - 1) as i64;
+                let taps = t.taps;
+                for dst in output[..made * 8].as_chunks_mut::<8>().0.iter_mut() {
+                    let start = (at - lead - base) as usize;
+                    let [l, r] = dot2(t.row(frac as usize), &hl[start..start + taps], &hr[start..start + taps]);
+                    dst[..4].copy_from_slice(&l.to_le_bytes());
+                    dst[4..].copy_from_slice(&r.to_le_bytes());
+                    advance!();
+                }
+            }
+            (Some(t), Encoding::Pcm16) if t.phases as u64 == den => {
+                let lead = (t.taps / 2 - 1) as i64;
+                let taps = t.taps;
+                let mut pairs = [[0f64; 2]; 64];
+                let out_pairs = output[..made * 4].as_chunks_mut::<2>().0.as_chunks_mut::<2>().0;
+                for out_chunk in out_pairs.chunks_mut(64) {
+                    for p in pairs[..out_chunk.len()].iter_mut() {
+                        let start = (at - lead - base) as usize;
+                        let [l, r] = dot2(t.row(frac as usize), &hl[start..start + taps], &hr[start..start + taps]);
+                        *p = [l.clamp(-1.0, 1.0) as f64, r.clamp(-1.0, 1.0) as f64];
+                        advance!();
+                    }
+                    self.dither.stereo_to_i16(&pairs[..out_chunk.len()], out_chunk, i16::to_le_bytes);
+                }
+            }
+            (Some(t), Encoding::Float) => {
+                let lead = (t.taps / 2 - 1) as i64;
+                let taps = t.taps;
+                let (phases_f, den_f) = (t.phases as f64, den as f64);
+                for dst in output[..made * 8].as_chunks_mut::<8>().0.iter_mut() {
+                    let start = (at - lead - base) as usize;
+                    let place = frac as f64 * phases_f / den_f;
+                    let p = place as usize;
+                    let w = (place - p as f64) as f32;
+                    let (a, b) = dot2_pair(t.row(p), t.row(p + 1), &hl[start..start + taps], &hr[start..start + taps]);
+                    let l = a[0] + w * (b[0] - a[0]);
+                    let r = a[1] + w * (b[1] - a[1]);
+                    dst[..4].copy_from_slice(&l.to_le_bytes());
+                    dst[4..].copy_from_slice(&r.to_le_bytes());
+                    advance!();
+                }
+            }
+            (Some(t), Encoding::Pcm16) => {
+                let lead = (t.taps / 2 - 1) as i64;
+                let taps = t.taps;
+                let (phases_f, den_f) = (t.phases as f64, den as f64);
+                let mut pairs = [[0f64; 2]; 64];
+                let out_pairs = output[..made * 4].as_chunks_mut::<2>().0.as_chunks_mut::<2>().0;
+                for out_chunk in out_pairs.chunks_mut(64) {
+                    for pair in pairs[..out_chunk.len()].iter_mut() {
+                        let start = (at - lead - base) as usize;
+                        let place = frac as f64 * phases_f / den_f;
+                        let p = place as usize;
+                        let w = (place - p as f64) as f32;
+                        let (a, b) = dot2_pair(t.row(p), t.row(p + 1), &hl[start..start + taps], &hr[start..start + taps]);
+                        let l = a[0] + w * (b[0] - a[0]);
+                        let r = a[1] + w * (b[1] - a[1]);
+                        *pair = [l.clamp(-1.0, 1.0) as f64, r.clamp(-1.0, 1.0) as f64];
+                        advance!();
+                    }
+                    self.dither.stereo_to_i16(&pairs[..out_chunk.len()], out_chunk, i16::to_le_bytes);
+                }
+            }
+        }
+        (self.at, self.frac) = (at, frac);
+    }
+
+    /// General channel combinations (mono->mono, mono->stereo, stereo->mono).
+    fn render_general(&mut self, made: usize, output: &mut [u8], out_enc: Encoding) {
+        let wo = out_enc.width();
         let mut out = [0f32; 2];
         for k in 0..made {
             self.next(&mut out);
@@ -205,17 +345,6 @@ impl Resampler {
                 }
             }
         }
-        // Drop what no output's taps reach again.
-        let keep_from = match &self.table {
-            Some(t) => self.at - (t.taps / 2 - 1) as i64,
-            None => self.at,
-        };
-        let drop = ((keep_from - self.base).max(0) as usize).min(self.hist.len() / self.ch);
-        if drop > 0 {
-            self.hist.drain(..drop * self.ch);
-            self.base += drop as i64;
-        }
-        Some((n * wi * self.in_ch, made * wo * self.out_ch))
     }
 
     /// How many outputs the input up to (not including) sample `end` makes from where the converter is.
@@ -237,70 +366,360 @@ impl Resampler {
     /// The output at the current place, in the filter's channels; the place moves on one output.
     #[inline]
     fn next(&mut self, out: &mut [f32; 2]) {
-        let ch = self.ch;
         match &self.table {
             None => {
-                let i = (self.at - self.base) as usize * ch;
-                out[..ch].copy_from_slice(&self.hist[i..i + ch]);
+                let i = (self.at - self.base) as usize;
+                out[0] = self.hist[0][i];
+                if self.ch == 2 {
+                    out[1] = self.hist[1][i];
+                }
             }
             Some(t) => {
                 let start = (self.at - (t.taps / 2 - 1) as i64 - self.base) as usize;
-                let x = &self.hist[start * ch..(start + t.taps) * ch];
+                let xl = &self.hist[0][start..start + t.taps];
                 if t.phases as u64 == self.den {
-                    // A row for this very place.
-                    dot(t.row(self.frac as usize), x, ch, out);
+                    out[0] = dot1(t.row(self.frac as usize), xl);
                 } else {
                     let place = self.frac as f64 * t.phases as f64 / self.den as f64;
                     let p = place as usize;
                     let w = (place - p as f64) as f32;
-                    let (mut a, mut b) = ([0f32; 2], [0f32; 2]);
-                    dot(t.row(p), x, ch, &mut a);
-                    dot(t.row(p + 1), x, ch, &mut b);
-                    for c in 0..ch {
-                        out[c] = a[c] + w * (b[c] - a[c]);
-                    }
+                    let (a, b) = dot1_pair(t.row(p), t.row(p + 1), xl);
+                    out[0] = a + w * (b - a);
                 }
             }
         }
-        self.frac += self.num;
-        self.at += (self.frac / self.den) as i64;
-        self.frac %= self.den;
-    }
-}
-
-/// Appends `input` (`in_ch` channels, each sample's float by `load`) to `hist` as `ch` channels: a stereo
-/// pair averaged for mono, else the first `ch` of each frame.
-fn keep<const W: usize>(hist: &mut Vec<f32>, input: &[[u8; W]], in_ch: usize, ch: usize, load: impl Fn([u8; W]) -> f32) {
-    if in_ch == 2 && ch == 1 {
-        hist.extend(input.as_chunks::<2>().0.iter().map(|f| (load(f[0]) + load(f[1])) * 0.5));
-    } else if in_ch == ch {
-        hist.extend(input.iter().map(|&b| load(b)));
-    } else {
-        hist.extend(input.chunks_exact(in_ch).flat_map(|f| f[..ch].iter().map(|&b| load(b))));
-    }
-}
-
-/// One row of coefficients over `ch`-channel interleaved samples, four taps at a time.
-#[inline]
-fn dot(h: &[f32], x: &[f32], ch: usize, out: &mut [f32; 2]) {
-    if ch == 2 {
-        let (mut l, mut r) = ([0f32; 4], [0f32; 4]);
-        for (hc, xc) in h.as_chunks::<4>().0.iter().zip(x.as_chunks::<8>().0) {
-            for j in 0..4 {
-                l[j] += hc[j] * xc[2 * j];
-                r[j] += hc[j] * xc[2 * j + 1];
-            }
+        self.at += self.step_at;
+        self.frac += self.step_frac;
+        if self.frac >= self.den {
+            self.frac -= self.den;
+            self.at += 1;
         }
-        out[0] = (l[0] + l[1]) + (l[2] + l[3]);
-        out[1] = (r[0] + r[1]) + (r[2] + r[3]);
+    }
+}
+
+/// Appends `input` (`in_ch` channels, each sample's float by `load`) to planar `hist` (`ch` lanes): a stereo
+/// pair averaged for mono, else each lane filled in order.
+fn keep<const W: usize>(hist: &mut [Vec<f32>; 2], input: &[[u8; W]], in_ch: usize, ch: usize, load: impl Fn([u8; W]) -> f32) {
+    if in_ch == 2 && ch == 2 {
+        let frames = input.len() / 2;
+        hist[0].reserve(frames);
+        hist[1].reserve(frames);
+        for f in input.as_chunks::<2>().0 {
+            hist[0].push(load(f[0]));
+            hist[1].push(load(f[1]));
+        }
+    } else if in_ch == 2 && ch == 1 {
+        hist[0].reserve(input.len() / 2);
+        hist[0].extend(input.as_chunks::<2>().0.iter().map(|f| (load(f[0]) + load(f[1])) * 0.5));
     } else {
+        hist[0].reserve(input.len());
+        hist[0].extend(input.iter().map(|&b| load(b)));
+    }
+}
+
+/// One row of coefficients over a single contiguous lane, eight taps at a time.
+#[inline(always)]
+fn dot1(h: &[f32], x: &[f32]) -> f32 {
+    let n = h.len().min(x.len()) / 4;
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is baseline on x86_64; slices have at least `n * 4` elements.
+    unsafe {
+        use core::arch::x86_64::*;
+        let (mut m0, mut m1) = (_mm_setzero_ps(), _mm_setzero_ps());
+        let (hp, xp) = (h.as_ptr(), x.as_ptr());
+        let mut i = 0;
+        while i + 1 < n {
+            let o0 = i * 4;
+            let o1 = o0 + 4;
+            m0 = _mm_add_ps(m0, _mm_mul_ps(_mm_loadu_ps(hp.add(o0)), _mm_loadu_ps(xp.add(o0))));
+            m1 = _mm_add_ps(m1, _mm_mul_ps(_mm_loadu_ps(hp.add(o1)), _mm_loadu_ps(xp.add(o1))));
+            i += 2;
+        }
+        if i < n {
+            let off = i * 4;
+            m0 = _mm_add_ps(m0, _mm_mul_ps(_mm_loadu_ps(hp.add(off)), _mm_loadu_ps(xp.add(off))));
+        }
+        let mut out = [0f32; 4];
+        _mm_storeu_ps(out.as_mut_ptr(), _mm_add_ps(m0, m1));
+        return (out[0] + out[1]) + (out[2] + out[3]);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is baseline on aarch64; slices have at least `n * 4` elements.
+    unsafe {
+        use core::arch::aarch64::*;
+        let (mut m0, mut m1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (hp, xp) = (h.as_ptr(), x.as_ptr());
+        let mut i = 0;
+        while i + 1 < n {
+            let o0 = i * 4;
+            let o1 = o0 + 4;
+            m0 = vfmaq_f32(m0, vld1q_f32(hp.add(o0)), vld1q_f32(xp.add(o0)));
+            m1 = vfmaq_f32(m1, vld1q_f32(hp.add(o1)), vld1q_f32(xp.add(o1)));
+            i += 2;
+        }
+        if i < n {
+            let off = i * 4;
+            m0 = vfmaq_f32(m0, vld1q_f32(hp.add(off)), vld1q_f32(xp.add(off)));
+        }
+        let mut out = [0f32; 4];
+        vst1q_f32(out.as_mut_ptr(), vaddq_f32(m0, m1));
+        return (out[0] + out[1]) + (out[2] + out[3]);
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
         let mut m = [0f32; 4];
-        for (hc, xc) in h.as_chunks::<4>().0.iter().zip(x.as_chunks::<4>().0) {
+        for (hc, xc) in h.as_chunks::<4>().0[..n].iter().zip(&x.as_chunks::<4>().0[..n]) {
             for j in 0..4 {
                 m[j] += hc[j] * xc[j];
             }
         }
-        out[0] = (m[0] + m[1]) + (m[2] + m[3]);
+        (m[0] + m[1]) + (m[2] + m[3])
+    }
+}
+
+/// Two adjacent coefficient rows over a single contiguous lane in one pass.
+#[inline(always)]
+fn dot1_pair(h0: &[f32], h1: &[f32], x: &[f32]) -> (f32, f32) {
+    let n = h0.len().min(h1.len()).min(x.len()) / 4;
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is baseline on x86_64; slices have at least `n * 4` elements.
+    unsafe {
+        use core::arch::x86_64::*;
+        let (mut a0, mut a1) = (_mm_setzero_ps(), _mm_setzero_ps());
+        let (mut b0, mut b1) = (_mm_setzero_ps(), _mm_setzero_ps());
+        let (p0, p1, xp) = (h0.as_ptr(), h1.as_ptr(), x.as_ptr());
+        let mut i = 0;
+        while i + 1 < n {
+            let o0 = i * 4;
+            let o1 = o0 + 4;
+            let x0 = _mm_loadu_ps(xp.add(o0));
+            let x1 = _mm_loadu_ps(xp.add(o1));
+            a0 = _mm_add_ps(a0, _mm_mul_ps(_mm_loadu_ps(p0.add(o0)), x0));
+            b0 = _mm_add_ps(b0, _mm_mul_ps(_mm_loadu_ps(p1.add(o0)), x0));
+            a1 = _mm_add_ps(a1, _mm_mul_ps(_mm_loadu_ps(p0.add(o1)), x1));
+            b1 = _mm_add_ps(b1, _mm_mul_ps(_mm_loadu_ps(p1.add(o1)), x1));
+            i += 2;
+        }
+        if i < n {
+            let off = i * 4;
+            let xv = _mm_loadu_ps(xp.add(off));
+            a0 = _mm_add_ps(a0, _mm_mul_ps(_mm_loadu_ps(p0.add(off)), xv));
+            b0 = _mm_add_ps(b0, _mm_mul_ps(_mm_loadu_ps(p1.add(off)), xv));
+        }
+        let (mut oa, mut ob) = ([0f32; 4], [0f32; 4]);
+        _mm_storeu_ps(oa.as_mut_ptr(), _mm_add_ps(a0, a1));
+        _mm_storeu_ps(ob.as_mut_ptr(), _mm_add_ps(b0, b1));
+        return ((oa[0] + oa[1]) + (oa[2] + oa[3]), (ob[0] + ob[1]) + (ob[2] + ob[3]));
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is baseline on aarch64; slices have at least `n * 4` elements.
+    unsafe {
+        use core::arch::aarch64::*;
+        let (mut a0, mut a1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (mut b0, mut b1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (p0, p1, xp) = (h0.as_ptr(), h1.as_ptr(), x.as_ptr());
+        let mut i = 0;
+        while i + 1 < n {
+            let o0 = i * 4;
+            let o1 = o0 + 4;
+            let x0 = vld1q_f32(xp.add(o0));
+            let x1 = vld1q_f32(xp.add(o1));
+            a0 = vfmaq_f32(a0, vld1q_f32(p0.add(o0)), x0);
+            b0 = vfmaq_f32(b0, vld1q_f32(p1.add(o0)), x0);
+            a1 = vfmaq_f32(a1, vld1q_f32(p0.add(o1)), x1);
+            b1 = vfmaq_f32(b1, vld1q_f32(p1.add(o1)), x1);
+            i += 2;
+        }
+        if i < n {
+            let off = i * 4;
+            let xv = vld1q_f32(xp.add(off));
+            a0 = vfmaq_f32(a0, vld1q_f32(p0.add(off)), xv);
+            b0 = vfmaq_f32(b0, vld1q_f32(p1.add(off)), xv);
+        }
+        let (mut oa, mut ob) = ([0f32; 4], [0f32; 4]);
+        vst1q_f32(oa.as_mut_ptr(), vaddq_f32(a0, a1));
+        vst1q_f32(ob.as_mut_ptr(), vaddq_f32(b0, b1));
+        return ((oa[0] + oa[1]) + (oa[2] + oa[3]), (ob[0] + ob[1]) + (ob[2] + ob[3]));
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let h0 = &h0.as_chunks::<4>().0[..n];
+        let h1 = &h1.as_chunks::<4>().0[..n];
+        let x = &x.as_chunks::<4>().0[..n];
+        let (mut a, mut b) = ([0f32; 4], [0f32; 4]);
+        for i in 0..n {
+            let (c0, c1, xc) = (h0[i], h1[i], x[i]);
+            for j in 0..4 {
+                a[j] += c0[j] * xc[j];
+                b[j] += c1[j] * xc[j];
+            }
+        }
+        ((a[0] + a[1]) + (a[2] + a[3]), (b[0] + b[1]) + (b[2] + b[3]))
+    }
+}
+
+/// One row of coefficients over two contiguous planar stereo lanes, eight taps at a time.
+#[inline(always)]
+fn dot2(h: &[f32], xl: &[f32], xr: &[f32]) -> [f32; 2] {
+    let n = h.len().min(xl.len()).min(xr.len()) / 4;
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is baseline on x86_64; slices have at least `n * 4` elements.
+    unsafe {
+        use core::arch::x86_64::*;
+        let (mut l0, mut l1) = (_mm_setzero_ps(), _mm_setzero_ps());
+        let (mut r0, mut r1) = (_mm_setzero_ps(), _mm_setzero_ps());
+        let (hp, lp, rp) = (h.as_ptr(), xl.as_ptr(), xr.as_ptr());
+        let mut i = 0;
+        while i + 1 < n {
+            let o0 = i * 4;
+            let o1 = o0 + 4;
+            let h0 = _mm_loadu_ps(hp.add(o0));
+            let h1 = _mm_loadu_ps(hp.add(o1));
+            l0 = _mm_add_ps(l0, _mm_mul_ps(h0, _mm_loadu_ps(lp.add(o0))));
+            r0 = _mm_add_ps(r0, _mm_mul_ps(h0, _mm_loadu_ps(rp.add(o0))));
+            l1 = _mm_add_ps(l1, _mm_mul_ps(h1, _mm_loadu_ps(lp.add(o1))));
+            r1 = _mm_add_ps(r1, _mm_mul_ps(h1, _mm_loadu_ps(rp.add(o1))));
+            i += 2;
+        }
+        if i < n {
+            let off = i * 4;
+            let hv = _mm_loadu_ps(hp.add(off));
+            l0 = _mm_add_ps(l0, _mm_mul_ps(hv, _mm_loadu_ps(lp.add(off))));
+            r0 = _mm_add_ps(r0, _mm_mul_ps(hv, _mm_loadu_ps(rp.add(off))));
+        }
+        let (mut ol, mut or) = ([0f32; 4], [0f32; 4]);
+        _mm_storeu_ps(ol.as_mut_ptr(), _mm_add_ps(l0, l1));
+        _mm_storeu_ps(or.as_mut_ptr(), _mm_add_ps(r0, r1));
+        return [(ol[0] + ol[1]) + (ol[2] + ol[3]), (or[0] + or[1]) + (or[2] + or[3])];
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is baseline on aarch64; slices have at least `n * 4` elements.
+    unsafe {
+        use core::arch::aarch64::*;
+        let (mut l0, mut l1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (mut r0, mut r1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (hp, lp, rp) = (h.as_ptr(), xl.as_ptr(), xr.as_ptr());
+        let mut i = 0;
+        while i + 1 < n {
+            let o0 = i * 4;
+            let o1 = o0 + 4;
+            let h0 = vld1q_f32(hp.add(o0));
+            let h1 = vld1q_f32(hp.add(o1));
+            l0 = vfmaq_f32(l0, h0, vld1q_f32(lp.add(o0)));
+            r0 = vfmaq_f32(r0, h0, vld1q_f32(rp.add(o0)));
+            l1 = vfmaq_f32(l1, h1, vld1q_f32(lp.add(o1)));
+            r1 = vfmaq_f32(r1, h1, vld1q_f32(rp.add(o1)));
+            i += 2;
+        }
+        if i < n {
+            let off = i * 4;
+            let hv = vld1q_f32(hp.add(off));
+            l0 = vfmaq_f32(l0, hv, vld1q_f32(lp.add(off)));
+            r0 = vfmaq_f32(r0, hv, vld1q_f32(rp.add(off)));
+        }
+        let (mut ol, mut or) = ([0f32; 4], [0f32; 4]);
+        vst1q_f32(ol.as_mut_ptr(), vaddq_f32(l0, l1));
+        vst1q_f32(or.as_mut_ptr(), vaddq_f32(r0, r1));
+        return [(ol[0] + ol[1]) + (ol[2] + ol[3]), (or[0] + or[1]) + (or[2] + or[3])];
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let h = &h.as_chunks::<4>().0[..n];
+        let xl = &xl.as_chunks::<4>().0[..n];
+        let xr = &xr.as_chunks::<4>().0[..n];
+        let (mut l, mut r) = ([0f32; 4], [0f32; 4]);
+        for i in 0..n {
+            let (hc, lc, rc) = (h[i], xl[i], xr[i]);
+            for j in 0..4 {
+                l[j] += hc[j] * lc[j];
+                r[j] += hc[j] * rc[j];
+            }
+        }
+        [(l[0] + l[1]) + (l[2] + l[3]), (r[0] + r[1]) + (r[2] + r[3])]
+    }
+}
+
+/// Two adjacent coefficient rows over two contiguous planar stereo lanes in one pass.
+#[inline(always)]
+fn dot2_pair(h0: &[f32], h1: &[f32], xl: &[f32], xr: &[f32]) -> ([f32; 2], [f32; 2]) {
+    let n = h0.len().min(h1.len()).min(xl.len()).min(xr.len()) / 4;
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is baseline on x86_64; slices have at least `n * 4` elements.
+    unsafe {
+        use core::arch::x86_64::*;
+        let (mut al, mut ar) = (_mm_setzero_ps(), _mm_setzero_ps());
+        let (mut bl, mut br) = (_mm_setzero_ps(), _mm_setzero_ps());
+        let (p0, p1, lp, rp) = (h0.as_ptr(), h1.as_ptr(), xl.as_ptr(), xr.as_ptr());
+        for i in 0..n {
+            let off = i * 4;
+            let c0 = _mm_loadu_ps(p0.add(off));
+            let c1 = _mm_loadu_ps(p1.add(off));
+            let lv = _mm_loadu_ps(lp.add(off));
+            let rv = _mm_loadu_ps(rp.add(off));
+            al = _mm_add_ps(al, _mm_mul_ps(c0, lv));
+            ar = _mm_add_ps(ar, _mm_mul_ps(c0, rv));
+            bl = _mm_add_ps(bl, _mm_mul_ps(c1, lv));
+            br = _mm_add_ps(br, _mm_mul_ps(c1, rv));
+        }
+        let (mut oal, mut oar, mut obl, mut obr) = ([0f32; 4], [0f32; 4], [0f32; 4], [0f32; 4]);
+        _mm_storeu_ps(oal.as_mut_ptr(), al);
+        _mm_storeu_ps(oar.as_mut_ptr(), ar);
+        _mm_storeu_ps(obl.as_mut_ptr(), bl);
+        _mm_storeu_ps(obr.as_mut_ptr(), br);
+        return (
+            [(oal[0] + oal[1]) + (oal[2] + oal[3]), (oar[0] + oar[1]) + (oar[2] + oar[3])],
+            [(obl[0] + obl[1]) + (obl[2] + obl[3]), (obr[0] + obr[1]) + (obr[2] + obr[3])],
+        );
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is baseline on aarch64; slices have at least `n * 4` elements.
+    unsafe {
+        use core::arch::aarch64::*;
+        let (mut al, mut ar) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (mut bl, mut br) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (p0, p1, lp, rp) = (h0.as_ptr(), h1.as_ptr(), xl.as_ptr(), xr.as_ptr());
+        for i in 0..n {
+            let off = i * 4;
+            let c0 = vld1q_f32(p0.add(off));
+            let c1 = vld1q_f32(p1.add(off));
+            let lv = vld1q_f32(lp.add(off));
+            let rv = vld1q_f32(rp.add(off));
+            al = vaddq_f32(al, vmulq_f32(c0, lv));
+            ar = vaddq_f32(ar, vmulq_f32(c0, rv));
+            bl = vaddq_f32(bl, vmulq_f32(c1, lv));
+            br = vaddq_f32(br, vmulq_f32(c1, rv));
+        }
+        let (mut oal, mut oar, mut obl, mut obr) = ([0f32; 4], [0f32; 4], [0f32; 4], [0f32; 4]);
+        vst1q_f32(oal.as_mut_ptr(), al);
+        vst1q_f32(oar.as_mut_ptr(), ar);
+        vst1q_f32(obl.as_mut_ptr(), bl);
+        vst1q_f32(obr.as_mut_ptr(), br);
+        return (
+            [(oal[0] + oal[1]) + (oal[2] + oal[3]), (oar[0] + oar[1]) + (oar[2] + oar[3])],
+            [(obl[0] + obl[1]) + (obl[2] + obl[3]), (obr[0] + obr[1]) + (obr[2] + obr[3])],
+        );
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let h0 = &h0.as_chunks::<4>().0[..n];
+        let h1 = &h1.as_chunks::<4>().0[..n];
+        let xl = &xl.as_chunks::<4>().0[..n];
+        let xr = &xr.as_chunks::<4>().0[..n];
+        let (mut al, mut ar) = ([0f32; 4], [0f32; 4]);
+        let (mut bl, mut br) = ([0f32; 4], [0f32; 4]);
+        for i in 0..n {
+            let (c0, c1, lc, rc) = (h0[i], h1[i], xl[i], xr[i]);
+            for j in 0..4 {
+                al[j] += c0[j] * lc[j];
+                ar[j] += c0[j] * rc[j];
+                bl[j] += c1[j] * lc[j];
+                br[j] += c1[j] * rc[j];
+            }
+        }
+        (
+            [(al[0] + al[1]) + (al[2] + al[3]), (ar[0] + ar[1]) + (ar[2] + ar[3])],
+            [(bl[0] + bl[1]) + (bl[2] + bl[3]), (br[0] + br[1]) + (br[2] + br[3])],
+        )
     }
 }
 
@@ -522,5 +941,38 @@ mod tests {
         assert!(Resampler::new(&mut Tables::default(), 44100, 2, 44100, 6).is_none());
         let mut r = Resampler::new(&mut Tables::default(), 44100, 2, 48000, 2).unwrap();
         assert!(r.process(&[0u8; 4000], Encoding::Pcm16, &mut [0u8; 4], Encoding::Pcm16).is_none());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_resampler_tmp() {
+        let mut tables = Tables::default();
+        for (name, a, b, in_enc, out_enc) in [
+            ("44.1->48 s16->s16", 44100i32, 48000i32, Encoding::Pcm16, Encoding::Pcm16),
+            ("48->44.1 s16->s16", 48000, 44100, Encoding::Pcm16, Encoding::Pcm16),
+            ("44.1->48 f32->f32", 44100, 48000, Encoding::Float, Encoding::Float),
+            ("96->44.1 f32->s16", 96000, 44100, Encoding::Float, Encoding::Pcm16),
+            ("44.1->47999 f32->f32", 44100, 47999, Encoding::Float, Encoding::Float),
+        ] {
+            let mut r = Resampler::new(&mut tables, a, 2, b, 2).unwrap();
+            // 10 seconds of stereo music in 1024-frame chunks.
+            let frames = a as usize * 10;
+            let input: Vec<u8> = match in_enc {
+                Encoding::Pcm16 => (0..frames * 2).flat_map(|i| ((i as f32 * 0.01).sin() * 20000.0).round().clamp(-32768.0, 32767.0).to_bits().to_le_bytes()[..2].to_vec()).collect(),
+                Encoding::Float => (0..frames * 2).flat_map(|i| ((i as f32 * 0.01).sin() * 0.6).to_le_bytes()).collect(),
+            };
+            let chunk_bytes = 1024 * 2 * in_enc.width();
+            let mut out = vec![0u8; (1024 * b as usize / a as usize + 16) * 2 * out_enc.width()];
+            let mut digest = 0xcbf2_9ce4_8422_2325u64;
+            let t = std::time::Instant::now();
+            for c in input.chunks(chunk_bytes) {
+                let (_, made) = r.process(c, in_enc, &mut out, out_enc).unwrap();
+                for &byte in &out[..made] {
+                    digest = (digest ^ byte as u64).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            let ms_per_min = t.elapsed().as_secs_f64() * 1000.0 * 6.0;
+            println!("resample: {name:<22} {ms_per_min:6.2} ms/min | digest {digest:016x}");
+        }
     }
 }
