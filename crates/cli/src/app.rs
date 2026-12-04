@@ -2807,17 +2807,7 @@ impl App {
                 self.onto_entries(View::Artists);
             }
             (Req::Artists, Err(e)) => self.library.artists = Load::Failed(e),
-            (Req::Playlists, Ok(Data::Playlists(v))) => {
-                let mut mine = Vec::new();
-                let mut shared = Vec::new();
-                for p in v {
-                    let user = nori_core::settings::source_profile(self.prefs.servers.clone(), self.prefs.active_server_id.clone(), p.source.clone()).map(|s| s.user);
-                    if nori_core::browse::playlist_is_shared(&p, user) {
-                        shared.push(p);
-                    } else {
-                        mine.push(p);
-                    }
-                }
+            (Req::Playlists, Ok(Data::Playlists(nori_core::browse::SplitPlaylists { mut mine, shared }))) => {
                 self.library.playlists_shared_at = mine.len();
                 mine.extend(shared);
                 self.library.playlists = Load::Ready(mine);

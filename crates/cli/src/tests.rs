@@ -251,7 +251,7 @@ fn queue_of(n: usize, index: i32) -> nori_core::playlist::PlaylistView {
 
 fn playlists(a: &mut App, names: &[&str]) {
     let v = names.iter().enumerate().map(|(i, n)| nori_core::Playlist { id: format!("pl-{i}"), name: n.to_string(), ..Default::default() }).collect();
-    a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(v))));
+    a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(nori_core::browse::SplitPlaylists { mine: v, shared: Vec::new() }))));
 }
 
 #[test]
@@ -5114,31 +5114,16 @@ fn downloads_show_the_reason_for_each_failed_song() {
 #[test]
 fn playlists_separate_mine_and_shared_when_other_users_exist() {
     let mut a = app();
-    a.prefs.servers = vec![nori_core::settings::SavedServer { id: "s1".into(), user: "alice".into(), ..Default::default() }];
-    a.prefs.active_server_id = "s1".into();
     a.go(View::Playlists);
-    let pl = |id: &str, name: &str, owner: Option<&str>, read_only: bool| nori_core::Playlist {
-        id: id.into(),
-        name: name.into(),
-        owner: owner.map(String::from),
-        read_only,
-        song_count: 5,
-        ..Default::default()
-    };
+    let pl = |id: &str, name: &str| nori_core::Playlist { id: id.into(), name: name.into(), song_count: 5, ..Default::default() };
+    let answer = |mine, shared| Msg::Data(Req::Playlists, Ok(Data::Playlists(nori_core::browse::SplitPlaylists { mine, shared })));
     // Own playlists only: flat list, no section headings.
-    a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(vec![pl("1", "Morning", Some("alice"), false), pl("2", "Smart Mix", Some("Alice"), true)]))));
+    a.handle(answer(vec![pl("1", "Morning"), pl("2", "Smart Mix")], Vec::new()));
     let flat = draw(&mut a, 100, 24);
     assert!(flat.contains("Morning") && flat.contains("Smart Mix") && !flat.contains("My playlists") && !flat.contains("Shared playlists"), "{flat}");
 
-    // With shared playlists: two sections, own smart playlist stays in My playlists.
-    a.handle(Msg::Data(
-        Req::Playlists,
-        Ok(Data::Playlists(vec![
-            pl("1", "Morning", Some("alice"), false),
-            pl("3", "Bob's Jazz", Some("bob"), false),
-            pl("2", "Smart Mix", Some("Alice"), true),
-        ])),
-    ));
+    // With shared playlists: two sections.
+    a.handle(answer(vec![pl("1", "Morning"), pl("2", "Smart Mix")], vec![pl("3", "Bob's Jazz")]));
     let split = draw(&mut a, 100, 24);
     dump("playlists-split", &split);
     assert!(split.contains("My playlists") && split.contains("Shared playlists") && split.contains("Bob's Jazz"), "{split}");
@@ -5361,10 +5346,8 @@ fn screens_in_spanish() {
     a.handle(Msg::Data(songs_req(), Ok(Data::Songs(vec![Song { artist: "Ana Lux".into(), album: "Lumen".into(), ..song("1", "Kept", 100) }], true))));
     look(&mut a, "songs");
     a.go(View::Playlists);
-    let playlist = |id: &str, owner: &str| nori_core::Playlist { id: id.into(), name: id.into(), owner: Some(owner.into()), ..Default::default() };
-    a.prefs.servers = vec![nori_core::settings::SavedServer { id: "in-use".into(), user: "ann".into(), ..Default::default() }];
-    a.prefs.active_server_id = "in-use".into();
-    a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(vec![playlist("Mine", "ann"), playlist("Theirs", "bob")]))));
+    let playlist = |id: &str| nori_core::Playlist { id: id.into(), name: id.into(), ..Default::default() };
+    a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(nori_core::browse::SplitPlaylists { mine: vec![playlist("Mine")], shared: vec![playlist("Theirs")] }))));
     look(&mut a, "playlists");
     a.go(View::History);
     a.handle(Msg::Data(Req::History(None), Ok(Data::History(nori_core::browse::HistoryPage { entries: Vec::new(), next: None }))));

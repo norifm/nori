@@ -250,7 +250,8 @@ pub enum Data {
     Mix(Box<nori_core::mixes::board::MixSheet>),
     Albums(Vec<nori_core::Album>),
     Artists(Vec<nori_core::Artist>),
-    Playlists(Vec<nori_core::Playlist>),
+    /// The profile's playlists, its own apart from those other accounts share.
+    Playlists(nori_core::browse::SplitPlaylists),
     Songs(Vec<Song>, bool),
     LibraryFacets(nori_core::browse::LibraryFacets),
     History(nori_core::browse::HistoryPage),
@@ -568,7 +569,7 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
     match got {
         PageGot::Albums(v) => Data::Albums(v),
         PageGot::Artists(v) => Data::Artists(v),
-        PageGot::Playlists(v) => Data::Playlists(v),
+        PageGot::Playlists(v) => Data::Playlists(core.split_playlists(v)),
         PageGot::Favorites(s) => Data::Favorites(s.songs),
         PageGot::Songs { songs, exhausted } => Data::Songs(songs, exhausted),
         PageGot::LibraryFacets(f) => Data::LibraryFacets(f),
