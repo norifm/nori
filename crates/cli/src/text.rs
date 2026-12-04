@@ -8,6 +8,7 @@ use nori_core::providers::SignInResult;
 use nori_core::settings::{BandMark, EqBypass, ServerKind};
 use nori_core::transport::{FailureKind, NetError};
 use nori_core::remote::wire::{DeviceKind, Refusal, Role};
+use nori_host::desktop::folder::{Client, FolderError};
 use nori_core::remote::{KindWords, Listening, RemoteDevice};
 use nori_core::{AlbumDetail, Playlist, PlaylistDetail, PresetKind, Song};
 
@@ -25,6 +26,15 @@ pub(crate) fn message(template: &str, values: &[(&str, String)]) -> String {
         result.push_str(part);
     }
     result
+}
+
+/// Why the terminal ends as it starts, without a data folder to run on.
+pub fn no_folder(e: &FolderError) -> String {
+    match e {
+        FolderError::Running(Client::Terminal) => tr("nori is already running in another terminal").into(),
+        FolderError::Running(Client::Desktop) => tr("nori is already running in the desktop app").into(),
+        FolderError::Io(e) => format!("nori: {e}"),
+    }
 }
 
 /// What the terminal says of a kind of profile (nori-core's providers): the only words a provider

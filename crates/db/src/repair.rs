@@ -218,7 +218,7 @@ pub fn now(path: &str, files: &dyn Files) -> rusqlite::Result<Option<Ready>> {
 }
 
 /// Opens the database at `path` once checked (`whole`: every page), repaired if it is damaged, while no
-/// connection holds it, in this process or another (the desktop and the terminal share a folder): a file
+/// connection holds it, in this process or another (1.3.0's terminal, which held no folder lock): a file
 /// moved from under a connection would keep that connection's writes, and the last connection to close
 /// deletes the log by its name, by then the new file's. None while one holds it.
 fn unheld(path: &str, files: &dyn Files, whole: bool) -> rusqlite::Result<Option<Ready>> {

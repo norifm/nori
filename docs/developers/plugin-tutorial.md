@@ -158,8 +158,9 @@ cp strings/en.toml package/strings/
 
 If you hear no change, check that the song plays in stereo: Balance passes other formats through. If the
 plugin fails, nori bypasses its stage for that song and writes why to its log, in lines that start with
-`plugin com.example.balance:`. On Linux and macOS the log is `~/.local/share/nori/logs/nori.log`. On
-Windows it is `%LOCALAPPDATA%\nori\logs\nori.log`.
+`plugin com.example.balance:`. On Linux and macOS the desktop app's log is
+`~/.local/share/nori/logs/nori.log`. On Windows it is `%LOCALAPPDATA%\nori\logs\nori.log`. The
+terminal app's is in `nori-terminal` in place of `nori`.
 
 ## 8. Add a setting and update the plugin
 

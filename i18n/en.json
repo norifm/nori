@@ -2465,6 +2465,8 @@
     "nori didn't finish starting last time. Plugins are off until it starts again.": "nori didn't finish starting last time. Plugins are off until it starts again.",
     "nori didn’t finish starting last time. Plugins are off until it starts again.": "nori didn’t finish starting last time. Plugins are off until it starts again.",
     "nori found its data damaged and repaired it.": "nori found its data damaged and repaired it.",
+    "nori is already running in another terminal": "nori is already running in another terminal",
+    "nori is already running in the desktop app": "nori is already running in the desktop app",
     "nori is and always will be free.": "nori is and always will be free.",
     "nori is free software": "nori is free software",
     "nori is open in another tab": "nori is open in another tab",

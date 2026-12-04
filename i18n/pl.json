@@ -2543,6 +2543,8 @@
     "nori didn't finish starting last time. Plugins are off until it starts again.": "nori nie uruchomiło się do końca ostatnim razem. Wtyczki są wyłączone do ponownego uruchomienia.",
     "nori didn’t finish starting last time. Plugins are off until it starts again.": "nori nie uruchomiło się do końca ostatnim razem. Wtyczki są wyłączone do ponownego uruchomienia.",
     "nori found its data damaged and repaired it.": "nori wykrył uszkodzone dane i je naprawił.",
+    "nori is already running in another terminal": "nori jest już uruchomione w innym terminalu",
+    "nori is already running in the desktop app": "nori jest już uruchomione w aplikacji na komputer",
     "nori is and always will be free.": "nori jest i zawsze będzie darmowe.",
     "nori is free software": "nori to wolne oprogramowanie",
     "nori is open in another tab": "nori jest otwarte w innej karcie",

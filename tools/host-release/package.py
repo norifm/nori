@@ -33,11 +33,13 @@ def package(binaries, output, version, system, arch):
             if system == "macos":
                 sign(stage / binary.name)
             shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
+            folder = "nori" if client == "desktop" else "nori-terminal"
             (stage / "README.txt").write_text(
                 "nori music\nhttps://github.com/norifm/nori\n\n"
-                + (f"Run {binary.name}.\nDesktop and terminal share %LOCALAPPDATA%\\nori.\n" if system == "windows" else
+                + (f"Run {binary.name}.\nIts data is in %XDG_DATA_HOME%\\{folder} if XDG_DATA_HOME is set, else in %LOCALAPPDATA%\\{folder}.\n" if system == "windows" else
                    f"Run ./{binary.name} or install it on your PATH.\n"
-                   + "Desktop and terminal share ~/.local/share/nori (or $XDG_DATA_HOME/nori).\n"))
+                   + f"Its data is in $XDG_DATA_HOME/{folder} if XDG_DATA_HOME is set, else in ~/.local/share/{folder}.\n")
+                + ("Up to 1.3.0 the terminal used the desktop's nori folder too; it now starts in its own, empty.\n" if client == "cli" else ""))
             if system == "windows":
                 archive = output / f"{name}.zip"
                 with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zip:

@@ -68,9 +68,15 @@ adds what the terminal app and the desktop app share:
 - MPRIS on Linux and Now Playing on macOS (`nori-mpris`)
 - mdns-sd, the plugin host, and Bluetooth on Linux and macOS
 - `nori_host::desktop::Root`, which logs in, removes profiles, installs plugins and makes backups
-- `nori_host::desktop::instance`, one desktop app per data folder. The desktop app claims its folder
-  before it opens anything there. A later launch on the same folder asks the running app to show its
-  window over a loopback port, then exits. The terminal app doesn't claim the folder.
+- `nori_host::desktop::folder`, each client's own data folder: `nori` for the desktop app and
+  `nori-terminal` for the terminal app, under `$XDG_DATA_HOME` if it is set, on every system, Windows
+  too; else `~/.local/share`, or `%LOCALAPPDATA%` on Windows. `--data` names another, used as it is.
+  Up to 1.3.0 both clients used `nori`; the terminal now starts in its own folder, empty, and the
+  user signs in again.
+- `nori_host::desktop::instance`, one app per data folder. Each client takes the folder's one lock
+  before it opens anything there, and writes beside it which client it is. A later desktop launch on
+  the same folder asks a running desktop app to show its window over a loopback port, then exits. A
+  launch that finds the other client there says so and exits. An error taking the lock ends the launch.
 
 ## What the core already does
 

@@ -21,11 +21,12 @@ mod tests;
 
 use std::path::PathBuf;
 
+use nori_host::desktop::folder;
 use nori_host::desktop::Output;
 
 /// Command-line options of the full-screen client.
 pub struct Options {
-    /// Database, covers, downloads and stream cache directory.
+    /// The terminal's data folder: its database, covers, downloads and stream cache.
     pub data: PathBuf,
     /// The output device by name, as `--devices` lists them, or the silent output; None uses the stored
     /// setting.
@@ -75,7 +76,20 @@ fn main() {
     run();
 }
 
+/// The folder `opened` holds; or, said why there is none, the terminal ends.
+pub(crate) fn held_or_said(opened: Result<folder::Opened, folder::FolderError>) -> folder::Opened {
+    match opened {
+        Ok(opened) => opened,
+        Err(e) => {
+            eprintln!("{}", text::no_folder(&e));
+            std::process::exit(1)
+        }
+    }
+}
+
 fn run() {
+    // The settings' language comes once they are read; the terminal may end before.
+    i18n_gen::set_language(nori_core::settings::Language::System.resolve(&nori_core::settings::system_locale_from_env()));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let script = args.iter().any(|a| matches!(a.as_str(), "--script" | "--search" | "--play" | "--wav" | "--devices" | "--songs" | "--download"));
     if script {
@@ -84,7 +98,8 @@ fn run() {
         return;
     }
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let mut o = Options { data: nori_host::data_dir(), output: None, images: None, mouse: None, login: None, provider: None, install_plugin: None, offline: false, mpris: true, paint: None };
+    let mut data = None;
+    let mut o = Options { data: PathBuf::new(), output: None, images: None, mouse: None, login: None, provider: None, install_plugin: None, offline: false, mpris: true, paint: None };
     let (mut url, mut user, mut password) = (env("NORI_URL"), env("NORI_USER"), env("NORI_PASSWORD"));
     if env("NORI_DEBUG").is_some_and(|v| v != "0") {
         term::set_debug(true);
@@ -93,7 +108,7 @@ fn run() {
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_else(|| usage());
         match k.as_str() {
-            "--data" => o.data = v().into(),
+            "--data" => data = Some(PathBuf::from(v())),
             "--device" if o.output.is_none() => o.output = Some(Output::Card(Some(v()))),
             "--silent-output" if o.output.is_none() => o.output = Some(Output::Silent),
             "--no-images" => o.images = Some(false),
@@ -116,11 +131,13 @@ fn run() {
     if let (Some(u), Some(n)) = (url, user) {
         o.login = Some((u, n, password.unwrap_or_default()));
     }
-    if let Err(e) = std::fs::create_dir_all(&o.data) {
-        eprintln!("nori: {}: {e}", o.data.display());
-        std::process::exit(1);
-    }
+    // The terminal's own folder, held until the client ends.
+    let opened = held_or_said(folder::terminal(data));
+    o.data = opened.data.clone();
     nori_host::keep_log(&o.data);
+    if let Some(e) = &opened.unlocked {
+        nori_core::alog::info(&format!("terminal: {} locks no files, so a second app may open on it: {e}", o.data.display()));
+    }
     let ran = runner::run(o);
     if let Err(e) = ran {
         eprintln!("nori: {e}");

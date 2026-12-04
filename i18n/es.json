@@ -2469,6 +2469,8 @@
     "nori didn't finish starting last time. Plugins are off until it starts again.": "nori no llegó a iniciarse la última vez. Los complementos estarán desactivados hasta el próximo inicio.",
     "nori didn’t finish starting last time. Plugins are off until it starts again.": "nori no llegó a iniciarse la última vez. Los complementos estarán desactivados hasta el próximo inicio.",
     "nori found its data damaged and repaired it.": "nori encontró sus datos dañados y los reparó.",
+    "nori is already running in another terminal": "nori ya se está ejecutando en otra terminal",
+    "nori is already running in the desktop app": "nori ya se está ejecutando en la aplicación de escritorio",
     "nori is and always will be free.": "nori es gratis y siempre lo será.",
     "nori is free software": "nori es software libre",
     "nori is open in another tab": "nori está abierto en otra pestaña",

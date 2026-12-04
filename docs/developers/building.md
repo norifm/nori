@@ -195,6 +195,11 @@ cargo run -j4 --release -p nori-cli
 On a machine without a desktop, build it with `--no-default-features`. That leaves out the
 `sign-in-window` feature, so signing in to a provider takes pasted cookies.
 
+The terminal app keeps its data in `nori-terminal`, beside the desktop app's `nori`: under
+`$XDG_DATA_HOME` if it is set, on Windows too; else `~/.local/share`, or `%LOCALAPPDATA%` on Windows.
+`--data DIR` names another folder, `--script` runs included. One app runs on a folder at a time. Up to
+1.3.0 the terminal used `nori` too; it now starts in its own folder, empty.
+
 ## Build the web client
 
 The web client is `crates/web` (nori-web, built for `wasm32-unknown-unknown` with wasm-bindgen) and

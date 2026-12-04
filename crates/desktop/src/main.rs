@@ -1,5 +1,4 @@
-//! nori's Slint desktop client over the core and nori-engine. Shares its data directory with the
-//! terminal client; this crate only draws and forwards input.
+//! nori's Slint desktop client over the core and nori-engine; this crate only draws and forwards input.
 // A window of its own on Windows, with no console behind it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -23,6 +22,7 @@ mod support;
 mod sung;
 mod words;
 
+use nori_host::desktop::folder::Client;
 use nori_host::desktop::instance::Claim;
 
 use nori_desktop_ui::*;
@@ -44,7 +44,7 @@ fn main() -> Result<(), String> {
         let control = if cfg!(all(feature = "test-control", unix)) { " [--control-socket PATH]" } else { "" };
         format!("usage: nori-desktop [--data DIR] [--url URL --user USER --password PASSWORD]{control}")
     };
-    let mut data = nori_host::data_dir();
+    let mut data = None;
     #[cfg(all(feature = "test-control", unix))]
     let mut control_socket = None;
     let (mut url, mut user, mut password) = (None, None, String::new());
@@ -54,23 +54,30 @@ fn main() -> Result<(), String> {
         match a.as_str() {
             #[cfg(all(feature = "test-control", unix))]
             "--control-socket" => control_socket = Some(std::path::PathBuf::from(v()?)),
-            "--data" => data = v()?.into(),
+            "--data" => data = Some(std::path::PathBuf::from(v()?)),
             "--url" => url = Some(v()?),
             "--user" => user = Some(v()?),
             "--password" => password = v()?,
             _ => return Err(usage()),
         }
     }
-    std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+    let data = match data {
+        Some(data) => {
+            std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+            data
+        }
+        None => nori_host::desktop::folder::desktop().map_err(|e| e.to_string())?,
+    };
     // One app per data directory, holding its lock: a later launch shows the running app's window and
     // ends. `held` keeps the directory until main returns; where files cannot be locked, nothing does.
     // A server given on the command line is added if new, and made active, here or in the running app.
     let given = url.zip(user).map(|(url, user)| nori_host::GivenServer { url, user, password });
-    let (held, unlocked) = match nori_host::desktop::instance::claim(&data, given.as_ref()) {
+    let (held, unlocked) = match nori_host::desktop::instance::claim(&data, Client::Desktop, given.as_ref()) {
         Ok(Claim::Held(held)) => (Some(held), None),
         Ok(Claim::Unlocked(e)) => (None, Some(e)),
         Ok(Claim::Shown) => return Ok(()),
         Ok(Claim::Unanswered) => return Err(format!("nori is running on {} and did not answer", data.display())),
+        Ok(Claim::Running(_)) => return Err(format!("nori is running in a terminal on {}", data.display())),
         Err(e) => return Err(format!("{}: {e}", data.display())),
     };
     nori_host::keep_log(&data);

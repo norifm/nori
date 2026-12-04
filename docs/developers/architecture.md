@@ -124,8 +124,8 @@ then (`Settings::repair_now`, `nori_db::repair::now`). The settings close their 
 file is checked and rebuilt, and the settings open again on the new file with this run's values. A
 file is checked and moved only while no connection holds it, whichever of `ready` and `now` asks: a
 connection keeps writing to the file it opened, and the last one to close deletes the `-wal` by its
-name. `nori-db` counts each file's connections in the process for this, and across processes (the
-desktop and the terminal share one folder) the first connection takes a shared lock on the file's
+name. `nori-db` counts each file's connections in the process for this, and across processes (1.3.0's
+terminal, which held no lock on its folder) the first connection takes a shared lock on the file's
 lease, `nori.db-lease`, which a repair takes exclusively before it reads a page. The lease is named
 by the file's folder and name, the same whether the file is there, set aside or a link. Its locks are
 only ever tried, never waited for:

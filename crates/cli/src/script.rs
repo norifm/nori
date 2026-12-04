@@ -89,7 +89,7 @@ fn gain_mode(v: &str) -> Option<GainMode> {
     [("off", GainMode::Off), ("track", GainMode::Track), ("album", GainMode::Album), ("auto", GainMode::Auto)].into_iter().find(|(n, _)| *n == v).map(|(_, m)| m)
 }
 
-fn args(argv: Vec<String>) -> (Args, Root) {
+fn args(argv: Vec<String>) -> (Args, Root, nori_host::desktop::folder::Opened) {
     let env = |k: &str| std::env::var(k).ok();
     let mut a = Args {
         kind: ServerKind::Subsonic,
@@ -150,6 +150,8 @@ fn args(argv: Vec<String>) -> (Args, Root) {
             _ => usage(),
         }
     }
+    // Held as the full-screen client holds its folder, until the script ends.
+    let held = crate::held_or_said(nori_host::desktop::folder::claimed(&a.data, nori_host::desktop::folder::Client::Terminal));
     let root = Root::new(&a.data);
     if let Some(file) = install {
         root.install_plugin(&file).unwrap_or_else(|e| {
@@ -160,7 +162,7 @@ fn args(argv: Vec<String>) -> (Args, Root) {
     if !root.plugins().kinds.server_ready(a.profile()) {
         usage();
     }
-    (a, root)
+    (a, root, held)
 }
 
 impl Args {
@@ -286,8 +288,7 @@ fn print_songs(songs: &[Song]) {
 }
 
 pub fn main(argv: Vec<String>) {
-    let (a, root) = args(argv);
-    std::fs::create_dir_all(&a.data).unwrap_or_else(|e| panic!("{}: {e}", a.data.display()));
+    let (a, root, _held) = args(argv);
     let db = a.data.join("nori.db").to_string_lossy().into_owned();
     let core = Core::new(db.clone(), "cli".into(), root.app.clone()).unwrap_or_else(|e| panic!("the database: {e}"));
     let http = Http::new();
