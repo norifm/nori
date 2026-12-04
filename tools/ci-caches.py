@@ -25,7 +25,7 @@ def family(key):
     parts = key.split("-")
     if key.startswith("v0-rust-"):
         return "-".join(parts[:-2])
-    if key.startswith(("apt-", "ipod-", "dev-music-", "rust-fixtures-")):
+    if key.startswith(("apt-", "ipod-", "dev-music-", "rust-fixtures-", "plugin-fixture-")):
         return "-".join(parts[:-1])
     return None
 
