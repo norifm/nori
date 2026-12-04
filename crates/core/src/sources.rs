@@ -1186,31 +1186,6 @@ pub(crate) mod tests {
         assert_eq!((wire.asked().len(), *shown.0.lock()), (asked, 1), "it answered: nothing more is asked");
     }
 
-    /// The network comes back while a source is still asked, and that ask then fails: the comeback found
-    /// nothing missed yet, so the source is asked once more at once, not left until the next comeback.
-    #[test]
-    fn favourites_failing_after_the_network_came_back_are_asked_again() {
-        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
-        c.core.save_queue(crate::PlayQueue { songs: vec![crate::Song { id: "nd-1".into(), ..Default::default() }], ..Default::default() }).unwrap();
-        c.core.load_queue().unwrap();
-        let sealed = || c.core.starred_in(None, Starrable::Song, "nd-1", c.core.session.queue_starred(ItemKey::own("nd-1")));
-        let shown = Arc::new(Counted::default());
-        *wire.held.lock() = true;
-        wire.fail(crate::transport::FailureKind::Connect);
-        let mut asking = std::pin::pin!(c.clone().queue_favourites(shown.clone()));
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(std::future::Future::poll(asking.as_mut(), &mut cx).is_pending(), "its ask waits on the network");
-        block(c.clone().queue_favourites_missed(shown.clone()));
-        assert_eq!(*shown.0.lock(), 0, "nothing missed yet as the network comes back");
-        wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"nd-1","title":"nd-1"}]}}}"#);
-        wire.release();
-        block(asking);
-        assert_eq!((sealed(), *shown.0.lock()), (true, 1), "the ask that failed is made again, and the seals read again");
-        let asked = wire.asked().len();
-        block(c.clone().queue_favourites_missed(shown.clone()));
-        assert_eq!(wire.asked().len(), asked, "nothing left missed");
-    }
-
     /// elsewhere later, the source's newer answer shows it sealed.
     #[test]
     fn a_newer_answer_outranks_a_restored_songs_correction() {

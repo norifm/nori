@@ -40,7 +40,7 @@ pub struct Client {
     pub(crate) kept_checked_ms: parking_lot::Mutex<Option<i64>>,
     /// The sources whose favourites the restored queue's seals still wait for: they could not be reached
     /// when asked (library.rs).
-    pub(crate) favourites_missed: parking_lot::Mutex<crate::library::FavouritesMissed>,
+    pub(crate) favourites_missed: parking_lot::Mutex<Vec<Option<String>>>,
     /// Plays are going to the scrobbling accounts (scrobblers.rs).
     pub(crate) scrobbling: AtomicBool,
     /// Told the profile's second address, so covers are keyed alike through both.
