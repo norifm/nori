@@ -14,6 +14,7 @@ whose files differ least. tools/check.sh runs this when target/ has no build yet
 """
 import argparse
 import contextlib
+import ctypes
 import fcntl
 import os
 from pathlib import Path
@@ -24,8 +25,8 @@ import tomllib
 
 # Files whose difference changes every unit's hash: a donor must match them.
 SAME_BUILD = ("Cargo.lock", "Cargo.toml", ".cargo/config.toml")
-# What no check reads, in target/ or target/TRIPLE: optimized profiles, documentation, scratch.
-SKIPPED = {"tmp", "release", "dist", "profiling", "doc", "cargo-timings", ".rustc_info.json"}
+# What no check reads, in target/ or target/TRIPLE: optimized profiles, documentation, scratch, per-test plugins.
+SKIPPED = {"tmp", "release", "dist", "profiling", "doc", "cargo-timings", ".rustc_info.json", "plugin-fixture"}
 LOCKS = {".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"}
 
 
@@ -150,12 +151,38 @@ def held(target):
 
 
 def copy_target(donor_target, target):
-    """Copies the donor's target/ with its file times, leaving out what no check reads."""
+    """Copies the donor's target/ with its file times, using copy-on-write clones on APFS/btrfs/xfs when
+    available and leaving out what no check reads."""
     def ignore(directory, names):
         depth = len(Path(directory).relative_to(donor_target).parts)
         return [n for n in names if n in LOCKS or n == "incremental" or n.startswith(".seed") or (depth < 2 and n in SKIPPED)]
 
-    shutil.copytree(donor_target, target, symlinks=True, ignore=ignore, dirs_exist_ok=True)
+    # Linux FICLONE ioctl or macOS clonefile(2); disabled after the first EOPNOTSUPP/EXDEV so ext4 pays nothing.
+    cow = [sys.platform.startswith("linux") or sys.platform == "darwin"]
+    mac_clone = ctypes.CDLL("libSystem.B.dylib").clonefile if sys.platform == "darwin" else None
+
+    def copy_file(src, dst):
+        if cow[0] and not os.path.islink(src):
+            if mac_clone is not None:
+                if mac_clone(os.fsencode(src), os.fsencode(dst), 0) == 0:
+                    shutil.copystat(src, dst, follow_symlinks=False)
+                    return dst
+                cow[0] = False
+            else:
+                try:
+                    with open(src, "rb") as sf, open(dst, "wb") as df:
+                        fcntl.ioctl(df.fileno(), 0x40049409, sf.fileno())
+                    shutil.copystat(src, dst, follow_symlinks=False)
+                    return dst
+                except OSError:
+                    try:
+                        os.unlink(dst)
+                    except OSError:
+                        pass
+                    cow[0] = False
+        return shutil.copy2(src, dst)
+
+    shutil.copytree(donor_target, target, symlinks=True, ignore=ignore, copy_function=copy_file, dirs_exist_ok=True)
 
 
 def code_has(path, needle):
