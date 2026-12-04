@@ -37,13 +37,23 @@ forward() {
 # the SDK is an archive of symlinks, which cannot be unpacked onto a folder Docker shares from a Mac, and rustc
 # dies with SIGBUS on mapped files there.
 step_build() {
-  docker build -q -t nori-ios-build "$here/ios-build" >/dev/null
-  docker run --rm -u 0 -v nori-ios-cache:/cache nori-ios-build sh -c \
-    'mkdir -p /cache/home && chown "$0" /cache /cache/home' "$(id -u):$(id -g)"
-  docker run --rm -u "$(id -u):$(id -g)" -v "$root:$root" -v nori-ios-cache:/cache -w "$root" \
+  if [ "${NORI_IOS_IMAGE_BUILT:-0}" != 1 ]; then
+    docker build -q -t nori-ios-build "$here/ios-build" >/dev/null
+  fi
+  local cache_mount
+  if [ -n "${NORI_IOS_CACHE_DIR:-}" ]; then
+    mkdir -p "$NORI_IOS_CACHE_DIR/home"
+    cache_mount="$NORI_IOS_CACHE_DIR:/cache"
+  else
+    docker run --rm -u 0 -v nori-ios-cache:/cache nori-ios-build sh -c \
+      'mkdir -p /cache/home && chown "$0" /cache /cache/home' "$(id -u):$(id -g)"
+    cache_mount="nori-ios-cache:/cache"
+  fi
+  docker run --rm -u "$(id -u):$(id -g)" -v "$root:$root" -v "$cache_mount" -w "$root" \
     -e HOME=/cache/home -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target \
     -e NORI_IOS_CACHE=/cache -e NORI_VERSION="$version" -e NORI_BUILD="$build_no" \
     -e NORI_SUPPORT_URL -e NORI_STRIPE_KEY \
+    -e CARGO_PROFILE_DIST_LTO -e CARGO_PROFILE_DIST_CODEGEN_UNITS -e CARGO_INCREMENTAL \
     nori-ios-build tools/ios-build/build.sh
 }
 

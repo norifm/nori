@@ -75,7 +75,7 @@ clang -target arm64-apple-ios$target_os -isysroot "$sdk" -fobjc-arc -O2 -I ios/S
 # No retain sinking or release hoisting: a compiler that is not Apple's moves the releases of the empty array
 # singleton ahead of its retains, which only an immortal one survives, and iOS 12's is not (abort in malloc).
 swiftc \
-  -target arm64-apple-ios$target_os -sdk "$sdk" -resource-dir "$obj/swift" -O -wmo \
+  -target arm64-apple-ios$target_os -sdk "$sdk" -resource-dir "$obj/swift" -O -wmo -num-threads 4 \
   -Xllvm -sil-disable-pass=retain-sinking -Xllvm -sil-disable-pass=release-hoisting \
   -module-name nori \
   -import-objc-header ios/Sources/nori_ios.h \

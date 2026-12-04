@@ -65,15 +65,16 @@ The workspace defines these profiles in `Cargo.toml`:
 
 | Profile | Used by | What it is |
 | --- | --- | --- |
-| `dev` | `cargo build`, `cargo test` | Line tables for the workspace, no debug info for dependencies |
-| `release` | `cargo run --release`, debug APKs | Optimized and incremental, so an edit rebuilds in seconds |
+| `dev` | `cargo build`, `cargo test`, `cargo clippy` | No debug info or incremental cache (`sccache` caches workspace crates across worktrees), targeted `-O2`/`-O3` on audio, DSP, codecs, image, crypto, and Slint rendering crates |
+| `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
+| `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
 | `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped |
 | `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
 
 `dist` takes minutes to link. It keeps `panic = "unwind"`, so a panic in the core comes out in Kotlin as
-an exception. To get a
-debugger's variables, set `CARGO_PROFILE_DEV_DEBUG=true` for that session.
+an exception. To get backtrace lines or a debugger's variables, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`
+or `CARGO_PROFILE_DEV_DEBUG=true` for that session.
 
 ## Build the Android app
 
@@ -103,7 +104,7 @@ You need the Android prerequisites and an Android Virtual Device (AVD). `tools/t
    `admin` with the password `admin`.
 
 A debug build compiles the Rust core for the host's emulator ABI (`arm64-v8a` on arm64 hosts, `x86_64`
-elsewhere), with the `release` Cargo profile. To build through the shared queue instead, run
+elsewhere), with the `android-dev` Cargo profile. To build through the shared queue instead, run
 `tools/check.sh android`. To check only that the Kotlin compiles, run
 `./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a`.
 

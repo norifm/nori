@@ -51,7 +51,7 @@ runs:
         "${apt[@]}" autoclean
         sudo find "$debs" -maxdepth 1 -name '*.deb' -exec chmod a+r {} +
         echo "key=$PREFIX-$(ls "$debs" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-    - if: steps.install.outputs.key != steps.cache.outputs.cache-matched-key
+    - if: github.ref == 'refs/heads/master' && steps.install.outputs.key != steps.cache.outputs.cache-matched-key
       uses: actions/cache/save@v4
       with:
         path: ~/apt-debs/*.deb

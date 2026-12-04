@@ -21,11 +21,11 @@ BRANCH_UNUSED = timedelta(days=1)
 
 def family(key):
     """What a cache replaces: the key without its hashes. rust-cache ends a key with the Rust
-    environment's hash and the lockfiles' hash; the apt action with the hash of the .debs."""
+    environment's hash and the lockfiles' hash; the apt, ipod and dev-music actions end with a hash."""
     parts = key.split("-")
     if key.startswith("v0-rust-"):
         return "-".join(parts[:-2])
-    if key.startswith("apt-"):
+    if key.startswith(("apt-", "ipod-", "dev-music-")):
         return "-".join(parts[:-1])
     return None
 
@@ -37,17 +37,22 @@ def stale(caches, now):
     for c in sorted(caches, key=lambda c: c["createdAt"], reverse=True):
         if c["key"].startswith(OWN):
             continue
-        if c["ref"] != MASTER:
+        is_kept_ref = c["ref"] == MASTER or c["ref"].startswith("refs/heads/candidate/")
+        if not is_kept_ref:
             if now - datetime.fromisoformat(c["lastAccessedAt"]) > BRANCH_UNUSED:
                 gone.append(c)
+            continue
+        if c["ref"] != MASTER and now - datetime.fromisoformat(c["lastAccessedAt"]) > BRANCH_UNUSED:
+            gone.append(c)
             continue
         f = family(c["key"])
         if f is None:
             continue
-        if f in newest:
+        slot = (c["ref"], f)
+        if slot in newest:
             gone.append(c)
         else:
-            newest[f] = c
+            newest[slot] = c
     return gone
 
 

@@ -21,4 +21,11 @@ runs:
         curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
         echo "$RUNNER_TEMP/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
         version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
-        cargo install wasm-bindgen-cli --locked --version "$version"
+        if ! wasm-bindgen --version 2>/dev/null | grep -qF " $version"; then
+          url="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz"
+          if curl -fsSL "$url" | tar xz -C "$RUNNER_TEMP"; then
+            echo "$RUNNER_TEMP/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+          else
+            cargo install wasm-bindgen-cli --locked --version "$version"
+          fi
+        fi
