@@ -16,7 +16,7 @@ fn fake(bin: &Path, tool: &str, ext: &str, works: bool) {
 
 #[test]
 fn compression_fails_when_either_compressor_does() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/compress.sh");
+    let script = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../web/compress.sh");
     for (brotli, gzip) in [(true, true), (false, true), (true, false)] {
         let dist = nori_testdir::TempDir::new("compress-dist");
         let bin = nori_testdir::TempDir::new("compress-bin");

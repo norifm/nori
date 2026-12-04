@@ -502,7 +502,7 @@ fn energy_above(x: &[f32], rate: u32, hz: f64) -> f64 {
 fn he_aac_station_decoding() {
     // SomaFM at 32 kbps: ADTS says AAC-LC 22.05 kHz with implicit SBR. Without a platform decoder the
     // core plays at 22.05 kHz: right pitch, nothing above 11 kHz.
-    let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/he-aac-32k.aac")).unwrap();
+    let bytes = std::fs::read(format!("{}/testdata/he-aac-32k.aac", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap();
     let (f, heard) = play(bytes.clone(), 4.0);
     assert_eq!((f.rate, f.channels), (22_050, 2), "opened at the core's rate, which is what comes out");
     if !ffmpeg() {

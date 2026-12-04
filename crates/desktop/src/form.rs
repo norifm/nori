@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn the_certificate_line_takes_a_p12_through_its_sheet() {
         let data = nori_testdir::TempDir::new("form");
-        let p12 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cert/tests/data/client-aes.p12");
+        let p12 = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../cert/tests/data/client-aes.p12");
         let s = Shown::new(subsonic(), SavedServer { id: "p1".into(), ..Default::default() }, true, data.path());
         s.click("Advanced settings");
         s.press_on(&s.line("Client certificate"));

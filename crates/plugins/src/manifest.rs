@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn the_points_are_wits_in_its_order() {
         let mut resolve = wit_parser::Resolve::default();
-        let (pkg, _) = resolve.push_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wit")).unwrap();
+        let (pkg, _) = resolve.push_dir(std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../wit")).unwrap();
         let world = resolve.select_world(&[pkg], Some("plugin")).unwrap();
         let names: Vec<String> = resolve.worlds[world]
             .exports
@@ -575,7 +575,7 @@ mod tests {
     #[test]
     fn the_glyphs_are_wits_in_its_order() {
         let mut resolve = wit_parser::Resolve::default();
-        let (pkg, _) = resolve.push_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wit")).unwrap();
+        let (pkg, _) = resolve.push_dir(std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../wit")).unwrap();
         let glyph = resolve.types.iter().find(|(_, t)| t.name.as_deref() == Some("glyph") && t.owner == wit_parser::TypeOwner::Interface(resolve.packages[pkg].interfaces["types"])).unwrap().1;
         let wit_parser::TypeDefKind::Enum(e) = &glyph.kind else { panic!("an enum") };
         let names: Vec<String> = e.cases.iter().map(|c| c.name.clone()).collect();

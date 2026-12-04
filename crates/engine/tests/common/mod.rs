@@ -128,7 +128,7 @@ pub fn ffmpeg_cached(ext: &str, input_args: &[&str], input: Option<&[u8]>, out_a
         parts.push(bytes);
     }
     let key = fixture_digest(&parts);
-    let cache_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/ffmpeg");
+    let cache_dir = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../target/test-fixtures/ffmpeg");
     let path = if ext.is_empty() { cache_dir.join(&key) } else { cache_dir.join(format!("{key}.{ext}")) };
     if let Ok(bytes) = std::fs::read(&path) {
         return Some(bytes);

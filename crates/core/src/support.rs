@@ -523,12 +523,12 @@ mod tests {
     /// `NORI_BLESS=1 cargo test -p nori-core worker_offers` rewrites it.
     #[test]
     fn the_worker_offers_what_the_core_does() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../support/worker/src/offered.json");
+        let path = format!("{}/../../support/worker/src/offered.json", std::env::var("CARGO_MANIFEST_DIR").unwrap());
         let now = offered_to_the_worker();
         if std::env::var_os("NORI_BLESS").is_some() {
-            std::fs::write(path, &now).unwrap();
+            std::fs::write(&path, &now).unwrap();
         }
-        let kept = std::fs::read_to_string(path).unwrap_or_default();
+        let kept = std::fs::read_to_string(&path).unwrap_or_default();
         assert!(kept == now, "support/worker/src/offered.json is stale: NORI_BLESS=1 cargo test -p nori-core worker_offers");
     }
 

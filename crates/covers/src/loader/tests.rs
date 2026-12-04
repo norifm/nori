@@ -240,7 +240,7 @@ struct Server {
 
 impl Server {
     fn new(status: u16) -> Arc<Server> {
-        let body = std::fs::read(format!("{}/testdata/photo.jpg", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let body = std::fs::read(format!("{}/testdata/photo.jpg", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap();
         Arc::new(Server { calls: Count::default(), asked: Mutex::new(Vec::new()), open: Mutex::new(true), opened: Condvar::new(), status, body: Mutex::new(body) })
     }
 
@@ -534,7 +534,7 @@ fn disk_keys() {
 
     // Legacy full url key is found and migrated.
     let d = dir("legacy");
-    let bytes = std::fs::read(format!("{}/testdata/photo.jpg", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let bytes = std::fs::read(format!("{}/testdata/photo.jpg", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap();
     DiskCache::open(d.to_path_buf(), 1 << 20).unwrap().put(Key::of_address(PHOTO), &bytes).unwrap();
     let down = Server::new(0);
     let loader = Loader::new(config(Some(d.to_path_buf()), 1), CoverNet::over(down.clone()));
@@ -1363,7 +1363,7 @@ fn a_local_cover_is_kept_where_it_is() {
     let d = dir("local");
     let server = Server::new(200);
     let loader = Loader::new(config(Some(d.to_path_buf()), 1), CoverNet::over(server.clone()));
-    let photo = format!("{}/testdata/photo.jpg", env!("CARGO_MANIFEST_DIR"));
+    let photo = format!("{}/testdata/photo.jpg", std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let address = nori_core::local::cover_address(&photo);
     let mut bytes = Vec::new();
     assert!(loader.kept(&address, &mut bytes));

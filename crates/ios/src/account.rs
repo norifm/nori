@@ -1151,9 +1151,9 @@ mod tests {
             let got = unsafe { nori_ios_import_cert(d.as_ptr(), id.as_ptr(), path.as_ptr(), password.as_ptr(), &mut error) };
             ((!got.is_null()).then(|| unsafe { CString::from_raw(got) }.into_string().unwrap()), error)
         };
-        let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../cert/tests/data/client-legacy.p12");
-        assert_eq!(import(p12, "nope"), (None, CERT_PASSWORD));
-        let (Some(name), 0) = import(p12, "secret") else { panic!("taken") };
+        let p12 = format!("{}/../cert/tests/data/client-legacy.p12", std::env::var("CARGO_MANIFEST_DIR").unwrap());
+        assert_eq!(import(&p12, "nope"), (None, CERT_PASSWORD));
+        let (Some(name), 0) = import(&p12, "secret") else { panic!("taken") };
         assert!(name.starts_with("p1-") && dir.path().join("certs").join(name).exists());
     }
 

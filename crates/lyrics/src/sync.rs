@@ -894,13 +894,15 @@ pub(crate) mod tests {
     /// about 400 ms late against this recording's voice.
     const DOUBTFUL: [&str; 1] = ["teardrop"];
 
-    const TESTDATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata");
+    fn testdata() -> String {
+        format!("{}/testdata", std::env::var("CARGO_MANIFEST_DIR").unwrap())
+    }
 
     /// A real song's vocal curve (testdata/`path`) and each service's answer: the service, its lines with the words
     /// left out, and how late it truly runs.
     pub(crate) fn real_song(path: &str) -> (VocalCurve, Vec<(String, Lyrics, i64)>) {
-        let curve = VocalCurve::decode(&std::fs::read(format!("{TESTDATA}/{path}.curve")).unwrap()).unwrap();
-        let answers: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(format!("{TESTDATA}/{path}.json")).unwrap()).unwrap();
+        let curve = VocalCurve::decode(&std::fs::read(format!("{}/{path}.curve", testdata())).unwrap()).unwrap();
+        let answers: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(format!("{}/{path}.json", testdata())).unwrap()).unwrap();
         let answers = answers.iter().map(|a| {
             let lines = a["lines"].as_array().unwrap().iter().map(|l| {
                 let ms = |v: &serde_json::Value| v.as_i64().unwrap();
@@ -933,7 +935,7 @@ pub(crate) mod tests {
     /// before the voice the spectrogram shows). A move more than 300 ms from the truth is wrong.
     #[test]
     fn real_songs_are_moved_only_when_right() {
-        let mut keys: Vec<String> = std::fs::read_dir(format!("{TESTDATA}/sync")).unwrap().filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".curve").map(str::to_string)).collect();
+        let mut keys: Vec<String> = std::fs::read_dir(format!("{}/sync", testdata())).unwrap().filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".curve").map(str::to_string)).collect();
         keys.sort();
         let next = std::sync::atomic::AtomicUsize::new(0);
         let parts: Vec<_> = std::thread::scope(|s| {

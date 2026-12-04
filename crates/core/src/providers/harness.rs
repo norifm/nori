@@ -53,7 +53,7 @@ impl Transcript {
 
     /// Compares with the golden transcript, or writes it with `NORI_BLESS=1`.
     pub(crate) fn finish(self) {
-        let path = format!("{}/tests/golden/{}.txt", env!("CARGO_MANIFEST_DIR"), self.name);
+        let path = format!("{}/tests/golden/{}.txt", std::env::var("CARGO_MANIFEST_DIR").unwrap(), self.name);
         if std::env::var("NORI_BLESS").is_ok_and(|v| v == "1") {
             std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
             std::fs::write(&path, &self.out).unwrap();
