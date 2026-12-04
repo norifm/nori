@@ -101,6 +101,9 @@ jobs:
         with:
           shared-key: workspace-test
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
+      # The fixtures' own keys hold the toolchain and ffmpeg that made them; a new one saves a new cache.
+      - id: producers
+        run: echo "id=$( (rustc -vV; ffmpeg -version) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       # Prebuilt test plugin wasm/cwasm and deterministic ffmpeg fixtures (~5 MB); rust-cache skips custom target subdirs.
       - uses: actions/cache@v4
         with:
@@ -108,7 +111,7 @@ jobs:
             target/plugin-fixture/wasm
             target/plugin-fixture/cwasm
             target/test-fixtures/ffmpeg
-          key: rust-fixtures-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugin-sdk/**', 'wit/**', 'Cargo.lock') }}
+          key: rust-fixtures-${{ steps.producers.outputs.id }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'crates/engine/tests/**', 'Cargo.lock') }}
           restore-keys: |
             rust-fixtures-
       - uses: taiki-e/install-action@v2

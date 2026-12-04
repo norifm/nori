@@ -58,40 +58,73 @@ pub(crate) fn fixture_cache_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-fixture")
 }
 
-/// Content hash of the fixture, SDK, and WIT inputs plus `features`.
+/// Digest of what the fixture's build reads: `features`, the toolchain and the variables Cargo builds
+/// under, Cargo's configuration files, and the fixture's, SDK's and WIT's files.
 fn fixture_hash(features: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut inputs = vec![
+        ("crates/plugins/fixture".to_string(), root.join("fixture")),
+        ("crates/plugin-sdk".to_string(), root.join("../plugin-sdk")),
+        ("wit".to_string(), root.join("../../wit")),
+    ];
+    inputs.extend(cargo_configs().into_iter().map(|p| (p.display().to_string(), p)));
+    tree_digest(format!("{features}\0{}", build_context()).as_bytes(), &inputs)
+}
+
+/// The configuration files Cargo reads when started here: `.cargo/config.toml` (or the older
+/// `.cargo/config`) in this directory and each above it, and in Cargo's home.
+fn cargo_configs() -> Vec<PathBuf> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")));
+    let dirs = cwd.ancestors().map(|d| d.join(".cargo")).chain(home);
+    dirs.flat_map(|d| [d.join("config.toml"), d.join("config")]).filter(|p| p.is_file()).collect()
+}
+
+/// The toolchain the fixture builds with (`cargo -V`, and `rustc -vV` found as Cargo finds it) and the
+/// variables that change how Cargo builds it; read once per process.
+fn build_context() -> &'static str {
+    static CONTEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CONTEXT.get_or_init(|| {
+        let said = |cmd: &mut Command| cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let mut vars: Vec<String> = std::env::vars_os()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+            .filter(|(k, _)| ["RUSTC", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"].contains(&k.as_str()) || ["CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_WASM32_WASIP2_", "CARGO_UNSTABLE_"].iter().any(|p| k.starts_with(p)))
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        vars.sort();
+        format!("{}\0{}\0{}", said(Command::new(env!("CARGO")).arg("-V")), said(Command::new(rustc).arg("-vV")), vars.join("\0"))
+    })
+}
+
+/// Digest of `seed` and every file under `inputs` (each a directory or a file under a label), by its
+/// labelled path and contents.
+fn tree_digest(seed: &[u8], inputs: &[(String, PathBuf)]) -> String {
     use sha2::{Digest, Sha256};
 
-    fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+    fn walk(path: &Path, name: String, files: &mut Vec<(String, PathBuf)>) {
+        if path.is_file() {
+            files.push((name, path.to_path_buf()));
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(path) else { return };
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, files);
-            } else if path.is_file() {
-                files.push(path);
-            }
+            walk(&entry.path(), format!("{name}/{}", entry.file_name().to_string_lossy()), files);
         }
     }
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for dir in [root.join("fixture"), root.join("../plugin-sdk"), root.join("../../wit")] {
-        walk(&dir, &mut files);
+    for (label, path) in inputs {
+        walk(path, label.clone(), &mut files);
     }
     files.sort();
     let mut hasher = Sha256::new();
-    hasher.update(features.as_bytes());
-    hasher.update([0]);
-    for path in files {
-        if let Ok(rel) = path.strip_prefix(root.join("../..")) {
-            hasher.update(rel.to_string_lossy().as_bytes());
-        }
+    hasher.update(seed);
+    for (name, path) in files {
         hasher.update([0]);
-        if let Ok(bytes) = std::fs::read(&path) {
-            hasher.update(&bytes);
-        }
+        hasher.update(name.as_bytes());
         hasher.update([0]);
+        hasher.update(std::fs::read(&path).unwrap_or_default());
     }
     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -187,4 +220,25 @@ pub fn poison_workers(plugins: &crate::Plugins) {
         panic!("a worker's start panicked");
     })
     .join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renamed_file_or_changed_config_changes_the_digest() {
+        let dir = nori_testdir::TempDir::new("fixture-digest");
+        let src = dir.join("fixture/src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("unlinked.rs"), "pub fn f() {}").unwrap();
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "").unwrap();
+        let digest = || tree_digest(b"", &[("fixture".into(), dir.join("fixture")), ("config".into(), config.clone())]);
+        let first = digest();
+        std::fs::rename(src.join("unlinked.rs"), src.join("unlinked2.rs")).unwrap();
+        let renamed = digest();
+        std::fs::write(&config, "[target.wasm32-wasip2]\nrustflags = [\"-Cbad\"]\n").unwrap();
+        assert!(first != renamed && renamed != digest(), "{first} {renamed}");
+    }
 }
