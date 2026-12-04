@@ -42,9 +42,13 @@ const LOG_LUT_DB: [f64; 64] = {
     t
 };
 
-/// Fast `20 * log10(x)` for positive finite `x`, accurate to < 4e-13 dB with no division.
+/// Fast `20 * log10(x)` for positive normal `x`, accurate to < 4e-13 dB with no division; infinity is
+/// infinitely loud, as `log10` has it.
 #[inline(always)]
 fn linear_to_db(x: f64) -> f64 {
+    if x == f64::INFINITY {
+        return x;
+    }
     const TWENTY_LOG10_2: f64 = 6.020_599_913_279_624;
     const TWENTY_OVER_LN10: f64 = 8.685_889_638_065_037;
     let bits = x.to_bits();
@@ -540,6 +544,74 @@ mod tests {
         assert_eq!(CompressorPreset::nearest(deep), CompressorPreset::Car, "deep and loud");
         let fast = CompressorSettings { attack_ms: 1.0, ratio: 10.0, ..CompressorPreset::Light.settings() };
         assert_eq!(CompressorPreset::nearest(fast), CompressorPreset::Night, "quick and hard on peaks");
+    }
+
+    /// An infinite sample is infinitely loud: the other channel gets no gain, then and after, and the meter
+    /// says so. NaN in one lane leaves the other lane's level to decide.
+    #[test]
+    fn malformed_samples() {
+        let s = CompressorPreset::Light.settings();
+        let block = |c: &mut Compressor, mut frame: [f64; 2]| {
+            c.block(&mut frame, 1);
+            frame
+        };
+        let mut c = Compressor::new(RATE, s);
+        assert_eq!(block(&mut c, [f64::INFINITY, 1.0])[1], 0.0);
+        assert_eq!(c.meter_db, f64::INFINITY);
+        assert_eq!(block(&mut c, [0.5, 0.5]), [0.0, 0.0], "no gain back from infinity");
+        let (mut a, mut b) = (Compressor::new(RATE, s), Compressor::new(RATE, s));
+        assert_eq!(block(&mut a, [f64::NAN, 0.9])[1], block(&mut b, [0.0, 0.9])[1]);
+        assert_eq!(a.meter_db, b.meter_db);
+        assert_eq!(block(&mut a, [0.3, 0.3]), block(&mut b, [0.3, 0.3]));
+    }
+
+    /// The detector's logarithm is `20 log10` to well under a millionth of a dB, at each table bin's edges
+    /// across the exponents a sample takes, and the knee is the curve's.
+    #[test]
+    fn detector_follows_the_curve() {
+        for e in -60..=4 {
+            for i in 0..=64 {
+                let x = 2f64.powi(e) * (1.0 + i as f64 / 64.0);
+                for x in [x, f64::from_bits(x.to_bits() - 1), f64::from_bits(x.to_bits() + 1)] {
+                    let (got, want) = (linear_to_db(x), 20.0 * x.log10());
+                    assert!((got - want).abs() < 1e-9, "{x}: {got} against {want}");
+                }
+            }
+        }
+        assert_eq!(linear_to_db(f64::INFINITY), f64::INFINITY);
+        for knee in [0.0, 6.0, 12.0] {
+            let s = CompressorSettings { knee_db: knee, ..hard(-20.0, 3.0) };
+            let c = Compressor::new(RATE, s);
+            for over in [-knee, -knee / 2.0, -1e-9, 0.0, 1e-9, knee / 4.0, knee / 2.0, knee / 2.0 + 1e-9, knee, 30.0] {
+                let (got, want) = (curve_db_fast(over, c.slope, c.half_knee, c.knee_scale), s.reduction_db(over + s.threshold_db));
+                assert!((got - want).abs() < 1e-12, "knee {knee}, {over} dB over: {got} against {want}");
+            }
+        }
+    }
+
+    /// Stereo pairs and channel lanes compress alike, for blocks around a gain run's length.
+    #[test]
+    fn stereo_block_is_planar_block() {
+        let s = CompressorPreset::Night.settings();
+        let x: Vec<[f64; 2]> = (0..4000)
+            .map(|i| {
+                let level = if (i / 700) % 2 == 0 { 0.9 } else { 0.03 };
+                let t = core::f64::consts::TAU * i as f64 / RATE;
+                [level * (440.0 * t).sin(), level * 0.6 * (95.0 * t).sin()]
+            })
+            .collect();
+        for block in [1, 31, 32, 33, 1000] {
+            let (mut a, mut b) = (Compressor::new(RATE, s), Compressor::new(RATE, s));
+            for frames in x.chunks(block) {
+                let mut pairs = frames.to_vec();
+                a.block_stereo(&mut pairs);
+                let mut planar: Vec<f64> = frames.iter().map(|f| f[0]).chain(frames.iter().map(|f| f[1])).collect();
+                b.block(&mut planar, frames.len());
+                let lanes: Vec<[f64; 2]> = (0..frames.len()).map(|k| [planar[k], planar[frames.len() + k]]).collect();
+                assert_eq!(pairs, lanes, "blocks of {block}");
+            }
+            assert_eq!((a.y, a.y1, a.meter_db), (b.y, b.y1, b.meter_db));
+        }
     }
 
     #[test]
