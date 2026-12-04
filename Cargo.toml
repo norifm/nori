@@ -204,6 +204,34 @@ opt-level = 2
 [profile.dev.package.ring]
 opt-level = 2
 
+# The neural beat model's runtime: at opt-level 0 a debug build takes over a minute of CPU per song.
+[profile.dev.package.tract-linalg]
+opt-level = 2
+
+[profile.dev.package.tract-core]
+opt-level = 2
+
+[profile.dev.package.tract-transformers]
+opt-level = 2
+
+[profile.dev.package.tract-data]
+opt-level = 2
+
+[profile.dev.package.tract-hir]
+opt-level = 2
+
+[profile.dev.package.tract-onnx-opl]
+opt-level = 2
+
+[profile.dev.package.ndarray]
+opt-level = 2
+
+[profile.dev.package.matrixmultiply]
+opt-level = 2
+
+[profile.dev.package.half]
+opt-level = 2
+
 # Cranelift's two heaviest crates: a test installing the test plugin on a machine without its compiled
 # code waits 0.3 s for the compiler instead of 2.3 s, for about 20 s more on a cold build.
 [profile.dev.package.cranelift-codegen]
@@ -213,7 +241,7 @@ opt-level = 1
 opt-level = 1
 
 # Debug APKs (android/core/build.gradle.kts): inherits dev's targeted DSP/codec/image optimization while
-# keeping UniFFI glue, Cranelift, and tract unoptimized so debug APKs compile and link quickly.
+# keeping UniFFI glue and Cranelift unoptimized so debug APKs compile and link quickly.
 [profile.android-dev]
 inherits = "dev"
 debug = false
