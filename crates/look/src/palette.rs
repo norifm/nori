@@ -283,15 +283,28 @@ impl Heap {
 /// `ColorCutQuantizer`.
 fn quantize(pixels: &[u32], max_colors: usize) -> Vec<Swatch> {
     let mut hist = vec![0i32; 1 << (WORD * 3)];
+    // 512 u64s cover all 32,768 5-bit buckets, letting us iterate only occupied buckets in ascending order.
+    let mut present = [0u64; (1 << (WORD * 3)) / 64];
     for &p in pixels {
-        hist[quantize_from_rgb888(p) as usize] += 1;
+        let q = quantize_from_rgb888(p) as usize;
+        hist[q] += 1;
+        present[q >> 6] |= 1u64 << (q & 63);
     }
-    for (c, n) in hist.iter_mut().enumerate() {
-        if *n > 0 && !allowed(color_to_hsl(approximate(c as i32))) {
-            *n = 0;
+    let mut colors = Vec::new();
+    for (word_idx, &bits) in present.iter().enumerate() {
+        let mut mask = bits;
+        let base = word_idx << 6;
+        while mask != 0 {
+            let bit = mask.trailing_zeros() as usize;
+            let c = base + bit;
+            if allowed(color_to_hsl(approximate(c as i32))) {
+                colors.push(c as i32);
+            } else {
+                hist[c] = 0;
+            }
+            mask &= mask - 1;
         }
     }
-    let colors: Vec<i32> = (0..hist.len() as i32).filter(|&c| hist[c as usize] > 0).collect();
     if colors.len() <= max_colors {
         return colors.iter().map(|&c| Swatch { rgb: approximate(c), population: hist[c as usize] }).collect();
     }

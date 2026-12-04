@@ -414,7 +414,6 @@ pub struct TransitionEngine {
 
     /// The streaming analyser on the stream of `current_id`.
     analysis: Analysis,
-    analysis_buf: Vec<f32>,
 
     converter: Option<Converter>,
     tables: Tables,
@@ -487,7 +486,6 @@ impl TransitionEngine {
             loop_in: Vec::new(),
             stash: Vec::new(),
             analysis: Analysis::Ask,
-            analysis_buf: Vec::new(),
             converter: None,
             tables: Tables::default(),
             staged: VecDeque::new(),
@@ -1624,9 +1622,10 @@ impl TransitionEngine {
             };
         }
         if let Analysis::On { analyzer, channels, .. } = &mut self.analysis {
-            self.analysis_buf.clear();
-            crate::pcm::to_f32(bytes, f.encoding, &mut self.analysis_buf);
-            analyzer.feed_interleaved(&self.analysis_buf, *channels, |v| v);
+            match f.encoding {
+                crate::pcm::Encoding::Pcm16 => analyzer.feed_interleaved(bytes.as_chunks::<2>().0, *channels, |b| i16::from_le_bytes(b) as f32 * (1.0 / 32768.0)),
+                crate::pcm::Encoding::Float => analyzer.feed_interleaved(bytes.as_chunks::<4>().0, *channels, f32::from_le_bytes),
+            }
         }
     }
 

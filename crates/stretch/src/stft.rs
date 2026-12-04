@@ -41,15 +41,30 @@ impl Output {
         let channels = self.buffer.len() / block;
         let n = frames.len() / channels;
         let first = (block - self.pos).min(n);
-        for (from, to, at) in [(self.pos, self.pos + first, 0), (0, n - first, first)] {
-            for c in 0..channels {
-                let ring = &mut self.buffer[c * block + from..c * block + to];
-                for (k, (sample, product)) in ring.iter_mut().zip(&self.window_products[from..to]).enumerate() {
-                    frames[(at + k) * channels + c] = *sample / product;
-                    *sample = 0.0;
+        if channels == 2 {
+            let (ch0, ch1) = self.buffer.split_at_mut(block);
+            for (from, to, at) in [(self.pos, self.pos + first, 0), (0, n - first, first)] {
+                let len = to - from;
+                let dst = frames[at * 2..(at + len) * 2].as_chunks_mut::<2>().0;
+                for (((out, s0), s1), &product) in dst.iter_mut().zip(&mut ch0[from..to]).zip(&mut ch1[from..to]).zip(&self.window_products[from..to]) {
+                    out[0] = *s0 / product;
+                    out[1] = *s1 / product;
+                    *s0 = 0.0;
+                    *s1 = 0.0;
                 }
+                self.window_products[from..to].fill(ALMOST_ZERO);
             }
-            self.window_products[from..to].fill(ALMOST_ZERO);
+        } else {
+            for (from, to, at) in [(self.pos, self.pos + first, 0), (0, n - first, first)] {
+                for c in 0..channels {
+                    let ring = &mut self.buffer[c * block + from..c * block + to];
+                    for (k, (sample, product)) in ring.iter_mut().zip(&self.window_products[from..to]).enumerate() {
+                        frames[(at + k) * channels + c] = *sample / product;
+                        *sample = 0.0;
+                    }
+                }
+                self.window_products[from..to].fill(ALMOST_ZERO);
+            }
         }
         self.pos = (self.pos + n) % block;
     }
@@ -77,7 +92,8 @@ pub(crate) struct Stft {
     input_len: usize,
     /// Centre of both windows (the analysis and synthesis offsets are equal here).
     offset: usize,
-    window: Vec<f32>,
+    /// `window[i] * window[i] * fft_size`, added to `output.window_products` on each synthesis block.
+    window_product: Vec<f32>,
     /// The window with its first `offset` samples negated: the half-bin shift turns the rotation of the window to
     /// its center into a sign flip of its first half.
     signed_window: Vec<f32>,
@@ -95,6 +111,8 @@ impl Stft {
         force_perfect_reconstruction(&mut window, interval);
         let offset = block / 2;
         let signed_window = window.iter().enumerate().map(|(i, w)| if i < offset { -w } else { *w }).collect();
+        let scale = fft_size as f32;
+        let window_product = window.into_iter().map(|w| w * w * scale).collect();
         let mut stft = Stft {
             channels,
             block,
@@ -102,7 +120,7 @@ impl Stft {
             interval,
             input_len,
             offset,
-            window,
+            window_product,
             signed_window,
             input: Input { pos: 0, buffer: vec![0.0; input_len * channels] },
             output: Output { pos: 0, buffer: vec![0.0; block * channels], window_products: vec![0.0; block] },
@@ -156,11 +174,24 @@ impl Stft {
     pub fn write_input(&mut self, frames: &[f32], from: usize, length: usize) {
         let (ch, len, pos) = (self.channels, self.input_len, self.input.pos);
         let first = (len - pos).min(length);
-        for c in 0..ch {
-            let (head, tail) = self.input.buffer[c * len..(c + 1) * len].split_at_mut(pos);
-            for (to, at) in [(&mut tail[..first], from), (&mut head[..length - first], from + first)] {
-                for (k, v) in to.iter_mut().enumerate() {
-                    *v = frames[(at + k) * ch + c];
+        if ch == 2 {
+            let (ch0, ch1) = self.input.buffer.split_at_mut(len);
+            let (h0, t0) = ch0.split_at_mut(pos);
+            let (h1, t1) = ch1.split_at_mut(pos);
+            for ((d0, d1), at) in [((&mut t0[..first], &mut t1[..first]), from), ((&mut h0[..length - first], &mut h1[..length - first]), from + first)] {
+                let src = frames[at * 2..(at + d0.len()) * 2].as_chunks::<2>().0;
+                for ((o0, o1), &[s0, s1]) in d0.iter_mut().zip(d1.iter_mut()).zip(src) {
+                    *o0 = s0;
+                    *o1 = s1;
+                }
+            }
+        } else {
+            for c in 0..ch {
+                let (head, tail) = self.input.buffer[c * len..(c + 1) * len].split_at_mut(pos);
+                for (to, at) in [(&mut tail[..first], from), (&mut head[..length - first], from + first)] {
+                    for (k, v) in to.iter_mut().enumerate() {
+                        *v = frames[(at + k) * ch + c];
+                    }
                 }
             }
         }
@@ -208,12 +239,12 @@ impl Stft {
     }
 
     fn add_window_product(&mut self) {
-        let (block, scale, pos) = (self.block, self.fft_size as f32, self.output.pos);
+        let (block, pos) = (self.block, self.output.pos);
         let (head, tail) = self.output.window_products.split_at_mut(pos);
         let first = block - pos;
-        for (to, window) in [(tail, &self.window[..first]), (head, &self.window[first..])] {
-            for (p, w) in to.iter_mut().zip(window) {
-                *p += w * w * scale;
+        for (to, wp) in [(tail, &self.window_product[..first]), (head, &self.window_product[first..])] {
+            for (p, &w2) in to.iter_mut().zip(wp) {
+                *p += w2;
             }
         }
     }

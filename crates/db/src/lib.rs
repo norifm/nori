@@ -305,9 +305,16 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// `text`'s key in natural order: keys compare byte by byte as their texts do, so an index on them orders
 /// without calling back into Rust.
 pub fn natural_key(text: &str) -> Vec<u8> {
-    let mut key = Vec::with_capacity(text.len() + 2);
-    key.extend(key_bytes(text));
+    let mut key = Vec::new();
+    natural_key_into(text, &mut key);
     key
+}
+
+/// [`natural_key`] written into `out`, reusing its allocation.
+pub(crate) fn natural_key_into(text: &str, out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(text.len() + 2);
+    out.extend(key_bytes(text));
 }
 
 /// The bytes of `text`'s natural key: each character lowercased in UTF-8 (whose bytes keep code point
@@ -479,49 +486,73 @@ pub fn now_ms() -> i64 {
     nori_time::unix_ms()
 }
 
+/// Raises SQLite's page cache for a large bulk write (`index`, `prune`) so dirty index and search pages
+/// stay in memory instead of spilling to the WAL mid-transaction; the limit to restore, none when it was
+/// already as high.
+fn raise_cache(c: &Connection) -> rusqlite::Result<Option<i64>> {
+    let cur: i64 = c.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+    if cur <= -32_000 {
+        return Ok(None);
+    }
+    c.execute_batch("PRAGMA cache_size = -32000")?;
+    Ok(Some(cur))
+}
+
+/// Restores the limit [`raise_cache`] replaced and releases the extra pages.
+fn restore_cache(c: &Connection, raised: Option<i64>) {
+    if let Some(cur) = raised {
+        if let Err(e) = c.execute_batch(&format!("PRAGMA cache_size = {cur}; PRAGMA shrink_memory;")) {
+            alog::info(&format!("db: page cache not restored: {e}"));
+        }
+    }
+}
+
 /// Stores the items in the index; the rowids of those it keeps.
 pub fn index(c: &mut Connection, artists: &[Artist], albums: &[Album], songs: &[Song]) -> rusqlite::Result<Vec<i64>> {
-    let tx = c.transaction()?;
-    let mut rows = Vec::with_capacity(artists.len() + albums.len() + songs.len());
-    let st = items::Statements::of::<Artist>();
-    for a in artists {
-        rows.extend(items::upsert(&tx, &st, a)?);
-    }
-    let st = items::Statements::of::<Album>();
-    for a in albums.iter().filter(|a| !a.is_external) {
-        rows.extend(items::upsert(&tx, &st, a)?);
-    }
-    let st = items::Statements::of::<Song>();
-    for s in songs.iter().filter(|s| !s.is_external) {
-        rows.extend(items::upsert(&tx, &st, s)?);
-    }
-    tx.commit()?;
-    Ok(rows)
+    let total = artists.len() + albums.len() + songs.len();
+    let raised = if total >= 256 { raise_cache(c)? } else { None };
+    let stored = c.transaction().and_then(|tx| {
+        let mut rows = Vec::with_capacity(total);
+        let mut scratch = items::IndexScratch::default();
+        items::upsert_all(&tx, artists, &mut rows, &mut scratch)?;
+        items::upsert_all(&tx, albums.iter().filter(|a| !a.is_external), &mut rows, &mut scratch)?;
+        items::upsert_all(&tx, songs.iter().filter(|s| !s.is_external), &mut rows, &mut scratch)?;
+        tx.commit()?;
+        Ok(rows)
+    });
+    restore_cache(c, raised);
+    stored
 }
 
 /// Deletes this server's index rows other than `kept`.
 pub fn prune(c: &mut Connection, kept: &HashSet<i64>) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
-    {
-        let all = tx.prepare("SELECT rowid FROM items WHERE server=sid()")?.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
-        let mut fts = tx.prepare("DELETE FROM fts WHERE rowid=?1")?;
-        let mut items = tx.prepare("DELETE FROM items WHERE rowid=?1")?;
-        for rowid in all.iter().filter(|r| !kept.contains(r)) {
-            fts.execute([rowid])?;
-            items.execute([rowid])?;
-        }
-    }
-    tx.commit()
+    let mut stale = tx.prepare("SELECT rowid FROM items WHERE server=sid()")?.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+    stale.retain(|r| !kept.contains(r));
+    stale.sort_unstable();
+    let raised = if stale.len() >= 256 { raise_cache(&tx)? } else { None };
+    // The search rows first, then the items, so their B-trees' working sets don't evict each other.
+    let deleted = ["DELETE FROM fts WHERE rowid=?1", "DELETE FROM items WHERE rowid=?1"].iter().try_for_each(|sql| {
+        let mut delete = tx.prepare(sql)?;
+        stale.iter().try_for_each(|&rowid| delete.execute([rowid]).map(drop))
+    });
+    let pruned = deleted.and_then(|()| tx.commit());
+    restore_cache(c, raised);
+    pruned
 }
 
 /// An FTS query where every token must prefix-match: "pin flo" finds Pink Floyd.
 fn fts_query(q: &str) -> Option<String> {
-    let toks: Vec<String> = q
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(|t| format!("\"{t}\"*"))
-        .collect();
-    (!toks.is_empty()).then(|| toks.join(" "))
+    let mut out = String::with_capacity(q.len() + 8);
+    for t in q.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push('"');
+        out.push_str(t);
+        out.push_str("\"*");
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// The best `limit` matches of each kind. One ranked pass over all kinds (the FTS table holds them
@@ -544,16 +575,19 @@ pub fn search(c: &Connection, query: &str, limit: u32) -> rusqlite::Result<Searc
     }
     let [artists, albums, songs] = kept;
     Ok(SearchResult {
-        artists: load(c, items::ARTIST, &artists, items::artist)?,
-        albums: load(c, items::ALBUM, &albums, items::album)?,
-        songs: load(c, items::SONG, &songs, items::song)?,
+        artists: load(c, items::LOAD_ARTIST, &artists, items::artist)?,
+        albums: load(c, items::LOAD_ALBUM, &albums, items::album)?,
+        songs: load(c, items::LOAD_SONG, &songs, items::song)?,
         playlists: Vec::new(),
     })
 }
 
-/// The items at `rowids`, in that order, read from `columns` by `read`.
-fn load<T>(c: &Connection, columns: &str, rowids: &[i64], read: fn(&rusqlite::Row, usize) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
-    let mut st = c.prepare_cached(&format!("SELECT {columns} FROM items i WHERE rowid = ?1"))?;
+/// The items at `rowids`, in that order, read by `sql` and `read`.
+fn load<T>(c: &Connection, sql: &str, rowids: &[i64], read: fn(&rusqlite::Row, usize) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
+    if rowids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut st = c.prepare_cached(sql)?;
     decoded(rowids.iter().map(|rowid| st.query_row([rowid], |r| read(r, 0))), "search")
 }
 
@@ -985,6 +1019,134 @@ mod tests {
         assert_eq!(c.total_changes() - before, 0, "nothing written again");
         sync(&mut c, &[song, Song { title: "Angels".into(), ..bare }]);
         assert!(c.total_changes() > before, "a changed song is written");
+        assert_eq!(search(&c, "angels", 5).unwrap().songs.len(), 1);
+        let key: Vec<u8> = c.query_row("SELECT title_key FROM items WHERE id='s2'", [], |r| r.get(0)).unwrap();
+        assert_eq!(key, natural_key("Angels"));
+    }
+
+    #[test]
+    fn bulk_sync_handles_unchanged_updates_inserts_and_duplicates() {
+        let mut c = open("", "s").unwrap();
+        let make = |n: usize, plays: u32| -> Vec<Song> {
+            (0..n).map(|i| Song { id: format!("s{i}"), title: format!("Track {i}"), artist: "Band".into(), play_count: plays, ..Song::default() }.dressed()).collect()
+        };
+        let initial = make(80, 0);
+        let r1 = index(&mut c, &[], &[], &initial).unwrap();
+        assert_eq!(r1.len(), 80);
+
+        // Unchanged bulk sync writes nothing.
+        let before = c.total_changes();
+        let r2 = index(&mut c, &[], &[], &initial).unwrap();
+        assert_eq!(r2, r1);
+        assert_eq!(c.total_changes(), before);
+
+        // Mix of unchanged, non-FTS update, FTS update, and new insert.
+        let mut next = make(82, 0);
+        next[5].play_count = 9;
+        next[10].title = "Renamed Ten".into();
+        let r3 = index(&mut c, &[], &[], &next).unwrap();
+        assert_eq!(r3.len(), 82);
+        assert_eq!(&r3[..80], &r1[..80]);
+        assert_eq!(search(&c, "Renamed Ten", 5).unwrap().songs[0].id, "s10");
+        assert_eq!(search(&c, "Track 5", 5).unwrap().songs.iter().find(|s| s.id == "s5").unwrap().play_count, 9);
+
+        // Duplicate IDs within one batch resolve to the last entry.
+        let mut with_dup = make(70, 0);
+        with_dup.push(Song { id: "s0".into(), title: "Duplicate Winner".into(), ..Song::default() }.dressed());
+        index(&mut c, &[], &[], &with_dup).unwrap();
+        assert_eq!(search(&c, "Duplicate Winner", 5).unwrap().songs[0].id, "s0");
+    }
+
+    /// A row written again for any change is whole again: its search text and sort keys come back though
+    /// only the play count changed, in a small sync and in a large one, and the row keeps its rowid.
+    #[test]
+    fn a_rewritten_row_gets_its_search_text_and_keys_back() {
+        for count in [2, 80] {
+            let mut c = open("", "s").unwrap();
+            let mut songs: Vec<Song> = (0..count).map(|i| Song { id: format!("s{i}"), title: format!("Track {}", [2, 10][i % 2] + 100 * (i / 2)), ..Song::default() }.dressed()).collect();
+            let rows = index(&mut c, &[], &[], &songs).unwrap();
+            c.execute("DELETE FROM fts WHERE rowid=?1", [rows[0]]).unwrap();
+            c.execute("UPDATE items SET title_key=x'FF' WHERE rowid=?1", [rows[0]]).unwrap();
+            songs[0].play_count = 3;
+            assert_eq!(index(&mut c, &[], &[], &songs).unwrap(), rows, "{count} songs");
+            assert!(search(&c, "track 2", 100).unwrap().songs.iter().any(|s| s.id == "s0" && s.play_count == 3), "{count} songs: found again");
+            let order: Vec<String> = c.prepare("SELECT id FROM items WHERE kind=2 AND id IN ('s0', 's1') ORDER BY title_key").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            assert_eq!(order, ["s0", "s1"], "{count} songs: Track 2 before Track 10");
+        }
+    }
+
+    /// Steps of SQLite's virtual machine `index` takes for `songs`.
+    fn index_steps(c: &mut Connection, songs: &[Song]) -> (Vec<i64>, u64) {
+        let steps = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = steps.clone();
+        c.progress_handler(
+            64,
+            Some(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        let rows = index(c, &[], &[], songs).unwrap();
+        c.progress_handler(0, None::<fn() -> bool>).unwrap();
+        (rows, steps.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// A sync page costs what its songs do: 64 songs, or a 500-song page with some edited, take as many
+    /// steps beside a large library and another profile's as beside a small one. Each profile keeps its own
+    /// rows, search and prune.
+    #[test]
+    fn a_page_costs_what_its_songs_do() {
+        let dir = nori_testdir::TempDir::new("db-pages");
+        let songs = |range: std::ops::Range<usize>, plays: u32| -> Vec<Song> {
+            range.map(|i| Song { id: format!("s{i}"), title: format!("Song {i}"), artist: "Band".into(), play_count: if i % 7 == 0 { plays } else { 0 }, ..Song::default() }.dressed()).collect()
+        };
+        let mut small = open(&dir.join("small.db").to_string_lossy(), "s").unwrap();
+        index(&mut small, &[], &[], &songs(0..600, 0)).unwrap();
+        let big_path = dir.join("big.db").to_string_lossy().into_owned();
+        let mut big = open(&big_path, "s").unwrap();
+        let mut other = open(&big_path, "t").unwrap();
+        let mut rows = Vec::new();
+        for page in (0..8000).step_by(500) {
+            rows.extend(index(&mut big, &[], &[], &songs(page..page + 500, 0)).unwrap());
+        }
+        let theirs = index(&mut other, &[], &[], &songs(0..8000, 0)).unwrap();
+        for (page, plays) in [(0..64, 0), (0..64, 4), (0..500, 0), (0..500, 9)] {
+            let (_, few) = index_steps(&mut small, &songs(page.clone(), plays));
+            let (got, many) = index_steps(&mut big, &songs(page.clone(), plays));
+            assert_eq!(got, rows[page.clone()], "{page:?}: the rows stay");
+            assert!(many < few * 3 / 2, "{page:?} with plays {plays}: {many} steps beside 16000 rows, {few} beside 600");
+        }
+        assert_eq!(search(&big, "song 77", 5).unwrap().songs[0].play_count, 9);
+        assert_eq!(search(&other, "song 77", 5).unwrap().songs[0].play_count, 0, "the other profile's own row");
+        prune(&mut big, &rows[..100].iter().copied().collect()).unwrap();
+        let count = |c: &Connection| c.query_row("SELECT count(*) FROM items WHERE server=sid()", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((count(&big), count(&other)), (100, 8000));
+        assert_eq!(index(&mut other, &[], &[], &songs(0..8000, 0)).unwrap(), theirs);
+        assert_eq!(search(&other, "song 7777", 5).unwrap().songs.len(), 1);
+    }
+
+    /// A prune that fails part way leaves the rows, their search text and the page cache's limit as they
+    /// were; once it can, it prunes this profile's rows alone.
+    #[test]
+    fn a_failed_prune_changes_nothing() {
+        let dir = nori_testdir::TempDir::new("db-prune");
+        let path = dir.join("db").to_string_lossy().into_owned();
+        let (mut c, mut other) = (open(&path, "s").unwrap(), open(&path, "t").unwrap());
+        let songs: Vec<Song> = (0..300).map(|i| Song { id: format!("s{i}"), title: format!("Song {i}"), ..Song::default() }.dressed()).collect();
+        let rows = index(&mut c, &[], &[], &songs).unwrap();
+        index(&mut other, &[], &[], &songs).unwrap();
+        let kept: HashSet<i64> = rows[..44].iter().copied().collect();
+        let counts = |c: &Connection| c.query_row("SELECT (SELECT count(*) FROM items WHERE server=sid()), (SELECT count(*) FROM fts)", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap();
+        c.execute_batch("PRAGMA cache_size=-2000; CREATE TEMP TRIGGER stop BEFORE DELETE ON items BEGIN SELECT RAISE(ABORT, 'held'); END;").unwrap();
+        assert!(prune(&mut c, &kept).is_err());
+        assert_eq!(counts(&c), (300, 600));
+        assert_eq!(c.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0)).unwrap(), -2000);
+        c.execute_batch("DROP TRIGGER stop").unwrap();
+        prune(&mut c, &kept).unwrap();
+        assert_eq!((counts(&c), counts(&other)), ((44, 344), (300, 344)));
+        assert_eq!(c.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0)).unwrap(), -2000);
+        assert_eq!(search(&other, "song 299", 5).unwrap().songs.len(), 1);
     }
 
     #[test]

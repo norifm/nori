@@ -3,9 +3,11 @@
 //! Nested fields are packed: replay gain as six little-endian f32 (NaN for none), lists as text joined
 //! by unit and record separators.
 
-use nori_model::{Album, Artist, ArtistRef, ExplicitStatus, Keyed, ReplayGain, Song};
-use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, Row};
+use std::collections::HashSet;
+
+use nori_model::{Album, Artist, ArtistRef, ExplicitStatus, ItemKey, Keyed, ReplayGain, Song};
+use rusqlite::types::{ToSqlOutput, Value, ValueRef};
+use rusqlite::{Connection, OptionalExtension, Row, Statement, ToSql};
 
 use crate::ItemKind;
 
@@ -59,13 +61,23 @@ pub fn download_params(song: &Song, ts: i64) -> Vec<Value> {
     p
 }
 
-/// A song's columns, in [`song`]'s order; the query names the table `i`. The last is the source whose
-/// rows it is in: NULL for the connection's own ([`crate::IN_PROFILE`]).
-pub const SONG: &str = "i.id, i.title, i.album, i.artist, i.album_id, i.artist_id, i.cover_art, i.duration, i.track, i.disc_number, i.year, i.genre, i.suffix, i.content_type, i.bit_rate, i.size, i.sampling_rate, i.bit_depth, i.user_rating, i.starred, i.is_external, i.replay_gain, i.artists, i.created, i.play_count, i.played, i.path, i.explicit_status, i.channel_count, i.music_brainz_id, i.bpm, i.comment, i.grouping, i.moods, nullif(i.server, sid())";
-/// An album's columns, in [`album`]'s order, its source last as in [`SONG`].
-pub const ALBUM: &str = "i.id, i.name, i.artist, i.artist_id, i.cover_art, i.song_count, i.duration, i.year, i.genre, i.starred, i.is_external, i.release_types, i.is_compilation, i.user_rating, i.play_count, i.created, i.explicit_status, i.music_brainz_id, i.grouping, i.moods, nullif(i.server, sid())";
-/// An artist's columns, in [`artist`]'s order, its source last as in [`SONG`].
-pub const ARTIST: &str = "i.id, i.name, i.cover_art, i.artist_image_url, i.album_count, i.starred, i.is_external, nullif(i.server, sid())";
+macro_rules! item_cols {
+    ($($(#[$meta:meta])* $name:ident / $load:ident = $cols:literal;)*) => {$(
+        $(#[$meta])*
+        pub const $name: &str = $cols;
+        pub(crate) const $load: &str = concat!("SELECT ", $cols, " FROM items i WHERE rowid = ?1");
+    )*};
+}
+
+item_cols! {
+    /// A song's columns, in [`song`]'s order; the query names the table `i`. The last is the source whose
+    /// rows it is in: NULL for the connection's own ([`crate::IN_PROFILE`]).
+    SONG / LOAD_SONG = "i.id, i.title, i.album, i.artist, i.album_id, i.artist_id, i.cover_art, i.duration, i.track, i.disc_number, i.year, i.genre, i.suffix, i.content_type, i.bit_rate, i.size, i.sampling_rate, i.bit_depth, i.user_rating, i.starred, i.is_external, i.replay_gain, i.artists, i.created, i.play_count, i.played, i.path, i.explicit_status, i.channel_count, i.music_brainz_id, i.bpm, i.comment, i.grouping, i.moods, nullif(i.server, sid())";
+    /// An album's columns, in [`album`]'s order, its source last as in [`SONG`].
+    ALBUM / LOAD_ALBUM = "i.id, i.name, i.artist, i.artist_id, i.cover_art, i.song_count, i.duration, i.year, i.genre, i.starred, i.is_external, i.release_types, i.is_compilation, i.user_rating, i.play_count, i.created, i.explicit_status, i.music_brainz_id, i.grouping, i.moods, nullif(i.server, sid())";
+    /// An artist's columns, in [`artist`]'s order, its source last as in [`SONG`].
+    ARTIST / LOAD_ARTIST = "i.id, i.name, i.cover_art, i.artist_image_url, i.album_count, i.starred, i.is_external, nullif(i.server, sid())";
+}
 
 const UNIT: char = '\u{1f}';
 const RECORD: char = '\u{1e}';
@@ -95,8 +107,8 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
         user_rating: number(r, g(18))? as u8,
         starred: flag(r, g(19))?,
         is_external: flag(r, g(20))?,
-        replay_gain: r.get::<_, Option<Vec<u8>>>(g(21))?.map(|b| unpack_gain(&b)),
-        artists: r.get::<_, Option<String>>(g(22))?.map(|t| unpack_artists(&t)).unwrap_or_default(),
+        replay_gain: r.get_ref(g(21))?.as_blob_or_null()?.map(unpack_gain),
+        artists: r.get_ref(g(22))?.as_str_or_null()?.map(unpack_artists).unwrap_or_default(),
         created: r.get(g(23))?,
         play_count: number(r, g(24))?,
         played: r.get(g(25))?,
@@ -107,13 +119,13 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
         bpm: number(r, g(30))?,
         comment: r.get(g(31))?,
         grouping: r.get(g(32))?,
-        moods: r.get::<_, Option<String>>(g(33))?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        moods: r.get_ref(g(33))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         source: None,
         source_marked: false,
         line: String::new(),
     }
     .dressed();
-    Ok(in_source(song, r.get(g(34))?))
+    Ok(in_source(song, r.get_ref(g(34))?.as_str_or_null()?))
 }
 
 /// The album whose [`ALBUM`] columns start at `at`.
@@ -131,7 +143,7 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         genre: r.get(g(8))?,
         starred: flag(r, g(9))?,
         is_external: flag(r, g(10))?,
-        release_types: r.get::<_, Option<String>>(g(11))?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        release_types: r.get_ref(g(11))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         is_compilation: flag(r, g(12))?,
         user_rating: number(r, g(13))? as u8,
         play_count: number(r, g(14))?,
@@ -139,7 +151,7 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         explicit_status: explicit(number(r, g(16))?),
         music_brainz_id: r.get(g(17))?,
         grouping: r.get(g(18))?,
-        moods: r.get::<_, Option<String>>(g(19))?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        moods: r.get_ref(g(19))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         // Not kept: only an artist's page orders by them, and it reads the server's answer.
         release_date: None,
         original_release_date: None,
@@ -148,7 +160,7 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         subtitle: String::new(),
     }
     .dressed();
-    Ok(in_source(album, r.get(g(20))?))
+    Ok(in_source(album, r.get_ref(g(20))?.as_str_or_null()?))
 }
 
 /// The artist whose [`ARTIST`] columns start at `at`.
@@ -165,21 +177,22 @@ pub fn artist(r: &Row, at: usize) -> rusqlite::Result<Artist> {
         source: None,
         source_marked: false,
     };
-    Ok(in_source(artist, r.get(g(7))?))
+    Ok(in_source(artist, r.get_ref(g(7))?.as_str_or_null()?))
 }
 
 /// `item` as the profile has it from the source its row is in (`source`, None: the connection's own).
-fn in_source<T: Keyed>(mut item: T, source: Option<String>) -> T {
+fn in_source<T: Keyed>(mut item: T, source: Option<&str>) -> T {
     if let Some(source) = source {
-        item.of_source(&source);
+        item.of_source(source);
     }
     item
 }
 
-/// A cover's column: the cover's id in the item's own source ([`nori_model::cover_id`]); the row's
-/// `server` names the source.
-fn cover(cover: &Option<String>) -> Value {
-    cover.as_deref().map_or(Value::Null, |c| Value::Text(nori_model::cover_id(c)))
+fn cover_ref(cover: &Option<String>) -> RefVal<'_> {
+    match cover.as_deref() {
+        None => RefVal::Null,
+        Some(c) => RefVal::Text(c.split_once(ItemKey::SOURCE_MARK).map_or(c, |(id, _)| id)),
+    }
 }
 
 fn text(r: &Row, at: usize) -> rusqlite::Result<String> {
@@ -210,8 +223,11 @@ fn explicit_number(e: ExplicitStatus) -> i64 {
     }
 }
 
-fn pack_gain(g: &ReplayGain) -> Vec<u8> {
-    [g.track_gain, g.album_gain, g.track_peak, g.album_peak, g.base_gain, g.fallback_gain].iter().flat_map(|v| v.unwrap_or(f32::NAN).to_le_bytes()).collect()
+fn pack_gain_into(g: &ReplayGain, out: &mut [u8; 24]) {
+    let vals = [g.track_gain, g.album_gain, g.track_peak, g.album_peak, g.base_gain, g.fallback_gain];
+    for (i, v) in vals.into_iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.unwrap_or(f32::NAN).to_le_bytes());
+    }
 }
 
 fn unpack_gain(b: &[u8]) -> ReplayGain {
@@ -219,20 +235,105 @@ fn unpack_gain(b: &[u8]) -> ReplayGain {
     ReplayGain { track_gain: v(0), album_gain: v(1), track_peak: v(2), album_peak: v(3), base_gain: v(4), fallback_gain: v(5) }
 }
 
-fn pack_artists(a: &[ArtistRef]) -> Option<String> {
-    (!a.is_empty()).then(|| a.iter().map(|a| format!("{}{UNIT}{}", a.id, a.name)).collect::<Vec<_>>().join(&RECORD.to_string()))
+fn pack_artists_into<'a>(a: &[ArtistRef], out: &'a mut String) -> RefVal<'a> {
+    if a.is_empty() {
+        return RefVal::Null;
+    }
+    out.clear();
+    for (i, r) in a.iter().enumerate() {
+        if i > 0 {
+            out.push(RECORD);
+        }
+        out.push_str(&r.id);
+        out.push(UNIT);
+        out.push_str(&r.name);
+    }
+    RefVal::Text(out.as_str())
+}
+
+fn join_into<'a>(items: &[String], out: &'a mut String) -> RefVal<'a> {
+    if items.is_empty() {
+        return RefVal::Null;
+    }
+    out.clear();
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(RECORD);
+        }
+        out.push_str(s);
+    }
+    RefVal::Text(out.as_str())
 }
 
 fn unpack_artists(t: &str) -> Vec<ArtistRef> {
     t.split(RECORD).map(|a| a.split_once(UNIT).map_or_else(|| ArtistRef { id: a.to_string(), name: String::new() }, |(id, name)| ArtistRef { id: id.into(), name: name.into() })).collect()
 }
 
-fn opt(s: &Option<String>) -> Value {
-    s.clone().map_or(Value::Null, Value::Text)
+fn opt_ref(s: &Option<String>) -> RefVal<'_> {
+    match s.as_deref() {
+        None => RefVal::Null,
+        Some(t) => RefVal::Text(t),
+    }
 }
 
-fn int(n: impl Into<i64>) -> Value {
-    Value::Integer(n.into())
+/// Borrowed column value for zero-allocation comparison and statement binding.
+#[derive(Clone, Copy)]
+pub enum RefVal<'a> {
+    Null,
+    Int(i64),
+    Text(&'a str),
+    Blob(&'a [u8]),
+}
+
+impl RefVal<'_> {
+    fn matches(self, read: ValueRef<'_>) -> bool {
+        match (read, self) {
+            (ValueRef::Null, Self::Null) => true,
+            (ValueRef::Integer(a), Self::Int(b)) => a == b,
+            (ValueRef::Text(a), Self::Text(b)) => a == b.as_bytes(),
+            (ValueRef::Blob(a), Self::Blob(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn to_owned_value(self) -> Value {
+        match self {
+            Self::Null => Value::Null,
+            Self::Int(n) => Value::Integer(n),
+            Self::Text(s) => Value::Text(s.to_owned()),
+            Self::Blob(b) => Value::Blob(b.to_vec()),
+        }
+    }
+}
+
+impl ToSql for RefVal<'_> {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(match *self {
+            Self::Null => ToSqlOutput::Borrowed(ValueRef::Null),
+            Self::Int(n) => ToSqlOutput::Borrowed(ValueRef::Integer(n)),
+            Self::Text(s) => ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes())),
+            Self::Blob(b) => ToSqlOutput::Borrowed(ValueRef::Blob(b)),
+        })
+    }
+}
+
+const MAX_COLS: usize = 36;
+
+/// Reusable buffers for packing nested columns during a batch index.
+#[derive(Default)]
+pub struct ColScratch {
+    gain: [u8; 24],
+    artists: String,
+    moods: String,
+    release_types: String,
+}
+
+/// Reusable buffers for sort keys and FTS text during a batch index.
+#[derive(Default)]
+pub(crate) struct IndexScratch {
+    cols: ColScratch,
+    keys: [Vec<u8>; 3],
+    fts: String,
 }
 
 /// A record the index keeps: its kind, id, searched text and columns.
@@ -243,9 +344,18 @@ pub trait Item {
     /// The columns, of [`Item::COLUMNS`], sorted in natural order: each has its [`crate::natural_key`] in
     /// `<column>_key`.
     const SORTED: &'static [&'static str];
+    /// Indices of [`Item::SORTED`] in [`Item::COLUMNS`].
+    const SORTED_IDX: &'static [usize];
     fn id(&self) -> &str;
-    fn text(&self) -> String;
-    fn values(&self) -> Vec<Value>;
+    fn write_text(&self, out: &mut String);
+    fn columns<'a>(&'a self, scratch: &'a mut ColScratch, out: &mut [RefVal<'a>; MAX_COLS]) -> usize;
+
+    fn values(&self) -> Vec<Value> {
+        let mut scratch = ColScratch::default();
+        let mut cols = [RefVal::Null; MAX_COLS];
+        let n = self.columns(&mut scratch, &mut cols);
+        cols[..n].iter().map(|v| v.to_owned_value()).collect()
+    }
 }
 
 impl Item for Song {
@@ -256,48 +366,63 @@ impl Item for Song {
         "channel_count", "music_brainz_id", "bpm", "comment", "grouping", "moods",
     ];
     const SORTED: &'static [&'static str] = &["title", "album", "artist"];
+    const SORTED_IDX: &'static [usize] = &[0, 1, 2];
+
     fn id(&self) -> &str {
         &self.id
     }
-    fn text(&self) -> String {
-        format!("{} {} {}", self.title, self.artist, self.album)
+
+    fn write_text(&self, out: &mut String) {
+        out.clear();
+        out.push_str(&self.title);
+        out.push(' ');
+        out.push_str(&self.artist);
+        out.push(' ');
+        out.push_str(&self.album);
     }
-    fn values(&self) -> Vec<Value> {
-        vec![
-            Value::Text(self.title.clone()),
-            Value::Text(self.album.clone()),
-            Value::Text(self.artist.clone()),
-            opt(&self.album_id),
-            opt(&self.artist_id),
-            cover(&self.cover_art),
-            int(self.duration),
-            int(self.track),
-            int(self.disc_number),
-            int(self.year),
-            opt(&self.genre),
-            Value::Text(self.suffix.clone()),
-            Value::Text(self.content_type.clone()),
-            int(self.bit_rate),
-            int(self.size as i64),
-            int(self.sampling_rate),
-            int(self.bit_depth),
-            int(self.user_rating),
-            int(self.starred),
-            int(self.is_external),
-            self.replay_gain.as_ref().map_or(Value::Null, |g| Value::Blob(pack_gain(g))),
-            pack_artists(&self.artists).map_or(Value::Null, Value::Text),
-            opt(&self.created),
-            int(self.play_count),
-            opt(&self.played),
-            opt(&self.path),
-            int(explicit_number(self.explicit_status)),
-            int(self.channel_count),
-            opt(&self.music_brainz_id),
-            int(self.bpm),
-            opt(&self.comment),
-            opt(&self.grouping),
-            if self.moods.is_empty() { Value::Null } else { Value::Text(self.moods.join(&RECORD.to_string())) },
-        ]
+
+    fn columns<'a>(&'a self, scratch: &'a mut ColScratch, out: &mut [RefVal<'a>; MAX_COLS]) -> usize {
+        let gain = match &self.replay_gain {
+            None => RefVal::Null,
+            Some(g) => {
+                pack_gain_into(g, &mut scratch.gain);
+                RefVal::Blob(&scratch.gain)
+            }
+        };
+        out[0] = RefVal::Text(&self.title);
+        out[1] = RefVal::Text(&self.album);
+        out[2] = RefVal::Text(&self.artist);
+        out[3] = opt_ref(&self.album_id);
+        out[4] = opt_ref(&self.artist_id);
+        out[5] = cover_ref(&self.cover_art);
+        out[6] = RefVal::Int(self.duration.into());
+        out[7] = RefVal::Int(self.track.into());
+        out[8] = RefVal::Int(self.disc_number.into());
+        out[9] = RefVal::Int(self.year.into());
+        out[10] = opt_ref(&self.genre);
+        out[11] = RefVal::Text(&self.suffix);
+        out[12] = RefVal::Text(&self.content_type);
+        out[13] = RefVal::Int(self.bit_rate.into());
+        out[14] = RefVal::Int(self.size as i64);
+        out[15] = RefVal::Int(self.sampling_rate.into());
+        out[16] = RefVal::Int(self.bit_depth.into());
+        out[17] = RefVal::Int(self.user_rating.into());
+        out[18] = RefVal::Int(self.starred.into());
+        out[19] = RefVal::Int(self.is_external.into());
+        out[20] = gain;
+        out[21] = pack_artists_into(&self.artists, &mut scratch.artists);
+        out[22] = opt_ref(&self.created);
+        out[23] = RefVal::Int(self.play_count.into());
+        out[24] = opt_ref(&self.played);
+        out[25] = opt_ref(&self.path);
+        out[26] = RefVal::Int(explicit_number(self.explicit_status));
+        out[27] = RefVal::Int(self.channel_count.into());
+        out[28] = opt_ref(&self.music_brainz_id);
+        out[29] = RefVal::Int(self.bpm.into());
+        out[30] = opt_ref(&self.comment);
+        out[31] = opt_ref(&self.grouping);
+        out[32] = join_into(&self.moods, &mut scratch.moods);
+        33
     }
 }
 
@@ -308,34 +433,40 @@ impl Item for Album {
         "play_count", "created", "explicit_status", "music_brainz_id", "grouping", "moods",
     ];
     const SORTED: &'static [&'static str] = &["name", "artist"];
+    const SORTED_IDX: &'static [usize] = &[0, 1];
+
     fn id(&self) -> &str {
         &self.id
     }
-    fn text(&self) -> String {
-        format!("{} {}", self.name, self.artist)
+
+    fn write_text(&self, out: &mut String) {
+        out.clear();
+        out.push_str(&self.name);
+        out.push(' ');
+        out.push_str(&self.artist);
     }
-    fn values(&self) -> Vec<Value> {
-        vec![
-            Value::Text(self.name.clone()),
-            Value::Text(self.artist.clone()),
-            opt(&self.artist_id),
-            cover(&self.cover_art),
-            int(self.song_count),
-            int(self.duration),
-            int(self.year),
-            opt(&self.genre),
-            int(self.starred),
-            int(self.is_external),
-            if self.release_types.is_empty() { Value::Null } else { Value::Text(self.release_types.join(&RECORD.to_string())) },
-            int(self.is_compilation),
-            int(self.user_rating),
-            int(self.play_count),
-            opt(&self.created),
-            int(explicit_number(self.explicit_status)),
-            opt(&self.music_brainz_id),
-            opt(&self.grouping),
-            if self.moods.is_empty() { Value::Null } else { Value::Text(self.moods.join(&RECORD.to_string())) },
-        ]
+
+    fn columns<'a>(&'a self, scratch: &'a mut ColScratch, out: &mut [RefVal<'a>; MAX_COLS]) -> usize {
+        out[0] = RefVal::Text(&self.name);
+        out[1] = RefVal::Text(&self.artist);
+        out[2] = opt_ref(&self.artist_id);
+        out[3] = cover_ref(&self.cover_art);
+        out[4] = RefVal::Int(self.song_count.into());
+        out[5] = RefVal::Int(self.duration.into());
+        out[6] = RefVal::Int(self.year.into());
+        out[7] = opt_ref(&self.genre);
+        out[8] = RefVal::Int(self.starred.into());
+        out[9] = RefVal::Int(self.is_external.into());
+        out[10] = join_into(&self.release_types, &mut scratch.release_types);
+        out[11] = RefVal::Int(self.is_compilation.into());
+        out[12] = RefVal::Int(self.user_rating.into());
+        out[13] = RefVal::Int(self.play_count.into());
+        out[14] = opt_ref(&self.created);
+        out[15] = RefVal::Int(explicit_number(self.explicit_status));
+        out[16] = opt_ref(&self.music_brainz_id);
+        out[17] = opt_ref(&self.grouping);
+        out[18] = join_into(&self.moods, &mut scratch.moods);
+        19
     }
 }
 
@@ -343,100 +474,111 @@ impl Item for Artist {
     const KIND: ItemKind = ItemKind::Artist;
     const COLUMNS: &'static [&'static str] = &["name", "cover_art", "artist_image_url", "album_count", "starred", "is_external"];
     const SORTED: &'static [&'static str] = &["name"];
+    const SORTED_IDX: &'static [usize] = &[0];
+
     fn id(&self) -> &str {
         &self.id
     }
-    fn text(&self) -> String {
-        self.name.clone()
+
+    fn write_text(&self, out: &mut String) {
+        out.clear();
+        out.push_str(&self.name);
     }
-    fn values(&self) -> Vec<Value> {
-        vec![
-            Value::Text(self.name.clone()),
-            cover(&self.cover_art),
-            opt(&self.artist_image_url),
-            self.album_count.map_or(Value::Null, int),
-            int(self.starred),
-            int(self.is_external),
-        ]
+
+    fn columns<'a>(&'a self, _scratch: &'a mut ColScratch, out: &mut [RefVal<'a>; MAX_COLS]) -> usize {
+        out[0] = RefVal::Text(&self.name);
+        out[1] = cover_ref(&self.cover_art);
+        out[2] = opt_ref(&self.artist_image_url);
+        out[3] = self.album_count.map_or(RefVal::Null, |n| RefVal::Int(n.into()));
+        out[4] = RefVal::Int(self.starred.into());
+        out[5] = RefVal::Int(self.is_external.into());
+        6
     }
 }
 
-/// One kind's statements, made once per [`crate::index`].
-pub(crate) struct Statements {
-    find: String,
-    update: String,
-    insert: String,
+/// Whether the row read, from its column `first` on, holds `cols`.
+fn holds(r: &Row, cols: &[RefVal<'_>], first: usize) -> bool {
+    cols.iter().enumerate().all(|(k, &val)| r.get_ref(first + k).is_ok_and(|v| val.matches(v)))
 }
 
-impl Statements {
-    pub(crate) fn of<T: Item>() -> Statements {
-        let written: Vec<String> = T::COLUMNS.iter().map(|c| c.to_string()).chain(T::SORTED.iter().map(|c| format!("{c}_key"))).collect();
-        let marks = (0..written.len()).map(|k| format!("?{}", k + 3)).collect::<Vec<_>>().join(", ");
-        let sets = written.iter().enumerate().map(|(k, c)| format!("{c}=?{}", k + 2)).collect::<Vec<_>>().join(", ");
-        Statements {
-            find: format!("SELECT rowid, {} FROM items WHERE server=sid() AND kind=?1 AND id=?2", T::COLUMNS.join(", ")),
-            update: format!("UPDATE items SET {sets} WHERE rowid=?1"),
-            insert: format!("INSERT INTO items(server, kind, id, {}) VALUES(sid(), ?1, ?2, {marks})", written.join(", ")),
+/// Binds `cols` from parameter `first` on, then the natural keys of the sorted ones.
+fn bind_row<T: Item>(stmt: &mut Statement<'_>, first: usize, cols: &[RefVal<'_>], keys: &mut [Vec<u8>; 3]) -> rusqlite::Result<()> {
+    for (k, &val) in cols.iter().enumerate() {
+        stmt.raw_bind_parameter(first + k, val)?;
+    }
+    for (slot, (&at, key)) in T::SORTED_IDX.iter().zip(keys).enumerate() {
+        let param = first + cols.len() + slot;
+        match cols[at] {
+            RefVal::Text(t) => {
+                crate::natural_key_into(t, key);
+                stmt.raw_bind_parameter(param, key.as_slice())?;
+            }
+            _ => stmt.raw_bind_parameter(param, RefVal::Null)?,
         }
     }
+    Ok(())
 }
 
-/// `values` (of [`Item::COLUMNS`]) followed by the natural keys of [`Item::SORTED`].
-fn with_keys<T: Item>(mut values: Vec<Value>) -> Vec<Value> {
-    for col in T::SORTED {
-        let at = T::COLUMNS.iter().position(|c| c == col).expect("a sorted column is a column");
-        let key = match &values[at] {
-            Value::Text(t) => Value::Blob(crate::natural_key(t)),
-            _ => Value::Null,
-        };
-        values.push(key);
-    }
-    values
-}
-
-/// Whether the column read holds `value`.
-fn holds(read: rusqlite::types::ValueRef, value: &Value) -> bool {
-    use rusqlite::types::ValueRef as R;
-    match (read, value) {
-        (R::Null, Value::Null) => true,
-        (R::Integer(a), Value::Integer(b)) => a == *b,
-        (R::Real(a), Value::Real(b)) => a == *b,
-        (R::Text(a), Value::Text(b)) => a == b.as_bytes(),
-        (R::Blob(a), Value::Blob(b)) => a == b.as_slice(),
-        _ => false,
-    }
-}
-
-/// Stores `item`; its rowid, none for an item the index does not keep.
-pub(crate) fn upsert<T: Item>(c: &Connection, st: &Statements, item: &T) -> rusqlite::Result<Option<i64>> {
-    let id = item.id();
+/// Stores every kept item of one kind in one batch, reusing prepared statements and scratch buffers. Each
+/// item is looked up by its id alone, so a page of a sync costs what its items do.
+pub(crate) fn upsert_all<'a, T: Item + 'a>(c: &Connection, items: impl IntoIterator<Item = &'a T>, rows: &mut Vec<i64>, scratch: &mut IndexScratch) -> rusqlite::Result<()> {
     // Provider items are not library rows.
-    if id.is_empty() || nori_model::is_provider_id(id) {
-        return Ok(None);
+    let mut kept = items.into_iter().filter(|item| !item.id().is_empty() && !nori_model::is_provider_id(item.id())).peekable();
+    if kept.peek().is_none() {
+        return Ok(());
     }
-    let values = item.values();
-    let n = values.len();
-    let mut find = c.prepare_cached(&st.find)?;
-    // Each column compared where it is read: an unchanged row allocates nothing.
-    let same = |r: &rusqlite::Row| -> rusqlite::Result<bool> { Ok((1..=n).all(|k| r.get_ref(k).is_ok_and(|v| holds(v, &values[k - 1])))) };
-    let old = find.query_row(rusqlite::params![T::KIND, id], |r| Ok((r.get::<_, i64>(0)?, same(r)?))).optional()?;
-    let fts = |rowid: i64, sql: &str| c.prepare_cached(sql)?.execute(rusqlite::params![rowid, item.text()]).map(|_| ());
-    match old {
-        Some((rowid, true)) => Ok(Some(rowid)),
-        Some((rowid, false)) => {
-            let mut params = vec![Value::Integer(rowid)];
-            params.extend(with_keys::<T>(values));
-            c.prepare_cached(&st.update)?.execute(rusqlite::params_from_iter(params))?;
-            fts(rowid, "INSERT OR REPLACE INTO fts(rowid, text) VALUES(?1, ?2)")?;
-            Ok(Some(rowid))
-        }
-        None => {
-            let mut params = vec![Value::Integer(T::KIND as i64), Value::Text(id.to_string())];
-            params.extend(with_keys::<T>(values));
-            c.prepare_cached(&st.insert)?.execute(rusqlite::params_from_iter(params))?;
-            let rowid = c.last_insert_rowid();
-            fts(rowid, "INSERT INTO fts(rowid, text) VALUES(?1, ?2)")?;
-            Ok(Some(rowid))
-        }
+
+    let written: Vec<String> = T::COLUMNS.iter().map(|c| c.to_string()).chain(T::SORTED.iter().map(|c| format!("{c}_key"))).collect();
+    let marks = (0..written.len()).map(|k| format!("?{}", k + 3)).collect::<Vec<_>>().join(", ");
+    let sets = written.iter().enumerate().map(|(k, c)| format!("{c}=?{}", k + 2)).collect::<Vec<_>>().join(", ");
+
+    // With none of this kind yet, only an id met earlier in the batch can be there.
+    let has_existing: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE server=sid() AND kind=?1)", [T::KIND], |r| r.get(0))?;
+    let mut seen: HashSet<&'a str> = HashSet::new();
+    let mut find = c.prepare(&format!("SELECT rowid, {} FROM items WHERE server=sid() AND kind=?1 AND id=?2", T::COLUMNS.join(", ")))?;
+    let mut update = c.prepare(&format!("UPDATE items SET {sets} WHERE rowid=?1"))?;
+    let mut insert = c.prepare(&format!("INSERT INTO items(server, kind, id, {}) VALUES(sid(), ?1, ?2, {marks})", written.join(", ")))?;
+    let mut fts_insert = c.prepare("INSERT INTO fts(rowid, text) VALUES(?1, ?2)")?;
+    let mut fts_replace = c.prepare("INSERT OR REPLACE INTO fts(rowid, text) VALUES(?1, ?2)")?;
+    let mut fts_find = c.prepare("SELECT text FROM fts WHERE rowid=?1")?;
+
+    for item in kept {
+        let id = item.id();
+        let mut cols = [RefVal::Null; MAX_COLS];
+        let n = item.columns(&mut scratch.cols, &mut cols);
+        let cols = &cols[..n];
+
+        let old = if has_existing || !seen.insert(id) {
+            find.query_row(rusqlite::params![T::KIND, id], |r| Ok((r.get::<_, i64>(0)?, holds(r, cols, 1)))).optional()?
+        } else {
+            None
+        };
+        let rowid = match old {
+            Some((rowid, true)) => rowid,
+            // A changed row is written whole with its sort keys; its search text unless it holds it.
+            Some((rowid, false)) => {
+                update.raw_bind_parameter(1, rowid)?;
+                bind_row::<T>(&mut update, 2, cols, &mut scratch.keys)?;
+                update.raw_execute()?;
+                item.write_text(&mut scratch.fts);
+                let held = fts_find.query_row([rowid], |r| Ok(r.get_ref(0)?.as_bytes().is_ok_and(|t| t == scratch.fts.as_bytes()))).optional()?;
+                if held != Some(true) {
+                    fts_replace.execute(rusqlite::params![rowid, scratch.fts.as_str()])?;
+                }
+                rowid
+            }
+            None => {
+                insert.raw_bind_parameter(1, T::KIND)?;
+                insert.raw_bind_parameter(2, id)?;
+                bind_row::<T>(&mut insert, 3, cols, &mut scratch.keys)?;
+                insert.raw_execute()?;
+                let rowid = c.last_insert_rowid();
+                item.write_text(&mut scratch.fts);
+                fts_insert.execute(rusqlite::params![rowid, scratch.fts.as_str()])?;
+                rowid
+            }
+        };
+        rows.push(rowid);
     }
+    Ok(())
 }

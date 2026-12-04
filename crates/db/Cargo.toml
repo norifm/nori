@@ -25,3 +25,5 @@ nori-model = { path = "../model" }
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
+# Counting a write's SQLite steps (a progress handler).
+rusqlite = { version = "0.40", features = ["hooks"] }

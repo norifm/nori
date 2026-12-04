@@ -38,6 +38,18 @@ const HARMONIC_BINS: f32 = 0.3;
 const HARMONIC_SHARE: f32 = 0.015;
 /// ...and counts toward the series this much less for each harmonic up, so a series an octave low loses.
 const HARMONIC_DECAY: f32 = 0.92;
+/// Precomputed `HARMONIC_DECAY.powi(k)` for `k = 0..64` (highest harmonic in 300-3000 Hz at 80 Hz F0 is 38).
+const HARMONIC_POW: [f32; 64] = {
+    let mut t = [0.0f32; 64];
+    let mut v = 1.0f64;
+    let mut k = 0;
+    while k < 64 {
+        t[k] = v as f32;
+        v *= HARMONIC_DECAY as f64;
+        k += 1;
+    }
+    t
+};
 /// Averaging time of each bin's mid and side power, seconds: long enough that double-tracked panned guitars read
 /// steadily off centre, short enough to follow a voice coming in.
 const CENTRE_SMOOTH_S: f64 = 0.1;
@@ -78,6 +90,8 @@ pub struct Tracker {
     before: [Vec<f32>; 2],
     /// This frame's peaks.
     peaks: Vec<Peak>,
+    /// Scratch: lasting peaks `(at, amp)` for [`Tracker::strongest_series`].
+    lasting: Vec<(f32, f32)>,
     /// The series' fundamental range, bins.
     f0_bins: (f32, f32),
     /// Where each [`LOUD_BAND_OCTAVES`] band starts in the band (bins from `lo`), then where the last ends.
@@ -133,6 +147,7 @@ impl Tracker {
             curve: Vec::with_capacity(frames / CURVE_EVERY + 2),
             before: [Vec::with_capacity(w), Vec::with_capacity(w)],
             peaks: Vec::with_capacity(w),
+            lasting: Vec::with_capacity(w),
             f0_bins: ((F0_LO_HZ / bin_hz) as f32, (F0_HI_HZ / bin_hz) as f32),
             loud_bands: loud_bands(lo, w, bin_hz),
             loud_acc: 0.0,
@@ -211,24 +226,53 @@ impl Tracker {
     }
 
     /// The fundamental (bins) of the harmonic series holding the most of this frame's lasting peaks.
-    fn strongest_series(&self) -> Option<f32> {
-        let lasting = || self.peaks.iter().filter(|p| p.pitch_move.is_some());
-        let mut top = [None::<Peak>; CANDIDATES];
-        for p in lasting() {
-            if let Some(slot) = top.iter().position(|t| t.is_none_or(|t| t.amp < p.amp)) {
-                top.copy_within(slot..CANDIDATES - 1, slot + 1);
-                top[slot] = Some(*p);
+    fn strongest_series(&mut self) -> Option<f32> {
+        self.lasting.clear();
+        let mut top = [(0.0f32, -1.0f32); CANDIDATES];
+        let mut top_len = 0usize;
+        for p in &self.peaks {
+            if p.pitch_move.is_none() {
+                continue;
+            }
+            self.lasting.push((p.at, p.amp));
+            if let Some(slot) = top[..top_len].iter().position(|t| t.1 < p.amp) {
+                let end = top_len.min(CANDIDATES - 1);
+                top.copy_within(slot..end, slot + 1);
+                top[slot] = (p.at, p.amp);
+                top_len = (top_len + 1).min(CANDIDATES);
+            } else if top_len < CANDIDATES {
+                top[top_len] = (p.at, p.amp);
+                top_len += 1;
             }
         }
+        if top_len == 0 {
+            return None;
+        }
         let (lo, hi) = self.f0_bins;
-        let candidates = top.into_iter().flatten().flat_map(|p| (1..=HARMONICS).map(move |h| p.at / h as f32)).filter(|f0| (lo..=hi).contains(f0));
-        let score = |f0: f32| lasting().filter(|p| harmonic(f0, p.at)).map(|p| p.amp * HARMONIC_DECAY.powf((p.at / f0).round() - 1.0)).sum::<f32>();
-        // On a tie, the strongest peak's candidate.
-        candidates.fold(None, |best: Option<(f32, f32)>, f0| {
-            let s = score(f0);
-            if s > best.map_or(0.0, |b| b.1) { Some((f0, s)) } else { best }
-        })
-        .map(|b| b.0)
+        let lasting = &self.lasting;
+        let mut best: Option<(f32, f32)> = None;
+        for &(at, _) in &top[..top_len] {
+            for h in 1..=HARMONICS {
+                let f0 = at / h as f32;
+                if !(lo..=hi).contains(&f0) {
+                    continue;
+                }
+                let inv_f0 = 1.0 / f0;
+                let mut s = 0.0f32;
+                for &(pat, pamp) in lasting {
+                    let r = (pat * inv_f0).round();
+                    if r >= 1.0 && (pat - r * f0).abs() <= HARMONIC_BINS + HARMONIC_SHARE * pat {
+                        let idx = (r as usize) - 1;
+                        let decay = if idx < HARMONIC_POW.len() { HARMONIC_POW[idx] } else { HARMONIC_DECAY.powf(r - 1.0) };
+                        s += pamp * decay;
+                    }
+                }
+                if s > best.map_or(0.0, |b| b.1) {
+                    best = Some((f0, s));
+                }
+            }
+        }
+        best.map(|b| b.0)
     }
 
     /// The curve so far and the loudness at its frames, one value each per [`CURVE_EVERY`] analysis frames;

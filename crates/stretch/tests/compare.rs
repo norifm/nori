@@ -202,6 +202,33 @@ fn excerpts_match_sample_for_sample() {
     assert!(median < 1e-5 && p90 < 2e-4, "median {median:.1e}, 90 % {p90:.1e}");
 }
 
+/// Past 44.1 kHz: 48 kHz stereo whose louder side swaps every quarter second (the louder channel leads each
+/// bin), and 96 kHz, whose blocks take another transform size. Excerpts from a reset, to the end of the flush.
+#[test]
+fn other_rates_match_sample_for_sample() {
+    for rate in [48_000, 96_000] {
+        let x: Vec<f32> = (0..2 * rate as usize)
+            .flat_map(|i| {
+                let t = i as f64 / rate as f64;
+                let (left, right) = if ((t * 4.0) as usize).is_multiple_of(2) { (0.4, 0.05) } else { (0.05, 0.4) };
+                [left * (TAU * 440.0 * t).sin() + 0.1 * (TAU * 3000.0 * t).sin(), right * (TAU * 660.0 * t).sin() + 0.1 * (TAU * 3000.0 * t + 1.0).sin()].map(|v| v as f32)
+            })
+            .collect();
+        for ratio in [1.25, 0.8, 1.03] {
+            let (mut rust, mut cpp) = engines(2, rate);
+            for k in 0..4 {
+                // Each across a swap.
+                let start = (k + 1) * rate as usize / 4 - 4096;
+                let excerpt = &x[start * 2..(start + 8192) * 2];
+                rust.reset();
+                Engine::reset(&mut cpp);
+                let e = relative_rms(&run(&mut rust, excerpt, 2, ratio), &run(&mut cpp, excerpt, 2, ratio));
+                assert!(e < 1e-4, "{rate} Hz at {ratio}, excerpt {k}: {e:.1e} of the signal off");
+            }
+        }
+    }
+}
+
 #[test]
 fn long_runs_stay_within_the_originals_own_rounding_spread() {
     let (mut worst_dist, mut worst_level) = (0f64, 0f64);

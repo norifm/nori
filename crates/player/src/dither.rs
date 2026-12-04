@@ -73,9 +73,71 @@ impl Dither {
             *r = select_unpredictable(off_grid, x, *r);
             self.last = select_unpredictable(off_grid, noise(x), self.last);
         }
-        // In range after the clamp: a plain cast, not a saturating one.
-        (want + select_unpredictable(off_grid, self.last, 0.0)).round().clamp(-32768.0, 32767.0) as i32 as i16
+        to_sample(want + select_unpredictable(off_grid, self.last, 0.0))
     }
+
+    /// `last` after a stereo block of `wants` (full scale 32768): the noise of its last sample off the
+    /// grid, in the order they are heard. A generator moves only off the grid, so that noise is its own.
+    fn keep_last(&mut self, wants: impl DoubleEndedIterator<Item = [f64; 2]>) {
+        for [l, r] in wants.rev() {
+            for (want, ch) in [(r, 1), (l, 0)] {
+                if want.round() != want {
+                    self.last = noise(self.rng[ch]);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Dithers stereo pairs in full scale 1.0 to interleaved 16-bit samples, keeping both generators
+    /// in scalar registers (chunked by 8 so each channel stays on integer ALUs while overlapping out-of-order).
+    #[inline]
+    pub(crate) fn stereo_to_i16<T>(&mut self, pairs: &[[f64; 2]], out: &mut [[T; 2]], mut wrap: impl FnMut(i16) -> T) {
+        let (mut r0, mut r1) = (self.rng[0], self.rng[1]);
+        for (out_c, in_c) in out.chunks_mut(8).zip(pairs.chunks(8)) {
+            for (dst, &[l, _]) in out_c.iter_mut().zip(in_c) {
+                dst[0] = wrap(quantize_reg(&mut r0, l * 32768.0));
+            }
+            for (dst, &[_, r]) in out_c.iter_mut().zip(in_c) {
+                dst[1] = wrap(quantize_reg(&mut r1, r * 32768.0));
+            }
+        }
+        (self.rng[0], self.rng[1]) = (r0, r1);
+        self.keep_last(pairs.iter().map(|&[l, r]| [l * 32768.0, r * 32768.0]));
+    }
+
+    /// Scales and dithers stereo 16-bit samples directly by `gain` without intermediate float buffers.
+    #[inline]
+    pub(crate) fn stereo_gain_i16<T: Copy>(&mut self, input: &[[T; 2]], out: &mut [[T; 2]], gain: f64, load: impl Fn(T) -> i16, mut wrap: impl FnMut(i16) -> T) {
+        let (mut r0, mut r1) = (self.rng[0], self.rng[1]);
+        for (out_c, in_c) in out.chunks_mut(8).zip(input.chunks(8)) {
+            for (dst, &[l, _]) in out_c.iter_mut().zip(in_c) {
+                dst[0] = wrap(quantize_reg(&mut r0, load(l) as f64 * gain));
+            }
+            for (dst, &[_, r]) in out_c.iter_mut().zip(in_c) {
+                dst[1] = wrap(quantize_reg(&mut r1, load(r) as f64 * gain));
+            }
+        }
+        (self.rng[0], self.rng[1]) = (r0, r1);
+        self.keep_last(input.iter().map(|&[l, r]| [load(l) as f64 * gain, load(r) as f64 * gain]));
+    }
+}
+
+/// [`Dither::quantize`] with the generator in a register and no `last` (the block keeps it after).
+#[inline(always)]
+fn quantize_reg(r: &mut u32, want: f64) -> i16 {
+    let off_grid = want.round() != want;
+    let x = xorshift(*r);
+    *r = select_unpredictable(off_grid, x, *r);
+    let n = select_unpredictable(off_grid, noise(x), 0.0);
+    to_sample(want + n)
+}
+
+/// `v` rounded to the nearest 16-bit sample, clipped; NaN is 0. The cast saturates (and takes NaN to 0),
+/// so the clip is on integers.
+#[inline(always)]
+fn to_sample(v: f64) -> i16 {
+    (v.round() as i32).clamp(-32768, 32767) as i16
 }
 
 #[inline(always)]
