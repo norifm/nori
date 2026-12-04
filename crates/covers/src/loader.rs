@@ -881,13 +881,10 @@ impl<P: Paint> Inner<P> {
         }
         let waiters = self.jobs.lock().flights.remove(&job).map(|f| f.waiters).unwrap_or_default();
         for (_, done) in waiters {
-            // A picture that panics as it is copied, or a panicking callback, loses that waiter its cover,
-            // not the thread.
-            let r = panic::catch_unwind(AssertUnwindSafe(|| result.clone())).unwrap_or_else(|p| Err(Error::Panicked(panic_message(&*p))));
+            let r = result.clone();
+            // A panicking callback loses its own cover, not the thread.
             let _ = panic::catch_unwind(AssertUnwindSafe(move || done(r)));
         }
-        // Nor one that panics as it is dropped: the worker goes back to the queue.
-        let _ = panic::catch_unwind(AssertUnwindSafe(move || drop(result)));
     }
 
     /// Hands flight `job` to a fetch thread, starting one below the limit. A view's cover goes before the
