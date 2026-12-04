@@ -218,7 +218,7 @@ and clippy skip it.
 ```sh
 web/build.sh                       # everything into web/dist, then a size table
 web/build.sh --shell               # only the Svelte shell, over the wasm modules already built
-web/build.sh --check               # compile and type-check without wasm-opt or precompression (used by CI)
+web/build.sh --check               # compile and type-check, wasm-opt at -O0, no precompression (used by CI)
 tools/dev-server.sh                # the local Navidrome, admin/admin
 python3 web/serve.py               # http://localhost:8080, with /rest/ passed to localhost:4533
 ```
@@ -325,15 +325,7 @@ empty, and a workspace build turns on the desktop parts of nori-host that the iP
 Each worktree has its own `target/` and Gradle `build/`, so builds in two worktrees neither overwrite
 each other's binaries nor wait on one Cargo lock.
 
-A new worktree starts from a copy of another worktree's build. `tools/seed-target.py` copies the
-`target/` of the worktree whose files differ least (using copy-on-write clones on APFS, btrfs and XFS),
-if it built the same `Cargo.lock` and this worktree has no existing build in any profile. The first
-build then compiles only the files that differ, and the units that kept the other worktree's path:
-binaries or build-script outputs containing the donor's path, and build scripts that watch a file by
-its absolute path. `tools/check.sh` runs it when `target/` has no build yet. Run it yourself before the
-first plain `cargo` command in a new worktree.
-
-The worktrees also share these caches:
+The worktrees share these caches:
 
 - sccache keeps compiled dependencies, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). Its
   key holds the directory a crate is built in, so another worktree misses on workspace crates and on

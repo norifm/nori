@@ -54,8 +54,7 @@ pub fn marks_released(dir: &Path) {
 }
 
 /// The checkout the test runs in. Cargo and nextest run a test in its package's folder, named in
-/// `CARGO_MANIFEST_DIR`; read at run time, the library holds no checkout's path, so a copy of `target/`
-/// works in another worktree (tools/seed-target.py).
+/// `CARGO_MANIFEST_DIR`; read at run time, the library holds no checkout's path.
 fn checkout() -> PathBuf {
     let start = std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from);
     start.ancestors().find(|dir| dir.join("crates/plugins/fixture").is_dir()).expect("the test runs in nori's checkout").to_path_buf()

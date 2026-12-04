@@ -10,7 +10,7 @@ use wit_parser::{Function, Resolve, Type, TypeDefKind, TypeOwner, WorldItem};
 
 fn main() {
     // Read at run time and watched relative to the package, so neither the script nor its fingerprint holds
-    // a checkout's path (tools/seed-target.py).
+    // a checkout's path.
     let wit = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../wit");
     println!("cargo:rerun-if-changed=../../wit");
     let mut resolve = Resolve::default();

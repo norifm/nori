@@ -3,8 +3,6 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/.."
-# A new worktree's first check starts from a copy of the closest finished build.
-case "${1:-}" in rust|changed|clippy|rust-doc|web|ipod|android) python3 "$here/seed-target.py" ;; esac
 case "${1:-}" in
   rust) shift; exec python3 "$here/with-resource.py" build cargo nextest run --build-jobs 4 --test-threads 4 "$@" ;;
   # Tests and clippy of the crates this worktree's change reaches (tools/affected.py), against where it

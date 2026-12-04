@@ -44,6 +44,8 @@ jobs:
           [ "$(jq '.files | length' <<< "$compare")" -lt 300 ] || all
           # A renamed file counts at its old path too: what read it there no longer finds it.
           files=$(jq -r '.files[] | .filename, .previous_filename // empty' <<< "$compare")
+          # Every cached job runs tools/ci-mtime.py.
+          ! grep -qx 'tools/ci-mtime.py' <<< "$files" || all
           shared='^(crates/|vendor/|wit/|Cargo\.|\.cargo/|\.config/|\.github/|tools/(affected|ci-mtime)\.py)'
           # Rust's tests and builds also read these: core's native calls and the app's Kotlin (nori-android's
           # doors), the fonts, licenses, icons, the map, the web build's compression, the scripts that start
@@ -267,8 +269,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/web-toolchain
-        with:
-          optimize: 'false'
       - uses: Swatinem/rust-cache@v2
         with:
           key: web
@@ -276,7 +276,7 @@ jobs:
           cache-directories: ~/.cache/nori-ci-mtimes
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
       - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
-      # Skip shipping-only size optimization (fat LTO, -Oz, wasm-opt, brotli), which web.yml builds on master.
+      # Skip shipping-only size optimization (fat LTO, -Oz, brotli), which web.yml builds on master; wasm-opt runs at -O0.
       - env:
           CARGO_PROFILE_WEB_LTO: 'off'
           CARGO_PROFILE_WEB_OPT_LEVEL: '0'

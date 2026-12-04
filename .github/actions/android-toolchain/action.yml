@@ -32,12 +32,11 @@ runs:
       env:
         TARGETS: ${{ inputs.targets }}
       run: |
-        # Reuse a preinstalled NDK 28/29 on the runner (ubuntu-24.04 ships 29.0) instead of downloading 650 MB.
-        ndk=$(ls -d "$ANDROID_HOME"/ndk/28.* "$ANDROID_HOME"/ndk/29.* 2>/dev/null | sort -V | tail -1 || true)
-        if [ -z "$ndk" ]; then
+        # The pinned NDK; the shipping builds use the same one. Reused when the runner already has it.
+        ndk="$ANDROID_HOME/ndk/28.2.13676358"
+        if [ ! -f "$ndk/source.properties" ]; then
           (set +o pipefail; yes | sdkmanager --licenses >/dev/null 2>&1 || true)
           sdkmanager 'ndk;28.2.13676358'
-          ndk="$ANDROID_HOME/ndk/28.2.13676358"
         fi
         echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
         echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
