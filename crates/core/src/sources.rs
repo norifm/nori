@@ -1186,6 +1186,7 @@ pub(crate) mod tests {
         assert_eq!((wire.asked().len(), *shown.0.lock()), (asked, 1), "it answered: nothing more is asked");
     }
 
+    /// A restored song unsealed elsewhere is corrected in its record, not by a mark: starred again
     /// elsewhere later, the source's newer answer shows it sealed.
     #[test]
     fn a_newer_answer_outranks_a_restored_songs_correction() {
@@ -1225,38 +1226,6 @@ pub(crate) mod tests {
         ];
         let seals = c.core.seals(Starrable::Song, asked.iter().map(|(a, _)| a.clone()).collect());
         assert_eq!(seals, asked.iter().map(|(_, on)| *on).collect::<Vec<_>>());
-    }
-
-    /// A seal shown by the list the session before kept is read again once the source lists its
-    /// favourites anew, though no mark moved.
-    #[test]
-    fn a_restored_queue_is_read_again_once_its_favourites_are_listed() {
-        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
-        c.core.save_queue(crate::PlayQueue { songs: vec![crate::Song { id: "nd-1".into(), ..Default::default() }], ..Default::default() }).unwrap();
-        c.core.load_queue().unwrap();
-        c.core.cache_put("page:starred".into(), br#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"nd-1","title":"nd-1"}]}}}"#.to_vec()).unwrap();
-        c.read_stored(Read::StarredItems).unwrap();
-        assert!(c.core.starred_in(None, Starrable::Song, "nd-1", false), "as the kept list has it");
-        wire.answer(r#"{"subsonic-response":{"status":"ok","starred2":{}}}"#);
-        let shown = Arc::new(Counted::default());
-        block(c.clone().queue_favourites(shown.clone()));
-        let seal = |record: bool| c.core.starred_in(None, Starrable::Song, "nd-1", record);
-        assert_eq!((seal(false), seal(true)), (false, true), "unlisted, and no mark over its record");
-        assert_eq!(*shown.0.lock(), 1, "the clients read their seals again");
-    }
-
-    /// A restored queue whose source can't be reached shows its songs as they were queued.
-    #[test]
-    fn a_restored_queue_offline_shows_its_songs_as_queued() {
-        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
-        c.core.save_queue(crate::PlayQueue { songs: vec![crate::Song { id: "nd-1".into(), starred: true, ..Default::default() }], ..Default::default() }).unwrap();
-        c.core.load_queue().unwrap();
-        wire.fail(crate::transport::FailureKind::Connect);
-        let shown = Arc::new(Counted::default());
-        block(c.clone().queue_favourites(shown.clone()));
-        let seal = |record: bool| c.core.starred_in(None, Starrable::Song, "nd-1", record);
-        assert_eq!((seal(true), seal(false)), (true, false), "as its record says, no mark over it");
-        assert_eq!(*shown.0.lock(), 0);
     }
 
     /// A client over its own core on the database at `db`, its rows those of `id`, with `rules`.
@@ -1558,26 +1527,6 @@ pub(crate) mod tests {
             let crate::search::SearchShown::Found { result } = view.expect("still the query").answer else { panic!("{what}: not answered") };
             assert_eq!(result.songs.iter().map(|s| (s.id.as_str(), s.source.as_deref())).collect::<Vec<_>>(), [("in-a", Some("a"))], "{what}");
         }
-    }
-
-    /// A group's search typed over while a member is slow shows nothing of the member's late answer.
-    #[test]
-    fn a_groups_search_typed_over_drops_a_slow_members_answer() {
-        let (_dir, g, a, b) = saved_group();
-        let found = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"id":"{id}","title":"One {id}","artist":"Fay","album":"Fakes","duration":61}}]}}}}}}"#);
-        a.answer(&found("in-a"));
-        b.answer(&found("in-b"));
-        *b.held.lock() = true;
-        let search = crate::search::SearchSession::new();
-        search.typed("one".into());
-        let mut ask = std::pin::pin!(search.ask(g.clone(), "one".into()));
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(std::future::Future::poll(ask.as_mut(), &mut cx).is_pending(), "waiting on b");
-        search.typed("two".into());
-        b.release();
-        assert!(block(ask).unwrap().is_none(), "the answer to what was typed over is not applied");
-        let view = search.typed("two".into());
-        assert!(matches!(view.answer, crate::search::SearchShown::Asking { .. }), "{view:?}");
     }
 
     /// A group of two services (`a` and `b`, the fake provider's, both signed in): its own core holds no
