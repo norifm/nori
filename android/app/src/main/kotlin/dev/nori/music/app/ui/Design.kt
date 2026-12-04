@@ -231,7 +231,7 @@ fun androidx.compose.ui.draw.CacheDrawScope.sleeveWash(
     if (wash == null) return onDrawBehind { drawRect(page, size = Size(size.width, endY)) }
     val w = size.width.toInt().coerceAtLeast(1)
     val bottom = sleeveBottom.coerceIn(1f, endY)
-    val top = (bottom - sleeveHeight).coerceAtLeast(0f).toInt()
+    val top = kotlin.math.floor(bottom - sleeveHeight).toInt()
     // The last row, carried down, is the right colour where it meets the sleeve and wrong everywhere
     // below it: the same stripes at the same strength all the way to the bottom edge. Apple's page
     // darkens and calms as it goes down - at y 2000 of `w4` it is still their red, but deeper and more
@@ -295,7 +295,7 @@ fun androidx.compose.ui.draw.CacheDrawScope.sleeveWashAcross(
     if (wash == null) return onDrawBehind { drawRect(page) }
     val h = size.height.toInt().coerceAtLeast(1)
     val right = sleeveRight.coerceIn(1f, endX)
-    val left = (right - sleeveWidth).coerceAtLeast(0f).toInt()
+    val left = kotlin.math.floor(right - sleeveWidth).toInt()
     val look = palette.look
     val floor = if (endX - right > 1f) Brush.horizontalGradient(
         stage.floorStops[0] to Color(look[CoverLook.FLOOR_0]),

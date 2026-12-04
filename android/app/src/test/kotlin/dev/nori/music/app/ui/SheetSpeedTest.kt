@@ -47,4 +47,57 @@ class SheetSpeedTest {
         sheet.miniCover = Rect.Zero
         assertFalse("mini cover not measured yet", sheet.coverInFlight)
     }
+
+    @Test fun `the flying cover leaves from the mini cover, only grows on the sheet and lands on the sleeve as drawn`() = runBlocking {
+        // A phone's mini player (its top and its cover) and the sleeve as the player lays it out: from the top with
+        // height to spare; raised by as much as its column runs past a short screen (footOnScreen), 27 px on a
+        // 1080 x 2340 phone and 404 px on a 720 x 1280 one; and that grown by 8 px past every side (burn-in's bleed).
+        class Phone(val miniEdge: Float, val miniCover: Rect, val sleeve: Rect)
+        val tall = 1080f / 0.56f
+        val mini = Rect(42f, 2134f, 150f, 2242f)
+        val phones = mapOf(
+            "height to spare" to Phone(2120f, mini, Rect(0f, 0f, 1080f, tall)),
+            "overflowing" to Phone(2120f, mini, Rect(0f, -27f, 1080f, tall - 27f)),
+            "overflowing, bleeding" to Phone(2120f, mini, Rect(-8f, -35f, 1088f, (1080f + 16f) / 0.56f - 35f)),
+            "overflowing a short screen" to Phone(1100f, Rect(28f, 1110f, 124f, 1206f), Rect(0f, -404f, 720f, 720f / 0.56f - 404f)),
+        )
+        for ((layout, phone) in phones) {
+            val sheet = PlayerSheet(CoroutineScope(Dispatchers.Unconfined))
+            sheet.miniEdge = phone.miniEdge
+            sheet.miniCover = phone.miniCover
+            val sleeve = phone.sleeve
+            val from = sheet.miniCover.translate(-sheet.closed())
+            fun flown() = coverFlight(sheet.progress.value, from, sleeve).translate(sheet.offset())
+
+            sheet.progress.snapTo(1e-4f)
+            val left = flown()
+            assertEquals("$layout: leaves from the mini cover's top", sheet.miniCover.top, left.top, 1f)
+            assertEquals("$layout: leaves from the mini cover's left", sheet.miniCover.left, left.left, 1f)
+            assertEquals("$layout: leaves at the mini cover's size", sheet.miniCover.height, left.height, 1f)
+
+            // On its way, in the sheet's coordinates, where the sheet's top edge cuts it: over that edge once it has
+            // eased onto it, and never less of it below the edge than a moment before, opening or put away.
+            var shown = 0f
+            for (step in 0..1000) {
+                val t = step / 1000f
+                val cover = coverFlight(t, from, sleeve)
+                if (t >= 0.35f) assertTrue("$layout: covers the sheet's top edge at $t", cover.top <= 0f)
+                val below = cover.bottom - maxOf(cover.top, 0f)
+                assertTrue("$layout: $below px below the sheet's top at $t, $shown before", below >= shown - 0.01f)
+                shown = below
+            }
+
+            // The move's last frame, then open: the sleeve draws the cover from there on, its square centered in it.
+            sheet.progress.snapTo(1f - 1e-4f)
+            val transport = sheet.offset().y
+            val last = flown()
+            sheet.progress.snapTo(1f)
+            val held = Rect(sleeve.center.x - sleeve.height / 2f, sleeve.top, sleeve.center.x + sleeve.height / 2f, sleeve.bottom)
+                .translate(sheet.offset())
+            assertEquals("$layout: the transport holds its place", transport, sheet.offset().y, 1f)
+            assertEquals("$layout: top", held.top, last.top, 1f)
+            assertEquals("$layout: left", held.left, last.left, 1f)
+            assertEquals("$layout: size", held.height, last.height, 1f)
+        }
+    }
 }
