@@ -148,12 +148,19 @@ pub fn ffmpeg_cached(ext: &str, input_args: &[&str], input: Option<&[u8]>, out_a
         return None;
     }
     let bytes = std::fs::read(&out).unwrap();
-    let part = cache_dir.join(format!("{key}-{}.part", std::process::id()));
-    if std::fs::write(&part, &bytes).is_ok() {
-        let _ = std::fs::rename(&part, &path);
+    publish(&path, &bytes);
+    Some(bytes)
+}
+
+/// `bytes` written to a file of their own beside `path` and moved there, so a reader finds all of them
+/// or none, whichever thread or process writes it too.
+pub fn publish(path: &std::path::Path, bytes: &[u8]) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{}-{}.part", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    if std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path)).is_err() {
         let _ = std::fs::remove_file(&part);
     }
-    Some(bytes)
 }
 
 /// A core transport that answers every API call with a 500, noting what it was asked: resolving songs

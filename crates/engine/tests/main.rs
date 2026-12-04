@@ -54,3 +54,5 @@ mod later;
 mod cast;
 #[path = "decoders.rs"]
 mod decoders;
+#[path = "fixtures.rs"]
+mod fixtures;
