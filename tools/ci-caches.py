@@ -21,11 +21,11 @@ BRANCH_UNUSED = timedelta(days=1)
 
 def family(key):
     """What a cache replaces: the key without its hashes. rust-cache ends a key with the Rust
-    environment's hash and the lockfiles' hash; the apt, ipod and dev-music actions end with a hash."""
+    environment's hash and the lockfiles' hash; the apt, ipod, dev-music, and fixtures actions end with a hash."""
     parts = key.split("-")
     if key.startswith("v0-rust-"):
         return "-".join(parts[:-2])
-    if key.startswith(("apt-", "ipod-", "dev-music-")):
+    if key.startswith(("apt-", "ipod-", "dev-music-", "rust-fixtures-")):
         return "-".join(parts[:-1])
     return None
 

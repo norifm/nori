@@ -81,13 +81,23 @@ fn precompile(engine_key: &str, wasm: &[u8]) -> Result<Vec<u8>, Refusal> {
         if let Ok(bytes) = std::fs::read(&path) {
             return Ok(bytes);
         }
-        Some((dir, path))
+        // Serialize Cranelift per wasm digest so parallel tests do not compile the same component at once.
+        let lock = std::fs::create_dir_all(&dir)
+            .ok()
+            .and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join(format!("{digest}.lock"))).ok())
+            .inspect(|f| {
+                let _ = f.lock();
+            });
+        if let Ok(bytes) = std::fs::read(&path) {
+            return Ok(bytes);
+        }
+        Some((dir, path, lock))
     };
     #[cfg(not(any(test, feature = "testing")))]
     let _ = engine_key;
     let bytes = engine().precompile_component(wasm).map_err(|e| Refusal::Unreadable(format!("Could not compile the WebAssembly component: {e}")))?;
     #[cfg(any(test, feature = "testing"))]
-    if let Some((dir, path)) = cached {
+    if let Some((dir, path, _lock)) = cached {
         if std::fs::create_dir_all(&dir).is_ok() {
             let _ = written_over(&path, &bytes);
         }

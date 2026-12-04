@@ -101,6 +101,16 @@ jobs:
         with:
           shared-key: workspace-test
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
+      # Prebuilt test plugin wasm/cwasm and deterministic ffmpeg fixtures (~5 MB); rust-cache skips custom target subdirs.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/plugin-fixture/wasm
+            target/plugin-fixture/cwasm
+            target/test-fixtures/ffmpeg
+          key: rust-fixtures-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugin-sdk/**', 'wit/**', 'Cargo.lock') }}
+          restore-keys: |
+            rust-fixtures-
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -213,6 +223,7 @@ jobs:
           NORI_IOS_IMAGE_BUILT: '1'
           CARGO_PROFILE_DIST_LTO: thin
           CARGO_PROFILE_DIST_CODEGEN_UNITS: '16'
+          NORI_SWIFT_FLAGS: -Onone
         run: |
           mkdir -p "$HOME/nori-ios-cache"
           NORI_IOS_CACHE_DIR="$HOME/nori-ios-cache" tools/with-resource.py build tools/ipod.sh build
