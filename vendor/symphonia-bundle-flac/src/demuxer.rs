@@ -234,6 +234,11 @@ impl FormatReader for FlacReader<'_> {
         self.parser.parse(&mut self.reader)
     }
 
+    // NORI: reads the next FLAC frame into `buf`, reusing its capacity across packets.
+    fn next_packet_into(&mut self, buf: &mut Vec<u8>) -> Result<Option<PacketHeader>> {
+        self.parser.parse_into(&mut self.reader, buf)
+    }
+
     fn metadata(&mut self) -> Metadata<'_> {
         self.metadata.metadata()
     }

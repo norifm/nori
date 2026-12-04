@@ -15,7 +15,7 @@ use crate::common::FourCc;
 use crate::errors::Result;
 use crate::io::MediaSourceStream;
 use crate::meta::{ChapterGroup, Metadata, MetadataLog};
-use crate::packet::Packet;
+use crate::packet::{Packet, PacketHeader};
 use crate::units::{Duration, Time, TimeBase, Timestamp};
 
 use bitflags::bitflags;
@@ -24,7 +24,7 @@ pub mod prelude {
     //! The `formats` module prelude for format reader implementers.
 
     pub use crate::meta::{Chapter, ChapterGroup, ChapterGroupItem};
-    pub use crate::packet::{Packet, PacketBuilder};
+    pub use crate::packet::{Packet, PacketBuilder, PacketHeader};
     pub use crate::units::{Duration, TimeBase, Timestamp};
 
     pub use super::{
@@ -644,6 +644,19 @@ pub trait FormatReader: Send + Sync {
     /// If `Err(ResetRequired)` is returned, then the track list must be re-examined and all
     /// `Decoder`s re-created. All other errors are unrecoverable.
     fn next_packet(&mut self) -> Result<Option<Packet>>;
+
+    /// NORI: Reads the next packet's bytes into `buf` (reusing its capacity where supported) and
+    /// returns its header.
+    fn next_packet_into(&mut self, buf: &mut Vec<u8>) -> Result<Option<PacketHeader>> {
+        match self.next_packet()? {
+            Some(p) => {
+                let header = PacketHeader::from_packet(&p);
+                *buf = p.data.into_vec();
+                Ok(Some(header))
+            }
+            None => Ok(None),
+        }
+    }
 
     /// Consumes the `FormatReader` and returns the underlying media source stream
     fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>

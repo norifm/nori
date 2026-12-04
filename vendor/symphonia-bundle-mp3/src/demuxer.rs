@@ -158,10 +158,29 @@ impl FormatReader for MpaReader<'_> {
     }
 
     fn next_packet(&mut self) -> Result<Option<Packet>> {
-        let (header, data) = loop {
+        let mut data = Vec::new();
+        let Some(header) = self.next_packet_into(&mut data)? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            PacketBuilder::new()
+                .track_id(header.track_id)
+                .pts(header.pts)
+                .dts(header.dts)
+                .dur(header.dur)
+                .trim_start(header.trim_start)
+                .trim_end(header.trim_end)
+                .data(data)
+                .build(),
+        ))
+    }
+
+    // NORI: reads the next MPEG frame into `buf`, reusing its capacity across packets.
+    fn next_packet_into(&mut self, buf: &mut Vec<u8>) -> Result<Option<PacketHeader>> {
+        let header = loop {
             // Read the next MPEG frame.
-            let (header, data) = match read_mpeg_frame(&mut self.reader) {
-                Ok(frame) => frame,
+            let header = match read_mpeg_frame_into(&mut self.reader, buf) {
+                Ok(header) => header,
                 Err(Error::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
                     // MPEG streams have no well-defined end, so when no more frames can be read,
                     // consider the stream ended.
@@ -171,22 +190,22 @@ impl FormatReader for MpaReader<'_> {
             };
 
             // Check if the packet contains a Xing, Info, or VBRI tag.
-            if is_maybe_info_tag(&data, &header) {
-                if try_read_info_tag(&data, &header).is_some() {
+            if is_maybe_info_tag(buf, &header) {
+                if try_read_info_tag(buf, &header).is_some() {
                     // Discard the packet and tag since it was not at the start of the stream.
                     warn!("found an unexpected xing tag, discarding");
                     continue;
                 }
             }
-            else if is_maybe_vbri_tag(&data, &header)
-                && try_read_vbri_tag(&data, &header).is_some()
+            else if is_maybe_vbri_tag(buf, &header)
+                && try_read_vbri_tag(buf, &header).is_some()
             {
                 // Discard the packet and tag since it was not at the start of the stream.
                 warn!("found an unexpected vbri tag, discarding");
                 continue;
             }
 
-            break (header, data);
+            break header;
         };
 
         // The timestamp and duration for this packet.
@@ -200,8 +219,8 @@ impl FormatReader for MpaReader<'_> {
             None => return Ok(None),
         };
 
-        // Build the packet.
-        let packet = PacketBuilder::new()
+        // Build the packet header.
+        let pkt = PacketBuilder::new()
             .track_id(0)
             .pts(pts)
             .trimmed_dur(
@@ -211,10 +230,10 @@ impl FormatReader for MpaReader<'_> {
                     .map(Duration::from)
                     .and_then(|dur| dur.timestamp_from(Timestamp::ZERO)),
             )
-            .data(data)
-            .build();
+            .data_by_ref(&[])
+            .build_packet_ref();
 
-        Ok(Some(packet))
+        Ok(Some(PacketHeader::from_ref(pkt)))
     }
 
     fn metadata(&mut self) -> Metadata<'_> {
@@ -581,8 +600,8 @@ impl<'s> MpaReader<'s> {
     }
 }
 
-/// Reads a MPEG frame and returns the header and buffer.
-fn read_mpeg_frame(reader: &mut MediaSourceStream<'_>) -> Result<(FrameHeader, Vec<u8>)> {
+/// NORI: Reads an MPEG frame into `buf` (reusing its capacity) and returns its header.
+fn read_mpeg_frame_into(reader: &mut MediaSourceStream<'_>, buf: &mut Vec<u8>) -> Result<FrameHeader> {
     let (header, header_word) = loop {
         // Sync to the next frame header.
         let sync = header::sync_frame(reader)?;
@@ -595,14 +614,21 @@ fn read_mpeg_frame(reader: &mut MediaSourceStream<'_>) -> Result<(FrameHeader, V
         warn!("invalid mpeg audio header");
     };
 
-    // Allocate frame buffer.
-    let mut packet = vec![0u8; MPEG_HEADER_LEN + header.frame_size];
-    packet[0..MPEG_HEADER_LEN].copy_from_slice(&header_word.to_be_bytes());
+    // Resize buffer without reallocating when capacity is already sufficient.
+    buf.resize(MPEG_HEADER_LEN + header.frame_size, 0);
+    buf[0..MPEG_HEADER_LEN].copy_from_slice(&header_word.to_be_bytes());
 
     // Read the frame body.
-    reader.read_buf_exact(&mut packet[MPEG_HEADER_LEN..])?;
+    reader.read_buf_exact(&mut buf[MPEG_HEADER_LEN..])?;
 
-    // Return the parsed header and packet body.
+    // Return the parsed header.
+    Ok(header)
+}
+
+/// Reads a MPEG frame and returns the header and buffer.
+fn read_mpeg_frame(reader: &mut MediaSourceStream<'_>) -> Result<(FrameHeader, Vec<u8>)> {
+    let mut packet = Vec::new();
+    let header = read_mpeg_frame_into(reader, &mut packet)?;
     Ok((header, packet))
 }
 

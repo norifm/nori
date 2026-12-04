@@ -6,6 +6,9 @@ Changes marked NORI keep every decoded sample the same, bit for bit:
   tables built at compile time.
 - `audio/conv.rs`: a 32-bit integer sample becomes a float in single precision. Scaling by a power
   of two is exact, so it rounds as the double precision it replaces did (checked for every i32).
+- `packet.rs`, `formats/mod.rs`: `FormatReader::next_packet_into` reads a packet's bytes into a
+  caller-owned `Vec<u8>` and returns its `PacketHeader`, so format readers can reuse one buffer
+  instead of allocating per packet.
 
 The crate stays out of the workspace (`exclude` in the root Cargo.toml) and replaces the crates.io
 one through `[patch.crates-io]`. `cargo test -p nori-engine --test engine decoders` decodes FLAC and

@@ -3,9 +3,9 @@
 //! so songs join sample-exactly; seeks are sample-exact.
 //!
 //! A song still downloading is opened on a thread of its own (opening reads its first, and for some
-//! MP4s last, bytes); the engine is woken when it is open and never waits for the network. symphonia's
-//! container readers allocate one buffer per packet read; a WAV file's samples and a live MP3 stream's
-//! frames are read into buffers of their own, and decoding allocates nothing.
+//! MP4s last, bytes); the engine is woken when it is open and never waits for the network. MP3 and FLAC
+//! packets, WAV samples and a live MP3 stream's frames are read into reused buffers (other container
+//! readers allocate one buffer per packet), and decoding allocates nothing.
 //!
 //! [`Demuxed::load_packets`] reads undecoded packets for audio offload, with the encoder delay and
 //! padding as that output takes them and each packet's frame count.
@@ -30,7 +30,6 @@ use symphonia::core::formats::well_known::{FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions, ReadBytes};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::packet::Packet;
 use symphonia::core::units::{Time, Timestamp};
 
 use crate::mpeg::{Frame, Frames};
@@ -337,10 +336,10 @@ impl Ticks {
     }
 }
 
-/// A song's packets: symphonia's container reader (with the packet it handed out last), `mpeg.rs` for
+/// A song's packets: symphonia's container reader (with a reused packet buffer), `mpeg.rs` for
 /// a live MP3 stream, or a WAV file's samples.
 enum Packets {
-    Container(Box<dyn FormatReader + 'static>, Option<Packet>),
+    Container(Box<dyn FormatReader + 'static>, Vec<u8>),
     Mpeg(Frames),
     Wav(WavData),
 }
@@ -358,14 +357,14 @@ impl Packets {
     /// The next packet of `track`; None at the end. `WouldBlock` means try again later.
     fn next_packet(&mut self, track: u32) -> symphonia::core::errors::Result<Option<Got<'_>>> {
         match self {
-            Packets::Container(r, last) => {
-                *last = loop {
-                    match r.next_packet()? {
-                        Some(p) if p.track_id != track => continue,
-                        p => break p,
+            Packets::Container(r, buf) => {
+                let header = loop {
+                    match r.next_packet_into(buf)? {
+                        Some(h) if h.track_id != track => continue,
+                        h => break h,
                     }
                 };
-                Ok(last.as_ref().map(|p| Got { pts: p.pts.get(), trim_start: p.trim_start.get() as i64, trim_end: p.trim_end.get() as i64, data: &p.data }))
+                Ok(header.map(|h| Got { pts: h.pts.get(), trim_start: h.trim_start.get() as i64, trim_end: h.trim_end.get() as i64, data: buf.as_slice() }))
             }
             Packets::Mpeg(f) => Ok(f.next_frame()?.map(|Frame { pts, data }| Got { pts: pts as i64, trim_start: 0, trim_end: 0, data })),
             Packets::Wav(w) => Ok(w.next()?.map(|(pts, data)| Got { pts, trim_start: 0, trim_end: 0, data })),
@@ -671,7 +670,7 @@ impl Stream {
         let reader = match &inner {
             _ if live && !packets && params.codec == CODEC_ID_MP3 => Packets::Mpeg(Frames::new(reader.into_inner())),
             Inner::Pcm(p) if reader.format_info().format == FORMAT_ID_WAVE => Packets::Wav(WavData::new(reader.into_inner(), p.width() * channels, stated_frames)),
-            _ => Packets::Container(reader, None),
+            _ => Packets::Container(reader, Vec::new()),
         };
         let width = encoding.width();
         let mut d = Stream {
@@ -769,10 +768,12 @@ impl Stream {
 
     /// Reads the next undecoded packet into `buf`; false at the end.
     fn next_packet(&mut self) -> bool {
-        let reader = self.reader.container().expect("packets are read from a container");
+        let Packets::Container(reader, _) = &mut self.reader else {
+            panic!("packets are read from a container");
+        };
         loop {
-            let packet = match reader.next_packet() {
-                Ok(Some(p)) => p,
+            let header = match reader.next_packet_into(&mut self.buf) {
+                Ok(Some(h)) => h,
                 other => {
                     if matches!(other, Err(SymphoniaError::DecodeError(_) | SymphoniaError::Unsupported(_))) {
                         self.decode_failure = Some("The audio container has invalid or unsupported data");
@@ -781,10 +782,10 @@ impl Stream {
                     return false;
                 }
             };
-            if packet.track_id != self.track || packet.data.is_empty() {
+            if header.track_id != self.track || self.buf.is_empty() {
                 continue;
             }
-            let (pts, dur) = (packet.pts.get(), packet.dur.get() as i64);
+            let (pts, dur) = (header.pts.get(), header.dur.get() as i64);
             // The audible part: an MP4's stamps include delay and padding; elsewhere the packet's trims
             // say it (symphonia 0.6.1 counts them inside `dur`).
             let (start, frames) = match self.mp4 {
@@ -793,13 +794,11 @@ impl Stream {
                     (from - delay, (to - from).max(0))
                 }
                 None => {
-                    let trim_end = packet.trim_end.get() as i64 + crate::webm::discarded(&self.discards, pts) as i64;
-                    let trim_start = packet.trim_start.get() as i64;
+                    let trim_end = header.trim_end.get() as i64 + crate::webm::discarded(&self.discards, pts) as i64;
+                    let trim_start = header.trim_start.get() as i64;
                     (self.ticks.frames(pts) + trim_start, (self.ticks.frames(dur) - trim_start - trim_end).max(0))
                 }
             };
-            // The packet's own memory, not a copy.
-            self.buf = packet.data.into_vec();
             self.packet_frames = frames as u64;
             if std::mem::take(&mut self.first_packet) {
                 if let Some(c) = self.coded.as_mut() {

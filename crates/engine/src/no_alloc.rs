@@ -218,9 +218,8 @@ impl symphonia::core::io::MediaSource for Live {
     }
 }
 
-/// Reading a song allocates what symphonia's container readers do, one packet each, and nothing of its
-/// own: `FormatReader::next_packet` hands out an owned packet and takes no buffer to read into. A WAV
-/// file and a station are read into buffers of their own.
+/// Reading a WAV, MP3 or live stream allocates nothing once warmed up: `FormatReader::next_packet_into`
+/// reuses one buffer across packets.
 #[test]
 fn reading_allocates_only_container_packets() {
     let mp3 = || include_bytes!("../../player/testdata/tone440.mp3").to_vec();
@@ -228,8 +227,8 @@ fn reading_allocates_only_container_packets() {
     for (source, hint, encoding, want) in [
         (file(wav(441_000)), "wav", Encoding::Pcm16, 0.0),
         (file(wav(441_000)), "wav", Encoding::Float, 0.0),
-        (file(mp3()), "mp3", Encoding::Pcm16, 1.0),
-        (file(mp3()), "mp3", Encoding::Float, 1.0),
+        (file(mp3()), "mp3", Encoding::Pcm16, 0.0),
+        (file(mp3()), "mp3", Encoding::Float, 0.0),
         (Box::new(Live(std::io::Cursor::new(mp3()))), "mp3", Encoding::Pcm16, 0.0),
     ] {
         assert_eq!(per_read(source, hint, encoding), want, "{hint} into {encoding:?}");
