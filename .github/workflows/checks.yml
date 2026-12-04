@@ -49,7 +49,8 @@ jobs:
           crates=$(tools/affected.py <<< "$files") || all
           {
             echo "rust=$(touches "$shared|$read_by_rust")"
-            if [ "$(touches '^(web/|tools/wasm-clang\.sh)')" = true ] || [ -z "$crates" ] || grep -qE '(^| )nori-web( |$)' <<< "$crates"; then
+            # web/fonts.mjs cuts the shell's fonts from Android's.
+            if [ "$(touches '^(web/|tools/wasm-clang\.sh|android/app/src/main/res/font/)')" = true ] || [ -z "$crates" ] || grep -qE '(^| )nori-web( |$)' <<< "$crates"; then
               echo web=true
             else
               echo web=false
