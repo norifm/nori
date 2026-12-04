@@ -810,14 +810,15 @@ fun CoverCard(
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
             modifier = Modifier.padding(top = 8.dp),
         )
-        if (subtitle.isNotEmpty() || remote) RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5f.sp))
+        // A line high even when empty, so a shelf keeps its height while cards scroll in.
+        RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5f.sp))
     }
 }
 
 /**
- * A line of a row or card, led by the cloud when the item is a provider's (not in the library yet). Which provider
- * is not said: to the listener remote is remote, and a name there only pushed the line out of its width.
- * The cloud comes first so the text, not the mark, is what gets cut short.
+ * A line of a row or card, a line of text high even when empty, led by the cloud when the item is a provider's
+ * (not in the library yet). Which provider is not said: to the listener remote is remote, and a name there only
+ * pushed the line out of its width. The cloud comes first so the text, not the mark, is what gets cut short.
  */
 @Composable
 fun RemoteLine(
@@ -830,7 +831,7 @@ fun RemoteLine(
             Iconoir.CloudDownload, say.notInLibraryYet,
             Modifier.padding(end = if (text.isEmpty()) 0.dp else 4.dp).size(with(LocalDensity.current) { style.fontSize.toDp() } + 1.dp), tint,
         )
-        if (text.isNotEmpty()) Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style, color = color)
+        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style, color = color)
     }
 }
 
@@ -840,11 +841,12 @@ fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onCl
     Column(modifier.width(size).combinedClickable(onClick = onClick, onLongClick = onLongClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Cover(coverUrl, size, radius = size / 2, mark = mark)
         // Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end.
+        // Always two, so a shelf keeps its height while longer names scroll in.
         Text(
-            name, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+            name, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 7.dp),
         )
-        if (subtitle.isNotEmpty() || remote) RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall)
+        RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall)
     }
 }
 
