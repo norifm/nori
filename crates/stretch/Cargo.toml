@@ -5,9 +5,18 @@ edition.workspace = true
 license = "MIT"
 description = "Signalsmith Stretch's time-stretch ported to Rust, for AutoMix's tempo changes"
 publish = false
+autotests = false
 
 [lib]
 name = "nori_stretch"
+
+[[test]]
+name = "stretch"
+path = "tests/main.rs"
+
+[[test]]
+name = "no_alloc"
+path = "tests/no_alloc.rs"
 
 [dependencies]
 rustfft = "6"

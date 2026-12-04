@@ -1,8 +1,7 @@
 //! The engine's core pieces: downloads into the store, songs found on disk before the network, and
 //! measuring ahead, over a core of the test's own.
-#![cfg(feature = "core")]
 
-mod common;
+use crate::common;
 
 use nori_core::ItemKey;
 use nori_engine::core::{Analyses, CoreLibrary, Downloader, Measurer, Shelf, Whole};
@@ -564,7 +563,7 @@ impl Transport for Authors {
 
 /// The measurer with the real model: fetched, checked, converted and stored, then earlier songs decoded
 /// again for their ends. Needs the checkpoint:
-/// `NORI_BEAT_THIS_CKPT=<small0.ckpt> cargo test --release -p nori-engine --features neural-beats --test core`.
+/// `NORI_BEAT_THIS_CKPT=<small0.ckpt> cargo test --release -p nori-engine --features neural-beats --test engine core_pieces::`.
 #[cfg(feature = "neural-beats")]
 fn listens_with_a_real_model(core: &Arc<Core>, current: &Mutex<Arc<Client>>, dir: &std::path::Path, measurer: &Arc<Measurer>, settle: &dyn Fn(&Measurer)) {
     use nori_core::automix::beat_model::{self, State};

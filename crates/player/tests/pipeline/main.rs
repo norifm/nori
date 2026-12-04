@@ -1,5 +1,6 @@
 //! The player end to end on `nori_player::sim`, asserted sample by sample.
 
+mod analysis_perf;
 mod automix;
 mod chain;
 mod common;

@@ -1,7 +1,7 @@
 //! Host perf of a cover: decoded for a grid tile and for the full player, then its page colours. Not a
 //! check; prints one "perf:" line per step. Needs ffmpeg for the large covers.
 //!
-//!   cargo test --release -p nori-covers --test perf -- --ignored --nocapture
+//!   cargo test --release -p nori-covers --test covers perf:: -- --ignored --nocapture
 
 use std::time::Instant;
 

@@ -2,11 +2,16 @@
 name = "nori-db"
 version.workspace = true
 edition.workspace = true
+autotests = false
 
 # The app's one SQLite database: its schema, opening it for a server's rows, the library index with its
 # full-text search, and the thread that writes it in the background.
 [lib]
 name = "nori_db"
+
+[[test]]
+name = "db"
+path = "tests/main.rs"
 
 [features]
 # The uniffi exports the Android app's Kotlin bindings are generated from. A Rust client links the

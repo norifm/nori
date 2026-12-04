@@ -1,7 +1,7 @@
 //! Time to analyze a minute of stereo music for AutoMix, as it is fed while it plays (256-frame blocks of
 //! 16-bit). Not a check. `NORI_DUMP=file` writes the features, to check a change keeps them exactly.
 //!
-//!   cargo test --release -p nori-player --test analysis_perf -- --ignored --nocapture
+//!   cargo test --release -p nori-player --test pipeline analysis_perf:: -- --ignored --nocapture
 
 use std::time::Instant;
 

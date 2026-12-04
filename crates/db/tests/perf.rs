@@ -1,8 +1,8 @@
 //! Host perf of the library index: a large library indexed, synced again unchanged and with some songs
 //! changed, searched and pruned. Not a check; prints one "perf:" line per step.
 //!
-//!   cargo test --release -p nori-db --test perf -- --ignored --nocapture
-//!   python3 tools/flame.py -- <test binary> --ignored --nocapture      (a flamegraph of it)
+//!   cargo test --release -p nori-db --test db perf:: -- --ignored --nocapture
+//!   python3 tools/flame.py -- <test binary> perf:: --ignored --nocapture      (a flamegraph of it)
 
 use std::collections::HashSet;
 use std::time::Instant;
