@@ -168,7 +168,7 @@ impl Coef {
     #[inline(always)]
     fn run(&self, s: &mut [f64; 2], x: f64) -> f64 {
         let y = self.b0 * x + s[0];
-        s[0] = (self.b1 * x + s[1]) - self.a1 * y;
+        s[0] = self.b1 * x - self.a1 * y + s[1];
         s[1] = self.b2 * x - self.a2 * y;
         y
     }
@@ -178,8 +178,8 @@ impl Coef {
     fn run_stereo(&self, s0: &mut [f64; 2], s1: &mut [f64; 2], x: [f64; 2]) -> [f64; 2] {
         let y0 = self.b0 * x[0] + s0[0];
         let y1 = self.b0 * x[1] + s0[1];
-        s0[0] = (self.b1 * x[0] + s1[0]) - self.a1 * y0;
-        s0[1] = (self.b1 * x[1] + s1[1]) - self.a1 * y1;
+        s0[0] = self.b1 * x[0] - self.a1 * y0 + s1[0];
+        s0[1] = self.b1 * x[1] - self.a1 * y1 + s1[1];
         s1[0] = self.b2 * x[0] - self.a2 * y0;
         s1[1] = self.b2 * x[1] - self.a2 * y1;
         [y0, y1]
@@ -261,7 +261,6 @@ impl SweepFilter {
         if p_end <= self.span.start {
             return;
         }
-        let inv_entry = 1.0 / entry as f64;
         let mut s00 = [self.state[0][0][0], self.state[0][1][0]];
         let mut s01 = [self.state[0][0][1], self.state[0][1][1]];
         let mut s10 = [self.state[1][0][0], self.state[1][1][0]];
@@ -272,7 +271,7 @@ impl SweepFilter {
             if (p - self.span.start).is_multiple_of(SWEEP_STEP) {
                 self.retune(rate, p);
             }
-            let wet = ((p - self.entry_from.min(p)) as f64 * inv_entry).min(1.0);
+            let wet = ((p - self.entry_from.min(p)) as f64 / entry as f64).min(1.0);
             if wet > 0.0 {
                 let y = self.coef.run_stereo(&mut s00, &mut s01, *x);
                 let y = self.coef.run_stereo(&mut s10, &mut s11, y);
@@ -322,7 +321,6 @@ const FADE_RUN: u64 = 32;
 struct FadeRun {
     start: u64,
     end: u64,
-    inv_span: f64,
     from: Fades,
     to: Fades,
 }
@@ -351,7 +349,7 @@ impl FadeRun {
     /// How far frame `p` is through the run, 0..1.
     #[inline]
     fn t(&self, p: u64) -> f64 {
-        (p - self.start) as f64 * self.inv_span
+        (p - self.start) as f64 / (self.end - self.start) as f64
     }
 
     /// One of the gains, `t` through the run; only the ones a frame uses are worked out.
@@ -645,10 +643,8 @@ impl Mixer {
         if let Some(f) = self.low_pass.as_mut() {
             f.run_stereo_run(rate, entry, p0, o);
         }
-        let start = self.fades.start;
-        let inv_span = self.fades.inv_span;
-        let from = self.fades.from;
-        let to = self.fades.to;
+        let run = self.fades;
+        let (from, to) = (run.from, run.to);
         if self.highs_in.is_some() {
             let mut s0 = [self.highs_state[0][0], self.highs_state[1][0]];
             let mut s1 = [self.highs_state[0][1], self.highs_state[1][1]];
@@ -659,7 +655,7 @@ impl Mixer {
                 }
             } else {
                 for (k, x) in i.iter_mut().enumerate() {
-                    let t = (p0 + k as u64 - start) as f64 * inv_span;
+                    let t = run.t(p0 + k as u64);
                     let shelf = from.highs_in.lerp(&to.highs_in, t);
                     *x = shelf.run_stereo(&mut s0, &mut s1, *x);
                 }
@@ -673,7 +669,7 @@ impl Mixer {
             let duck0 = from.duck;
             let duck_d = to.duck - from.duck;
             for (k, x) in i.iter_mut().enumerate() {
-                let t = (p0 + k as u64 - start) as f64 * inv_span;
+                let t = run.t(p0 + k as u64);
                 let duck = duck0 + duck_d * t;
                 if duck > 0.0 {
                     let bp = coef.run_stereo(&mut s0, &mut s1, *x);
@@ -690,7 +686,7 @@ impl Mixer {
             let (echo0, echo_d) = (from.echo, to.echo - from.echo);
             let mut epos = self.echo_pos;
             for (k, (fo, &fi)) in o.iter_mut().zip(i.iter()).enumerate() {
-                let t = (p0 + k as u64 - start) as f64 * inv_span;
+                let t = run.t(p0 + k as u64);
                 let g_out = out0 + out_d * t;
                 let g_in = inc0 + inc_d * t;
                 let held = held0 + held_d * t;
@@ -700,8 +696,7 @@ impl Mixer {
                 let (o0, o1) = (fo[0] * g_out * held, fo[1] * g_out * held);
                 self.echo_buf[idx] = o0 + rep0 * fb;
                 self.echo_buf[idx + 1] = o1 + rep1 * fb;
-                let w = wet * left;
-                *fo = [o0 + rep0 * w + fi[0] * g_in * held, o1 + rep1 * w + fi[1] * g_in * held];
+                *fo = [o0 + rep0 * wet * left + fi[0] * g_in * held, o1 + rep1 * wet * left + fi[1] * g_in * held];
                 epos += 1;
                 if epos == d {
                     epos = 0;
@@ -729,7 +724,7 @@ impl Mixer {
             if steady_lo {
                 let (low_out, low_in, shelf) = (from.low_out, from.low_in, from.shelf);
                 for (k, (fo, &fi)) in o.iter_mut().zip(i.iter()).enumerate() {
-                    let t = (p0 + k as u64 - start) as f64 * inv_span;
+                    let t = run.t(p0 + k as u64);
                     let g_out = out0 + out_d * t;
                     let g_in = inc0 + inc_d * t;
                     let x = low_out.run_stereo(&mut so00, &mut so01, *fo);
@@ -742,7 +737,7 @@ impl Mixer {
                 }
             } else {
                 for (k, (fo, &fi)) in o.iter_mut().zip(i.iter()).enumerate() {
-                    let t = (p0 + k as u64 - start) as f64 * inv_span;
+                    let t = run.t(p0 + k as u64);
                     let g_out = out0 + out_d * t;
                     let g_in = inc0 + inc_d * t;
                     let low_out = from.low_out.lerp(&to.low_out, t);
@@ -766,7 +761,7 @@ impl Mixer {
             return;
         }
         for (k, (fo, &fi)) in o.iter_mut().zip(i.iter()).enumerate() {
-            let t = (p0 + k as u64 - start) as f64 * inv_span;
+            let t = run.t(p0 + k as u64);
             let g_out = out0 + out_d * t;
             let g_in = inc0 + inc_d * t;
             let held = held0 + held_d * t;
@@ -825,7 +820,7 @@ impl Mixer {
         let h = self.highs_in.map_or_else(Span::default, |h| h.0);
         let bends = [o.start, o.start + 1, o.end, i.start, i.start + 1, i.end, s.start, s.end, d.start, d.end, e.start, e.end, h.start, h.end];
         let end = bends.into_iter().filter(|&b| b > p).fold((p + FADE_RUN).min(self.len), u64::min);
-        FadeRun { start: p, end, inv_span: 1.0 / (end - p).max(1) as f64, from: self.fades_at(p), to: self.fades_at(end) }
+        FadeRun { start: p, end, from: self.fades_at(p), to: self.fades_at(end) }
     }
 
     /// Mixes one frame: outgoing `o` and incoming `i` in, the mix out in `o`.
@@ -1013,6 +1008,146 @@ mod tests {
         m.configure(&plan());
         m.process_bytes(&mut bytes, &inc, Encoding::Pcm16);
         assert_eq!(bytes, y.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+    }
+
+    /// A section is the transposed direct form II step as written: the 1e-20 its first step leaves in the
+    /// state survives the cancelling one after.
+    #[test]
+    fn sections_round_as_written() {
+        let f = Coef { b0: 1.0, b1: 0.5, b2: 1.0, a1: 0.5, a2: 0.0 };
+        let (mut s, mut left, mut right) = ([0.0; 2], [0.0; 2], [0.0; 2]);
+        let mut y = [0.0; 3];
+        for (y, x) in y.iter_mut().zip([1e-20, 1.0, 0.0]) {
+            *y = f.run(&mut s, x);
+            assert_eq!(f.run_stereo(&mut left, &mut right, [x, -x]), [*y, -*y]);
+        }
+        assert_eq!(y, [1e-20, 1.0, 1e-20]);
+    }
+
+    /// A run's gains are its ends' interpolated at `(p - start) / (end - start)`, as divided: 16-bit
+    /// samples land on the same side of a half. 2 ms at 44.1 kHz from silence into 132, with buffers split
+    /// around the last run's start and end and an odd sample left over.
+    #[test]
+    fn fade_runs_round_as_divided() {
+        let mut p = plan();
+        p.fade_curve = FadeCurve::Linear;
+        p.duration_ms = 2;
+        (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (0, 2, 0, 2);
+        let mut m = Mixer::new(44100, 2);
+        m.configure(&p);
+        let mut want = Vec::new();
+        let mut run = FadeRun::default();
+        for k in 0..m.len {
+            if !(run.start..run.end).contains(&k) {
+                run = m.fade_run(k);
+            }
+            let t = (k - run.start) as f64 / (run.end - run.start) as f64;
+            let get = |g: fn(&Fades) -> f64| g(&run.from) + (g(&run.to) - g(&run.from)) * t;
+            let v = i16::from_f64((0.0 * get(|f| f.out) + 132.0 * get(|f| f.inc)) * get(|f| f.held));
+            want.extend([v, v]);
+        }
+        assert_eq!(want[83 * 2], 125, "124.5 rounds up");
+        for splits in [&[88][..], &[64, 1, 22, 1], &[65, 23], &[87, 1]] {
+            m.configure(&p);
+            let mut got: Vec<i16> = Vec::new();
+            for &n in splits {
+                let mut out = vec![0i16; n * 2 + 1];
+                let mut inc = vec![132i16; n * 2 + 1];
+                inc[n * 2] = 7;
+                m.process(&mut out, &inc);
+                assert_eq!(out[n * 2], 0, "the odd sample is left alone");
+                got.extend(&out[..n * 2]);
+            }
+            assert_eq!(got, want, "splits {splits:?}");
+            m.configure(&p);
+            let mut bytes = vec![0u8; 88 * 4];
+            m.process_bytes(&mut bytes, &[132i16; 176].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>(), Encoding::Pcm16);
+            assert_eq!(bytes, want.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        }
+    }
+
+    /// Mixing at full precision, to compare paths to the bit.
+    impl Sample for f64 {
+        fn to_f64(self) -> f64 {
+            self
+        }
+        fn from_f64(v: f64) -> Self {
+            v
+        }
+    }
+
+    /// The stereo mixer is the frame-by-frame one, sample for sample, with every effect: fades, echo,
+    /// sweeps, vocal duck, highs coming in and bass swaps; in full precision and 16-bit, over buffers split
+    /// around runs, and after a seek into a sweep.
+    #[test]
+    fn stereo_mix_is_frame_by_frame() {
+        let mut plans = Vec::new();
+        let mut p = plan();
+        p.duration_ms = 600;
+        (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (50, 450, 100, 550);
+        p.out_gain_db = -2.0;
+        p.in_gain_db = 3.0;
+        plans.push(p.clone());
+        let mut echo = p.clone();
+        echo.echo = Some(Echo { delay_ms: 37, feedback: 0.45, wet_db: -7.0 });
+        echo.vocal_duck = Some(VocalDuck { until_ms: 400, release_ms: 150, db: -12.0, hz: 1000.0 });
+        plans.push(echo);
+        let mut sweeps = p.clone();
+        sweeps.low_pass = Some(Sweep { start_ms: 120, end_ms: 480, from_hz: 18000.0, to_hz: 300.0 });
+        sweeps.high_pass = Some(Sweep { start_ms: 60, end_ms: 300, from_hz: 30.0, to_hz: 900.0 });
+        sweeps.highs_in = Some(crate::types::HighsIn { at_ms: 200, len_ms: 150, db: -15.0, hz: 3000.0 });
+        plans.push(sweeps);
+        for matched in [false, true] {
+            let mut swap = p.clone();
+            swap.kind = if matched { TransitionKind::BeatMatched } else { TransitionKind::EqualPowerFade };
+            swap.bass_swap = Some(crate::types::BassSwap { at_ms: 250, len_ms: 90, cut_hz: 200.0 });
+            swap.vocal_duck = Some(VocalDuck { until_ms: 300, release_ms: 100, db: -9.0, hz: 1200.0 });
+            plans.push(swap);
+        }
+        let frames = 30000;
+        let wave = |f: f64, k: usize| 0.6 * (2.0 * PI * f * k as f64 / 44100.0).sin();
+        let out: Vec<f64> = (0..frames).flat_map(|k| [wave(220.0, k), wave(3300.0, k)]).collect();
+        let inc: Vec<f64> = (0..frames).flat_map(|k| [wave(55.0, k) + wave(1000.0, k) * 0.3, wave(8000.0, k)]).collect();
+        let out16: Vec<i16> = out.iter().map(|v| (v * 32767.0) as i16).collect();
+        let inc16: Vec<i16> = inc.iter().map(|v| (v * 32767.0) as i16).collect();
+        for (n, p) in plans.iter().enumerate() {
+            for seek in [0, 9000] {
+                let frame_by_frame = |out: &[f64], inc: &[f64]| {
+                    let mut m = Mixer::new(44100, 2);
+                    m.configure(p);
+                    m.seek(seek);
+                    let mut y = Vec::new();
+                    for (o, i) in out.chunks(2).zip(inc.chunks(2)) {
+                        let (mut fo, mut fi) = ([0.0; MAX_CHANNELS], [0.0; MAX_CHANNELS]);
+                        fo[..2].copy_from_slice(o);
+                        fi[..2].copy_from_slice(i);
+                        m.mix_frame(&mut fo, &mut fi);
+                        y.extend(&fo[..2]);
+                    }
+                    y
+                };
+                let want = frame_by_frame(&out, &inc);
+                let want16: Vec<i16> = frame_by_frame(&out16.iter().map(|v| *v as f64).collect::<Vec<_>>(), &inc16.iter().map(|v| *v as f64).collect::<Vec<_>>()).into_iter().map(i16::from_f64).collect();
+                for block in [1, 31, 32, 33, 1000, frames] {
+                    let mut m = Mixer::new(44100, 2);
+                    m.configure(p);
+                    m.seek(seek);
+                    let mut y = out.clone();
+                    for (o, i) in y.chunks_mut(block * 2).zip(inc.chunks(block * 2)) {
+                        m.process(o, i);
+                    }
+                    assert!(y == want, "plan {n}, seek {seek}, blocks of {block}: first difference at {:?}", y.iter().zip(&want).position(|(a, b)| a != b));
+                    m.configure(p);
+                    m.seek(seek);
+                    let mut y: Vec<u8> = out16.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    let i: Vec<u8> = inc16.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    for (o, i) in y.chunks_mut(block * 4).zip(i.chunks(block * 4)) {
+                        m.process_bytes(o, i, Encoding::Pcm16);
+                    }
+                    assert!(y == want16.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>(), "plan {n}, seek {seek}, 16-bit blocks of {block}");
+                }
+            }
+        }
     }
 
     #[test]
