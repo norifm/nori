@@ -109,10 +109,10 @@ pub(crate) struct Swapped {
 /// What a plugin keeps across its versions.
 const KEPT: [&str; 3] = ["store", "cache", "assets"];
 
-/// Held over an install and over [`recover`], by every nori sharing the plugins folder `root` (the
-/// terminal and the desktop share one): while it is free, what an install leaves beside the plugins was
-/// left by one that stopped.
-fn installing(root: &Path) -> std::io::Result<fs::File> {
+/// Held over an install, an uninstall and [`recover`], by every nori sharing the plugins folder `root`
+/// (the terminal and the desktop share one): while it is free, what an install leaves beside the plugins
+/// was left by one that stopped.
+pub(crate) fn installing(root: &Path) -> std::io::Result<fs::File> {
     fs::create_dir_all(root)?;
     let file = fs::File::options().read(true).write(true).create(true).truncate(false).open(root.join(".install.lock"))?;
     file.lock()?;
@@ -181,12 +181,15 @@ const STEPS: [Step; 3] = [Step::SetAside, Step::PutIn, Step::Restore];
 
 impl Staged {
     /// Puts the plugin in the installed version's place with its store, cache and assets. On a failure
-    /// before it is in, the installed version is put back; after, what it kept is moved at the next
-    /// [`recover`].
+    /// before it is in, the installed version is put back; after, it is installed, and what it kept is
+    /// moved at the next [`recover`].
     fn promote(mut self) -> Result<Swapped, Refusal> {
         let lock = crate::store::Store::new(&self.folder).lock().map_err(unwritable)?;
         for step in STEPS {
-            self.take(step).map_err(unwritable)?;
+            match self.take(step) {
+                Err(e) if matches!(step, Step::Restore) => nori_model::alog::info(&format!("plugin {}: what the old version kept moves in at the next recovery: {e}", self.manifest.id)),
+                done => done.map_err(unwritable)?,
+            }
         }
         drop(lock);
         let installing = self.installing.take().expect("held until promoted");
@@ -369,6 +372,19 @@ mod tests {
             kept(&folder);
             assert_eq!(left(root.path()), [FIXTURE], "opened after {:?}", STEPS[..at].last());
         }
+    }
+
+    #[test]
+    fn a_failure_after_the_new_version_is_in_place_still_installs_it() {
+        let root = nori_testdir::TempDir::new("plugins-late-failure");
+        let folder = installed(root.path());
+        let staged = stage(&fixture(""), root.path(), |_| Ok(())).unwrap();
+        // The old version's store can't move into the new one.
+        fs::write(staged.staging.join("store"), b"").unwrap();
+        assert!(staged.promote().is_ok(), "the new version is in");
+        assert!(folder.join(MANIFEST).exists());
+        drop(open(root.path()));
+        assert_eq!(left(root.path()), [format!(".{FIXTURE}.old"), FIXTURE.to_string()], "its data waits beside it");
     }
 
     #[test]

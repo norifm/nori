@@ -447,7 +447,7 @@ impl Plugins {
             let Some(repo) = &i.repo else { continue };
             let newest = offers.offers.iter().find(|o| o.id == i.manifest.id && o.repo.url == *repo).and_then(|o| o.versions.first());
             let Some(v) = newest.filter(|v| !i.runs_here() || older(&i.manifest.version, &v.version)) else { continue };
-            match self.install_version(v.clone()).await {
+            match self.fetch_and_install(v.clone(), WhenNew::Refused).await {
                 Ok(_) => done.push(Updated { id: i.manifest.id.clone(), from: i.manifest.version.clone(), to: v.version.clone() }),
                 Err(e) => nori_model::alog::info(&format!("plugin {}: not updated to {}: {e}", i.manifest.id, v.version)),
             }

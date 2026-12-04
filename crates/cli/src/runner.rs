@@ -502,7 +502,8 @@ impl Runner {
             PluginCmd::Place(id, at) => host.place(id, at),
             PluginCmd::Uninstall(id) => {
                 app.settings.plugin_gone(&id);
-                host.uninstall(id);
+                // It waits for an install under way, so off the screen's thread.
+                nori_host::spawn("nori-plugin-remove", move || host.uninstall(id));
             }
             PluginCmd::Set(id, row, v) => host.set(id, row, v),
             PluginCmd::Act(id, row) => host.act(id, row),

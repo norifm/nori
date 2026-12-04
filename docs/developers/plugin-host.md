@@ -64,20 +64,21 @@ work, in this order:
 2. It checks the manifest's API version, lowercase id, override keys
    (`nori_settings::overrides::overridable`), assets and stage slot.
 3. It takes the plugins folder's install lock (`.install.lock`, which every nori sharing the folder
-   takes, the terminal and the desktop alike), then `Plugins::admits` checks the pinned key, and it
-   writes the files to `.<id>.staged/` beside the installed version, with `manifest.bin`. The lock is
-   held until `install_as` has listed the new version with its repo and key, so two installs of one
-   plugin each admit, swap and list in turn.
+   takes, the terminal and the desktop alike), then `Plugins::admits` checks the pinned key (and, for
+   an update, that the plugin is still installed), and it writes the files to `.<id>.staged/` beside
+   the installed version, with `manifest.bin`. The lock is held until `install_as` has listed the new
+   version with its repo and key, so two installs of one plugin each admit, swap and list in turn.
 4. It compiles the component there (`runtime::component`). A component that imports a call of an
    interface not in `runtime::LINKED` is refused as `Refusal::Needs`.
 5. Under the plugin's store lock, it sets the installed folder aside as `.<id>.old/`, puts the new one
    in its place, and moves the old version's `store/`, `cache/` and `assets/` into it.
 
-Stopped after any step of 5, the plugin is there with its data when the plugins next open, the old
-version or the new: `package::recover`, under the same lock, puts a folder set aside back or moves its
-data into the new one, and removes a staged folder. Data only ever moves: an entry of `store/`,
-`cache/` or `assets/` the new version already has stays in the folder set aside, and nothing else
-removes it.
+Once the new folder is in place the install has happened: if its data can't move in then, it moves at
+the next recovery. Stopped after any step of 5, the plugin is there with its data when the plugins
+next open, the old version or the new: `package::recover`, under the same lock, puts a folder set
+aside back or moves its data into the new one, and removes a staged folder. Data only ever moves: an
+entry of `store/`, `cache/` or `assets/` the new version already has stays in the folder set aside, and
+nothing else removes it.
 
 A package from a repo is fetched first, and `nori_plugin_index::package::checked` compares its sha256
 and verifies its signature before step 1. The install sheet runs steps 1 and 2 only.
@@ -143,7 +144,9 @@ keys used longest ago. Assets are fetched through the open profile's transport i
 hashed as they come, and kept by sha256 in `assets/`. On a metered network an asset waits until the
 user allows mobile data for that plugin (`Plugins::allow_mobile_assets`).
 
-An update keeps the store, the cache and the assets. Removing the plugin removes them.
+An update keeps the store, the cache and the assets. Removing the plugin removes them, under the
+install lock: an install under way finishes first, and an update that comes after finds its plugin gone
+and installs nothing.
 
 ## HTTP, sockets and the proxy
 

@@ -144,11 +144,14 @@ struct IndexEntry {
     crashed: bool,
 }
 
-/// Whether a plugin not installed before turns on: a restore sets its being on itself, after its store.
+/// What an install does with a plugin not installed when it takes the plugins folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WhenNew {
     On,
+    /// Installed off: a restore sets its being on itself, after its store.
     Off,
+    /// Not installed: an update's plugin was removed since it was looked for.
+    Refused,
 }
 
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
@@ -433,11 +436,17 @@ impl Plugins {
     }
 
     /// Whether a version of plugin `id` signed by `key` (None: unsigned) may replace the one installed:
-    /// any may while none is, or while the one installed has no pinned key.
-    pub(crate) fn admits(&self, id: &str, key: Option<&str>) -> Result<(), Refusal> {
+    /// any may while none is, unless `when_new` refuses a new one, or while the one installed has no
+    /// pinned key.
+    pub(crate) fn admits(&self, id: &str, key: Option<&str>, when_new: WhenNew) -> Result<(), Refusal> {
         let list = self.installed.lock().expect("not poisoned");
-        let pinned = list.iter().find(|i| i.manifest.id == id).and_then(|i| i.key.as_deref());
-        if nori_plugin_index::package::admits(pinned, key) { Ok(()) } else { Err(Refusal::OtherKey) }
+        let Some(had) = list.iter().find(|i| i.manifest.id == id) else {
+            return match when_new {
+                WhenNew::Refused => Err(Refusal::Unreadable("The plugin was removed before its update".into())),
+                WhenNew::On | WhenNew::Off => Ok(()),
+            };
+        };
+        if nori_plugin_index::package::admits(had.key.as_deref(), key) { Ok(()) } else { Err(Refusal::OtherKey) }
     }
 
     /// [`Plugins::install`] of a package from `repo`, which it is updated from from now on, signed by
@@ -446,7 +455,7 @@ impl Plugins {
     pub(crate) fn install_as(&self, from: &Path, repo: Option<String>, key: Option<String>, when_new: WhenNew) -> Result<Arc<Manifest>, Refusal> {
         // Held until what is installed is published: another install's admission and publication
         // come before or after this one's, never between.
-        let swapped = package::install(from, &self.dir, |m| self.admits(&m.id, key.as_deref()))?;
+        let swapped = package::install(from, &self.dir, |m| self.admits(&m.id, key.as_deref(), when_new))?;
         let manifest = Arc::new(swapped.manifest.clone());
         let mut list = self.installed.lock().expect("not poisoned");
         let at = list.iter().position(|i| i.manifest.id == manifest.id);
@@ -695,6 +704,8 @@ impl Plugins {
 
     pub fn uninstall(&self, id: String) {
         let id = id.as_str();
+        // As an install holds it: one under way is in place first, and an update after finds it gone.
+        let _installing = package::installing(&self.dir).inspect_err(|e| nori_model::alog::info(&format!("plugin {id}: removed without the plugins folder held: {e}")));
         let mut list = self.installed.lock().expect("not poisoned");
         list.retain(|i| i.manifest.id != id);
         self.keep(&list);

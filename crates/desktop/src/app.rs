@@ -5119,7 +5119,8 @@ impl App {
             // What the sheets asked, answered.
             PluginAct::Remove(id) => {
                 self.plugged.gone(&id);
-                host.uninstall(id);
+                // It waits for an install under way, so off the window's thread.
+                nori_host::spawn("nori-plugin-remove", move || host.uninstall(id));
             }
             PluginAct::RemoveRepo(url) => {
                 host.remove_repo(url);

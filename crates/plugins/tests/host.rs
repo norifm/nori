@@ -51,6 +51,8 @@ struct Web {
     panic_on_get: bool,
     /// The requests sent with a method and body of their own.
     sent: Mutex<Vec<Exchange>>,
+    /// Run once, when a package is first asked for.
+    on_package: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[async_trait::async_trait]
@@ -58,6 +60,10 @@ impl Transport for Web {
     async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
         self.asked.lock().unwrap().push(url.clone());
         assert!(!self.panic_on_get, "host panicked during startup");
+        if url.ends_with(".noriplugin") {
+            let hook = self.on_package.lock().unwrap().take();
+            hook.into_iter().for_each(|run| run());
+        }
         if let Some(name) = url.split("/together/").nth(1) {
             let (waiting, both) = &self.together;
             let mut n = waiting.lock().unwrap();
@@ -746,6 +752,24 @@ fn the_key_a_plugin_is_first_signed_by_signs_every_update() {
     plugins.uninstall(ID.into());
     assert_eq!(install("0.3.0"), Ok(ID.to_string()), "removed, it installs again from another key");
     assert_eq!(plugins.installed()[0].key.as_deref(), Some(b.as_str()));
+}
+
+#[test]
+fn an_update_brings_back_no_plugin_removed_while_it_was_fetched() {
+    let dir = nori_testdir::TempDir::new("plugins-update-removed");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    let repo = "https://own.example/index.json";
+    add_repo(&session, &plugins, repo);
+    *session.web.serves.lock().unwrap() = nori_plugins::testing::repo_offering(repo, "0.1.0");
+    let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap();
+    nori_tasks::block_on(plugins.install_version(offer.versions[0].clone())).unwrap();
+    *session.web.serves.lock().unwrap() = nori_plugins::testing::repo_offering(repo, "9.0.0");
+    let removing = Arc::downgrade(&plugins);
+    *session.web.on_package.lock().unwrap() = Some(Box::new(move || removing.upgrade().unwrap().uninstall(ID.into())));
+    assert!(nori_tasks::block_on(plugins.update(0)).is_empty());
+    assert!(plugins.installed().is_empty() && !dir.path().join(ID).exists(), "still removed");
 }
 
 /// Turns plugin `id` on in `dir`'s index without starting it, as a run before left it.
