@@ -1,0 +1,171 @@
+name: Cold Bench
+on:
+  push:
+    branches: [perf/cold-bench]
+permissions:
+  contents: read
+env:
+  RUSTC_WRAPPER: ''
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  APT: ffmpeg libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+  BEFORE: ac14955ccbb1444012c6d6477c557d066939be95
+  AFTER: ffbb0680ec28e1e32a4acf33a8bf83aeb740c578
+jobs:
+  # Both revisions on one runner, one after the other, each from an empty target/.
+  paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ['BEFORE AFTER', 'AFTER BEFORE', 'BEFORE AFTER']
+    timeout-minutes: 200
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/apt
+        with:
+          packages: ${{ env.APT }}
+      - run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-wasip2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Cold tests, clippy and changed of each revision
+        env:
+          ORDER: ${{ matrix.order }}
+        run: |
+          set -euo pipefail
+          t() { python3 -c "import time; print(f'{time.time():.3f}')"; }
+          d() { python3 -c "print(round($2 - $1, 1))"; }
+          sizes() {
+            python3 - "$1" <<'PY'
+          import os, sys, collections
+          c = collections.Counter()
+          for dp, dn, fn in os.walk("target"):
+              for f in fn:
+                  p = os.path.join(dp, f)
+                  try: s = os.lstat(p).st_size
+                  except OSError: continue
+                  parts = p.split(os.sep)
+                  if "deps" in parts:
+                      k = "deps/rlib" if f.endswith(".rlib") else "deps/rmeta" if f.endswith(".rmeta") else "deps/.so" if f.endswith(".so") else "deps/.d" if f.endswith(".d") else "deps/exe+other"
+                  elif "build" in parts: k = "build/"
+                  elif ".fingerprint" in parts: k = ".fingerprint"
+                  else: k = "other"
+                  c[k] += s
+          print(f"SIZES {sys.argv[1]} " + " ".join(f"{k}={v/1e9:.2f}GB" for k, v in c.most_common()))
+          PY
+          }
+          cp .github/bench/*.py "$RUNNER_TEMP/"
+          for which in $ORDER; do
+            rev=${!which}
+            git checkout -q -f "$rev"
+            rm -rf target
+            s=$(t); cargo nextest run --no-run --workspace --build-jobs 4 --timings > "$RUNNER_TEMP/build-$which.log" 2>&1 || { tail -60 "$RUNNER_TEMP/build-$which.log"; exit 1; }; e=$(t)
+            echo "BENCH ${which}_rust_build_s=$(d $s $e)"
+            echo "BENCH ${which}_target_build_bytes=$(du -sb target | cut -f1)"
+            sizes "${which}_build"
+            cp target/cargo-timings/cargo-timing-*.html "$RUNNER_TEMP/timings-test-$which.html"
+            s=$(t); cargo nextest run --workspace --build-jobs 4 --test-threads 4 --no-fail-fast > "$RUNNER_TEMP/run-$which.log" 2>&1 || true; e=$(t)
+            tail -3 "$RUNNER_TEMP/run-$which.log"
+            echo "BENCH ${which}_rust_run_s=$(d $s $e)"
+            rm -rf target
+            s=$(t); cargo clippy -j4 --workspace --all-targets --timings -- -D warnings 2>&1 | tail -1; e=$(t)
+            echo "BENCH ${which}_clippy_s=$(d $s $e)"
+            echo "BENCH ${which}_target_clippy_bytes=$(du -sb target | cut -f1)"
+            cp target/cargo-timings/cargo-timing-*.html "$RUNNER_TEMP/timings-clippy-$which.html"
+            # tools/check.sh changed after an engine edit, from an empty target/.
+            rm -rf target
+            echo '// edit' >> crates/engine/src/lib.rs
+            tests=$(echo crates/engine/src/lib.rs | python3 tools/affected.py --tests)
+            s=$(t)
+            cargo nextest run --build-jobs 4 --test-threads 4 --workspace --no-tests=pass -E "$tests" > "$RUNNER_TEMP/changed-$which.log" 2>&1 || true
+            cargo clippy -j4 --workspace --all-targets -- -D warnings 2>&1 | tail -1
+            e=$(t)
+            echo "BENCH ${which}_changed_s=$(d $s $e)"
+            echo "BENCH ${which}_target_changed_bytes=$(du -sb target | cut -f1)"
+            git checkout -q -f "$rev"
+          done
+          python3 "$RUNNER_TEMP/compare.py" "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/timings-*.html
+            ${{ runner.temp }}/run-*.log
+          retention-days: 3
+
+  # A second worktree of the branch head, seeded from the first one's target/.
+  worktree:
+    timeout-minutes: 90
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Room for two targets
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.AFTER }}
+          path: a
+      - uses: ./a/.github/actions/apt
+        with:
+          packages: ${{ env.APT }}
+      - run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-wasip2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: |
+          set -euo pipefail
+          t() { python3 -c "import time; print(f'{time.time():.3f}')"; }
+          d() { python3 -c "print(round($2 - $1, 1))"; }
+          cd a
+          s=$(t); cargo nextest run --no-run --workspace --build-jobs 4 > ../a.log 2>&1; e=$(t)
+          echo "BENCH seed_a_build_s=$(d $s $e)"
+          git worktree add -q --detach ../b HEAD
+          cd ../b
+          s=$(t); python3 tools/seed-target.py; e=$(t)
+          echo "BENCH seed_copy_s=$(d $s $e)"
+          mv ../a/target ../a/target-gone
+          s=$(t); cargo nextest run --no-run --workspace --build-jobs 4 -v > ../b.log 2>&1 || { tail -50 ../b.log; exit 1; }; e=$(t)
+          echo "BENCH seed_b_build_s=$(d $s $e)"
+          echo "BENCH seed_b_compiled=$(grep -c 'Running `.*rustc.*--crate-name' ../b.log || true)"
+          grep -E '^ *Compiling' ../b.log | sort | uniq -c | sort -rn | head -20
+
+  android-paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ['BEFORE AFTER', 'AFTER BEFORE']
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/android-toolchain
+        with:
+          targets: x86_64-linux-android
+      - env:
+          ORDER: ${{ matrix.order }}
+        run: |
+          set -euo pipefail
+          t() { python3 -c "import time; print(f'{time.time():.3f}')"; }
+          d() { python3 -c "print(round($2 - $1, 1))"; }
+          for which in $ORDER; do
+            git checkout -q -f "${!which}"
+            rm -rf target android/build android/*/build ~/.gradle/caches/build-cache-1
+            s=$(t); cargo ndk -t x86_64 build -p nori-android --profile android-dev --features neural-beats 2>&1 | tail -1; e=$(t)
+            echo "BENCH ${which}_android_ndk_s=$(d $s $e)"
+            s=$(t); ./gradlew :app:assembleDebug -PrustTargets=x86_64 --no-build-cache -q; e=$(t)
+            echo "BENCH ${which}_android_gradle_s=$(d $s $e)"
+            echo "BENCH ${which}_target_android_bytes=$(du -sb target | cut -f1)"
+            ./gradlew --stop -q || true
+          done
