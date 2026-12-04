@@ -15,7 +15,7 @@ fn starts_client(line: &str) -> bool {
 
 #[test]
 fn scripts_start_host_clients_only_on_the_silent_output() {
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let tools = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../tools");
     let mut found = Vec::new();
     for entry in fs::read_dir(&tools).expect("tools/") {
         let path = entry.expect("an entry").path();

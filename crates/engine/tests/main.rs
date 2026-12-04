@@ -30,6 +30,9 @@ mod paced;
 #[path = "mp4.rs"]
 mod mp4;
 #[cfg(feature = "core")]
+#[path = "core.rs"]
+mod core_pieces;
+#[cfg(feature = "core")]
 #[path = "replan.rs"]
 mod replan;
 #[cfg(feature = "core")]

@@ -198,7 +198,7 @@ fn a_client_certificate_is_sent_to_its_server() {
     let data = nori_testdir::TempDir::new("client-cert");
     let (server, seen) = tls_server(true);
     let base = SavedServer { id: "p1".into(), allow_self_signed: true, ..profile(&server, "") };
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cert/tests/data/client-aes.p12");
+    let from = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../cert/tests/data/client-aes.p12");
     let with = nori_core::cert::import_client_cert_file(data.path(), base.clone(), &from, "secret".into()).unwrap();
     assert_eq!(get(&Http::for_profile(&with, data.path()), &format!("{server}/rest/ping")).as_deref(), Ok("hello"));
     assert_eq!(seen.recv_timeout(STUCK).unwrap().as_deref(), Some(CLIENT_CERT));
@@ -216,7 +216,7 @@ fn a_redirect_keeps_the_certificate_exceptions_only_on_the_servers_name() {
     let (elsewhere, seen_elsewhere) = tls_server(true);
     let (to_secure, _) = redirecting(secure);
     let (to_elsewhere, _) = redirecting(elsewhere.replace("127.0.0.1", "localhost"));
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cert/tests/data/client-aes.p12");
+    let from = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../cert/tests/data/client-aes.p12");
     let base = SavedServer { id: "p1".into(), allow_self_signed: true, ..profile(&to_secure, "") };
     let http = Http::for_profile(&nori_core::cert::import_client_cert_file(data.path(), base, &from, "secret".into()).unwrap(), data.path());
     assert_eq!(get(&http, &format!("{to_secure}/rest/ping")).as_deref(), Ok("hello"));
@@ -307,7 +307,7 @@ fn a_groups_members_use_their_own_tls() {
     let data = nori_testdir::TempDir::new("group-tls");
     let (asking, seen_asking) = tls_server(true);
     let (plain, seen_plain) = tls_server(false);
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cert/tests/data/client-aes.p12");
+    let from = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../cert/tests/data/client-aes.p12");
     let a = nori_core::cert::import_client_cert_file(data.path(), SavedServer { id: "a".into(), allow_self_signed: true, ..profile(&asking, "") }, &from, "secret".into()).unwrap();
     let b = SavedServer { id: "b".into(), allow_self_signed: true, ..profile(&plain, "") };
     let http = Http::in_use(&group(&["a", "b"]), &[a, b], data.path());

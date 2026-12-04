@@ -10,9 +10,16 @@
 # brotli, python3, node 20 or later with npm, and a clang that targets wasm32 for SQLite's C
 # (tools/wasm-clang.sh finds one).
 # `web/build.sh --shell` builds the shell again over the modules already in web/dist/pkg.
+# `web/build.sh --check` runs wasm-opt at -O0 and skips precompression (for CI compile and type checks).
 set -euo pipefail
 shell_only=false
-[ "${1:-}" = "--shell" ] && shell_only=true
+check_only=false
+case "${1:-}" in
+  --shell) shell_only=true ;;
+  --check) check_only=true ;;
+  "") ;;
+  *) echo "usage: web/build.sh [--shell|--check]" >&2; exit 2 ;;
+esac
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/.."
 dist="$here/dist"
@@ -48,7 +55,10 @@ module() {
   wasm-bindgen --target web --out-dir "$dist/pkg" --out-name "$name" "$root/target/wasm32-unknown-unknown/web/nori_web.wasm"
   mv "$dist/pkg/$name.d.ts" "$here/src/pkg/$name.d.ts"
   rm -f "$dist/pkg/${name}_bg.wasm.d.ts"
-  wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
+  # The check runs the shipping wasm-opt command at -O0, so a broken invocation fails here too.
+  local level=-Oz
+  if $check_only; then level=-O0; fi
+  wasm-opt "$level" --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
     "$dist/pkg/${name}_bg.wasm" -o "$dist/pkg/$name.wasm"
   rm "$dist/pkg/${name}_bg.wasm"
   sed -i.bak "s/${name}_bg\.wasm/$name.wasm/g" "$dist/pkg/$name.js" && rm "$dist/pkg/$name.js.bak"
@@ -79,15 +89,17 @@ build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm | python3 -c 'import hash
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
 echo "build $build"
-"$here/compress.sh" "$dist"
-size "core.wasm" "$dist/pkg/core.wasm"
-size "core.js (glue)" "$dist/pkg/core.js"
-size "player.wasm" "$dist/pkg/player.wasm"
-size "player.js (glue)" "$dist/pkg/player.js"
-size "player-codecs.wasm" "$dist/pkg/player-codecs.wasm"
-for f in "$dist/index.html" "$dist/sw.js" "$dist/decoder.js" $(ls "$dist"/assets/* | grep -Ev '\.(br|gz)$'); do size "${f#"$dist/"}" "$f"; done
-total() { printf '%-22s %9d raw %8d br\n' "$1" "$(cd "$dist" && cat $2 | wc -c)" "$(cd "$dist" && for f in $2; do sent "$f"; done | awk '{s+=$1} END {print s}')"; }
-# The first paint: the page, its script and its style (the workers and the rest come after it).
-total "first paint" "index.html $(cd "$dist" && grep -o 'assets/[^"]*' index.html | sort -u)"
-# Everything a first visit ends up fetching.
-total "full load" "$kept sw.js"
+if ! $check_only; then
+  "$here/compress.sh" "$dist"
+  size "core.wasm" "$dist/pkg/core.wasm"
+  size "core.js (glue)" "$dist/pkg/core.js"
+  size "player.wasm" "$dist/pkg/player.wasm"
+  size "player.js (glue)" "$dist/pkg/player.js"
+  size "player-codecs.wasm" "$dist/pkg/player-codecs.wasm"
+  for f in "$dist/index.html" "$dist/sw.js" "$dist/decoder.js" $(ls "$dist"/assets/* | grep -Ev '\.(br|gz)$'); do size "${f#"$dist/"}" "$f"; done
+  total() { printf '%-22s %9d raw %8d br\n' "$1" "$(cd "$dist" && cat $2 | wc -c)" "$(cd "$dist" && for f in $2; do sent "$f"; done | awk '{s+=$1} END {print s}')"; }
+  # The first paint: the page, its script and its style (the workers and the rest come after it).
+  total "first paint" "index.html $(cd "$dist" && grep -o 'assets/[^"]*' index.html | sort -u)"
+  # Everything a first visit ends up fetching.
+  total "full load" "$kept sw.js"
+fi

@@ -308,7 +308,7 @@ fn identical_channels_come_out_as_the_mono_signal() {
 /// A digest of the port's output over every input, channel count and ratio, flushes and resets included:
 /// the same before and after a change means the output is the same bit for bit. Not a check.
 ///
-///   cargo test --release -p nori-stretch --test compare digest -- --ignored --nocapture
+///   cargo test --release -p nori-stretch --test stretch compare::digest -- --ignored --nocapture
 #[test]
 #[ignore]
 fn digest() {

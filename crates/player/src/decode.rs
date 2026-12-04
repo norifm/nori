@@ -550,7 +550,7 @@ mod tests {
     use crate::sim::{mp3_frames, ogg_opus};
 
     fn tone_mp3() -> Vec<u8> {
-        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tone440.mp3")).unwrap()
+        std::fs::read(format!("{}/testdata/tone440.mp3", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap()
     }
 
     #[test]
@@ -720,7 +720,7 @@ mod tests {
 
     #[test]
     fn opus() {
-        let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tone440.opus")).unwrap();
+        let file = std::fs::read(format!("{}/testdata/tone440.opus", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap();
         let (setup, packets) = ogg_opus(&file);
         let mut d = Decoder::new(Codec::Opus, 48_000, 2, Some(&setup), false).unwrap();
         let mut out = vec![0i16; Codec::Opus.max_frames() * 2];

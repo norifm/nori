@@ -48,7 +48,7 @@ and the evaluation read:
 
     NORI_BEAT_THIS_CKPT=small0.ckpt NORI_BEAT_THIS=/tmp/beat-this-small0-v1.onnx \\
         cargo test --release -p nori-player --features neural-beats official_weights -- --nocapture
-    NORI_BEAT_THIS_CKPT=small0.ckpt cargo test --release -p nori-engine --features neural-beats --test core
+    NORI_BEAT_THIS_CKPT=small0.ckpt cargo test --release -p nori-engine --features neural-beats --test engine core_pieces::
     NORI_BEAT_THIS=/tmp/beat-this-small0-v1.onnx NORI_BEAT_THIS_REF=<the full model, final0, as ONNX> \\
         cargo test --release -p nori-player --features neural-beats neural_eval -- --ignored --nocapture
 """

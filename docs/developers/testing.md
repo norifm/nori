@@ -98,12 +98,15 @@ AGENTS.md has the rules for tests. These are the mechanics that trip people up.
 
 ### Register a new test file
 
-- `crates/engine`, `crates/core`, `crates/host`, `crates/plugins`, `crates/http`, `crates/covers`, and
-  `crates/testdir` set `autotests = false` to merge integration tests into one binary per crate. A new test
-  file needs a `[[test]]` entry in
+- `crates/engine`, `crates/core`, `crates/host`, `crates/plugins`, `crates/http`, `crates/covers`,
+  `crates/db`, `crates/stretch`, and `crates/testdir` set `autotests = false` to merge integration tests
+  into one binary per crate. A new test file needs a `[[test]]` entry in
   `Cargo.toml`, or a `#[path]` module in `tests/main.rs`.
 - A new file in `crates/player/tests/pipeline` needs a `mod` line in its `main.rs`.
 - If you forget, nori-testdir's `every_test_file_is_registered` test fails and names the file.
+- A test finds files in the checkout through `std::env::var("CARGO_MANIFEST_DIR")`, read at run time;
+  Cargo, nextest and the Bazel rules set it. `env!("CARGO_MANIFEST_DIR")` compiles one checkout's path
+  into the test.
 
 ### Keep time on the virtual clock
 

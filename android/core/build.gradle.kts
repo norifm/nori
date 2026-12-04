@@ -128,9 +128,16 @@ val rustEnvironment = listOf("RUSTFLAGS", "RUSTUP_TOOLCHAIN", "CC", "CXX", "CFLA
     .zip(providers.environmentVariablesPrefixedBy("CXX_")) { flags, cxx -> "$flags\n${cxx.toSortedMap()}" }
 val cargoHome = providers.environmentVariable("CARGO_HOME").orElse("${System.getProperty("user.home")}/.cargo")
 val cargoInputs = files(cargoRoot.resolve("Cargo.toml"), cargoRoot.resolve("Cargo.lock"), cargoRoot.resolve(".cargo/config"), cargoRoot.resolve(".cargo/config.toml"), cargoRoot.resolve("rust-toolchain.toml"), cargoRoot.resolve("rust-toolchain"), cargoHome.map { "$it/config" }, cargoHome.map { "$it/config.toml" })
-val nativeInputs = fileTree(cargoRoot.resolve("crates")) { exclude("**/.DS_Store", "**/tests/**", "**/benches/**", "**/examples/**", "plugins/fixture/**") }
-// Read by crates the core builds from: wit/ by the plugin host's bindings, vendor/ the patched codecs.
-val sharedNativeInputs = files(cargoRoot.resolve("wit"), cargoRoot.resolve("vendor"))
+// Crates nori-android transitively depends on (checked by nori-testdir's android_native_inputs test):
+// edits to desktop, cli, host, web or ios crates do not invalidate Gradle's cargoNdkBuild cache.
+val nativeCrates = listOf("android", "automix", "backup", "cert", "core", "covers", "db", "devices", "engine", "library", "local", "look", "lyrics", "model", "net", "perf", "player", "plugin-index", "plugins", "queue", "remote", "settings", "settings-derive", "sink-protocol", "stretch", "tasks", "time", "transfers", "uniffi-jni-runtime")
+val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
+    nativeCrates.forEach { include("$it/**") }
+    include("*/Cargo.toml")
+    exclude("**/.DS_Store", "**/tests/**", "**/benches/**", "**/examples/**", "plugins/fixture/**")
+}
+// Read by crates the core builds from: wit/ by the plugin host's bindings, vendor/ the patched codecs (not Skia).
+val sharedNativeInputs = files(cargoRoot.resolve("wit"), fileTree(cargoRoot.resolve("vendor")) { exclude("i-slint-renderer-skia/**") })
 // Source bindings read the exported crates, their configuration and the generator.
 val bindingCrates = listOf("android", "core", "model", "db", "net", "library", "automix", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "uniffi-bindgen")
 val bindingInputs = fileTree(cargoRoot.resolve("crates")) {

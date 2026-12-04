@@ -65,7 +65,7 @@ The workspace defines these profiles in `Cargo.toml`:
 
 | Profile | Used by | What it is |
 | --- | --- | --- |
-| `dev` | `cargo build`, `cargo test`, `cargo clippy` | No debug info or incremental cache (`sccache` caches workspace crates across worktrees), targeted `-O2`/`-O3` on audio, DSP, codecs, image, crypto, and Slint rendering crates |
+| `dev` | `cargo build`, `cargo test`, `cargo clippy` | No debug info or incremental cache, targeted `-O2`/`-O3` on audio, DSP, codecs, image, crypto, and Slint rendering crates |
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
@@ -133,11 +133,9 @@ These properties change what the Android build makes:
 | `-PrustJniLibs=<dir>` | None | Uses a core already built, one folder per ABI, and skips Cargo |
 | `-PpretendVersion=0.3.9` | None | Builds the app as an older version, to test the updater |
 
-A debug build defaults to the host's emulator ABI and the `release` profile. Release, perf and nightly
-builds default to `arm64-v8a` and the `dist` profile.
+A debug build defaults to the host's emulator ABI and the `android-dev` profile, and leaves `BuildConfig.GIT_SHA` empty so moving `HEAD` does not invalidate Gradle's Kotlin compile or configuration caches. Release, perf and nightly builds default to `arm64-v8a`, the `dist` profile, and the current commit SHA.
 
-Gradle caches the native library and the generated bindings. The binding inputs are the crates in
-`bindingCrates` in `android/core/build.gradle.kts`: add a crate there when it exports an FFI interface.
+Gradle caches the native library and the generated bindings. The native inputs are `nativeCrates` and the binding inputs are `bindingCrates` in `android/core/build.gradle.kts` (checked by nori-testdir's `android_native_crates_cover_all_android_dependencies` test): add a crate there when `nori-android` depends on it or exports its FFI interface.
 
 ### Release APK
 
@@ -220,6 +218,7 @@ and clippy skip it.
 ```sh
 web/build.sh                       # everything into web/dist, then a size table
 web/build.sh --shell               # only the Svelte shell, over the wasm modules already built
+web/build.sh --check               # compile and type-check, wasm-opt at -O0, no precompression (used by CI)
 tools/dev-server.sh                # the local Navidrome, admin/admin
 python3 web/serve.py               # http://localhost:8080, with /rest/ passed to localhost:4533
 ```
@@ -324,10 +323,14 @@ empty, and a workspace build turns on the desktop parts of nori-host that the iP
 ### Worktrees and disk space
 
 Each worktree has its own `target/` and Gradle `build/`, so builds in two worktrees neither overwrite
-each other's binaries nor wait on one Cargo lock. They share these caches:
+each other's binaries nor wait on one Cargo lock.
 
-- sccache keeps compiled dependencies, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). It
-  cannot cache incremental workspace crates or links.
+The worktrees share these caches:
+
+- sccache keeps compiled dependencies, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). Its
+  key holds the directory a crate is built in, so another worktree misses on workspace crates and on
+  every crate that includes code generated in `OUT_DIR`. It never caches tests, binaries, build scripts,
+  proc-macros or links.
 - Gradle's build cache (`~/.gradle/caches`) keeps the native library, the bindings and the Kotlin
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.
@@ -517,11 +520,15 @@ older SDK and look.
 
 ### Caches
 
-The workflows cache Rust dependencies (`Swatinem/rust-cache`, one key per job and platform), Gradle and
-npm. Only master saves caches, and every branch reads them, so branch pushes do not evict them from
-GitHub's 10 GB. The release link (fat LTO) is never cached. `caches.yml` deletes a replaced cache, and a
-branch's caches a day after their last use.
+The workflows cache Rust dependencies and workspace crates (`Swatinem/rust-cache` with
+`cache-workspace-crates: true`, one key per job and platform), Gradle and npm. `tools/ci-mtime.py`
+records tracked file git blob SHAs and mtimes beside each cache so unchanged workspace crates stay
+fresh across checkouts while any changed file rebuilds. Only master (and `candidate/*`) saves caches
+(including `rust-fixtures`, `plugin-fixture`, `dev-music` and `ipod`), and every branch reads them, so
+branch pushes do not evict caches from GitHub's 10 GB. The release link (fat LTO) is never cached.
+`caches.yml` deletes a replaced cache, and a branch's caches a day after their last use.
 
-The test job always builds the whole workspace and runs only the affected crates' tests
-(`tools/affected.py --tests`). A build of only some crates would resolve the dependencies' features
-differently and miss the cache.
+The `rust` job builds and tests every workspace crate except `nori-desktop` and `nori-desktop-ui`,
+which build and test in parallel in the `desktop` job whenever a change reaches `nori-desktop`. Both
+keep their workspace build set fixed so dependency features match the cache master saved, while `rust`
+runs only the affected crates' tests (`tools/affected.py --tests`).

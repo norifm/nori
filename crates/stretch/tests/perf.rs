@@ -1,7 +1,7 @@
 //! Time to stretch a minute of stereo music the way AutoMix drives it (256-frame blocks), the port against
 //! the C++ original. Not a check.
 //!
-//!   cargo test --release -p nori-stretch --test perf -- --ignored --nocapture
+//!   cargo test --release -p nori-stretch --test stretch perf:: -- --ignored --nocapture
 
 use std::time::Instant;
 

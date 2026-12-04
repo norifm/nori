@@ -2,6 +2,7 @@
 //! Cargo runs: Bazel's sandbox does not hold them.
 
 mod agents_map;
+mod android_inputs;
 mod host_peers;
 #[cfg(unix)]
 mod web_compress;

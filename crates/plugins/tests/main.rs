@@ -3,6 +3,7 @@
 mod common;
 
 mod api;
+mod deciders;
 mod devices;
 mod lan;
 mod lyrics;

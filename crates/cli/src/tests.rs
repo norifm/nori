@@ -3662,7 +3662,7 @@ fn the_forms_advanced_settings_hold_every_option() {
     key(&mut a, KeyCode::Tab);
     key(&mut a, KeyCode::Enter);
     assert!(matches!(&a.overlay, Some(Overlay::Cert(d)) if d.error == Some(crate::app::CertWrong::NoFile)));
-    let p12 = format!("{}/../cert/tests/data/client-aes.p12", env!("CARGO_MANIFEST_DIR"));
+    let p12 = format!("{}/../cert/tests/data/client-aes.p12", std::env::var("CARGO_MANIFEST_DIR").unwrap());
     key(&mut a, KeyCode::Tab);
     chars(&mut a, &p12);
     key(&mut a, KeyCode::Tab);

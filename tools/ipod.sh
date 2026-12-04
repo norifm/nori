@@ -52,8 +52,8 @@ step_build() {
   docker run --rm -u "$(id -u):$(id -g)" -v "$root:$root" -v "$cache_mount" -w "$root" \
     -e HOME=/cache/home -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target \
     -e NORI_IOS_CACHE=/cache -e NORI_VERSION="$version" -e NORI_BUILD="$build_no" \
-    -e NORI_SUPPORT_URL -e NORI_STRIPE_KEY \
-    -e CARGO_PROFILE_DIST_LTO -e CARGO_PROFILE_DIST_CODEGEN_UNITS -e CARGO_INCREMENTAL -e NORI_SWIFT_FLAGS \
+    -e NORI_SUPPORT_URL -e NORI_STRIPE_KEY -e RUSTC_WRAPPER \
+    -e CARGO_PROFILE_DIST_LTO -e CARGO_PROFILE_DIST_OPT_LEVEL -e CARGO_PROFILE_DIST_CODEGEN_UNITS -e CARGO_PROFILE_DIST_STRIP -e CARGO_INCREMENTAL -e NORI_SWIFT_FLAGS \
     nori-ios-build tools/ios-build/build.sh
 }
 

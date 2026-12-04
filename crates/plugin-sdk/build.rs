@@ -9,8 +9,10 @@ use std::path::Path;
 use wit_parser::{Function, Resolve, Type, TypeDefKind, TypeOwner, WorldItem};
 
 fn main() {
-    let wit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wit");
-    println!("cargo:rerun-if-changed={}", wit.display());
+    // Read at run time and watched relative to the package, so neither the script nor its fingerprint holds
+    // a checkout's path.
+    let wit = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../wit");
+    println!("cargo:rerun-if-changed=../../wit");
     let mut resolve = Resolve::default();
     let (package, _) = resolve.push_dir(&wit).expect("wit/ parses");
     let world = resolve.select_world(&[package], Some("plugin")).expect("the plugin world");

@@ -271,7 +271,7 @@ fn playhead_and_fade_tick() {
 #[test]
 fn mp3_decoding() {
     use crate::decode::{Codec, Decoder};
-    let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tone440.mp3")).unwrap();
+    let file = std::fs::read(format!("{}/testdata/tone440.mp3", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap();
     let frames = crate::sim::mp3_frames(&file);
     let mut d = Decoder::new(Codec::Mp3, 44_100, 2, None, true).unwrap();
     for f in &frames[..4] {
@@ -288,7 +288,7 @@ fn mp3_decoding() {
 #[test]
 fn opus_decoding() {
     use crate::decode::{Codec, Decoder};
-    let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tone440.opus")).unwrap();
+    let file = std::fs::read(format!("{}/testdata/tone440.opus", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap();
     let (setup, packets) = crate::sim::ogg_opus(&file);
     let mut d = Decoder::new(Codec::Opus, 48_000, 2, Some(&setup), false).unwrap();
     for p in &packets[..4] {

@@ -1,5 +1,9 @@
 name: Web toolchain
 description: What web/build.sh needs - the wasm target, wasm-bindgen-cli at Cargo.lock's version, binaryen, brotli, a wasm32 clang and node.
+inputs:
+  optimize:
+    description: Install binaryen (wasm-opt) and brotli for shipping builds
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -10,16 +14,19 @@ runs:
         cache-dependency-path: web/package-lock.json
     - uses: ./.github/actions/apt
       with:
-        packages: clang llvm brotli
+        packages: ${{ inputs.optimize == 'true' && 'clang llvm brotli' || 'clang llvm' }}
     - shell: bash
       env:
         BINARYEN: version_133
+        OPTIMIZE: ${{ inputs.optimize }}
       run: |
         echo "CC_wasm32_unknown_unknown=clang" >> "$GITHUB_ENV"
         echo "AR_wasm32_unknown_unknown=llvm-ar" >> "$GITHUB_ENV"
         rustup target add wasm32-unknown-unknown
-        curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
-        echo "$RUNNER_TEMP/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
+        if [ "$OPTIMIZE" = "true" ]; then
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
+        fi
         version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
         if ! wasm-bindgen --version 2>/dev/null | grep -qF " $version"; then
           url="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz"

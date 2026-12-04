@@ -3,7 +3,7 @@
 use nori_covers::{header, Alpha, Decoder, Format, Target};
 
 fn file(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/testdata/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    std::fs::read(format!("{}/testdata/{name}", std::env::var("CARGO_MANIFEST_DIR").unwrap())).unwrap()
 }
 
 fn decode(name: &str, w: usize, h: usize, alpha: Alpha) -> Vec<u8> {
