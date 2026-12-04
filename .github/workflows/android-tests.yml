@@ -28,8 +28,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-debug
+          cache-workspace-crates: true
+          cache-directories: ~/.cache/nori-ci-mtimes
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
+      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
       - run: tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64
+      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
       - run: sudo chmod a+rw /dev/kvm
       # The songs are the seed script's and this ffmpeg build's.
       - id: ffmpeg

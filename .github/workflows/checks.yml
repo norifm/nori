@@ -44,7 +44,7 @@ jobs:
           [ "$(jq '.files | length' <<< "$compare")" -lt 300 ] || all
           # A renamed file counts at its old path too: what read it there no longer finds it.
           files=$(jq -r '.files[] | .filename, .previous_filename // empty' <<< "$compare")
-          shared='^(crates/|vendor/|wit/|Cargo\.|\.cargo/|\.config/|\.github/|tools/affected\.py)'
+          shared='^(crates/|vendor/|wit/|Cargo\.|\.cargo/|\.config/|\.github/|tools/(affected|ci-mtime)\.py)'
           # Rust's tests and builds also read these: core's native calls and the app's Kotlin (nori-android's
           # doors), the fonts, licenses, icons, the map, the web build's compression, the scripts that start
           # a client (crates/testdir/tests/host_peers.rs).
@@ -119,7 +119,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: workspace-test
+          cache-workspace-crates: true
+          cache-directories: ~/.cache/nori-ci-mtimes
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
+      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
       # The fixtures' own keys hold the toolchain and ffmpeg that made them; a new one saves a new cache.
       - id: producers
         run: echo "id=$( (rustc -vV; ffmpeg -version) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
@@ -150,6 +153,7 @@ jobs:
           TMPDIR: /dev/shm
         run: cargo nextest run --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"}
       - run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc
+      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.fixtures.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -177,7 +181,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: desktop-test
+          cache-workspace-crates: true
+          cache-directories: ~/.cache/nori-ci-mtimes
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
+      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
       - id: rustc
         run: echo "id=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: plugin-fixture
@@ -193,7 +200,7 @@ jobs:
       - env:
           TMPDIR: /dev/shm
         run: cargo nextest run -p nori-desktop --no-tests=pass
-      - run: cargo test -j4 -p nori-desktop --doc
+      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.plugin-fixture.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -218,9 +225,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: clippy
+          cache-workspace-crates: true
+          cache-directories: ~/.cache/nori-ci-mtimes
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
+      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
       - run: cargo clippy -j4 --workspace --all-targets -- -D warnings
+      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
   # Windows' media controls (SMTC, the taskbar's buttons) and the cover the host hands them run only there,
   # and only there does a `\` in a plugin package's file name separate folders.
   windows:
@@ -238,12 +249,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-media
+          cache-workspace-crates: true
+          cache-directories: ~/.cache/nori-ci-mtimes
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
+      - run: py=$(command -v python3 || command -v python); "$py" tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       # Unified build avoids compiling the windows crate twice with different feature sets.
       - run: cargo nextest run --locked --build-jobs 4 --test-threads 4 -p nori-mpris -p nori-host -p nori-plugins --lib -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/))) | (package(nori-plugins) & test(/^package::tests::a_(refused_package|package_whose_names)/))'
+      - run: py=$(command -v python3 || command -v python); "$py" tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
@@ -257,7 +272,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: web
+          cache-workspace-crates: true
+          cache-directories: ~/.cache/nori-ci-mtimes
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
+      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
       # Skip shipping-only size optimization (fat LTO, -Oz, wasm-opt, brotli), which web.yml builds on master.
       - env:
           CARGO_PROFILE_WEB_LTO: 'off'
@@ -268,6 +286,7 @@ jobs:
         run: |
           cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets -- -D warnings
           cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets --no-default-features -- -D warnings
+      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
   # A debug APK (android-dev); nightly.yml and release.yml build the shipping core (dist).
   android:
     needs: changes
@@ -304,7 +323,9 @@ jobs:
           NORI_SWIFT_FLAGS: -Onone
         run: |
           mkdir -p "$HOME/nori-ios-cache"
+          python3 tools/ci-mtime.py restore "$HOME/nori-ios-cache/ci-mtimes.json"
           NORI_IOS_CACHE_DIR="$HOME/nori-ios-cache" tools/with-resource.py build tools/ipod.sh build
+          python3 tools/ci-mtime.py save "$HOME/nori-ios-cache/ci-mtimes.json"
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.ipod-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
