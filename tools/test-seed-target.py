@@ -106,6 +106,53 @@ class Seed(unittest.TestCase):
         self.run_in(self.worktree, sys.executable, SEED)
         self.assertEqual(sorted(target.rglob("*")), before)
 
+    def test_a_worktree_with_a_release_build_is_left_alone(self):
+        lib = self.worktree / "app/src/lib.rs"
+        original = lib.read_text()
+        lib.write_text(original + '\n#[test]\nfn deleted_after_build() { panic!("stale release test ran"); }\n')
+        self.run_in(self.worktree, "cargo", "test", "--release", "--no-run", "--offline", "-p", "app")
+        lib.write_text(original)
+        self.run_in(self.worktree, sys.executable, SEED)
+        self.assertFalse((self.worktree / "target/debug").exists())
+        self.run_in(self.worktree, "cargo", "test", "--release", "--offline", "-p", "app")
+
+    def test_concurrent_seeders_do_not_race(self):
+        procs = [
+            subprocess.Popen([sys.executable, SEED], cwd=self.worktree, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for _ in range(4)
+        ]
+        results = [(p.communicate()[1], p.returncode) for p in procs]
+        for err, rc in results:
+            self.assertEqual(rc, 0, f"concurrent seeder failed:\n{err}")
+        compiled, printed = self.build()
+        self.assertEqual(compiled, ["read"])
+        self.assertIn("first", printed)
+
+    def test_a_build_script_exporting_out_dir_rebuilds(self):
+        (self.donor / "gen/build.rs").write_text(
+            'fn main() {\n'
+            '    let out = std::env::var("OUT_DIR").unwrap();\n'
+            '    std::fs::write(format!("{out}/gen.rs"), "pub fn generated() -> u32 { 41 }").unwrap();\n'
+            '    println!("cargo:rustc-env=GEN_OUT={out}");\n'
+            '}\n'
+        )
+        (self.donor / "gen/tests").mkdir(exist_ok=True)
+        (self.donor / "gen/tests/out_dir.rs").write_text(
+            '#[test]\nfn out_dir_belongs_to_this_worktree() {\n'
+            '    println!("OUT={}", env!("GEN_OUT"));\n'
+            '}\n'
+        )
+        self.run_in(self.donor, "git", "add", "-A")
+        self.run_in(self.donor, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "out_dir")
+        self.run_in(self.donor, "cargo", "test", "--no-run", "--offline")
+        wt = Path(self.dir.name) / "out-dir-wt"
+        self.run_in(self.donor, "git", "worktree", "add", "-q", str(wt))
+        (wt / "Cargo.lock").write_bytes((self.donor / "Cargo.lock").read_bytes())
+        self.run_in(wt, sys.executable, SEED)
+        out = self.run_in(wt, "cargo", "test", "--offline", "--test", "out_dir", "--", "--nocapture").stdout
+        self.assertIn(f"OUT={wt.resolve()}", out)
+        self.assertNotIn(str(self.donor.resolve()), out)
+
 
 class SeedNewLayout(Seed):
     env = ENV | NEW_LAYOUT
