@@ -508,13 +508,9 @@ impl Limiter {
             *want = self.curve(*env);
         } else if *hold > 0 {
             *hold -= 1;
-        } else if *env > self.knee_start {
+        } else {
             *env *= self.decay;
             *want = self.curve(*env);
-        } else {
-            // Below the knee any smaller envelope keeps want == 1.0 until a peak above the knee arrives.
-            *env = 0.0;
-            *want = 1.0;
         }
         let want = *want;
         // At rest (the usual case) the gain stays 1 without its update.
@@ -560,22 +556,36 @@ impl Limiter {
     fn block2(&mut self, pairs: &mut [[f64; 2]]) {
         let mut delay = core::mem::take(&mut self.delay);
         let (mut pos, mut env, mut hold, mut want, mut gain, mut meter) = (self.pos, self.env, self.hold, self.want, self.gain, self.meter);
-        let frames = self.frames;
-        let knee_start = self.knee_start;
+        let (frames, knee_start, decay) = (self.frames, self.knee_start, self.decay);
         let slots = delay.as_chunks_mut::<2>().0;
         let mut at = 0;
         while at < pairs.len() {
             let run = (frames - pos).min(pairs.len() - at);
             let p_run = &mut pairs[at..at + run];
             let s_run = &mut slots[pos..pos + run];
-            // Below the knee at rest, the limiter is a bit-exact delay swap.
-            let quiet = env <= knee_start
-                && gain == 1.0
-                && p_run.iter().all(|&[l, r]| l.abs() <= knee_start && r.abs() <= knee_start)
-                && s_run.iter().all(|&[l, r]| l.abs() <= knee_start && r.abs() <= knee_start);
+            // Below the knee at rest the limiter only delays: the gain stays 1 and the envelope follows the
+            // peaks as in `follow`, so a lower threshold later still finds them.
+            let below = |&[l, r]: &[f64; 2]| l.abs() <= knee_start && r.abs() <= knee_start;
+            let quiet = gain == 1.0 && env <= knee_start && s_run.iter().all(below) && {
+                let (mut e, mut h) = (env, hold);
+                let calm = p_run.iter().all(|p| {
+                    let peak = p[0].abs().max(p[1].abs());
+                    if peak >= e {
+                        (e, h) = (peak, frames);
+                    } else if h > 0 {
+                        h -= 1;
+                    } else {
+                        e *= decay;
+                    }
+                    below(p)
+                });
+                if calm {
+                    (env, hold) = (e, h);
+                }
+                calm
+            };
             if quiet {
                 p_run.swap_with_slice(s_run);
-                (env, hold, want) = (0.0, 0, 1.0);
             } else {
                 for (p, slot) in p_run.iter_mut().zip(s_run.iter_mut()) {
                     self.follow(p[0].abs().max(p[1].abs()), &mut env, &mut hold, &mut want, &mut gain);
@@ -1594,6 +1604,37 @@ mod tests {
             l.frame(&mut [0.4]);
         }
         assert!(l.hold > 0 && l.gain < 0.3, "the held 0.5 peak heads for the -20 dB ceiling (0.2): {}", l.gain);
+    }
+
+    /// A peak under the old knee still counts once the threshold drops below it: the follower kept it, so
+    /// the delayed samples that come out next are already pulled down. Stereo with the peak last in a
+    /// buffer that ends at the delay line's wrap, and split one frame before it; mono with the threshold
+    /// lowered after the hold, while the envelope is still releasing.
+    #[test]
+    fn limiter_keeps_a_quiet_peak_across_a_lower_threshold() {
+        let (quiet, peak) = (0.005f32, 0.5f32);
+        for (channels, before, splits) in [(2, 0, &[240][..]), (2, 0, &[239, 1]), (1, 300, &[1, 300])] {
+            let mut eq = Equalizer::new(48000, channels);
+            eq.configure(&[], 0.0, 0.0);
+            eq.configure_output(0.0, false, 0.0, 100.0, 5.0);
+            // Stereo: quiet, the peak last. Mono: the peak, then quiet past the hold.
+            let frames: Vec<f32> = if before == 0 { (0..240).map(|i| if i == 239 { peak } else { quiet }).collect() } else { (0..=before).map(|i| if i == 0 { peak } else { quiet }).collect() };
+            let x: Vec<f32> = frames.iter().flat_map(|&v| vec![v; channels]).collect();
+            let mut at = 0;
+            for &n in splits {
+                let mut y = vec![0f32; n * channels];
+                eq.process_f32(&x[at..at + n * channels], &mut y);
+                at += n * channels;
+            }
+            assert_eq!(eq.gain_reduction_db(), 0.0, "{channels} channels: under the knee");
+            eq.configure_output(0.0, false, -40.0, 100.0, 5.0);
+            let next = vec![if before == 0 { 0.0 } else { quiet }; 240 * channels];
+            let mut y = vec![0f32; next.len()];
+            eq.process_f32(&next, &mut y);
+            // The first delayed sample is a quiet one, its gain already heading for the 0.01 ceiling's 0.02.
+            assert!(y[0] < quiet * 0.99 && y[0] > quiet * 0.9, "{channels} channels, splits {splits:?}: {}", y[0]);
+            assert!(eq.gain_reduction_db() > 20.0, "{channels} channels, splits {splits:?}: meter {}", eq.gain_reduction_db());
+        }
     }
 
     /// Regression: unscaled 16-bit input made the limiter cut 91 dB.
