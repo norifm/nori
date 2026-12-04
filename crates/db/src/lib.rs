@@ -1085,16 +1085,8 @@ mod tests {
         let before = c.total_changes();
         sync(&mut c, &[song.clone(), bare.clone()]);
         assert_eq!(c.total_changes() - before, 0, "nothing written again");
-        // Changing a non-FTS column writes only the items row, not FTS.
-        let mut played = bare.clone();
-        played.play_count = 7;
-        sync(&mut c, &[song.clone(), played.clone()]);
-        assert_eq!(c.total_changes() - before, 1, "only items row updated when FTS text is unchanged");
-        assert_eq!(search(&c, "angel", 5).unwrap().songs[0].play_count, 7);
-        // Changing an FTS + sorted column updates items, its sort key, and FTS.
-        let before_title = c.total_changes();
-        sync(&mut c, &[song, Song { title: "Angels".into(), ..played }]);
-        assert!(c.total_changes() > before_title + 1, "both items and FTS updated when title changes");
+        sync(&mut c, &[song, Song { title: "Angels".into(), ..bare }]);
+        assert!(c.total_changes() > before, "a changed song is written");
         assert_eq!(search(&c, "angels", 5).unwrap().songs.len(), 1);
         let key: Vec<u8> = c.query_row("SELECT title_key FROM items WHERE id='s2'", [], |r| r.get(0)).unwrap();
         assert_eq!(key, natural_key("Angels"));
@@ -1131,6 +1123,24 @@ mod tests {
         with_dup.push(Song { id: "s0".into(), title: "Duplicate Winner".into(), ..Song::default() }.dressed());
         index(&mut c, &[], &[], &with_dup).unwrap();
         assert_eq!(search(&c, "Duplicate Winner", 5).unwrap().songs[0].id, "s0");
+    }
+
+    /// A row written again for any change is whole again: its search text and sort keys come back though
+    /// only the play count changed, in a small sync and in a large one, and the row keeps its rowid.
+    #[test]
+    fn a_rewritten_row_gets_its_search_text_and_keys_back() {
+        for count in [2, 80] {
+            let mut c = open("", "s").unwrap();
+            let mut songs: Vec<Song> = (0..count).map(|i| Song { id: format!("s{i}"), title: format!("Track {}", [2, 10][i % 2] + 100 * (i / 2)), ..Song::default() }.dressed()).collect();
+            let rows = index(&mut c, &[], &[], &songs).unwrap();
+            c.execute("DELETE FROM fts WHERE rowid=?1", [rows[0]]).unwrap();
+            c.execute("UPDATE items SET title_key=x'FF' WHERE rowid=?1", [rows[0]]).unwrap();
+            songs[0].play_count = 3;
+            assert_eq!(index(&mut c, &[], &[], &songs).unwrap(), rows, "{count} songs");
+            assert!(search(&c, "track 2", 100).unwrap().songs.iter().any(|s| s.id == "s0" && s.play_count == 3), "{count} songs: found again");
+            let order: Vec<String> = c.prepare("SELECT id FROM items WHERE kind=2 AND id IN ('s0', 's1') ORDER BY title_key").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            assert_eq!(order, ["s0", "s1"], "{count} songs: Track 2 before Track 10");
+        }
     }
 
     /// Steps of SQLite's virtual machine `index` takes for `songs`.

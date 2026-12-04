@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use nori_model::{Album, Artist, ArtistRef, ExplicitStatus, ItemKey, Keyed, ReplayGain, Song};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
-use rusqlite::{Connection, OptionalExtension, Row, ToSql};
+use rusqlite::{Connection, OptionalExtension, Row, Statement, ToSql};
 
 use crate::ItemKind;
 
@@ -346,8 +346,6 @@ pub trait Item {
     const SORTED: &'static [&'static str];
     /// Indices of [`Item::SORTED`] in [`Item::COLUMNS`].
     const SORTED_IDX: &'static [usize];
-    /// Bitmask of [`Item::COLUMNS`] indices that feed the FTS text.
-    const FTS_MASK: u64;
     fn id(&self) -> &str;
     fn write_text(&self, out: &mut String);
     fn columns<'a>(&'a self, scratch: &'a mut ColScratch, out: &mut [RefVal<'a>; MAX_COLS]) -> usize;
@@ -375,7 +373,6 @@ impl Item for Song {
     ];
     const SORTED: &'static [&'static str] = &["title", "album", "artist"];
     const SORTED_IDX: &'static [usize] = &[0, 1, 2];
-    const FTS_MASK: u64 = (1 << 0) | (1 << 1) | (1 << 2);
 
     fn id(&self) -> &str {
         &self.id
@@ -443,7 +440,6 @@ impl Item for Album {
     ];
     const SORTED: &'static [&'static str] = &["name", "artist"];
     const SORTED_IDX: &'static [usize] = &[0, 1];
-    const FTS_MASK: u64 = (1 << 0) | (1 << 1);
 
     fn id(&self) -> &str {
         &self.id
@@ -485,7 +481,6 @@ impl Item for Artist {
     const COLUMNS: &'static [&'static str] = &["name", "cover_art", "artist_image_url", "album_count", "starred", "is_external"];
     const SORTED: &'static [&'static str] = &["name"];
     const SORTED_IDX: &'static [usize] = &[0];
-    const FTS_MASK: u64 = 1 << 0;
 
     fn id(&self) -> &str {
         &self.id
@@ -507,43 +502,27 @@ impl Item for Artist {
     }
 }
 
-/// Builds an `UPDATE` statement touching only the columns whose bits are set in `mask` (plus the
-/// `<col>_key` of any changed sorted column) so SQLite rewrites only the affected indexes.
-fn update_sql<T: Item>(mask: u64) -> String {
-    let mut sql = String::from("UPDATE items SET ");
-    let mut param = 2usize;
-    for (k, col) in T::COLUMNS.iter().enumerate() {
-        if (mask & (1u64 << k)) != 0 {
-            if param > 2 {
-                sql.push_str(", ");
-            }
-            sql.push_str(col);
-            sql.push_str("=?");
-            sql.push_str(&param.to_string());
-            param += 1;
-        }
-    }
-    for (&idx, &col) in T::SORTED_IDX.iter().zip(T::SORTED) {
-        if (mask & (1u64 << idx)) != 0 {
-            sql.push_str(", ");
-            sql.push_str(col);
-            sql.push_str("_key=?");
-            sql.push_str(&param.to_string());
-            param += 1;
-        }
-    }
-    sql.push_str(" WHERE rowid=?1");
-    sql
+/// Whether the row read, from its column `first` on, holds `cols`.
+fn holds(r: &Row, cols: &[RefVal<'_>], first: usize) -> bool {
+    cols.iter().enumerate().all(|(k, &val)| r.get_ref(first + k).is_ok_and(|v| val.matches(v)))
 }
 
-fn diff_row(r: &Row, cols: &[RefVal<'_>], first_col: usize) -> u64 {
-    let mut changed = 0u64;
+/// Binds `cols` from parameter `first` on, then the natural keys of the sorted ones.
+fn bind_row<T: Item>(stmt: &mut Statement<'_>, first: usize, cols: &[RefVal<'_>], keys: &mut [Vec<u8>; 3]) -> rusqlite::Result<()> {
     for (k, &val) in cols.iter().enumerate() {
-        if !r.get_ref(first_col + k).is_ok_and(|v| val.matches(v)) {
-            changed |= 1u64 << k;
+        stmt.raw_bind_parameter(first + k, val)?;
+    }
+    for (slot, (&at, key)) in T::SORTED_IDX.iter().zip(keys).enumerate() {
+        let param = first + cols.len() + slot;
+        match cols[at] {
+            RefVal::Text(t) => {
+                crate::natural_key_into(t, key);
+                stmt.raw_bind_parameter(param, key.as_slice())?;
+            }
+            _ => stmt.raw_bind_parameter(param, RefVal::Null)?,
         }
     }
-    changed
+    Ok(())
 }
 
 /// Stores every kept item of one kind in one batch, reusing prepared statements and scratch buffers. Each
@@ -555,19 +534,19 @@ pub(crate) fn upsert_all<'a, T: Item + 'a>(c: &Connection, items: impl IntoItera
         return Ok(());
     }
 
-    let col_list = T::COLUMNS.join(", ");
     let written: Vec<String> = T::COLUMNS.iter().map(|c| c.to_string()).chain(T::SORTED.iter().map(|c| format!("{c}_key"))).collect();
     let marks = (0..written.len()).map(|k| format!("?{}", k + 3)).collect::<Vec<_>>().join(", ");
-    let insert_sql = format!("INSERT INTO items(server, kind, id, {}) VALUES(sid(), ?1, ?2, {marks})", written.join(", "));
+    let sets = written.iter().enumerate().map(|(k, c)| format!("{c}=?{}", k + 2)).collect::<Vec<_>>().join(", ");
 
     // With none of this kind yet, only an id met earlier in the batch can be there.
     let has_existing: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE server=sid() AND kind=?1)", [T::KIND], |r| r.get(0))?;
     let mut seen: HashSet<&'a str> = HashSet::new();
-    let mut find = c.prepare(&format!("SELECT rowid, {col_list} FROM items WHERE server=sid() AND kind=?1 AND id=?2"))?;
-    let mut insert = c.prepare(&insert_sql)?;
+    let mut find = c.prepare(&format!("SELECT rowid, {} FROM items WHERE server=sid() AND kind=?1 AND id=?2", T::COLUMNS.join(", ")))?;
+    let mut update = c.prepare(&format!("UPDATE items SET {sets} WHERE rowid=?1"))?;
+    let mut insert = c.prepare(&format!("INSERT INTO items(server, kind, id, {}) VALUES(sid(), ?1, ?2, {marks})", written.join(", ")))?;
     let mut fts_insert = c.prepare("INSERT INTO fts(rowid, text) VALUES(?1, ?2)")?;
     let mut fts_replace = c.prepare("INSERT OR REPLACE INTO fts(rowid, text) VALUES(?1, ?2)")?;
-    let mut updates: Vec<(u64, rusqlite::Statement<'_>)> = Vec::new();
+    let mut fts_find = c.prepare("SELECT text FROM fts WHERE rowid=?1")?;
 
     for item in kept {
         let id = item.id();
@@ -576,75 +555,36 @@ pub(crate) fn upsert_all<'a, T: Item + 'a>(c: &Connection, items: impl IntoItera
         let cols = &cols[..n];
 
         let old = if has_existing || !seen.insert(id) {
-            find.query_row(rusqlite::params![T::KIND, id], |r| Ok((r.get::<_, i64>(0)?, diff_row(r, cols, 1)))).optional()?
+            find.query_row(rusqlite::params![T::KIND, id], |r| Ok((r.get::<_, i64>(0)?, holds(r, cols, 1)))).optional()?
         } else {
             None
         };
-
-        match old {
-            Some((rowid, 0)) => {
-                rows.push(rowid);
-            }
-            Some((rowid, changed)) => {
-                let pos = match updates.iter().position(|(m, _)| *m == changed) {
-                    Some(i) => i,
-                    None => {
-                        let stmt = c.prepare(&update_sql::<T>(changed))?;
-                        updates.push((changed, stmt));
-                        updates.len() - 1
-                    }
-                };
-                let stmt = &mut updates[pos].1;
-                stmt.raw_bind_parameter(1, rowid)?;
-                let mut param = 2usize;
-                for (k, &val) in cols.iter().enumerate() {
-                    if (changed & (1u64 << k)) != 0 {
-                        stmt.raw_bind_parameter(param, val)?;
-                        param += 1;
-                    }
-                }
-                for (slot, &sidx) in T::SORTED_IDX.iter().enumerate() {
-                    if (changed & (1u64 << sidx)) != 0 {
-                        match cols[sidx] {
-                            RefVal::Text(t) => {
-                                crate::natural_key_into(t, &mut scratch.keys[slot]);
-                                stmt.raw_bind_parameter(param, scratch.keys[slot].as_slice())?;
-                            }
-                            _ => stmt.raw_bind_parameter(param, RefVal::Null)?,
-                        }
-                        param += 1;
-                    }
-                }
-                stmt.raw_execute()?;
-                if (changed & T::FTS_MASK) != 0 {
-                    item.write_text(&mut scratch.fts);
+        let rowid = match old {
+            Some((rowid, true)) => rowid,
+            // A changed row is written whole with its sort keys; its search text unless it holds it.
+            Some((rowid, false)) => {
+                update.raw_bind_parameter(1, rowid)?;
+                bind_row::<T>(&mut update, 2, cols, &mut scratch.keys)?;
+                update.raw_execute()?;
+                item.write_text(&mut scratch.fts);
+                let held = fts_find.query_row([rowid], |r| Ok(r.get_ref(0)?.as_bytes().is_ok_and(|t| t == scratch.fts.as_bytes()))).optional()?;
+                if held != Some(true) {
                     fts_replace.execute(rusqlite::params![rowid, scratch.fts.as_str()])?;
                 }
-                rows.push(rowid);
+                rowid
             }
             None => {
                 insert.raw_bind_parameter(1, T::KIND)?;
                 insert.raw_bind_parameter(2, id)?;
-                for (k, &val) in cols.iter().enumerate() {
-                    insert.raw_bind_parameter(k + 3, val)?;
-                }
-                for (slot, &sidx) in T::SORTED_IDX.iter().enumerate() {
-                    let param = n + 3 + slot;
-                    match cols[sidx] {
-                        RefVal::Text(t) => {
-                            crate::natural_key_into(t, &mut scratch.keys[slot]);
-                            insert.raw_bind_parameter(param, scratch.keys[slot].as_slice())?;
-                        }
-                        _ => insert.raw_bind_parameter(param, RefVal::Null)?,
-                    }
-                }
+                bind_row::<T>(&mut insert, 3, cols, &mut scratch.keys)?;
                 insert.raw_execute()?;
                 let rowid = c.last_insert_rowid();
                 item.write_text(&mut scratch.fts);
                 fts_insert.execute(rusqlite::params![rowid, scratch.fts.as_str()])?;
-                rows.push(rowid);
+                rowid
             }
-        }
+        };
+        rows.push(rowid);
     }
     Ok(())
 }
