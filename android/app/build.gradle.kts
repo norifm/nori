@@ -26,15 +26,11 @@ android {
             versionCode = major * 1000000 + minor * 10000 + patch * 100 + beta
         }
         ndk { abiFilters += (project.findProperty("rustTargets") as String? ?: "arm64-v8a,x86_64").split(",") }
-        // What About can say about this build beyond a version number: the commit it was cut from, and
-        // the versions of what it is built on - the Rust crates read from Cargo.lock, the Android ones
-        // from the version catalog - so they cannot drift from what was actually linked.
-        val gitSha = providers.exec {
-            workingDir = rootProject.projectDir
-            commandLine("git", "rev-parse", "--short=10", "HEAD")
-            isIgnoreExitValue = true
-        }.standardOutput.asText.map { it.trim() }.getOrElse("")
-        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        // What About can say about this build beyond a version number: the commit it was cut from (shipping
+        // builds only; debug keeps "" so moving HEAD does not invalidate :app:compileDebugKotlin or Gradle's
+        // configuration cache), and the versions of what it is built on - the Rust crates read from Cargo.lock,
+        // the Android ones from the version catalog - so they cannot drift from what was actually linked.
+        buildConfigField("String", "GIT_SHA", "\"\"")
         val lock = rootProject.file("Cargo.lock").takeIf { it.exists() }?.readText().orEmpty()
         fun locked(crate: String): String =
             Regex("name = \"" + Regex.escape(crate) + "\"\nversion = \"([^\"]+)\"").find(lock)?.groupValues?.get(1) ?: ""
@@ -67,8 +63,19 @@ android {
         }
     }
 
+    val needsGitSha = gradle.startParameter.taskNames.isEmpty() ||
+        gradle.startParameter.taskNames.any { !it.contains("Debug", ignoreCase = true) }
+    val releaseGitSha = if (needsGitSha) {
+        providers.exec {
+            workingDir = rootProject.projectDir
+            commandLine("git", "rev-parse", "--short=10", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim() }.getOrElse("")
+    } else ""
+
     buildTypes {
         release {
+            buildConfigField("String", "GIT_SHA", "\"$releaseGitSha\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
