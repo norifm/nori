@@ -350,12 +350,6 @@ pub trait Item {
     fn write_text(&self, out: &mut String);
     fn columns<'a>(&'a self, scratch: &'a mut ColScratch, out: &mut [RefVal<'a>; MAX_COLS]) -> usize;
 
-    fn text(&self) -> String {
-        let mut s = String::new();
-        self.write_text(&mut s);
-        s
-    }
-
     fn values(&self) -> Vec<Value> {
         let mut scratch = ColScratch::default();
         let mut cols = [RefVal::Null; MAX_COLS];

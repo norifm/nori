@@ -305,53 +305,16 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// `text`'s key in natural order: keys compare byte by byte as their texts do, so an index on them orders
 /// without calling back into Rust.
 pub fn natural_key(text: &str) -> Vec<u8> {
-    let mut key = Vec::with_capacity(text.len() + 2);
+    let mut key = Vec::new();
     natural_key_into(text, &mut key);
     key
 }
 
-/// Writes [`natural_key`]'s bytes into `out` (reusing its allocation).
+/// [`natural_key`] written into `out`, reusing its allocation.
 pub(crate) fn natural_key_into(text: &str, out: &mut Vec<u8>) {
     out.clear();
     out.reserve(text.len() + 2);
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b < 0x80 {
-            if b.is_ascii_digit() {
-                let start = i;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                let mut nz = start;
-                while nz < i && bytes[nz] == b'0' {
-                    nz += 1;
-                }
-                let digits = &bytes[nz..i];
-                out.push(b'0');
-                // One byte up to 254 digits; past that 255 and four more, which still sorts after.
-                match u8::try_from(digits.len()).ok().filter(|&n| n < u8::MAX) {
-                    Some(n) => out.push(n),
-                    None => {
-                        out.push(u8::MAX);
-                        out.extend_from_slice(&u32::try_from(digits.len()).unwrap_or(u32::MAX).to_be_bytes());
-                    }
-                }
-                out.extend_from_slice(digits);
-            } else {
-                out.push(b.to_ascii_lowercase());
-                i += 1;
-            }
-        } else {
-            let c = text[i..].chars().next().expect("valid utf-8 boundary");
-            let mut buf = [0u8; 4];
-            for l in c.to_lowercase() {
-                out.extend_from_slice(l.encode_utf8(&mut buf).as_bytes());
-            }
-            i += c.len_utf8();
-        }
-    }
+    out.extend(key_bytes(text));
 }
 
 /// The bytes of `text`'s natural key: each character lowercased in UTF-8 (whose bytes keep code point
