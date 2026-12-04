@@ -42,6 +42,8 @@ ANDROID_XMLS = [
 ]
 
 RUST_TR_RE = re.compile(r'\btr\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
+# The terminal's key help: `b!(Scope, "label", action, "help", [...])` in keys.rs, shown through `tr(b.help)`.
+CLI_KEY_HELP_RE = re.compile(r'\bb!\(\s*\w+\s*,\s*"(?:[^"\\]|\\.)*"\s*,[^"]*?,\s*"((?:[^"\\]|\\.)+)"')
 # `L10n.t("…")`, and `L10n.f("…", value)` for a sentence around one value.
 SLINT_TR_RE = re.compile(r'\bL10n\.[tf]\(\s*"((?:[^"\\]|\\.)*)"\s*[,)]')
 WEB_T_RE = re.compile(r'\btf?\(\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\))')
@@ -172,6 +174,21 @@ def cli_sources() -> list[Path]:
     return sorted((ROOT / "crates/cli/src").glob("*.rs"))
 
 
+def cli_words() -> set[str]:
+    """The terminal's words: `tr("…")` calls, plus the tables it passes to `tr` by name."""
+    words = scan_code_keys(cli_sources(), RUST_TR_RE) | scan_code_keys(cli_sources(), CLI_KEY_HELP_RE)
+    # Footer hints: `const NAME: Hints = &[("key", "word"), ...];`, the word shown through `tr`.
+    text = (ROOT / "crates/cli/src/text.rs").read_text(encoding="utf-8")
+    for table in re.finditer(r":\s*Hints\s*=\s*&\[(.*?)\];", text, re.S):
+        for m in re.finditer(r'\(\s*"(?:[^"\\]|\\.)*"\s*,\s*"((?:[^"\\]|\\.)+)"\s*\)', table.group(1)):
+            words.add(unescape_code_literal(m.group(1)))
+    # The key help's section names: `Scope::Global => "Everywhere"`.
+    keys = (ROOT / "crates/cli/src/keys.rs").read_text(encoding="utf-8")
+    for m in re.finditer(r'\bScope::\w+\s*=>\s*"((?:[^"\\]|\\.)+)"', keys):
+        words.add(unescape_code_literal(m.group(1)))
+    return words
+
+
 def web_sources() -> list[Path]:
     return [ROOT / "web/src/words.ts"] + sorted((ROOT / "web/src").rglob("*.svelte"))
 
@@ -239,7 +256,7 @@ def cmd_extract() -> int:
         strings.setdefault(s, s)
     for s in scan_code_keys(desktop_slint_sources(), SLINT_TR_RE):
         strings.setdefault(s, s)
-    for s in scan_code_keys(cli_sources(), RUST_TR_RE):
+    for s in cli_words():
         strings.setdefault(s, s)
     for s in web_word_literals():
         strings.setdefault(s, s)
@@ -540,7 +557,7 @@ def client_words() -> dict[str, set[str]]:
     return {
         "Android": set(android),
         "desktop": scan_code_keys(desktop_sources(), RUST_TR_RE) | scan_code_keys(desktop_slint_sources(), SLINT_TR_RE),
-        "terminal": scan_code_keys(cli_sources(), RUST_TR_RE),
+        "terminal": cli_words(),
         "web": web_word_literals(),
         "iPod": scan_code_keys(ios_sources(), SWIFT_L_RE),
     }
