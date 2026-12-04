@@ -98,19 +98,17 @@ impl Axis {
             };
             // Near the line's end the taps start earlier, the extra leading taps weighing zero.
             let shift = (first + taps).saturating_sub(n);
-            // To fixed point; the rounding error goes to the largest weight so they sum to ONE.
+            // To fixed point: each weight is the step between rounded running sums, so none is negative and
+            // they add up to ONE however many taps there are.
             let total: f64 = w[..count].iter().sum();
             let out = &mut self.weights[i * taps + shift..][..count];
-            let mut sum = 0;
-            let mut big = 0;
+            let (mut sum, mut edge) = (0.0, 0);
             for k in 0..count {
-                out[k] = (w[k] / total * ONE as f64).round() as u16;
-                sum += out[k] as u32;
-                if out[k] > out[big] {
-                    big = k;
-                }
+                sum += w[k];
+                let next = (sum / total * ONE as f64).round() as u32;
+                out[k] = (next - edge) as u16;
+                edge = next;
             }
-            out[big] = (out[big] as i64 + ONE as i64 - sum as i64) as u16;
             self.first.push((first - shift) as u32);
         }
     }
@@ -461,6 +459,53 @@ mod tests {
         assert_eq!(weights(&a, 1), (0, vec![12288, 4096]));
         assert_eq!(weights(&a, 2), (0, vec![4096, 12288]));
         assert_eq!(weights(&a, 3), (1, vec![16384]));
+    }
+
+    /// Many taps that each round up: their rounding error must not wrap one weight around.
+    #[test]
+    fn large_reductions_keep_their_weights() {
+        for (side, out) in [(250, 1), (1000, 4), (999, 7)] {
+            let mut a = Axis::default();
+            a.plan(0.0, side as f64, side, out);
+            for i in 0..out {
+                assert_eq!(a.weights[i * a.taps..][..a.taps].iter().map(|&w| w as u32).sum::<u32>(), ONE, "{side} -> {out}, pixel {i}");
+            }
+            // Opaque white stays opaque white.
+            let mut px = vec![255u8; side * side * 3];
+            let mut got = vec![0u8; out * out * 4];
+            let src = Source { px: &mut px, width: side, height: side, stride: side * 3, channels: 3 };
+            Scaler::default().fill(src, &mut Target { px: &mut got, width: out, height: out, stride: out * 4 }, Alpha::Straight);
+            assert!(got.iter().all(|&v| v == 255), "{side} -> {out}: {:?}", &got[..4]);
+        }
+        // A ramp shrunk to one pixel is its mean.
+        let side = 250;
+        let mut px: Vec<u8> = (0..side * side).flat_map(|i| [(i % side) as u8, (i / side) as u8, 128]).collect();
+        let mut got = [0u8; 4];
+        let src = Source { px: &mut px, width: side, height: side, stride: side * 3, channels: 3 };
+        Scaler::default().fill(src, &mut Target { px: &mut got, width: 1, height: 1, stride: 4 }, Alpha::Straight);
+        for v in &got[..2] {
+            assert!(v.abs_diff(125) <= 1, "{got:?}");
+        }
+        assert_eq!(got[2..], [128, 255]);
+    }
+
+    /// RGB takes its own passes for two- and three-tap columns and two-tap rows; RGBA with full alpha takes
+    /// the general ones. Both give the same pixels.
+    #[test]
+    fn rgb_passes_match_rgba() {
+        let (w, h) = (37, 29);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 7919 % 251) as u8).collect();
+        let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+        for (tw, th) in [(18, 14), (24, 19), (12, 10), (5, 4), (74, 58), (50, 20), (20, 50), (37, 15), (15, 29)] {
+            let scale = |px: &[u8], channels: usize| {
+                let mut px = px.to_vec();
+                let mut out = vec![0u8; tw * th * 4];
+                let src = Source { px: &mut px, width: w, height: h, stride: w * channels, channels };
+                Scaler::default().fill(src, &mut Target { px: &mut out, width: tw, height: th, stride: tw * 4 }, Alpha::Straight);
+                out
+            };
+            assert!(scale(&rgb, 3) == scale(&rgba, 4), "{w}x{h} -> {tw}x{th}");
+        }
     }
 
     #[test]
