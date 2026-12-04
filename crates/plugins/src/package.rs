@@ -86,6 +86,16 @@ pub(crate) fn record(folder: &Path) -> Option<Record> {
     read_record(folder).ok().flatten()
 }
 
+/// Removes the record of the plugin in `folder` first: a folder that can't all be removed then keeps no
+/// pipes allowed for a later install of the same author's package.
+pub(crate) fn remove(folder: &Path) -> std::io::Result<()> {
+    match fs::remove_file(folder.join(RECORD)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    fs::remove_dir_all(folder)
+}
+
 /// [`record`], a record that can't be read an error.
 pub(crate) fn read_record(folder: &Path) -> std::io::Result<Option<Record>> {
     match fs::read(folder.join(RECORD)) {

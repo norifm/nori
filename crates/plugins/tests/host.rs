@@ -770,6 +770,34 @@ fn an_update_signed_by_the_pinned_key_keeps_its_pipes() {
     assert_eq!((card.pipes, card.pipes_asked), (discord, vec![]));
 }
 
+/// A folder whose files can't all be removed (Windows keeps a mapped compiled module) still loses its
+/// record: the same signed plugin installed again without its sheet opens none of the pipes allowed before.
+#[cfg(unix)]
+#[test]
+fn an_uninstall_that_leaves_files_behind_forgets_the_allowed_pipes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = nori_testdir::TempDir::new("plugins-pipes-left");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    let repo = "https://friend.example/index.json";
+    add_repo(&session, &plugins, repo);
+    let pkg = zipped(fixture(""));
+    let index = format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}]}}]}}"#, listed("0.1.0", &pkg, Some(1)));
+    *session.web.serves.lock().unwrap() = vec![(repo.to_string(), index.into_bytes()), ("https://friend.example/t-0.1.0.noriplugin".into(), pkg)];
+    let offered = || nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap().versions.remove(0);
+    plugins.install_preview(nori_tasks::block_on(plugins.preview_version(offered(), "en".into())).unwrap()).unwrap();
+    assert_ne!(plugins.cards("en".into())[0].pipes, vec![], "its sheet allowed them");
+    let stuck = dir.path().join(ID).join("held");
+    std::fs::create_dir_all(stuck.join("open")).unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    plugins.uninstall(ID.into());
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
+    nori_tasks::block_on(plugins.install_version(offered())).unwrap();
+    assert_eq!(plugins.cards("en".into())[0].pipes, vec![], "installed again without its sheet, it opens none");
+}
+
 /// A restore puts a plugin's store back only over a package of the author it was backed up from: the same
 /// files signed by another key don't take it.
 #[test]

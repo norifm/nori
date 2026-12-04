@@ -819,12 +819,14 @@ impl Plugins {
             list.clone()
         });
         self.keep(&list);
-        let folder = self.folder(id);
-        if let Ok(_lock) = store::Store::new(&folder).lock() {
-            let _ = std::fs::remove_dir_all(folder);
-        }
         self.forget_made();
         self.timers.stop_all(id);
+        let folder = self.folder(id);
+        if let Ok(_lock) = store::Store::new(&folder).lock() {
+            if let Err(e) = package::remove(&folder) {
+                nori_model::alog::info(&format!("plugin {id}: its folder not wholly removed: {e}"));
+            }
+        }
         self.side.laid(id);
         self.refresh();
     }
