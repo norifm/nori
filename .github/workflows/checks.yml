@@ -120,8 +120,8 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
-            target/plugin-fixture/wasm
-            target/plugin-fixture/cwasm
+            ~/.cache/nori-tests/plugin-fixture/wasm
+            ~/.cache/nori-tests/plugin-fixture/cwasm
             target/test-fixtures/ffmpeg
           key: rust-fixtures-${{ steps.producers.outputs.id }}-${{ hashFiles('crates/plugins/fixture/**', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**', 'crates/engine/tests/**', 'Cargo.lock') }}
           restore-keys: |

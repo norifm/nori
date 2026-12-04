@@ -53,9 +53,15 @@ pub fn marks_released(dir: &Path) {
     }
 }
 
-/// Root directory for cached test plugin builds and compiled artifacts.
+/// Root directory for cached test plugin builds and compiled artifacts, one for every checkout of this
+/// user (`$XDG_CACHE_HOME`, else `~/.cache`), so a new worktree builds no fixture another already built:
+/// each file is named by a digest of what it is made from. Without a home, the checkout's `target/`.
 pub(crate) fn fixture_cache_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-fixture")
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")));
+    match cache {
+        Some(cache) => cache.join("nori-tests/plugin-fixture"),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-fixture"),
+    }
 }
 
 /// Digest of what the fixture's build reads: `features`, the toolchain and the variables Cargo builds
@@ -67,7 +73,9 @@ fn fixture_hash(features: &str) -> String {
         ("crates/plugin-sdk".to_string(), root.join("../plugin-sdk")),
         ("wit".to_string(), root.join("../../wit")),
     ];
-    inputs.extend(cargo_configs().into_iter().map(|p| (p.display().to_string(), p)));
+    // A configuration in the checkout by its place in it, so every checkout of the same files shares a digest.
+    let workspace = std::fs::canonicalize(root.join("../..")).unwrap_or_default();
+    inputs.extend(cargo_configs().into_iter().map(|p| (p.strip_prefix(&workspace).unwrap_or(&p).display().to_string(), p)));
     tree_digest(format!("{features}\0{}", build_context()).as_bytes(), &inputs)
 }
 
@@ -158,8 +166,8 @@ pub fn fixture(features: &str) -> PathBuf {
             std::fs::rename(&part, &cached).unwrap();
         }
     }
-    // One folder per call: tests side by side don't overwrite each other's files.
-    let folder = root.join("out").join(format!("{tag}-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+    // One folder per call, in the checkout's target/: tests side by side don't overwrite each other's files.
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-fixture/out").join(format!("{tag}-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(folder.join("strings")).unwrap();
     std::fs::copy(&cached, folder.join("plugin.wasm")).unwrap();
     std::fs::copy(here.join("strings/en.toml"), folder.join("strings/en.toml")).unwrap();
