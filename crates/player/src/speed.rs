@@ -23,14 +23,12 @@ pub struct SpeedPitch {
     speed: f32,
     pitch: f32,
     engine: Engine,
-    staged_i16: Vec<i16>,
-    staged_f32: Vec<f32>,
 }
 
 /// `clone_from` keeps the buffers' memory (the sink copies the chain's state without allocating).
 impl Clone for SpeedPitch {
     fn clone(&self) -> Self {
-        SpeedPitch { engine: self.engine.clone(), staged_i16: Vec::new(), staged_f32: Vec::new(), ..*self }
+        SpeedPitch { engine: self.engine.clone(), ..*self }
     }
 
     fn clone_from(&mut self, o: &Self) {
@@ -39,16 +37,9 @@ impl Clone for SpeedPitch {
             (Engine::Float(a), Engine::Float(b)) => a.clone_from(b),
             (a, b) => *a = b.clone(),
         }
-        let SpeedPitch { rate, ch, enc, speed, pitch, engine: _, staged_i16: _, staged_f32: _ } = *o;
+        let SpeedPitch { rate, ch, enc, speed, pitch, engine: _ } = *o;
         (self.rate, self.ch, self.enc, self.speed, self.pitch) = (rate, ch, enc, speed, pitch);
     }
-}
-
-/// Appends `samples` to `out` as little-endian bytes, in one pass.
-fn append<const W: usize, T: Copy>(out: &mut Vec<u8>, samples: &[T], bytes: impl Fn(T) -> [u8; W]) {
-    let at = out.len();
-    out.resize(at + samples.len() * W, 0);
-    out[at..].as_chunks_mut::<W>().0.iter_mut().zip(samples).for_each(|(o, &v)| *o = bytes(v));
 }
 
 impl SpeedPitch {
@@ -61,8 +52,6 @@ impl SpeedPitch {
             speed: 1.0,
             pitch: 1.0,
             engine: Engine::Short(Sonic::new(rate, ch, 1.0, 1.0, rate)),
-            staged_i16: Vec::new(),
-            staged_f32: Vec::new(),
         };
         p.flush();
         p
@@ -93,34 +82,16 @@ impl SpeedPitch {
     /// Takes interleaved bytes in the configured encoding; appends ready output to `out`.
     pub fn process(&mut self, input: &[u8], out: &mut Vec<u8>) {
         match &mut self.engine {
-            Engine::Short(s) => {
-                self.staged_i16.clear();
-                self.staged_i16.extend(input.as_chunks::<2>().0.iter().map(|&c| i16::from_le_bytes(c)));
-                s.queue_input(&self.staged_i16);
-            }
-            Engine::Float(s) => {
-                self.staged_f32.clear();
-                self.staged_f32.extend(input.as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)));
-                s.queue_input(&self.staged_f32);
-            }
+            Engine::Short(s) => s.queue_input_le(input),
+            Engine::Float(s) => s.queue_input_le(input),
         }
         self.drain(out);
     }
 
     fn drain(&mut self, out: &mut Vec<u8>) {
         match &mut self.engine {
-            Engine::Short(s) => {
-                let n = s.output_frames() * self.ch;
-                self.staged_i16.resize(n, 0);
-                let got = s.get_output(&mut self.staged_i16) * self.ch;
-                append(out, &self.staged_i16[..got], i16::to_le_bytes);
-            }
-            Engine::Float(s) => {
-                let n = s.output_frames() * self.ch;
-                self.staged_f32.resize(n, 0.0);
-                let got = s.get_output(&mut self.staged_f32) * self.ch;
-                append(out, &self.staged_f32[..got], f32::to_le_bytes);
-            }
+            Engine::Short(s) => s.drain_le(out),
+            Engine::Float(s) => s.drain_le(out),
         }
     }
 
