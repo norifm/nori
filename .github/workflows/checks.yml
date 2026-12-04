@@ -227,14 +227,10 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
-          context: tools/ios-build
-          tags: nori-ios-build
-          load: true
-          cache-from: type=gha,scope=ios-build
-          cache-to: ${{ (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && 'type=gha,mode=max,scope=ios-build' || '' }}
+      # Build directly in the host daemon: buildx's docker-container driver spent ~100-140 s exporting
+      # the 2 GB Swift image tarball and stored 1.5 GB in GitHub's cache.
+      - name: Build iPod toolchain image
+        run: docker build -t nori-ios-build tools/ios-build
       - id: ipod-cache
         uses: actions/cache/restore@v4
         with:
@@ -242,11 +238,13 @@ jobs:
           key: ipod-${{ hashFiles('tools/ios-build/**', 'Cargo.lock') }}
           restore-keys: |
             ipod-
-      # Quicker than the shipping build (fat LTO, Swift's -O -wmo), which nightly.yml and release.yml make.
+      # Compile and link check only: skip LTO, size optimization and strip (nightly.yml and release.yml ship dist).
       - env:
           NORI_IOS_IMAGE_BUILT: '1'
-          CARGO_PROFILE_DIST_LTO: thin
+          CARGO_PROFILE_DIST_LTO: 'off'
+          CARGO_PROFILE_DIST_OPT_LEVEL: '0'
           CARGO_PROFILE_DIST_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_DIST_STRIP: 'false'
           NORI_SWIFT_FLAGS: -Onone
         run: |
           mkdir -p "$HOME/nori-ios-cache"
