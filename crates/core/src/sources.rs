@@ -22,13 +22,6 @@ use crate::{Core, Genre, Starred};
 /// named as the query after a dozen others.
 const ARTISTS_ASKED: i32 = 25;
 
-/// A list of albums read across the sources a page at a time, as far as it was read.
-pub(crate) struct AlbumList {
-    /// The other sources it was read from, in order.
-    from: Vec<String>,
-    merge: ListMerge<crate::Album>,
-}
-
 /// Another source of the profile: its saved profile's id and client.
 pub(crate) struct Source {
     pub(crate) id: String,
@@ -111,18 +104,16 @@ impl Core {
 
     /// The client of other source `id`; None for one the profile does not have (any more).
     pub(crate) fn source(&self, id: &str) -> Option<Arc<Client>> {
-        self.sources.read().iter().find(|s| s.id == id && self.still_has(id)).map(|s| s.client.clone())
+        self.sources.read().iter().find(|s| s.id == id).map(|s| s.client.clone())
     }
 
     /// The profile's other sources, in order.
     pub(crate) fn others(&self) -> Vec<(String, Arc<Client>)> {
-        self.sources.read().iter().filter(|s| self.still_has(&s.id)).map(|s| (s.id.clone(), s.client.clone())).collect()
+        self.sources.read().iter().map(|s| (s.id.clone(), s.client.clone())).collect()
     }
 
-    /// Whether opened source `id` is still the profile's. A group's sources are the members its saved
-    /// profile names now, whatever it opened with: one removed since, or taken out of the group, is
-    /// neither read nor written again, though the group stays open. Before the settings are open nothing
-    /// is saved to say otherwise.
+    /// Whether opened source `id` is still the profile's: a group's member its saved profile names now.
+    /// Before the settings are open nothing is saved to say otherwise.
     pub(crate) fn still_has(&self, id: &str) -> bool {
         if !self.is_group() {
             return true;
@@ -315,17 +306,11 @@ impl Client {
         let key = kept_as(&first).map(|(k, _)| k).unwrap_or_default();
         let order = list_order(&first);
         let lanes: Vec<(Option<&str>, &Client)> = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c))).collect();
-        let ids: Vec<String> = others.iter().map(|(id, _)| id.clone()).collect();
-        // A list read from other sources (a member left the group since) starts anew.
-        let kept = if offset == 0 { None } else { self.core.album_lists.lock().remove(&key).filter(|l| l.from == ids).map(|l| l.merge) };
+        let kept = if offset == 0 { None } else { self.core.album_lists.lock().remove(&key) };
         let mut list = kept.unwrap_or_else(|| ListMerge::new(lanes.iter().map(|(_, c)| c.core.holds()).collect(), order));
         let mut failed = None;
         while let Some((at, from)) = list.wants(offset + size) {
             let (id, c) = lanes[at];
-            if !self.still_in(id) {
-                list.got(at, Vec::new(), size as u32);
-                continue;
-            }
             let albums = match c.cached_or_fetched(from_offset(&first, from)).await {
                 Ok(page) => page.map(|p| match id {
                     Some(id) => stamped(p, id),
@@ -336,12 +321,10 @@ impl Client {
                     None
                 }
             };
-            // An answer that came once its member had left shows nothing of it.
-            list.got(at, albums.filter(|_| self.still_in(id)).map(Page::albums).unwrap_or_default(), size as u32);
+            list.got(at, albums.map(Page::albums).unwrap_or_default(), size as u32);
         }
-        let mut page = list.page(offset, size);
-        page.retain(|a| self.still_in(a.source.as_deref()));
-        self.core.album_lists.lock().insert(key, AlbumList { from: ids, merge: list });
+        let page = list.page(offset, size);
+        self.core.album_lists.lock().insert(key, list);
         match failed {
             Some(e) if page.is_empty() => Err(e),
             _ => Ok(Page::Albums { v: page }),
@@ -367,12 +350,7 @@ impl Client {
             digests.push(stored.digest);
             latest.push(stored.page.map(|p| Sourced { kind: c.core.holds(), items: stamped(p, id) }));
         }
-        let lanes: Vec<Option<&str>> = std::iter::once(None).chain(others.iter().map(|(id, _)| Some(id.as_str()))).collect();
-        // A member that left meanwhile shows nothing, kept or answered.
-        let shown = |latest: &[Option<Sourced<Page>>]| {
-            let still = latest.iter().zip(&lanes).filter(|(_, id)| self.still_in(**id)).filter_map(|(p, _)| p.as_ref());
-            self.merged_page(still.map(|p| Sourced { kind: p.kind, items: p.items.clone() }).collect())
-        };
+        let shown = |latest: &[Option<Sourced<Page>>]| self.merged_page(latest.iter().flatten().map(|p| Sourced { kind: p.kind, items: p.items.clone() }).collect());
         if let Some(p) = shown(&latest) {
             each(p);
         }
@@ -382,7 +360,7 @@ impl Client {
         let mut changed = false;
         let mut failed = None;
         let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
-        for (at, (id, c)) in sources.enumerate().filter(|(_, (id, _))| self.still_in(*id)) {
+        for (at, (id, c)) in sources.enumerate() {
             match c.read_refresh(read.clone(), digests[at]).await {
                 Ok(Some(p)) => {
                     latest[at] = Some(Sourced { kind: c.core.holds(), items: match id { Some(id) => stamped(p, id), None => p } });
@@ -413,12 +391,7 @@ impl Client {
             Err(e) => failed = Some(e),
         }
         for (id, c) in others {
-            if !self.still_in(Some(&id)) {
-                continue;
-            }
             match c.read_now_own(read.clone()).await {
-                // An answer that came once its member had left shows nothing of it.
-                Ok(_) if !self.still_in(Some(&id)) => {}
                 Ok(p) => pages.push(Sourced { kind: c.core.holds(), items: stamped(p, &id) }),
                 Err(e) => failed = failed.or(Some(e)),
             }
@@ -496,9 +469,9 @@ impl Client {
     pub(crate) async fn home_feed(&self) -> NetResult<Option<Vec<crate::FeedShelf>>> {
         let (mut feed, mut failed) = (None, None);
         let others = self.core.others();
-        for (id, c) in self.with_feed(&others).filter(|(id, _)| self.still_in(*id)) {
+        for (id, c) in self.with_feed(&others) {
             match c.cached_or_fetched(Read::HomeFeed).await.map(|p| p.map(|p| stamped_in(p, id))) {
-                Ok(Some(Page::Feed { v })) if self.still_in(id) => feed.get_or_insert_with(Vec::new).extend(v),
+                Ok(Some(Page::Feed { v })) => feed.get_or_insert_with(Vec::new).extend(v),
                 Ok(_) => {}
                 Err(e) => failed = Some(e),
             }
@@ -507,12 +480,6 @@ impl Client {
             (None, Some(e)) => Err(e),
             (feed, _) => Ok(feed),
         }
-    }
-
-    /// Whether source `id` (None: the profile's own) is still the profile's: a read across the sources
-    /// asks each in turn, and one that left meanwhile is asked nothing more.
-    fn still_in(&self, id: Option<&str>) -> bool {
-        id.is_none_or(|id| self.core.still_has(id))
     }
 
     /// A group's members' changes their servers have not taken, together.
@@ -606,14 +573,8 @@ impl Client {
             }
             let Ok(Page::Found { v }) = c.read_now_own(Read::Search { query: opened.artist.name.clone(), songs: 0, albums: 0, artists: ARTISTS_ASKED }).await else { continue };
             for same in v.artists.into_iter().filter(|a| a.same(&opened.artist) && !(opened_here && a.id == opened.artist.id)) {
-                if !self.still_in(at.as_deref()) {
-                    break;
-                }
                 if let Ok(Some(Page::ArtistPage { v })) = c.cached_or_fetched(Read::ArtistById { id: same.id }).await.map(|p| p.map(|p| stamped_in(p, at.as_deref()))) {
-                    // A member that left meanwhile shows nothing.
-                    if self.still_in(at.as_deref()) {
-                        parts.push(Sourced { kind: c.core.holds(), items: v });
-                    }
+                    parts.push(Sourced { kind: c.core.holds(), items: v });
                 }
             }
         }
@@ -665,9 +626,6 @@ impl Client {
     pub async fn home_feed_refreshed(self: Arc<Self>) -> NetResult<Option<Vec<crate::FeedShelf>>> {
         let (mut changed, mut failed, mut all) = (false, None, Vec::new());
         for (id, c) in self.home_feeds() {
-            if !self.still_in(id.as_deref()) {
-                continue;
-            }
             let fresh = match c.read_refreshed(Read::HomeFeed).await {
                 Ok(page) => page,
                 Err(e) => {
@@ -680,8 +638,7 @@ impl Client {
                 Some(p) => Some(p),
                 None => c.read_stored(Read::HomeFeed)?.page,
             };
-            // A member that left meanwhile shows nothing.
-            if let Some(Page::Feed { v }) = page.filter(|_| self.still_in(id.as_deref())).map(|p| stamped_in(p, id.as_deref())) {
+            if let Some(Page::Feed { v }) = page.map(|p| stamped_in(p, id.as_deref())) {
                 all.extend(v);
             }
         }
@@ -1604,66 +1561,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A list of albums read a page at a time goes on without a member removed between its pages: it
-    /// starts anew from the members left, and the removed one is asked nothing more.
-    #[test]
-    fn an_album_list_goes_on_without_a_member_removed_meanwhile() {
-        let (_dir, g, a, b) = saved_group();
-        let albums = |names: &[&str]| {
-            let v: Vec<String> = names.iter().map(|n| format!(r#"{{"id":"{n}","name":"{n}","artist":"Ann"}}"#)).collect();
-            format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{}]}}}}}}"#, v.join(","))
-        };
-        let page = |offset: i32| {
-            let Page::Albums { v } = block(g.read_now(Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 2, offset, genre: None })).unwrap() else { panic!("albums") };
-            v.into_iter().map(|a| (a.name, a.source)).collect::<Vec<_>>()
-        };
-        a.answer(&albums(&["x-1", "x-2"]));
-        b.answer(&albums(&["b-1", "b-2"]));
-        assert_eq!(page(0), [("b-1".to_string(), Some("b".to_string())), ("b-2".to_string(), Some("b".to_string()))]);
-        let asked = b.asked().len();
-        b_removed(&g);
-        a.answer(&albums(&["x-3"]));
-        assert_eq!(page(2), [("x-3".to_string(), Some("a".to_string()))], "the list anew, of a alone");
-        assert_eq!(b.asked().len(), asked, "nothing more asked of b: {:?}", b.asked());
-    }
-
-    /// A read across the members that is waiting on one when another is removed does not go on to ask
-    /// the removed one.
-    #[test]
-    fn a_read_under_way_asks_nothing_of_a_member_removed_meanwhile() {
-        let (_dir, g, a, b) = saved_group();
-        let found = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"id":"{id}","title":"One {id}","artist":"Fay","album":"Fakes","duration":61}}]}}}}}}"#);
-        a.answer(&found("in-a"));
-        b.answer(&found("in-b"));
-        *a.held.lock() = true;
-        let mut read = std::pin::pin!(g.read_now(Read::Search { query: "one".into(), songs: 10, albums: 10, artists: 10 }));
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(std::future::Future::poll(read.as_mut(), &mut cx).is_pending(), "waiting on a");
-        b_removed(&g);
-        a.release();
-        let Page::Found { v } = block(read).unwrap() else { panic!("found") };
-        assert_eq!(ids(&v.songs), [("in-a", Some("a"))]);
-        assert!(b.asked().is_empty(), "b was asked: {:?}", b.asked());
-    }
-
-    /// An answer that comes after its member was removed shows nothing of that member.
-    #[test]
-    fn an_answer_that_comes_once_its_member_left_is_not_shown() {
-        let (_dir, g, a, b) = saved_group();
-        let found = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"id":"{id}","title":"One {id}","artist":"Fay","album":"Fakes","duration":61}}]}}}}}}"#);
-        a.answer(&found("in-a"));
-        b.answer(&found("in-b"));
-        *b.held.lock() = true;
-        let mut read = std::pin::pin!(g.read_now(Read::Search { query: "one".into(), songs: 10, albums: 10, artists: 10 }));
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(std::future::Future::poll(read.as_mut(), &mut cx).is_pending(), "waiting on b");
-        assert_eq!(b.asked().len(), 1, "b asked");
-        b_removed(&g);
-        b.release();
-        let Page::Found { v } = block(read).unwrap() else { panic!("found") };
-        assert_eq!(ids(&v.songs), [("in-a", Some("a"))]);
-    }
-
     /// A group's search shows what its members found though one of them fails, finds nothing, or
     /// answers with an error or with what is no answer.
     #[test]
@@ -1706,47 +1603,6 @@ pub(crate) mod tests {
         assert!(block(ask).unwrap().is_none(), "the answer to what was typed over is not applied");
         let view = search.typed("two".into());
         assert!(matches!(view.answer, crate::search::SearchShown::Asking { .. }), "{view:?}");
-    }
-
-    /// A member removed from the saved profiles, or taken out of the group, while the group is in use is
-    /// not read or written again: a list read and a favorite send nothing to it, and its queued song is a
-    /// song of a source the profile does not have, which does not resolve.
-    #[test]
-    fn a_member_no_longer_saved_is_not_read_or_written() {
-        use crate::settings::{group_member_removed, servers_removed, servers_updated, ServerList};
-        let found = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"id":"{id}","title":"One {id}","artist":"Fay","album":"Fakes","duration":61}}]}}}}}}"#);
-        /// A change of the saved profiles.
-        type Change = fn(ServerList) -> ServerList;
-        let changes: [(&str, Change); 2] = [
-            ("removed", |list| servers_removed(list, "b".into())),
-            ("taken out of the group", |list| {
-                let group = group_member_removed(list.servers[0].clone(), "b".into());
-                servers_updated(list, group)
-            }),
-        ];
-        for (what, change) in changes {
-            let (_dir, g, a, b) = saved_group();
-            let search = || {
-                a.answer(&found("in-a"));
-                let Page::Found { v } = block(g.read_now(Read::Search { query: "one".into(), songs: 10, albums: 10, artists: 10 })).unwrap() else { panic!("found") };
-                v.songs.iter().map(|s| (s.id.clone(), s.source.clone())).collect::<Vec<_>>()
-            };
-            let theirs = ItemKey { source: Some("b".into()), id: "in-b".into() };
-            b.answer(&found("in-b"));
-            assert_eq!(search(), [("in-a".to_string(), Some("a".to_string())), ("in-b".to_string(), Some("b".to_string()))], "{what}: both members before");
-            assert!(g.resolve_now(&theirs).is_some(), "{what}: b's song plays before");
-            let asked = b.asked().len();
-            g.settings().change(|p| {
-                let list = change(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() });
-                crate::settings::StoredPrefs { servers: list.servers, ..p.clone() }
-            }).expect("changed");
-            // What b would answer, were it asked.
-            b.answer(&found("in-b"));
-            assert_eq!(search(), [("in-a".to_string(), Some("a".to_string()))], "{what}: a alone is read");
-            assert!(block(g.clone().star_in(Some("b".into()), Starrable::Song, "in-b".into(), true, Arc::new(Unseen))).is_err(), "{what}: a favorite of b's is refused");
-            assert!(g.resolve_now(&theirs).is_none(), "{what}: b's queued song is of a source the group does not have");
-            assert_eq!(b.asked().len(), asked, "{what}: nothing was sent to b: {:?}", b.asked());
-        }
     }
 
     /// A group of two services (`a` and `b`, the fake provider's, both signed in): its own core holds no

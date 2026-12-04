@@ -194,7 +194,7 @@ pub struct Core {
     /// The profile's other sources, in order (sources.rs).
     sources: RwLock<Vec<sources::Source>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
-    album_lists: Mutex<std::collections::HashMap<String, sources::AlbumList>>,
+    album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
     /// The kinds of profile it opens ([`providers::Kinds`]).
     kinds: RwLock<Arc<providers::Kinds>>,
     /// What the stored queue's songs were saved from (queue.rs).
