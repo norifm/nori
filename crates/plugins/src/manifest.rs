@@ -317,7 +317,7 @@ pub enum Refusal {
     Api(u32),
     /// It needs host interfaces this nori lacks (their WIT names).
     Needs(Vec<String>),
-    /// Its id isn't reverse DNS.
+    /// Its id isn't lowercase reverse DNS.
     Id,
     /// It would override a value nori doesn't have.
     UnknownKey(String),
@@ -335,7 +335,7 @@ impl std::fmt::Display for Refusal {
             Self::Unreadable(reason) => f.write_str(reason),
             Self::Api(version) => write!(f, "The plugin requires API version {version}"),
             Self::Needs(interfaces) => write!(f, "The plugin requires unavailable host interfaces ({})", interfaces.join(", ")),
-            Self::Id => f.write_str("The plugin ID must be a reverse DNS name"),
+            Self::Id => f.write_str("The plugin ID must be a lowercase reverse DNS name"),
             Self::UnknownKey(key) => write!(f, "The plugin overrides an unknown setting ({key})"),
             Self::Signature => f.write_str("The plugin package signature could not be verified"),
             Self::OtherKey => f.write_str("The plugin package does not match the installed plugin's signing key"),
@@ -368,8 +368,10 @@ impl Manifest {
         if m.api != API {
             return Err(Refusal::Api(m.api));
         }
+        // Lowercase: its folder's name, which a volume that ignores case would share with another id's.
         let parts: Vec<&str> = m.id.split('.').collect();
-        if parts.len() < 2 || parts.iter().any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')) {
+        let plain = |p: &&str| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        if parts.len() < 2 || !parts.iter().all(plain) || !crate::package::portable(&m.id) {
             return Err(Refusal::Id);
         }
         if let Some(k) = m.overrides.iter().find(|k| !nori_settings::overrides::overridable(k)) {
@@ -523,6 +525,16 @@ mod tests {
         assert_eq!((read.rows[2].kind, read.rows[2].url.as_deref()), (RowKind::Link, Some("https://nori.fm")));
         assert_eq!(read.menu, vec![MenuSpec { id: "look_up".into(), glyph: Glyph::Search, kinds: vec![ItemKind::Song, ItemKind::Album] }]);
         assert_eq!(read.places, vec![Place::Artwork, Place::Devices]);
+    }
+
+    #[test]
+    fn an_id_is_lowercase_reverse_dns_every_system_names_a_folder_by() {
+        for (id, ok) in [("fm.nori.orbit", true), ("fm.nori.a_b-2", true), ("Fm.Nori.Orbit", false), ("fm.nori.Orbit", false), ("con.example", false), ("nul.x", false), ("lpt1.x", false), ("fm", false), ("fm..x", false)] {
+            let m = sdk::Manifest::new(id);
+            let bytes: [u8; 256] = sdk::encode::<256>(&m, "1.0.0", 0);
+            let read = Manifest::of_section(&bytes[..sdk::encoded_len(&m, "1.0.0")]).map(|_| ());
+            assert_eq!(read, if ok { Ok(()) } else { Err(Refusal::Id) }, "{id}");
+        }
     }
 
     /// The SDK writes the category after the rows' pages, as its byte in `CATEGORIES`' order: what a repo's

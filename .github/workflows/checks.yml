@@ -78,7 +78,7 @@ jobs:
             else
               echo ipod=false
             fi
-            # The media controls and the host the job builds with them.
+            # The media controls, the host the job builds with them, and the plugin host under it.
             if reaches nori-host; then
               echo windows=true
             else
@@ -163,7 +163,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
       - run: cargo clippy -j4 --workspace --all-targets -- -D warnings
-  # Windows' media controls (SMTC, the taskbar's buttons) and the cover the host hands them run only there.
+  # Windows' media controls (SMTC, the taskbar's buttons) and the cover the host hands them run only there,
+  # and only there does a `\` in a plugin package's file name separate folders.
   windows:
     needs: changes
     if: needs.changes.outputs.windows == 'true'
@@ -184,7 +185,7 @@ jobs:
         with:
           tool: cargo-nextest
       # Unified build avoids compiling the windows crate twice with different feature sets.
-      - run: cargo nextest run --locked --build-jobs 4 --test-threads 4 -p nori-mpris -p nori-host --lib -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/)))'
+      - run: cargo nextest run --locked --build-jobs 4 --test-threads 4 -p nori-mpris -p nori-host -p nori-plugins --lib -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/))) | (package(nori-plugins) & test(/^package::tests::a_(refused_package|package_whose_names)/))'
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'

@@ -12,13 +12,45 @@ use crate::runtime;
 /// The manifest kept beside an installed plugin.
 pub(crate) const MANIFEST: &str = "manifest.bin";
 
-/// The files a package may hold.
+/// The files a package may hold: their names are ASCII, so a volume that ignores case folds them as
+/// [`str::to_ascii_lowercase`] does.
 fn kept(name: &str) -> bool {
-    matches!(name, "plugin.wasm" | "icon.png" | "README.md") || (name.starts_with("strings/") && name.ends_with(".toml") && !name[8..].contains('/'))
+    let language = |l: &str| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    matches!(name, "plugin.wasm" | "icon.png" | "README.md") || name.strip_prefix("strings/").and_then(|n| n.strip_suffix(".toml")).is_some_and(language)
 }
 
-/// Its files by name.
+/// Whether relative path `path` names, on every system, the file it names here: `/` between its parts,
+/// each a name Windows keeps as written (no `\`, `:` or other character it reserves, no device name, no
+/// trailing dot or space, so no `.` or `..`).
+pub(crate) fn portable(path: &str) -> bool {
+    path.split('/').all(|part| {
+        let device = part.split('.').next().unwrap_or_default().trim_end_matches(' ').to_ascii_uppercase();
+        let numbered = |port: &str| device.strip_prefix(port).is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
+        !part.is_empty()
+            && !part.ends_with(['.', ' '])
+            && !part.chars().any(|c| c.is_control() || r#"<>:"\|?*"#.contains(c))
+            && !matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            && !numbered("COM")
+            && !numbered("LPT")
+    })
+}
+
+/// Its files by name, each written where its name says: refused if any entry's name is not
+/// [`portable`], or two files would be one where case is ignored.
 pub(crate) fn files(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
+    let files = listed(from)?;
+    let mut seen = std::collections::HashSet::new();
+    match files.iter().find(|(name, _)| !portable(name) || !seen.insert(name.to_ascii_lowercase())) {
+        Some((name, _)) => Err(misnamed(name)),
+        None => Ok(files),
+    }
+}
+
+fn misnamed(name: &str) -> Refusal {
+    Refusal::Unreadable(format!("The plugin package holds a file it can't install: {name:?}"))
+}
+
+fn listed(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
     let unreadable = |e: std::io::Error| Refusal::Unreadable(format!("Could not read the plugin package: {e}"));
     if from.is_dir() {
         let mut out = Vec::new();
@@ -49,6 +81,9 @@ pub(crate) fn files(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
     for k in 0..zip.len() {
         let mut f = zip.by_index(k).map_err(|e| Refusal::Unreadable(format!("Could not read plugin archive entry {}: {e}", k + 1)))?;
         let name = f.name().to_string();
+        if !portable(name.strip_suffix('/').filter(|_| f.is_dir()).unwrap_or(&name)) {
+            return Err(misnamed(&name));
+        }
         if f.is_file() && kept(&name) {
             let mut b = Vec::new();
             f.read_to_end(&mut b).map_err(unreadable)?;
@@ -347,5 +382,69 @@ mod tests {
         put_back(&holder, &folder).unwrap();
         assert_eq!(fs::read(folder.join("store/old-only")).unwrap(), b"old-only", "moved in");
         assert!(holder.join("store/both").exists(), "what the folder has too is kept where it was");
+    }
+
+    /// A `.noriplugin` of `entries` under `dir`.
+    fn zipped(dir: &Path, entries: &[(&str, &[u8])]) -> PathBuf {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in entries {
+            z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(bytes).unwrap();
+        }
+        let path = dir.join("p.noriplugin");
+        fs::write(&path, z.finish().unwrap().into_inner()).unwrap();
+        path
+    }
+
+    /// A wasm module holding only plugin `id`'s manifest: it reads, and fails only once compiled.
+    fn manifest_only(id: &'static str) -> Vec<u8> {
+        let m = nori_plugin_sdk::manifest::Manifest::new(id);
+        let bytes: [u8; 256] = nori_plugin_sdk::manifest::encode::<256>(&m, "1.0.0", 0);
+        let section = &bytes[..nori_plugin_sdk::manifest::encoded_len(&m, "1.0.0")];
+        let name = b"nori:plugin";
+        let size = 1 + name.len() + section.len();
+        assert!(size < 128, "one byte of LEB128");
+        [&b"\0asm\x01\0\0\0"[..], &[0, size as u8, name.len() as u8], name, section].concat()
+    }
+
+    #[test]
+    fn a_package_whose_names_some_system_would_write_elsewhere_is_refused() {
+        let dir = nori_testdir::TempDir::new("plugins-names");
+        let wasm = manifest_only("fm.nori.names");
+        for names in [
+            &["strings/..\\..\\evil.toml"][..],
+            &["strings/en.toml", "strings/EN.toml"],
+            &["strings/con.toml"],
+            &["strings/Nul.toml"],
+            &["strings/com1.toml"],
+            &["../evil.toml"],
+            &["/evil.toml"],
+            &["C:evil.toml"],
+            &["\\\\host\\share\\evil.toml"],
+            &["strings/en.toml."],
+            &["strings/en.toml "],
+            &["strings/./en.toml"],
+            &["strings//en.toml"],
+            &["strings/en.toml:stream"],
+        ] {
+            let mut entries: Vec<(&str, &[u8])> = vec![("plugin.wasm", &wasm)];
+            entries.extend(names.iter().map(|n| (*n, &b"k = \"v\""[..])));
+            let package = zipped(dir.path(), &entries);
+            assert!(matches!(files(&package), Err(Refusal::Unreadable(_))), "{names:?}");
+        }
+        let package = zipped(dir.path(), &[("plugin.wasm", &wasm), ("strings/", b""), ("strings/pt-BR.toml", b""), ("strings/en.toml", b""), ("LICENSE", b"")]);
+        let names: Vec<String> = files(&package).unwrap().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["plugin.wasm", "strings/pt-BR.toml", "strings/en.toml"], "what it keeps of a plain one");
+    }
+
+    #[test]
+    fn a_refused_package_writes_nothing() {
+        let dir = nori_testdir::TempDir::new("plugins-escape");
+        let root = dir.path().join("a/b/plugins");
+        fs::create_dir_all(&root).unwrap();
+        let package = zipped(dir.path(), &[("plugin.wasm", &manifest_only("fm.nori.escape")), ("strings/..\\..\\..\\escaped.toml", b"k = \"v\"")]);
+        assert!(install(&package, &root, |_| Ok(())).is_err());
+        assert!(!dir.path().join("a/escaped.toml").exists() && !dir.path().join("a/b/escaped.toml").exists(), "nothing written beside the plugins");
     }
 }

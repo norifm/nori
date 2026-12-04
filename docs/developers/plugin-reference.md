@@ -24,7 +24,7 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 
 | Field | Type | Default | What it declares |
 |---|---|---|---|
-| `id` | `&str` | Required | The plugin's id, in reverse DNS: two or more parts of letters, digits, `-` and `_` |
+| `id` | `&str` | Required | The plugin's id, in reverse DNS: two or more parts of lowercase letters, digits, `-` and `_`, the first not a Windows device name such as `con` |
 | `stage` | `Option<Slot>` | `None` | A sound stage's slot: `Slot::Master` or `Slot::Song` |
 | `net` | `&[&str]` | Empty | Hosts it may reach over HTTP and sockets, with `*.` and `lan` |
 | `signin` | `&[&str]` | Empty | Hosts whose cookies a provider's sign-in page hands back |
@@ -141,12 +141,16 @@ A package is a `.noriplugin` file, which is a zip, or a folder with the same fil
 | File | Required | What it is |
 |---|---|---|
 | `plugin.wasm` | Yes | The component, built for `wasm32-wasip2` |
-| `strings/<lang>.toml` | No | The plugin's words, one file per language |
+| `strings/<lang>.toml` | No | The plugin's words, one file per language; `<lang>` is ASCII letters, digits, `-` and `_` |
 | `icon.png` | No | A PNG, 256 px square, one color on transparent, at most 256 KiB |
 | `README.md` | No | What its page shows listeners |
 
-nori ignores other files. Build with `cargo build --release --target wasm32-wasip2` and the crate type
-`cdylib`. A plugin's tests can run on the computer's own target, but the `cdylib` does not link there.
+nori ignores other files, but each name in a `.noriplugin` must be a plain relative path that every
+system writes in place: `/` between its parts, no `\` or `:` in it, no `.` or `..` part, no Windows
+device name, and no part that ends in a dot or a space. No two files may differ only in case.
+
+Build with `cargo build --release --target wasm32-wasip2` and the crate type `cdylib`. A plugin's tests
+can run on the computer's own target, but the `cdylib` does not link there.
 
 Each client draws the icon in the page's ink, so its own color does not show. The plugin's page shows
 the README as headings, paragraphs, list items and code blocks. It leaves out the first heading,
@@ -161,9 +165,10 @@ nori refuses a package, and changes nothing, when one of these holds:
 |---|---|
 | `Unreadable` | The package, its `plugin.wasm` or its `nori:plugin` section can't be read |
 | `Unreadable` | A sound stage has no slot, or an asset has a bad name or sha256 |
+| `Unreadable` | A file's name is not a plain relative path, or two differ only in case |
 | `Api` | It was built for another plugin API |
 | `Needs` | It calls host interfaces that this nori does not link |
-| `Id` | Its id is not reverse DNS |
+| `Id` | Its id is not lowercase reverse DNS |
 | `UnknownKey` | It overrides a key that nori does not have |
 | `Signature` | Its repo's key and signature do not match the package |
 | `OtherKey` | It is not signed by the key the installed plugin pinned |

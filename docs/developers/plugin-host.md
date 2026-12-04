@@ -58,9 +58,11 @@ start.
 `Plugins::install_as` installs a package from a file, a folder or a repo. `package::install` does the
 work, in this order:
 
-1. It reads the package's files and the manifest from the wasm's `nori:plugin` section.
-2. It checks the manifest's API version, id, override keys (`nori_settings::overrides::overridable`),
-   assets and stage slot.
+1. It reads the package's files and the manifest from the wasm's `nori:plugin` section. Every entry's
+   name must be a relative path that each system writes where it says (`package::portable`), and no
+   two files may differ only in case, so nothing is written outside the staged folder.
+2. It checks the manifest's API version, lowercase id, override keys
+   (`nori_settings::overrides::overridable`), assets and stage slot.
 3. It takes the plugins folder's install lock (`.install.lock`, which every nori sharing the folder
    takes, the terminal and the desktop alike), then `Plugins::admits` checks the pinned key, and it
    writes the files to `.<id>.staged/` beside the installed version, with `manifest.bin`. The lock is
