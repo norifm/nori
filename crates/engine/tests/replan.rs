@@ -15,9 +15,9 @@ use nori_core::{Core, Song};
 use nori_engine::core::{settings, Analyses, CoreApp, CoreLibrary, CoreQueue};
 use nori_engine::{Body, ByteSource, Config, Engine, Event, MixSpan, Store};
 
-/// `secs` of a quiet tone as a WAV file, a different pitch per seed.
-fn tone_wav(secs: usize, seed: u32) -> Vec<u8> {
-    common::wav(44_100, &common::sine(44_100, 220.0 + seed as f64 * 30.0, secs as f64, 0.2 * 32767.0))
+/// `secs` of a quiet tone, a different pitch per seed.
+fn tone(secs: usize, seed: u32) -> Vec<i16> {
+    common::sine(44_100, 220.0 + seed as f64 * 30.0, secs as f64, 0.2 * 32767.0)
 }
 
 struct Net(HashMap<String, Arc<Vec<u8>>>);
@@ -66,7 +66,7 @@ impl Rig {
                 ..Default::default()
             })
             .collect();
-        let net = Arc::new(Net(ids.iter().enumerate().map(|(k, id)| (id.to_string(), Arc::new(tone_wav(SECS, k as u32)))).collect()));
+        let net = Arc::new(Net(ids.iter().enumerate().map(|(k, id)| (id.to_string(), Arc::new(common::wav(44_100, &tone(SECS, k as u32))))).collect()));
         core.session.register(songs);
         // Played from the album's page.
         core.session.set(ids.iter().map(|s| s.to_string()).map(ItemKey::own).collect(), Some(0), false, Some(nori_core::PageOrigin::new(nori_core::OriginKind::Album, "al")));
@@ -84,6 +84,16 @@ impl Rig {
         let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses), CoreQueue(core.session.clone()), Box::new(card.clone()), None, Config { memory_mb: 128, settings: settings(&prefs, Default::default()), ..Config::default() }, clock.clone(), tell));
         engine.queue_changed();
         Rig { engine, core, time: Stepper::new(clock, card.pull.clone()), mix_outs, _dir: dir }
+    }
+
+    /// Stores the analysis of each of `ids`, queued in that order, as if measured before.
+    fn measured(self, ids: &[&str]) -> Rig {
+        for (k, id) in ids.iter().enumerate() {
+            let mut a = nori_player::automix::analysis::Analyzer::new(44_100, SECS as u64 * 1000);
+            a.feed_interleaved(&tone(SECS, k as u32), 2, |v: i16| v as f32 / 32768.0);
+            assert!(self.core.analysis_finish(&ItemKey::own(*id), a).unwrap().is_some(), "{id} is measured");
+        }
+        self
     }
 
     fn until(&self, secs: u64, mut done: impl FnMut(&Rig) -> bool) -> bool {
@@ -235,7 +245,7 @@ fn the_status_shows_the_mix_out() {
 /// ending: the mix out stays shown.
 #[test]
 fn a_replan_keeps_the_mix_out() {
-    let rig = Rig::new("replan-kept", &["k1", "k2"], false);
+    let rig = Rig::new("replan-kept", &["k1", "k2"], false).measured(&["k1", "k2"]);
     rig.engine.play_at(0, 0);
     assert!(rig.until(SECS as u64, |r| r.engine.status().index == Some(0) && r.engine.status().mix_out.is_some()), "the mix out of k1 shows: {:?}", rig.engine.status());
     let shown = rig.engine.status().mix_out;
@@ -256,7 +266,7 @@ fn a_replan_keeps_the_mix_out() {
 /// mark was the first song's.
 #[test]
 fn a_song_chosen_while_paused_shows_no_mix_out() {
-    let rig = Rig::new("replan-parked", &["p1", "p2", "p3"], false);
+    let rig = Rig::new("replan-parked", &["p1", "p2", "p3"], false).measured(&["p1", "p2", "p3"]);
     rig.engine.play_at(0, SECS as i64 * 1000 - 20_000);
     assert!(rig.until(SECS as u64, |r| r.engine.status().index == Some(0) && r.engine.status().mix_out.is_some()), "the mix out of p1 shows: {:?}", rig.engine.status());
     rig.engine.pause_now();
@@ -287,4 +297,32 @@ fn a_handed_mix_plays_on() {
         s.index == Some(1)
     }), "the second song comes: {:?}", rig.engine.status());
     assert!(from_the_ending, "the first song's ending mixed into it");
+}
+
+
+/// A mix planned before its songs are analysed may change once they are: it shows only once its ending
+/// is made. One planned with their analyses shows at once.
+#[test]
+fn a_mix_out_waiting_for_an_analysis_shows_once_made() {
+    for analysed in [true, false] {
+        let ids = ["w1", "w2"];
+        let rig = Rig::new("replan-waits", &ids, false);
+        let rig = if analysed { rig.measured(&ids) } else { rig };
+        rig.engine.play_at(0, 0);
+        let mut shown_at = None;
+        assert!(rig.until(SECS as u64 * 2, |r| {
+            let s = r.engine.status();
+            if s.index == Some(0) && s.mix_out.is_some() {
+                shown_at.get_or_insert(s.position_ms);
+            }
+            s.index == Some(1)
+        }), "the second song comes: {:?}", rig.engine.status());
+        let planned = rig.core.session.planner.transition_note(&ItemKey::own("w1")).expect("w1's ending was planned");
+        let at = shown_at.expect("the mix out shows before the song is gone");
+        if analysed {
+            assert!(at < 5_000, "shown {at} ms in");
+        } else {
+            assert!(at > planned.start_ms - 10_000, "shown {at} ms in, the mix at {} ms", planned.start_ms);
+        }
+    }
 }

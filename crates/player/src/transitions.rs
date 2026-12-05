@@ -137,7 +137,7 @@ pub fn engine_plan(p: &TransitionPlan, incoming_id: &ItemKey) -> Option<Plan> {
     if p.kind == TransitionKind::Gapless {
         return None;
     }
-    Some(Plan { incoming_id: incoming_id.clone(), mixer: p.clone() })
+    Some(Plan { incoming_id: incoming_id.clone(), mixer: p.clone(), awaits_analysis: false })
 }
 
 /// An analysis of `heard_ms` covers the whole `expected_ms` song (0: unknown). A cut-short analysis must

@@ -614,7 +614,7 @@ impl Nori {
                 "fadingMs": n.fading_ms(),
                 "pace": n.pace,
                 "mixing": n.mixing,
-                "mixOut": n.mix_out.and_then(|m| m.on_bar(n.song.as_ref().map_or(0, |s| s.duration as i64 * 1000))).map(|(from, to)| [from, to]),
+                "mixOut": n.mix_on_bar().map(|(from, to)| [from, to]),
                 "buffering": n.buffering,
                 "song": n.song.as_ref().map(|s| crate::pages::song(core, s)),
                 "queue": queue,

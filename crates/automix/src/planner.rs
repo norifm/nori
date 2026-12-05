@@ -207,7 +207,8 @@ impl Planner {
                 None => alog::info(&format!("planFor: a plugin's plan out of {} does not hold: nori's plays", o.title)),
             }
         }
-        let plan = engine_plan(&t, &n.id);
+        let awaits = |song: &Option<nori_player::types::TrackAnalysis>, id: &ItemKey| song.is_none() && self.wants_analysis(id).is_some();
+        let plan = engine_plan(&t, &n.id).map(|p| Plan { awaits_analysis: prefs.auto_mix && (awaits(&a, &o.id) || awaits(&b, &n.id)), ..p });
         let note = TransitionNote::of(&o.id, &n.id, &t, plan.is_some());
         {
             let mut p = self.state.lock();

@@ -66,7 +66,7 @@ fn beat_matched() -> Plan {
     let s = AutoMixSettings { max_transition_s: 3.0, ..Default::default() };
     let mut t = plan::plan(None, None, 15_000, 30_000, &s);
     (t.out_start_ms, t.in_start_ms, t.tempo_ratio, t.keep_pitch, t.tempo_ramp_ms) = (8_000, 0, 1.04, false, 1_000);
-    Plan { incoming_id: ItemKey::own("b"), mixer: t }
+    Plan { incoming_id: ItemKey::own("b"), mixer: t, awaits_analysis: false }
 }
 
 /// The simulated app, planning [`beat_matched`] out of `a`.

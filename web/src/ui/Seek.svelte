@@ -12,6 +12,7 @@
   // Nothing runs while the song holds or the page is hidden.
   import { player } from "../state/player.svelte";
   import { W } from "../words";
+  import { come, go, motion, still } from "./motion";
 
   /** `inline`: the times at the ends of the bar, in a row; `mixing`: words between the times while
    * the song mixes into the next. */
@@ -79,7 +80,8 @@
   {#if times && inline}<span class="time">{W.time(shownMs)}</span>{/if}
   <div class="bar">
     <div class="track">
-      {#if mix}<div class="mix" style:left="{mix[0] * 100}%" style:width="{(mix[1] - mix[0]) * 100}%"></div>{/if}
+      <!-- It fades in where it comes, slides where a new plan moves it, and fades out where it was. -->
+      {#if mix}<div class="mix" in:come out:go style:left="{mix[0] * 100}%" style:width="{(mix[1] - mix[0]) * 100}%" style:transition={still() ? "none" : `left ${motion.moveMs}ms ease-out, width ${motion.moveMs}ms ease-out`}></div>{/if}
       <div class="run" bind:this={run}></div>
     </div>
     <input

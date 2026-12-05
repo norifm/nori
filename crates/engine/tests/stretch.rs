@@ -99,7 +99,7 @@ fn beat_matched() -> Plan {
     let mut t = plan::plan(None, None, (A_SECS * 1000.0) as i64, (B_SECS * 1000.0) as i64, &s);
     (t.out_start_ms, t.in_start_ms, t.duration_ms) = (MIX_AT_MS, SKIP_MS, MIX_MS);
     (t.tempo_ratio, t.keep_pitch, t.tempo_ramp_ms) = (TEMPO as f64, true, RAMP_MS);
-    Plan { incoming_id: ItemKey::own("b"), mixer: t }
+    Plan { incoming_id: ItemKey::own("b"), mixer: t, awaits_analysis: false }
 }
 
 struct Planned(sim::App);

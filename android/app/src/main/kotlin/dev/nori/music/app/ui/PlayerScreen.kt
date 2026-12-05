@@ -2753,6 +2753,8 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, see
     // they are drawn here, as they are while anything round them moves (HoldIslands).
     val drawing = remember(pace) { SeekDrawing(pace, vm, stepped) }
     val mix = vm.mixOut.collectAsStateWithLifecycle()
+    val mark = remember { MixMark() }
+    LaunchedEffect(mix.value) { mark.follow(mix.value) }
     drawing.look = look
     drawing.length = length
     drawing.mix = mix.value
@@ -2760,7 +2762,7 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, see
     drawing.glyphs = rememberTimeGlyphs(MaterialTheme.typography.labelSmall)
     drawing.density = androidx.compose.ui.platform.LocalDensity.current
     drawing.thickness = with(drawing.density) { SEEK_THICKNESS.dp.toPx() }
-    val slot = rememberIsland(drawing, wanted = free && live && !eink && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
+    val slot = rememberIsland(drawing, wanted = free && live && !eink && !mark.moving && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, overPage = false, pace = IslandPace.PACES)
     // Handed back, what the island stepped the pace to is shown here at once.
     val wasApart = remember { booleanArrayOf(false) }
     androidx.compose.runtime.SideEffect {
@@ -2877,7 +2879,8 @@ private fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, see
                         return@drawBehind
                     }
                     drawRoundRect(track, Offset(0f, y), Size(size.width, h), r)
-                    mix.value?.let { drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * it.from, y), Size(size.width * (it.to - it.from), h), r) }
+                    val markAlpha = mark.alpha.value
+                    if (markAlpha > 0f) drawRoundRect(look.color(CoverLook.ON_45), Offset(size.width * mark.from.value, y), Size(size.width * (mark.to - mark.from.value), h), r, alpha = markAlpha)
                     drawRoundRect(filled, Offset(0f, y), Size(size.width * f, h), r)
                     // The playhead is the accent: a dot at rest, bigger under the finger.
                     drawCircle(look.color(CoverLook.ACCENT), h * (0.7f + knob.value * 0.5f), Offset(size.width * f, size.height / 2f))
@@ -3479,6 +3482,39 @@ private val EINK_BLOCK_GAP = 3.dp
 
 /** The seek bar's thickness at rest, dp; under the finger it thickens (SeekBar). */
 private const val SEEK_THICKNESS = 7.3f
+
+/**
+ * The mix mark as the bar draws it: it fades in where it comes, slides where a new plan moves it, and fades
+ * out where it was, rather than jumping. [moving] while it changes, when the bar is drawn by composition.
+ */
+private class MixMark {
+    val from = Animatable(0f)
+    val alpha = Animatable(0f)
+    var to = 1f
+    var moving by mutableStateOf(false)
+    /** The bar's first mark is drawn where it is: the bar coming on screen moves nothing. */
+    private var placed = false
+
+    suspend fun follow(target: dev.nori.music.playback.MixOnBar?) = kotlinx.coroutines.coroutineScope<Unit> {
+        if (!placed) {
+            placed = true
+            target?.let { from.snapTo(it.from); to = it.to; alpha.snapTo(1f) }
+            return@coroutineScope
+        }
+        moving = true
+        try {
+            if (target == null) {
+                alpha.animateTo(0f, AppMotion.move())
+            } else {
+                to = target.to
+                if (alpha.value == 0f) from.snapTo(target.from) else launch { from.animateTo(target.from, AppMotion.move()) }
+                alpha.animateTo(1f, AppMotion.move())
+            }
+        } finally {
+            moving = false
+        }
+    }
+}
 
 /**
  * The seek bar and its two times as the bar's island draws them (SeekBar): the same track, fill and playhead

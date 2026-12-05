@@ -1294,7 +1294,7 @@ fn now_json(s: &nori_host::session::Session) -> Value {
     let mut v = json!({
         "state": state, "index": n.index.map_or(-1, |i| i as i64), "ms": n.position_now().max(0), "fadingMs": n.fading_ms(),
         "pace": n.pace, "repeat": n.repeat, "shuffle": n.shuffle, "len": n.len, "mixing": n.mixing,
-        "mixOut": n.mix_out.and_then(|m| m.on_bar(n.song.as_ref().map_or(0, |s| s.duration as i64 * 1000))).map(|(from, to)| [from, to]),
+        "mixOut": n.mix_on_bar().map(|(from, to)| [from, to]),
         "eq": here && s.core.session.settings.in_effect(|p| p.eq_enabled), "remote": !n.jam && (!here || s.remote().is_some()),
         "buffering": n.buffering, "volume": n.volume.map(|v| (v * 100.0).round() as i64), "jam": n.jam,
         "system": s.playback().shown_to_system(),

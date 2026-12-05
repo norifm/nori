@@ -7322,7 +7322,7 @@ impl App {
         let playing = now.playing;
         ui.set_playing(playing);
         ui.set_mixing(now.mixing && now.state == State::Playing);
-        let (mix_from, mix_to) = now.mix_out.and_then(|m| m.on_bar(ui.get_duration_ms() as i64)).unwrap_or_default();
+        let (mix_from, mix_to) = now.mix_on_bar().unwrap_or_default();
         ui.set_mix_from(mix_from);
         ui.set_mix_to(mix_to);
         if ui.get_view() == View::Page {

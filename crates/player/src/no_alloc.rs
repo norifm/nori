@@ -156,7 +156,7 @@ fn holding_and_mixing() {
         let s = AutoMixSettings { max_transition_s: 6.0, ..Default::default() };
         let mut t = plan::plan(None, None, 60_000, 60_000, &s);
         (t.out_start_ms, t.tempo_ratio, t.keep_pitch) = (4_000, 1.0, true);
-        let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: t.clone() };
+        let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: t.clone(), awaits_analysis: false };
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
         e.configure(&mut d, &mut h, stream("a", FMT));
         e.set_gain(a);

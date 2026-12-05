@@ -1224,16 +1224,29 @@ final class ReadingLine: UIView {
 final class SeekSlider: UISlider {
     private let track = UIView()
     private let mark = UIView()
-    /// The mix out of the song: its start and end, 0 to 1.
+    /// The mix out of the song: its start and end, 0 to 1. The mark fades in where it comes, slides where a
+    /// new plan moves it, and fades out where it was.
     var mix: (Double, Double)? {
-        didSet { if mix?.0 != oldValue?.0 || mix?.1 != oldValue?.1 { setNeedsLayout() } }
+        didSet {
+            guard mix?.0 != oldValue?.0 || mix?.1 != oldValue?.1 else { return }
+            let coming = oldValue == nil
+            if let m = mix { drawn = m }
+            if coming { placeMark() }
+            UIView.animate(withDuration: Motion.plain ? 0 : 0.28, delay: 0, options: .curveEaseOut, animations: {
+                self.mark.alpha = self.mix == nil ? 0 : 1
+                if !coming { self.placeMark() }
+            })
+        }
     }
+    /// Where the mark was last: it stays there while it fades out.
+    private var drawn: (Double, Double) = (0, 0)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         maximumTrackTintColor = .clear
         track.isUserInteractionEnabled = false
         track.clipsToBounds = true
+        mark.alpha = 0
         track.addSubview(mark)
         insertSubview(track, at: 0)
     }
@@ -1250,7 +1263,11 @@ final class SeekSlider: UISlider {
         let r = trackRect(forBounds: bounds)
         track.frame = r
         track.layer.cornerRadius = r.height / 2
-        let (from, to) = mix ?? (0, 0)
-        mark.frame = CGRect(x: r.width * CGFloat(from), y: 0, width: r.width * CGFloat(to - from), height: r.height)
+        placeMark()
+    }
+
+    private func placeMark() {
+        let r = track.bounds
+        mark.frame = CGRect(x: r.width * CGFloat(drawn.0), y: 0, width: r.width * CGFloat(drawn.1 - drawn.0), height: r.height)
     }
 }

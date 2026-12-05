@@ -89,6 +89,11 @@ impl Now {
         self.fading_until.map_or(0, |u| u.saturating_duration_since(Instant::now()).as_millis() as i64)
     }
 
+    /// Where the mix out sits on the song's seek bar: its start and end, 0 to 1.
+    pub fn mix_on_bar(&self) -> Option<(f32, f32)> {
+        self.mix_out?.on_bar(self.song.as_ref().map_or(0, |s| s.duration as i64 * 1000))
+    }
+
     /// The device or jam host's playback, as this player shows it.
     fn mirrored(e: &Elsewhere, jam: bool, playing: bool) -> Now {
         let m = &e.mirror;

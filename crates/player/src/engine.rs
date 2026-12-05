@@ -45,6 +45,9 @@ pub struct Plan {
     pub incoming_id: ItemKey,
     /// What the mixer runs.
     pub mixer: TransitionPlan,
+    /// Made while an analysis it would use is still to come: it may change when that lands, so the
+    /// seek bar shows it only once its ending is made.
+    pub awaits_analysis: bool,
 }
 
 impl PartialEq for Plan {
@@ -525,10 +528,10 @@ impl TransitionEngine {
     }
 
     /// The mix planned out of stream `serial`, from when it is asked for until the stream has gone: none
-    /// for a gapless ending.
+    /// for a gapless ending, nor while it awaits an analysis before its ending is made.
     pub fn mix_out(&self, serial: u64) -> Option<MixSpan> {
         let plan = match self.flight.plan_for.as_ref() {
-            Some(p) if p.serial == serial => self.plan(),
+            Some(p) if p.serial == serial => self.plan().filter(|p| !p.awaits_analysis || self.holding()),
             _ => self.flight.made.as_ref().filter(|(m, _)| *m == serial).and_then(|(_, p)| p.as_ref()),
         }?;
         (plan.duration_us() > 0).then(|| MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
@@ -2008,7 +2011,7 @@ mod tests {
         let mut t = plan::plan(None, None, 60_000, 60_000, &s);
         assert_eq!(t.duration_ms, 2000);
         (t.out_start_ms, t.in_start_ms, t.tempo_ratio, t.keep_pitch, t.tempo_ramp_ms, t.out_loop_ms) = (start_us / 1000, 0, 1.0, true, 0, None);
-        Plan { incoming_id: ItemKey::own(to), mixer: t }
+        Plan { incoming_id: ItemKey::own(to), mixer: t, awaits_analysis: false }
     }
 
     #[test]
