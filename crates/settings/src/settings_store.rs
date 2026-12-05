@@ -223,23 +223,14 @@ impl SettingsStore {
         (self.at == self.asked).then(|| std::path::Path::new(&self.asked).parent().map(std::path::Path::to_path_buf)).flatten()
     }
 
-    /// The saved profiles as `change` makes them of those in the database, written there now with what
-    /// else changed here and is not written yet. Another app over the database (the terminal beside the
-    /// desktop) may have changed the profiles since this one read them: `change` starts from theirs, so a
-    /// change asked of older profiles undoes none of theirs, and one that no longer holds makes nothing
-    /// (`change` None). Nothing changes here when the write fails.
+    /// The saved profiles as `change` makes them, written now with what else changed here and is not
+    /// written yet; nothing when `change` makes nothing (None). Nothing changes here when the write fails.
     fn profiles_written(&mut self, change: impl FnOnce(ServerList) -> Option<ServerList>) -> nori_model::Result<Option<ProfilesChanged>> {
         let mut written = self.written.lock();
-        let mut db = self.db.lock();
-        // Immediate: no other app writes between the read and the write.
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let stored = load(&read(&tx)?);
-        let before = ServerList { servers: stored.servers, active_server_id: stored.active_server_id };
+        let before = ServerList { servers: self.prefs.servers.clone(), active_server_id: self.prefs.active_server_id.clone() };
         let Some(after) = change(before.clone()) else { return Ok(None) };
         let prefs = StoredPrefs { servers: after.servers, active_server_id: after.active_server_id, ..self.prefs.clone() };
-        let base = StoredPrefs { servers: before.servers.clone(), active_server_id: before.active_server_id.clone(), ..written.clone() };
-        put_changes(&tx, &base, &prefs)?;
-        tx.commit()?;
+        write_changes(&mut self.db.lock(), &written, &prefs)?;
         // A write queued before this one would write the profiles it read.
         self.writes.fetch_add(1, Ordering::SeqCst);
         if let Some(dir) = self.data_dir() {
@@ -577,9 +568,9 @@ impl Settings {
         r
     }
 
-    /// The saved profiles as `change` makes them of those written in the database, which another app over
-    /// it may have changed, written at once with the changes queued here: None when `change` makes nothing
-    /// of them, an error when the write failed (nothing changed). Before the settings are open, None.
+    /// The saved profiles as `change` makes them, written at once with the changes queued here: None when
+    /// `change` makes nothing of them, an error when the write failed (nothing changed). Before the settings
+    /// are open, None.
     pub fn profiles_change(&self, change: impl FnOnce(ServerList) -> Option<ServerList>) -> nori_model::Result<Option<ProfilesChanged>> {
         // The writes queued go first, so none of them is written over what this writes.
         self.writer.flush();
@@ -872,54 +863,14 @@ mod tests {
         assert_eq!(open(&dir).prefs.crossfade_sec, 4);
     }
 
-    /// Two apps over one database (the terminal beside the desktop), each with the profiles it read.
-    fn two_apps(dir: &nori_testdir::TempDir) -> (Settings, Settings) {
-        let path = dir.join("nori.db").display().to_string();
-        let (a, b) = (Settings::default(), Settings::default());
-        a.open(&path).unwrap();
-        let p = |id: &str| SavedServer { id: id.into(), ..SavedServer::default() };
-        let g = SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["m".into()], ..SavedServer::default() };
-        a.put(StoredPrefs { servers: vec![g, p("m"), p("x")], active_server_id: "x".into(), ..StoredPrefs::default() });
-        a.writer.flush();
-        b.open(&path).unwrap();
-        (a, b)
-    }
-
-    fn ids(list: &[SavedServer]) -> Vec<&str> {
-        list.iter().map(|s| s.id.as_str()).collect()
-    }
-
-    #[test]
-    fn a_move_keeps_what_another_app_saved_since() {
-        let dir = nori_testdir::TempDir::new("settings-profiles-other-app");
-        let (a, b) = two_apps(&dir);
-        a.change(|p| StoredPrefs { servers: [p.servers.clone(), vec![SavedServer { id: "y".into(), ..SavedServer::default() }]].concat(), ..p.clone() });
-        a.writer.flush();
-        let moved = b.profile_place("x".into(), crate::settings::ProfilePlace::Group { group: "g".into() }, Vec::new()).unwrap().unwrap();
-        assert_eq!(ids(&moved.before.servers), ["g", "m", "x", "y"], "started from the database");
-        let reopened = Settings::default();
-        let kept = reopened.open(&dir.join("nori.db").display().to_string()).unwrap();
-        assert_eq!(ids(&kept.servers), ["g", "m", "x", "y"]);
-        assert_eq!(kept.servers[0].members, ["m", "x"]);
-        assert_eq!(b.current().unwrap().servers, kept.servers, "this app has them too");
-    }
-
-    #[test]
-    fn a_removal_agreed_to_is_asked_again_once_another_app_fills_the_group() {
-        let dir = nori_testdir::TempDir::new("settings-profiles-agreed");
-        let (a, b) = two_apps(&dir);
-        a.change(|p| StoredPrefs { servers: crate::settings::servers_profile_placed(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, "x".into(), crate::settings::ProfilePlace::Group { group: "g".into() }, Vec::new()).unwrap().servers, ..p.clone() });
-        a.writer.flush();
-        // b still has g with only m: moving m out empties it, as far as b knows.
-        assert_eq!(b.profile_place("m".into(), crate::settings::ProfilePlace::Alone, vec!["g".into()]).unwrap(), None);
-        let kept = Settings::default().open(&dir.join("nori.db").display().to_string()).unwrap();
-        assert_eq!(kept.servers[0].members, ["m", "x"], "g and its members stay");
-    }
-
     #[test]
     fn a_profile_change_that_cant_be_written_changes_nothing() {
         let dir = nori_testdir::TempDir::new("settings-profiles-unwritten");
-        let (a, _) = two_apps(&dir);
+        let a = Settings::default();
+        a.open(&dir.join("nori.db").display().to_string()).unwrap();
+        let g = SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["m".into()], ..SavedServer::default() };
+        a.put(StoredPrefs { servers: vec![g, SavedServer { id: "m".into(), ..SavedServer::default() }], ..StoredPrefs::default() });
+        a.writer.flush();
         let before = a.current().unwrap();
         a.app_db().unwrap().lock().execute("DROP TABLE settings", []).unwrap();
         assert!(a.profile_remove("g".into()).is_err());

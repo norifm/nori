@@ -7,7 +7,6 @@ mod plugin_library;
 mod plugin_parts;
 mod plugin_restart;
 mod plugin_transport;
-mod profile_moves;
 mod profile_update;
 mod profile_wait;
 mod root_http;
