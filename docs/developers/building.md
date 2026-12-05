@@ -533,6 +533,7 @@ The workflows are in `.github/workflows/`:
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Pushes to master that touch `web/` | The `ghcr.io/norifm/nori-web` image |
+| Nix (`nix.yml`) | Pushes that touch `flake.nix`, `flake.lock` or `packaging/nix/` | `nix flake check`: builds both flake packages |
 | Caches (`caches.yml`) | After the others, and daily | Deletes caches no job restores |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
