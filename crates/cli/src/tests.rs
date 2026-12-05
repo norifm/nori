@@ -1428,7 +1428,8 @@ fn a_playlists_seal_pins_it() {
     assert!(!seal_filled(&a, crate::app::Button::Star), "another source's playlist of the same id");
 }
 
-/// A playlist filling in says more songs are on the way, and its rows grow in place as they come.
+/// A playlist filling in says how many songs it has and that more are on the way, and its rows grow in
+/// place as they come.
 #[test]
 fn a_playlist_filling_in_grows_in_place() {
     let mut a = app();
@@ -1437,11 +1438,12 @@ fn a_playlist_filling_in_grows_in_place() {
         let songs = titles.iter().enumerate().map(|(i, t)| song(&i.to_string(), t, 200)).collect();
         let mut d = nori_core::PlaylistDetail::new(nori_core::Playlist { id: "long".into(), ..Default::default() }, songs);
         d.filling = filling;
+        d.total = if filling { 50 } else { d.songs.len() as u32 };
         Msg::Data(Req::Playlist("long".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(d), false)))
     };
     a.handle(page(&["One"], true));
     let s = draw(&mut a, 170, 40);
-    assert!(s.contains("1 song · 3:20 · more on the way") && s.contains("One"), "{s}");
+    assert!(s.contains("50 songs · more on the way") && s.contains("One"), "{s}");
     a.handle(page(&["One", "Two"], false));
     let s = draw(&mut a, 170, 40);
     assert!(s.contains("Two") && !s.contains("more on the way"), "{s}");

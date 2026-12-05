@@ -1188,7 +1188,8 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 Some(with_list(json!({
                     "head": {
                         "k": "playlist", "id": pl.id, "ref": ItemRef::sent(&pl.id, &pl.source, pl.mixed), "t": pl.name, "s": pl.owner.as_deref().unwrap_or(""),
-                        "c": cover(&pl.cover_art), "sec": v.seconds, "n": v.songs.len(),
+                        // Filling, as many as its source says, its length still unknown.
+                        "c": cover(&pl.cover_art), "sec": if v.filling { 0 } else { v.seconds }, "n": v.total,
                         "note": pl.comment.as_deref().unwrap_or(""),
                     },
                     "sections": [songs_section("songs", &v.songs, 0)],

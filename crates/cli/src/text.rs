@@ -1102,10 +1102,13 @@ pub fn artist_caption(d: &nori_core::ArtistDetail) -> String {
     parts.join(" · ")
 }
 
-/// A playlist page's caption: "12 songs · 48:10", and "more on the way" while the rest of its songs come.
+/// A playlist page's caption: "12 songs · 48:10"; while the rest of its songs come, as many as it has and
+/// "more on the way".
 pub fn playlist_caption(d: &PlaylistDetail) -> String {
-    let caption = songs_caption(d.songs.len() as u32, d.seconds);
-    if d.filling { tr("{caption} · more on the way").replace("{caption}", &caption.to_string()) } else { caption }
+    match d.filling {
+        true => tr("{caption} · more on the way").replace("{caption}", &count(d.total as u64, "song", "songs")),
+        false => songs_caption(d.songs.len() as u32, d.seconds),
+    }
 }
 
 /// Beside a playlist's name: "12 songs", or its own line (a provider's, who made it) when not counted.

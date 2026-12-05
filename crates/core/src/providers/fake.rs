@@ -433,7 +433,7 @@ mod tests {
         };
         let wait = nori_testdir::STUCK;
         let part = pages.recv_timeout(wait).unwrap();
-        assert!(part.filling && part.songs.len() == 1, "the first part, marked");
+        assert!(part.filling && part.songs.len() == 1 && part.total == 3, "the first part, marked, counting the songs to come: {}", part.total);
         c.session().register(part.songs.clone());
         let started = c.session().set(part.songs.iter().map(crate::Keyed::key).collect(), Some(0), false, Some(part.queue.origin()));
         assert!(started.follows);
@@ -444,7 +444,7 @@ mod tests {
         go.send(()).unwrap();
         reading.join().unwrap().unwrap();
         let whole = pages.recv_timeout(wait).unwrap();
-        assert!(!whole.filling && whole.songs.len() == 3);
+        assert!(!whole.filling && whole.songs.len() == 3 && whole.total == 3);
         let followed = following.join().unwrap().expect("the rest joined");
         assert_eq!(followed.edit.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["f-2", "f-3"]);
         assert_eq!(c.session().playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()), ["f-1", "f-2", "f-3"]);

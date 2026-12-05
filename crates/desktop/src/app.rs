@@ -2790,7 +2790,13 @@ impl App {
                 ui.set_page_title(d.playlist.name.as_str().into());
                 let notes = self.root.app.settings.in_effect(|p| p.playlist_notes);
                 ui.set_page_sub(nori_core::pages::playlist_description(d.playlist.comment.clone(), notes).unwrap_or_default().into());
-                ui.set_page_caption(if d.songs.is_empty() { String::new() } else { words::songs_caption(d.songs.len(), d.seconds) }.into());
+                // Filling, as many as its source says, its length still unknown.
+                let caption = match (d.songs.is_empty(), d.filling) {
+                    (true, _) => String::new(),
+                    (false, true) => words::songs(d.total as usize),
+                    (false, false) => words::songs_caption(d.songs.len(), d.seconds),
+                };
+                ui.set_page_caption(caption.into());
                 self.set_page_art(d.playlist.cover_art.clone());
                 let editable = Some(d.playlist).filter(|p| self.editable(p));
                 ui.set_page_editable(editable.is_some());

@@ -485,13 +485,16 @@ pub struct PlaylistDetail {
     /// More of its songs are on their way: the source showed its first pages before the whole. A queue
     /// started from it takes the rest when they come.
     pub filling: bool,
+    /// How many songs it has: those shown, or while it fills, as many as its source says where that is more.
+    pub total: u32,
 }
 
 impl PlaylistDetail {
     pub fn new(playlist: Playlist, songs: Vec<Song>) -> Self {
         let seconds = total_seconds(&songs);
         let queue = PageQueue::of(OriginKind::Playlist, &playlist.id, playlist.source.clone());
-        PlaylistDetail { playlist, songs, seconds, queue, filling: false }
+        let total = songs.len() as u32;
+        PlaylistDetail { playlist, songs, seconds, queue, filling: false, total }
     }
 }
 

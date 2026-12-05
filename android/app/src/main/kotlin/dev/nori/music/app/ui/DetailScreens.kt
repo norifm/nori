@@ -499,8 +499,10 @@ private fun PlaylistPage(
     val list = rememberSongListState(actions)
     val arrival = rememberArrival(detail != null)
     val head = remember(detail, playlist) {
-        val count = detail?.songs?.size ?: playlist.songCount.toInt()
-        if (count > 0) say.listCaption(count, detail?.seconds?.toLong() ?: playlist.duration.toLong()) else ""
+        // Filling, as many as its source says, its length still unknown.
+        val count = detail?.total?.toInt() ?: playlist.songCount.toInt()
+        val seconds = if (detail?.filling == true) 0L else detail?.seconds?.toLong() ?: playlist.duration.toLong()
+        if (count > 0) say.listCaption(count, seconds) else ""
     }
     val shown = rememberMatching(detail?.songs.orEmpty(), filter)
     val from = rememberOrigin(OriginKind.PLAYLIST, id, playlist.source)
