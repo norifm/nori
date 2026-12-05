@@ -18,8 +18,8 @@ android {
         applicationId = "dev.nori.music"
         minSdk = 26
         targetSdk = 36
-        versionName = "1.3.1-beta.2"
-        versionCode = 1030102
+        versionName = "1.3.1-beta.3"
+        versionCode = 1030103
         // For checking the updater only: `-PpretendVersion=0.3.9` builds this as that older version (its code as
         // bump-version.sh makes it), so it finds the latest GitHub release newer and can install it in place.
         (project.findProperty("pretendVersion") as String?)?.let { v ->
