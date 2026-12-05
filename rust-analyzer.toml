@@ -1,0 +1,6 @@
+# rust-analyzer builds in its own directory and without sccache, so it neither takes the worktree's build
+# lock nor starts an sccache server without the worktrees' basedirs. The build dir is set too: the project's
+# `build.build-dir` would otherwise keep it in target/. `check` extends `cargo`'s environment.
+[cargo]
+targetDir = true
+extraEnv = { RUSTC_WRAPPER = "", CARGO_BUILD_BUILD_DIR = "target/rust-analyzer" }

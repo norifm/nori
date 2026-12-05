@@ -8,7 +8,8 @@ Run every command from the repository's root. To run the tests, see [Testing](te
 Every build needs these tools:
 
 - Rust stable, installed with rustup.
-- sccache: `cargo install --locked sccache`. `.cargo/config.toml` sends every compile through it, so
+- sccache 0.21 or newer: `cargo install --locked sccache` (distro packages may be older, and older
+  versions cache nothing across worktrees). `.cargo/config.toml` sends every compile through it, so
   Cargo fails without it. To build without it, set `RUSTC_WRAPPER=` (empty), as CI does.
 - FFmpeg 8 or newer on the `PATH`, for the Rust tests and the local server.
 
@@ -241,7 +242,7 @@ Heavy commands go through one machine-wide queue, so worktrees and agents take t
 
 | Command | Runs |
 | --- | --- |
-| `tools/check.sh rust --workspace` | `cargo nextest run` with four build jobs and four test threads |
+| `tools/check.sh rust --workspace` | `cargo nextest run` with four build jobs and four test threads; it compiles holding the `build` lock and tests holding only the `test` lock |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
@@ -250,15 +251,22 @@ Heavy commands go through one machine-wide queue, so worktrees and agents take t
 
 ### Worktrees and disk space
 
-Each worktree has its own `target/` and Gradle `build/`, so builds in two worktrees neither overwrite
-each other's binaries nor wait on one Cargo lock.
+Each worktree builds in its own `target/` and Gradle `build/`, so builds in two worktrees neither
+overwrite each other's binaries nor wait on one Cargo lock. A build and a test run take different
+queue locks, so one worktree tests while another compiles.
+
+`tools/with-resource.py` gives sccache every worktree's root (`git worktree list`) as `SCCACHE_BASEDIRS`
+and restarts a server started with another list (a new worktree, or a compile outside the queue). That
+makes the cache key independent of the worktree, so another worktree hits on workspace crates as well as
+dependencies. This needs sccache 0.21; with an older one the script leaves sccache alone and workspace
+crates miss. Tests, binaries, build scripts, proc-macros and links are never cached.
+
+`rust-analyzer.toml` gives rust-analyzer its own target directory and no sccache, so the editor does not
+hold the worktree's build lock or start a server without the list.
 
 The worktrees share these caches:
 
-- sccache keeps compiled dependencies, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). Its
-  key holds the directory a crate is built in, so another worktree misses on workspace crates and on
-  every crate that includes code generated in `OUT_DIR`. It never caches tests, binaries, build scripts,
-  proc-macros or links.
+- sccache keeps compiled crates, up to 30 GB (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`).
 - Gradle's build cache (`~/.gradle/caches`) keeps the native library, the bindings and the Kotlin
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.

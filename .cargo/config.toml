@@ -1,11 +1,21 @@
 # Every compile goes through sccache, one compiler cache for this checkout and every agent worktree beside
-# it: a fresh worktree reuses the dependencies (symphonia, SQLite, rustls, ...) instead of building them
-# again. Install it once with `cargo install --locked sccache`.
+# it: a fresh worktree reuses the dependencies (symphonia, SQLite, rustls, ...) and, through
+# SCCACHE_BASEDIRS (set by tools/with-resource.py), the workspace crates. Both need sccache 0.21 or newer:
+# `cargo install --locked sccache`.
 [build]
 rustc-wrapper = "sccache"
 jobs = 4
+# Inside the worktree, so OUT_DIR falls under its sccache basedir; a home config's build-dir would lead out of it.
+build-dir = "{workspace-root}/target"
 
 # Room for the dependencies of every profile and worktree; at 10 GB it was full and fresh worktrees missed.
 # Read when the sccache server starts (it stops after 10 idle minutes).
 [env]
 SCCACHE_CACHE_SIZE = "30G"
+
+# A home config's profiles beat Cargo.toml's; pinned here so debug info never changes what sccache keys.
+[profile.dev]
+debug = false
+
+[profile.test]
+debug = false
