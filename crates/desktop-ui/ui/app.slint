@@ -1611,6 +1611,15 @@ component Capsule inherits Rectangle {
 
 // A thin bar that can be dragged: the seek bar and the volume. `value` is 0 to 1; `done` says where it was
 // let go, `moved` where it is while held.
+// The mix out of a song on its seek bar, fading in once as it is made.
+component MixMark inherits Rectangle {
+    opacity: 0;
+    init => {
+        self.opacity = 1;
+    }
+    animate opacity { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced; }
+}
+
 component Bar inherits Rectangle {
     in property <float> value;
     in property <duration> settling: 180ms;
@@ -1631,11 +1640,12 @@ component Bar inherits Rectangle {
     // A part of the track drawn stronger, from `mark-from` to `mark-to` (0 to 1): the mix out of the song.
     in property <float> mark-from;
     in property <float> mark-to;
-    // The mark as drawn: shown once the core's plan is final, it fades in where it is and never slides; gone
-    // (another song, a gapless ending) it goes at once.
+    // Counts the songs the bar has shown: each song's mark is a mark of its own.
+    in property <int> mark-song;
+    // Shown once the core's plan is final, the mark fades in where it is and never slides; gone (another
+    // song, a gapless ending) it goes at once. A song's mark is made anew for each song, the two branches
+    // taking turns, so a new song's mark fades in even when its plan comes with it.
     property <bool> marked: root.mark-to > root.mark-from;
-    property <float> mark-alpha: root.marked ? 1 : 0;
-    animate mark-alpha { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced && root.marked; }
     // The song's place: an accent dot at the end of the fill, larger under the pointer.
     in property <bool> playhead;
     // A setting's value: a white knob at the end of the fill, as Android's slider.
@@ -1655,10 +1665,15 @@ component Bar inherits Rectangle {
         border-radius: self.height / 2;
         background: root.track;
         clip: true;
-        if root.marked && root.mark-alpha > 0: Rectangle {
+        if root.marked && Math.mod(root.mark-song, 2) == 0: MixMark {
             x: parent.width * root.mark-from;
             width: parent.width * (root.mark-to - root.mark-from);
-            background: root.fill.with-alpha(0.45 * root.mark-alpha);
+            background: root.fill.with-alpha(0.45);
+        }
+        if root.marked && Math.mod(root.mark-song, 2) == 1: MixMark {
+            x: parent.width * root.mark-from;
+            width: parent.width * (root.mark-to - root.mark-from);
+            background: root.fill.with-alpha(0.45);
         }
         // Rounded as Android's: a plain rectangle is drawn without anti-aliasing, so its end would step whole pixels.
         Rectangle {
@@ -4142,6 +4157,8 @@ component PlayerControls inherits Rectangle {
     // The mix out of the song on the seek bar, 0 to 1; none while equal.
     in property <float> mix-from;
     in property <float> mix-to;
+    // Counts the songs shown: a new song's mix mark is its own (`Bar.mark-song`).
+    in property <int> mix-song;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     in property <bool> shuffle;
@@ -4366,6 +4383,7 @@ component PlayerControls inherits Rectangle {
                     track: Theme.text.with-alpha(0.22);
                     mark-from: root.mix-from;
                     mark-to: root.mix-to;
+                    mark-song: root.mix-song;
                     moved(v) => {
                         if root.can-seek {
                             root.dragged = v * root.duration-ms;
@@ -9260,6 +9278,8 @@ export component AppWindow inherits Window {
     // The mix out of the song on the seek bar, 0 to 1; none while equal.
     in property <float> mix-from;
     in property <float> mix-to;
+    // Counts the songs shown: a new song's mix mark is its own (`Bar.mark-song`).
+    in property <int> mix-song;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     in property <bool> shuffle;
@@ -13267,6 +13287,7 @@ export component AppWindow inherits Window {
                         track: Theme.text.with-alpha(0.22);
                         mark-from: root.mix-from;
                         mark-to: root.mix-to;
+                        mark-song: root.mix-song;
                         value: root.duration-ms > 0 ? (parent.dragged >= 0 ? parent.dragged : root.display-position-ms) / root.duration-ms : 0;
                         progress: true;
                         settling: 250ms;
@@ -15587,6 +15608,8 @@ export component PlayerBar inherits Window {
     // The mix out of the song on the seek bar, 0 to 1; none while equal.
     in property <float> mix-from;
     in property <float> mix-to;
+    // Counts the songs shown: a new song's mix mark is its own (`Bar.mark-song`).
+    in property <int> mix-song;
     // A radio station or live stream plays: "Live" stands where the seek bar would.
     in property <bool> live;
     in property <bool> shuffle;
@@ -15646,6 +15669,7 @@ export component PlayerBar inherits Window {
         duration-ms: root.duration-ms;
         mix-from: root.mix-from;
         mix-to: root.mix-to;
+        mix-song: root.mix-song;
         live: root.live;
         shuffle: root.shuffle;
         repeat: root.repeat;

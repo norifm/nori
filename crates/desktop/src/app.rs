@@ -569,6 +569,8 @@ pub struct App {
     lyric_faces: Option<crate::sung::Faces>,
     /// Id and record of the song being heard.
     heard: Option<nori_core::ItemKey>,
+    /// The song the seek bar shows, by its place and key: another one counts on `mix-song`.
+    bar_song: (Option<usize>, Option<nori_core::ItemKey>),
     song: Option<Song>,
     queue: Option<QueueShown>,
     /// Songs behind the clickable lists: the page's, the Songs view's, the search's.
@@ -1113,6 +1115,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             art,
             lyric_faces: crate::sung::Faces::inter(),
             heard: None,
+            bar_song: (None, None),
             song: None,
             queue: None,
             page_songs: Vec::new(),
@@ -6073,6 +6076,7 @@ impl App {
             p.set_duration_ms(ui.get_duration_ms());
             p.set_mix_from(ui.get_mix_from());
             p.set_mix_to(ui.get_mix_to());
+            p.set_mix_song(ui.get_mix_song());
             p.set_live(ui.get_live());
             p.set_shuffle(ui.get_shuffle());
             p.set_repeat(ui.get_repeat());
@@ -7333,6 +7337,11 @@ impl App {
         let playing = now.playing;
         ui.set_playing(playing);
         ui.set_mixing(now.mixing && now.state == State::Playing);
+        let bar_song = (now.index, now.song.as_ref().map(nori_core::Keyed::key));
+        if bar_song != self.bar_song {
+            self.bar_song = bar_song;
+            ui.set_mix_song(ui.get_mix_song().wrapping_add(1));
+        }
         let (mix_from, mix_to) = now.mix_on_bar().unwrap_or_default();
         ui.set_mix_from(mix_from);
         ui.set_mix_to(mix_to);
@@ -8777,6 +8786,43 @@ pub(crate) mod tests {
         let long = tall("every word of this row stays on it however wide it runs");
         let short = tall("every word");
         assert!(short > 10 && long <= short + 4, "one row each, never wrapped again: {long} px against {short} px");
+    }
+
+    /// A new song's mix mark fades in where it stands, even when its plan comes with the song: never the
+    /// old song's mark moved or a new one drawn whole at once.
+    #[test]
+    fn a_new_songs_mix_mark_fades_in_with_it() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        )))
+        .unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_view(View::Home);
+        ui.set_full_player(true);
+        ui.set_now_title("Playing track".into());
+        ui.set_has_song(true);
+        ui.set_duration_ms(200_000);
+        ui.set_mix_from(0.5);
+        ui.set_mix_to(0.6);
+        ui.set_mix_song(1);
+        ui.show().unwrap();
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        settle();
+        let old: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "MixMark").collect();
+        assert!(!old.is_empty(), "the mark shows");
+        ui.set_mix_from(0.7);
+        ui.set_mix_to(0.9);
+        ui.set_mix_song(2);
+        let at_once = ui.window().take_snapshot().unwrap();
+        assert!(old.iter().all(|m| !m.is_valid()), "the old song's mark goes");
+        let settled = settle();
+        assert!(at_once.as_slice() != settled.as_slice(), "the new song's mark fades in");
+        assert_eq!(settle().as_slice(), settled.as_slice(), "and then holds");
     }
 
     #[test]
