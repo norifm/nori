@@ -13,19 +13,18 @@ Run the tiers that match your change:
 
 | Tier | Covers | Command | When to run |
 | --- | --- | --- | --- |
-| Changed crates | The tests and clippy of the crates a change reaches | `tools/check.sh changed` | Every commit |
-| Rust tests | Every Rust test | `tools/check.sh rust --workspace` | Once per batch of changes |
-| Clippy | Every warning, as CI's errors | `tools/check.sh clippy --workspace` | Once per batch of changes |
+| Commit | Clippy on the crates a change reaches, tests of those it touches, the Kotlin compile when needed | `tools/check.sh` | Every commit |
+| Land | Tests of every crate a batch reaches; for Android, the debug APK and the smoke check | `tools/check.sh land` | Once per batch, before pushing |
 | Kotlin unit tests | The Kotlin logic, with no device | `./gradlew :core:testDebugUnitTest :app:testDebugUnitTest` | Kotlin changes |
-| Smoke check | The Android glue, in about two minutes | `tools/smoke.sh` | Once per batch that reaches Android |
+| Smoke check | The Android glue, in about two minutes | `tools/smoke.sh` | When `tools/check.sh land` skipped it |
 | Touched sections | The device sections a change touches | `tools/audio-e2e.sh --only …`, `tools/feature-e2e.sh --only …` | Once per batch that reaches Android |
 | Full device suites | Every device check | `tools/audio-e2e.sh`, `tools/feature-e2e.sh` | Once per batch of changes |
 
 ### What CI runs
 
 On a push, CI runs the jobs that can change. For Rust, `tools/affected.py` picks the changed crates
-and their dependents. Changes to `Cargo.*`, `vendor/`, `wit/`, `.cargo/`, `.config/` or `.github/`
-run all Rust tests. A removed or renamed file runs the Rust tests too, because a test checks the paths
+and their dependents. Changes to `Cargo.*`, `vendor/`, `wit/`, `.cargo/` or `.config/` run all Rust
+tests. A removed or renamed file runs the Rust tests too, because a test checks the paths
 that `AGENTS.md` names. A renamed file counts at its old path and its new one.
 
 Android CI runs the Kotlin unit tests and opens the debug APK on an API 36 emulator. The search
@@ -43,8 +42,7 @@ These checks run after Android loads the APK, where Rust tests cannot reach.
 cargo test -j4 --workspace                   # everything
 cargo test -j4 -p nori-engine                # one crate
 cargo test -j4 -p nori-player --test pipeline   # the player end to end on a virtual clock
-tools/check.sh rust --workspace              # nextest, through the shared queue
-tools/check.sh rust-doc --workspace          # the doctests, which nextest skips
+python3 tools/with-resource.py build cargo nextest run --workspace --test-threads 4   # everything, queued
 ```
 
 The tests need two things that are easy to miss:
@@ -492,6 +490,7 @@ To measure the desktop app's CPU, heap and GPU, see [Desktop profiling](desktop-
 
 | Command | Checks |
 | --- | --- |
+| `python3 tools/test-affected.py` | The crates a change touches and reaches, for the local checks and CI |
 | `python3 tools/test-resources.py` | The shared queue: exclusion, nesting, device pools and cancellation |
 | `python3 tools/test-app.py` | `tools/app.sh`'s reply matching and shell quoting |
 | `python3 tools/test-mdns.py` | The remote check takes a live peer, not a cached announcement |

@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# One heavy host check at a time across worktrees; test selection stays Cargo's.
+# The local checks, queued across worktrees (tools/with-resource.py). A change is what differs from where
+# HEAD left origin/master, untracked files included.
+#   tools/check.sh         each commit: clippy of the crates the change reaches, tests of those it touches,
+#                          the Kotlin compile when it touches Kotlin or what Kotlin calls
+#   tools/check.sh land    once per batch, on the rebased master before pushing: tests of every crate the
+#                          batch reaches; when it reaches Android, the debug APK and the smoke check
+# Both run the tooling's tests when the change touches its Python.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/.."
@@ -9,29 +15,60 @@ nextest() {
   queue build cargo nextest run --no-run --build-jobs 4 "$@"
   queue test cargo nextest run --build-jobs 4 --test-threads 4 "$@"
 }
+# Kotlin, the Gradle build and the bindings' generator.
+android_files='^(android/|crates/uniffi-bindgen/|gradle)|\.kts?$'
+# Sets `changes`, one path per line, a moved file at both paths; exits when there are none.
+read_changes() {
+  local base
+  base=$(git merge-base origin/master HEAD)
+  changes=$(git diff --name-only --no-renames "$base" && git ls-files --others --exclude-standard)
+  [ -n "$changes" ] || { echo "nothing differs from origin/master: nothing to check"; exit 0; }
+}
+tool_tests() {
+  grep -qE '^tools/[^/]+\.py$' <<< "$changes" || return 0
+  local test
+  for test in tools/test-*.py; do python3 "$test"; done
+}
+# The smoke check on an attached emulator among those tools/device-check.sh leases from.
+smoke() {
+  local wanted="${NORI_E2E_DEVICES:-${ANDROID_SERIAL:-emulator-5554}}" serial attached=()
+  command -v adb >/dev/null || { echo "SKIPPED the smoke check: adb is not on the PATH" >&2; return; }
+  for serial in ${wanted//,/ }; do
+    [ "$(adb -s "$serial" get-state 2>/dev/null)" != device ] || attached+=("$serial")
+  done
+  if [ ${#attached[@]} -eq 0 ]; then
+    echo "SKIPPED the smoke check: no emulator or device attached as $wanted (start one with tools/emulator.sh, or set NORI_E2E_DEVICES)" >&2
+    return
+  fi
+  NORI_E2E_DEVICES=$(IFS=,; echo "${attached[*]}") NORI_E2E_SERVER=local \
+    "$here/device-check.sh" --install android/app/build/outputs/apk/debug/app-debug.apk smoke
+}
 case "${1:-}" in
-  rust) shift; nextest "$@" ;;
-  # Tests and clippy of the crates this worktree's change reaches (tools/affected.py), against where it
-  # left master; the whole workspace when the change reaches every crate. A change that reaches a crate
-  # built with the desktop's libraries builds with --workspace, so dependency features match the warm
-  # workspace build instead of recompiling dependencies; any other builds only its crates, so it needs
-  # no desktop libraries.
-  changed)
-    base=$(git merge-base origin/master HEAD)
-    changes=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } )
-    crates=$(python3 "$here/affected.py" <<< "$changes")
-    if [ -n "$crates" ] && ! grep -qE -- '-p nori-(host|cli|desktop|desktop-ui|sign-in-window|output-cpal)( |$)' <<< "$crates"; then
-      # shellcheck disable=SC2086 # one word per flag
-      nextest --no-tests=pass $crates
-      # shellcheck disable=SC2086
-      queue build cargo clippy -j4 $crates --all-targets -- -D warnings
-    fi
-    tests=$(python3 "$here/affected.py" --tests <<< "$changes")
-    nextest --workspace --no-tests=pass ${tests:+-E "$tests"}
-    queue build cargo clippy -j4 --workspace --all-targets -- -D warnings ;;
-  clippy) shift; queue build cargo clippy -j4 --all-targets "$@" -- -D warnings ;;
-  rust-doc) shift; queue build cargo test -j4 --doc "$@" ;;
+  # tools/affected.py prints nothing when every crate is reached.
+  "")
+    read_changes
+    tool_tests
+    reached=$(python3 "$here/affected.py" <<< "$changes")
+    touched=$(python3 "$here/affected.py" --touched <<< "$changes")
+    # shellcheck disable=SC2086 # one word per flag
+    queue build cargo clippy -j4 --all-targets ${reached:---workspace} -- -D warnings
+    # shellcheck disable=SC2086
+    nextest --no-tests=pass ${touched:---workspace}
+    if grep -qE "$android_files|^crates/android/" <<< "$changes"; then
+      queue build ./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a
+    fi ;;
+  land)
+    read_changes
+    tool_tests
+    reached=$(python3 "$here/affected.py" <<< "$changes")
+    # shellcheck disable=SC2086
+    nextest --no-tests=pass ${reached:---workspace}
+    if [ -z "$reached" ] || grep -qE -- '-p nori-android( |$)' <<< "$reached" || grep -qE "$android_files" <<< "$changes"; then
+      # For the host's emulator ABI, Gradle's default for a debug build.
+      queue build ./gradlew :app:assembleDebug
+      smoke
+    fi ;;
   android) shift; queue build ./gradlew :app:assembleDebug "$@" ;;
   bazel) shift; queue build bazel "$@" ;;
-  *) echo "usage: check.sh changed|rust [--workspace|-p CRATE ...]|clippy [--workspace|-p CRATE ...]|rust-doc [...]|android [GRADLE OPTIONS]|bazel COMMAND [...]" >&2; exit 2 ;;
+  *) echo "usage: check.sh [land | android [GRADLE OPTIONS] | bazel COMMAND [...]]" >&2; exit 2 ;;
 esac

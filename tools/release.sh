@@ -325,7 +325,8 @@ step() {
   fi
 }
 run_tests() {
-  tools/check.sh rust --workspace --cargo-quiet --status-level fail && tools/check.sh rust-doc -q --workspace
+  python3 tools/with-resource.py build cargo nextest run --workspace --build-jobs 4 --test-threads 4 --cargo-quiet --status-level fail &&
+    python3 tools/with-resource.py build cargo test -j4 -q --doc --workspace
 }
 build_apk() {
   local abi

@@ -20,24 +20,22 @@ Two rules shape most changes:
 
 ## Before you commit
 
-Before each commit, run the tests and clippy of the crates that your change reaches:
+With each commit, run clippy on the crates that your change reaches and the tests of those it touches:
 
 ```sh
-tools/check.sh changed
+tools/check.sh
 ```
-
-A change that reaches no desktop crate builds only the crates it reaches, so it needs no desktop
-libraries. A change that reaches one builds the whole workspace.
 
 Before a batch of commits goes to master, or before you mark a pull request ready, run the checks that
 the batch reaches:
 
 | The batch changes | Run |
 |---|---|
-| Anything | `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace` |
-| Code that reaches Android | `tools/check.sh android`, `tools/smoke.sh`, and the `--only` sections of `tools/audio-e2e.sh` and `tools/feature-e2e.sh` that it touches |
+| Anything | `tools/check.sh land` |
+| Code that reaches Android | `tools/check.sh land`, which builds the APK and runs the smoke check, and the `--only` sections of `tools/audio-e2e.sh` and `tools/feature-e2e.sh` that it touches |
 
-`tools/check.sh` runs one heavy build at a time across worktrees. Two at once make the machine swap.
+`tools/check.sh` queues its builds across worktrees, so they don't make the machine swap.
+[Building](building.md#share-the-machine-with-other-worktrees) says what each command runs.
 
 CI fails on any clippy warning. `tools/audio-e2e.sh --list` and `tools/feature-e2e.sh --list` name the
 sections. [Testing](testing.md) explains the device checks and the emulator they need.

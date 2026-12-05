@@ -39,7 +39,7 @@ sudo apt install build-essential pkg-config clang libasound2-dev libfontconfig1-
   libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
 ```
 
-Optional tools: `cargo-nextest` for `tools/check.sh rust`, and `bazelisk` for the Bazel backend. On a
+Optional tools: `cargo-nextest` for `tools/check.sh`, and `bazelisk` for the Bazel backend. On a
 Mac, `brew install cargo-nextest bazelisk` installs both.
 
 ### Never use more than four jobs
@@ -244,12 +244,39 @@ a build at four jobs peaks near 10 GB:
 
 | Command | Runs |
 | --- | --- |
-| `tools/check.sh rust --workspace` | `cargo nextest run` with four build jobs and four test threads; it compiles holding the `build` lock and tests holding only the `test` lock |
-| `tools/check.sh rust -p <crate>` | The same, for one crate |
-| `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
+| `tools/check.sh` | The checks for each commit: clippy and tests of what changed |
+| `tools/check.sh land` | The checks for a batch of commits, before it is pushed |
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
 | `python3 tools/with-resource.py build <command>` | Any other command |
+
+Both checks look at what differs from where `HEAD` left `origin/master`, untracked files included, and
+`tools/affected.py` picks the crates. A crate is touched when a file in it, or one it reads from outside,
+changed. A change reaches the touched crates and every crate that depends on them. A change to
+`Cargo.*`, `vendor/`, `wit/`, `.cargo/` or `.config/`, or to 300 files or more, takes the whole
+workspace. `nori-testdir`'s tests always run. A change to a `tools/*.py` file also runs the tooling's
+tests, `tools/test-*.py`, in both checks.
+
+Run `tools/check.sh` with each commit. It runs these:
+
+1. Clippy, with warnings as errors, on every target of the crates the change reaches. This compiles
+   every dependent without linking it.
+2. The tests of the touched crates.
+3. `./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a`, when the change is in `android/`,
+   `crates/android/`, `crates/uniffi-bindgen/`, a Kotlin file or the Gradle build.
+
+Run `tools/check.sh land` once per batch: on master, after the finished branches are rebased onto it,
+before you push. It runs these:
+
+1. The tests of every crate the batch reaches. It does not run clippy again.
+2. When the batch reaches `nori-android`, `android/`, `crates/uniffi-bindgen/` or the Gradle build,
+   `./gradlew :app:assembleDebug` for the host's emulator ABI.
+3. After that build, the [smoke check](testing.md) against the local server. It installs the APK on an
+   attached device from `NORI_E2E_DEVICES` (without it, `ANDROID_SERIAL` or `emulator-5554`). With none
+   attached, it prints `SKIPPED the smoke check` and the reason, and the command still succeeds.
+
+The tests compile holding the `build` lock and run holding only the `test` lock, with four build jobs
+and four test threads.
 
 ### Worktrees and disk space
 
