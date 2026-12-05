@@ -80,6 +80,8 @@ pub enum Msg {
     SupportMonthly(Result<Option<u32>, String>),
     /// The account's sign-in answered.
     SignedIn(nori_core::providers::SignInResult),
+    /// The account signed out, off the UI thread: a plugin answers behind its other calls.
+    SignedOut,
     /// A scrobbling account for profile `profile` signed in, or why not.
     ScrobblerSignedIn { profile: String, account: Result<nori_core::settings::SavedScrobbler, String> },
     /// The token to allow on a scrobbling service's page, and that page, or why there is none.

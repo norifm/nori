@@ -5418,7 +5418,14 @@ impl App {
 
     fn sign_out(&mut self) {
         let Some(account) = self.sheet_account() else { return };
-        account.sign_out();
+        let tx = self.tx.clone();
+        nori_host::spawn("nori-sign-out", move || {
+            account.sign_out();
+            tx.send(Msg::SignedOut);
+        });
+    }
+
+    fn signed_out(&mut self) {
         self.identities.clear();
         self.identities_shown();
         self.sign_in_on(SignInEvent::SignedOut);
@@ -5957,6 +5964,7 @@ impl App {
                 }
                 self.support_shown();
             }
+            Msg::SignedOut => self.signed_out(),
             Msg::SignedIn(r) => {
                 let signed_in = matches!(r, nori_core::providers::SignInResult::SignedIn { .. });
                 self.sign_in_on(SignInEvent::Answered { result: r });

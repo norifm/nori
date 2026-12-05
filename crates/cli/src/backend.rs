@@ -80,6 +80,8 @@ pub enum Msg {
     Left(String),
     /// How signing the account in went.
     SignedIn(nori_core::providers::SignInResult),
+    /// The account signed out, off the UI thread: a plugin answers behind its other calls.
+    SignedOut,
     #[cfg(feature = "sign-in-window")]
     SignInWindowDone { id: u32, result: Result<Option<nori_core::providers::SignInResult>, crate::app::NoWindow> },
     /// The account acts as another of its identities now, or why not.
@@ -170,6 +172,7 @@ impl Msg {
             Msg::Left(said) => format!("jam left: {said}"),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => "sign-in window closed".into(),
+            Msg::SignedOut => "signed out".into(),
             Msg::SignedIn(r) => format!("signed in: {}", matches!(r, nori_core::providers::SignInResult::SignedIn { .. })),
             Msg::IdentityChosen(r) => format!("identity chosen: {}", r.is_ok()),
             Msg::ScrobblerSignedIn { account, .. } => format!("scrobbler signed in: {}", account.is_ok()),

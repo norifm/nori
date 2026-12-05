@@ -746,6 +746,7 @@ impl Runner {
                 }
                 return;
             }
+            Msg::SignedOut => return self.reopen(app),
             Msg::SignedIn(nori_core::providers::SignInResult::SignedIn { .. }) => {
                 #[cfg(feature = "sign-in-window")]
                 {
@@ -1044,10 +1045,12 @@ impl Runner {
                 return;
             }
             Cmd::SignOut => {
-                if let Some(account) = self.signing() {
+                let (Some(account), tx) = (self.signing(), self.tx.clone()) else { return self.reopen(app) };
+                nori_host::spawn("nori-sign-out", move || {
                     account.sign_out();
-                }
-                return self.reopen(app);
+                    let _ = tx.send(Msg::SignedOut);
+                });
+                return;
             }
             Cmd::StopReminding => {
                 if let Some(s) = &self.session {
