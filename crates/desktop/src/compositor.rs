@@ -152,6 +152,30 @@ impl WindowAdapter for Layer {
         }
     }
 
+    fn internal(&self, _: i_slint_core::InternalToken) -> Option<&dyn i_slint_core::window::WindowAdapterInternal> {
+        Some(self)
+    }
+}
+
+/// Only the layer under the pointer gets pointer events, and one leaving it goes back to the default first,
+/// so the last cursor asked for is the one under the pointer.
+impl i_slint_core::window::WindowAdapterInternal for Layer {
+    fn set_mouse_cursor(&self, cursor: i_slint_core::cursor::MouseCursorInner) {
+        use i_slint_core::cursor::MouseCursorInner;
+        use i_slint_core::items::BuiltInMouseCursor as Slint;
+        use winit::window::CursorIcon;
+        let Some(window) = self.shared.upgrade().and_then(|s| s.window.borrow().clone()) else { return };
+        let icon = match cursor {
+            MouseCursorInner::BuiltIn(Slint::Pointer) => CursorIcon::Pointer,
+            MouseCursorInner::BuiltIn(Slint::Text) => CursorIcon::Text,
+            MouseCursorInner::BuiltIn(Slint::Grabbing) => CursorIcon::Grabbing,
+            MouseCursorInner::BuiltIn(Slint::Crosshair) => CursorIcon::Crosshair,
+            MouseCursorInner::BuiltIn(Slint::Move) => CursorIcon::Move,
+            MouseCursorInner::BuiltIn(Slint::NsResize) => CursorIcon::NsResize,
+            _ => CursorIcon::Default,
+        };
+        window.set_cursor(icon);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
