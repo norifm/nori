@@ -31,6 +31,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       CARGO_INCREMENTAL: '0'
+      RUSTC_WRAPPER: ''
       CARGO_PROFILE_PROFILING_LTO: thin
     steps:
       - uses: actions/checkout@v7

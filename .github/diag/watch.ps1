@@ -43,18 +43,26 @@ for ($i = 1; $i -le 60; $i++) {
   if ((-not $ok -or $ms -gt 2000) -and $hungStacks -lt 3) { $hungStacks++; Shot "hung$hungStacks"; Stacks "stacks-hung$hungStacks" }
   $rect = New-Object W+R; [void][W]::GetWindowRect($h, [ref]$rect)
   $wd = $rect.Ri - $rect.L; $ht = $rect.B - $rect.T
+  function At($x, $y) { [void][W]::SetForegroundWindow($h); [W]::Click($rect.L + $x, $rect.T + $y) }
+  function Wheel($n) { for ($k = 0; $k -lt $n; $k++) { [W]::mouse_event(0x800, 0, 0, [uint32]4294967176, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 } }
   switch ($i) {
     4  { Shot "t20-home" }
-    8  { [void][W]::SetForegroundWindow($h); [W]::Click($rect.L + [int]($wd*0.25), $rect.T + [int]($ht*0.35)); }
-    10 { Shot "t50-clicked" }
-    11 { [W]::Click($rect.L + [int]($wd*0.25), $rect.T + [int]($ht*0.35)); Start-Sleep -Milliseconds 120; [W]::Click($rect.L + [int]($wd*0.25), $rect.T + [int]($ht*0.35)) }
-    13 { Shot "t65"; [System.Windows.Forms.SendKeys]::SendWait(" ") }
-    16 { Shot "t80" }
-    18 { [W]::Click($rect.L + [int]($wd*0.5), $rect.T + [int]($ht*0.5)); Start-Sleep -Milliseconds 120; [W]::Click($rect.L + [int]($wd*0.5), $rect.T + [int]($ht*0.5)) }
-    20 { Shot "t100" }
+    5  { At 259 312 }
+    8  { Shot "t40-resumed" }
+    9  { At 487 63 }
+    11 { Shot "t55-songs"; [W]::SetCursorPos($rect.L + 400, $rect.T + 450); Wheel 40 }
+    13 { Shot "t65-songs-scrolled"; [W]::SetCursorPos($rect.L + 400, $rect.T + 450); [W]::Click($rect.L + 400, $rect.T + 450); Start-Sleep -Milliseconds 100; [W]::Click($rect.L + 400, $rect.T + 450) }
+    15 { Shot "t75-song-played" }
+    16 { At 279 63 }
+    18 { Shot "t90-albums"; [W]::SetCursorPos($rect.L + 400, $rect.T + 450); Wheel 60 }
+    20 { Shot "t100-albums-scrolled"; At 392 63 }
+    22 { Shot "t110-artists"; [W]::SetCursorPos($rect.L + 200, $rect.T + 450); Wheel 60 }
+    24 { Shot "t120-artists-scrolled"; At 173 63 }
     30 { Shot "t150" }
+    45 { Shot "t225" }
     59 { Shot "t295"; Stacks "stacks-end" }
   }
+}
 }
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 Copy-Item -Recurse "$env:LOCALAPPDATA\nori\logs" out/logs -ErrorAction SilentlyContinue
