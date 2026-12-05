@@ -263,8 +263,8 @@ makes the cache key independent of the worktree, so another worktree hits on wor
 dependencies. This needs sccache 0.21; with an older one the script leaves sccache alone and workspace
 crates miss. Tests, binaries, build scripts, proc-macros and links are never cached.
 
-`rust-analyzer.toml` keeps rust-analyzer light, since it runs outside the queue (an editor's, or serena's
-in every agent worktree): its own build directory, so it never holds the worktree's build lock; two jobs;
+`rust-analyzer.toml` keeps rust-analyzer light, since it runs outside the queue (an editor's, or an
+agent tool's): its own build directory, so it never holds the worktree's build lock; two jobs;
 no check on save. It keeps sccache, so its first check of a fresh worktree is mostly cache hits.
 
 The worktrees share these caches:

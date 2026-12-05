@@ -1,4 +1,4 @@
-# rust-analyzer (an editor's, or serena's in every agent worktree) runs outside the build queue, so it stays
+# rust-analyzer (an editor's, or an agent tool's) runs outside the build queue, so it stays
 # light: its own build dir, so it never takes the worktree's build lock; two jobs; no check on save. It keeps
 # sccache, so its startup check of a fresh worktree is mostly cache hits.
 checkOnSave = false
