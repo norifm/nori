@@ -1224,21 +1224,23 @@ final class ReadingLine: UIView {
 final class SeekSlider: UISlider {
     private let track = UIView()
     private let mark = UIView()
-    /// The mix out of the song: its start and end, 0 to 1. The mark fades in where it comes, slides where a
-    /// new plan moves it, and fades out where it was.
+    /// The mix out of the song: its start and end, 0 to 1. Shown once the core's plan is final, the mark fades
+    /// in where it is and never slides; gone (another song, a gapless ending) it goes at once.
     var mix: (Double, Double)? {
         didSet {
             guard mix?.0 != oldValue?.0 || mix?.1 != oldValue?.1 else { return }
-            let coming = oldValue == nil
-            if let m = mix { drawn = m }
-            if coming { placeMark() }
-            UIView.animate(withDuration: Motion.plain ? 0 : 0.28, delay: 0, options: .curveEaseOut, animations: {
-                self.mark.alpha = self.mix == nil ? 0 : 1
-                if !coming { self.placeMark() }
-            })
+            mark.layer.removeAllAnimations()
+            guard let m = mix else {
+                mark.alpha = 0
+                return
+            }
+            drawn = m
+            placeMark()
+            guard oldValue == nil else { return }
+            UIView.animate(withDuration: Motion.plain ? 0 : 0.28, delay: 0, options: .curveEaseOut, animations: { self.mark.alpha = 1 })
         }
     }
-    /// Where the mark was last: it stays there while it fades out.
+    /// Where the mark is.
     private var drawn: (Double, Double) = (0, 0)
 
     override init(frame: CGRect) {

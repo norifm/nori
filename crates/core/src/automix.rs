@@ -192,17 +192,16 @@ impl Core {
         self.in_rows(song_ids, neural_missing)
     }
 
-    /// Stores the beat model's `grid` for `end` (adopted if confident) and marks the end checked. Returns
-    /// whether it was adopted; false without an analysis.
+    /// Stores the beat model's `grid` for `end` (adopted if confident) and marks the end checked, which a
+    /// plan waits for either way. Returns whether it was adopted; false without an analysis.
     pub fn analysis_neural_store(&self, song_id: &ItemKey, end: MixEnd, grid: Option<EndGrid>) -> Result<bool> {
         let Some(db) = self.rows(&song_id.source) else { return Ok(false) };
         let c = db.lock();
         let Some(mut row) = get(&c, &song_id.id)? else { return Ok(false) };
         let adopted = nori_automix::beats::merge(&mut row, end, grid);
         put(&c, &row)?;
-        if adopted {
-            self.session.planner.analyses_changed();
-        }
+        drop(c);
+        self.session.planner.analyses_changed();
         Ok(adopted)
     }
 }

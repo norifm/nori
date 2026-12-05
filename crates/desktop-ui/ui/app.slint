@@ -1619,8 +1619,6 @@ component Bar inherits Rectangle {
     property <duration> transition: 0ms;
     init => {
         root.previous = root.value;
-        root.drawn-from = root.mark-from;
-        root.drawn-to = root.mark-to;
     }
     changed value => {
         root.transition = !Motion.reduced && (!root.progress || abs(root.value - root.previous) * root.width >= 1px) ? root.settling : 0ms;
@@ -1633,15 +1631,11 @@ component Bar inherits Rectangle {
     // A part of the track drawn stronger, from `mark-from` to `mark-to` (0 to 1): the mix out of the song.
     in property <float> mark-from;
     in property <float> mark-to;
-    // The mark as drawn: it fades in where it comes, slides where a new plan moves it, and fades out where it was.
+    // The mark as drawn: shown once the core's plan is final, it fades in where it is and never slides; gone
+    // (another song, a gapless ending) it goes at once.
     property <bool> marked: root.mark-to > root.mark-from;
     property <float> mark-alpha: root.marked ? 1 : 0;
-    animate mark-alpha { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced; }
-    property <float> drawn-from;
-    property <float> drawn-to;
-    animate drawn-from { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced && root.mark-alpha > 0; }
-    changed mark-from => { if root.marked { root.drawn-from = root.mark-from; root.drawn-to = root.mark-to; } }
-    changed mark-to => { if root.marked { root.drawn-from = root.mark-from; root.drawn-to = root.mark-to; } }
+    animate mark-alpha { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced && root.marked; }
     // The song's place: an accent dot at the end of the fill, larger under the pointer.
     in property <bool> playhead;
     // A setting's value: a white knob at the end of the fill, as Android's slider.
@@ -1661,9 +1655,9 @@ component Bar inherits Rectangle {
         border-radius: self.height / 2;
         background: root.track;
         clip: true;
-        if root.mark-alpha > 0: Rectangle {
-            x: parent.width * root.drawn-from;
-            width: parent.width * (root.drawn-to - root.drawn-from);
+        if root.marked && root.mark-alpha > 0: Rectangle {
+            x: parent.width * root.mark-from;
+            width: parent.width * (root.mark-to - root.mark-from);
             background: root.fill.with-alpha(0.45 * root.mark-alpha);
         }
         // Rounded as Android's: a plain rectangle is drawn without anti-aliasing, so its end would step whole pixels.
