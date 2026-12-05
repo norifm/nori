@@ -70,6 +70,45 @@ class Resources(unittest.TestCase):
         second = self.start('device', NORI_E2E_DEVICES=self.resource + ',' + available)
         self.assertEqual(self.read(second), available)
 
+class BuildSlots(unittest.TestCase):
+    """Two builds at once, isolated from the machine's real build locks and sccache."""
+    start, read = Resources.start, Resources.read
+
+    def setUp(self):
+        self.children = []
+        self.dirs = [tempfile.TemporaryDirectory() for _ in range(2)]
+        home, bin_dir = (Path(d.name) for d in self.dirs)
+        (bin_dir / 'sccache').write_text('#!/bin/sh\necho "sccache 0.19.0"\n')
+        (bin_dir / 'sccache').chmod(0o755)
+        self.isolated = {'TMPDIR': str(home), 'PATH': f'{bin_dir}:{os.environ["PATH"]}'}
+
+    def tearDown(self):
+        Resources.tearDown(self)
+        for d in self.dirs:
+            d.cleanup()
+
+    def test_a_second_build_runs_beside_the_first_when_memory_allows(self):
+        first = self.start('build', NORI_BUILD_SECOND_SLOT_GIB='0', **self.isolated)
+        self.assertEqual(self.read(first), 'ready')
+        second = self.start('build', NORI_BUILD_SECOND_SLOT_GIB='0', **self.isolated)
+        self.assertEqual(self.read(second), 'ready')
+        third = self.start('build', NORI_BUILD_SECOND_SLOT_GIB='0', **self.isolated)
+        self.assertFalse(select.select([third.stdout], [], [], 0.5)[0], 'a third build ran beside two')
+
+    def test_a_second_build_waits_without_memory(self):
+        first = self.start('build', NORI_BUILD_SECOND_SLOT_GIB='1000000', **self.isolated)
+        self.assertEqual(self.read(first), 'ready')
+        second = self.start('build', NORI_BUILD_SECOND_SLOT_GIB='1000000', **self.isolated)
+        self.assertFalse(select.select([second.stdout], [], [], 0.5)[0], 'the second build did not wait')
+        first.stdin.write('\n')
+        first.stdin.flush()
+        self.assertEqual(self.read(second), 'ready')
+
+    def test_reads_available_memory(self):
+        meminfo = lambda kib: f'MemTotal: 33000000 kB\nMemAvailable: {kib} kB\n'
+        cases = {meminfo(13 * 1024 * 1024): True, meminfo(11 * 1024 * 1024): False, 'MemTotal: 1 kB\n': False, '': False}
+        self.assertEqual({text: with_resource.room_for_another_build(text) for text in cases}, cases)
+
 class SccacheBasedirs(unittest.TestCase):
     def test_lists_worktree_roots(self):
         porcelain = 'worktree /a/main\nHEAD 1\nbranch refs/heads/master\n\nworktree /b/wt\nHEAD 2\ndetached\n'

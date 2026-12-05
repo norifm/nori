@@ -115,7 +115,7 @@ master or a PR is marked ready: `tools/check.sh rust --workspace` and `tools/che
 if it reaches Android, `tools/check.sh android`, `tools/smoke.sh` and the
 `--only` sections it touches. The full e2e suites run once per batch. Heavy commands (a workspace cargo
 run, Gradle, a wasm build) go through `tools/check.sh` or `tools/with-resource.py build <command>`,
-never straight to cargo: two at once make the machine swap.
+never straight to cargo: the queue runs a second build only when memory allows.
 Device scripts lease their emulator; `tools/device-check.sh` allocates from `NORI_E2E_DEVICES`.
 Multiple emulators are supported, with isolated fixture accounts and ports. See docs/developers/building.md.
 

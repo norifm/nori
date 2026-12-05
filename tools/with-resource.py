@@ -14,6 +14,56 @@ import tempfile
 import time
 
 
+# Builds share these slots. The second opens only while the machine has room for another build: a build
+# at -j4 peaks at about 10 GB (rustc on the Slint crate, mold on the test binaries).
+BUILD_SLOTS = ("build", "build#2")
+
+
+def lock_file(directory, resource):
+    return (directory / hashlib.sha256(resource.encode()).hexdigest()).open("a+")
+
+
+def try_lock(directory, resource):
+    """The resource's lock, taken, or None when another process holds it."""
+    lock = lock_file(directory, resource)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
+
+
+def room_for_another_build(meminfo):
+    """Whether /proc/meminfo's text shows NORI_BUILD_SECOND_SLOT_GIB (12 by default) available."""
+    wanted = float(os.environ.get("NORI_BUILD_SECOND_SLOT_GIB", "12")) * 1024 * 1024
+    for line in meminfo.splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) >= wanted
+    return False
+
+
+def take_build_slot(directory):
+    """A build slot's lock and its name: the first free one, the second only when memory allows."""
+    waiting = False
+    while True:
+        for slot in BUILD_SLOTS:
+            if slot != BUILD_SLOTS[0]:
+                try:
+                    meminfo = Path("/proc/meminfo").read_text()
+                except OSError:
+                    meminfo = ""
+                if not room_for_another_build(meminfo):
+                    continue
+            lock = try_lock(directory, slot)
+            if lock:
+                return lock, slot
+        if not waiting:
+            print("waiting for nori resource: build", file=sys.stderr, flush=True)
+            waiting = True
+        time.sleep(0.2)
+
+
 def worktree_roots(porcelain):
     """The absolute path of every worktree in `git worktree list --porcelain` output."""
     return sorted(line[len("worktree "):] for line in porcelain.splitlines() if line.startswith("worktree /"))
@@ -44,12 +94,13 @@ def server_listening():
         return probe.connect_ex(("127.0.0.1", int(os.environ.get("SCCACHE_SERVER_PORT", "4226")))) == 0
 
 
-def share_sccache_across_worktrees():
+def share_sccache_across_worktrees(directory, slot):
     """Point sccache at every worktree as a basedir, so they hit each other's workspace crates.
 
     The server reads SCCACHE_BASEDIRS when it starts, so one running with other basedirs (a new worktree, or
     started by a compile outside the queue) is stopped; the next compile starts it again with the list in its
-    environment. Only called holding the build lock, when no queued compile is running.
+    environment. Only the first slot's holder restarts it, after waiting for the other slots to be idle; a
+    build in another slot meanwhile compiles with misses.
     """
     if shutil.which("sccache") is None:
         return
@@ -63,8 +114,13 @@ def share_sccache_across_worktrees():
     if not server_listening():
         return
     stats = subprocess.run(["sccache", "--show-stats", "--stats-format", "json"], capture_output=True, text=True).stdout
-    if server_basedirs(stats) != roots:
+    if server_basedirs(stats) != roots and slot == BUILD_SLOTS[0]:
+        others = [lock_file(directory, other) for other in BUILD_SLOTS[1:]]
+        for other in others:
+            fcntl.flock(other, fcntl.LOCK_EX)
         subprocess.run(["sccache", "--stop-server"], capture_output=True)
+        for other in others:
+            other.close()
 
 
 def main():
@@ -87,11 +143,8 @@ def main():
         while resources == ["device"] and not locks:
             for device in devices:
                 resource = f"device:{device}"
-                lock = (directory / hashlib.sha256(resource.encode()).hexdigest()).open("a+")
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    lock.close()
+                lock = try_lock(directory, resource)
+                if lock is None:
                     continue
                 locks.append(lock)
                 resources = [resource]
@@ -107,16 +160,17 @@ def main():
             continue
         if resource in inherited:
             continue
-        path = directory / hashlib.sha256(resource.encode()).hexdigest()
-        lock = path.open("a+")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if resource == "build":
+            lock, slot = take_build_slot(directory)
+            locks.append(lock)
+            share_sccache_across_worktrees(directory, slot)
+            continue
+        lock = try_lock(directory, resource)
+        if lock is None:
             print(f"waiting for nori resource: {resource}", file=sys.stderr, flush=True)
+            lock = lock_file(directory, resource)
             fcntl.flock(lock, fcntl.LOCK_EX)
         locks.append(lock)
-    if "build" in resources and "build" not in inherited:
-        share_sccache_across_worktrees()
     env = dict(os.environ, NORI_HELD_RESOURCES=",".join(sorted(inherited | set(resources))))
     child = subprocess.Popen(sys.argv[2:], env=env, start_new_session=True)
 

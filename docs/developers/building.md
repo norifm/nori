@@ -238,7 +238,9 @@ Without `std`, each crate keeps only part of itself:
 
 ## Share the machine with other worktrees
 
-Heavy commands go through one machine-wide queue, so worktrees and agents take turns:
+Heavy commands go through one machine-wide queue, so worktrees and agents take turns. It has two build
+slots: the second opens only while 12 GB is available (`NORI_BUILD_SECOND_SLOT_GIB` changes that), since
+a build at four jobs peaks near 10 GB:
 
 | Command | Runs |
 | --- | --- |
@@ -261,8 +263,9 @@ makes the cache key independent of the worktree, so another worktree hits on wor
 dependencies. This needs sccache 0.21; with an older one the script leaves sccache alone and workspace
 crates miss. Tests, binaries, build scripts, proc-macros and links are never cached.
 
-`rust-analyzer.toml` gives rust-analyzer its own target directory and no sccache, so the editor does not
-hold the worktree's build lock or start a server without the list.
+`rust-analyzer.toml` keeps rust-analyzer light, since it runs outside the queue (an editor's, or serena's
+in every agent worktree): its own build directory, so it never holds the worktree's build lock; two jobs;
+no check on save. It keeps sccache, so its first check of a fresh worktree is mostly cache hits.
 
 The worktrees share these caches:
 

@@ -1,6 +1,8 @@
-# rust-analyzer builds in its own directory and without sccache, so it neither takes the worktree's build
-# lock nor starts an sccache server without the worktrees' basedirs. The build dir is set too: the project's
-# `build.build-dir` would otherwise keep it in target/. `check` extends `cargo`'s environment.
+# rust-analyzer (an editor's, or serena's in every agent worktree) runs outside the build queue, so it stays
+# light: its own build dir, so it never takes the worktree's build lock; two jobs; no check on save. It keeps
+# sccache, so its startup check of a fresh worktree is mostly cache hits.
+checkOnSave = false
+
 [cargo]
 targetDir = true
-extraEnv = { RUSTC_WRAPPER = "", CARGO_BUILD_BUILD_DIR = "target/rust-analyzer" }
+extraEnv = { CARGO_BUILD_BUILD_DIR = "target/rust-analyzer", CARGO_BUILD_JOBS = "2" }
