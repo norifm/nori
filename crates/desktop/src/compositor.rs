@@ -884,12 +884,24 @@ fn key_text(event: &winit::event::KeyEvent) -> Option<SharedString> {
     }
 }
 
+/// The smallest window, logical px.
+const MIN_SIZE: (f64, f64) = (860.0, 560.0);
+
+/// The window's first size, logical px: 1280 by 820, made smaller to fit a smaller screen (`screen`, where
+/// the system says) with room for its taskbar and the window's frame, never under [`MIN_SIZE`].
+fn first_size(screen: Option<(f64, f64)>) -> (f64, f64) {
+    let (width, height) = screen.map_or((f64::MAX, f64::MAX), |(w, h)| (w * 0.92, h * 0.85));
+    (width.min(1280.0).max(MIN_SIZE.0), height.min(820.0).max(MIN_SIZE.1))
+}
+
 impl ApplicationHandler<Wake> for Runner {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.shared.window.borrow().is_some() {
             return;
         }
-        let attrs = WindowAttributes::default().with_title("nori").with_inner_size(winit::dpi::LogicalSize::new(1280.0, 820.0)).with_min_inner_size(winit::dpi::LogicalSize::new(860.0, 560.0))
+        let screen = el.primary_monitor().map(|m| m.size().to_logical::<f64>(m.scale_factor()));
+        let (width, height) = first_size(screen.map(|s| (s.width, s.height)));
+        let attrs = WindowAttributes::default().with_title("nori").with_inner_size(winit::dpi::LogicalSize::new(width, height)).with_min_inner_size(winit::dpi::LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1))
             .with_window_icon(crate::icon::rgba().and_then(|px| winit::window::Icon::from_rgba(px, crate::icon::SIDE, crate::icon::SIDE).ok()));
         #[cfg(all(feature = "test-control", target_os = "linux"))]
         let attrs = if std::env::var_os("NORI_TEST_OFFSCREEN").is_some() {
@@ -1589,6 +1601,20 @@ fn unified_toolbar(window: &WinitWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_window_fits_the_screen() {
+        for (screen, size) in [
+            (None, (1280.0, 820.0)),
+            (Some((1920.0, 1080.0)), (1280.0, 820.0)),
+            // A 1366 by 768 laptop at 100 %: the player stays above the taskbar.
+            (Some((1366.0, 768.0)), (1256.72, 652.8)),
+            (Some((800.0, 600.0)), MIN_SIZE),
+        ] {
+            let (w, h) = first_size(screen);
+            assert_eq!(((w * 100.0).round() / 100.0, (h * 100.0).round() / 100.0), size, "{screen:?}");
+        }
+    }
 
     #[test]
     fn pills_centre_in_the_window_and_stop_at_their_width() {
