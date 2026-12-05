@@ -103,6 +103,15 @@ fn queue(settings: Arc<nori_core::settings_store::Settings>) -> Arc<nori_queue::
 /// When a test starts on its simulated clock, µs.
 const START_US: i64 = 1_000_000_000_000;
 
+/// How a server without the relay answers `noriRemote.*`.
+#[derive(Clone, Copy, Debug)]
+enum NoRelay {
+    /// A Subsonic error with this code.
+    Code(i64),
+    /// HTTP 404.
+    NotFound,
+}
+
 /// The relay in front of a server whose library is a few songs.
 struct Relay {
     /// Itself, for what reaches it after the device gave up on the request.
@@ -117,8 +126,8 @@ struct Relay {
     /// Held polls waiting for news; dropping one gives it up, as a cancelled request.
     waiting: Mutex<Vec<Waker>>,
     next: AtomicU64,
-    /// A plain Navidrome: no `noriRemote.*` at all.
-    absent: std::sync::atomic::AtomicBool,
+    /// A plain Navidrome: no `noriRemote.*` at all, refused this way.
+    absent: Mutex<Option<NoRelay>>,
     /// A device whose clock reads this much ahead (µs), and whose sends reach the relay late: see
     /// [`Relay::lagging`].
     lagging: Mutex<Option<(String, i64, bool)>>,
@@ -199,20 +208,24 @@ const GUEST_ENDPOINTS: &[&str] = &["ping", "search3", "getCoverArt", "getSong", 
 
 impl Relay {
     fn new() -> Arc<Relay> {
-        Relay::made(false)
+        Relay::made(None)
     }
 
     fn absent() -> Arc<Relay> {
-        Relay::made(true)
+        Relay::without(NoRelay::Code(0))
     }
 
-    fn made(absent: bool) -> Arc<Relay> {
+    fn without(how: NoRelay) -> Arc<Relay> {
+        Relay::made(Some(how))
+    }
+
+    fn made(absent: Option<NoRelay>) -> Arc<Relay> {
         Arc::new_cyclic(|me| Relay {
             me: me.clone(),
             lan: Mutex::default(),
             sim: Arc::new(Native::simulated("nori-remote-test", START_US).unwrap()),
             devices: Mutex::default(),
-            hub: Mutex::default(), waiting: Mutex::default(), next: AtomicU64::new(1), absent: absent.into(), lagging: Mutex::new(None), lagged: AtomicU64::new(0), door_late: Default::default(), leave_late: Default::default(), down: Default::default(), along: std::sync::atomic::AtomicBool::new(true), time: Default::default(), first_time_delay_ms: Default::default(), answers_late: AtomicU64::new(0), lose_closes: Default::default(), opens_late: Default::default(), opens: AtomicU64::new(0), first_answers_held: Default::default(), late_poll: Mutex::new(None), deaf: Mutex::new(None), doors_refuse: Default::default(), metered: Default::default(), holds_end: Default::default(), lrclib: Default::default() })
+            hub: Mutex::default(), waiting: Mutex::default(), next: AtomicU64::new(1), absent: Mutex::new(absent), lagging: Mutex::new(None), lagged: AtomicU64::new(0), door_late: Default::default(), leave_late: Default::default(), down: Default::default(), along: std::sync::atomic::AtomicBool::new(true), time: Default::default(), first_time_delay_ms: Default::default(), answers_late: AtomicU64::new(0), lose_closes: Default::default(), opens_late: Default::default(), opens: AtomicU64::new(0), first_answers_held: Default::default(), late_poll: Mutex::new(None), deaf: Mutex::new(None), doors_refuse: Default::default(), metered: Default::default(), holds_end: Default::default(), lrclib: Default::default() })
     }
 
     /// Device `dev`'s times read `skew_us` ahead as the relay passes them on. Its states reach the relay
@@ -357,7 +370,7 @@ impl Relay {
     /// An account device's poll says whether it serves: it joins or leaves the account's room as the poll
     /// arrives, before any hold.
     fn arrived(&self, p: &HashMap<String, String>) {
-        let (Some(user), Some(dev), false) = (p.get("u"), p.get("dev"), self.absent.load(Ordering::Relaxed)) else { return };
+        let (Some(user), Some(dev), false) = (p.get("u"), p.get("dev"), self.absent.lock().is_some()) else { return };
         let mut hub = self.hub.lock();
         let room = hub.rooms.entry(format!("u:{user}")).or_default();
         let listed = room.members.iter().position(|m| m.id == *dev);
@@ -415,9 +428,17 @@ impl Relay {
         }
     }
 
+    /// How `endpoint` is refused, when it is one of a relay this server lacks.
+    fn refuses(&self, endpoint: &str) -> Option<NoRelay> {
+        self.absent.lock().filter(|_| endpoint.starts_with("noriRemote."))
+    }
+
     fn answer(&self, endpoint: &str, p: &HashMap<String, String>, body: Option<&str>) -> Vec<u8> {
-        if self.absent.load(Ordering::Relaxed) && endpoint.starts_with("noriRemote.") {
-            return br#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"Unknown endpoint"}}}"#.to_vec();
+        if let Some(how) = self.refuses(endpoint) {
+            return match how {
+                NoRelay::Code(code) => format!(r#"{{"subsonic-response":{{"status":"failed","error":{{"code":{code},"message":"Unknown endpoint"}}}}}}"#).into_bytes(),
+                NoRelay::NotFound => b"404 page not found".to_vec(),
+            };
         }
         let caller = match self.caller(endpoint, p) {
             Ok(c) => c,
@@ -627,7 +648,8 @@ impl Transport for Relay {
             "noriRemote.send" => self.lagged(params.get("dev").map_or("", String::as_str), request.json).await,
             _ => request.json,
         };
-        Ok(TransportResponse { status: 200, body: self.answer(endpoint, &params, json.as_deref()), headers: Vec::new() })
+        let status = if matches!(self.refuses(endpoint), Some(NoRelay::NotFound)) { 404 } else { 200 };
+        Ok(TransportResponse { status, body: self.answer(endpoint, &params, json.as_deref()), headers: Vec::new() })
     }
 
     fn address_changed(&self) {}
@@ -1752,6 +1774,82 @@ fn nearby_devices_need_no_relay() {
     assert!(stranger.remote.devices().is_empty(), "the announced account tag differs");
 }
 
+/// A plain Navidrome, however it refuses the relay: two devices list each other by their doors, one moves
+/// its playback to the other and controls it there, the mirrored playhead following what the other's
+/// player says.
+#[test]
+fn nearby_playback_is_moved_and_controlled_without_a_relay() {
+    for how in [NoRelay::Code(0), NoRelay::Code(70), NoRelay::NotFound] {
+        let relay = Relay::without(how);
+        let made = |kind, name: &str| {
+            let announced = Arc::new(Announced::default());
+            let d = Device::found(&relay, ann(), kind, name, Some(announced.clone()));
+            d.remote.clone().serve(true);
+            d.remote.clone().watch(true);
+            d.until(&format!("{how:?}: no relay"), |r| (r.relay() == RelaySupport::Unsupported).then_some(()));
+            let door = announced.0.lock().clone().expect("a door");
+            (d, door)
+        };
+        let ((phone, phone_door), (desk, desk_door)) = (made(DeviceKind::Phone, "Phone"), made(DeviceKind::Desktop, "Desk"));
+        desk.playing(&["s1", "s2", "s3"], 0);
+        for (d, door) in [(&desk, phone_door), (&phone, desk_door)] {
+            d.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
+        }
+        let (phone_id, desk_id) = (phone.remote.id(), desk.remote.id());
+        for (d, other, name) in [(&desk, &phone_id, "Phone"), (&phone, &desk_id, "Desk")] {
+            let seen = d.until(&format!("{how:?}: {name} listed"), |r| r.devices().into_iter().find(|d| d.id == *other && d.state.is_some()));
+            assert!(seen.nearby && seen.name == name, "{how:?}: {name}");
+        }
+
+        // The desk moves its playback to the phone and follows it there.
+        desk.remote.clone().pick(Some(phone_id.clone()));
+        let queue = phone.told();
+        match &queue {
+            Op::Replace { songs, index, position_ms, play, .. } => {
+                assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2", "s3"], "{how:?}");
+                assert!((*index, *play) == (0, true) && *position_ms >= 5_000, "{how:?}: {index} {play} {position_ms}");
+            }
+            op => panic!("{how:?}: {op:?}"),
+        }
+        assert_eq!(desk.told(), Op::Pause, "{how:?}");
+        phone.took(&queue);
+        desk.remote.clone().played(Playing { playing: false, position_ms: 5_000, ..Default::default() });
+        desk.remote.clone().watch(false);
+
+        // The phone's player says `playing` at `position_ms` of song `at`: the desk's mirror takes that
+        // word, and its playhead runs on from it, or stands.
+        let follows = |what: &str, at: u32, playing: bool, position_ms: i64| {
+            let said = relay.sim.now_us();
+            phone.remote.clone().played(Playing { playing, position_ms, index: Some(at), ..Default::default() });
+            desk.until(&format!("{how:?}: {what}"), |r| r.active().filter(|m| m.playing == playing && m.at == Some(at) && m.position_ms == position_ms));
+            relay.sim.pass(Duration::from_secs(3));
+            let m = desk.remote.active().expect("still mirrored");
+            assert_eq!((m.id.as_str(), m.rows[at as usize].song.id.as_str()), (phone_id.as_str(), ["s1", "s2", "s3"][at as usize]), "{how:?}: {what}");
+            let now = relay.sim.now_us();
+            let heard = if playing { heard_at(position_ms, said, now) } else { position_ms };
+            let off = m.position_at(now) - heard;
+            assert!(off.abs() <= 10, "{how:?}: {what}: {off} ms off");
+        };
+        follows("playing there", 0, true, 5_200);
+
+        let controlled = |op: Op| {
+            desk.remote.clone().send(phone_id.clone(), op.clone());
+            assert_eq!(phone.told(), op, "{how:?}");
+        };
+        controlled(Op::Pause);
+        follows("paused", 0, false, 8_300);
+        controlled(Op::Play);
+        follows("resumed", 0, true, 8_350);
+        controlled(Op::Seek { ms: 90_000 });
+        follows("sought", 0, true, 90_040);
+        controlled(Op::Next);
+        follows("skipped", 1, true, 120);
+
+        assert!(!relay.asked().iter().any(|a| a.starts_with("noriRemote.send")), "{how:?}: a command went to the relay");
+        relay.close();
+    }
+}
+
 /// mDNS says a door went away of a device still there (an announcement missed while the network slept):
 /// the device mirrored through it stays mirrored while its door answers, and goes once it does not.
 #[test]
@@ -1839,7 +1937,7 @@ fn a_picker_opened_asks_again_whether_the_server_relays() {
     assert_eq!(phone.remote.relay(), RelaySupport::Unsupported);
 
     // The server gained the relay: the next opening finds it, and the picker follows the account's devices.
-    relay.absent.store(false, Ordering::Relaxed);
+    *relay.absent.lock() = None;
     phone.remote.clone().watch(true);
     phone.until("the relay", |r| (r.relay() == RelaySupport::Supported).then_some(()));
     assert_eq!(phone.remote.jam_start(), JamStart::Offered);
