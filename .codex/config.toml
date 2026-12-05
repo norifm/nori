@@ -2,3 +2,10 @@
 
 [features]
 hooks = true
+
+[mcp_servers.slint-docs]
+url = "https://docs.slint.dev/mcp"
+
+[mcp_servers.slint-preview]
+command = "sh"
+args = ["-c", "exec \"$(git rev-parse --show-toplevel)/tools/slint-preview.sh\""]

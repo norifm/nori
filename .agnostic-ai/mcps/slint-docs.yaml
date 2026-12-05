@@ -1,0 +1,4 @@
+name: slint-docs
+description: Slint's documentation, searchable, for the desktop client's interface (crates/desktop-ui).
+type: http
+url: https://docs.slint.dev/mcp

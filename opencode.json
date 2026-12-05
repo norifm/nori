@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "slint-docs": {
+      "type": "remote",
+      "url": "https://docs.slint.dev/mcp"
+    },
+    "slint-preview": {
+      "command": [
+        "sh",
+        "-c",
+        "exec \"$(git rev-parse --show-toplevel)/tools/slint-preview.sh\""
+      ],
+      "type": "local"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+name: slint-preview
+description: Checks a .slint file and renders its first frame, headless (tools/slint-preview.sh).
+command: sh
+args:
+  - -c
+  - exec "$(git rev-parse --show-toplevel)/tools/slint-preview.sh"

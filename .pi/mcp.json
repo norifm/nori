@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "slint-docs": {
+      "description": "Slint's documentation, searchable, for the desktop client's interface (crates/desktop-ui).",
+      "type": "http",
+      "url": "https://docs.slint.dev/mcp"
+    },
+    "slint-preview": {
+      "args": [
+        "-c",
+        "exec \"$(git rev-parse --show-toplevel)/tools/slint-preview.sh\""
+      ],
+      "command": "sh",
+      "description": "Checks a .slint file and renders its first frame, headless (tools/slint-preview.sh)."
+    }
+  }
+}
