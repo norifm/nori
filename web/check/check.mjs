@@ -205,9 +205,10 @@ async function membersAre(id, ids) {
 /** Makes group `name`, an empty folder, drags profiles `ids` onto its row in that order and opens it from
  * its row: the group, its members as drawn under it and its name. */
 async function makeGroup(name, ids) {
-  await page.click("#new-group-row");
-  await page.waitForSelector("dialog input.field");
-  await page.type("dialog input.field", name);
+  await page.click("#add-profile-row");
+  await page.click('dialog [data-kind="group"]');
+  await page.waitForSelector('dialog input[data-field="group-name"]');
+  await page.type('dialog input[data-field="group-name"]', name);
   await page.keyboard.press("Enter");
   const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("profiles")).list.find((p) => p.kind === "group" && p.label === n), { timeout: 10000, polling: 200 }, name)).jsonValue();
   for (const [n, id] of ids.entries()) {

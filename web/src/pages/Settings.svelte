@@ -102,14 +102,6 @@
   /** Under its name: a member's line among its group's; who signs in; an open group's, nothing. */
   const detail = (r: ProfileRow) => (r.group ? (r.under ?? (r.noUser ? W.noUser(r.kind) : "")) : isGroup(r) && !folded.includes(r.id) && r.members?.length ? "" : sub(r));
 
-  /** A new group, named as asked: an empty folder after the profiles. */
-  async function newGroup() {
-    const name = await ui.ask(W.newGroup);
-    if (!name) return;
-    await ask("group_new", name);
-    ui.profilesRev++;
-  }
-
   /** The profile whose Move to group dialog is open, and the places it offers. */
   let placing = $state.raw<{ profile: Profile; places: ProfilePlace[] } | null>(null);
   async function openPlaces(p: Profile) {
@@ -155,6 +147,8 @@
   let held = $state<{ id: string; dy: number; drops: Record<string, "Into" | "NewGroup">; over: string | null; above: number; under: boolean } | null>(null);
   /** Moved this far, a press drags its row. */
   const DRAG = 4;
+  /** The share of a row's height, at its top and bottom, where a held row is put beside it, not dropped on it. */
+  const DROP_EDGE = 0.25;
   /** The rows drawn that move with `id`: itself, and a group's members under it. */
   const block = (id: string) => rows.filter((r) => r.id === id || r.group === id).map((r) => r.id);
   /** The other rows drawn, those a held row passes. */
@@ -174,19 +168,23 @@
         held = { id, dy: 0, drops: {}, over: null, above: 0, under: false };
         void ask<string>("profile_drops", id).then((d) => held?.id === id && (held.drops = JSON.parse(d)));
       }
-      held!.dy = m.clientY - y0;
       aim(m);
     };
-    /** What the drag is over at `m`: a row that takes it, else its place between the rows. */
+    /** What the drag is over at `m`: a row that takes it, its middle half under the held row's middle, else
+     * its place between the rows. */
     const aim = (m: PointerEvent) => {
       const h = held!;
-      const row = document.elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>("[data-profile]")?.dataset.profile;
-      h.over = row && h.drops[row] ? row : null;
+      h.dy = m.clientY - y0;
       if (!start) return;
       const middle = start.top + start.height / 2 + h.dy;
-      const shown = others.map((r) => box(r.id)).filter((b) => b !== undefined);
-      h.above = shown.filter((b) => b.top + b.height / 2 < middle).length;
-      const end = shown.at(-1);
+      const shown = others.flatMap((r) => {
+        const b = box(r.id);
+        return b ? [{ id: r.id, b }] : [];
+      });
+      const edge = (b: DOMRect) => b.height * DROP_EDGE;
+      h.over = shown.find(({ id, b }) => h.drops[id] && middle > b.top + edge(b) && middle < b.bottom - edge(b))?.id ?? null;
+      h.above = shown.filter(({ b }) => b.top + b.height / 2 < middle).length;
+      const end = shown.at(-1)?.b;
       h.under = !!end && h.above === shown.length && middle > end.bottom + start.height / 2;
     };
     // A drag the browser cancels drops nothing.
@@ -349,7 +347,6 @@
       </div>
     {/each}
     {#if profiles?.picks}<button class="group-row" id="add-profile-row" onclick={() => (adding = true)}><Icon name="plus" /><span class="words">{W.addProfile}</span></button>{/if}
-    {#if profiles?.picks}<button class="group-row" id="new-group-row" onclick={() => void newGroup()}><Icon name="community" /><span class="words">{W.newGroup}</span></button>{/if}
     <button class="group-row" onclick={() => void signOut()}><Icon name="log-out" /><span class="words">{W.signOut}</span></button>
   </div>
   {#if page.data?.folders.length}
@@ -372,7 +369,7 @@
       {/each}
     </div>
   {/if}
-  {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} />{/if}
+  {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} grouped={() => ((adding = false), ui.profilesRev++)} />{/if}
   {#if picking && profiles}{@const p = picking}<ProfileIconPicker profile={p} icons={profiles.icons} pick={(icon) => void pickIcon(p, icon)} picked={(file) => void pickPicture(p, file)} close={() => (picking = null)} />{/if}
   {#if placing}{@const pl = placing}<ProfilePlaces profile={pl.profile} places={pl.places} pick={(to) => void place(pl.profile, to)} close={() => (placing = null)} />{/if}
 {/snippet}

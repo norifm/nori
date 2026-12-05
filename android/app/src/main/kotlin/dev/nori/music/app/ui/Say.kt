@@ -696,6 +696,19 @@ class Say(private val r: Resources) {
     val secondAddress: String = r.getString(R.string.second_address)
     val secondAddressHint: String = r.getString(R.string.second_address_hint)
     val apiKey: String = r.getString(R.string.api_key)
+    val apiKeyHint: String = r.getString(R.string.api_key_hint)
+    val serverUrlExample: String = r.getString(R.string.server_url_example)
+    val headersExample: String = r.getString(R.string.headers_example)
+    /** What a part of a profile's form is called. */
+    fun formGroup(g: dev.nori.music.ffi.FieldGroup): String = r.getString(
+        when (g) {
+            dev.nori.music.ffi.FieldGroup.PROFILE -> R.string.form_profile
+            dev.nori.music.ffi.FieldGroup.SERVER -> R.string.form_server
+            dev.nori.music.ffi.FieldGroup.ACCOUNT -> R.string.form_account
+            dev.nori.music.ffi.FieldGroup.SECURITY -> R.string.form_security
+            dev.nori.music.ffi.FieldGroup.NETWORK -> R.string.form_network
+        },
+    )
     val extraHeaders: String = r.getString(R.string.extra_headers)
     val extraHeadersHint: String = r.getString(R.string.extra_headers_hint)
     val legacyAuth: String = r.getString(R.string.legacy_auth)
@@ -788,6 +801,10 @@ class Say(private val r: Resources) {
 
     val scrobbling: String = r.getString(R.string.scrobbling)
     val newGroup: String = r.getString(R.string.new_group)
+    val newGroupAbout: String = r.getString(R.string.new_group_about)
+    val newGroupHow: String = r.getString(R.string.new_group_how)
+    val groupNameExample: String = r.getString(R.string.group_name_example)
+    val createGroup: String = r.getString(R.string.create_group)
     val moveToGroup: String = r.getString(R.string.move_to_group)
     val noGroup: String = r.getString(R.string.no_group)
     val showProfiles: String = r.getString(R.string.show_profiles)

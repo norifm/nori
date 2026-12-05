@@ -1354,7 +1354,7 @@ mod tests {
             unsafe { crate::nori_ios_free(raw) };
             v.as_array().unwrap().iter().map(|f| f["what"].as_str().unwrap().to_string()).collect()
         };
-        let all = ["url", "user", "password", "name", "alt", "key", "headers", "legacyAuth", "selfSigned", "clientCert", "proxy"];
+        let all = ["url", "user", "password", "name", "alt", "key", "legacyAuth", "selfSigned", "clientCert", "headers", "proxy"];
         assert_eq!(shown(r#"{"kind":"subsonic"}"#), all);
         assert_eq!(shown(r#"{"kind":"subsonic","key":"k"}"#), all.iter().filter(|w| !["user", "password"].contains(w)).copied().collect::<Vec<_>>());
     }

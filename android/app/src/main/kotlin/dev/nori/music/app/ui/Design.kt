@@ -590,8 +590,8 @@ fun GroupRow(
 /**
  * A text field as a row of a group card: no box of its own, the card is it. With a [label], the label
  * stands on the left and what is typed on the right, or with [stacked] (for addresses and other long
- * values) the label is the hint while the field is empty and away, else a quiet line above what is
- * typed; without, what is typed fills the row. The hint is quiet ink
+ * values) the label is a quiet line above what is typed, and [placeholder] its example while empty;
+ * without, what is typed fills the row. The hint is quiet ink
  * until something is typed; the caret is the accent. [modifier] is the field's own (its test tag).
  */
 @Composable
@@ -614,8 +614,9 @@ fun GroupField(
     val scheme = MaterialTheme.colorScheme
     val beside = label != null && !stacked
     var focused by remember { mutableStateOf(false) }
-    val raised = stacked && label != null && (focused || value.isNotEmpty())
-    val hint = if (stacked && !raised) label else placeholder
+    // A stacked field's label stands over it, empty or not; what it is empty shows is its example.
+    val raised = stacked && label != null
+    val hint = placeholder
     val align = if (beside) androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Start
     val style = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface, textAlign = align)
     Column(Modifier.fillMaxWidth()) {
@@ -637,7 +638,7 @@ fun GroupField(
                         if (raised) Text(label!!, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
                         Box(Modifier.fillMaxWidth(), contentAlignment = if (beside) Alignment.CenterEnd else Alignment.CenterStart) {
                             if (value.isEmpty() && hint != null) Text(
-                                hint, Modifier.fillMaxWidth(), style = style.copy(color = scheme.onSurfaceVariant), maxLines = 1,
+                                hint, Modifier.fillMaxWidth(), style = style.copy(color = scheme.onSurfaceVariant.copy(alpha = if (raised) 0.5f else 1f)), maxLines = 1,
                             )
                             field()
                         }

@@ -32,7 +32,7 @@
 "/s" = "/s";
 "API key" = "Clave de API";
 "About" = "Acerca de";
-"Accept self-signed certificate" = "Aceptar certificado autosignificado";
+"Accepts this server’s own certificate. Not needed for installed certificates." = "Acepta el certificado propio de este servidor. No hace falta para certificados instalados.";
 "Add" = "Añadir";
 "Add %@" = "Añadir %@";
 "Add a scrobbler" = "Añadir un servicio de scrobbling";
@@ -180,7 +180,6 @@
 "Every month" = "Cada mes";
 "Exclude from mixes" = "Exclusión de mezclas";
 "Excluded from mixes" = "Excluido de mezclas";
-"Extra HTTP headers" = "Cabeceras HTTP extra";
 "Failed" = "Falló";
 "Favorite" = "Favorito";
 "Favorite albums" = "Álbumes favoritos";
@@ -193,7 +192,6 @@
 "Flat" = "Plano";
 "Follow the calendar" = "Siga el calendario";
 "Fonts and data" = "Fuentes y datos";
-"For old servers without token auth. Detected automatically when the server says so." = "Para servidores antiguos sin token auth. Detectado automáticamente cuando el servidor lo dice.";
 "For you" = "Para ti";
 "Forget" = "Olvidar";
 "Forget %@?" = "¿Olvidar %@?";
@@ -213,6 +211,7 @@
 "Go to artist" = "Ir al artista";
 "Graphic" = "Gráfico";
 "Group" = "Grupo";
+"HTTP headers" = "Cabeceras HTTP";
 "Headphone presets" = "Presets de auriculares";
 "Headphone sound" = "Sonido de los auriculares";
 "Hide advanced" = "Ocultar avanzado";
@@ -232,7 +231,6 @@
 "Include in mixes" = "Incluye mezclas";
 "Include remote songs" = "Incluir canciones remotas";
 "Instant mix" = "Mezcla instantánea";
-"Instead of a password (OpenSubsonic)." = "En lugar de una contraseña (OpenSubsonic).";
 "Invite link" = "Invitar enlace";
 "It stops controlling this iPod, and this iPod it. Pair again to undo." = "Deja de controlar este iPod, y este iPod it. Pare de nuevo para deshacer.";
 "Its downloads stay on this iPod until you add it again." = "Sus descargas permanecen en este iPod hasta que lo agregue de nuevo.";
@@ -343,9 +341,8 @@
 "Offers a matching AutoEQ curve when one is known" = "Ofrece una curva AutoEQ coincidente cuando se conoce";
 "Offline index: %@" = "Índice de desglose: %@";
 "On" = "Activado";
-"One per line, Name: value. For reverse proxies, basic auth, Cloudflare Access." = "Uno por línea, Nombre: valor. Para proxies inversos, auth básico, Cloudflare Access.";
+"One per line, as Name: value." = "Uno por línea, como Nombre: valor.";
 "Only SOCKS5 proxies work here." = "Sólo los proxies SOCKS5 trabajan aquí.";
-"Only for your own server." = "Sólo para su propio servidor.";
 "Open in browser" = "Abrir en el navegador";
 "Optional" = "Opcional";
 "Other" = "Otros";
@@ -387,7 +384,6 @@
 "Previous" = "Anterior";
 "Profiles" = "Perfiles";
 "Proxy" = "Proxy";
-"Public URL" = "URL pública";
 "Quality" = "Calidad";
 "Queue" = "Cola";
 "Quick picks" = "Escoge rápido";
@@ -414,6 +410,7 @@
 "Rename server" = "Renombrar servidor";
 "Repeat" = "Repetir";
 "Replace certificate" = "Reemplazar el certificado";
+"Replaces user and password. OpenSubsonic servers only." = "Sustituye al usuario y la contraseña. Solo servidores OpenSubsonic.";
 "ReplayGain" = "ReplayGain";
 "Resume" = "Reanudar";
 "Rewind" = "Retroceder";
@@ -429,6 +426,8 @@
 "Search %lld headphones" = "Buscar entre %lld auriculares";
 "Season" = "Estación";
 "Second address" = "Segunda dirección";
+"Self-signed certificate" = "Certificado autofirmado";
+"Sends the password instead of a token. Set automatically when the server requires it." = "Envía la contraseña en lugar de un token. Se activa sola cuando el servidor lo exige.";
 "September" = "septiembre";
 "Server" = "Servidor";
 "Server URL" = "URL del servidor";
@@ -569,7 +568,7 @@
 "Undo" = "Deshacer";
 "Unfavorite" = "Quitar de favoritos";
 "Up next" = "El siguiente";
-"Used when the first one does not answer, for example away from home." = "Se utiliza cuando el primero no responde, por ejemplo lejos de casa.";
+"Used when the first one doesn’t respond." = "Se usa cuando la primera no responde.";
 "User" = "Usuario";
 "User (optional)" = "Usuario (opcional)";
 "User token" = "Token de usuario";
@@ -617,6 +616,7 @@
 "disc %lld" = "disco %lld";
 "downloads" = "descargas";
 "favorites" = "favoritos";
+"https://music.example.com" = "https://music.example.com";
 "nearby" = "cerca";
 "no one yet" = "nadie todavía";
 "nori can't save its data on this device; changes last until it closes." = "nori no puede guardar sus datos en este dispositivo; los cambios duran hasta que se cierre.";

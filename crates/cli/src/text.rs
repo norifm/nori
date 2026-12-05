@@ -150,8 +150,8 @@ pub fn login_label(what: nori_core::providers::FormField) -> &'static str {
         SecondAddress => tr("Second address"),
         ApiKey => tr("API key"),
         Headers => tr("HTTP headers"),
-        LegacyAuth => tr("Legacy auth"),
-        SelfSigned => tr("Accept self-signed"),
+        LegacyAuth => tr("Legacy authentication"),
+        SelfSigned => tr("Self-signed certificate"),
         WifiOnly => tr("Wi-Fi only"),
         ClientCert => tr("Client certificate"),
         Proxy => tr("Proxy"),
@@ -163,12 +163,12 @@ pub fn login_label(what: nori_core::providers::FormField) -> &'static str {
 pub fn login_hint(what: nori_core::providers::FormField) -> &'static str {
     use nori_core::providers::FormField::*;
     match what {
-        SecondAddress => tr("Used when the first one does not answer, for example away from home"),
-        ApiKey => tr("Instead of a password (OpenSubsonic)"),
-        Headers => tr("One per line, Name: value: for reverse proxies, basic auth, Cloudflare Access"),
-        LegacyAuth => tr("For old servers without token auth"),
-        SelfSigned => tr("Only for your own server"),
-        WifiOnly => tr("Never over mobile data"),
+        SecondAddress => tr("Used when the first one doesn’t respond."),
+        ApiKey => tr("Replaces user and password. OpenSubsonic servers only."),
+        Headers => tr("One per line, as Name: value."),
+        LegacyAuth => tr("Sends the password instead of a token. Set automatically when the server requires it."),
+        SelfSigned => tr("Accepts this server’s own certificate. Not needed for installed certificates."),
+        WifiOnly => tr("Not over mobile data."),
         Name | Address | User | Password | ClientCert | Proxy | Folders => "",
     }
 }
@@ -1384,7 +1384,7 @@ pub fn net_error(e: &NetError) -> String {
             FailureKind::Connect => tr("Nothing is answering at that address. Is the port right, and is the server running?"),
             FailureKind::Timeout => tr("The server did not answer in time."),
             FailureKind::Tls => {
-                tr("The server's certificate was not accepted. If it is self-signed, turn on \"Accept self-signed certificate\"; if it needs a client certificate, import one.")
+                tr("The server's certificate was not accepted. If it is self-signed, turn on \"Self-signed certificate\"; if it needs a client certificate, import one.")
             }
             FailureKind::Cleartext => tr("Cleartext HTTP was refused; use https://"),
             FailureKind::ProxyUnreachable => tr("The proxy is not answering. Check its address, and that it is running."),
@@ -1591,6 +1591,23 @@ pub fn for_you() -> &'static str {
 pub fn save_as_playlist() -> &'static str {
     tr("Save as playlist")
 }
+/// What a group is, under its name as it is asked.
+pub fn new_group_how() -> &'static str {
+    tr("A group combines the libraries of the profiles in it. To add a profile, choose Move to group on it in Profiles.")
+}
+
+/// What a part of a profile's form is called.
+pub fn form_group(g: nori_core::providers::FieldGroup) -> &'static str {
+    use nori_core::providers::FieldGroup::*;
+    match g {
+        Profile => tr("Profile"),
+        Server => tr("Server"),
+        Account => tr("Account"),
+        Security => tr("Security"),
+        Network => tr("Network"),
+    }
+}
+
 pub fn new_playlist() -> &'static str {
     tr("New playlist")
 }

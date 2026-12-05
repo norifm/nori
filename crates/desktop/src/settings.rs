@@ -648,7 +648,6 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::ClearCovers => action(tr("Covers"), tr("{value}. Fetched again when needed.").replace("{value}", &bytes(f.cover_bytes)), tr("Clear"), enabled, Chore::ClearCovers),
                 SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} found online. Looked up again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
                 SettingsAction::AddServer => Row { kind: BUTTON, name: ADD_SERVER.into(), title: tr("Add profile").into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() },
-                SettingsAction::NewGroup => Row { kind: BUTTON, name: NEW_GROUP.into(), title: tr("New group").into(), enabled: true, glyph: MarkGlyph::Group, ..Default::default() },
                 SettingsAction::MakeBackup => Row { kind: ACTION, name: BACKUP.into(), title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, ..Default::default() },
                 SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, ..Default::default() },
                 SettingsAction::CheckUpdate => Row { kind: ACTION, name: CHECK_UPDATE.into(), title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, ..Default::default() },
@@ -1527,9 +1526,10 @@ fn sub_page(p: &Plugged, plugin: &str, page: &str) -> Vec<(String, Vec<Row>)> {
     groups
 }
 
-/// The first screen as it draws: what a new profile can play from.
+/// The first screen as it draws: what a new profile can play from, then, apart, a new group of saved profiles.
 pub fn provider_rows(p: &Plugged, kinds: &Kinds, prefs: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
-    model(vec![(String::new(), provider_choices(p, kinds))], prefs, f, today)
+    let group = Row { kind: PLUGIN, name: NEW_GROUP.into(), title: tr("New group").into(), detail: tr("Several profiles as one library").into(), glyph: MarkGlyph::Group, enabled: true, ..Default::default() };
+    model(vec![(String::new(), provider_choices(p, kinds)), (String::new(), vec![group])], prefs, f, today)
 }
 
 /// The install has no profile yet: the first screen is the welcome.
@@ -2333,7 +2333,6 @@ mod tests {
                 row("l", "Local files", "On this computer", Fold::Member, 2, menu("l", true)),
                 row("c", "c", "API key", Fold::Loose, 3, menu("c", true)),
                 button(ADD_SERVER, "Add profile"),
-                button(NEW_GROUP, "New group"),
             ]
         );
         let shut = listed(&["home"]);

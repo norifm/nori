@@ -36,11 +36,11 @@ impl Provider for Subsonic {
             field(Name, true),
             field(SecondAddress, true),
             field(ApiKey, true),
-            field(Headers, true),
             field(LegacyAuth, true),
             field(SelfSigned, true),
-            field(WifiOnly, true),
             field(ClientCert, true),
+            field(WifiOnly, true),
+            field(Headers, true),
         ];
         let fields = fields.into_iter().chain([super::PROXY_FIELD]).collect();
         ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in: Vec::new(), identities: None }

@@ -305,7 +305,7 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
         SettingsAction.CHECK_UPDATE -> R.string.settings_update_check_now to R.string.settings_hint_updates
         SettingsAction.MAKE_BACKUP -> R.string.settings_back_up to R.string.settings_hint_backup
         SettingsAction.RESTORE_BACKUP -> R.string.settings_restore to R.string.settings_hint_backup
-        SettingsAction.ADD_SERVER, SettingsAction.NEW_GROUP, SettingsAction.JOIN_JAM -> null
+        SettingsAction.ADD_SERVER, SettingsAction.JOIN_JAM -> null
     }
     is RowItem.Stored -> R.string.settings_stored to R.string.settings_hint_stored
     else -> null
@@ -688,7 +688,6 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingsAction.CLEAR_COVERS -> actionRow(R.string.settings_covers, str(R.string.settings_covers_detail), clearing, enabled, "clear-covers")
             SettingsAction.CLEAR_LYRICS -> actionRow(R.string.settings_lyrics_cache, str(R.string.settings_lyrics_cache_detail, Fmt.bytes(f.storage.lyricsBytes)), clearing, enabled, "clear-lyrics")
             SettingsAction.ADD_SERVER -> SettingRow.Button(str(R.string.settings_add_server), "add-server")
-            SettingsAction.NEW_GROUP -> SettingRow.Button(str(R.string.new_group), "new-group")
             SettingsAction.CHECK_UPDATE -> {
                 // About's update check, with where it stands and its one button.
                 val u = f.update

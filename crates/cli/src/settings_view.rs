@@ -118,8 +118,6 @@ pub enum Act {
     Downloads,
     /// The login, for another server.
     AddServer,
-    /// Asks a new group's name.
-    NewGroup,
     /// The invite link of someone's jam, to join it.
     JoinJam,
     Chore(Chore),
@@ -1151,7 +1149,6 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::Support => Opened::View(View::Support),
             Act::Downloads => Opened::View(View::Downloads),
             Act::AddServer => Opened::Login,
-            Act::NewGroup => Opened::Overlay(Overlay::Input { title: tr("New group").into(), text: String::new(), secret: false, target: Target::GroupName }),
             Act::JoinJam => Opened::Overlay(Overlay::Join { text: String::new(), error: None, busy: false }),
             Act::Chore(c) => Opened::Cmds(vec![Cmd::Action(c)]),
             Act::CheckUpdate => Opened::Cmds(vec![Cmd::CheckUpdate]),
@@ -1636,7 +1633,6 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
                 SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} found online. Looked up again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
                 SettingsAction::AddServer => Row::Button { title: tr("Add server").into(), action: Act::AddServer },
-                SettingsAction::NewGroup => Row::Button { title: tr("New group").into(), action: Act::NewGroup },
                 SettingsAction::JoinJam => Row::Button { title: tr("Join a jam").into(), action: Act::JoinJam },
                 SettingsAction::MakeBackup => Row::Action { title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, action: Act::Backup { restore: false } },
                 SettingsAction::RestoreBackup => Row::Action { title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, action: Act::Backup { restore: true } },

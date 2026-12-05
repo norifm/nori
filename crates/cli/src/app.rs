@@ -1027,6 +1027,8 @@ pub enum ProviderLine {
     Kind(ServerKind),
     /// A plugin a repo offers that isn't on: quiet.
     Offered { id: String, name: String },
+    /// An empty group, named as asked, once there are profiles to put in it.
+    NewGroup,
 }
 
 /// A line of the login form the keys are on.
@@ -3225,7 +3227,8 @@ impl App {
         let own = &self.settings.own;
         let kinds = own.kinds.providers().into_iter().map(|i| ProviderLine::Kind(i.kind));
         let offers = nori_plugins::provider_offers(own.offers().to_vec(), own.plugins.clone(), self.prefs.plugins_off).into_iter().map(|o| ProviderLine::Offered { id: o.id, name: o.name });
-        kinds.chain(offers).collect()
+        let group = (!self.prefs.servers.is_empty()).then_some(ProviderLine::NewGroup);
+        kinds.chain(offers).chain(group).collect()
     }
 
     /// The form's provider.
@@ -3463,6 +3466,7 @@ impl App {
             match line {
                 ProviderLine::Kind(kind) => kinds.push(kind),
                 ProviderLine::Offered { id, .. } => offered.push(id),
+                ProviderLine::NewGroup => {}
             }
         }
         nori_core::providers::flow::welcome_sources(kinds, offered)
@@ -3557,6 +3561,7 @@ impl App {
                 self.plugins_alone(Alone::Offer(id.clone()));
                 self.plugin_page(crate::settings_view::PluginPage::Plugin(id));
             }
+            Some(ProviderLine::NewGroup) => self.overlay = Some(Overlay::Input { title: tr("New group").into(), text: String::new(), secret: false, target: Target::GroupName }),
             None => {}
         }
     }
@@ -4104,6 +4109,13 @@ impl App {
                             self.overlay = Some(crate::text::scrobbler_field(profile, Box::new(form), step + 1));
                         }
                         Target::SupportOther => self.support.typed(typed),
+                        // Made from the provider choice, the group is shown where profiles are dragged into it.
+                        Target::GroupName => {
+                            if let Some(made) = Target::GroupName.cmd(typed) {
+                                self.cmds.push(made);
+                                self.go(View::Settings);
+                            }
+                        }
                         Target::BackupFile { restore } if !typed.trim().is_empty() => {
                             let target = Target::BackupPassword { restore, path: typed.trim().to_string() };
                             self.overlay = Some(Overlay::Input { title: crate::text::backup_password().into(), text: String::new(), secret: true, target });

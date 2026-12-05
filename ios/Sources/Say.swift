@@ -556,24 +556,24 @@ enum Say {
     static var name: String { L("Name") }
     static var optional: String { L("Optional") }
     static var secondAddress: String { L("Second address") }
-    static var secondAddressHint: String { L("Used when the first one does not answer, for example away from home.") }
-    static var secondAddressPlaceholder: String { L("Public URL") }
+    static var secondAddressHint: String { L("Used when the first one doesn’t respond.") }
+    static var secondAddressPlaceholder: String { L("https://music.example.com") }
     static var apiKey: String { L("API key") }
-    static var apiKeyHint: String { L("Instead of a password (OpenSubsonic).") }
+    static var apiKeyHint: String { L("Replaces user and password. OpenSubsonic servers only.") }
     static var proxy: String { L("Proxy") }
     static var proxyNone: String { L("None") }
     static var proxyAddress: String { L("SOCKS5 address (host:port)") }
     static var proxyUser: String { L("User (optional)") }
     static var proxyRemove: String { L("Remove proxy") }
-    static var extraHeaders: String { L("Extra HTTP headers") }
-    static var extraHeadersHint: String { L("One per line, Name: value. For reverse proxies, basic auth, Cloudflare Access.") }
+    static var extraHeaders: String { L("HTTP headers") }
+    static var extraHeadersHint: String { L("One per line, as Name: value.") }
     static var headerPlaceholder: String { L("Name: value") }
     /// How many extra headers are set.
     static func headers(_ n: Int) -> String { n == 0 ? proxyNone : LP("extra_header_count", n, "%d header", "%d headers") }
     static var legacyAuth: String { L("Legacy authentication") }
-    static var legacyAuthHint: String { L("For old servers without token auth. Detected automatically when the server says so.") }
-    static var selfSigned: String { L("Accept self-signed certificate") }
-    static var selfSignedHint: String { L("Only for your own server.") }
+    static var legacyAuthHint: String { L("Sends the password instead of a token. Set automatically when the server requires it.") }
+    static var selfSigned: String { L("Self-signed certificate") }
+    static var selfSignedHint: String { L("Accepts this server’s own certificate. Not needed for installed certificates.") }
     static var clientCert: String { L("Client certificate") }
     static var clientCertImported: String { L("Imported") }
     static var clientCertPassword: String { L("Its password") }

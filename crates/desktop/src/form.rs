@@ -2,7 +2,7 @@
 //! it opens (its id too, so a client certificate is kept by it) and draws the fields the core lists for
 //! its kind on a computer (`form_fields`): the boxed ones the window binds itself (a name, an address, a
 //! user and a password the form shows plainly), every other option a line of a group, those the kind
-//! folds away under Advanced settings.
+//! folds away under Advanced settings in the core's parts (`form_sections`), each under its group's name.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -11,7 +11,7 @@ use nori_core::providers::{FieldSpec, FirstStep, FormField, Platform, ProviderIn
 use nori_core::settings::SavedServer;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{words, AppWindow, FolderLine, FormLine};
+use crate::{words, AppWindow, FolderLine, FormLine, FormPart};
 
 /// The form's fields by their `FormLine::field`.
 const FIELDS: [FormField; 13] = {
@@ -37,7 +37,8 @@ pub struct Form {
     /// The headers as typed, one per line.
     headers: String,
     plain: Rc<VecModel<FormLine>>,
-    advanced: Rc<VecModel<FormLine>>,
+    /// The advanced parts' lines, a model each, as the window's parts hold them.
+    advanced: Vec<Rc<VecModel<FormLine>>>,
 }
 
 impl Form {
@@ -45,7 +46,7 @@ impl Form {
     /// drawn on `ui`: its boxes asked, its lines, Advanced settings open when a value of its own is set.
     pub fn open(ui: &AppWindow, info: ProviderInfo, step: FirstStep, profile: SavedServer, adding: bool) -> Form {
         let headers = nori_core::settings::server_headers_text(profile.headers.clone());
-        let form = Form { info, step, adding, typed: profile, headers, plain: Rc::default(), advanced: Rc::default() };
+        let mut form = Form { info, step, adding, typed: profile, headers, plain: Rc::default(), advanced: Vec::new() };
         let fields = form.fields();
         form.lines_drawn(ui, &fields);
         form.boxes_drawn(ui, &fields);
@@ -77,13 +78,21 @@ impl Form {
 
     /// The lines of `fields`: those shown plainly on a page that is the form, and the advanced ones on any
     /// (the proxy carries signing in elsewhere too).
-    fn lines_drawn(&self, ui: &AppWindow, fields: &[FieldSpec]) {
+    fn lines_drawn(&mut self, ui: &AppWindow, fields: &[FieldSpec]) {
         let plain: Vec<FormLine> = fields.iter().filter(|f| self.step == FirstStep::Form && !f.advanced && !boxed(f)).map(|f| self.line(f.what)).collect();
-        let advanced: Vec<FormLine> = fields.iter().filter(|f| f.advanced).map(|f| self.line(f.what)).collect();
         self.plain.set_vec(plain);
-        self.advanced.set_vec(advanced);
         ui.set_login_plain(ModelRc::from(self.plain.clone()));
-        ui.set_login_advanced(ModelRc::from(self.advanced.clone()));
+        let parts: Vec<(FormPart, Rc<VecModel<FormLine>>)> = nori_core::providers::form_sections(fields)
+            .into_iter()
+            .filter(|s| s.advanced)
+            .map(|s| {
+                let lines = Rc::new(VecModel::from(s.fields.iter().map(|&what| self.line(what)).collect::<Vec<_>>()));
+                (FormPart { title: words::form_group(s.group).into(), lines: ModelRc::from(lines.clone()) }, lines)
+            })
+            .collect();
+        let (shown, models): (Vec<FormPart>, Vec<_>) = parts.into_iter().unzip();
+        self.advanced = models;
+        ui.set_login_advanced(ModelRc::from(Rc::new(VecModel::from(shown))));
     }
 
     /// Field `what` as its line draws it.
@@ -113,7 +122,7 @@ impl Form {
     /// Field `what`'s line drawn anew with its value, wherever it shows.
     fn redrawn(&self, what: FormField) {
         let number = field_number(what);
-        for model in [&self.plain, &self.advanced] {
+        for model in std::iter::once(&self.plain).chain(&self.advanced) {
             if let Some(i) = model.iter().position(|l| l.field == number) {
                 model.set_row_data(i, self.line(what));
             }
@@ -315,7 +324,7 @@ mod tests {
     use crate::app::tests::{press, window};
     use crate::{LoginKind, View};
 
-    const SUBSONIC_ADVANCED: [&str; 8] = ["Name", "Second address", "API key", "Extra HTTP headers", "Legacy authentication", "Accept self-signed certificate", "Client certificate", "Proxy"];
+    const SUBSONIC_ADVANCED: [&str; 8] = ["Name", "Second address", "API key", "Legacy authentication", "Self-signed certificate", "Client certificate", "HTTP headers", "Proxy"];
 
     fn subsonic() -> ProviderInfo {
         nori_core::providers::Kinds::builtin().providers().into_iter().find(|i| i.kind == ServerKind::Subsonic).unwrap()
@@ -366,9 +375,14 @@ mod tests {
             self.ui.window().take_snapshot().unwrap();
         }
 
-        /// The option lines' titles, in order.
+        /// The option lines' titles, in order: those on view, not those folded shut under Advanced settings.
         fn lines(&self) -> Vec<String> {
-            ElementHandle::find_by_element_type_name(&self.ui, "OptionLine").filter_map(|l| l.accessible_label()).map(|l| l.to_string()).collect()
+            let folded = ElementHandle::find_by_element_id(&self.ui, "AppWindow::parts").next().filter(|p| p.size().height < 1.0).map(|p| p.absolute_position().y);
+            ElementHandle::find_by_element_type_name(&self.ui, "OptionLine")
+                .filter(|l| folded.is_none_or(|top| l.absolute_position().y < top))
+                .filter_map(|l| l.accessible_label())
+                .map(|l| l.to_string())
+                .collect()
         }
 
         fn line(&self, title: &str) -> ElementHandle {
@@ -462,13 +476,13 @@ mod tests {
         s.click("Advanced settings");
         s.type_into("Name", "Home");
         s.type_into("Second address", "http://10.0.0.2:4533");
-        s.type_into("Extra HTTP headers", "X-Token: t0ken\nX-Other: 1");
-        s.toggle("Accept self-signed certificate");
+        s.type_into("HTTP headers", "X-Token: t0ken\nX-Other: 1");
+        s.toggle("Self-signed certificate");
         s.toggle("Legacy authentication");
         s.toggle("Legacy authentication");
         s.click("Advanced settings");
         s.click("Advanced settings");
-        assert_eq!((s.text("Second address"), s.text("Extra HTTP headers")), ("http://10.0.0.2:4533".into(), "X-Token: t0ken\nX-Other: 1".into()), "folding loses nothing");
+        assert_eq!((s.text("Second address"), s.text("HTTP headers")), ("http://10.0.0.2:4533".into(), "X-Token: t0ken\nX-Other: 1".into()), "folding loses nothing");
         let p = s.draft(None);
         let headers = std::collections::HashMap::from([("X-Token".to_string(), "t0ken".to_string()), ("X-Other".to_string(), "1".to_string())]);
         assert_eq!((p.id.as_str(), p.name.as_str(), p.url.as_str(), p.user.as_str(), p.password.as_str(), p.alt_url.as_str()), ("p1", "Home", "https://music.example", "ann", "pw", "http://10.0.0.2:4533"));

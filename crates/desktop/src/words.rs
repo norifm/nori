@@ -202,6 +202,15 @@ pub fn allow() -> &'static str {
     tr("Allow")
 }
 // A profile's Edit page, under its form: its account, and where its plays go.
+/// What a group is, under its name's field.
+pub fn new_group_how() -> &'static str {
+    tr("A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles.")
+}
+
+pub fn create_group() -> &'static str {
+    tr("Create group")
+}
+
 pub fn new_group() -> &'static str {
     tr("New group")
 }
@@ -1568,16 +1577,29 @@ pub fn form_option(what: nori_core::providers::FormField) -> [&'static str; 3] {
         Address => [tr("Server address"), "", ""],
         User => [tr("User name"), "", ""],
         Password => [tr("Password"), "", ""],
-        SecondAddress => [tr("Second address"), tr("Used when the first one does not answer, for example away from home."), "https://"],
-        ApiKey => [tr("API key"), tr("Instead of a password (OpenSubsonic)."), tr("Optional")],
-        Headers => [tr("Extra HTTP headers"), tr("One per line, Name: value. For reverse proxies, basic auth, Cloudflare Access."), tr("Name: value")],
-        LegacyAuth => [tr("Legacy authentication"), tr("For old servers without token auth. Detected automatically when the server says so."), ""],
-        SelfSigned => [tr("Accept self-signed certificate"), tr("Only for your own server."), ""],
-        WifiOnly => [tr("Wi-Fi only"), tr("Never contact this server over mobile data."), ""],
+        SecondAddress => [tr("Second address"), tr("Used when the first one doesn’t respond."), "https://music.example.com"],
+        ApiKey => [tr("API key"), tr("Replaces user and password. OpenSubsonic servers only."), ""],
+        Headers => [tr("HTTP headers"), tr("One per line, as Name: value."), "X-Token: abc"],
+        LegacyAuth => [tr("Legacy authentication"), tr("Sends the password instead of a token. Set automatically when the server requires it."), ""],
+        SelfSigned => [tr("Self-signed certificate"), tr("Accepts this server’s own certificate. Not needed for installed certificates."), ""],
+        WifiOnly => [tr("Wi-Fi only"), tr("Not over mobile data."), ""],
         ClientCert => [tr("Client certificate"), "", ""],
         Proxy => [tr("Proxy"), "", ""],
         Folders => [tr("Music folders"), "", ""],
     }
+}
+
+/// What a part of a profile's form is called.
+pub fn form_group(g: nori_core::providers::FieldGroup) -> String {
+    use nori_core::providers::FieldGroup::*;
+    match g {
+        Profile => tr("Profile"),
+        Server => tr("Server"),
+        Account => tr("Account"),
+        Security => tr("Security"),
+        Network => tr("Network"),
+    }
+    .to_uppercase()
 }
 
 /// What an entry of the sign-in form says when nothing is set, and a client certificate when one is.

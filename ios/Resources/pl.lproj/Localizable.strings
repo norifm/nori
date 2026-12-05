@@ -32,7 +32,7 @@
 "/s" = "/s";
 "API key" = "Klucz API";
 "About" = "O aplikacji";
-"Accept self-signed certificate" = "Akceptuj certyfikat samopodpisany";
+"Accepts this server’s own certificate. Not needed for installed certificates." = "Akceptuje własny certyfikat tego serwera. Niepotrzebne przy zainstalowanych certyfikatach.";
 "Add" = "Dodaj";
 "Add %@" = "Dodaj %@";
 "Add a scrobbler" = "Dodaj usługę rejestrowania odsłuchów";
@@ -180,7 +180,6 @@
 "Every month" = "Co miesiąc";
 "Exclude from mixes" = "Pomiń w miksach";
 "Excluded from mixes" = "Pomijane w miksach";
-"Extra HTTP headers" = "Dodatkowe nagłówki HTTP";
 "Failed" = "Nieudane";
 "Favorite" = "Ulubione";
 "Favorite albums" = "Ulubione albumy";
@@ -193,7 +192,6 @@
 "Flat" = "Płasko";
 "Follow the calendar" = "Zgodnie z kalendarzem";
 "Fonts and data" = "Czcionki i dane";
-"For old servers without token auth. Detected automatically when the server says so." = "Dla starszych serwerów bez uwierzytelniania tokenem. Wykrywane automatycznie na podstawie odpowiedzi serwera.";
 "For you" = "Dla Ciebie";
 "Forget" = "Zapomnij";
 "Forget %@?" = "Zapomnieć %@?";
@@ -213,6 +211,7 @@
 "Go to artist" = "Przejdź do wykonawcy";
 "Graphic" = "Graficzny";
 "Group" = "Grupa";
+"HTTP headers" = "Nagłówki HTTP";
 "Headphone presets" = "Profile słuchawek";
 "Headphone sound" = "Dźwięk słuchawek";
 "Hide advanced" = "Ukryj zaawansowane";
@@ -232,7 +231,6 @@
 "Include in mixes" = "Uwzględniaj w miksach";
 "Include remote songs" = "Uwzględniaj utwory z innych źródeł";
 "Instant mix" = "Szybki miks";
-"Instead of a password (OpenSubsonic)." = "Zamiast hasła (OpenSubsonic).";
 "Invite link" = "Link z zaproszeniem";
 "It stops controlling this iPod, and this iPod it. Pair again to undo." = "iPod i drugie urządzenie przestaną móc sobą sterować. Aby znów sterować, sparuj je ponownie.";
 "Its downloads stay on this iPod until you add it again." = "Pobrane utwory zostaną na iPod do czasu ponownego dodania profilu.";
@@ -343,9 +341,8 @@
 "Offers a matching AutoEQ curve when one is known" = "Proponuje krzywą AutoEQ, jeśli istnieje dla tego modelu";
 "Offline index: %@" = "Indeks offline: %@";
 "On" = "Włączone";
-"One per line, Name: value. For reverse proxies, basic auth, Cloudflare Access." = "Po jednym na wiersz, w formacie Nazwa: wartość. Do odwrotnego proxy, uwierzytelniania Basic lub Cloudflare Access.";
+"One per line, as Name: value." = "Jeden w wierszu, jako Nazwa: wartość.";
 "Only SOCKS5 proxies work here." = "Tutaj działają tylko serwery proxy SOCKS5.";
-"Only for your own server." = "Tylko dla własnego serwera.";
 "Open in browser" = "Otwórz w przeglądarce";
 "Optional" = "Opcjonalnie";
 "Other" = "Pozostałe";
@@ -387,7 +384,6 @@
 "Previous" = "Poprzedni";
 "Profiles" = "Profile";
 "Proxy" = "Proxy";
-"Public URL" = "Publiczny URL";
 "Quality" = "Jakość";
 "Queue" = "Kolejka";
 "Quick picks" = "Szybki wybór";
@@ -414,6 +410,7 @@
 "Rename server" = "Zmień nazwę serwera";
 "Repeat" = "Powtórz";
 "Replace certificate" = "Zastąp certyfikat";
+"Replaces user and password. OpenSubsonic servers only." = "Zastępuje użytkownika i hasło. Tylko serwery OpenSubsonic.";
 "ReplayGain" = "ReplayGain";
 "Resume" = "Wznów";
 "Rewind" = "Przewiń wstecz";
@@ -429,6 +426,8 @@
 "Search %lld headphones" = "Przeszukaj modele słuchawek (%lld)";
 "Season" = "Pora roku";
 "Second address" = "Drugi adres";
+"Self-signed certificate" = "Certyfikat samopodpisany";
+"Sends the password instead of a token. Set automatically when the server requires it." = "Wysyła hasło zamiast tokenu. Włączane samo, gdy serwer tego wymaga.";
 "September" = "Wrzesień";
 "Server" = "Serwer";
 "Server URL" = "URL serwera";
@@ -569,7 +568,7 @@
 "Undo" = "Cofnij";
 "Unfavorite" = "Usuń z ulubionych";
 "Up next" = "Następne w kolejce";
-"Used when the first one does not answer, for example away from home." = "Używane, gdy pierwszy nie odpowiada, na przykład poza domem.";
+"Used when the first one doesn’t respond." = "Używany, gdy pierwszy nie odpowiada.";
 "User" = "Użytkownik";
 "User (optional)" = "Nazwa użytkownika (opcjonalnie)";
 "User token" = "Token użytkownika";
@@ -617,6 +616,7 @@
 "disc %lld" = "płyta %lld";
 "downloads" = "pobrane";
 "favorites" = "ulubione";
+"https://music.example.com" = "https://music.example.com";
 "nearby" = "w pobliżu";
 "no one yet" = "jeszcze nikt";
 "nori can't save its data on this device; changes last until it closes." = "nori nie może zapisać danych na tym urządzeniu; zmiany przetrwają do jego zamknięcia.";

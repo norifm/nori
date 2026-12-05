@@ -102,7 +102,7 @@
     <button class="profile" id="profile-mark" aria-label={W.profiles} title={named(inUse)} aria-haspopup="menu" onclick={open}><ProfileMark icon={inUse.icon} letter={inUse.letter} kind={inUse.kind} picture={inUse.picture} side={28} /></button>
   {/if}
 </header>
-{#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} />{/if}
+{#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} grouped={() => ((adding = false), ui.profilesRev++)} />{/if}
 
 <style>
   .top {

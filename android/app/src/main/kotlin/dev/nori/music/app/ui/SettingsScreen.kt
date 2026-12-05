@@ -462,8 +462,6 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.set("playOnBluetooth", "true") }
     val bluetoothAllowed = { android.os.Build.VERSION.SDK_INT < 31 || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED }
     NoriDialog(editing, { editing = null }, DialogStyle.Page) { e -> LoginScreen(vm, e) { editing = null } }
-    var naming by remember { mutableStateOf(false) }
-    NoriDialog(naming, { naming = false }) { RenameDialog("", say.newGroup, { naming = false }, title = say.newGroup) { name -> naming = false; if (name.isNotBlank()) vm.newGroup(name.trim()) } }
     // A backup's file, picked first; its password is asked next (`restore`: a backup to open).
     var backupFile by remember { mutableStateOf<Pair<android.net.Uri, Boolean>?>(null) }
     val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null) backupFile = uri to false }
@@ -487,7 +485,6 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             }
             "downloads" -> nav.downloads()
             "add-server" -> { vm.openLogin(null); editing = vm.newProfile() }
-            "new-group" -> naming = true
             "backup" -> saveBackup.launchPicker(dev.nori.music.ffi.backup.backupFileName())
             "restore" -> openBackup.launchPicker(arrayOf("*/*"))
             // A page of its own inside this one (the lyrics sources), as the row names it.
@@ -653,11 +650,20 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     if (onto != null) return@detectDragGesturesAfterLongPress
                     // The rows over it: each one before it whose middle its top edge has not come up past,
                     // and each one after it whose middle its foot has gone down past.
+                    // One it could be dropped on keeps its middle for that: it is passed only once the held
+                    // row's middle has gone beyond it.
                     var to = 0
                     d.from.forEachIndexed { at, o ->
                         if (o in d.block) return@forEachIndexed
-                        val mid = top(d.from, o) + (heights[o] ?: 0f) / 2f
-                        if (if (at < d.home) edge > mid else foot > mid) to++
+                        val y = top(d.from, o)
+                        val h = heights[o] ?: 0f
+                        val takes = row is SettingRow.Server && (row as SettingRow.Server).folded == null && vm.profileDrop(row.id, o) != null
+                        val passed = when {
+                            !takes -> if (at < d.home) edge > y + h / 2f else foot > y + h / 2f
+                            at < d.home -> middle > y + h * DROP_EDGE
+                            else -> middle > y + h * (1 - DROP_EDGE)
+                        }
+                        if (passed) to++
                     }
                     // Under the whole list by half its own height: out of the last folder.
                     val end = d.from.sumOf { (heights[it] ?: 0f).toDouble() }.toFloat()
@@ -760,7 +766,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                         if (divider && row.libraries.isNotEmpty()) Hairline(startIndent = GROUP_INSET + inset)
                     }
                 }
-                is SettingRow.Button -> GroupRow(row.title, { act(row.action) }, icon = if (row.action == "new-group") Iconoir.Community else Iconoir.Plus, divider = divider)
+                is SettingRow.Button -> GroupRow(row.title, { act(row.action) }, icon = Iconoir.Plus, divider = divider)
                 // The switch still turns the service on or off where it stands with a tap.
                 is SettingRow.Ranked -> Placing(row, movable = true) { pickUp ->
                     Row(

@@ -1,7 +1,7 @@
 <script lang="ts">
-  // A saved profile's page, as Android's Edit: its server's address, user and password with Save, which
-  // signs in with them and keeps them (`profile_edit`: what is in use stays in use, playing on), then back
-  // to where it was opened from; then where its plays go
+  // A saved profile's page, as Android's Edit: its server's address, then its user and password, then where
+  // its plays go; Save at its foot signs in with them and keeps them (`profile_edit`: what is in use stays
+  // in use, playing on), then back to where it was opened from. Where its plays go
   // (`scrobblers`): its own server first, built in, where it takes them, then its scrobbling accounts, each
   // with its switch and a menu to remove it, then a row adding one. It is renamed, and its icon picked, from
   // its row in the list; its circle heads the page, a click picking what it shows. A group's page holds
@@ -81,14 +81,16 @@
       </label>
     </div>
   {:else if page.data && page.data.profile.kind !== "local"}
-    <form class="form" id="profile-form" onsubmit={save}>
+    <form id="profile-form" onsubmit={save}>
+      <div class="group-label">{W.formServer}</div>
       <div class="group">
-        <label class="group-row"><span class="name">{W.server}</span><input class="plain" type="url" bind:value={form.url} autocomplete="url" data-field="url" /></label>
+        <label class="group-row"><span class="name">{W.server}</span><input class="plain" type="url" bind:value={form.url} placeholder={W.serverUrlExample} autocomplete="url" data-field="url" /></label>
+      </div>
+      <div class="group-label">{W.formAccount}</div>
+      <div class="group">
         <label class="group-row"><span class="name">{W.user}</span><input class="plain" bind:value={form.user} autocomplete="username" data-field="user" /></label>
         <label class="group-row"><span class="name">{W.password}</span><input class="plain" type="password" bind:value={form.password} autocomplete="current-password" data-field="password" /></label>
       </div>
-      {#if failed}<p class="error" id="profile-failed">{failed}</p>{/if}
-      <button class="pill" id="profile-save" disabled={busy || !ready}>{busy ? W.connecting : W.save}</button>
     </form>
   {/if}
   {#if page.data && page.data.profile.kind !== "group"}
@@ -117,6 +119,12 @@
     </div>
     {#if adding}<AddScrobbler profile={id} kinds={page.data.kinds} close={() => (adding = false)} added={() => ((adding = false), rev++)} />{/if}
   {/if}
+  {#if page.data && page.data.profile.kind !== "group" && page.data.profile.kind !== "local"}
+    <div class="foot">
+      {#if failed}<p class="error" id="profile-failed">{failed}</p>{/if}
+      <button class="pill" form="profile-form" id="profile-save" disabled={busy || !ready}>{busy ? W.connecting : W.save}</button>
+    </div>
+  {/if}
 </Page>
 
 <style>
@@ -136,11 +144,12 @@
     background: none;
     cursor: pointer;
   }
-  .form {
+  /* Save ends the page, under everything it keeps. */
+  .foot {
     display: flex;
     flex-direction: column;
     gap: 12px;
-    margin-top: 10px;
+    margin-top: var(--gap-section);
   }
   .group {
     margin: 0 -4px;

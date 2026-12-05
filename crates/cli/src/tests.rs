@@ -3669,14 +3669,14 @@ fn the_forms_advanced_settings_hold_every_option() {
     assert!(a.login.focus == LoginLine::Advanced && s.contains("Advanced settings ▸") && !s.contains("Proxy"), "{s}");
     key(&mut a, KeyCode::Enter);
     let shown: Vec<LoginLine> = a.login_lines().into_iter().skip(4).collect();
-    let all = [Name, SecondAddress, ApiKey, Headers, LegacyAuth, SelfSigned, ClientCert, Proxy];
+    let all = [Name, SecondAddress, ApiKey, LegacyAuth, SelfSigned, ClientCert, Headers, Proxy];
     assert_eq!(shown, all.map(LoginLine::Field), "no Wi-Fi only on a computer");
     let s = draw(&mut a, 100, 48);
     dump("login-advanced-open", &s);
-    assert!(s.contains("Advanced settings ▾") && s.contains("Second address") && s.contains("Accept self-signed") && s.contains("Client certificate") && s.contains("Proxy"), "{s}");
+    assert!(s.contains("Advanced settings ▾") && s.contains("Second address") && s.contains("Self-signed certificate") && s.contains("Client certificate") && s.contains("Proxy"), "{s}");
     on(&mut a, SecondAddress);
     chars(&mut a, "http://10.0.0.2:4533");
-    assert!(draw(&mut a, 100, 48).contains("Used when the first one does not answer"), "its hint while it has the keys");
+    assert!(draw(&mut a, 100, 48).contains("Used when the first one doesn’t respond."), "its hint while it has the keys");
     on(&mut a, Headers);
     chars(&mut a, "X-Token: t0ken");
     key(&mut a, KeyCode::Enter);
@@ -3688,7 +3688,7 @@ fn the_forms_advanced_settings_hold_every_option() {
     key(&mut a, KeyCode::Enter);
     let s = draw(&mut a, 100, 48);
     dump("login-advanced-set", &s);
-    assert!(s.contains("X-Token: t0ken ⏎ X-Other: 1") && s.contains("Accept self-signed  On") && s.contains("Legacy auth         Off"), "{s}");
+    assert!(s.contains("X-Token: t0ken ⏎ X-Other: 1") && s.contains("Self-signed certificate On") && s.contains("Legacy authentication   Off"), "{s}");
 
     // The certificate's popup: a file that won't open says why and stays; one that does is kept.
     on(&mut a, ClientCert);
@@ -3749,7 +3749,7 @@ fn the_forms_advanced_settings_hold_every_option() {
     key(&mut a, KeyCode::Enter);
     let s = draw(&mut a, 100, 48);
     dump("login-advanced-proxy", &s);
-    assert!(s.contains("proxy.lan:1081") && s.contains("http://10.0.0.2:4533") && s.contains("Client certificate  imported"), "folding loses nothing: {s}");
+    assert!(s.contains("proxy.lan:1081") && s.contains("http://10.0.0.2:4533") && s.contains("Client certificate      imported"), "folding loses nothing: {s}");
     on(&mut a, Password);
     chars(&mut a, "pw");
     key(&mut a, KeyCode::Enter);
@@ -3948,8 +3948,8 @@ fn the_first_screen_lists_offers_quietly() {
     let source = nori_plugins::Offer { points: vec!["provider".into()], ..offer("Radio", &official(), None) };
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![sound, source], failed: Vec::new() });
     let lines = a.provider_lines();
-    assert_eq!(lines.len(), 3, "{lines:?}");
-    assert_eq!(lines[2], ProviderLine::Offered { id: "dev.example.radio".into(), name: "Radio".into() });
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines[2..], [ProviderLine::Offered { id: "dev.example.radio".into(), name: "Radio".into() }, ProviderLine::NewGroup]);
     let s = draw(&mut a, 100, 40);
     dump("login-providers", &s);
     let ink_of = |word: &str| {
@@ -4275,21 +4275,23 @@ fn a_groups_members_are_called_by_their_accounts() {
     assert!(shut.contains("admin, bob"), "{shut}");
 }
 
-/// A profile's a moves it to a group; New group asks a name and makes it, an empty folder.
+/// New group, last of the provider choice once there are profiles, asks a name, makes it, an empty folder,
+/// and shows it in Settings.
 #[test]
 fn a_new_group_is_made_by_its_name() {
     let sv = |id: &str, name: &str| nori_core::settings::SavedServer { id: id.into(), name: name.into(), url: format!("http://{id}"), ..Default::default() };
     let mut a = app_over(StoredPrefs { servers: vec![sv("extra", "Extra")], active_server_id: "extra".into(), ..StoredPrefs::default() });
-    a.go(View::Settings);
-    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
-    select_row(&mut a, |r| matches!(r, Row::Button { title, .. } if title == "New group"));
+    a.choose_provider();
+    let last = a.provider_lines().len() - 1;
+    assert_eq!(a.provider_lines()[last], crate::app::ProviderLine::NewGroup);
+    a.login.choice = crate::app::Sel::on(last);
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
     for c in "Mine".chars() {
         key(&mut a, KeyCode::Char(c));
     }
     key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.pop(), Some(Cmd::NewGroup("Mine".into())));
+    assert!(a.cmds.contains(&Cmd::NewGroup("Mine".into())) && a.view == View::Settings, "{:?}", a.cmds);
 }
 
 /// A profile's m lists its server, then its scrobbling accounts: picking one switches it, another line

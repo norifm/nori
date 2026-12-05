@@ -24,7 +24,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use nori_core::browse::AlbumSort;
 
-use crate::app::{App, Button, DeviceRow, Focus, HomeLine, Hit, Item, LibLine, ListRef, Load, LoginLine, LoginOption, Overlay, Page, Panel, Place, QueueRow, SearchRow, Sel, View, CERT_FIELDS, PANELS, PROXY_FIELDS};
+use crate::app::{App, Button, DeviceRow, Focus, HomeLine, Hit, Item, LibLine, ListRef, Load, LoginLine, LoginOption, Overlay, Page, Panel, Place, QueueRow, SearchRow, Sel, Target, View, CERT_FIELDS, PANELS, PROXY_FIELDS};
 use crate::art::{Art, Theme};
 use crate::lyrics::Words;
 use crate::keys::{Scope, BINDINGS};
@@ -2322,6 +2322,7 @@ fn provider_rows(app: &App) -> Vec<(String, Option<&'static str>, bool)> {
         .map(|p| match p {
             ProviderLine::Kind(kind) => (app.provider_words(&kind).name, crate::text::provider_about(&kind), false),
             ProviderLine::Offered { name, .. } => (name, None, true),
+            ProviderLine::NewGroup => (tr("New group").into(), Some(tr("Several profiles as one library")), false),
         })
         .collect()
 }
@@ -2618,7 +2619,13 @@ fn look_page(f: &mut Frame, area: Rect, app: &mut App, s: &crate::app::Setup, t:
 /// The chosen kind's page: its form, or with an account and nothing to fill, two ways on.
 fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let lines = app.login_lines();
-    let advanced: Vec<nori_core::providers::FormField> = app.login_fields().iter().filter(|f| f.advanced).map(|f| f.what).collect();
+    // Advanced settings' fields, each with its part of the form.
+    let advanced: Vec<(nori_core::providers::FormField, nori_core::providers::FieldGroup)> = nori_core::providers::form_sections(&app.login_fields())
+        .into_iter()
+        .filter(|s| s.advanced)
+        .flat_map(|s| s.fields.into_iter().map(move |f| (f, s.group)))
+        .collect();
+    let mut part = None;
     let info = app.login_info();
     let account = app.login_account();
     let name = info.as_ref().map_or(String::new(), |i| app.provider_words(&i.kind).name);
@@ -2648,10 +2655,17 @@ fn sign_in_form(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         let label = if focused { t.current() } else { t.dim() };
         let line = match at {
             LoginLine::Field(what) => {
-                // Advanced settings' lines stand in from their head; every value starts in one column.
-                let label = match advanced.contains(&what) {
-                    true => Span::styled(format!("    {:<20}", crate::text::login_label(what)), label),
-                    false => Span::styled(format!("  {:<22}", crate::text::login_label(what)), label),
+                // Advanced settings' lines stand in from their head, each part named in the row above its
+                // first; every value starts in one column.
+                let group = advanced.iter().find(|(f, _)| *f == what).map(|&(_, g)| g);
+                if let Some(g) = group.filter(|g| part != Some(*g)) {
+                    part = group;
+                    let head = Rect { x: inner.x + 4, y: y - 1, width: inner.width.saturating_sub(6), height: 1 };
+                    text(f, head, &crate::text::form_group(g).to_uppercase(), t.dim());
+                }
+                let label = match group {
+                    Some(_) => Span::styled(format!("    {:<24}", crate::text::login_label(what)), label),
+                    None => Span::styled(format!("  {:<26}", crate::text::login_label(what)), label),
                 };
                 let mut line = vec![label];
                 let ink = Style::default().fg(t.ink);
@@ -3045,11 +3059,21 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let inner = popup(f, r, Span::styled(format!(" {} · {} ", crate::text::new_playlist(), tr("enter makes it, esc drops")), bold().fg(t.ink)), t);
             put(f, Paragraph::new(format!(" {typed}▏")), inner);
         }
-        Overlay::Input { title, text: typed, secret, .. } => {
-            let r = centred(area, 60, 3);
+        Overlay::Input { title, text: typed, secret, target } => {
+            let w = 60.min(area.width);
+            let how: Vec<String> = match target {
+                Target::GroupName => wrap(crate::text::new_group_how(), w.saturating_sub(4).max(1) as usize),
+                _ => Vec::new(),
+            };
+            let r = centred(area, w, 3 + how.len() as u16 + u16::from(!how.is_empty()));
             let inner = popup(f, r, Span::styled(format!(" {title} · {} ", tr("enter keeps, esc drops")), bold().fg(t.ink)), t);
             let shown = if *secret { "•".repeat(typed.chars().count()) } else { typed.clone() };
-            put(f, Paragraph::new(format!(" {shown}▏")), inner);
+            let mut lines = vec![Line::from(format!(" {shown}▏"))];
+            if !how.is_empty() {
+                lines.push(Line::default());
+                lines.extend(how.into_iter().map(|l| Line::from(Span::styled(format!(" {l}"), t.dim()))));
+            }
+            put(f, Paragraph::new(lines), inner);
         }
         Overlay::Confirm { title, lines: said, yes, link, scroll, .. } => {
             let w = 64.min(area.width);

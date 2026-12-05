@@ -516,6 +516,12 @@ export struct FormLine {
     on: bool,
 }
 
+// A part of the sign-in form's advanced options: its group's name, in capitals, and its lines.
+export struct FormPart {
+    title: string,
+    lines: [FormLine],
+}
+
 // A band of the equalizer page: its label, its gain, and what its value reads.
 // A band as the curve draws it: `x` its place across (0..1), `db` its point's height; `freq` and `shape`
 // (its Q or slope) are the editor's words, `kind` and `channel` ordinals.
@@ -9780,7 +9786,7 @@ export component AppWindow inherits Window {
     // The form's options beside its boxed fields (form.rs): those it shows plainly, and those under
     // Advanced settings; what is done to one, by its `field`.
     in property <[FormLine]> login-plain;
-    in property <[FormLine]> login-advanced;
+    in property <[FormPart]> login-advanced;
     callback option-typed(int, string);
     callback option-toggled(int, bool);
     callback option-opened(int);
@@ -10283,11 +10289,44 @@ export component AppWindow inherits Window {
                                     clicked => { root.login-advanced-open = !root.login-advanced-open; }
                                 }
                             }
-                            if root.login-advanced.length > 0 && root.login-advanced-open: OptionGroup {
-                                lines: root.login-advanced;
-                                typed(field, text) => { root.option-typed(field, text); }
-                                toggled(field, on) => { root.option-toggled(field, on); }
-                                opened(field) => { root.option-opened(field); }
+                            // Its parts, each under its group's name, opening and shutting over a moment.
+                            if root.login-advanced.length > 0: Rectangle {
+                                height: root.login-advanced-open ? parts.preferred-height : 0px;
+                                animate height { duration: Motion.move; easing: Curves.move; enabled: !Motion.reduced; }
+                                clip: true;
+                                parts := VerticalLayout {
+                                    y: 0;
+                                    height: self.preferred-height;
+                                    for part in root.login-advanced: VerticalLayout {
+                                        HorizontalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 16px;
+                                            padding-top: 14px;
+                                            padding-bottom: 8px;
+                                            Text {
+                                                text: part.title;
+                                                color: Theme.dim;
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                letter-spacing: 0.7px;
+                                            }
+                                        }
+                                        OptionGroup {
+                                            lines: part.lines;
+                                            typed(field, text) => { root.option-typed(field, text); }
+                                            toggled(field, on) => { root.option-toggled(field, on); }
+                                            opened(field) => { root.option-opened(field); }
+                                        }
+                                    }
+                                }
+                            }
+                            // Its account and where its plays go, above what the form does.
+                            if root.login-editing: VerticalLayout {
+                                for r in root.profile-rows: SettingLine {
+                                    item: r;
+                                    toggled(name, on) => { root.setting-toggled(name, on); }
+                                    action(name) => { root.setting-action(name); }
+                                }
                             }
                             if root.login-error != "": Wrapped {
                                 text: root.login-error;
@@ -10338,13 +10377,6 @@ export component AppWindow inherits Window {
                                     ink: Theme.fill;
                                     label: Theme.text;
                                     clicked => { root.cancel-login(); }
-                                }
-                            }
-                            if root.login-editing: VerticalLayout {
-                                for r in root.profile-rows: SettingLine {
-                                    item: r;
-                                    toggled(name, on) => { root.setting-toggled(name, on); }
-                                    action(name) => { root.setting-action(name); }
                                 }
                             }
                         }

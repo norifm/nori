@@ -126,8 +126,6 @@ pub enum SettingsAction {
     ClearCovers,
     ClearLyrics,
     AddServer,
-    /// Makes a group of saved profiles, listened to as one.
-    NewGroup,
     JoinJam,
     CheckUpdate,
     /// Saves the settings, sound profiles and plugins to a file, sealed with a password (nori-backup).
@@ -324,7 +322,6 @@ impl Page<'_> {
             .filter_map(|r| Some(SettingsRow { depth: r.group.is_some() as u8, ..row(RowItem::Server { index: index(&r.id)? }) }))
             .collect();
         accounts.push(row(RowItem::Action { action: SettingsAction::AddServer }));
-        accounts.push(row(RowItem::Action { action: SettingsAction::NewGroup }));
         let shown = p.active_server().map(|s| s.music_folder_ids.clone()).unwrap_or_default();
         let folders = crate::settings::folder_switches(shown, self.f.folders.clone())
             .into_iter()
@@ -559,7 +556,7 @@ pub fn page(page: SettingsPage, client: SettingsClient, p: &StoredPrefs, s: &Set
         .into_iter()
         .filter(|(id, _)| f.parts.contains(&section_part(page, *id)))
         .map(|(id, rows)| {
-            let rows = rows.into_iter().filter(|r| server_options || !matches!(r.item, RowItem::Action { action: SettingsAction::AddServer | SettingsAction::NewGroup })).collect();
+            let rows = rows.into_iter().filter(|r| server_options || !matches!(r.item, RowItem::Action { action: SettingsAction::AddServer })).collect();
             SettingsSection { id, rows }
         })
         .filter(|s| !s.rows.is_empty())
@@ -753,7 +750,7 @@ mod tests {
         assert!(!pages(SettingsClient::Phone, &guest.parts).contains(&SettingsPage::Library));
         let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &s, &guest);
         assert_eq!(servers.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Accounts]);
-        assert!(!servers[0].rows.iter().any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::AddServer | SettingsAction::NewGroup })));
+        assert!(!servers[0].rows.iter().any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::AddServer })));
         let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &s, &guest);
         assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage, SectionId::Backup]);
     }

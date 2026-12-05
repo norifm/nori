@@ -5330,6 +5330,10 @@ impl App {
             return;
         }
         nori_host::group_made(&self.root.app.settings, name);
+        // Made from the kinds of a new profile: back to the profiles, where it stands.
+        if self.ui().get_view() == View::Login {
+            self.go(View::Settings);
+        }
         self.profiles_shown();
         self.settings_shown();
     }
@@ -7180,7 +7184,7 @@ impl App {
                 }
                 self.settings_shown();
             }
-            Some(Act::NewGroup) => self.ask_field(crate::words::new_group(), crate::settings::GROUP_NAME, false),
+            Some(Act::NewGroup) => self.ask_sheet(crate::words::new_group(), crate::words::new_group_how(), crate::settings::GROUP_NAME, crate::words::create_group(), Some(""), false),
             Some(Act::Move(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
                 let places = crate::settings::move_places(&self.plugged, &prefs, self.kinds(), &id);

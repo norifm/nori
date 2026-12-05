@@ -408,7 +408,38 @@ pub enum FormField {
     Folders,
 }
 
+/// The part of a form a field sits in, in the order a form shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum FieldGroup {
+    Profile,
+    Server,
+    Account,
+    Security,
+    Network,
+}
+
+/// One part of a form: its fields of one group, in the form's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct FormSection {
+    pub group: FieldGroup,
+    /// Folded under the form's advanced part.
+    pub advanced: bool,
+    pub fields: Vec<FormField>,
+}
+
 impl FormField {
+    fn group(self) -> FieldGroup {
+        match self {
+            FormField::Name => FieldGroup::Profile,
+            FormField::Address | FormField::SecondAddress | FormField::Folders => FieldGroup::Server,
+            FormField::User | FormField::Password | FormField::ApiKey | FormField::LegacyAuth => FieldGroup::Account,
+            FormField::SelfSigned | FormField::ClientCert => FieldGroup::Security,
+            FormField::WifiOnly | FormField::Headers | FormField::Proxy => FieldGroup::Network,
+        }
+    }
+
     /// Whether a form adding a profile shows it: a local profile starts from the platform's own folders,
     /// and its saved form changes them.
     fn asked_adding(self) -> bool {
@@ -477,6 +508,22 @@ pub fn form_fields(info: &ProviderInfo, platform: Platform, profile: &SavedServe
         what => what.asked_adding() || !adding,
     };
     info.fields.iter().copied().filter(|f| platform.honors(f.what) && shown(f.what)).collect()
+}
+
+/// `fields` ([`form_fields`]) in their parts: the main ones, then the advanced; each by group, its fields in
+/// the form's order.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn form_sections(fields: &[FieldSpec]) -> Vec<FormSection> {
+    let mut sections: Vec<FormSection> = Vec::new();
+    for f in fields {
+        let (group, advanced) = (f.what.group(), f.advanced);
+        match sections.iter_mut().find(|s| s.group == group && s.advanced == advanced) {
+            Some(s) => s.fields.push(f.what),
+            None => sections.push(FormSection { group, advanced, fields: vec![f.what] }),
+        }
+    }
+    sections.sort_by_key(|s| (s.advanced, s.group));
+    sections
 }
 
 /// What a form of `fields` saves over `base` (the profile it edits, or a new one): each field's value as
@@ -1247,6 +1294,25 @@ mod tests {
         assert!(!field_set(Name, &SavedServer { name: "  ".into(), ..Default::default() }), "blank is not set");
     }
 
+    /// A server's form in its parts: the main ones first, each part by group in the form's order.
+    #[test]
+    fn a_form_comes_in_parts() {
+        use FieldGroup::*;
+        use FormField::*;
+        let info = subsonic::Subsonic.info();
+        let fields = form_fields(&info, Platform::Phone, &SavedServer::default(), true);
+        let parts: Vec<(FieldGroup, bool, Vec<FormField>)> = form_sections(&fields).into_iter().map(|s| (s.group, s.advanced, s.fields)).collect();
+        assert_eq!(parts, vec![
+            (Server, false, vec![Address]),
+            (Account, false, vec![User, Password]),
+            (Profile, true, vec![Name]),
+            (Server, true, vec![SecondAddress]),
+            (Account, true, vec![ApiKey, LegacyAuth]),
+            (Security, true, vec![SelfSigned, ClientCert]),
+            (Network, true, vec![WifiOnly, Headers, Proxy]),
+        ]);
+    }
+
     /// A server's form on each platform: Wi-Fi only only where a metered network can be kept off, a user
     /// and password only without an API key, a name only on a profile being added.
     #[test]
@@ -1254,7 +1320,7 @@ mod tests {
         use FormField::*;
         let server = subsonic::Subsonic.info();
         let keyed = SavedServer { api_key: "k".into(), ..Default::default() };
-        let all = [Address, User, Password, Name, SecondAddress, ApiKey, Headers, LegacyAuth, SelfSigned, WifiOnly, ClientCert, Proxy];
+        let all = [Address, User, Password, Name, SecondAddress, ApiKey, LegacyAuth, SelfSigned, ClientCert, WifiOnly, Headers, Proxy];
         let without = |gone: &[FormField]| all.iter().copied().filter(|f| !gone.contains(f)).collect::<Vec<_>>();
         for (platform, profile, adding, want) in [
             (Platform::Phone, SavedServer::default(), true, without(&[])),
