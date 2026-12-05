@@ -152,6 +152,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Plays [songs] from [index], or shuffled; a jam guest's goes to the jam (`Remote::jam_play`). */
     private fun start(songs: List<Song>, index: Int = 0, shuffle: Boolean = false, from: PageOrigin? = null) {
+        if (songs.isEmpty()) { _messages.trySend(say.nothingToPlay); return }
         if (guest) nori.remotes.ask({ it.jamPlay(songs, index.toUInt(), shuffle) }) { picked(it, null) }
         else nori.player.play(songs, index, shuffle = shuffle, from = from)
     }
@@ -238,6 +239,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun enqueue(songs: List<Song>) = add(songs, next = false, say.addedToQueue)
     /** A jam guest's goes to the jam (`Remote::jam_add`). */
     private fun add(songs: List<Song>, next: Boolean, done: String) {
+        if (songs.isEmpty()) { _messages.trySend(say.nothingToPlay); return }
         if (guest) return nori.remotes.ask({ it.jamAdd(songs, next) }) { picked(it, done) }
         if (next) nori.player.playNext(songs) else nori.player.enqueue(songs)
         _messages.trySend(done)

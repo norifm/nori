@@ -120,9 +120,9 @@ pub fn release_groups(albums: &[Album]) -> Vec<ReleaseGroup> {
     groups
 }
 
-/// Kotlin's `contains(needle, ignoreCase = true)`, `needle` as chars; allocates nothing.
+/// Whether `hay` contains `needle` (as chars), ignoring case and accents; allocates nothing.
 fn contains_ignoring_case(hay: &str, needle: &[char]) -> bool {
-    let same = |a: char, b: char| a == b || upper(a) == upper(b) || lower(a) == lower(b);
+    let same = |a: char, b: char| a == b || crate::search::fold(a) == crate::search::fold(b) || upper(a) == upper(b) || lower(a) == lower(b);
     let mut rest = hay;
     loop {
         let mut h = rest.chars();
@@ -169,7 +169,7 @@ pub struct IndexView {
     pub show_letters: bool,
 }
 
-/// Find text typed over a list: a row is kept when any of its fields contains it, ignoring case; blank
+/// Find text typed over a list: a row is kept when any of its fields contains it, ignoring case and accents; blank
 /// text keeps every row.
 pub struct Find {
     query: Vec<char>,
@@ -204,7 +204,7 @@ pub fn song_index(songs: Vec<Song>) -> std::sync::Arc<TextIndex> {
 const INDEX_FROM: usize = 3;
 
 /// A list's text held for the page's life, so a filter sends only what was typed. A row (one or more
-/// fields) is kept when any field contains the filter, ignoring case.
+/// fields) is kept when any field contains the filter, ignoring case and accents.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct TextIndex {
     rows: Vec<Vec<String>>,
@@ -648,6 +648,7 @@ mod tests {
         assert!(all.show_letters);
         assert!(!idx.view("b".into()).show_letters, "three letters or fewer");
         assert_eq!(idx.view("BJÖ".into()).rows, [1]);
+        assert_eq!(idx.view("bjo".into()).rows, [1], "a letter without its accent");
         assert_eq!(idx.view("X".into()).rows, [3]);
         assert_eq!(biography("Hello <a href=x>more</a>".into()), "Hello ");
         let info = |bio: &str, mbid: &str| nori_model::model::ArtistInfo {

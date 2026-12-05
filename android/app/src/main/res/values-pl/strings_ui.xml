@@ -546,6 +546,7 @@
     <string name="said_playlist_created">Utworzono %1$s</string>
     <string name="said_server_downloading">Serwer pobiera utwór do Twojej biblioteki</string>
     <string name="said_failed">Nieudane</string>
+    <string name="said_nothing_to_play">Brak utworów do odtworzenia</string>
     <plurals name="said_downloading">
         <item quantity="one">Pobieranie %d utworu</item>
         <item quantity="few">Pobieranie %d utworów</item>

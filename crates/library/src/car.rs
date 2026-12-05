@@ -6,6 +6,7 @@ use std::ops::Range;
 use nori_model::{Album, Artist, Genre, ItemKey, Keyed, OriginKind, PageOrigin, Playlist, SearchResult, Song};
 
 use crate::mixes::board::{MixName, MixTile};
+use crate::search::{fold, folded};
 
 /// One of the tree's own folders, which the client names. The library's folders carry their name as
 /// data, a mix its [`MixName`].
@@ -399,7 +400,7 @@ pub fn az_part(arg: &str) -> Option<(&str, AzPart)> {
 /// a car could not be sent them all, the list holds a folder per initial, and an initial with more rows
 /// than that a folder per run of them.
 pub fn a_to_z(list: &str, mut rows: Vec<BrowseFolder>, part: AzPart) -> BrowsePage {
-    rows.sort_by_cached_key(|f| (initial(&f.title), f.title.chars().map(fold).collect::<String>()));
+    rows.sort_by_cached_key(|f| (initial(&f.title), folded(&f.title)));
     let part_folder = |at: String, title: String, last: Option<String>| BrowseFolder {
         title,
         subtitle: last,
@@ -435,38 +436,6 @@ fn initial(title: &str) -> char {
     match title.trim_start().chars().next().map(fold) {
         Some(c) if c.is_ascii_lowercase() => c.to_ascii_uppercase(),
         _ => '#',
-    }
-}
-
-/// `c` in lower case, a Latin letter without its accent.
-fn fold(c: char) -> char {
-    match c {
-        'À'..='Æ' | 'à'..='æ' | 'Ā'..='ą' => 'a',
-        'Ç' | 'ç' | 'Ć'..='č' => 'c',
-        'Ð' | 'ð' | 'Ď'..='đ' => 'd',
-        'È'..='Ë' | 'è'..='ë' | 'Ē'..='ě' => 'e',
-        'Ĝ'..='ģ' => 'g',
-        'Ĥ'..='ħ' => 'h',
-        'Ì'..='Ï' | 'ì'..='ï' | 'Ĩ'..='ĳ' => 'i',
-        'Ĵ' | 'ĵ' => 'j',
-        'Ķ'..='ĸ' => 'k',
-        'Ĺ'..='ł' => 'l',
-        'Ñ' | 'ñ' | 'Ń'..='ŋ' => 'n',
-        'Ò'..='Ö' | 'Ø' | 'ò'..='ö' | 'ø' | 'Ō'..='œ' => 'o',
-        'Ŕ'..='ř' => 'r',
-        'ß' | 'Ś'..='š' | 'ſ' => 's',
-        'Þ' | 'þ' | 'Ţ'..='ŧ' => 't',
-        'Ù'..='Ü' | 'ù'..='ü' | 'Ũ'..='ų' => 'u',
-        'Ŵ' | 'ŵ' => 'w',
-        'Ý' | 'ý' | 'ÿ' | 'Ŷ'..='Ÿ' => 'y',
-        'Ź'..='ž' => 'z',
-        c => {
-            let mut lower = c.to_lowercase();
-            match (lower.next(), lower.next()) {
-                (Some(l), None) => l,
-                _ => c,
-            }
-        }
     }
 }
 
@@ -610,10 +579,10 @@ pub enum VoicePick {
     Nothing,
 }
 
-/// Names compared as said: case, the spaces around them and a leading "the" do not count.
+/// Names compared as said: case, accents, the spaces around them and a leading "the" do not count.
 fn same(a: &str, b: &str) -> bool {
     fn norm(s: &str) -> String {
-        let s = s.trim().to_lowercase();
+        let s = folded(s.trim());
         s.strip_prefix("the ").map(str::to_string).unwrap_or(s)
     }
     norm(a) == norm(b)
@@ -646,8 +615,8 @@ pub fn voice_pick(ask: &VoiceAsk, found: &SearchResult, playlists: &[Playlist]) 
     };
     let playlist_named = || playlists.iter().find(|p| same(&p.name, &term)).map(playlist_folder_id);
     let playlist_like = || {
-        let t = term.trim().to_lowercase();
-        playlists.iter().find(|p| !t.is_empty() && p.name.to_lowercase().contains(&t)).map(playlist_folder_id)
+        let t = folded(term.trim());
+        playlists.iter().find(|p| !t.is_empty() && folded(&p.name).contains(&t)).map(playlist_folder_id)
     };
     let songs_found = |songs: Vec<Song>| if songs.is_empty() { VoicePick::Nothing } else { VoicePick::Songs(songs) };
     match ask.focus {
@@ -756,13 +725,15 @@ mod tests {
 
         // A spoken request plays what it names best.
         let ask = |query: &str, focus: VoiceFocus| VoiceAsk { query: query.into(), focus, ..Default::default() };
-        let lists = [Playlist { id: "p1".into(), name: "Road trip".into(), ..Default::default() }];
+        let lists = [Playlist { id: "p1".into(), name: "Road trip".into(), ..Default::default() }, Playlist { id: "p2".into(), name: "Łódź".into(), ..Default::default() }];
         assert_eq!(voice_pick(&ask("future", VoiceFocus::Any), &found(), &lists), VoicePick::Artist("artist:ar1".into()), "an artist named exactly");
         assert_eq!(voice_pick(&ask("road trip", VoiceFocus::Any), &found(), &lists), VoicePick::Playlist("playlist:p1".into()));
         assert_eq!(voice_pick(&ask("the monster", VoiceFocus::Any), &found(), &lists), VoicePick::Album("album:al1".into()), "a leading 'the' does not count");
         assert!(matches!(voice_pick(&ask("after", VoiceFocus::Any), &found(), &lists), VoicePick::Songs(s) if s.len() == 2));
         assert_eq!(voice_pick(&ask("future", VoiceFocus::Album), &found(), &lists), VoicePick::Album("album:al2".into()), "with a focus, that kind");
         assert_eq!(voice_pick(&ask("road", VoiceFocus::Playlist), &found(), &lists), VoicePick::Playlist("playlist:p1".into()), "a playlist by part of its name");
+        assert_eq!(voice_pick(&ask("lodz", VoiceFocus::Any), &found(), &lists), VoicePick::Playlist("playlist:p2".into()), "a name said without its accents");
+        assert_eq!(voice_pick(&ask("lod", VoiceFocus::Playlist), &found(), &lists), VoicePick::Playlist("playlist:p2".into()));
         assert_eq!(voice_pick(&ask("jazz", VoiceFocus::Genre), &found(), &lists), VoicePick::Genre("jazz".into()));
         let named = voice_pick(&VoiceAsk { query: "monster by future".into(), focus: VoiceFocus::Song, title: Some("Monster".into()), ..Default::default() }, &found(), &lists);
         assert!(matches!(named, VoicePick::Songs(s) if s[0].id == "s2"), "the song named exactly first");

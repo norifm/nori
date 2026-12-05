@@ -110,9 +110,46 @@ fn album_of(song: &Song) -> Option<Album> {
     })
 }
 
-/// `text` lowercased as words, as the index splits it.
+/// `text` as words, lowercased and without accents, as the index splits and folds it.
 fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(folded).collect()
+}
+
+/// `text` in lower case, its Latin letters without their accents ([`fold`]).
+pub(crate) fn folded(text: &str) -> String {
+    text.chars().map(fold).collect()
+}
+
+/// `c` in lower case, a Latin letter without its accent.
+pub(crate) fn fold(c: char) -> char {
+    match c {
+        'À'..='Æ' | 'à'..='æ' | 'Ā'..='ą' => 'a',
+        'Ç' | 'ç' | 'Ć'..='č' => 'c',
+        'Ð' | 'ð' | 'Ď'..='đ' => 'd',
+        'È'..='Ë' | 'è'..='ë' | 'Ē'..='ě' => 'e',
+        'Ĝ'..='ģ' => 'g',
+        'Ĥ'..='ħ' => 'h',
+        'Ì'..='Ï' | 'ì'..='ï' | 'Ĩ'..='ĳ' => 'i',
+        'Ĵ' | 'ĵ' => 'j',
+        'Ķ'..='ĸ' => 'k',
+        'Ĺ'..='ł' => 'l',
+        'Ñ' | 'ñ' | 'Ń'..='ŋ' => 'n',
+        'Ò'..='Ö' | 'Ø' | 'ò'..='ö' | 'ø' | 'Ō'..='œ' => 'o',
+        'Ŕ'..='ř' => 'r',
+        'ß' | 'Ś'..='š' | 'ſ' => 's',
+        'Þ' | 'þ' | 'Ţ'..='ŧ' => 't',
+        'Ù'..='Ü' | 'ù'..='ü' | 'Ũ'..='ų' => 'u',
+        'Ŵ' | 'ŵ' => 'w',
+        'Ý' | 'ý' | 'ÿ' | 'Ŷ'..='Ÿ' => 'y',
+        'Ź'..='ž' => 'z',
+        c => {
+            let mut lower = c.to_lowercase();
+            match (lower.next(), lower.next()) {
+                (Some(l), None) => l,
+                _ => c,
+            }
+        }
+    }
 }
 
 /// Which of the answer the search screen shows.
@@ -519,6 +556,10 @@ mod tests {
         let fuzzy = answer(&[], &["Somebody"], &["Something"], &[]);
         assert_eq!(top(&fuzzy, "zq"), Some((Artists, 0)), "nothing answers: the first there is");
         assert_eq!(top(&SearchResult::default(), "x"), None);
+        let q = "dawid podsiadło";
+        let accents = ranked(answer(&[], &["Dawid Podsiadlo", "Dawid Podsiadło"], &[], &[]), q);
+        assert_eq!(top(&accents, q), Some((Artists, 0)), "a letter answers as itself with or without its accent: the source's first");
+        assert_eq!(accents.artists[0].name, "Dawid Podsiadlo");
     }
 
     #[test]
