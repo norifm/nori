@@ -73,6 +73,14 @@ impl State {
         self.loading > self.time_waiters + self.resting
     }
 
+    /// What the clock waits on, for a test stuck on it.
+    fn counts(&self) -> String {
+        format!(
+            "{} loading, {} waiting for the clock, {} resting, {} hanging, {} leaving, parked {}, woken {}, due {:?}",
+            self.loading, self.time_waiters, self.resting, self.hangs.len(), self.leaving, self.parked, self.woken, self.due_ns
+        )
+    }
+
     /// A hanging server was let go and has not finished.
     fn hang_ended(&self) -> bool {
         self.leaving > 0 || self.hangs.iter().any(|h| !h.holds(self.now_ns))
@@ -151,7 +159,7 @@ impl Clock for Virtual {
         let started = Instant::now();
         let mut s = self.0.s.lock();
         while s.loaders_busy() {
-            assert!(started.elapsed() < STUCK, "a loader never finished taking bytes in");
+            assert!(started.elapsed() < STUCK, "a loader never finished taking bytes in: {}", s.counts());
             self.0.cv.wait_for(&mut s, Duration::from_millis(1));
         }
     }
@@ -178,7 +186,7 @@ impl Virtual {
         let started = Instant::now();
         let mut s = self.0.s.lock();
         while !(s.parked && !s.woken && !s.hang_ended() && !s.loaders_busy()) {
-            assert!(started.elapsed() < STUCK, "the engine did not go to sleep, or a loader never finished taking bytes in");
+            assert!(started.elapsed() < STUCK, "the engine did not go to sleep, or a loader never finished taking bytes in: {}", s.counts());
             self.0.cv.wait_for(&mut s, Duration::from_millis(1));
         }
     }
