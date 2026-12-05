@@ -79,6 +79,10 @@ impl Provider for Fake {
         Ok(())
     }
 
+    fn artist_pages_list_top_songs(&self) -> bool {
+        true
+    }
+
     fn favorites_here(&self) -> bool {
         true
     }
@@ -293,6 +297,15 @@ mod tests {
         core.install(ServerKind::default(), provider.clone());
         core.configure_profile(SavedServer::default()).unwrap();
         (Client::new(core, Arc::new(Wire::default()), Default::default()), provider)
+    }
+
+    /// Playing an artist whose page lists its top songs plays those at once, reading none of its albums.
+    #[test]
+    fn an_artist_plays_its_top_songs_without_reading_its_albums() {
+        let (c, fake) = fake();
+        let songs = block(c.artist_songs_of("f-ar".into())).unwrap();
+        assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["f-1", "f-2"]);
+        assert_eq!(*fake.albums_read.lock(), 0);
     }
 
     #[test]

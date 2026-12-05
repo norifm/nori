@@ -350,6 +350,10 @@ impl Provider for PluginProvider {
         true
     }
 
+    fn artist_pages_list_top_songs(&self) -> bool {
+        true
+    }
+
     fn keeps_favorites(&self, kind: Starrable) -> bool {
         !self.unkept.read().contains(&kind)
     }
