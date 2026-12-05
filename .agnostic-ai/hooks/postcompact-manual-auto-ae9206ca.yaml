@@ -1,0 +1,6 @@
+command: bd codex-hook PostCompact
+event: PostCompact
+matcher: manual|auto
+name: postcompact-manual-auto-ae9206ca
+statusMessage: Scheduling Beads context refresh
+target: codex

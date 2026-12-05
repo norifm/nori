@@ -1,0 +1,5 @@
+command: bd codex-hook UserPromptSubmit
+on: prompt-submit
+name: userpromptsubmit-824d0880
+statusMessage: Refreshing Beads context
+target: codex

@@ -1,0 +1,6 @@
+command: bd codex-hook SessionStart
+event: SessionStart
+matcher: startup|resume|clear
+name: sessionstart-startup-resume-clear-f9852794
+statusMessage: Loading Beads context
+target: codex

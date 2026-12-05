@@ -1,0 +1,6 @@
+command: bd codex-hook PreCompact
+event: PreCompact
+matcher: manual|auto
+name: precompact-manual-auto-7ca9a048
+statusMessage: Checking Beads context
+target: codex

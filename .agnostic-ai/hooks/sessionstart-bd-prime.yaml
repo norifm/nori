@@ -1,0 +1,6 @@
+command: bd prime --hook-json
+description: Runs `bd prime --hook-json` on SessionStart.
+event: SessionStart
+matcher: ""
+name: sessionstart-bd-prime
+target: claude
