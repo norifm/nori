@@ -393,6 +393,15 @@ button.group-row:hover:enabled {
   justify-content: center;
 }
 
+/* Laid out by `choices` (ui/choices.ts): one line, or a grid of equal columns. */
+.choices.fitted {
+  display: grid;
+}
+
+.choices.fitted .chip {
+  min-width: 0;
+}
+
 /* A row of chips that runs out past the gutters and scrolls sideways. */
 .chips {
   display: flex;

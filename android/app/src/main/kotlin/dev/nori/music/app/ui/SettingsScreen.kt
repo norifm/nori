@@ -138,8 +138,9 @@ private val CHIP_TIGHT_PADDING = 10.dp
 
 /**
  * A setting's choices as chips on one line sharing its width, the narrower ones widened to a common
- * width, their padding narrowed first if that keeps them on one line; chips whose words don't fit on
- * one line wrap onto more.
+ * width, their padding narrowed first if that keeps them on one line. Chips whose words don't fit on
+ * one line go into a grid of equal columns, as few rows as fit (two of two, not three and one), else
+ * one to a line.
  */
 @Composable
 internal fun ChipRow(labels: List<String>, lit: (Int) -> Boolean, onClick: (Int) -> Unit) {
@@ -152,24 +153,24 @@ internal fun ChipRow(labels: List<String>, lit: (Int) -> Boolean, onClick: (Int)
         val tight = IntArray(measurables.size) { measurables[it].maxIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity) }
         val room = constraints.maxWidth - gap * (measurables.size - 1)
         val shared = shareRow(IntArray(tight.size) { tight[it] + ease }, room) ?: shareRow(tight, room)
-        val placeables = measurables.mapIndexed { i, m ->
-            m.measure(
-                if (shared != null) androidx.compose.ui.unit.Constraints.fixedWidth(shared[i])
-                else androidx.compose.ui.unit.Constraints(minWidth = minOf(tight[i] + ease, constraints.maxWidth), maxWidth = constraints.maxWidth),
-            )
-        }
+        val columns = if (shared != null) measurables.size else gridColumns(tight, constraints.maxWidth, gap)
+        val cell = (constraints.maxWidth - gap * (columns - 1)) / columns
+        val placeables = measurables.mapIndexed { i, m -> m.measure(androidx.compose.ui.unit.Constraints.fixedWidth(shared?.get(i) ?: cell)) }
         val spots = ArrayList<androidx.compose.ui.unit.IntOffset>(placeables.size)
-        var x = 0
         var y = 0
-        var lineHeight = 0
-        placeables.forEach { p ->
-            if (x > 0 && x + p.width > constraints.maxWidth) { x = 0; y += lineHeight + gap; lineHeight = 0 }
-            spots += androidx.compose.ui.unit.IntOffset(x, y)
-            x += p.width + gap
-            lineHeight = maxOf(lineHeight, p.height)
+        placeables.chunked(columns).forEach { line ->
+            var x = 0
+            line.forEach { p -> spots += androidx.compose.ui.unit.IntOffset(x, y); x += p.width + gap }
+            y += line.maxOf { it.height } + gap
         }
-        layout(constraints.maxWidth, y + lineHeight) { placeables.forEachIndexed { i, p -> p.placeRelative(spots[i]) } }
+        layout(constraints.maxWidth, maxOf(0, y - gap)) { placeables.forEachIndexed { i, p -> p.placeRelative(spots[i]) } }
     }
+}
+
+/** How many equal columns chips this wide take in [room], as few rows as fit: one to a line if none do. */
+internal fun gridColumns(natural: IntArray, room: Int, gap: Int): Int {
+    val widest = natural.maxOrNull() ?: return 1
+    return (2..natural.size).map { rows -> (natural.size + rows - 1) / rows }.firstOrNull { c -> widest <= (room - gap * (c - 1)) / c } ?: 1
 }
 
 /**

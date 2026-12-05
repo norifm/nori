@@ -23,6 +23,7 @@
   import About from "../ui/About.svelte";
   import AddProfile from "../ui/AddProfile.svelte";
   import Icon from "../ui/Icon.svelte";
+  import { choices } from "../ui/choices";
   import Licences from "../ui/Licences.svelte";
   import Look from "../ui/Look.svelte";
   import Page from "../ui/Page.svelte";
@@ -490,7 +491,7 @@
     {:else if it.type === "Choice" && it.chips}
       <div class="group-row chips-row" class:under={r.depth > 0} class:off={!r.enabled} data-setting={it.name}>
         <span class="words">{label(it.name)}</span>
-        <div class="choices" role="radiogroup" aria-label={label(it.name)}>
+        <div class="choices" role="radiogroup" aria-label={label(it.name)} use:choices={it.options.map((o) => W.choice(it.name, o))}>
           {#each it.options as o (o)}
             <button class="chip" class:on={o === it.value} role="radio" aria-checked={o === it.value} disabled={!r.enabled} onclick={() => o !== it.value && void set(it.name, o)}>{W.choice(it.name, o)}</button>
           {/each}

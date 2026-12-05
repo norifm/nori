@@ -465,7 +465,7 @@ impl Page<'_> {
     fn library(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
         let mut out = Vec::new();
         if self.phone() {
-            out.push((SectionId::Lists, vec![self.chips("tapAction"), self.setting("swipeRight"), self.setting("swipeLeft"), self.setting("playlistNotes")]));
+            out.push((SectionId::Lists, vec![self.setting("tapAction"), self.setting("swipeRight"), self.setting("swipeLeft"), self.setting("playlistNotes")]));
         }
         if !self.web() {
             out.push((SectionId::Search, vec![row(RowItem::Action { action: SettingsAction::SyncLibrary }).enabled(!self.f.syncing)]));

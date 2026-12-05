@@ -1,6 +1,7 @@
 package dev.nori.music.app.ui
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -21,5 +22,17 @@ class ChipRowTest {
     @Test
     fun wrapsWhenTheWordsDontFit() {
         assertNull(shareRow(intArrayOf(100, 120, 90), 300))
+    }
+
+    @Test
+    fun chipsThatDontFitTakeEvenColumns() {
+        val cases = listOf(
+            // natural widths, room, columns (gap 8)
+            Triple(intArrayOf(120, 140, 130, 110), 300, 2),
+            Triple(intArrayOf(80, 90, 85, 70, 75), 300, 3),
+            Triple(intArrayOf(100, 120, 90), 300, 2),
+            Triple(intArrayOf(200, 160, 150, 120), 300, 1),
+        )
+        for ((natural, room, columns) in cases) assertEquals(columns, gridColumns(natural, room, 8))
     }
 }

@@ -4,6 +4,7 @@
   // installed or only offered, and its own pages (`#/settings/Plugins/<id>/<page row>`). What can run here is the core's to say (`web_fit`); a plugin that can't is
   // greyed with its reasons. `tabbed`: the list under Settings' tabs, which give it its title.
   import { ask } from "../rpc";
+  import { choices } from "./choices";
   import { href, route } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
@@ -264,7 +265,7 @@
   {:else if r.kind === "Flags"}
     <div class="group-row chips-row" class:off data-row={r.id}>
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
-      <div class="choices" role="group" aria-label={r.label}>
+      <div class="choices" role="group" aria-label={r.label} use:choices={r.options}>
         {#each r.options as o, n (n)}
           <button class="chip" class:on={flagOn(i, r, n)} aria-pressed={flagOn(i, r, n)} disabled={off} onclick={() => set(i, r, flagSwitched(i, r, n))}>{o}</button>
         {/each}
@@ -275,7 +276,7 @@
   {:else if r.kind === "Segments"}
     <div class="group-row chips-row" class:off data-row={r.id}>
       <span class="words"><span>{r.label}</span>{#if r.hint}<span class="sub">{r.hint}</span>{/if}</span>
-      <div class="choices" role="radiogroup" aria-label={r.label}>
+      <div class="choices" role="radiogroup" aria-label={r.label} use:choices={r.options}>
         {#each r.options as o, n (n)}
           <button class="chip" class:on={n === number(i, r)} role="radio" aria-checked={n === number(i, r)} disabled={off} onclick={() => n !== number(i, r) && set(i, r, n)}>{o}</button>
         {/each}
