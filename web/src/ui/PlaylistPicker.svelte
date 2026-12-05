@@ -3,6 +3,7 @@
   // names a new one; the playlists under it, each saying what it has of the songs already (the core's
   // `playlist_choices`), a click adding the ones it lacks. One that has them all is checked and takes
   // nothing. New playlist with nothing typed asks for its name in the field, as the desktop's turns into one.
+  import { ask } from "../rpc";
   import { library } from "../state/library.svelte";
   import { sources } from "../state/sources.svelte";
   import { changePlaylist } from "../state/menus";
@@ -20,7 +21,19 @@
   /** New playlist was pressed with nothing typed: the field asks for its name. */
   let naming = $state(false);
   const typed = $derived(name.trim());
-  const found = $derived((p.choices ?? []).filter((c) => c.playlist.name.toLowerCase().includes(typed.toLowerCase())));
+  /** The playlists the typed name finds (the core's `filter_value_matches`), as places in `of`. */
+  let kept = $state.raw<{ of: PlaylistChoice[]; at: number[] } | undefined>(undefined);
+  $effect(() => {
+    const all = p.choices ?? [];
+    const q = typed;
+    if (!q) return void (kept = undefined);
+    let gone = false;
+    void ask<string>("filter_values", all.map((c) => c.playlist.name), q).then((r) => !gone && (kept = { of: all, at: (JSON.parse(r) as { kept: number[] }).kept }));
+    return () => {
+      gone = true;
+    };
+  });
+  const found = $derived(typed && kept ? kept.at.map((i) => kept!.of[i]) : (p.choices ?? []));
   const close = () => (ui.picking = null);
   $effect(() => dialog?.showModal());
 

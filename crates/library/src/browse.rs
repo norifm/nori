@@ -512,11 +512,12 @@ pub fn filter_search_offered(count: u32) -> bool {
     count >= FILTER_SEARCH_MIN
 }
 
-/// Whether filter choice `label` matches search `query` (case-insensitive substring match).
+/// Whether filter choice `label` matches search `query`: a part of it, ignoring case and accents.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn filter_value_matches(label: &str, query: &str) -> bool {
-    let q = crate::merged::plain(query);
-    q.is_empty() || crate::merged::plain(label).contains(&q)
+    let plain = |t: &str| crate::search::folded(&crate::merged::plain(t));
+    let q = plain(query);
+    q.is_empty() || plain(label).contains(&q)
 }
 
 /// The songs list's order as it was left (by title the first time), by [`song_sorts`] name.
@@ -1195,5 +1196,6 @@ mod tests {
         assert!(filter_value_matches("Rock ’n’ Roll", "rock 'n'"));
         assert!(filter_value_matches("1994", "94"));
         assert!(!filter_value_matches("Ambient", "jazz"));
+        assert!(filter_value_matches("Białas", "bialas"));
     }
 }
