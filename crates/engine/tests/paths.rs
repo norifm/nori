@@ -1924,35 +1924,6 @@ fn offload_song_refused_ahead_is_asked_again_at_its_turn() {
     }
 }
 
-/// Offloaded, the next song refused through its retries while the song before has half a minute left,
-/// and seen only once that song has played out (the CPU asleep through the engine's timer): it failed
-/// before its turn, so it is asked again there, and plays with the server back.
-#[test]
-fn offload_song_refused_ahead_and_seen_at_its_turn_is_asked_again() {
-    let d = encoder().expect("ffmpeg makes the songs");
-    let (a, b) = (mp3(&d, "a", 40, 440), mp3(&d, "b", 3, 660));
-    let server = Arc::new(Server::default());
-    serve(&server, &[("a", &a), ("b", &b), ("c", &b)]);
-    server.refused.lock().push(("b".into(), 503));
-    let fake = Fake::new(MP3_ONLY);
-    fake.phone(true, false);
-    fake.0.lock().grant = None;
-    let songs = vec![("a".into(), "mp3".into(), 40_000), ("b".into(), "mp3".into(), 3_000), ("c".into(), "mp3".into(), 3_000)];
-    let rig = Rig::new(server.clone(), songs, app(), Some(fake.clone()), offload());
-    rig.engine.play_at(0, 0);
-    assert!(rig.time.until(Duration::from_secs(20), || server.asked("b") >= 4), "b asked ahead over 1 + 2 + 4 s: {:?}", server.asked.lock());
-    let ahead = server.asked("b");
-    server.refused.lock().clear();
-    // A second past a's end.
-    rig.time.clock.cpu_asleep_until((rig.now_ms() + 34_000) * 1_000_000);
-    assert!(rig.time.until(Duration::from_secs(120), || rig.events.lock().contains(&Event::State(State::Ended))), "{:?} {:?}", rig.engine.status(), rig.events.lock());
-    let events = rig.events.lock().clone();
-    assert!(!events.iter().any(|e| matches!(e, Event::Error { .. })), "{events:?}");
-    assert!(rig.heard_song("b") && rig.heard_song("c"), "{events:?} {:?}", fake.notes());
-    assert_eq!(server.asked("b"), ahead + 1, "asked once at its turn: {:?}", server.asked.lock());
-    rig.engine.stop();
-}
-
 /// Offloaded, the last song cut short a third of the way by a server failing for good: once what the
 /// track holds has played, it stops and says why, at once; with the sleep timer set to the end of that
 /// song, the song after it does not start.
@@ -2053,9 +2024,9 @@ fn offloaded_seek_while_the_network_is_down_waits_at_the_place() {
 }
 
 /// Offloaded, the next song refused by its server while the first plays: it is asked for within its
-/// budget once, said as failed once the first played, and the queue skips to the song after it.
+/// budget, once more at its turn, said as failed then, and the queue skips to the song after it.
 #[test]
-fn offloaded_next_song_a_server_refuses_is_asked_for_once() {
+fn offloaded_next_song_a_server_refuses_is_asked_again_at_its_turn() {
     let Some(d) = encoder() else { return };
     let (a, c) = (mp3(&d, "a", 3, 440), mp3(&d, "c", 3, 660));
     let server = Arc::new(Server::default());
@@ -2070,7 +2041,7 @@ fn offloaded_next_song_a_server_refuses_is_asked_for_once() {
     let events = rig.events.lock().clone();
     let failed: Vec<&str> = events.iter().filter_map(|e| if let Event::Error { id, kind: PlaybackError::Source, .. } = e { id.as_ref().map(|k| k.id.as_str()) } else { None }).collect();
     assert_eq!(failed, ["b"], "{events:?}");
-    assert_eq!(server.asked("b"), 4, "asked over 1 + 2 + 4 s, once: {:?}", server.asked.lock());
+    assert_eq!(server.asked("b"), 6, "asked over 1 + 2 + 4 s, then twice at its turn: {:?}", server.asked.lock());
     assert!(rig.heard_song("a") && rig.heard_song("c"), "{events:?}");
     rig.engine.stop();
 }

@@ -718,13 +718,6 @@ impl Offload {
         anchor.map_or(self.t.heard_at, |(t, at)| at + ((self.now_ms - t).max(0) as u128 * self.rate() as u128 / 1000) as u64)
     }
 
-    /// When the music written so far ends, ms: by the clock while playing; paused, no sooner than what
-    /// the track holds takes from now.
-    fn written_end_ms(&self) -> i64 {
-        let left = if self.playing { self.t.written_frames as i64 - self.by_clock() as i64 } else { self.t.written_frames.saturating_sub(self.t.heard_at) as i64 };
-        self.now_ms + left * 1000 / self.rate() as i64
-    }
-
     /// The furthest the count can be by the clock: the last sensible reading moved on by the time since.
     fn most(&self) -> u64 {
         let rate = self.rate() as f64 * self.out.pace();
@@ -1276,19 +1269,12 @@ impl Offload {
                         self.t.waiting = true;
                         return Ok(());
                     }
-                    if let Some((kind, why)) = r.fetch_failure() {
-                        // Failed once the song before had played out, whenever that is seen: its turn's
-                        // answer, as the CPU would get.
-                        let failed_ms = self.now_ms - r.failed_ago().map_or(0, |d| d.as_millis() as i64);
-                        if failed_ms + END_SLACK_US / 1000 >= self.written_end_ms() {
-                            self.close(Tail::Failed { index: n, kind, why });
-                        } else {
-                            // Failed while the song before plays, perhaps minutes before its turn: asked
-                            // once more then, where failing again it counts as a song that would not play.
-                            let id = queue.read(|q| q.ids()[n].clone());
-                            self.note(format!("{id} failed opened ahead ({why}): asked again at its turn"));
-                            self.close(Tail::Then(n, Patience::Short));
-                        }
+                    if let Some((_, why)) = r.fetch_failure() {
+                        // Perhaps minutes before its turn: asked once more then, where failing again it
+                        // counts as a song that would not play.
+                        let id = queue.read(|q| q.ids()[n].clone());
+                        self.note(format!("{id} failed opened ahead ({why}): asked again at its turn"));
+                        self.close(Tail::Then(n, Patience::Short));
                         return Ok(());
                     }
                     r.error().is_none().then(|| r.coded().cloned()).flatten()
