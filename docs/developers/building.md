@@ -242,7 +242,14 @@ Without `std`, each crate keeps only part of itself:
 
 Heavy commands go through one machine-wide queue, so worktrees and agents take turns. It has two build
 slots: the second opens only while 12 GB is available (`NORI_BUILD_SECOND_SLOT_GIB` changes that), since
-a build at four jobs peaks near 10 GB:
+a build at four jobs peaks near 10 GB.
+
+A Cargo command on at most three named packages (`-p` or `--package`, without `--workspace` or
+`--all`) that gets neither slot can take a third, small one. It opens only while 6 GB is available
+(`NORI_BUILD_SMALL_SLOT_GIB` changes that), and the command builds with at most two jobs, even if it
+asks for more.
+
+The queued commands are:
 
 | Command | Runs |
 | --- | --- |

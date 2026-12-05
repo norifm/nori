@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -17,6 +18,14 @@ import time
 # Builds share these slots. The second opens only while the machine has room for another build: a build
 # at -j4 peaks at about 10 GB (rustc on the Slint crate, mold on the test binaries).
 BUILD_SLOTS = ("build", "build#2")
+# A cargo command on named packages may also take this one, so it need not wait out two long builds.
+SMALL_SLOT = "build-small"
+SMALL_JOBS = 2
+# More packages than this is a long build, which would hold the small slot like a workspace one.
+SMALL_PACKAGES = 3
+# The variable and default GiB of MemAvailable that open a slot; the first is always open. The small
+# slot's is half the second's, for half the jobs.
+SLOT_ROOM = {BUILD_SLOTS[1]: ("NORI_BUILD_SECOND_SLOT_GIB", 12), SMALL_SLOT: ("NORI_BUILD_SMALL_SLOT_GIB", 6)}
 
 
 def lock_file(directory, resource):
@@ -34,26 +43,46 @@ def try_lock(directory, resource):
     return lock
 
 
-def room_for_another_build(meminfo):
-    """Whether /proc/meminfo's text shows NORI_BUILD_SECOND_SLOT_GIB (12 by default) available."""
-    wanted = float(os.environ.get("NORI_BUILD_SECOND_SLOT_GIB", "12")) * 1024 * 1024
+def room_for_another_build(meminfo, slot=BUILD_SLOTS[1]):
+    """Whether /proc/meminfo's text shows the memory available that opens the slot."""
+    variable, default = SLOT_ROOM[slot]
+    wanted = float(os.environ.get(variable, default)) * 1024 * 1024
     for line in meminfo.splitlines():
         if line.startswith("MemAvailable:"):
             return int(line.split()[1]) >= wanted
     return False
 
 
-def take_build_slot(directory):
-    """A build slot's lock and its name: the first free one, the second only when memory allows."""
+def scoped_to_packages(command):
+    """Whether it is a cargo command on a few named packages and not on the whole workspace."""
+    options = command[1:command.index("--") if "--" in command else None]
+    named = sum(option.startswith(("-p", "--package=")) or option == "--package" for option in options)
+    return (Path(command[0]).name == "cargo" and 0 < named <= SMALL_PACKAGES
+            and not {"--workspace", "--all"} & set(options))
+
+
+def with_few_jobs(command):
+    """The cargo command with its job flags, which beat CARGO_BUILD_JOBS, lowered to SMALL_JOBS."""
+    lowered = list(command)
+    for index in range(1, command.index("--") if "--" in command else len(command)):
+        match = re.fullmatch(r"(-j|--jobs=|--build-jobs=)?(\d+)", command[index])
+        if match and (match[1] or command[index - 1] in ("-j", "--jobs", "--build-jobs")):
+            lowered[index] = f"{match[1] or ''}{min(int(match[2]), SMALL_JOBS)}"
+    return lowered
+
+
+def take_build_slot(directory, small):
+    """A build slot's lock and its name: the first free one, any but the first only when memory allows.
+    The small slot, tried last, is only for a `small` command."""
     waiting = False
     while True:
-        for slot in BUILD_SLOTS:
-            if slot != BUILD_SLOTS[0]:
+        for slot in (*BUILD_SLOTS, SMALL_SLOT) if small else BUILD_SLOTS:
+            if slot in SLOT_ROOM:
                 try:
                     meminfo = Path("/proc/meminfo").read_text()
                 except OSError:
                     meminfo = ""
-                if not room_for_another_build(meminfo):
+                if not room_for_another_build(meminfo, slot):
                     continue
             lock = try_lock(directory, slot)
             if lock:
@@ -119,7 +148,7 @@ def share_sccache_across_worktrees(directory, slot):
         return
     stats = subprocess.run(["sccache", "--show-stats", "--stats-format", "json"], capture_output=True, text=True).stdout
     if server_basedirs(stats) != roots and slot == BUILD_SLOTS[0]:
-        others = [lock_file(directory, other) for other in BUILD_SLOTS[1:]]
+        others = [lock_file(directory, other) for other in (*BUILD_SLOTS[1:], SMALL_SLOT)]
         for other in others:
             fcntl.flock(other, fcntl.LOCK_EX)
         subprocess.run(["sccache", "--stop-server"], capture_output=True)
@@ -131,6 +160,7 @@ def main():
     if len(sys.argv) < 3:
         sys.exit("usage: with-resource.py build|device:SERIAL[,RESOURCE...] COMMAND [ARG...]")
     resources = sorted(set(sys.argv[1].split(",")))
+    command = sys.argv[2:]
     inherited = set(filter(None, os.environ.get("NORI_HELD_RESOURCES", "").split(",")))
     directory = Path(tempfile.gettempdir()) / f"nori-resources-{os.getuid()}"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -165,8 +195,11 @@ def main():
         if resource in inherited:
             continue
         if resource == "build":
-            lock, slot = take_build_slot(directory)
+            lock, slot = take_build_slot(directory, scoped_to_packages(command))
             locks.append(lock)
+            if slot == SMALL_SLOT:
+                os.environ["CARGO_BUILD_JOBS"] = str(SMALL_JOBS)
+                command = with_few_jobs(command)
             share_sccache_across_worktrees(directory, slot)
             continue
         lock = try_lock(directory, resource)
@@ -176,7 +209,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
         locks.append(lock)
     env = dict(os.environ, NORI_HELD_RESOURCES=",".join(sorted(inherited | set(resources))))
-    child = subprocess.Popen(sys.argv[2:], env=env, start_new_session=True)
+    child = subprocess.Popen(command, env=env, start_new_session=True)
 
     def forward(signum, _frame):
         try:

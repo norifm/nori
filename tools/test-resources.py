@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise exclusion, nesting, pool allocation and cancellation with real processes."""
+import fcntl
 import importlib.util
 import json
 import os
@@ -81,6 +82,8 @@ class BuildSlots(unittest.TestCase):
         home, bin_dir = (Path(d.name) for d in self.dirs)
         (bin_dir / 'sccache').write_text('#!/bin/sh\necho "sccache 0.19.0"\n')
         (bin_dir / 'sccache').chmod(0o755)
+        (bin_dir / 'cargo').write_text('#!/bin/sh\necho "$CARGO_BUILD_JOBS $*"\nread _\n')
+        (bin_dir / 'cargo').chmod(0o755)
         self.isolated = {'TMPDIR': str(home), 'PATH': f'{bin_dir}:{os.environ["PATH"]}'}
 
     def tearDown(self):
@@ -105,6 +108,47 @@ class BuildSlots(unittest.TestCase):
         first.stdin.flush()
         self.assertEqual(self.read(second), 'ready')
 
+    def hold_both_slots(self):
+        for _ in range(2):
+            self.assertEqual(self.read(self.start('build', NORI_BUILD_SECOND_SLOT_GIB='0', **self.isolated)), 'ready')
+
+    def start_cargo(self, *arguments, small_gib='0'):
+        return self.start('build', ['cargo', *arguments], NORI_BUILD_SECOND_SLOT_GIB='0',
+                          NORI_BUILD_SMALL_SLOT_GIB=small_gib, **self.isolated)
+
+    def test_a_package_build_runs_with_two_jobs_while_both_slots_are_held(self):
+        self.hold_both_slots()
+        small = self.start_cargo('nextest', 'run', '--build-jobs', '4', '-p', 'nori-testdir')
+        self.assertEqual(self.read(small), '2 nextest run --build-jobs 2 -p nori-testdir')
+
+    def test_a_workspace_build_leaves_the_small_slot_to_a_package_build(self):
+        self.hold_both_slots()
+        workspace = self.start_cargo('test', '--workspace')
+        self.assertFalse(select.select([workspace.stdout], [], [], 0.5)[0], 'a workspace build took the small slot')
+        self.read(self.start_cargo('test', '-p', 'nori-testdir'))
+
+    def test_the_small_slot_needs_memory(self):
+        self.hold_both_slots()
+        starved = self.start_cargo('test', '-p', 'nori-testdir', small_gib='1000000')
+        self.assertFalse(select.select([starved.stdout], [], [], 0.5)[0], 'the small slot opened without memory')
+        self.read(self.start_cargo('test', '-p', 'nori-testdir'))
+
+    def test_only_cargo_on_named_packages_is_small(self):
+        cases = {'cargo test -p a': True, 'cargo clippy -pa --all-targets -- -D warnings': True,
+                 'cargo build --package a': True, 'cargo build --package=a': True,
+                 '/bin/cargo +nightly check -p a': True, 'cargo test': False, 'cargo test --workspace': False,
+                 'cargo test --workspace -p a': False, 'cargo test --all -p a': False,
+                 'cargo test --profile profiling': False, 'cargo test -- -p': False, 'mkdir -p a': False,
+                 'cargo test -p a -p b -p c': True, 'cargo clippy -p a -p b -p c -p d': False}
+        self.assertEqual({c: with_resource.scoped_to_packages(c.split()) for c in cases}, cases)
+
+    def test_lowers_the_job_flags_that_beat_the_environment(self):
+        cases = {'cargo test -j4 -p a': 'cargo test -j2 -p a', 'cargo test -j 4': 'cargo test -j 2',
+                 'cargo test --jobs=4': 'cargo test --jobs=2', 'cargo test --jobs 8': 'cargo test --jobs 2',
+                 'cargo nextest run --build-jobs=4': 'cargo nextest run --build-jobs=2',
+                 'cargo test -j1': 'cargo test -j1', 'cargo test -p a -- -j4 8': 'cargo test -p a -- -j4 8'}
+        self.assertEqual({c: ' '.join(with_resource.with_few_jobs(c.split())) for c in cases}, cases)
+
     def test_reads_available_memory(self):
         meminfo = lambda kib: f'MemTotal: 33000000 kB\nMemAvailable: {kib} kB\n'
         cases = {meminfo(13 * 1024 * 1024): True, meminfo(11 * 1024 * 1024): False, 'MemTotal: 1 kB\n': False, '': False}
@@ -125,10 +169,11 @@ class SccacheBasedirs(unittest.TestCase):
                  '{"stats": {}}': None, '': None, 'not json': None}
         self.assertEqual({s: with_resource.server_basedirs(s) for s in stats}, stats)
 
-    def run_build(self, version, server_basedirs=None, stale_list=None):
+    def run_build(self, version, server_basedirs=None, stale_list=None, busy_slot=None):
         """The SCCACHE_BASEDIRS a queued build sees, the server commands it sent and the list it left for
         the rustc wrapper, with a fake sccache whose server, when `server_basedirs` is given, listens and
-        reports them."""
+        reports them. A `busy_slot` is held until the build has had time to reach it, and no server command
+        may be sent before."""
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as bin_dir, socket.socket() as server:
             home, script = Path(home), Path(bin_dir) / 'sccache'
             if stale_list is not None:
@@ -146,11 +191,22 @@ case "$1" in --version) echo "sccache {version}" ;; --show-stats) echo '{stats}'
                        SCCACHE_SERVER_PORT=str(server.getsockname()[1]))
             env.pop('NORI_HELD_RESOURCES', None)
             env.pop('SCCACHE_BASEDIRS', None)
-            done = subprocess.run([sys.executable, WRAPPER, 'build', sys.executable, '-c',
+            calls, directory = home / 'calls', home / f'nori-resources-{os.getuid()}'
+            listed = directory / 'sccache-basedirs'
+            if busy_slot:
+                directory.mkdir(mode=0o700, exist_ok=True)
+                held = with_resource.lock_file(directory, busy_slot)
+                fcntl.flock(held, fcntl.LOCK_EX)
+            with subprocess.Popen([sys.executable, WRAPPER, 'build', sys.executable, '-c',
                                    'import os; print(os.environ.get("SCCACHE_BASEDIRS", ""))'],
-                                  capture_output=True, text=True, env=env, timeout=10)
-            calls, listed = home / 'calls', home / f'nori-resources-{os.getuid()}' / 'sccache-basedirs'
-            return (done.stdout.strip(), calls.read_text().split() if calls.exists() else [],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as build:
+                if busy_slot:
+                    with held:
+                        with self.assertRaises(subprocess.TimeoutExpired, msg='the build did not wait'):
+                            build.wait(timeout=1)
+                        self.assertFalse(calls.exists(), 'the server was stopped under a running build')
+                stdout = build.communicate(timeout=10)[0]
+            return (stdout.strip(), calls.read_text().split() if calls.exists() else [],
                     listed.read_text() if listed.exists() else None)
 
     def test_stops_only_a_server_with_other_basedirs(self):
@@ -163,6 +219,9 @@ case "$1" in --version) echo "sccache {version}" ;; --show-stats) echo '{stats}'
     def test_leaves_the_list_for_the_rustc_wrapper(self):
         roots, _, listed = self.run_build('0.21.0', stale_list='/removed\n')
         self.assertEqual(listed, roots + '\n')
+
+    def test_the_restart_waits_for_the_small_slot(self):
+        self.assertEqual(self.run_build('0.21.0', ['/elsewhere'], busy_slot='build-small')[1], ['--stop-server'])
 
     def test_old_sccache_is_left_alone(self):
         self.assertEqual(self.run_build('0.19.0', ['/elsewhere']), ('', [], None))
