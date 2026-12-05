@@ -199,9 +199,6 @@ private fun foldedBiography(
 private fun LazyItemScope.late(arrival: State<Float>): Modifier =
     itemMotion().arriving(arrival)
 
-/** The second line of a song on its artist's page: "Album · 1979", the artist being the page's. */
-private fun albumYear(song: Song): String = listOfNotNull(song.album.takeIf { it.isNotEmpty() }, song.year.takeIf { it > 0u }).joinToString(" · ")
-
 /** An artist's releases by kind, as the core grouped them when the artist was read (`pages::release_groups`). */
 private fun groupsOf(d: dev.nori.music.ffi.library.ArtistDetail): List<Pair<String, List<Album>>> =
     d.groups.map { g -> say.releaseShelf(g) to g.albums.map { d.albums[it.toInt()] } }
@@ -314,7 +311,7 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
                     if (disc.headed) item(key = "disc-$n", contentType = "disc") { SectionTitle(remember(disc) { say.discHeading(disc) }, Modifier.arriving(arrival), compact = true) }
                     songRows(
                         sealed, actions, list,
-                        numbered = true, rows = disc.songs, lines = disc.lines, arrival = arrival, from = from, pageWhole = whole, keys = keys,
+                        numbered = true, rows = disc.songs, arrival = arrival, from = from, pageWhole = whole, keys = keys,
                     )
                 }
             }
@@ -435,7 +432,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
                     item(key = "songs", contentType = "title") { SectionTitle(say.songs, late(arrival)) }
                     songRows(
                         songs, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "songs", appear = true,
-                        lines = ui.detail.songs.map(::albumYear), arrival = arrival, from = topFrom, rows = if (shown < total) (0u until shown).toList() else null,
+                        arrival = arrival, from = topFrom, rows = if (shown < total) (0u until shown).toList() else null, table = true,
                     )
                     if (shown < total) item(key = "songs-all", contentType = "more") {
                         TextAction(say.showAll, { allSongs = true }, Modifier.padding(horizontal = 8.dp))
@@ -446,7 +443,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
                     // The top songs are a list of their own: played from a row they are not the page's Play.
                     songRows(
                         top, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, keyPrefix = "top", appear = true,
-                        lines = ui.top.map(::albumYear), arrival = arrival, from = topFrom,
+                        arrival = arrival, from = topFrom, table = true,
                     )
                 }
                 if (similar.isNotEmpty()) item(key = "similar", contentType = "similar") {
@@ -540,7 +537,7 @@ private fun PlaylistPage(
                 songRows(
                     sealed, actions, list,
                     cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = shown, arrival = arrival, from = from,
-                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, at) }, keys = keys,
+                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, at) }, keys = keys, table = true,
                 )
                 if (detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
             }
@@ -565,7 +562,7 @@ fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = vi
             // As a mix's page has it: keep the genre's songs on the account as a playlist.
             afterPlay = { if (LocalRules.current.playlists && page.songs.isNotEmpty()) GlyphButton(Iconoir.PlusCircle, say.saveAsPlaylist) { actions.saveAsPlaylist(name, page.songs) } },
         ) {
-            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
+            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole, table = true)
         }
     }
 }

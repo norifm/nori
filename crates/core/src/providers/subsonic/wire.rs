@@ -439,6 +439,14 @@ mod tests {
     }
 
     #[test]
+    fn a_song_keeps_the_album_artist_the_server_names() {
+        for field in ["displayAlbumArtist", "albumArtist"] {
+            let body = format!(r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1","song":{{"id":"s1","title":"One","{field}":"The Band"}}}}}}"#);
+            assert_eq!(parse(body.as_bytes()).unwrap().songs().remove(0).album_artist.as_deref(), Some("The Band"), "{field}");
+        }
+    }
+
+    #[test]
     fn albums_with_repeated_name_aliases_parse_across_endpoints() {
         let item = r#"{"id":"al1","album":"Forget and Remember","title":"Forget and Remember","name":"Forget and Remember","artist":"Comfort Fit","artistId":"ar1","year":2005}"#;
         let body = format!(

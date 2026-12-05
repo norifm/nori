@@ -5,6 +5,7 @@
 //! (car.rs), one library over several sources (merged.rs) and small shared decisions (library.rs).
 
 pub mod browse;
+pub mod columns;
 pub mod car;
 pub mod history;
 pub mod library;

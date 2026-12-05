@@ -519,7 +519,7 @@ private fun RowFull(key: String, actions: ActionsViewModel, vm: dev.nori.music.a
                 }
                 val sealed = rememberSealed(e.songs, actions)
                 LazyColumn(Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                    songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = e.origin)
+                    songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = e.origin, table = true)
                 }
             }
         }

@@ -851,6 +851,59 @@ pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
     }
 }
 
+/// A liked song's mark, beside its title or in the favorite column.
+pub const SEAL: &str = "好";
+
+/// A song table column's name.
+pub fn song_column(column: nori_core::settings::SongColumn) -> &'static str {
+    use nori_core::settings::SongColumn;
+    match column {
+        SongColumn::Number => tr("Number"),
+        SongColumn::Cover => tr("Cover"),
+        SongColumn::Title => tr("Title"),
+        SongColumn::Artist => tr("Artist"),
+        SongColumn::Album => tr("Album"),
+        SongColumn::AlbumArtist => tr("Album artist"),
+        SongColumn::Year => tr("Year"),
+        SongColumn::Genre => tr("Genre"),
+        SongColumn::Time => tr("Time"),
+        SongColumn::Plays => tr("Plays"),
+        SongColumn::Rating => tr("Rating"),
+        SongColumn::Format => tr("Format"),
+        SongColumn::Added => tr("Added"),
+        SongColumn::LastPlayed => tr("Last played"),
+        SongColumn::Bpm => tr("BPM"),
+        SongColumn::Favorite => tr("Favorite"),
+    }
+}
+
+/// A song table column's heading, short enough for its width.
+pub fn song_column_head(column: nori_core::settings::SongColumn) -> &'static str {
+    use nori_core::settings::SongColumn;
+    match column {
+        SongColumn::Number | SongColumn::Cover => "#",
+        SongColumn::Favorite => SEAL,
+        _ => song_column(column),
+    }
+}
+
+/// One song table cell's words: its data as the terminal writes it, without the column's name.
+pub fn song_cell(cell: &nori_core::columns::SongCell) -> String {
+    use nori_core::columns::SongCell;
+    match cell {
+        SongCell::Text(text) => text.clone(),
+        SongCell::Seconds(secs) => clock(*secs as i64 * 1000),
+        SongCell::Count(n) => n.to_string(),
+        // The server's date, its day alone.
+        SongCell::Date(date) => date.split(['T', ' ']).next().unwrap_or_default().to_string(),
+        SongCell::Rating(rating) => format!("{rating}/5"),
+        SongCell::Format { codec, kbps, .. } if *kbps > 0 => format!("{} {kbps}", codec.to_uppercase()),
+        SongCell::Format { codec, .. } => codec.to_uppercase(),
+        SongCell::Flag(on) => if *on { SEAL.to_string() } else { String::new() },
+        SongCell::Missing => String::new(),
+    }
+}
+
 /// The repeat mode `mode` as said when it is chosen.
 pub fn repeat(mode: u8) -> &'static str {
     match mode {
@@ -1472,6 +1525,8 @@ pub mod hints {
     pub const PLUGIN_BROWSER: Hints = &[("enter", "open"), ("/", "search"), ("← →", "repo"), ("esc", "back"), ("?", "keys")];
     pub const PLUGIN_REPOS: Hints = &[("enter", "add"), ("e", "rename"), ("d", "remove"), ("esc", "back"), ("?", "keys")];
     pub const SETTINGS: Hints = &[("enter", "switch"), ("← →", "change"), ("[ ]", "group"), ("?", "keys")];
+    /// A page of rows shown or hidden and put in order, as the Home rows and the columns.
+    pub const ORDERED: Hints = &[("enter", "switch"), ("← →", "move"), ("esc", "back"), ("?", "keys")];
     pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("a", "to a group"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
     pub const GROUP_ROW: Hints = &[("enter", "switch"), ("← →", "shut, open"), ("e", "rename"), ("i", "icon"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
     pub const SUPPORT: Hints = &[("↑ ↓", "choose"), ("← →", "change"), ("enter", "type, pick or give"), ("R", "ask again"), ("esc", "back"), ("?", "keys")];

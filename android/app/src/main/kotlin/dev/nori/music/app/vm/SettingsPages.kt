@@ -293,6 +293,7 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
         SettingsLink.EQUALIZER -> R.string.settings_equalizer to 0
         SettingsLink.SYSTEM_EFFECTS -> R.string.settings_system_effects to 0
         SettingsLink.HOME_ROWS -> R.string.settings_home_rows to 0
+        SettingsLink.COLUMNS -> R.string.settings_columns to 0
         SettingsLink.LYRICS_SOURCES -> R.string.settings_lyrics_sources to R.string.settings_hint_lyrics_sources
         SettingsLink.DOWNLOADS -> R.string.settings_downloads to 0
     }
@@ -305,6 +306,7 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
         SettingsAction.CHECK_UPDATE -> R.string.settings_update_check_now to R.string.settings_hint_updates
         SettingsAction.MAKE_BACKUP -> R.string.settings_back_up to R.string.settings_hint_backup
         SettingsAction.RESTORE_BACKUP -> R.string.settings_restore to R.string.settings_hint_backup
+        SettingsAction.RESET_COLUMNS -> R.string.settings_use_default_columns to 0
         SettingsAction.ADD_SERVER, SettingsAction.JOIN_JAM -> null
     }
     is RowItem.Stored -> R.string.settings_stored to R.string.settings_hint_stored
@@ -470,6 +472,8 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.HOME -> R.string.settings_section_home
         SectionId.HOME_ROWS -> R.string.settings_home_rows
         SectionId.HOME_HIDDEN -> R.string.not_shown
+        SectionId.COLUMNS -> R.string.settings_columns
+        SectionId.COLUMNS_HIDDEN -> R.string.not_shown
         SectionId.SCREEN -> R.string.settings_section_screen
         SectionId.MOTION -> R.string.settings_section_motion
         SectionId.DISPLAY -> R.string.settings_section_display
@@ -595,8 +599,8 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingRow.Info(settingKey(t), t, parts.filter { it.second > 0 }.joinToString(" · ") { (id, n) -> res.getQuantityString(id, n, n) })
         }
         is RowItem.CompressionMeter -> SettingRow.CompressionMeter("compression-meter", r.enabled)
-        // Not on the phone's pages: its Home rows are a page of their own (home-rows).
-        is RowItem.MusicFolder, is RowItem.HomeRow -> null
+        // Not on the phone's pages: its Home rows and columns are pages of their own.
+        is RowItem.MusicFolder, is RowItem.HomeRow, is RowItem.SongColumn -> null
     }
 
     /** Whether the app is dark: its setting, or the system's. */
@@ -661,6 +665,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         }
         SettingsLink.SYSTEM_EFFECTS -> linkRow(R.string.settings_system_effects, "", false, "system-effects")
         SettingsLink.HOME_ROWS -> linkRow(R.string.settings_home_rows, "", false, "home-rows")
+        SettingsLink.COLUMNS -> linkRow(R.string.settings_columns, "", false, "columns")
         SettingsLink.LYRICS_SOURCES -> {
             val n = s.lyricsSources.count { it.on }
             val status = if (n == 0) str(R.string.settings_lyrics_sources_none) else res.getQuantityString(R.plurals.settings_lyrics_sources_on, n, n)
@@ -707,6 +712,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             }
             SettingsAction.MAKE_BACKUP -> backupRow(false, enabled)
             SettingsAction.RESTORE_BACKUP -> backupRow(true, enabled)
+            SettingsAction.RESET_COLUMNS -> SettingRow.Button(str(R.string.settings_use_default_columns), "columnReset")
             SettingsAction.JOIN_JAM -> null
         }
     }

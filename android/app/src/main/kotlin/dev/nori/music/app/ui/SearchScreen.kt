@@ -137,6 +137,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                 s, vm.cover(s.coverArt, CoverSize.ROW), onClick = { play(s) }, onMenu = { menu(s) },
                 downloaded = s.key in downloads.doneIds,
                 swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
+                page = dev.nori.music.ffi.library.PageKind.Search, table = true,
             )
         }
         val picked = ui.kind
@@ -146,6 +147,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         androidx.compose.runtime.LaunchedEffect(ui.query, ui.scope, ui.kind) { list.requestScrollToItem(0) }
         LazyColumn(Modifier.pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current)) {
             if (picked == dev.nori.music.ffi.library.SearchKind.SONGS) {
+                item(key = "song-heads", contentType = "columns") { SongTableHeads(dev.nori.music.ffi.library.PageKind.Search) }
                 items(found, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
                 return@LazyColumn
             }
@@ -153,6 +155,7 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             layout.top?.let { t -> item(key = "top") { SectionTitle(say.topResult); TopResultCard(t, r, vm, actions, play) } }
             val songs = items(dev.nori.music.ffi.library.SearchKind.SONGS)
             if (songs.isNotEmpty()) item(key = "songs") { SectionTitle(say.songs) }
+            if (songs.isNotEmpty()) item(key = "song-heads", contentType = "columns") { SongTableHeads(dev.nori.music.ffi.library.PageKind.Search) }
             items(songs.map { found[it] }, key = { "s-" + it.rowKey }, contentType = { "song" }) { s -> songRow(s) }
             val albums = items(dev.nori.music.ffi.library.SearchKind.ALBUMS).map { r.albums[it] }
             if (albums.isNotEmpty()) item(key = "albums") {

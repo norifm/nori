@@ -347,6 +347,10 @@ pub enum PageKind {
     /// `refreshable`: a draw, which can be drawn again (not a ranking).
     Mix { refreshable: bool },
     Smart,
+    /// The library's whole song list: no column is its own.
+    Songs,
+    /// Search results: no column is its own.
+    Search,
 }
 
 /// Something a page's head can do.
@@ -372,7 +376,7 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool) -
     let mut out = Vec::with_capacity(3);
     match kind {
         PageKind::Mix { refreshable: true } => out.push(PageAction::Refresh),
-        PageKind::Smart | PageKind::Album | PageKind::Playlist | PageKind::Artist | PageKind::Mix { refreshable: false } => {}
+        PageKind::Smart | PageKind::Album | PageKind::Playlist | PageKind::Artist | PageKind::Mix { refreshable: false } | PageKind::Songs | PageKind::Search => {}
     }
     if kind == PageKind::Artist {
         if downloads {

@@ -240,15 +240,14 @@ fn add_download_names(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Adds `grouping` and `moods` columns to `items` and `downloads` on databases created before they existed.
+/// Adds the `grouping`, `moods` and `album_artist` columns to `items` and `downloads` on databases created before they existed.
 fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
     for table in ["items", "downloads"] {
         let have: Vec<String> = c.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
-        if !have.iter().any(|h| h == "grouping") {
-            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN grouping TEXT;"))?;
-        }
-        if !have.iter().any(|h| h == "moods") {
-            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN moods TEXT;"))?;
+        for column in ["grouping", "moods", "album_artist"] {
+            if !have.iter().any(|h| h == column) {
+                c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT;"))?;
+            }
         }
     }
     Ok(())
@@ -934,6 +933,7 @@ mod tests {
             title: "Teardrop".into(),
             album: "Mezzanine".into(),
             artist: "Massive Attack".into(),
+            album_artist: Some("Massive Attack".into()),
             album_id: Some("al1".into()),
             artist_id: Some("ar1".into()),
             cover_art: Some("c1".into()),

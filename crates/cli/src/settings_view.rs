@@ -141,6 +141,8 @@ pub enum Act {
     Restart(String),
     /// Asks where to save a backup, or which one to restore.
     Backup { restore: bool },
+    /// Puts the song tables' columns back to what a new install shows.
+    ResetColumns,
     CheckUpdate,
     /// The Support page.
     Support,
@@ -424,6 +426,8 @@ impl Own {
 pub enum PluginPage {
     /// Which rows Home shows, in what order.
     HomeRows,
+    /// Which columns the song tables show, in what order.
+    Columns,
     Browser,
     Repos,
     /// A plugin's page, installed or only offered, by its id.
@@ -463,6 +467,7 @@ impl SettingsView {
             let alone = self.alone != Alone::No;
             self.pages = Some(match self.own.stack.last() {
                 Some((PluginPage::HomeRows, _)) => vec![Page { title: tr("Home rows").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeRows, prefs, &state, &self.facts, &self.own, today) }],
+                Some((PluginPage::Columns, _)) => vec![Page { title: tr("Columns").into(), summary: String::new(), sections: core_sections(SettingsPage::Columns, prefs, &state, &self.facts, &self.own, today) }],
                 Some((PluginPage::Browser, _)) => vec![Page { title: tr("Get plugins").into(), summary: String::new(), sections: browser(&self.own) }],
                 Some((PluginPage::Repos, _)) => vec![Page { title: tr("Repos").into(), summary: String::new(), sections: repos_page(&self.own) }],
                 Some((PluginPage::Plugin(id), _)) => vec![plugin_page(&self.own, id)],
@@ -643,6 +648,7 @@ impl SettingsView {
             (Some((PluginPage::Browser, _)), _) => h::PLUGIN_BROWSER,
             (Some((PluginPage::Plugin(_), _)), _) => h::PLUGIN_PAGE,
             (Some((PluginPage::Device(_) | PluginPage::Sub { .. }, _)), _) => h::DEVICE_PAGE,
+            (Some((PluginPage::HomeRows | PluginPage::Columns, _)), _) => h::ORDERED,
             (Some(_), _) => h::PLUGIN_REPOS,
             (None, _) => h::SETTINGS,
         }
@@ -1163,6 +1169,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::AllowPipes { plugin, name, package, pipes } => Opened::Overlay(Overlay::Confirm { scroll: 0, link: None, title: text::allow_pipes(&name), lines: vec![text::pipes_reach().to_string()], yes: tr("Allow").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::AllowPipes(plugin, package, pipes)))}),
             Act::Restart(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Turn(id, true))]),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
+            Act::ResetColumns => Opened::Cmds(vec![Cmd::Setting("columnReset".into(), String::new())]),
         },
         Row::Text { title, shown, target: Target::PluginSearch, .. } => Opened::Overlay(Overlay::Input { title, text: shown, secret: false, target: Target::PluginSearch }),
         Row::Text { title, secret, target, .. } => Opened::Overlay(Overlay::Input { title, text: String::new(), secret, target }),
@@ -1366,8 +1373,8 @@ fn section_title(id: SectionId) -> &'static str {
         Theme => tr("Theme"),
         Home => tr("Layout"),
         // The page's title says it; ← → move a row.
-        HomeRows => "",
-        HomeHidden => tr("Not shown"),
+        HomeRows | Columns => "",
+        HomeHidden | ColumnsHidden => tr("Not shown"),
         Screen => tr("Screen"),
         Motion => tr("Motion"),
         Display => tr("Display"),
@@ -1617,6 +1624,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             Row::Link { title: tr("Equalizer and crossfeed").into(), status: status.into(), action: Act::Equalizer }
         }
         RowItem::Link { to: SettingsLink::HomeRows } => Row::Link { title: tr("Home rows").into(), status: String::new(), action: Act::Page(PluginPage::HomeRows) },
+        RowItem::Link { to: SettingsLink::Columns } => Row::Link { title: tr("Columns").into(), status: String::new(), action: Act::Page(PluginPage::Columns) },
         RowItem::Link { to: SettingsLink::Downloads } => {
             Row::Action { title: tr("Downloads").into(), detail: tr("Remove them from the Downloads page.").into(), button: tr("Show").into(), enabled: true, action: Act::Downloads }
         }
@@ -1638,6 +1646,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::MakeBackup => Row::Action { title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, action: Act::Backup { restore: false } },
                 SettingsAction::RestoreBackup => Row::Action { title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, action: Act::Backup { restore: true } },
                 SettingsAction::CheckUpdate => Row::Action { title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, action: Act::CheckUpdate },
+                SettingsAction::ResetColumns => Row::Button { title: tr("Use the default columns").into(), action: Act::ResetColumns },
             }
         }
         RowItem::Note { note } => Row::Note {
@@ -1734,6 +1743,11 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             Row::Ranked { name: format!("homeRow:{id}"), moves: "homeMove", id, title: text::home_row(row).into(), detail: String::new(), on: true, asks_key: false, key: KeyAction::None, enabled }
         }
         RowItem::HomeRow { row, on: false } => Row::Toggle { switch: Switch::Setting(format!("homeRow:{}", row.name())), title: text::home_row(row).into(), detail: String::new(), on: false, enabled },
+        RowItem::SongColumn { column, on: true } => {
+            let id = column.name().to_string();
+            Row::Ranked { name: format!("column:{id}"), moves: "columnMove", id, title: text::song_column(column).into(), detail: String::new(), on: true, asks_key: false, key: KeyAction::None, enabled }
+        }
+        RowItem::SongColumn { column, on: false } => Row::Toggle { switch: Switch::Setting(format!("column:{}", column.name())), title: text::song_column(column).into(), detail: String::new(), on: false, enabled },
         RowItem::LyricsSource { index } => {
             let LyricsSource { id, on, key_set, key, asks_key_on_enable, .. } = s.lyrics_sources.get(index as usize)?;
             let (title, about) = service(id);
@@ -2304,6 +2318,38 @@ mod tests {
         v.row.at = hidden;
         let Some(Opened::Cmds(c)) = v.open() else { panic!() };
         assert_eq!(c, [Cmd::Setting("homeRow:RANDOM".into(), "true".into())]);
+    }
+
+    #[test]
+    fn columns_are_a_page_appearance_opens() {
+        use nori_core::settings::SongColumn;
+        let prefs = StoredPrefs { song_columns: vec![SongColumn::Cover, SongColumn::Title, SongColumn::Artist], ..StoredPrefs::default() };
+        let mut v = SettingsView::default();
+        let pages = v.pages(&prefs).to_vec();
+        let lines = SettingsView::lines(&pages);
+        let link = lines.iter().position(|l| matches!(l, Line::Row(Row::Link { action: Act::Page(PluginPage::Columns), .. }))).expect("Appearance opens them");
+        v.row.at = link;
+        assert!(matches!(v.open(), Some(Opened::Plugins(PluginPage::Columns))));
+        v.enter(PluginPage::Columns, &prefs);
+        let pages = v.pages(&prefs).to_vec();
+        let lines = SettingsView::lines(&pages);
+        let shown: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| matches!(l, Line::Row(Row::Ranked { moves: "columnMove", .. }))).map(|(i, _)| i).collect();
+        assert_eq!(shown.len(), 3);
+        // A shown column moves, and switches off where it stands.
+        v.row.at = shown[2];
+        assert_eq!(v.step(false), [Cmd::Setting("columnMove".into(), "ARTIST:-1".into())]);
+        let Some(Opened::Cmds(c)) = v.open() else { panic!() };
+        assert_eq!(c, [Cmd::Setting("column:ARTIST".into(), "false".into())]);
+        // A column not shown comes back.
+        let hidden = lines.iter().position(|l| matches!(l, Line::Row(Row::Toggle { switch: Switch::Setting(n), on: false, .. }) if n == "column:ALBUM")).expect("a column not shown");
+        v.row.at = hidden;
+        let Some(Opened::Cmds(c)) = v.open() else { panic!() };
+        assert_eq!(c, [Cmd::Setting("column:ALBUM".into(), "true".into())]);
+        // Reset asks for the defaults.
+        let reset = lines.iter().position(|l| matches!(l, Line::Row(Row::Button { action: Act::ResetColumns, .. }))).expect("reset");
+        v.row.at = reset;
+        let Some(Opened::Cmds(c)) = v.open() else { panic!() };
+        assert_eq!(c, [Cmd::Setting("columnReset".into(), String::new())]);
     }
 
     #[test]

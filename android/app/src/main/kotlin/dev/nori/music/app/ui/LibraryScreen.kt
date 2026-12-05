@@ -610,7 +610,7 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
                 if (songs.isEmpty() && indexed) item(key = "none") {
                     if (filtered) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
                 }
-                songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = LIBRARY_SONGS)
+                songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = LIBRARY_SONGS, table = true)
             }
         }
     }
@@ -730,7 +730,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
                     leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 44.dp, radius = 22.dp, mark = a.source) },
                 )
             }
-            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) })
+            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, table = true)
         }
     }
 }
@@ -818,6 +818,6 @@ private fun Downloads(actions: ActionsViewModel) {
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
-        songRows(sealed, actions, list, cover = { actions.cover(it.coverArt, CoverSize.ROW) }, from = DOWNLOADED_SONGS)
+        songRows(sealed, actions, list, cover = { actions.cover(it.coverArt, CoverSize.ROW) }, from = DOWNLOADED_SONGS, table = true)
     }
 }

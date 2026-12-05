@@ -55,6 +55,8 @@ const PAGE: i32 = 25;
 const FACT: i32 = 26;
 /// A Home row shown: its switch, dragged to another place.
 pub(crate) const HOME_ROW: i32 = 28;
+/// A song table column shown: its switch, dragged to another place.
+pub(crate) const SONG_COLUMN: i32 = 29;
 
 /// The appearance row's name: the theme setting, offered as segments.
 pub const APPEARANCE: &str = "appearance";
@@ -156,6 +158,9 @@ impl<'a> Target<'a> {
 const EQUALIZER: &str = "equalizer";
 /// The row opening Home's rows' page.
 const HOME_ROWS: &str = "home-rows";
+/// The row opening the song tables' columns' page.
+const COLUMNS: &str = "columns";
+const COLUMN_RESET: &str = "column-reset";
 const COPY_REPORT: &str = "copy-report";
 const LICENCES: &str = "licences";
 /// A credit's row on the licenses page is `licence:<its place in the page>`.
@@ -196,6 +201,10 @@ pub enum Act {
     Equalizer,
     /// Home's rows' page: which it shows, in what order.
     HomeRows,
+    /// The song tables' columns' page: which it shows, in what order.
+    Columns,
+    /// Puts the song tables' columns back to what a new install shows.
+    ResetColumns,
     /// About's facts copied, for a bug report.
     CopyReport,
     /// The licenses page.
@@ -260,6 +269,8 @@ impl Act {
         match name {
             EQUALIZER => Some(Act::Equalizer),
             HOME_ROWS => Some(Act::HomeRows),
+            COLUMNS => Some(Act::Columns),
+            COLUMN_RESET => Some(Act::ResetColumns),
             COPY_REPORT => Some(Act::CopyReport),
             LICENCES => Some(Act::Licences),
             ADD_SERVER => Some(Act::AddServer),
@@ -382,6 +393,7 @@ pub fn tab_name(tab: Tab) -> &'static str {
         SettingsPage::Sound => tr("Sound"),
         SettingsPage::Look => tr("Appearance"),
         SettingsPage::HomeRows => tr("Home rows"),
+        SettingsPage::Columns => tr("Columns"),
         SettingsPage::Lyrics | SettingsPage::LyricsSources => tr("Lyrics"),
         SettingsPage::Library => tr("Library"),
         SettingsPage::Data => tr("Downloads and storage"),
@@ -411,8 +423,8 @@ fn section_title(id: SectionId) -> &'static str {
         Output => tr("Output"),
         Theme => tr("Theme"),
         Home => tr("Layout"),
-        HomeRows => tr("Hold a row to move it"),
-        HomeHidden => tr("Not shown"),
+        HomeRows | Columns => tr("Hold a row to move it"),
+        HomeHidden | ColumnsHidden => tr("Not shown"),
         Screen => tr("Screen"),
         Motion => tr("Motion"),
         Display => tr("Display"),
@@ -634,6 +646,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             info(tr("Changes not sent"), parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
         }
         RowItem::Link { to: SettingsLink::HomeRows } => Row { kind: LINK, name: HOME_ROWS.into(), title: tr("Home rows").into(), enabled: r.enabled, ..Default::default() },
+        RowItem::Link { to: SettingsLink::Columns } => Row { kind: LINK, name: COLUMNS.into(), title: tr("Columns").into(), enabled: r.enabled, ..Default::default() },
         RowItem::Link { .. } | RowItem::CompressionMeter => return None,
         RowItem::Action { action: a } => {
             let (songs, albums, artists) = f.indexed;
@@ -651,6 +664,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::MakeBackup => Row { kind: ACTION, name: BACKUP.into(), title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, ..Default::default() },
                 SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, ..Default::default() },
                 SettingsAction::CheckUpdate => Row { kind: ACTION, name: CHECK_UPDATE.into(), title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, ..Default::default() },
+                SettingsAction::ResetColumns => Row { kind: BUTTON, name: COLUMN_RESET.into(), title: tr("Use the default columns").into(), enabled: true, ..Default::default() },
                 SettingsAction::JoinJam => return None,
             }
         }
@@ -733,6 +747,11 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             Row { kind: HOME_ROW, name: row.name().into(), title: words::home_row(row).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
         }
         RowItem::HomeRow { row, on: false } => Row { kind: TOGGLE, name: format!("homeRow:{}", row.name()), title: words::home_row(row).into(), on: false, enabled: r.enabled, ..Default::default() },
+        RowItem::SongColumn { column, on: true } => {
+            let rank = p.song_columns.iter().position(|c| *c == column)? as i32;
+            Row { kind: SONG_COLUMN, name: column.name().into(), title: words::song_column(column).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
+        }
+        RowItem::SongColumn { column, on: false } => Row { kind: TOGGLE, name: format!("column:{}", column.name()), title: words::song_column(column).into(), on: false, enabled: r.enabled, ..Default::default() },
         RowItem::LyricsSource { index } => {
             let src = s.lyrics_sources.get(index as usize)?;
             let (title, about) = service(&src.id)?;
@@ -1011,6 +1030,11 @@ pub fn home_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &
     self::model(groups(model, p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
 }
 
+/// The song tables' columns' page, opened from Look.
+pub fn columns(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
+    self::model(groups(model, p, f, kinds, plugged, SettingsPage::Columns, today), p, f, today)
+}
+
 /// The first run's last page: Settings' own season group and its appearance row, as Settings draws them.
 pub fn setup_look_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
     let look = groups(model, p, f, kinds, plugged, SettingsPage::Look, today)
@@ -1048,7 +1072,7 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
                 appearance_pick(p)
             } else if r.kind == SEASONS {
                 seasons(p, today).worn
-            } else if r.kind == RANKED || r.kind == SERVER || r.kind == HOME_ROW {
+            } else if r.kind == RANKED || r.kind == SERVER || r.kind == HOME_ROW || r.kind == SONG_COLUMN {
                 r.rank
             } else { r.options.iter().position(|o| o.1 == v).map_or(-1, |i| i as i32) };
             let labels: Vec<SharedString> = r.options.iter().map(|o| o.0.as_str().into()).collect();
@@ -2254,6 +2278,25 @@ mod tests {
         let shown: Vec<_> = slint::Model::iter(&rows).filter(|r| r.kind == HOME_ROW).map(|r| (r.name.to_string(), r.chosen, r.on)).collect();
         assert_eq!(shown, [("TOP_SONGS".to_string(), 0, true), ("RECENT".to_string(), 1, true)]);
         assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "homeRow:RANDOM" && !r.on), "a row not shown");
+    }
+
+    /// Look opens the song tables' columns' page, where those shown are dragged in their order and those
+    /// not shown switched on under them.
+    #[test]
+    fn columns_are_a_page_look_opens() {
+        use nori_core::settings::SongColumn;
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).unwrap() as i32;
+        let p = StoredPrefs { song_columns: vec![SongColumn::Cover, SongColumn::Title, SongColumn::Genre], ..StoredPrefs::default() };
+        let today = Today { month: 10, day: 19, southern: false };
+        let look = rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
+        assert!(slint::Model::iter(&look).any(|r| r.kind == LINK && Act::of(&r.name) == Some(Act::Columns)));
+        assert!(!slint::Model::iter(&look).any(|r| r.kind == SONG_COLUMN), "none on Look itself");
+        let rows = columns(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), today);
+        let shown: Vec<_> = slint::Model::iter(&rows).filter(|r| r.kind == SONG_COLUMN).map(|r| (r.name.to_string(), r.chosen, r.on)).collect();
+        assert_eq!(shown, [("COVER".to_string(), 0, true), ("TITLE".to_string(), 1, true), ("GENRE".to_string(), 2, true)]);
+        assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "column:ARTIST" && !r.on), "a column not shown");
+        assert!(slint::Model::iter(&rows).any(|r| r.kind == BUTTON && Act::of(&r.name) == Some(Act::ResetColumns)), "the way back to the defaults");
     }
 
     #[test]

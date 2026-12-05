@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use nori_settings::settings::{band_from, load, save, AutoFillBasis, AutoMixMode, AutoFillKind, CompressorPreset, ControlsSide, DimIdle, DimLevel, EqMode, GainMode, HeadphoneSound, Language, Level, Motion, HideBarWhen, HomeRow, AwakeWhen, MaxRate, PrefValue, SavedQuality, SavedServer, ServerKind, StoredPrefs, SwipeAction, TapAction, ThemeMode, ThemeSeason};
+use nori_settings::settings::{band_from, load, save, AutoFillBasis, AutoMixMode, AutoFillKind, CompressorPreset, ControlsSide, DimIdle, DimLevel, EqMode, GainMode, HeadphoneSound, Language, Level, Motion, HideBarWhen, HomeRow, SongColumn, AwakeWhen, MaxRate, PrefValue, SavedQuality, SavedServer, ServerKind, StoredPrefs, SwipeAction, TapAction, ThemeMode, ThemeSeason};
 use nori_settings::settings_model::{specs, value_of};
 
 fn golden_path() -> String {
@@ -146,6 +146,7 @@ fn sample() -> StoredPrefs {
         swipe_left: SwipeAction::PlayNext,
         skip_explicit: true,
         home_rows: vec![HomeRow::Random, HomeRow::Pinned, HomeRow::Newest],
+        song_columns: vec![SongColumn::Title, SongColumn::Genre, SongColumn::Artist],
         pinned_playlists: vec![nori_model::ItemKey { source: Some("a1".into()), id: "p1".into() }, nori_model::ItemKey { source: Some("b2".into()), id: "p2".into() }],
         list_prefs: [("albums".to_string(), "grid".to_string())].into(),
         support: nori_settings::settings::Supporter { login: "cus_1.k".into(), paid: vec![1_775_822_400, 1_784_548_800], monthly: false, ends: Some(1_787_227_200) },

@@ -477,6 +477,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         when (action) {
             "equalizer" -> nav.equalizer()
             "home-rows" -> nav.homeRows()
+            "columns" -> nav.columns()
+            "columnReset" -> { vm.set("columnReset", "") }
             "system-effects" -> runCatching {
                 context.startActivity(
                     Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)

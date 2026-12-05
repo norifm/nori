@@ -175,6 +175,7 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
     fun pluginBrowser() = go("plugin-browser")
     fun pluginRepos() = go("plugin-repos")
     fun homeRows() = go("home-rows")
+    fun columns() = go("columns")
     /** A section the Library page has a chip for is chosen there; the others are pages of their own. */
     fun librarySection(s: dev.nori.music.ffi.settings.LibrarySection) {
         if (s.onLibraryPage()) { libraryAsked = s; tab("library") } else go("library/${s.name}")
@@ -449,6 +450,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         val lyricsKeepOn = remember { mutableStateOf(false) }
         val config = androidx.compose.ui.platform.LocalConfiguration.current
         val wide = isWide(config.screenWidthDp, config.screenHeightDp)
+        // A window wide enough for the song tables' columns, whatever way it is held.
+        val songTable = config.screenWidthDp >= SONG_TABLE_MIN_DP
         // A phone on its side puts the chrome beside the page; a TV keeps it below, docked (ChromeDock), where a
         // remote finds it and its words read across.
         val tv = (config.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK) == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
@@ -470,6 +473,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalSealTap provides { s, on -> actions.star(s, on) },
             LocalMessages provides actions::tell,
             LocalRules provides rules,
+            LocalSongColumns provides prefs.songColumns,
+            LocalSongTable provides songTable,
             LocalSourceMarks provides settings.sourceMarks.collectAsStateWithLifecycle().value,
             LocalSourceNames provides settings.sourceNames.collectAsStateWithLifecycle().value,
             LocalAsked provides asked,
@@ -620,6 +625,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("plugin-repos") { PluginRepos(plugins) }
                     page("plugins/{id}") { PluginPage(plugins, settings, it.arguments!!.getString("id")!!, LocalNav.current::back) }
                     page("home-rows") { HomeRows(settings) }
+                    page("columns") { Columns(settings) }
                     // The places and smart playlists; a section with a chip is shown on the Library page.
                     page("library/{section}") { LibrarySectionScreen(dev.nori.music.ffi.settings.LibrarySection.valueOf(it.arguments!!.getString("section")!!), actions) }
                     page("autoeq") { AutoEqScreen(settings) }

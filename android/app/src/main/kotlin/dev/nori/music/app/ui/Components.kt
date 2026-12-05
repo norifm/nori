@@ -37,13 +37,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.compositionLocalOf
+import dev.nori.music.ffi.library.ColumnWidth
+import dev.nori.music.ffi.library.PageKind
+import dev.nori.music.ffi.settings.SongColumn
 import dev.nori.music.ffi.settings.SwipeAction
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -462,6 +469,38 @@ internal fun SwipeBackdrop(
 /** A swipe's strip: plain, and once far enough to act; its words and icon the same. Read in the draw phase. */
 internal class SwipeColours(val fill: () -> Color, val armedFill: () -> Color, val ink: () -> Color, val armedInk: () -> Color)
 
+/**
+ * How wide a window must be before a song list is drawn as the desktop's table, in dp: the breakpoint the
+ * web's list uses, where a phone held across is still a list.
+ */
+internal val SONG_TABLE_MIN_DP = 720
+
+/** The columns the song tables show, from Settings. Null outside the app (a preview), where a row keeps the song's own line. */
+internal val LocalSongColumns = compositionLocalOf<List<SongColumn>?> { null }
+
+/** Whether this window is wide enough for the desktop's table ([SONG_TABLE_MIN_DP]). */
+internal val LocalSongTable = compositionLocalOf { false }
+
+/** The page a list is of, which chooses the column left out of it (`columns_for`). */
+private fun pageKind(from: dev.nori.music.ffi.model.PageOrigin?): PageKind = when (from?.kind) {
+    dev.nori.music.ffi.model.OriginKind.ALBUM -> PageKind.Album
+    dev.nori.music.ffi.model.OriginKind.ARTIST, dev.nori.music.ffi.model.OriginKind.ARTIST_TOP -> PageKind.Artist
+    dev.nori.music.ffi.model.OriginKind.PLAYLIST -> PageKind.Playlist
+    dev.nori.music.ffi.model.OriginKind.MIX -> PageKind.Mix(false)
+    dev.nori.music.ffi.model.OriginKind.SMART -> PageKind.Smart
+    dev.nori.music.ffi.model.OriginKind.SEARCH -> PageKind.Search
+    else -> PageKind.Songs
+}
+
+/** The line under a song's title from the chosen columns (`row_details`); the explicit mark leads it as the core's line did. */
+private fun detailLine(song: Song, chosen: List<SongColumn>, page: PageKind): String {
+    val parts = dev.nori.music.ffi.library.rowDetails(chosen, page).mapNotNull { column ->
+        say.songCell(dev.nori.music.ffi.library.cell(song, column)).takeIf { it.isNotEmpty() }
+    }
+    val mark = if (song.explicitStatus == dev.nori.music.ffi.model.ExplicitStatus.EXPLICIT) "🅴 " else ""
+    return mark + parts.joinToString(" · ")
+}
+
 /** One track. Numbered rows (an album) carry no artwork; everywhere else the cover leads. Its seal is [song]'s: a list hands it songs [rememberSealed]. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -469,13 +508,22 @@ fun SongRow(
     song: Song, coverUrl: String?, onClick: () -> Unit, onMenu: () -> Unit, modifier: Modifier = Modifier,
     number: Int? = null, playing: Boolean = false, downloaded: Boolean = false, pageWhole: Boolean = false,
     selected: Boolean = false, onLongClick: (() -> Unit)? = null, swipeRight: RowSwipe? = null, swipeLeft: RowSwipe? = null,
-    /** The second line: the song's own (its explicit mark and artist), or what the page makes of it (an album's, without its own artist). */
-    line: String = song.line,
+    /** The page this list is of: its own column is left out (`columns_for`). */
+    page: PageKind = PageKind.Songs,
+    /** Whether this list may draw as the desktop's table on a window wide enough for one. */
+    table: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val swipe = if (swipeRight != null || swipeLeft != null) remember { SwipeState() } else null
     val place = remember { RowPlace() }
     val head = LocalPinnedHead.current
+    val chosen = LocalSongColumns.current
+    // A numbered list is an album's running order, never a table; a list outside the app keeps the core's line.
+    val inTable = table && LocalSongTable.current && number == null && chosen != null
+    val details = remember(song, page, chosen) { if (chosen == null) song.line else detailLine(song, chosen, page) }
+    // Laid out only for a table: a phone row asks the core for neither.
+    val columns = if (inTable) remember(page, chosen) { dev.nori.music.ffi.library.columnsFor(page, chosen) } else emptyList()
+    val widths = if (inTable) remember(columns) { dev.nori.music.ffi.library.columnShares(columns) } else emptyList()
     Column(modifier.fillMaxWidth().background(if (selected) scheme.secondaryContainer else Color.Transparent).touchedInSight(place, head)) {
       Box(Modifier.fillMaxWidth()) {
         if (swipe != null) SwipeBackdrop(swipe, swipeRight, swipeLeft, Modifier.matchParentSize())
@@ -483,26 +531,31 @@ fun SongRow(
             Modifier.fillMaxWidth()
                 .then(if (swipe != null) Modifier.swipeable(swipe, swipeRight, swipeLeft, if (selected) scheme.secondaryContainer else scheme.background, shown = { place.inSight(head) }) else Modifier)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .padding(start = Space.gutter, end = MENU_INSET, top = 9.dp, bottom = 9.dp),
+                .then(if (inTable) Modifier.heightIn(min = 46.dp) else Modifier)
+                .padding(start = Space.gutter, end = MENU_INSET, top = if (inTable) 5.dp else 9.dp, bottom = if (inTable) 5.dp else 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // The track playing shows a waveform where its number would be - the same cue Apple uses, and
-            // clearer at a glance than the title merely changing colour.
-            if (number != null) Box(Modifier.width(26.dp), Alignment.Center) {
-                if (playing) PlayingBars(scheme.primary, Modifier.size(16.dp))
-                else Text(
-                    if (number > 0) "$number" else "", textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
-                )
-            } else Cover(coverUrl, 44.dp, radius = Radius.cover, mark = song.source)
-            Column(Modifier.weight(1f).padding(start = if (number != null) 14.dp else 12.dp, end = 8.dp)) {
-                // With no second line (an album's own tracks) the cloud leads the title rather than standing alone under it.
-                RemoteLine(
-                    say.title(song.title), song.isExternal && line.isEmpty(), MaterialTheme.typography.bodyLarge,
-                    color = if (playing) scheme.primary else scheme.onSurface,
-                )
-                // Worked out by the core when the song was read (`fmt::song_line`), not per row.
-                if (line.isNotEmpty()) RemoteLine(line, song.isExternal, MaterialTheme.typography.bodySmall)
+            if (inTable) {
+                columns.forEachIndexed { i, column -> SongTableCell(song, column, widths[i], coverUrl, playing, scheme) }
+            } else {
+                // The track playing shows a waveform where its number would be - the same cue Apple uses, and
+                // clearer at a glance than the title merely changing colour.
+                if (number != null) Box(Modifier.width(26.dp), Alignment.Center) {
+                    if (playing) PlayingBars(scheme.primary, Modifier.size(16.dp))
+                    else Text(
+                        if (number > 0) "$number" else "", textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                    )
+                } else Cover(coverUrl, 44.dp, radius = Radius.cover, mark = song.source)
+                Column(Modifier.weight(1f).padding(start = if (number != null) 14.dp else 12.dp, end = 8.dp)) {
+                    // With no second line (an album's own tracks) the cloud leads the title rather than standing alone under it.
+                    RemoteLine(
+                        say.title(song.title), song.isExternal && details.isEmpty(), MaterialTheme.typography.bodyLarge,
+                        color = if (playing) scheme.primary else scheme.onSurface,
+                    )
+                    // The chosen columns, two at most (`row_details`), in this phone's words.
+                    if (details.isNotEmpty()) RemoteLine(details, song.isExternal, MaterialTheme.typography.bodySmall)
+                }
             }
             val tint = scheme.onSurfaceVariant
             // The marks stand to the right, against the ⋯: the seal nearest, the download ring or tick
@@ -512,9 +565,12 @@ fun SongRow(
             // A jam guest's seals would be the host's: none are shown.
             val rules = LocalRules.current
             val sealed = rules.stars && song.starred
-            // As wide as its mark, which grows in and shrinks away by itself; nothing when there is none.
-            Box(Modifier.padding(start = 4.dp), Alignment.Center) { DownloadSlot(song.key, downloaded, tint, pageWhole) }
-            if (sealed) Icon(Kanji.Sealed, say.favourite, Modifier.padding(start = MARK_GAP).size(MARK), LocalLook.current.color(CoverLook.ACCENT))
+            // As wide as its mark, which grows in and shrinks away by itself; nothing when there is none. In a
+            // table it keeps a column of its own whether or not it shows, so the columns above it do not move.
+            val downloadSlot = if (inTable) Modifier.width(TABLE_DOWNLOAD) else Modifier.padding(start = 4.dp)
+            Box(downloadSlot, Alignment.Center) { DownloadSlot(song.key, downloaded, tint, pageWhole) }
+            // The table's Favorite column is the seal, where it was chosen; a phone row keeps it beside the ⋯.
+            if (sealed && !inTable) Icon(Kanji.Sealed, say.favourite, Modifier.padding(start = MARK_GAP).size(MARK), LocalLook.current.color(CoverLook.ACCENT))
             // A song a jam guest asked for says so by the ⋯ until the host decides.
             if (rules.asks && song.id in LocalAsked.current.value) Text(
                 words(R.string.jam_asked_mark), Modifier.padding(start = MARK_GAP),
@@ -523,6 +579,118 @@ fun SongRow(
             IconButton(onMenu, Modifier.size(MENU_BUTTON, 40.dp)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(MENU_GLYPH), tint) }
         }
       }
+    }
+}
+
+/** The fixed width of each class of table column, and the gap after it; a text column takes its share instead. */
+private val TABLE_NUMBER = 30.dp
+private val TABLE_COVER = 40.dp
+private val TABLE_TIME = 52.dp
+private val TABLE_FAVORITE = 22.dp
+private val TABLE_RATING = 44.dp
+private val TABLE_YEAR = 40.dp
+private val TABLE_PLAYS = 44.dp
+private val TABLE_BPM = 44.dp
+private val TABLE_FORMAT = 64.dp
+private val TABLE_DATE = 84.dp
+private val TABLE_GAP = 10.dp
+/** The room a table row's download mark takes, and the ⋯ after it: the heads keep the same room. */
+private val TABLE_DOWNLOAD = MARK + 4.dp
+
+/** Whether a column's words stand at its right, as numbers and dates do. */
+private val TRAILING_COLUMNS = setOf(
+    SongColumn.NUMBER, SongColumn.TIME, SongColumn.YEAR, SongColumn.PLAYS,
+    SongColumn.BPM, SongColumn.RATING, SongColumn.FORMAT, SongColumn.ADDED, SongColumn.LAST_PLAYED,
+)
+private fun trailing(column: SongColumn): Boolean = column in TRAILING_COLUMNS
+
+/** A table column's head: a text column's name, and nothing over the leading art, number or seal. */
+private fun tableHead(column: SongColumn): String = when (column) {
+    SongColumn.COVER, SongColumn.NUMBER, SongColumn.FAVORITE -> ""
+    else -> say.songColumn(column)
+}
+
+/** One cell of the wide window's table, as wide as `column_shares` says. */
+@Composable
+private fun RowScope.SongTableCell(
+    song: Song, column: SongColumn, width: ColumnWidth, coverUrl: String?, playing: Boolean,
+    scheme: androidx.compose.material3.ColorScheme,
+) {
+    val modifier = when (width) {
+        ColumnWidth.Number -> Modifier.width(TABLE_NUMBER)
+        ColumnWidth.Cover -> Modifier.width(TABLE_COVER)
+        ColumnWidth.Time -> Modifier.width(TABLE_TIME)
+        ColumnWidth.Favorite -> Modifier.width(TABLE_FAVORITE)
+        ColumnWidth.Rating -> Modifier.width(TABLE_RATING)
+        ColumnWidth.Year -> Modifier.width(TABLE_YEAR)
+        ColumnWidth.Plays -> Modifier.width(TABLE_PLAYS)
+        ColumnWidth.Bpm -> Modifier.width(TABLE_BPM)
+        ColumnWidth.Format -> Modifier.width(TABLE_FORMAT)
+        ColumnWidth.Date -> Modifier.width(TABLE_DATE)
+        is ColumnWidth.Share -> Modifier.weight(width.v1.toFloat().coerceAtLeast(1f))
+    }
+    Box(
+        modifier.padding(end = TABLE_GAP),
+        contentAlignment = if (trailing(column)) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        when (column) {
+            SongColumn.COVER -> Cover(coverUrl, 36.dp, radius = Radius.cover, mark = song.source)
+            SongColumn.NUMBER -> if (playing) PlayingBars(scheme.primary, Modifier.size(16.dp))
+                else if (song.track > 0u) Text("${song.track}", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1)
+            SongColumn.FAVORITE -> if (LocalRules.current.stars && song.starred) {
+                Icon(Kanji.Sealed, say.favourite, Modifier.size(MARK), LocalLook.current.color(CoverLook.ACCENT))
+            }
+            SongColumn.TITLE -> Text(
+                say.title(song.title), color = if (playing) scheme.primary else scheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            else -> {
+                val text = say.songCell(dev.nori.music.ffi.library.cell(song, column))
+                if (text.isNotEmpty()) Text(
+                    text, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** The wide window's column heads, under the page's title; nothing on a narrow one. */
+@Composable
+fun SongTableHeads(page: PageKind, modifier: Modifier = Modifier) {
+    val chosen = LocalSongColumns.current ?: return
+    if (!LocalSongTable.current) return
+    val columns = remember(page, chosen) { dev.nori.music.ffi.library.columnsFor(page, chosen) }
+    val widths = remember(columns) { dev.nori.music.ffi.library.columnShares(columns) }
+    Row(
+        modifier.fillMaxWidth().padding(start = Space.gutter, end = MENU_INSET, top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        columns.forEachIndexed { i, column ->
+            val box = when (val width = widths[i]) {
+                ColumnWidth.Number -> Modifier.width(TABLE_NUMBER)
+                ColumnWidth.Cover -> Modifier.width(TABLE_COVER)
+                ColumnWidth.Time -> Modifier.width(TABLE_TIME)
+                ColumnWidth.Favorite -> Modifier.width(TABLE_FAVORITE)
+                ColumnWidth.Rating -> Modifier.width(TABLE_RATING)
+                ColumnWidth.Year -> Modifier.width(TABLE_YEAR)
+                ColumnWidth.Plays -> Modifier.width(TABLE_PLAYS)
+                ColumnWidth.Bpm -> Modifier.width(TABLE_BPM)
+                ColumnWidth.Format -> Modifier.width(TABLE_FORMAT)
+                ColumnWidth.Date -> Modifier.width(TABLE_DATE)
+                is ColumnWidth.Share -> Modifier.weight(width.v1.toFloat().coerceAtLeast(1f))
+            }
+            Box(box.padding(end = TABLE_GAP), contentAlignment = if (trailing(column)) Alignment.CenterEnd else Alignment.CenterStart) {
+                val label = tableHead(column)
+                if (label.isNotEmpty()) Text(
+                    label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        // The rows' download mark and ⋯, which take the same room whether or not they show.
+        Spacer(Modifier.width(TABLE_DOWNLOAD))
+        Spacer(Modifier.width(MENU_BUTTON))
     }
 }
 
@@ -683,12 +851,6 @@ fun LazyListScope.songRows(
      */
     rows: List<UInt>? = null,
     /**
-     * Each listed row's second line where the page words them itself: an album's, which leaves the album's
-     * own artist off its tracks (the core's `DiscGroup.lines`), by the row's place in [rows]. Otherwise each
-     * song's own.
-     */
-    lines: List<String>? = null,
-    /**
      * Rows keyed by song alone (each once in the list) that fade and slide when the list changes under
      * them - a favourite unstarred, a mix drawn again - instead of the rows below jumping up in one frame.
      */
@@ -709,10 +871,17 @@ fun LazyListScope.songRows(
     pageWhole: Boolean = false,
     /** What the row at a place in [songs] offers to change, shown in its menu: a playlist's own rows. */
     edits: ((Int) -> dev.nori.music.app.vm.RowEdits?)? = null,
+    /** Whether this list draws as the desktop's table on a window wide enough for one. */
+    table: Boolean = false,
+    /** The page this list is of, which leaves its own column out; read from [from] when null. */
+    page: PageKind? = null,
 ) {
     val (onRight, onLeft) = actions.swipes
     val (playingKey, downloaded, selected, menu, rowMenu) = list
     val count = rows?.size ?: songs.size
+    val ofPage = page ?: pageKind(from)
+    // One column's head above the rows on a wide window, never over an album's running order.
+    if (table && !numbered) item(key = keyPrefix + "columns", contentType = "columns") { SongTableHeads(ofPage) }
     items(
         count,
         key = { k ->
@@ -739,7 +908,7 @@ fun LazyListScope.songRows(
             number = if (numbered) s.track.toInt() else null, playing = key == playingKey, downloaded = key in downloaded,
             selected = key in selected, onLongClick = opened,
             swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
-            line = lines?.getOrNull(k) ?: s.line, pageWhole = pageWhole,
+            pageWhole = pageWhole, page = ofPage, table = table,
         )
     }
 }

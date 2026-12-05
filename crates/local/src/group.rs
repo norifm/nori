@@ -204,6 +204,7 @@ fn song(e: &Entry, album_id: &str, album: &str, artists: Vec<ArtistRef>, cover: 
         title,
         album: album.to_string(),
         artist: t.artists.join(", "),
+        album_artist: t.album_artist.clone(),
         album_id: Some(album_id.to_string()),
         artist_id: artists.first().map(|a| a.id.clone()),
         cover_art: cover,
@@ -314,6 +315,7 @@ mod tests {
         assert_eq!(s.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Ann", "Bo"]);
         assert_eq!(s.artist_id.as_deref(), Some(s.artists[0].id.as_str()));
         assert_eq!(group(&[entry(7, "/m/a/x.flac", "Y", &["ann"], Some("A"), None, 4)], &[], &|_| None).songs[0].artist_id, s.artist_id, "an artist is its name, case aside");
+        assert_eq!(group(&[entry(8, "/m/b/y.flac", "Y", &["Ann"], Some("B"), Some("The Band"), 1)], &[], &|_| None).songs[0].album_artist.as_deref(), Some("The Band"), "a song keeps its album's artist");
     }
 
     #[test]

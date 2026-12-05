@@ -806,6 +806,102 @@ fn mouse() {
     assert!(matches!(a.cmds.last(), Some(Cmd::Play { start: 4, .. })), "{:?}", a.cmds);
 }
 
+/// The song table draws the columns the settings chose, and leaves the others out.
+#[test]
+fn song_tables_draw_the_chosen_columns() {
+    use nori_core::settings::SongColumn;
+    let rich = Song {
+        title: "Nightfall".into(),
+        artist: "Ann".into(),
+        album: "First".into(),
+        album_artist: Some("The Band".into()),
+        year: 1997,
+        genre: Some("Jazz".into()),
+        duration: 245,
+        track: 3,
+        play_count: 12,
+        suffix: "flac".into(),
+        bit_rate: 1411,
+        sampling_rate: 44_100,
+        user_rating: 4,
+        created: Some("2025-01-02T03:04:05Z".into()),
+        played: Some("2025-02-03T04:05:06Z".into()),
+        bpm: 93,
+        starred: true,
+        ..Song::default()
+    };
+    let mut a = app_over(StoredPrefs { song_columns: vec![SongColumn::Title, SongColumn::Artist, SongColumn::Year, SongColumn::Bpm], ..StoredPrefs::default() });
+    a.go(View::Songs);
+    a.handle(Msg::Data(songs_req(), Ok(Data::Songs(vec![rich], true))));
+    let s = draw(&mut a, 120, 30);
+    dump("song-columns", &s);
+    let row = |s: &str| s.lines().find(|l| l.contains("Nightfall")).expect("the song's row").to_string();
+    let line = row(&s);
+    for want in ["Nightfall", "Ann", "1997", "93"] {
+        assert!(line.contains(want), "{want} missing: {line}");
+    }
+    assert!(!line.contains("Jazz") && !line.contains("FLAC"), "columns not chosen: {line}");
+    // A changed set is what the table draws instead.
+    a.prefs.song_columns = vec![SongColumn::Title, SongColumn::Genre, SongColumn::Format];
+    let s = draw(&mut a, 120, 30);
+    let line = row(&s);
+    assert!(line.contains("Jazz") && line.contains("FLAC 1411"), "{line}");
+    assert!(!line.contains("1997") && !line.contains("Ann"), "{line}");
+}
+
+/// The Columns page opens from Appearance: the columns shown in their order, then the ones not shown,
+/// and the way back to the defaults.
+#[test]
+fn the_columns_page_lists_and_edits_the_song_tables_columns() {
+    use nori_core::settings::SongColumn;
+    let mut a = app_over(StoredPrefs { song_columns: vec![SongColumn::Cover, SongColumn::Title, SongColumn::Artist], ..StoredPrefs::default() });
+    a.go(View::Settings);
+    a.settings.enter(crate::settings_view::PluginPage::Columns, &a.prefs.clone());
+    let s = draw(&mut a, 100, 40);
+    dump("settings-columns", &s);
+    for word in ["Columns", "Title", "Artist", "Use the default columns"] {
+        assert!(s.contains(word), "{word} missing:\n{s}");
+    }
+    assert!(s.to_uppercase().contains("NOT SHOWN"), "the hidden columns have their group:\n{s}");
+    assert!(s.contains("Album") && s.contains("Genre"), "a column not shown is listed:\n{s}");
+}
+
+/// A song table narrower than its columns keeps those on the left and drops the rest.
+#[test]
+fn a_narrow_song_table_drops_columns_from_the_right() {
+    use nori_core::settings::SongColumn::*;
+    let rich = Song {
+        title: "Moon".into(),
+        artist: "Ann".into(),
+        album: "First".into(),
+        album_artist: Some("The Band".into()),
+        year: 1997,
+        genre: Some("Jazz".into()),
+        duration: 245,
+        play_count: 12,
+        suffix: "flac".into(),
+        bit_rate: 1411,
+        created: Some("2025-01-02T03:04:05Z".into()),
+        played: Some("2025-02-03T04:05:06Z".into()),
+        bpm: 93,
+        starred: true,
+        ..Song::default()
+    };
+    let chosen = vec![Title, Artist, Album, AlbumArtist, Genre, Year, Plays, Bpm, Format, Added, LastPlayed, Favorite];
+    let mut a = app_over(StoredPrefs { song_columns: chosen, ..StoredPrefs::default() });
+    a.go(View::Songs);
+    a.handle(Msg::Data(songs_req(), Ok(Data::Songs(vec![rich], true))));
+    let s = draw(&mut a, 40, 30);
+    dump("song-columns-narrow", &s);
+    let line = s.lines().find(|l| l.contains("Moon")).expect("the song's row");
+    for want in ["Moon", "Ann", "First", "Jazz", "1997"] {
+        assert!(line.contains(want), "{want} missing: {line}");
+    }
+    for gone in ["2025-01-02", "2025-02-03", "FLAC", "Fav", "93"] {
+        assert!(!line.contains(gone), "{gone} kept past the width: {line}");
+    }
+}
+
 /// The look's seasons, as the phone's tiles: each its kanji in its season's accent, then its name, the one
 /// worn ticked. No dots.
 #[test]

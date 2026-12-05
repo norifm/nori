@@ -14,7 +14,7 @@ use crate::ItemKind;
 /// The `items` table and the indexes the library's queries use.
 pub(crate) const TABLE: &str = "
 CREATE TABLE IF NOT EXISTS items(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL,
-  title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
+  title TEXT, album TEXT, artist TEXT, album_artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
   year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
   path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, name TEXT, song_count INTEGER,
@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS items_album_key ON items(server, album_key) WHERE kin
 /// row from before 1.3, until its file is found).
 pub(crate) const DOWNLOADS: &str = "
 CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
-  title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
+  title TEXT, album TEXT, artist TEXT, album_artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
   year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
   path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT,
@@ -72,7 +72,7 @@ macro_rules! item_cols {
 item_cols! {
     /// A song's columns, in [`song`]'s order; the query names the table `i`. The last is the source whose
     /// rows it is in: NULL for the connection's own ([`crate::IN_PROFILE`]).
-    SONG / LOAD_SONG = "i.id, i.title, i.album, i.artist, i.album_id, i.artist_id, i.cover_art, i.duration, i.track, i.disc_number, i.year, i.genre, i.suffix, i.content_type, i.bit_rate, i.size, i.sampling_rate, i.bit_depth, i.user_rating, i.starred, i.is_external, i.replay_gain, i.artists, i.created, i.play_count, i.played, i.path, i.explicit_status, i.channel_count, i.music_brainz_id, i.bpm, i.comment, i.grouping, i.moods, nullif(i.server, sid())";
+    SONG / LOAD_SONG = "i.id, i.title, i.album, i.artist, i.album_id, i.artist_id, i.cover_art, i.duration, i.track, i.disc_number, i.year, i.genre, i.suffix, i.content_type, i.bit_rate, i.size, i.sampling_rate, i.bit_depth, i.user_rating, i.starred, i.is_external, i.replay_gain, i.artists, i.created, i.play_count, i.played, i.path, i.explicit_status, i.channel_count, i.music_brainz_id, i.bpm, i.comment, i.grouping, i.album_artist, i.moods, nullif(i.server, sid())";
     /// An album's columns, in [`album`]'s order, its source last as in [`SONG`].
     ALBUM / LOAD_ALBUM = "i.id, i.name, i.artist, i.artist_id, i.cover_art, i.song_count, i.duration, i.year, i.genre, i.starred, i.is_external, i.release_types, i.is_compilation, i.user_rating, i.play_count, i.created, i.explicit_status, i.music_brainz_id, i.grouping, i.moods, nullif(i.server, sid())";
     /// An artist's columns, in [`artist`]'s order, its source last as in [`SONG`].
@@ -119,12 +119,13 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
         bpm: number(r, g(30))?,
         comment: r.get(g(31))?,
         grouping: r.get(g(32))?,
-        moods: r.get_ref(g(33))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        album_artist: r.get(g(33))?,
+        moods: r.get_ref(g(34))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         source: None,
         line: String::new(),
     }
     .dressed();
-    Ok(in_source(song, r.get_ref(g(34))?.as_str_or_null()?))
+    Ok(in_source(song, r.get_ref(g(35))?.as_str_or_null()?))
 }
 
 /// The album whose [`ALBUM`] columns start at `at`.
@@ -360,7 +361,7 @@ impl Item for Song {
     const COLUMNS: &'static [&'static str] = &[
         "title", "album", "artist", "album_id", "artist_id", "cover_art", "duration", "track", "disc_number", "year", "genre", "suffix", "content_type", "bit_rate", "size",
         "sampling_rate", "bit_depth", "user_rating", "starred", "is_external", "replay_gain", "artists", "created", "play_count", "played", "path", "explicit_status",
-        "channel_count", "music_brainz_id", "bpm", "comment", "grouping", "moods",
+        "channel_count", "music_brainz_id", "bpm", "comment", "grouping", "moods", "album_artist",
     ];
     const SORTED: &'static [&'static str] = &["title", "album", "artist"];
     const SORTED_IDX: &'static [usize] = &[0, 1, 2];
@@ -419,7 +420,8 @@ impl Item for Song {
         out[30] = opt_ref(&self.comment);
         out[31] = opt_ref(&self.grouping);
         out[32] = join_into(&self.moods, &mut scratch.moods);
-        33
+        out[33] = opt_ref(&self.album_artist);
+        34
     }
 }
 

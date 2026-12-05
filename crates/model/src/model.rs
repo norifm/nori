@@ -143,6 +143,10 @@ pub struct Song {
     pub title: String,
     pub album: String,
     pub artist: String,
+    /// The album's artist when it differs from the song's (OpenSubsonic `displayAlbumArtist`, ID3 TPE2 / Vorbis ALBUMARTIST).
+    #[serde(alias = "displayAlbumArtist", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub album_artist: Option<String>,
     #[serde(deserialize_with = "opt_id")]
     pub album_id: Option<String>,
     #[serde(deserialize_with = "opt_id")]

@@ -45,6 +45,7 @@ import dev.nori.music.ffi.settings.LyricsOrigin
 import dev.nori.music.ffi.settings.BandChannel
 import dev.nori.music.ffi.model.EqKind
 import dev.nori.music.ffi.settings.HomeRow
+import dev.nori.music.ffi.settings.SongColumn
 import dev.nori.music.ffi.settings.ServerKind
 import dev.nori.music.text.Fmt
 
@@ -220,6 +221,8 @@ class Say(private val r: Resources) {
         is dev.nori.music.ffi.library.QueueBy.App -> r.getString(R.string.continue_from_app, by.name)
     }
     val homeRowsTitle: String = r.getString(R.string.settings_home_rows)
+    val columnsTitle: String = r.getString(R.string.settings_columns)
+    val useDefaultColumns: String = r.getString(R.string.settings_use_default_columns)
     val recentlyAdded: String = r.getString(R.string.library_recently_added)
     val showAll: String = r.getString(R.string.show_all)
     private val untitled: String = r.getString(R.string.untitled)
@@ -1264,6 +1267,46 @@ class Say(private val r: Resources) {
 
     /** A home shelf's title: read once per locale, so a shelf composed again allocates nothing. */
     fun homeRow(row: HomeRow): String = homeRows[row.ordinal]
+
+    private val songColumns: Array<String> = SongColumn.entries.map { column ->
+        when (column) {
+            SongColumn.NUMBER -> r.getString(R.string.settings_song_column_number)
+            SongColumn.COVER -> r.getString(R.string.settings_song_column_cover)
+            SongColumn.TITLE -> r.getString(R.string.settings_song_column_title)
+            SongColumn.ARTIST -> r.getString(R.string.settings_song_column_artist)
+            SongColumn.ALBUM -> r.getString(R.string.settings_song_column_album)
+            SongColumn.ALBUM_ARTIST -> r.getString(R.string.settings_song_column_album_artist)
+            SongColumn.YEAR -> r.getString(R.string.settings_song_column_year)
+            SongColumn.GENRE -> r.getString(R.string.settings_song_column_genre)
+            SongColumn.TIME -> r.getString(R.string.settings_song_column_time)
+            SongColumn.PLAYS -> r.getString(R.string.settings_song_column_plays)
+            SongColumn.RATING -> r.getString(R.string.settings_song_column_rating)
+            SongColumn.FORMAT -> r.getString(R.string.settings_song_column_format)
+            SongColumn.ADDED -> r.getString(R.string.settings_song_column_added)
+            SongColumn.LAST_PLAYED -> r.getString(R.string.settings_song_column_last_played)
+            SongColumn.BPM -> r.getString(R.string.settings_song_column_bpm)
+            SongColumn.FAVORITE -> r.getString(R.string.settings_song_column_favorite)
+        }
+    }.toTypedArray()
+
+    /** A song table column's name: read once per locale. */
+    fun songColumn(column: SongColumn): String = songColumns[column.ordinal]
+
+    /** A column's cell for [song] as its row writes it: the core's data, in this phone's words and numbers. */
+    fun songCell(cell: dev.nori.music.ffi.library.SongCell): String = when (cell) {
+        is dev.nori.music.ffi.library.SongCell.Text -> cell.v1
+        is dev.nori.music.ffi.library.SongCell.Seconds -> Fmt.duration(cell.v1.toLong())
+        is dev.nori.music.ffi.library.SongCell.Count -> cell.v1.toString()
+        // The server's date: its day is what a list shows, as the details sheet does.
+        is dev.nori.music.ffi.library.SongCell.Date -> cell.v1.take(10)
+        is dev.nori.music.ffi.library.SongCell.Rating -> "${cell.v1}/5"
+        is dev.nori.music.ffi.library.SongCell.Format -> listOfNotNull(
+            cell.codec.uppercase().takeIf { it.isNotEmpty() },
+            cell.kbps.takeIf { it > 0u }?.toString(),
+        ).joinToString(" ")
+        is dev.nori.music.ffi.library.SongCell.Flag -> if (cell.v1) "✓" else ""
+        dev.nori.music.ffi.library.SongCell.Missing -> ""
+    }
 
     private val bandKinds: Array<String> = arrayOf(
         R.string.band_peak, R.string.band_low_shelf, R.string.band_high_shelf, R.string.band_low_pass, R.string.band_high_pass,

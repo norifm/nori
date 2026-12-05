@@ -982,6 +982,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         p.copy(homeRows = dev.nori.music.ffi.settings.homeRowsMoved(p.homeRows, from.toUInt(), to.toUInt()))
     }
 
+    /** Moves one song table column left or right (the core's `song_columns_moved`). */
+    fun moveColumn(from: Int, to: Int) = update { p ->
+        p.copy(songColumns = dev.nori.music.ffi.settings.songColumnsMoved(p.songColumns, from.toUInt(), to.toUInt()))
+    }
+
     /**
      * A report of a problem (core `Report`) under [header], written to a file of its own - a day of log is a
      * megabyte or two, more than a share's text or the clipboard carries - and handed to [share] as the

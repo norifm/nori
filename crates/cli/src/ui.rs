@@ -9,7 +9,10 @@ use std::time::Instant;
 
 use nori_core::client::Starrable;
 use crate::app::Seals;
+use nori_core::columns::{self, ColumnWidth};
+use nori_core::menus::PageKind;
 use nori_core::search::SearchShown;
+use nori_core::settings::SongColumn;
 use nori_core::sketch::{Art as Pictured, Reading, Sketch};
 use nori_core::{Keyed, Song};
 use nori_engine::State;
@@ -29,7 +32,7 @@ use crate::art::{Art, Theme};
 use crate::lyrics::Words;
 use crate::keys::{Scope, BINDINGS};
 use crate::settings_view::{self, EqRow, Line as SLine, SettingsView};
-use crate::text::clock;
+use crate::text::{clock, SEAL};
 
 /// `s` cut to `w` columns, with an ellipsis if cut.
 pub fn fit(s: &str, w: usize) -> Cow<'_, str> {
@@ -171,40 +174,100 @@ fn heading(f: &mut Frame, area: Rect, title: &str, caption: &str, t: &Theme) -> 
 
 // ---- songs as a table ----
 
-/// Song table column widths in `w`: number, title, artist, album, time. Album only if asked and room;
-/// artist dropped first.
-fn columns(w: usize, album: bool) -> [usize; 5] {
-    let num = 4;
-    let time = 6;
-    let rest = w.saturating_sub(num + time);
-    if album && rest >= 66 {
-        let title = rest * 44 / 100;
-        let artist = rest * 28 / 100;
-        [num, title, artist, rest - title - artist, time]
-    } else if rest >= 34 {
-        let title = rest * 60 / 100;
-        [num, title, rest - title, 0, time]
-    } else {
-        [num, rest, 0, 0, time]
+/// The columns a song table shows on `page`: the chosen set, with the page's own column left out.
+fn table_columns(prefs: &nori_core::settings::StoredPrefs, page: PageKind) -> Vec<SongColumn> {
+    columns::columns_for(page, prefs.song_columns.clone())
+}
+
+/// Whether `column` takes part of the width the fixed columns leave.
+fn is_text_column(column: SongColumn) -> bool {
+    matches!(column, SongColumn::Title | SongColumn::Artist | SongColumn::Album | SongColumn::AlbumArtist | SongColumn::Genre)
+}
+
+/// A fixed column's width in cells. A terminal row has no cover, so its leading slot shows its number.
+fn fixed_width(column: SongColumn) -> usize {
+    match column {
+        SongColumn::Number | SongColumn::Cover => 4,
+        SongColumn::Time => 6,
+        SongColumn::Favorite => 3,
+        SongColumn::Rating => 6,
+        SongColumn::Year => 5,
+        SongColumn::Plays => 6,
+        SongColumn::Bpm => 5,
+        SongColumn::Format => 9,
+        SongColumn::Added | SongColumn::LastPlayed => 11,
+        SongColumn::Title | SongColumn::Artist | SongColumn::Album | SongColumn::AlbumArtist | SongColumn::Genre => 0,
     }
 }
 
-fn table_head(f: &mut Frame, area: Rect, t: &Theme, album: bool) -> Rect {
+/// How narrow a column may be before it is dropped.
+fn min_width(column: SongColumn) -> usize {
+    if is_text_column(column) { 4 } else { fixed_width(column) }
+}
+
+/// Whether a column's words sit at its right edge.
+fn rightward(column: SongColumn) -> bool {
+    matches!(column, SongColumn::Number | SongColumn::Year | SongColumn::Plays | SongColumn::Bpm | SongColumn::Time | SongColumn::Rating)
+}
+
+/// `columns` laid out in `w` cells: the fixed ones as they are and the text ones sharing the rest by their
+/// weights. The last text column takes what rounding left.
+fn allocate(columns: &[SongColumn], w: usize) -> Vec<(SongColumn, usize)> {
+    let shares = columns::column_shares(columns.to_vec());
+    let fixed: usize = columns.iter().filter(|c| !is_text_column(**c)).map(|c| fixed_width(*c)).sum();
+    let free = w.saturating_sub(fixed);
+    let last_text = columns.iter().rposition(|c| is_text_column(*c));
+    let mut given = 0;
+    columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if !is_text_column(*c) {
+                return (*c, fixed_width(*c));
+            }
+            let pct = match shares[i] {
+                ColumnWidth::Share(pct) => pct as usize,
+                _ => 0,
+            };
+            let width = if Some(i) == last_text { free.saturating_sub(given) } else { free * pct / 100 };
+            given += width;
+            (*c, width)
+        })
+        .collect()
+}
+
+/// The columns of a song table `w` wide, in their order, dropping those on the right that no longer fit.
+fn song_widths(columns: &[SongColumn], w: usize) -> Vec<(SongColumn, usize)> {
+    for n in (0..=columns.len()).rev() {
+        let widths = allocate(&columns[..n], w);
+        if widths.iter().all(|(c, width)| *width >= min_width(*c)) && widths.iter().map(|(_, width)| *width).sum::<usize>() <= w {
+            return widths;
+        }
+    }
+    Vec::new()
+}
+
+/// `s` cut to `w` columns and padded on the left, so its end sits at the right edge.
+fn pad_start(s: &str, w: usize) -> String {
+    let cut = fit(s, w);
+    let mut out = " ".repeat(w.saturating_sub(cut.width()));
+    out.push_str(&cut);
+    out
+}
+
+fn table_head(f: &mut Frame, area: Rect, t: &Theme, chosen: &[SongColumn]) -> Rect {
     if area.height < 3 {
         return area;
     }
-    let c = columns(area.width as usize, album);
-    let mut s = String::new();
-    s.push_str(&pad(" #", c[0]));
-    s.push_str(&pad(tr("Title"), c[1]));
-    if c[2] > 0 {
-        s.push_str(&pad(tr("Artist"), c[2]));
+    let mut spans = Vec::new();
+    for (column, width) in song_widths(chosen, area.width as usize) {
+        if width == 0 {
+            continue;
+        }
+        let head = crate::text::song_column_head(column);
+        spans.push(Span::styled(if rightward(column) { pad_start(head, width) } else { pad(head, width) }, t.dim()));
     }
-    if c[3] > 0 {
-        s.push_str(&pad(tr("Album"), c[3]));
-    }
-    s.push_str(&format!("{:>w$}", format!("{} ", tr("Time")), w = c[4]));
-    put(f, Paragraph::new(Span::styled(s, t.dim())), row_of(area, 0));
+    put(f, Paragraph::new(Line::from(spans)), row_of(area, 0));
     below(area, 1)
 }
 
@@ -243,10 +306,14 @@ impl<'a> Marks<'a> {
         Marks { stars, hearts: rules.stars, asked: devices.asked(), tags }
     }
 
+    fn favorite(&self, s: &Song) -> bool {
+        self.hearts && self.stars.starred(Starrable::Song, &s.key(), s.starred)
+    }
+
     fn mark(&self, s: &Song) -> (&'static str, bool) {
         if self.asked.contains(s.id.as_str()) {
             (crate::text::asked(), false)
-        } else if self.hearts && self.stars.starred(Starrable::Song, &s.key(), s.starred) {
+        } else if self.favorite(s) {
             (SEAL, true)
         } else if s.is_provider() {
             (crate::text::remote(), false)
@@ -256,35 +323,52 @@ impl<'a> Marks<'a> {
     }
 }
 
-/// The seal: a liked song's mark in rows.
-const SEAL: &str = "好";
-
 /// Each season's mark, in `Season` order.
 const KANJI: [&str; 4] = ["春", "夏", "秋", "冬"];
 
-/// A song table row; `number` 0 shows none, `playing` shows a marker instead; its mark as `marks` say.
-fn song_line(s: &Song, marks: &Marks, number: usize, w: usize, t: &Theme, playing: bool, album: bool) -> Line<'static> {
-    let c = columns(w, album);
-    let num = if playing {
-        Span::styled(pad("  ▶", c[0]), t.current())
-    } else if number == 0 {
-        Span::raw(pad("", c[0]))
-    } else {
-        Span::styled(pad(&format!("{number:>3}"), c[0]), t.dim())
-    };
-    let (mark, sealed) = marks.mark(s);
+/// A song table row: the chosen `chosen` columns, as far as `w` allows; `number` 0 shows none, `playing`
+/// shows a marker instead; its mark as `marks` say.
+fn song_line(s: &Song, marks: &Marks, number: usize, w: usize, t: &Theme, playing: bool, chosen: &[SongColumn]) -> Line<'static> {
+    let widths = song_widths(chosen, w);
+    // The favorite column draws the seal itself, so the title keeps only the other marks.
+    let has_favorite = widths.iter().any(|(c, width)| *c == SongColumn::Favorite && *width > 0);
+    let favorite = marks.favorite(s);
+    let (mark, sealed) = if has_favorite && favorite { ("", false) } else { marks.mark(s) };
     let title_style = if playing { t.current() } else { Style::default().fg(t.ink) };
-    let tw = c[1].saturating_sub(mark.width() + 2);
-    let mut spans = vec![num, Span::styled(pad(&marks.tags.named(&s.title, &s.source), tw), title_style), Span::styled(pad(mark, mark.width() + 2), if sealed { Style::default().fg(t.accent) } else { t.dim() })];
-    if c[2] > 0 {
-        spans.push(Span::styled(pad(&s.artist, c[2].saturating_sub(2)), t.dim()));
-        spans.push(Span::raw("  "));
+    let mut spans = Vec::new();
+    for (column, width) in widths {
+        if width == 0 {
+            continue;
+        }
+        match column {
+            // The leading slot: a number, or the marker on the song playing.
+            SongColumn::Number | SongColumn::Cover => {
+                let num = if playing {
+                    Span::styled(pad("  ▶", width), t.current())
+                } else if number == 0 {
+                    Span::raw(pad("", width))
+                } else {
+                    Span::styled(pad(&format!("{number:>3}"), width), t.dim())
+                };
+                spans.push(num);
+            }
+            SongColumn::Title => {
+                let reserved = if width > mark.width() + 2 { mark.width() + 2 } else { 0 };
+                let tw = width.saturating_sub(reserved);
+                spans.push(Span::styled(pad(&marks.tags.named(&s.title, &s.source), tw), title_style));
+                if reserved > 0 {
+                    spans.push(Span::styled(pad(mark, reserved), if sealed { Style::default().fg(t.accent) } else { t.dim() }));
+                }
+            }
+            SongColumn::Favorite => {
+                spans.push(Span::styled(pad(if favorite { SEAL } else { "" }, width), if favorite { Style::default().fg(t.accent) } else { t.dim() }));
+            }
+            _ => {
+                let words = crate::text::song_cell(&columns::cell(s, column));
+                spans.push(Span::styled(if rightward(column) { pad_start(&words, width) } else { pad(&words, width) }, t.dim()));
+            }
+        }
     }
-    if c[3] > 0 {
-        spans.push(Span::styled(pad(&s.album, c[3].saturating_sub(2)), t.dim()));
-        spans.push(Span::raw("  "));
-    }
-    spans.push(Span::styled(format!("{:>w$} ", clock(s.duration as i64 * 1000), w = c[4] - 1), t.dim()));
     Line::from(spans)
 }
 
@@ -695,6 +779,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     let tags = Tags::of(prefs, &settings.own.kinds);
     let stars = rules.stars;
     let marks = Marks::of(seals, rules, devices, tags);
+    let chosen = table_columns(prefs, PageKind::Songs);
     let reading = match view {
         View::Albums => Reading::Albums,
         View::Artists => Reading::Artists,
@@ -755,7 +840,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         LibLine::Entry(k) => match view {
             View::Songs => {
                 let v = l.songs.ready().map_or(&[][..], Vec::as_slice);
-                song_line(&v[k], &marks, k + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[k], p)), true)
+                song_line(&v[k], &marks, k + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[k], p)), &chosen)
             }
             View::Albums if l.album_sort == AlbumSort::ArtistRows => {
                 // Under its artist: the album and its year.
@@ -797,6 +882,7 @@ fn history(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let App { library: l, hits, seals, rules, devices, prefs, settings, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
     let marks = Marks::of(seals, rules, devices, tags);
+    let chosen = table_columns(prefs, PageKind::Songs);
     let body = heading(f, area, View::History.name(), "", t);
     let words = [(Span::styled(crate::text::listening_stats(), Style::default().fg(t.ink)), Button::Stats), (Span::styled(crate::text::clear_history(), t.dim()), Button::ClearHistory)];
     let w: u16 = words.iter().map(|(s, _)| s.width() as u16 + 3).sum::<u16>() - 3;
@@ -804,7 +890,7 @@ fn history(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     match &l.history {
         Load::Ready(v) if v.is_empty() => empty(f, body, t, tr("Nothing played yet")),
         Load::Ready(v) => {
-            let row = |i: usize, w: usize| song_line(&v[i].song, &marks, 0, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[i].song, p)), true);
+            let row = |i: usize, w: usize| song_line(&v[i].song, &marks, 0, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[i].song, p)), &chosen);
             list(f, body, &mut l.history_sel, v.len(), ListRef::History, hits, t, focused, &row);
         }
         Load::Failed(e) => failed(f, body, t, e),
@@ -962,13 +1048,14 @@ fn favorites(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
     let App { library: l, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
     let marks = Marks::of(seals, rules, devices, tags);
+    let chosen = table_columns(prefs, PageKind::Songs);
     let caption = l.favorites.ready().map_or(String::new(), |v| crate::text::count(v.len() as u64, "song", "songs"));
     let body = heading(f, area, View::Favorites.name(), &caption, t);
     match &l.favorites {
         Load::Ready(v) if v.is_empty() => empty(f, body, t, tr("No favorites yet · f marks one")),
         Load::Ready(v) => {
-            let body = table_head(f, body, t, true);
-            let row = |i: usize, w: usize| song_line(&v[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[i], p)), true);
+            let body = table_head(f, body, t, &chosen);
+            let row = |i: usize, w: usize| song_line(&v[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&v[i], p)), &chosen);
             list(f, body, &mut l.favorites_sel, v.len(), ListRef::Favorites, hits, t, focused, &row);
         }
         Load::Failed(e) => failed(f, body, t, e),
@@ -1021,6 +1108,7 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let tags = Tags::of(prefs, &settings.own.kinds);
     let stars = rules.stars;
     let marks = Marks::of(seals, rules, devices, tags);
+    let chosen = table_columns(prefs, PageKind::Search);
     let lit = focused && !s.editing;
     let mut sel = s.sel;
     let rows = s.rows();
@@ -1036,7 +1124,7 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         };
         match &rows[i] {
             SearchRow::Title(title, n) => spread(vec![Span::styled(crate::text::search_title(*title).to_string(), bold().fg(t.ink))], Span::styled(format!("{n} "), t.dim()), w),
-            SearchRow::Song(song) => song_line(song, &marks, 0, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(*song, p)), true),
+            SearchRow::Song(song) => song_line(song, &marks, 0, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(*song, p)), &chosen),
             SearchRow::Album(a) => entry(Item::Album((*a).clone())),
             SearchRow::Artist(a) => entry(Item::Artist((*a).clone())),
             SearchRow::Playlist(p) => entry(Item::Playlist((*p).clone())),
@@ -1115,6 +1203,14 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let tags = Tags::of(prefs, &settings.own.kinds);
     let marks = Marks::of(seals, rules, devices, tags);
     let Some(p) = pages.last_mut() else { return };
+    let page_kind = match p {
+        Page::Album { .. } | Page::DownloadedAlbum { .. } => PageKind::Album,
+        Page::Artist { .. } => PageKind::Artist,
+        Page::Playlist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist,
+        Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
+        Page::Row { .. } => PageKind::Songs,
+    };
+    let chosen = table_columns(prefs, page_kind);
     let reading = match p {
         Page::Album { .. } | Page::DownloadedAlbum { .. } => Reading::Album,
         Page::Artist { .. } => Reading::Artist,
@@ -1182,7 +1278,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             let songs = &d.songs;
             list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| {
                 let n = if multi { songs[i].disc_number as usize * 100 + songs[i].track as usize } else { songs[i].track as usize };
-                song_line(&songs[i], &marks, if n > 0 { n } else { i + 1 }, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), false)
+                song_line(&songs[i], &marks, if n > 0 { n } else { i + 1 }, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), &chosen)
             });
         }
         Page::Playlist { detail: Load::Ready(d), sel, filter, .. } => {
@@ -1198,12 +1294,12 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             }
             list(f, body, sel, kept.len(), ListRef::Page, hits, t, focused, &|i, w| {
                 let s = &songs[kept[i]];
-                song_line(s, &marks, kept[i] + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(s, p)), true)
+                song_line(s, &marks, kept[i] + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(s, p)), &chosen)
             });
         }
         Page::Artist { detail: Load::Ready(d), sel, .. } if d.albums.is_empty() && !d.songs.is_empty() => {
             let songs = &d.songs;
-            list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), true));
+            list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), &chosen));
         }
         Page::Artist { detail: Load::Ready(d), about, sel, .. } => {
             let lines = crate::app::artist_lines(d, about.as_deref());
@@ -1220,11 +1316,11 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             });
         }
         Page::Genre { songs: Load::Ready(songs), sel, .. } | Page::Decade { songs: Load::Ready(songs), sel, .. } => {
-            list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), true));
+            list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), &chosen));
         }
         Page::Mix { detail: Load::Ready(m), sel, .. } => {
             let songs = &m.songs;
-            list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), true));
+            list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), &chosen));
         }
         Page::Row { items, sel, .. } => {
             list(f, body, sel, items.len(), ListRef::Page, hits, t, focused, &|i, w| item_line(&items[i], w, t, starred(&items[i], seals, stars), is_playing(&items[i], playing.as_ref()), tags));

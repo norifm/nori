@@ -36,6 +36,20 @@ fun HomeRows(settings: SettingsViewModel) {
     )
 }
 
+/** Which columns the song tables show, and in what order (Settings, Appearance). */
+@Composable
+fun Columns(settings: SettingsViewModel) {
+    val prefs by settings.prefs.collectAsStateWithLifecycle()
+    // Title cannot be hidden; the core puts it back where it sits among the others.
+    RowEditor(
+        say.columnsTitle, prefs.songColumns, remember(prefs.songColumns) { dev.nori.music.ffi.settings.songColumnsHidden(prefs.songColumns) },
+        key = { it.name }, label = say::songColumn,
+        onToggle = { column, on -> settings.update { p -> p.copy(songColumns = dev.nori.music.ffi.settings.songColumnsToggled(p.songColumns, column, on)) } },
+        onMove = settings::moveColumn,
+        onReset = { settings.set("columnReset", "") },
+    )
+}
+
 /**
  * A page's rows to show, hide and order: [shown] in their order, each with its switch, then the [hidden]
  * ones. A row is picked up by holding it anywhere, not by a handle at its edge - there is nothing else
@@ -45,7 +59,7 @@ fun HomeRows(settings: SettingsViewModel) {
 @Composable
 private fun <T> RowEditor(
     title: String, shown: List<T>, hidden: List<T>, key: (T) -> String, label: (T) -> String,
-    onToggle: (T, Boolean) -> Unit, onMove: (Int, Int) -> Unit,
+    onToggle: (T, Boolean) -> Unit, onMove: (Int, Int) -> Unit, onReset: (() -> Unit)? = null,
 ) {
     // Tracked by which row is being held, never by its position: the position changes the instant the
     // list reorders, and a gesture keyed on that is cancelled mid-drag - which is why a row could only
@@ -115,6 +129,11 @@ private fun <T> RowEditor(
                         // It comes back at the end of the list, where it can be seen, and can be carried up from there.
                         GroupRow(label(row), divider = i < hidden.lastIndex) { NoriSwitch(false, { _ -> onToggle(row, true) }) }
                     }
+                }
+            }
+            if (onReset != null) {
+                GroupCard {
+                    GroupRow(say.useDefaultColumns, divider = false) { TextAction(say.reset, onReset) }
                 }
             }
         }

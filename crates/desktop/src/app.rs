@@ -15,7 +15,8 @@ use nori_core::menus::{PageKind, PlaylistEdit};
 use nori_core::offer::Offered;
 use nori_core::paged::Paged;
 use nori_core::search::{SearchShown, SearchView};
-use nori_core::settings::{InUseAfter, ProfileIcon, ProfilePlace, SavedServer, SignIn};
+use nori_core::columns::{self, ColumnWidth, SongCell};
+use nori_core::settings::{InUseAfter, ProfileIcon, ProfilePlace, SavedServer, SignIn, SongColumn};
 use nori_core::Song;
 use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
 use nori_covers::loader::{Shown, Ticket};
@@ -38,7 +39,7 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, Card, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, Card, ColumnChoice, ColumnRole, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TableCell, TableColumn, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
@@ -199,7 +200,7 @@ enum BackTo {
 fn back_from(view: View, plugin_page: bool, place_from: View) -> BackTo {
     match view {
         View::Settings if plugin_page => BackTo::PluginPage,
-        View::Equalizer | View::Support | View::Licences | View::HomeRows => BackTo::View(View::Settings),
+        View::Equalizer | View::Support | View::Licences | View::HomeRows | View::Columns => BackTo::View(View::Settings),
         View::Downloads | View::History => BackTo::View(place_from),
         View::Stats => BackTo::View(View::History),
         View::Genres | View::Decades => BackTo::View(View::Search),
@@ -1493,6 +1494,15 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         takes
     });
     on!(ui.on_profile_dropped, h, |a, id, onto| a.profile_dropped(&id, &onto));
+    let choices = h.clone();
+    ui.global::<crate::TableColumns>().on_menu(move || {
+        let mut offered = Vec::new();
+        choices.with(|a| offered = a.column_choices());
+        ModelRc::new(VecModel::from(offered))
+    });
+    let toggled = h.clone();
+    ui.global::<crate::TableColumns>()
+        .on_toggled(move |name, on| toggled.with(|a| a.column_toggled(&name, on)));
     let marks = h.clone();
     ui.global::<crate::SourceMarks>().on_mark(move |source| {
         let mut mark = crate::Mark::default();
@@ -2318,6 +2328,11 @@ impl App {
                 self.settings_shown();
                 None
             }
+            View::Columns => {
+                ui.set_sub_title(crate::settings::tab_name(crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Columns)).into());
+                self.settings_shown();
+                None
+            }
             // Each time it opens, what was paid elsewhere (a monthly payment, another device).
             View::Support => {
                 // Shown in Settings' column, beside its rail with Support raised.
@@ -3084,11 +3099,13 @@ impl App {
     /// song) and each new one fading in, unless the find text narrows the list.
     fn show_page_rows(&self, places: &[Option<u32>]) {
         let ui = self.ui();
+        let kind = self.page_kind();
         let all = self.page_songs_all || ui.get_page_kind() != PageLayout::Artist;
         let n = nori_core::browse::songs_shown(self.page_songs.len() as u32, all) as usize;
-        let rows = self.rows(&self.page_songs[..n], ui.get_page_kind() != PageLayout::Artist);
+        ui.set_page_columns(ModelRc::new(VecModel::from(table_columns(kind, &self.chosen_columns()))));
+        let rows = self.rows(&self.page_songs[..n], ui.get_page_kind() != PageLayout::Artist, kind);
         let rows = if self.find.is_empty() { slid(rows, places) } else { rows };
-        show_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
+        show_songs_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
         ui.set_page_songs_more(n < self.page_songs.len());
         ui.set_page_filter_offered(ui.get_page_kind() == PageLayout::List && nori_core::pages::filter_offered(self.page_songs.len() as u32, !self.find.is_empty()));
     }
@@ -3096,20 +3113,60 @@ impl App {
     /// Search's songs as listed.
     fn show_search_songs(&self) {
         let ui = self.ui();
-        show_in(ui.get_search_songs(), self.rows(&self.search_songs, false), |m| ui.set_search_songs(m));
+        let chosen = self.chosen_columns();
+        ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(PageKind::Search, &chosen))));
+        show_songs_in(ui.get_search_songs(), self.rows(&self.search_songs, false, PageKind::Search), |m| ui.set_search_songs(m));
     }
 
     /// The Songs tab's or Favorites' songs.
     fn show_songs(&self) {
         let ui = self.ui();
-        show_in(ui.get_songs(), self.rows(&self.songs, false), |m| ui.set_songs(m));
+        let chosen = self.chosen_columns();
+        ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(PageKind::Songs, &chosen))));
+        show_songs_in(ui.get_songs(), self.rows(&self.songs, false, PageKind::Songs), |m| ui.set_songs(m));
+    }
+
+    /// The columns a page's table uses: the chosen ones, less the column the page is about.
+    fn page_kind(&self) -> PageKind {
+        match self.ui().get_page_kind() {
+            PageLayout::Album => PageKind::Album,
+            PageLayout::Artist => PageKind::Artist,
+            PageLayout::List => PageKind::Playlist,
+        }
+    }
+
+    /// The columns the song tables show.
+    fn chosen_columns(&self) -> Vec<SongColumn> {
+        self.root
+            .app
+            .settings
+            .current()
+            .unwrap_or_default()
+            .song_columns
+    }
+
+    /// What the table heads' checklist offers: those shown in their order, then those hidden. Title stays.
+    fn column_choices(&self) -> Vec<ColumnChoice> {
+        let shown = self.chosen_columns();
+        let hidden = nori_core::settings::song_columns_hidden(shown.clone());
+        shown
+            .iter()
+            .chain(hidden.iter())
+            .map(|column| ColumnChoice {
+                name: column.name().into(),
+                title: words::song_column(*column).into(),
+                on: shown.contains(column),
+                locked: *column == SongColumn::Title,
+            })
+            .collect()
     }
 
     /// `page`: the songs are a page's, whose head says when every one is downloaded.
-    fn rows(&self, songs: &[Song], page: bool) -> Vec<SongRow> {
+    fn rows(&self, songs: &[Song], page: bool, kind: PageKind) -> Vec<SongRow> {
         use nori_core::menus::DownloadGlyph;
         let heard = self.heard.as_ref();
         let find = nori_core::pages::Find::new(&self.find);
+        let columns = columns::columns_for(kind, self.chosen_columns());
         let ids: Vec<nori_core::ItemKey> = songs.iter().map(nori_core::Keyed::key).collect();
         let marks = self.session.as_ref().map(|s| s.download_glyphs(&ids, page)).unwrap_or_default();
         let stars = self.session.as_ref().is_some_and(|s| s.rules().stars);
@@ -3121,6 +3178,12 @@ impl App {
                 _ => 0,
             },
             sealed: stars && self.starred(s),
+            cells: ModelRc::new(VecModel::from(
+                columns
+                    .iter()
+                    .map(|c| table_cell(columns::cell(s, *c), *c))
+                    .collect::<Vec<_>>(),
+            )),
             ..row(s, i, heard.is_some_and(|h| nori_core::Keyed::is(s, h)))
         };
         songs.iter().enumerate().filter(|(_, s)| find.keeps_song(s)).map(row).collect()
@@ -6465,6 +6528,9 @@ impl App {
         if view == View::HomeRows {
             ui.set_sub_rows(crate::settings::home_rows(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
         }
+        if view == View::Columns {
+            ui.set_sub_rows(crate::settings::columns(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
+        }
         self.setup_look_shown(&prefs, today);
     }
 
@@ -6494,7 +6560,25 @@ impl App {
             }
         }
         self.settings_shown();
+        if name.starts_with("column") {
+            self.columns_changed();
+        }
         self.jam_shown();
+    }
+
+    /// The chosen columns changed: the table shown draws them again, its rows' cells with them.
+    fn columns_changed(&mut self) {
+        match self.ui().get_view() {
+            View::Songs | View::Favorites | View::History | View::Downloads => self.show_songs(),
+            View::Search => self.show_search_songs(),
+            View::Page => self.show_page_rows(&[]),
+            _ => {}
+        }
+    }
+
+    /// Column `name` switched on or off from the table heads' checklist.
+    fn column_toggled(&mut self, name: &str, on: bool) {
+        self.setting(&format!("column:{name}"), if on { "true" } else { "false" });
     }
 
     /// How restoring a backup goes: under the welcome's Restore while it shows, else in a note.
@@ -7003,6 +7087,9 @@ impl App {
         if kind == crate::settings::HOME_ROW {
             return self.setting("homeMove", &format!("{id}:{by}"));
         }
+        if kind == crate::settings::SONG_COLUMN {
+            return self.setting("columnMove", &format!("{id}:{by}"));
+        }
         let s = nori_core::settings_model::state(&p, nori_core::settings_model::Output::default(), &self.root.app.settings.model);
         let order: Vec<String> = s.lyrics_sources.into_iter().map(|x| x.id).collect();
         let Some(at) = order.iter().position(|x| x == id) else { return };
@@ -7158,6 +7245,8 @@ impl App {
             Some(Act::CopyReport) => self.copy(crate::settings::about_report(), words::report_copied()),
             Some(Act::Licences) => self.go(View::Licences),
             Some(Act::HomeRows) => self.go(View::HomeRows),
+            Some(Act::Columns) => self.go(View::Columns),
+            Some(Act::ResetColumns) => self.setting("columnReset", ""),
             Some(Act::Licence(at)) => {
                 let Some((name, owner, terms, text)) = crate::settings::licence(at) else { return };
                 let ui = self.ui();
@@ -7697,6 +7786,77 @@ fn song_card(s: &Song) -> Card {
     Card { id: s.id.as_str().into(), source: card_source(&s.source), title: s.title.as_str().into(), sub: s.artist.as_str().into(), art: s.cover_art.clone().unwrap_or_default().into(), sub_artist, kind: 3, remote: s.is_external, ..Default::default() }
 }
 
+/// The table columns `page` shows: the chosen set without the column the page is about, each with its
+/// width class and the words of its head.
+fn table_columns(page: PageKind, chosen: &[SongColumn]) -> Vec<TableColumn> {
+    let columns = columns::columns_for(page, chosen.to_vec());
+    let widths = columns::column_shares(columns.clone());
+    columns
+        .into_iter()
+        .zip(widths)
+        .map(|(column, width)| {
+            let (px, share) = match width {
+                ColumnWidth::Number => (28, 0),
+                ColumnWidth::Cover => (44, 0),
+                ColumnWidth::Time => (50, 0),
+                ColumnWidth::Favorite => (22, 0),
+                ColumnWidth::Rating => (52, 0),
+                ColumnWidth::Year | ColumnWidth::Plays | ColumnWidth::Bpm => (44, 0),
+                ColumnWidth::Format => (110, 0),
+                ColumnWidth::Date => (88, 0),
+                ColumnWidth::Share(share) => (0, share as i32),
+            };
+            TableColumn {
+                role: column_role(column),
+                title: column_head(column).into(),
+                width: px,
+                share,
+            }
+        })
+        .collect()
+}
+
+/// How a column is drawn: its artwork, number, links, seal, or words (right-aligned for figures).
+fn column_role(column: SongColumn) -> ColumnRole {
+    match column {
+        SongColumn::Cover => ColumnRole::Cover,
+        SongColumn::Number => ColumnRole::Number,
+        SongColumn::Title => ColumnRole::Title,
+        SongColumn::Artist => ColumnRole::Artist,
+        SongColumn::Album => ColumnRole::Album,
+        SongColumn::Favorite => ColumnRole::Favorite,
+        SongColumn::Time | SongColumn::Year | SongColumn::Plays | SongColumn::Bpm | SongColumn::Rating => ColumnRole::Numeric,
+        SongColumn::Added | SongColumn::LastPlayed => ColumnRole::Date,
+        SongColumn::AlbumArtist | SongColumn::Genre | SongColumn::Format => ColumnRole::Text,
+    }
+}
+
+/// The words over a column: the column's name, but nothing over the artwork, the number or the seal.
+fn column_head(column: SongColumn) -> &'static str {
+    match column {
+        SongColumn::Cover | SongColumn::Number | SongColumn::Favorite => "",
+        _ => words::song_column(column),
+    }
+}
+
+/// What one cell holds, worded: a time, a count, a date, a rating, a format, or the seal's state.
+fn table_cell(cell: SongCell, column: SongColumn) -> TableCell {
+    let (text, on) = match cell {
+        SongCell::Text(text) => (text, false),
+        SongCell::Seconds(seconds) => (nori_core::numbers::clock(seconds as i64, false), false),
+        SongCell::Count(count) => (count.to_string(), false),
+        SongCell::Date(date) => (words::column_date(&date, column == SongColumn::LastPlayed), false),
+        SongCell::Rating(rating) => (words::rating(rating), false),
+        SongCell::Format { codec, kbps, hz } => (words::song_format(&codec, kbps, hz), false),
+        SongCell::Flag(on) => (String::new(), on),
+        SongCell::Missing => (String::new(), false),
+    };
+    TableCell {
+        text: text.into(),
+        on,
+    }
+}
+
 fn row(s: &Song, index: usize, playing: bool) -> SongRow {
     SongRow {
         title: words::title(&s.title).into(),
@@ -7721,6 +7881,7 @@ fn row(s: &Song, index: usize, playing: bool) -> SongRow {
         shift: 0,
         new: false,
         id: s.id.as_str().into(),
+        cells: ModelRc::default(),
     }
 }
 
@@ -7791,6 +7952,56 @@ fn devices_open(ui: &AppWindow) -> bool {
 
 fn devices_set(ui: &AppWindow, rows: Vec<crate::DeviceRow>) {
     show_in(ui.get_devices(), rows, |m| ui.set_devices(m));
+}
+
+/// Whether two song rows hold the same shown data. Their cells' models are compared by value: a row built
+/// again brings a fresh model, though the cells in it may be unchanged.
+fn same_song_row(a: &SongRow, b: &SongRow) -> bool {
+    a.title == b.title
+        && a.artist == b.artist
+        && a.credits == b.credits
+        && a.album == b.album
+        && a.artist_id == b.artist_id
+        && a.album_id == b.album_id
+        && a.source == b.source
+        && a.time == b.time
+        && a.art == b.art
+        && a.index == b.index
+        && a.playing == b.playing
+        && a.played == b.played
+        && a.leaving == b.leaving
+        && a.fresh == b.fresh
+        && a.by == b.by
+        && a.mark == b.mark
+        && a.sealed == b.sealed
+        && a.remote == b.remote
+        && a.shift == b.shift
+        && a.new == b.new
+        && a.id == b.id
+        && same_cells(&a.cells, &b.cells)
+}
+
+/// Whether two rows' cells are the same, model by model.
+fn same_cells(a: &ModelRc<TableCell>, b: &ModelRc<TableCell>) -> bool {
+    a.row_count() == b.row_count() && a.iter().zip(b.iter()).all(|(a, b)| a == b)
+}
+
+/// [`show_in`] for song rows, comparing their cells by value.
+fn show_songs_in(shown: ModelRc<SongRow>, rows: Vec<SongRow>, set: impl FnOnce(ModelRc<SongRow>)) {
+    match shown.as_any().downcast_ref::<VecModel<SongRow>>() {
+        Some(m) => {
+            if m.row_count() != rows.len() {
+                m.set_vec(rows);
+                return;
+            }
+            for (i, row) in rows.into_iter().enumerate() {
+                if m.row_data(i).as_ref().is_none_or(|old| !same_song_row(old, &row)) {
+                    m.set_row_data(i, row);
+                }
+            }
+        }
+        None => set(ModelRc::new(VecModel::from(rows))),
+    }
 }
 
 /// Shows `rows` in a list whose model is `shown`: in place where it is a [`VecModel`], so the rows drawn
@@ -7890,6 +8101,16 @@ pub(crate) mod tests {
         // read the start of its change of page. That change's own test gives it the core's time.
         ui.global::<Motion>().set_page(0);
         words::bind(ui.global::<crate::L10n>());
+        // The tables draw a new install's columns until the app's own shows stand.
+        let chosen = SongColumn::FRESH.to_vec();
+        ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(
+            PageKind::Songs,
+            &chosen,
+        ))));
+        ui.set_page_columns(ModelRc::new(VecModel::from(table_columns(
+            PageKind::Album,
+            &chosen,
+        ))));
         ui
     }
 
@@ -7960,6 +8181,7 @@ pub(crate) mod tests {
             (View::Support, false, BackTo::View(View::Settings)),
             (View::Licences, false, BackTo::View(View::Settings)),
             (View::HomeRows, false, BackTo::View(View::Settings)),
+            (View::Columns, false, BackTo::View(View::Settings)),
             (View::Settings, true, BackTo::PluginPage),
             (View::Settings, false, BackTo::View(View::Home)),
             (View::Page, false, BackTo::Trail),
@@ -8855,6 +9077,124 @@ pub(crate) mod tests {
         };
         let song = SongRow { title: "Glass Harbour".into(), time: "3:21".into(), index: 0, ..Default::default() };
         assert_ne!(drawn(song), drawn(SongRow::default()), "the row draws its song");
+    }
+
+    /// A table draws the columns chosen: a changed set brings the year's head and value, where the new
+    /// install's leaves them out.
+    #[test]
+    fn a_table_draws_the_columns_chosen() {
+        use nori_core::settings::SongColumn::*;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions {
+                mock_time: true,
+                renderer_name: Some("skia-software".into()),
+                ..Default::default()
+            },
+        )))
+        .unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_view(View::Songs);
+        let song = Song {
+            id: "1".into(),
+            title: "Nightfall".into(),
+            artist: "Ann".into(),
+            album: "First".into(),
+            duration: 245,
+            track: 3,
+            year: 1997,
+            starred: true,
+            ..Default::default()
+        };
+        let drawn = |chosen: &[SongColumn]| {
+            let columns = columns::columns_for(PageKind::Songs, chosen.to_vec());
+            ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(
+                PageKind::Songs,
+                chosen,
+            ))));
+            let mut shown = row(&song, 0, false);
+            shown.cells = ModelRc::new(VecModel::from(
+                columns
+                    .iter()
+                    .map(|c| table_cell(columns::cell(&song, *c), *c))
+                    .collect::<Vec<_>>(),
+            ));
+            ui.set_songs(ModelRc::new(VecModel::from(vec![shown])));
+            ui.show().unwrap();
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        let labelled = |label: &str| {
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some()
+        };
+        let changed = drawn(&[Cover, Title, Artist, Album, Year, Time, Favorite]);
+        assert!(
+            labelled("Year") && labelled("1997"),
+            "the year's column and cell"
+        );
+        let fresh = drawn(SongColumn::FRESH);
+        assert!(!labelled("Year"), "a new install shows no year");
+        assert_ne!(changed.as_slice(), fresh.as_slice(), "the table changed");
+    }
+
+    /// A right press on the column heads opens their checklist, the columns it offers.
+    #[test]
+    fn the_column_heads_open_the_checklist() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions {
+                mock_time: true,
+                renderer_name: Some("skia-software".into()),
+                ..Default::default()
+            },
+        )))
+        .unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_view(View::Songs);
+        ui.set_songs(song_rows(&["Glass Harbour"]));
+        let offered = Rc::new(vec![
+            ColumnChoice {
+                name: "TITLE".into(),
+                title: "Title".into(),
+                on: true,
+                locked: true,
+            },
+            ColumnChoice {
+                name: "YEAR".into(),
+                title: "Year".into(),
+                on: false,
+                locked: false,
+            },
+        ]);
+        let choices = offered.clone();
+        ui.global::<crate::TableColumns>().on_menu(move || {
+            ModelRc::new(VecModel::from((*choices).clone()))
+        });
+        ui.show().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        ui.window().take_snapshot().unwrap();
+        let heads = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SongHeads")
+            .next()
+            .expect("the table's heads");
+        let at = heads.absolute_position();
+        press(
+            ui.window(),
+            at.x + 40.0,
+            at.y + 14.0,
+            slint::platform::PointerEventButton::Right,
+        );
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        let shown = |label: &str| {
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some()
+        };
+        assert!(shown("Year"), "the checklist offers the hidden column");
     }
 
     /// A song's menu does what its entries say: the seal beside the title stars the song and the menu stays
