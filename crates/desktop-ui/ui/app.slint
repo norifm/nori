@@ -615,6 +615,8 @@ export global Frame {
     // Where the page starts under a title alone, and under a title and its bar.
     out property <length> under-title: Chrome.top-room + 76px;
     out property <length> under-bar: Chrome.top-room + 120px;
+    // The foot of a library page's places and find field, which stay where they are as the page scrolls.
+    out property <length> head-end: Chrome.top-room + 48px;
     // The back disc, level with a title's middle, and what a title beside it moves over by.
     out property <length> back-y: Chrome.top-room + 11px;
     out property <length> back-room: 52px;
@@ -1347,6 +1349,22 @@ component Fade inherits Rectangle {
     background: self.push ? Theme.ground : transparent;
     animate come { duration: Motion.reduced ? 0ms : Motion.page; easing: Curves.page; }
     init => { root.come = 1; }
+}
+
+// What scrolls up under a page's head, or past a list's top, fades into the paper once there is some above:
+// paper down to `solid` (under the controls that stay), then fading out across `reach`, as Android's page
+// under the status bar.
+component Veil inherits Rectangle {
+    in property <length> scrolled;
+    in property <length> solid;
+    in property <length> reach: 28px;
+    property <float> at: root.solid / root.height;
+    property <float> mid: root.at + (1 - root.at) * 0.4;
+    property <float> late: root.at + (1 - root.at) * 0.75;
+    y: 0;
+    height: root.solid + root.reach;
+    opacity: clamp(root.scrolled / root.reach, 0, 1);
+    background: @linear-gradient(180deg, Theme.ground 0%, Theme.ground root.at * 100%, Theme.ground.with-alpha(0.85) root.mid * 100%, Theme.ground.with-alpha(0.35) root.late * 100%, Theme.ground.transparentize(1) 100%);
 }
 
 // A read on its way (`reading`): once it outlasts the core's quick-load time the sketch shows, fading in;
@@ -8239,11 +8257,8 @@ component SupportPage inherits Rectangle {
                 }
             }
             // What scrolls past either edge fades into the page, while there is more that way.
-            Rectangle {
-                y: 0;
-                height: 28px;
-                opacity: clamp(-flick.content-y / 28px, 0, 1);
-                background: @linear-gradient(180deg, Theme.ground 0%, Theme.ground.transparentize(1) 100%);
+            Veil {
+                scrolled: -flick.content-y;
             }
             Rectangle {
                 y: parent.height - self.height;
@@ -11055,11 +11070,15 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    Veil {
+                        scrolled: -rows-scroll.content-y;
+                        solid: Frame.head-end;
+                    }
                 }
 
                 if (root.view == View.albums && !root.albums-in-rows) || (root.view == View.playlists && root.shared-playlists.length == 0) || root.view == View.shelf: Fade {
                     push: root.view == View.shelf;
-                    Grid {
+                    cards-grid := Grid {
                         title: root.list-name;
                         beside-back: root.view == View.shelf;
                         pad: root.page-gutter;
@@ -11107,10 +11126,14 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    Veil {
+                        scrolled: -cards-grid.content-y;
+                        solid: root.view == View.shelf ? Chrome.top-room : Frame.head-end;
+                    }
                 }
 
                 if root.view == View.playlists && root.shared-playlists.length > 0: Fade {
-                    Remembered {
+                    playlists-flick := Remembered {
                         content-height: playlists-split.preferred-height;
                         playlists-split := VerticalLayout {
                             width: parent.width;
@@ -11142,6 +11165,10 @@ export component AppWindow inherits Window {
                                 play(c) => { root.play-playlist(c.id, c.source, c.mixed); }
                             }
                         }
+                    }
+                    Veil {
+                        scrolled: -playlists-flick.content-y;
+                        solid: Frame.head-end;
                     }
                 }
 
@@ -11182,9 +11209,11 @@ export component AppWindow inherits Window {
 
                 // Artists as Music lists them: every artist down the left, the one chosen on the right.
                 if root.view == View.artists: Fade {
+                    // In the frame, as the other library pages: the rows' plates start at its margin.
+                    property <length> list-x: root.page-gutter - 12px;
                     Text {
-                        x: 32px;
-                        y: Chrome.top-room + 8px;
+                        x: root.page-gutter;
+                        y: Frame.title-y;
                         text: L10n.t("Artists");
                         color: Theme.text;
                         font-family: Type.title;
@@ -11193,7 +11222,7 @@ export component AppWindow inherits Window {
                         letter-spacing: -0.5px;
                     }
                     if waiting.sketch > 0: PageSketch {
-                        x: 0;
+                        x: parent.list-x;
                         y: Chrome.top-room + 64px;
                         width: 300px;
                         pad: 20px;
@@ -11202,7 +11231,7 @@ export component AppWindow inherits Window {
                         opacity: waiting.sketch;
                     }
                     artists-list := ListView {
-                        x: 0;
+                        x: parent.list-x;
                         y: Chrome.top-room + 64px;
                         width: 300px;
                         height: parent.height - self.y;
@@ -11262,8 +11291,14 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    Veil {
+                        x: artists-list.x;
+                        y: artists-list.y;
+                        width: artists-list.width;
+                        scrolled: -artists-list.content-y;
+                    }
                     SlimScrollBar {
-                        x: 300px - self.width;
+                        x: artists-list.x + 300px - self.width;
                         y: artists-list.y;
                         height: max(0px, artists-list.height - Chrome.bottom-room);
                         content-height: artists-list.content-height;
@@ -11271,16 +11306,17 @@ export component AppWindow inherits Window {
                         content-y <=> artists-list.content-y;
                     }
                     Rectangle {
-                        x: 300px;
+                        x: artists-list.x + 300px;
                         width: 1px;
                         background: Theme.hairline;
                     }
-                    Flickable {
+                    // Its words end at the frame's margin.
+                    chosen-flick := Flickable {
                         content-width: self.width;
-                        x: 301px;
+                        x: artists-list.x + 301px;
                         // Aligned under the page header band so Downloads, History and Find never overlap the artist header.
                         y: Chrome.top-room + 64px;
-                        width: parent.width - 301px;
+                        width: parent.width - self.x - root.page-gutter + 30px;
                         height: parent.height - self.y;
                         content-height: chosen.preferred-height;
                         chosen := VerticalLayout {
@@ -11340,6 +11376,12 @@ export component AppWindow inherits Window {
                                 play(c) => { root.play-album(c.id, c.source); }
                             }
                         }
+                    }
+                    Veil {
+                        x: chosen-flick.x;
+                        y: chosen-flick.y;
+                        width: chosen-flick.width;
+                        scrolled: -chosen-flick.content-y;
                     }
                 }
 
@@ -11421,6 +11463,9 @@ export component AppWindow inherits Window {
                                         act(kind, id) => { root.song(1, i, s.id, kind); }
                                     }
                                 }
+                            }
+                            Veil {
+                                scrolled: -songs-list.content-y;
                             }
                             SlimScrollBar {
                                 x: parent.width - self.width;
@@ -11531,6 +11576,10 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                    Veil {
+                        scrolled: -favorites-flick.content-y;
+                        solid: Frame.head-end;
                     }
                 }
 
@@ -12495,12 +12544,10 @@ export component AppWindow inherits Window {
                     }
                 }
                 // The places the library keeps, as Android's: a pill each with its glyph and its name, opening its
-                // page. In the title's line, which has the room on a wide window; left of the find field where the
-                // page has one.
+                // page. In the title's line, which has the room on a wide window; left of the find field.
                 if root.view == View.albums || root.view == View.artists || root.view == View.playlists || root.view == View.songs || root.view == View.favorites: HorizontalLayout {
-                    property <bool> beside-field: root.view != View.favorites;
                     x: 0;
-                    width: parent.width - (root.view == View.artists ? 32px : root.page-gutter) - (self.beside-field ? 226px + 8px : 0);
+                    width: parent.width - root.page-gutter - 226px - 8px;
                     y: Chrome.top-room + 14px;
                     height: 34px;
                     spacing: 8px;
@@ -12545,9 +12592,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 // A field that narrows what the page lists.
-                if root.list-name != "" && (root.view == View.albums || root.view == View.artists || root.view == View.playlists || root.view == View.songs || root.view == View.genres): Field {
-                    // At the frame's edge; beside the artists list, the window's.
-                    x: parent.width - self.width - (root.view == View.artists ? 32px : root.page-gutter);
+                if root.list-name != "" && (root.view == View.albums || root.view == View.artists || root.view == View.playlists || root.view == View.songs || root.view == View.favorites || root.view == View.genres): Field {
+                    x: parent.width - self.width - root.page-gutter;
                     y: Chrome.top-room + 14px;
                     width: 226px;
                     height: 34px;

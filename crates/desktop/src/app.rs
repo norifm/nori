@@ -251,6 +251,8 @@ struct Lists {
     artists: Vec<Card>,
     playlists: Vec<nori_core::Playlist>,
     genres: Vec<Card>,
+    favorite_albums: Vec<Card>,
+    favorite_artists: Vec<Card>,
 }
 
 /// Decoded covers, looked up by the `art` callback while drawing. A missing cover is requested once;
@@ -2717,8 +2719,9 @@ impl App {
             }
             // Songs, Favorites, History and Downloads draw one list: an answer is taken only by its own view.
             Data::Page(PageGot::Favorites(v)) => {
-                ui.set_favorite_albums(cards(v.albums.iter().map(album_card)));
-                ui.set_favorite_artists(cards(v.artists.iter().map(artist_card)));
+                self.lists.favorite_albums = v.albums.iter().map(album_card).collect();
+                self.lists.favorite_artists = v.artists.iter().map(artist_card).collect();
+                self.show_favorites();
                 if ui.get_view() != View::Favorites {
                     return;
                 }
@@ -3156,12 +3159,20 @@ impl App {
         self.source_profile(source).map(|p| words::member_label(&members, &p, self.kinds())).unwrap_or_default()
     }
 
+    /// The favorite albums and artists the find field keeps.
+    fn show_favorites(&self) {
+        let ui = self.ui();
+        let find = nori_core::pages::Find::new(&self.find);
+        ui.set_favorite_albums(kept_cards(&find, &self.lists.favorite_albums));
+        ui.set_favorite_artists(kept_cards(&find, &self.lists.favorite_artists));
+    }
+
     /// Re-applies the find filter to every list.
     fn narrowed(&self) {
         let ui = self.ui();
         ui.set_find_note(words::nothing_has(&self.find).into());
         let find = nori_core::pages::Find::new(&self.find);
-        let pick = |v: &[Card]| cards(v.iter().filter(|c| find.keeps(&[c.title.as_str(), c.sub.as_str()])).cloned());
+        let pick = |v: &[Card]| kept_cards(&find, v);
         let albums: Vec<nori_core::Album> = self.lists.albums.iter().filter(|a| find.keeps(&[&a.name, &a.artist])).cloned().collect();
         if self.album_sort == AlbumSort::ArtistRows {
             let starts = nori_core::browse::artist_rows(albums.clone());
@@ -3184,6 +3195,7 @@ impl App {
         ui.set_playlists(cards(split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card)));
         ui.set_shared_playlists(cards(split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card)));
         ui.set_genres(pick(&self.lists.genres));
+        self.show_favorites();
         self.show_songs();
         self.show_page_songs();
     }
@@ -7458,6 +7470,11 @@ fn cards(it: impl Iterator<Item = Card>) -> ModelRc<Card> {
     ModelRc::new(VecModel::from(it.collect::<Vec<_>>()))
 }
 
+/// The cards whose title or line `find` keeps.
+fn kept_cards(find: &nori_core::pages::Find, v: &[Card]) -> ModelRc<Card> {
+    cards(v.iter().filter(|c| find.keeps(&[c.title.as_str(), c.sub.as_str()])).cloned())
+}
+
 /// An item's source as a card carries it: empty for the profile's own.
 fn card_source(source: &Option<String>) -> SharedString {
     source.as_deref().unwrap_or_default().into()
@@ -8786,6 +8803,55 @@ pub(crate) mod tests {
         let long = tall("every word of this row stays on it however wide it runs");
         let short = tall("every word");
         assert!(short > 10 && long <= short + 4, "one row each, never wrapped again: {long} px against {short} px");
+    }
+
+    /// The library pages share one head: the find field in one place at the frame's margin, Favorites too,
+    /// the title at that margin, and what a page scrolls goes under the head into the paper.
+    #[test]
+    fn library_pages_share_one_head() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        )))
+        .unwrap();
+        let ui = window();
+        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        ui.set_library_tabs(crate::LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        let cards = |n: usize, what: &str| ModelRc::new(VecModel::from((0..n).map(|i| crate::Card { id: i.to_string().into(), title: format!("{what} {i}").into(), ..Default::default() }).collect::<Vec<_>>()));
+        ui.set_albums(cards(40, "Album"));
+        ui.set_artists(cards(40, "Artist"));
+        ui.set_playlists(cards(40, "Playlist"));
+        ui.set_favorite_albums(cards(12, "Liked album"));
+        ui.set_favorite_artists(cards(12, "Liked artist"));
+        ui.set_songs(ModelRc::new(VecModel::from((0..40).map(|i| crate::SongRow { id: i.to_string().into(), title: format!("Song {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        ui.show().unwrap();
+        let settle = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(2));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        let x_of = |label: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).find(|e| e.is_valid()).map(|e| e.absolute_position().x);
+        let mut titles = Vec::new();
+        for (view, title) in [(View::Albums, "Albums"), (View::Artists, "Artists"), (View::Songs, "Songs"), (View::Playlists, "Playlists"), (View::Favorites, "Favorites")] {
+            ui.set_view(view);
+            settle();
+            let field: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Field").filter(|e| e.is_valid() && e.size().width > 0.0).map(|e| (e.absolute_position().x, e.size().width)).collect();
+            assert_eq!(field, [(1280.0 - 40.0 - 226.0, 226.0)], "{title}'s find field");
+            titles.push((title, x_of(title)));
+            if matches!(view, View::Albums | View::Favorites) {
+                let at = slint::LogicalPosition::new(600.0, 400.0);
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at });
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: -70.0 });
+                let shot = settle();
+                let w = shot.width() as usize;
+                let paper = shot.as_slice()[w * 4 + 4];
+                let head = (0..124).flat_map(|y| (0..700).map(move |x| (x, y)));
+                let drawn = head.filter(|&(x, y)| shot.as_slice()[y * w + x] != paper).count();
+                assert_eq!(drawn, 0, "{title} scrolled leaves its head clear");
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: at, delta_x: 0.0, delta_y: 70.0 });
+                settle();
+            }
+        }
+        assert!(titles.iter().all(|&(_, x)| x == Some(40.0)), "every title at the margin: {titles:?}");
     }
 
     /// A new song's mix mark fades in where it stands, even when its plan comes with the song: never the
