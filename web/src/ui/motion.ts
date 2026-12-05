@@ -8,7 +8,7 @@ import { ask } from "../rpc";
 export const still = () => document.documentElement.classList.contains("still");
 
 /** The core's motion (crates/web `motion`), read once at start. A read answering within `quickLoadMs`
- * is shown without placeholders; their shimmer's pass is the page's `--sheen-ms`. */
+ * is shown without placeholders; their shimmer's pass is the page's `--sheen-ms`, a move in CSS `--move-ms`. */
 export const motion = { quickLoadMs: 0, moveMs: 0, fadeMs: 0, fadeOutMs: 0, pageMs: 0, pageShift: 0 };
 let moveEase = (t: number) => t;
 let pageEase = (t: number) => t;
@@ -19,6 +19,7 @@ export async function readMotion() {
   moveEase = bezier(m.moveEase);
   pageEase = bezier(m.pageEase);
   document.documentElement.style.setProperty("--sheen-ms", `${m.sheenMs}ms`);
+  document.documentElement.style.setProperty("--move-ms", `${m.moveMs}ms`);
 }
 
 /** CSS's `cubic-bezier(x1, y1, x2, y2)` as an easing: the curve's x solved for `t` by bisection. */

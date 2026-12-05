@@ -75,6 +75,13 @@ pub fn sketch(page: Reading, head_known: bool) -> Vec<Sketch> {
     head.into_iter().chain(body.iter().copied()).collect()
 }
 
+/// Whether `page`, its head known from what opened it, still waits for the line under its name: a
+/// playlist's description comes only with the page, so its room is held with a placeholder until then.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn head_line_awaited(page: Reading) -> bool {
+    page == Reading::Playlist
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

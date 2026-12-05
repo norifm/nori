@@ -7,11 +7,12 @@
   import { ask } from "../rpc";
   import Shelf from "./Shelf.svelte";
 
-  let { reading, known = false }: { reading: string; known?: boolean } = $props();
+  let { reading, known = false, line = false }: { reading: string; known?: boolean; line?: boolean } = $props();
 
   type Part = { part: "Head" | "Shelf" | "Grid" | "Rows"; art: "Square" | "Round" | "Number" | "Bare" };
   let parts = $state.raw<Part[]>([]);
   $effect(() => {
+    if (line) return;
     let gone = false;
     void ask<string>("sketch", reading, known).then((s) => {
       if (!gone) parts = JSON.parse(s) as Part[];
@@ -28,6 +29,8 @@
 </script>
 
 <div class="sketch" aria-hidden="true">
+  <!-- `line`: only the line under a known hero's name, still on its way. -->
+  {#if line}<span class="line by lone"><i class="p" style:width="34%"></i></span>{/if}
   {#each parts as p, n (n)}
     {#if p.part === "Head"}
       <div class="hero" class:circle={p.art === "Round"}>
@@ -236,6 +239,9 @@
     border-radius: 999px;
   }
 
+  .lone {
+    justify-content: center;
+  }
   @media (max-width: 719px) {
     .grid {
       grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -293,7 +299,8 @@
       gap: 2px;
       padding-top: 70px;
     }
-    .text .line {
+    .text .line,
+    .lone {
       justify-content: flex-start;
     }
     .h1 {

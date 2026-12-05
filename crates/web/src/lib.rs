@@ -1195,22 +1195,7 @@ impl Nori {
     /// What page `page` (a `sketch::Reading` by name) shows while it reads, its head shown already when
     /// `known` (`sketch::sketch`): `[{ part, art }]`, each by name.
     pub fn sketch(&self, page: String, known: bool) -> Result<String, JsValue> {
-        use nori_core::sketch::{sketch, Reading, Sketch};
-        let page = match page.as_str() {
-            "Home" => Reading::Home,
-            "Albums" => Reading::Albums,
-            "Artists" => Reading::Artists,
-            "Songs" => Reading::Songs,
-            "Playlists" => Reading::Playlists,
-            "Favorites" => Reading::Favorites,
-            "Genres" => Reading::Genres,
-            "Album" => Reading::Album,
-            "Artist" => Reading::Artist,
-            "Playlist" => Reading::Playlist,
-            "Mix" => Reading::Mix,
-            "Search" => Reading::Search,
-            _ => return Err(error(format!("no page {page}"))),
-        };
+        use nori_core::sketch::{sketch, Sketch};
         let part = |s: Sketch| {
             let (part, art) = match s {
                 Sketch::Head { art } => ("Head", art),
@@ -1220,7 +1205,13 @@ impl Nori {
             };
             json!({ "part": part, "art": format!("{art:?}") })
         };
-        Ok(Value::from(sketch(page, known).into_iter().map(part).collect::<Vec<_>>()).to_string())
+        Ok(Value::from(sketch(reading(&page)?, known).into_iter().map(part).collect::<Vec<_>>()).to_string())
+    }
+
+    /// Whether page `page`, its head known, holds the line under its name with a placeholder until its
+    /// answer (`sketch::head_line_awaited`).
+    pub fn head_line_awaited(&self, page: String) -> Result<bool, JsValue> {
+        Ok(nori_core::sketch::head_line_awaited(reading(&page)?))
     }
 
     /// What row `index` of a playlist of `songs` songs offers to change, in order (`menus::playlist_edits`),
@@ -1584,5 +1575,25 @@ fn place(to: &str) -> Result<nori_core::settings::ProfilePlace, JsValue> {
     Ok(match group {
         Some(group) => nori_core::settings::ProfilePlace::Group { group, before },
         None => nori_core::settings::ProfilePlace::Alone { before },
+    })
+}
+
+/// A `sketch::Reading` by name.
+fn reading(page: &str) -> Result<nori_core::sketch::Reading, JsValue> {
+    use nori_core::sketch::Reading;
+    Ok(match page {
+        "Home" => Reading::Home,
+        "Albums" => Reading::Albums,
+        "Artists" => Reading::Artists,
+        "Songs" => Reading::Songs,
+        "Playlists" => Reading::Playlists,
+        "Favorites" => Reading::Favorites,
+        "Genres" => Reading::Genres,
+        "Album" => Reading::Album,
+        "Artist" => Reading::Artist,
+        "Playlist" => Reading::Playlist,
+        "Mix" => Reading::Mix,
+        "Search" => Reading::Search,
+        _ => return Err(error(format!("no page {page}"))),
     })
 }

@@ -9198,6 +9198,9 @@ export component AppWindow inherits Window {
     in property <string> page-id;
     in property <string> page-title;
     in property <string> page-sub;
+    // The line under the page's name comes with its answer (the core's `head_line_awaited`): its room is held
+    // with a placeholder while it reads, and given back smoothly when none comes.
+    in property <bool> page-sub-awaited;
     // The artist the page's subtitle names (an album's), whose page a click on it opens.
     in property <string> page-sub-artist;
     // The source of the album or artist the page shows; empty for the profile's own.
@@ -11886,6 +11889,18 @@ export component AppWindow inherits Window {
                                                 wrap: word-wrap;
                                                 RightPress {
                                                     menu(x, y) => { Go.card-menu(root.page-card, head-art.source, x, y); }
+                                                }
+                                            }
+                                            if root.page-sub-awaited && root.page-sub == "": Rectangle {
+                                                height: root.loading ? 26px : 0px;
+                                                animate height { duration: Motion.reduced ? 0ms : Motion.move; easing: Curves.move; }
+                                                clip: true;
+                                                SketchBar {
+                                                    y: 0;
+                                                    height: 26px;
+                                                    share: 0.5;
+                                                    size: 20px;
+                                                    opacity: waiting.sketch;
                                                 }
                                             }
                                             if root.page-sub != "": Link {

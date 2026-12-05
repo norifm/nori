@@ -34,6 +34,12 @@
   // Until the playlist is read, what the card that opened it knew.
   const pl = $derived(data?.playlist ?? known("playlist", id, { source, mixed }));
   const songs = $derived(data?.songs ?? []);
+  // The description comes only with the page: its line's room is held with a placeholder until then
+  // (the core's `head_line_awaited`), and given back smoothly when there is none.
+  let lineAwaited = $state(false);
+  $effect(() => {
+    void ask<boolean>("head_line_awaited", "Playlist").then((a) => (lineAwaited = a));
+  });
   // A long list's filter (offered by the core's `filter_offered`), narrowing it by the core's `filter_rows`.
   let filter = $state("");
   let offered = $state(false);
@@ -111,7 +117,10 @@
       playable={!!data && songs.length > 0}
       onplay={(s) => void player.play(songs, 0, s, "Playlist", id)}
     >
-      {#snippet by()}{#if pl.comment}<span class="comment">{pl.comment}</span>{/if}{/snippet}
+      {#snippet by()}
+        {#if data?.playlist.comment}<span class="comment">{data.playlist.comment}</span>
+        {:else if lineAwaited}<span class="awaited" class:given={!!data || !!page.error}><Reads ready={!!data || !!page.error} reading="Playlist" known line /></span>{/if}
+      {/snippet}
       {#snippet actions()}
         {#if !remote.jam?.guest}<Seal what="playlist" id={pl.id} source={at.source} mixed={at.mixed} on={!!pl.pinned} />{/if}
         {#if data}<PageTools tools={data.tools} {songs} />{/if}
@@ -136,5 +145,17 @@
   .comment {
     font-size: 15px;
     font-weight: 400;
+  }
+  .awaited {
+    display: block;
+    height: 1.25em;
+    overflow: hidden;
+    transition: height var(--move-ms) ease-out;
+  }
+  .awaited.given {
+    height: 0;
+  }
+  :global(.still) .awaited {
+    transition: none;
   }
 </style>

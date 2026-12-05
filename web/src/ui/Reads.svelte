@@ -4,12 +4,13 @@
   // in; once `ready`, what follows this place fades in over the sketch as it fades out, and nothing moves.
   // An answer inside the quick-load time is simply there. nori's Motion setting asking for less makes each
   // change direct. Its place is a box of no height, so the page's margins and its own rules run as before.
+  // `line`: only the line under a known hero's name (Sketch's `line`).
   import { tick } from "svelte";
   import { fade } from "svelte/transition";
   import Sketch from "./Sketch.svelte";
   import { motion, still } from "./motion";
 
-  let { ready, reading, known = false }: { ready: boolean; reading: string; known?: boolean } = $props();
+  let { ready, reading, known = false, line = false }: { ready: boolean; reading: string; known?: boolean; line?: boolean } = $props();
 
   let at = $state<HTMLElement>();
   /** The read outlasted the quick-load time: the sketch shows, and the answer will fade in over it. */
@@ -30,7 +31,7 @@
 </script>
 
 <div class="reads" bind:this={at}>
-  {#if late && !ready}<div class="sketch" transition:fade={shown()}><Sketch {reading} {known} /></div>{/if}
+  {#if late && !ready}<div class="sketch" transition:fade={shown()}><Sketch {reading} {known} {line} /></div>{/if}
 </div>
 
 <style>

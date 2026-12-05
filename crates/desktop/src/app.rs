@@ -2449,6 +2449,7 @@ impl App {
         ui.set_page_pinnable(matches!(ask, PageAsk::Playlist(_, PlaylistAt::Source { .. })) && self.account());
         ui.set_page_title("".into());
         ui.set_page_sub("".into());
+        ui.set_page_sub_awaited(ask.reading().is_some_and(nori_core::sketch::head_line_awaited));
         ui.set_page_sub_artist("".into());
         ui.set_page_caption("".into());
         ui.set_page_art("".into());
