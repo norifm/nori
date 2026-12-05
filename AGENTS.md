@@ -273,6 +273,8 @@ https://claude.ai/artifact/S5e9BykKpPQpgW2udkVLBw.
   -PrustTargets=arm64-v8a`: perf build ("nori dev"), see docs/developers/building.md.
 - `./gradlew :app:assembleNightly -PrustTargets=arm64-v8a`: a release build named "nori nightly" (id
   `dev.nori.music.nightly`) that installs beside the real app; CI publishes one each night (nightly.yml).
+- `./gradlew :app:assembleFdroid -PrustTargets=arm64-v8a,armeabi-v7a,x86_64`: F-Droid's build, the release
+  (same id) without Stripe or the updater (docs/developers/building.md).
 - `tools/app.sh` drives a debug build over adb (`open`, `play`, `do`, `set`, `state`).
 - `tools/release.sh` is the whole release, step by step. The changelog comes from `feat`/`fix`/`perf`
   commit subjects, so write those for users. Signing key `nori-release.jks` +

@@ -3,7 +3,6 @@ package dev.nori.music.app.vm
 import android.app.Application
 import androidx.lifecycle.viewModelScope
 import dev.nori.music.ffi.Cadence
-import dev.nori.music.ffi.PayIn
 import dev.nori.music.ffi.Payment
 import dev.nori.music.ffi.Stamp
 import dev.nori.music.ffi.SupportChoice
@@ -86,14 +85,14 @@ class SupportViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    /** Starts paying what is chosen, in the app's payment sheet. */
+    /** Starts paying what is chosen, where this build pays ([dev.nori.music.app.SUPPORT_PAY_IN]). */
     fun pay() {
         val c = choice.value
         val amount = c.amount ?: return
         if (_paying.value == Paying.Starting) return
         _paying.value = Paying.Starting
         viewModelScope.launch {
-            _paying.value = runCatching { lifted { client().supportStart(c.currency.code, amount, c.cadence, PayIn.APP, southern) } }.fold(
+            _paying.value = runCatching { lifted { client().supportStart(c.currency.code, amount, c.cadence, dev.nori.music.app.SUPPORT_PAY_IN, southern) } }.fold(
                 { s -> logged("support paid") { s.change?.let(nori.settings::took) }; Paying.Take(s.payment, c.currency.code) },
                 { e -> Paying.Failed(e.said ?: e.javaClass.simpleName, (e as? dev.nori.music.net.HttpStatusException)?.status == 409) },
             )

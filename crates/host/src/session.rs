@@ -721,6 +721,9 @@ impl Handle {
     /// is on (a client that shows updates asks as a session opens). [`UpdateFound::of`] says what is
     /// said.
     pub fn update_check(&self, asked: bool) {
+        if crate::store_build() {
+            return;
+        }
         let me = self.clone();
         self.run(async move {
             let check = me.client.update_check(asked, env!("CARGO_PKG_VERSION").into(), Vec::new()).await;

@@ -94,10 +94,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.stripe.android.PaymentConfiguration
-import com.stripe.android.paymentsheet.PaymentSheet
-import com.stripe.android.paymentsheet.PaymentSheetResult
-import com.stripe.android.paymentsheet.rememberPaymentSheet
 import dev.nori.music.app.R
 import dev.nori.music.app.vm.Monthly
 import dev.nori.music.app.vm.Paying
@@ -133,30 +129,11 @@ fun SupportScreen(vm: SupportViewModel) {
     // Each time the page comes back (from the sheet, the browser, another app), it asks what was paid.
     LifecycleResumeEffect(Unit) { vm.refresh(); onPauseOrDispose {} }
 
-    val sheet = rememberPaymentSheet { r ->
-        when (r) {
-            is PaymentSheetResult.Completed -> vm.taken(paid = true)
-            is PaymentSheetResult.Canceled -> vm.taken(paid = false)
-            is PaymentSheetResult.Failed -> vm.taken(paid = false, failure = r.error.localizedMessage ?: say.supportFailed)
-        }
-    }
-    val appearance = sheetAppearance()
+    val sheet = rememberPaySheet(service) { paid, failure -> vm.taken(paid = paid, failure = failure) }
     LaunchedEffect(paying) {
         when (val p = paying) {
             is Paying.Take -> when (val m = p.payment) {
-                is Payment.InApp -> {
-                    PaymentConfiguration.init(context, service.publishableKey)
-                    val config = PaymentSheet.Configuration.Builder("nori")
-                        .googlePay(PaymentSheet.GooglePayConfiguration(
-                            if (service.test) PaymentSheet.GooglePayConfiguration.Environment.Test else PaymentSheet.GooglePayConfiguration.Environment.Production,
-                            service.merchantCountry, p.currency,
-                        ))
-                        .billingDetailsCollectionConfiguration(PaymentSheet.BillingDetailsCollectionConfiguration(email = PaymentSheet.BillingDetailsCollectionConfiguration.CollectionMode.Always))
-                        .allowsDelayedPaymentMethods(true)
-                        .appearance(appearance)
-                        .build()
-                    sheet.presentWithPaymentIntent(m.clientSecret, config)
-                }
+                is Payment.InApp -> sheet(m.clientSecret, p.currency)
                 is Payment.InBrowser -> {
                     runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(m.url))) }
                     vm.taken(paid = false)
@@ -645,30 +622,4 @@ private fun money(minor: Long, c: SupportCurrency): String {
     f.minimumFractionDigits = if (whole) 0 else c.digits.toInt()
     f.maximumFractionDigits = if (whole) 0 else c.digits.toInt()
     return f.format(minor / scale)
-}
-
-/** Stripe's sheet in the theme worn now: its paper, ink, accent and corners, light or dark alike. */
-@Composable
-private fun sheetAppearance(): PaymentSheet.Appearance {
-    val s = MaterialTheme.colorScheme
-    val colors = PaymentSheet.Colors(
-        primary = s.primary.toArgb(),
-        surface = s.background.toArgb(),
-        component = s.surfaceContainer.toArgb(),
-        componentBorder = s.onSurface.copy(alpha = 0.14f).toArgb(),
-        componentDivider = s.onSurface.copy(alpha = 0.10f).toArgb(),
-        onComponent = s.onSurface.toArgb(),
-        subtitle = s.onSurfaceVariant.toArgb(),
-        placeholderText = s.onSurfaceVariant.toArgb(),
-        onSurface = s.onSurface.toArgb(),
-        appBarIcon = s.onSurface.toArgb(),
-        error = s.error.toArgb(),
-    )
-    val button = PaymentSheet.PrimaryButtonColors(background = s.onSurface.toArgb(), onBackground = s.background.toArgb(), border = s.onSurface.toArgb())
-    return PaymentSheet.Appearance(
-        colorsLight = colors, colorsDark = colors,
-        shapes = PaymentSheet.Shapes(cornerRadiusDp = 12f, borderStrokeWidthDp = 0.5f),
-        typography = PaymentSheet.Typography(sizeScaleFactor = 1f, fontResId = R.font.inter),
-        primaryButton = PaymentSheet.PrimaryButton(colorsLight = button, colorsDark = button, shape = PaymentSheet.PrimaryButtonShape(cornerRadiusDp = 100f)),
-    )
 }

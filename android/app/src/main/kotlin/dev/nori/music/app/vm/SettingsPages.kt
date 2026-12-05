@@ -325,6 +325,7 @@ private fun pageFacts(res: Resources, f: SettingsFacts, parts: List<SettingsPart
     unsentWaiting = f.storage.unsentWaiting.toUInt(),
     unsentDropped = f.storage.unsentDropped.toUInt(),
     nightly = dev.nori.music.app.BuildConfig.BUILD_TYPE == "nightly",
+    store = dev.nori.music.app.BuildConfig.STORE,
 )
 
 /**

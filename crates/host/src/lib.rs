@@ -46,6 +46,11 @@ use nori_engine::{State, Status};
 use nori_engine::Engine;
 use nori_look::cover::CoverColours;
 
+/// Whether a store installed this build (Flatpak, Nix): its updates come from there, and nori checks for none.
+pub fn store_build() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some() || std::env::current_exe().is_ok_and(|e| e.starts_with("/nix/store"))
+}
+
 /// The database shared by all profiles and the settings.
 pub fn db_path(data: &Path) -> String {
     data.join(nori_core::db::DB_FILE).to_string_lossy().into_owned()

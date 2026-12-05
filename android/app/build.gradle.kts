@@ -5,6 +5,9 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+/** The builds with Stripe's payment sheet: all but F-Droid's. */
+val STRIPE_BUILDS = listOf("debug", "release", "perf", "nightly")
+
 android {
     namespace = "dev.nori.music.app"
     // The car's own API, for where its driver sits (ui/DriverSide.kt): present only on a car, and asked for there only.
@@ -31,6 +34,8 @@ android {
         // configuration cache), and the versions of what it is built on - the Rust crates read from Cargo.lock,
         // the Android ones from the version catalog - so they cannot drift from what was actually linked.
         buildConfigField("String", "GIT_SHA", "\"\"")
+        // A store installs its updates (F-Droid): the app checks for none of its own.
+        buildConfigField("boolean", "STORE", "false")
         val lock = rootProject.file("Cargo.lock").takeIf { it.exists() }?.readText().orEmpty()
         fun locked(crate: String): String =
             Regex("name = \"" + Regex.escape(crate) + "\"\nversion = \"([^\"]+)\"").find(lock)?.groupValues?.get(1) ?: ""
@@ -100,6 +105,15 @@ android {
             isDebuggable = false
             matchingFallbacks += "release"
         }
+        // F-Droid's: the release, its id and all, with nothing non-free in it (no Stripe: Support pays on its
+        // web checkout) and no updater (F-Droid installs updates; src/fdroid drops the right to install). Built
+        // reproducibly from a tag, so F-Droid can ship the release's own signed APK and updates stay seamless.
+        create("fdroid") {
+            initWith(getByName("release"))
+            buildConfigField("boolean", "STORE", "true")
+            isDebuggable = false
+            matchingFallbacks += "release"
+        }
     }
 
     // The benchmarks: run over adb in a debug build (TestBridge), from the Performance page in a perf build.
@@ -112,6 +126,9 @@ android {
         getByName("release").kotlin.srcDir("src/noTest/kotlin")
         getByName("perf").kotlin.srcDir("src/noTest/kotlin")
         getByName("nightly").kotlin.srcDir("src/noTest/kotlin")
+        getByName("fdroid").kotlin.srcDir("src/noTest/kotlin")
+        // Stripe's payment sheet, in every build but F-Droid's (src/fdroid has its stand-in).
+        for (type in STRIPE_BUILDS) getByName(type).kotlin.srcDir("src/stripe/kotlin")
         // The self test's plain logic (no Android in it): built into the perf build, and tested on the JVM
         // with the unit tests, which AGP runs for the debug build only.
         getByName("perf").kotlin.srcDir("src/perf/logic")
@@ -155,8 +172,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
-    // The Support page's payment sheet (cards, Google Pay, BLIK, Przelewy24, Revolut Pay, PayPal).
-    implementation(libs.stripe.paymentsheet)
+    // The Support page's payment sheet (cards, Google Pay, BLIK, Przelewy24, Revolut Pay, PayPal); not in
+    // F-Droid's build.
+    for (type in STRIPE_BUILDS) add("${type}Implementation", libs.stripe.paymentsheet)
     // The sign-in page through the profile's proxy (ProxyController).
     implementation(libs.androidx.webkit)
     // The perf build's self test: its plain logic is tested on the JVM (src/testPerf).

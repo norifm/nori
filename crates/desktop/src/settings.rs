@@ -869,6 +869,7 @@ fn groups(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, 
         lyrics_bytes: f.lyrics_bytes as i64,
         unsent_waiting: f.unsent.0,
         unsent_dropped: f.unsent.1,
+        store: nori_host::store_build(),
         ..PageFacts::default()
     };
     let mut groups: Vec<(String, Vec<Row>)> = Vec::new();

@@ -819,6 +819,7 @@ fn page_facts(f: &Facts) -> PageFacts {
         lyrics_bytes: f.storage.lyrics,
         unsent_waiting: f.unsent.0,
         unsent_dropped: f.unsent.1,
+        store: nori_host::store_build(),
         ..PageFacts::default()
     }
 }

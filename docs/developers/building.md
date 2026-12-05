@@ -161,6 +161,24 @@ the real app, with its own sign-in, settings and downloads. CI publishes one eac
 ./gradlew :app:assembleNightly -PrustTargets=arm64-v8a
 ```
 
+### F-Droid build
+
+The F-Droid build is the release itself (`dev.nori.music`), with nothing non-free in it. It leaves out
+Stripe's payment sheet, so Support pays on Stripe's checkout page in the browser. It also leaves out the
+updater: it checks for no updates and asks for no right to install them. The Stripe code lives in
+`src/stripe`, which every other build type gets; `src/fdroid` holds its stand-ins and the manifest change.
+
+```sh
+./gradlew :app:assembleFdroid -PrustTargets=arm64-v8a,armeabi-v7a,x86_64
+```
+
+F-Droid ships the release's own signed APK only if its build from the tag gives the same bytes, so
+updates from GitHub and from F-Droid keep one signature. Changing the application id would break updates
+for everyone who has the app.
+
+The desktop and terminal clients find a store install on their own (`nori_host::store_build`: `FLATPAK_ID`
+set, or the binary under `/nix/store`) and check for no updates there either.
+
 ## The perf build
 
 The perf build is a release build with a recorder in it. It measures what the app costs on a real phone

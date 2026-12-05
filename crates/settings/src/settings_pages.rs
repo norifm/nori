@@ -212,6 +212,8 @@ pub struct PageFacts {
     pub unsent_dropped: u32,
     /// A nightly build: it follows the nightlies whatever the beta switch says.
     pub nightly: bool,
+    /// A store installed it (F-Droid, Flathub, Nix): its updates come from there, and nori checks for none.
+    pub store: bool,
 }
 
 /// The pages `client` has, in the order the root lists them; those the profile opens.
@@ -520,9 +522,9 @@ impl Page<'_> {
         vec![(SectionId::Streaming, streaming), (SectionId::Downloads, downloads), (SectionId::Storage, storage), (SectionId::Backup, backup)]
     }
 
-    /// Updates: every client a release installs, the web's always the newest.
+    /// Updates: every client a release installs, the web's always the newest and a store's its store's.
     fn about(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        if self.web() {
+        if self.web() || self.f.store {
             return Vec::new();
         }
         let mut updates = vec![row(RowItem::Action { action: SettingsAction::CheckUpdate }), self.setting("updateCheck")];
@@ -683,6 +685,11 @@ mod tests {
         // A nightly build has no beta channel to choose.
         let nightly = PageFacts { nightly: true, ..facts() };
         assert!(!names(&every_row(SettingsClient::Phone, &d, &nightly), false).iter().any(|n| n == "updateBeta"));
+        // A store's build checks for no updates of its own.
+        let store = PageFacts { store: true, ..facts() };
+        for client in [SettingsClient::Phone, SettingsClient::Desktop] {
+            assert!(!names(&every_row(client, &d, &store), false).iter().any(|n| n == "updateCheck"));
+        }
     }
 
     #[test]
