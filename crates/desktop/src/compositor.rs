@@ -994,7 +994,8 @@ impl ApplicationHandler<Wake> for Runner {
                 self.shared.size.set(PhysicalSize::new(size.width, size.height));
                 redraw(&self.shared);
             }
-            E::ScaleFactorChanged { .. } => relayout(&self.shared),
+            // The size that goes with the new scale comes after, in Resized: the next frame lays the layers out.
+            E::ScaleFactorChanged { .. } => redraw(&self.shared),
             E::Focused(on) => {
                 for role in [Role::Page, Role::Top] {
                     if let Some(l) = self.layer(role) {
@@ -1075,9 +1076,12 @@ impl ApplicationHandler<Wake> for Runner {
                 if let Some(d) = &mut self.draw {
                     if d.size() != PhysicalSize::new(size.width.max(1), size.height.max(1)) {
                         d.resize(size.width, size.height);
-                        layout_layers(&self.shared);
                     }
                 }
+                // Every frame, not only on a new physical size: macOS sends a scale change queued, so the window
+                // can be at another scale by the time its events come, and two quick changes end at the size the
+                // surface already has while the layers were last laid out for the size in between.
+                layout_layers(&self.shared);
                 let win = self.logical_window();
                 if let (Some(d), Some(win)) = (&mut self.draw, win) {
                     #[cfg(target_os = "linux")]
