@@ -18,9 +18,9 @@ path = "tests/main.rs"
 
 [features]
 default = ["ffi", "plugins", "cert"]
-# Plugins' providers (crates/plugins): every client but the web and the iPod.
+# Plugins' providers (crates/plugins): every client.
 plugins = ["dep:nori-plugins", "dep:nori-backup"]
-# A profile's client certificate (crates/cert): every client but the web.
+# A profile's client certificate (crates/cert).
 cert = ["dep:nori-cert"]
 # The optional neural beat tracker and its model download (enabled by nori-engine's `neural-beats`).
 neural-beats = ["nori-player/neural-beats", "dep:sha2"]

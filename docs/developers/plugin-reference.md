@@ -145,7 +145,7 @@ line is `key = "text"`, a TOML basic string. Other lines are skipped.
 | Any other key | Words for `notices.show` and `rows.set-status`, with `{0}`, `{1}` for their arguments |
 
 nori reads the user's language over English, so a key missing in `de.toml` comes from `en.toml`. A key
-missing in both shows as the key itself. The web client reads only `en.toml`. nori-plugins' release
+missing in both shows as the key itself. nori-plugins' release
 tool reads `name` and `about` from `en.toml` for the repo's index.
 
 ## Package
@@ -312,8 +312,7 @@ then in each Flatpak app's folder `app/<id>/`, then in each Snap's `snap.<name>/
 keeps its socket there, as Discord's Flatpak and Snap do. It takes only a socket of the user's, in
 folders no other user can change, served by a program that runs as the user. A name the user hasn't
 allowed, or a socket that fails those checks, fails as `refused`. A name no program serves fails as
-`not-found`. On Android every connect fails as `unsupported`, and the web client doesn't install a
-plugin that imports `pipes`.
+`not-found`. On Android every connect fails as `unsupported`.
 
 Every wait is bounded. A connect and a read wait at most their `timeout-ms`, and never more than 30 s; a
 write waits at most 10 s in all for the app to take its bytes. A read returns what has come, at least 1 and at
@@ -457,7 +456,7 @@ A repo is a static `index.json` with its packages, on any host. nori's own repo 
 | `about`, `source` | No | One line about it, and where its code is |
 | `readme`, `icon` | No | URLs of its README and icon, absolute or relative to the index |
 | `points` | No | Its extension points. nori offers a `provider` on the first screen |
-| `imports`, `net` | No | Its host interfaces and hosts, which tell the web client whether it runs there |
+| `imports`, `net` | No | Its host interfaces and hosts |
 | `category` | No | `service`, `device`, `playback` or `other`, its manifest's `category`. Another or none is `other` |
 | `versions` | Yes | Every version it published, in any order |
 | `version`, `api`, `url`, `sha256` | Yes | The version, its API, its package and the package's sha256 |
@@ -508,7 +507,6 @@ Each client installs a `.noriplugin` without a repo. A file is always unsigned.
 | Android | **Settings › Plugins › Get plugins**, then **Install from file** | A `.noriplugin` file on the device |
 | The desktop app | **Settings**, the **Plugins** tab, **Get plugins**, then **Install from file** | The path of a `.noriplugin` file or a plugin folder |
 | The terminal app | **Settings › Plugins › Get plugins**, then **Install from a file** | The path of a `.noriplugin` file or a plugin folder |
-| The web client | **Settings › Plugins › Get plugins**, then **Install from file** | A `.noriplugin` file |
 
 The terminal app also installs one at start: `nori-cli --install-plugin PATH` installs or updates the
 package or folder at `PATH` and turns it on. To put a file on an Android emulator, run

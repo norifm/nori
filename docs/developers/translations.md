@@ -27,7 +27,7 @@ unchanged, and match nori's short, plain tone.
 
 ```sh
 python3 tools/i18n.py extract    # update i18n/en.json from Android XML and client code
-python3 tools/i18n.py generate   # regenerate Android, Desktop, CLI, Web, and iPod artifacts
+python3 tools/i18n.py generate   # regenerate Android, Desktop, and CLI artifacts
 python3 tools/i18n.py check      # verify placeholders, plural forms, and generated-file freshness
 ```
 
@@ -38,17 +38,14 @@ Generated artifacts:
 | Android | `android/app/src/main/res/values-<lang>/strings*.xml`, `android/core/src/main/res/values-<lang>/strings.xml` | Standard Android resources via `Say.localizedContext` |
 | Desktop | `crates/desktop/src/i18n_gen.rs` | Static sorted Rust lookup tables + Slint `L10n.t(...)` |
 | Terminal | `crates/cli/src/i18n_gen.rs` | Static sorted Rust lookup tables via `tr(...)` |
-| Web | `web/src/i18n/<lang>.json` | Lazy-loaded JSON bundle (`en` loads 0 bytes) |
-| iPod | `ios/Resources/<lang>.lproj/Localizable.strings` and `.stringsdict` | Native `Bundle` lookup via `L(...)` / `LF(...)` / `LP(...)` |
 
 ## Adding a language
 
 1. Add the variant to `Language` in `crates/settings/src/settings.rs`, update `Language::tag` and
    `Language::resolve`, and add its CLDR plural rule in `plural_category` if needed.
 2. Add the native-name choice label in each client's settings map (`strings.xml`, `SettingsPages.kt`,
-   `crates/desktop/src/settings.rs`, `crates/cli/src/settings_view.rs`, `web/src/words.ts`,
-   `ios/Sources/Say.swift`), add the locale tag to `androidResources.localeFilters` in
-   `android/app/build.gradle.kts`, and add the locale loader entry in `web/src/state/i18n.svelte.ts`.
+   `crates/desktop/src/settings.rs`, `crates/cli/src/settings_view.rs`), add the locale tag to
+   `androidResources.localeFilters` in `android/app/build.gradle.kts`.
 3. Add `REQUIRED_PLURALS` for the language in `tools/i18n.py`, create `i18n/<lang>.json`, and run:
    ```sh
    python3 tools/i18n.py generate

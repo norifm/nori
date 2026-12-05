@@ -2,8 +2,7 @@
 
 This page shows how to measure what nori costs and how to make it cheaper. It covers the engine on the
 host, CPU and heap profiles, the perf build on a phone, and the adb tools. For the desktop app, see
-[Desktop profiling](desktop-performance.md). For the iPod app's battery, see
-[iPod internals](ipod-internals.md).
+[Desktop profiling](desktop-performance.md).
 
 ## The method
 

@@ -4,12 +4,12 @@
 
 <p align="center">
   A music player for your own Navidrome or Subsonic server, YouTube Music and SoundCloud, on Android
-  phones and TVs, Windows, macOS, Linux, the terminal and the iPod touch.
+  phones and TVs, Windows, macOS, Linux and the terminal.
 </p>
 
 <p align="center">
   <a href="https://github.com/norifm/nori/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/norifm/nori?style=flat-square&label=release&color=b64d1d"></a>
-  <img alt="Android · Android TV · Windows · macOS · Linux · terminal · iPod" src="https://img.shields.io/badge/Android%20%C2%B7%20Android%20TV%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20terminal%20%C2%B7%20iPod-555?style=flat-square">
+  <img alt="Android · Android TV · Windows · macOS · Linux · terminal" src="https://img.shields.io/badge/Android%20%C2%B7%20Android%20TV%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20terminal-555?style=flat-square">
   <a href="LICENSE"><img alt="AGPL-3.0-or-later" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-555?style=flat-square"></a>
 </p>
 
@@ -47,14 +47,10 @@ Every file is on the [latest release](https://github.com/norifm/nori/releases/la
 | Android phones and Android TV | Android 8.0 or later | `nori-music-<version>-arm64-v8a.apk` |
 | Windows | x86-64 | `nori-desktop-<version>-windows-x86_64.zip`, or `nori-cli-…` for the terminal app |
 | macOS and Linux | x86-64 or ARM64 | `.dmg`, `.deb`, AppImage, Flatpak or an archive |
-| iPod touch, 6th generation | iOS 12.2 or later, jailbroken | `nori-ipod-<version>.ipa` |
-| Web (Docker) | Docker, modern browser | `ghcr.io/norifm/nori-web:latest` |
 
 On Android, take `armeabi-v7a` for 32-bit phones and TV boxes, and `x86_64` for emulators and
 Chromebooks. The [install guide](https://norifm.com/docs/start/install/#windows-macos-and-linux) covers
-the desktop and terminal packages. The [iPod guide](https://norifm.com/docs/clients/ipod/) covers the
-iPod, and the [web guide](https://norifm.com/docs/clients/web/) covers self-hosting the web client with
-Docker.
+the desktop and terminal packages.
 
 ## Build
 

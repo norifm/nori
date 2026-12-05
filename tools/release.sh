@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes a release: a signed APK, the iPod's .ipa, checksums and notes, put on GitHub.
+# Makes a release: a signed APK, checksums and notes, put on GitHub.
 #
 #   tools/release.sh                    the guided release (below)
 #   tools/release.sh --build            only build, into build/release-<version>/, nothing leaves the machine
@@ -13,7 +13,6 @@
 #   tools/release.sh --no-hosts        build no desktop and CLI packages (those built already still go)
 #   tools/release.sh --allow-untested-macos  acknowledge skipped Mac execution checks on Linux
 #   tools/release.sh --docker-macos     build Mac packages in Docker even on a Mac
-#   tools/release.sh --no-ipod          the APK alone, without the iPod app (built in Docker)
 #   tools/release.sh --beta             a beta (0.5.2-beta.1) without asking: a GitHub prerelease, offered in
 #                                       the app only to those who turned on Beta updates. Its notes are the
 #                                       changes since the previous beta (or release), linking that beta,
@@ -30,8 +29,7 @@
 # after the commit, run it again: a version that is in the code but not yet on GitHub is offered first,
 # and its changelog section is kept; what it built and tested for the same commit is not done again. A
 # desktop platform whose packages fail is left out, and running the same command again adds it to the
-# release. A release already on GitHub without the iPod app is offered it first,
-# when only build, docs, test or chore commits came since.
+# release.
 #
 # By default there is one APK per ABI, each carrying only its own Rust core (a fraction of the size of
 # one carrying them all): arm64-v8a is every phone of the last decade, armeabi-v7a is the 32-bit ones
@@ -40,7 +38,6 @@
 # Leaves one directory holding everything a release page needs:
 #
 #   nori-music-<version>-<abi>.apk   one per ABI (only the --abi one with --abi)
-#   nori-ipod-<version>.ipa     the iPod touch app (docs/developers/ipod-internals.md), fake-signed for AppSync
 #   SHA256SUMS                  one line per file, as `sha256sum -c` wants it
 #   RELEASE.txt                 version, commit, ABIs, size, signing certificate
 #
@@ -61,7 +58,6 @@ cd "${NORI_RELEASE_WORKSPACE:-$tooling}"
 
 ABI=arm64-v8a,armeabi-v7a,x86_64
 RUN_TESTS=1
-IPOD=1
 HOSTS=1
 PUBLISH=0
 GUIDED=1
@@ -76,7 +72,6 @@ while [ $# -gt 0 ]; do
     --abi) ABI="$2"; shift ;;
     --jni-libs) JNI_LIBS=(-PrustJniLibs="$(cd "$2" && pwd)"); shift ;;
     --no-test) RUN_TESTS=0; HOST_FLAGS+=(--no-test) ;;
-    --no-ipod) IPOD=0 ;;
     --no-hosts) HOSTS=0 ;;
     --build) GUIDED=0 ;;
     --publish) PUBLISH=1; GUIDED=0 ;;
@@ -144,26 +139,6 @@ if [ "$GUIDED" = 1 ]; then
   latest=$(gh release list --exclude-drafts --limit 20 --json tagName --jq '.[].tagName' 2>/dev/null | sed 's/^v//' | grep -E "$VERSION_RE" | head -1 || true)
   echo "latest release on GitHub:  ${latest:-none yet}"
   echo "version in the code:       $current"
-  # A release made without the iPod app gets it added, if nothing but build, docs, tests or chores came since.
-  ipa="nori-ipod-$current.ipa"
-  assets=$(gh release view "v$current" --json assets --jq '.assets[].name' 2>/dev/null || true)
-  if [ "$IPOD" = 1 ] && [ -n "$assets" ] && ! grep -qx "$ipa" <<< "$assets"; then
-    if git log --format=%s "v$current..HEAD" | grep -qvE '^(build|docs|test|chore):'; then
-      echo "v$current has no iPod app, and the app changed since: it goes into the next release."
-    else
-      read -erp "v$current has no iPod app. build and add it? [Y/n] " a
-      if [[ ! "$a" =~ ^[Nn] ]]; then
-        ./tools/ipod.sh build || die "the iPod build failed (tools/ipod.sh build, needs Docker)"
-        sums=$(mktemp -d)
-        gh release download "v$current" -p SHA256SUMS -D "$sums"
-        echo "$(checksum "build/ios/$ipa")  $ipa" >> "$sums/SHA256SUMS"
-        gh release upload "v$current" "build/ios/$ipa" "$sums/SHA256SUMS" --clobber
-        rm -rf "$sums"
-        echo "done: $(gh release view "v$current" --json url --jq .url)"
-        exit 0
-      fi
-    fi
-  fi
   if [ "$BETA" = 0 ]; then
     read -erp "a (s)table release or a (b)eta? [s/b] " a
     [[ ! "$a" =~ ^[Bb] ]] || BETA=1
@@ -283,8 +258,6 @@ apks_built() {
   local apk
   for apk in "${apks[@]}"; do [ -f "$out/$apk" ] || return 1; done
 }
-ipa=""
-if [ "$IPOD" = 1 ]; then ipa="nori-ipod-$version.ipa"; fi
 HOST_PLATFORMS="macos-aarch64 macos-x86_64 linux-aarch64 linux-x86_64"
 if [ -z "$FROM" ]; then
 if [ "$HOSTS" = 1 ]; then
@@ -334,7 +307,7 @@ fi
 
 # The steps run in lanes side by side, each lane one step after another: the tests and then the APK
 # (this checkout's target directory); the Mac packages (a target directory of their own, so neither waits
-# for the other's lock); the iPod app and the Linux packages (Docker). Shipping builds spend most of their
+# for the other's lock); the Linux packages (Docker). Shipping builds spend most of their
 # time in fat LTO on one core, so the lanes share the machine instead of waiting in a row. Each step's
 # output goes to $out/logs/<step>.log; what failed is said when every lane is done. Steps chain with &&:
 # a function run as a condition does not stop at a failing command.
@@ -361,9 +334,6 @@ build_apk() {
     ./gradlew :app:assembleRelease -PrustTargets="$abi" ${JNI_LIBS[@]+"${JNI_LIBS[@]}"} -q && cp android/app/build/outputs/apk/release/app-release.apk "$out/nori-music-$version-$abi.apk" || return 1
   done
 }
-build_ipod() {
-  ./tools/ipod.sh build && cp "build/ios/$ipa" "$out/$ipa"
-}
 # Each desktop platform on its own: one that fails is left out of this release, and a run again adds it.
 build_hosts() {
   local target
@@ -388,7 +358,6 @@ lane_mac() {
   CARGO_TARGET_DIR="$PWD/target/hosts" build_hosts macos-aarch64 macos-x86_64
 }
 lane_docker() {
-  if [ "$IPOD" = 1 ] && [ ! -f "$out/$ipa" ]; then step ipod build_ipod || true; fi
   build_hosts linux-aarch64 linux-x86_64
 }
 lane_android &
@@ -402,7 +371,6 @@ if [ "$RUN_TESTS" = 1 ] && [ ! -f "$out/.tested" ]; then die "the tests failed: 
 fi
 
 apks_built || die "missing release APKs in $out: ${apks[*]}"
-[ -z "$ipa" ] || [ -f "$out/$ipa" ] || die "missing iPod IPA: $out/$ipa (tools/ipod.sh build, needs Docker; --no-ipod releases the APK alone)"
 hosts_missing=""
 if [ "$HOSTS" = 1 ]; then
   for target in $HOST_PLATFORMS; do
@@ -429,7 +397,6 @@ signer() {
 
 {
   for apk in "${apks[@]}"; do echo "$(checksum "$out/$apk")  $apk"; done
-  if [ -n "$ipa" ]; then echo "$(checksum "$out/$ipa")  $ipa"; fi
 } > "$out/SHA256SUMS"
 
 {
@@ -445,12 +412,6 @@ signer() {
     echo "  $(du -h "$f" | cut -f1)  ·  sha256 $(checksum "$f" | cut -c1-16)…"
     echo "  signing certificate SHA-256: $(signer "$f")"
   done
-  if [ -n "$ipa" ]; then
-    echo
-    echo "$ipa"
-    echo "  iOS 12.2 and later, arm64; fake-signed (AppSync)"
-    echo "  $(du -h "$out/$ipa" | cut -f1)  ·  sha256 $(checksum "$out/$ipa" | cut -c1-16)…"
-  fi
 } > "$out/RELEASE.txt"
 
 echo
@@ -488,13 +449,13 @@ host_assets=()
 while IFS= read -r asset; do host_assets+=("$asset"); done < <(find "$out" -type f \( -name 'nori-desktop-*' -o -name 'nori-desktop_*' -o -name 'nori-cli-*' -o -name 'nori-cli_*' -o -name 'SHA256SUMS-macos-*' -o -name 'SHA256SUMS-linux-*' -o -name 'SHA256SUMS-windows-*' \))
 if [ "$existing" = 1 ]; then
   echo "==> adding the files to the release"
-  gh release upload "v$version" "${apks[@]/#/$out/}" ${ipa:+"$out/$ipa"} "$out/SHA256SUMS" ${host_assets[@]+"${host_assets[@]}"} --clobber
+  gh release upload "v$version" "${apks[@]/#/$out/}" "$out/SHA256SUMS" ${host_assets[@]+"${host_assets[@]}"} --clobber
 else
   echo "==> creating the release${DRAFT:+ (draft)}"
   flags=()
   if [ -n "$DRAFT" ]; then flags+=("$DRAFT"); fi
   if is_beta "$version"; then flags+=(--prerelease); fi
-  gh release create "v$version" "${apks[@]/#/$out/}" ${ipa:+"$out/$ipa"} "$out/SHA256SUMS" ${host_assets[@]+"${host_assets[@]}"} \
+  gh release create "v$version" "${apks[@]/#/$out/}" "$out/SHA256SUMS" ${host_assets[@]+"${host_assets[@]}"} \
     --title "nori $version" --notes-file "$notes" ${flags[@]+"${flags[@]}"}
 fi
 

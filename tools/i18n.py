@@ -4,8 +4,6 @@
 Reads i18n/<lang>.json and generates:
   - Android XML resources (values-<lang>/strings*.xml)
   - Desktop & Terminal static Rust lookup tables (i18n_gen.rs)
-  - Web lazy locale JSON bundles (web/src/i18n/<lang>.json)
-  - iPod .lproj Localizable.strings & Localizable.stringsdict
 
 Usage:
   python3 tools/i18n.py extract    # refresh i18n/en.json from Android XML + tr()/t() calls
@@ -46,8 +44,6 @@ RUST_TR_RE = re.compile(r'\btr\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
 CLI_KEY_HELP_RE = re.compile(r'\bb!\(\s*\w+\s*,\s*"(?:[^"\\]|\\.)*"\s*,[^"]*?,\s*"((?:[^"\\]|\\.)+)"')
 # `L10n.t("…")`, and `L10n.f("…", value)` for a sentence around one value.
 SLINT_TR_RE = re.compile(r'\bL10n\.[tf]\(\s*"((?:[^"\\]|\\.)*)"\s*[,)]')
-WEB_T_RE = re.compile(r'\btf?\(\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\))')
-SWIFT_L_RE = re.compile(r'\bLF?\(\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\))')
 PLURAL_CALL_RE = re.compile(
     r'\b(?:tp|LP|tr_plural)\(\s*"((?:[^"\\]|\\.)*)"\s*,[^,]+,\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)'
 )
@@ -90,7 +86,7 @@ def escape_android(text: str) -> str:
 
 
 def unescape_code_literal(lit: str) -> str:
-    """Decode a double-quoted Rust/TS/Swift string literal body."""
+    """Decode a double-quoted Rust string literal body."""
     return (
         lit.replace('\\"', '"')
         .replace("\\n", "\n")
@@ -102,20 +98,6 @@ def unescape_code_literal(lit: str) -> str:
 def rust_literal(s: str) -> str:
     """Format a Python string as a Rust string literal."""
     return json.dumps(s, ensure_ascii=False)
-
-
-def strings_escape(s: str) -> str:
-    """Escape a string for Apple Localizable.strings."""
-    return (
-        s.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-        .replace("\t", "\\t")
-    )
-
-
-def plist_escape(s: str) -> str:
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def scan_code_keys(paths: list[Path], pattern: re.Pattern[str]) -> set[str]:
@@ -189,14 +171,6 @@ def cli_words() -> set[str]:
     return words
 
 
-def web_sources() -> list[Path]:
-    return [ROOT / "web/src/words.ts"] + sorted((ROOT / "web/src").rglob("*.svelte"))
-
-
-def ios_sources() -> list[Path]:
-    return sorted((ROOT / "ios/Sources").glob("*.swift"))
-
-
 def load_catalog(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -204,32 +178,6 @@ def load_catalog(path: Path) -> dict:
 def save_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def web_word_literals() -> set[str]:
-    """Extract all static string leaves and t()/tf() strings from web/src/words.ts."""
-    path = ROOT / "web/src/words.ts"
-    if not path.exists():
-        return set()
-    text = path.read_text(encoding="utf-8")
-    found = scan_code_keys([path], WEB_T_RE)
-    # Match object property string values (`key: "Value"`), skipping non-translatable technical keys.
-    skip = {
-        "nori", "OpenSubsonic", "ListenBrainz", "Libre.fm", "Last.fm", "AutoEQ", "AutoMix",
-        "MP3", "Opus", "DJ", "English", "Español", "Polski", "EUR", "USD", "GBP", "PLN",
-        "CHF", "CZK", "SEK", "NOK", "DKK", "CAD", "AUD", "JPY", "https://…/nori/jam#…",
-        "user/repo or https://…/index.json",
-    }
-    in_w = text.find("export const W = localized({")
-    body = text[in_w:] if in_w >= 0 else text
-    for m in re.finditer(r'(?::\s*)"((?:[^"\\]|\\.)*)"(?:\s*[,}])', body):
-        s = unescape_code_literal(m.group(1))
-        if s and s not in skip and any(c.isalpha() for c in s) and not s.startswith("#") and not s.startswith("/"):
-            # Skip icon names or internal identifiers (no spaces and all lowercase-hyphenated)
-            if " " not in s and "-" in s and s == s.lower():
-                continue
-            found.add(s)
-    return found
 
 
 def desktop_slint_sources() -> list[Path]:
@@ -258,11 +206,7 @@ def cmd_extract() -> int:
         strings.setdefault(s, s)
     for s in cli_words():
         strings.setdefault(s, s)
-    for s in web_word_literals():
-        strings.setdefault(s, s)
-    for s in scan_code_keys(ios_sources(), SWIFT_L_RE):
-        strings.setdefault(s, s)
-    for k, forms in scan_plural_calls(desktop_sources() + cli_sources() + web_sources() + ios_sources()).items():
+    for k, forms in scan_plural_calls(desktop_sources() + cli_sources()).items():
         plurals.setdefault(k, forms)
 
     # Drop empty or pure-punctuation/format-only keys that carry no translatable words.
@@ -495,62 +439,6 @@ def render_rust_table(locales: dict[str, dict], filter_keys: set[str] | None) ->
     return "\n".join(lines)
 
 
-def render_web_json(loc: dict, web_keys: set[str] | None) -> str:
-    strings = {}
-    for k, v in sorted(loc.get("strings", {}).items()):
-        if web_keys is not None and k not in web_keys:
-            continue
-        if v and v != k:
-            strings[k] = v
-    plurals = {}
-    for name, forms in sorted(loc.get("plurals", {}).items()):
-        plurals[name] = {q: forms[q] for q in ("one", "few", "many", "other") if q in forms}
-    arrays = loc.get("arrays", {})
-    payload = {"s": strings, "p": plurals, "a": arrays}
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
-
-
-def render_ios_strings(loc: dict, ios_keys: set[str] | None) -> str:
-    lines = ["/* Generated by tools/i18n.py from i18n/*.json; do not edit by hand. */", ""]
-    for k, v in sorted(loc.get("strings", {}).items()):
-        if ios_keys is not None and k not in ios_keys:
-            continue
-        if v:
-            lines.append(f'"{strings_escape(k)}" = "{strings_escape(v)}";')
-    lines.append("")
-    return "\n".join(lines)
-
-
-def render_ios_stringsdict(loc: dict) -> str:
-    lines = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-        '<plist version="1.0">',
-        "<dict>",
-    ]
-    for name, forms in sorted(loc.get("plurals", {}).items()):
-        lines += [
-            f"  <key>{plist_escape(name)}</key>",
-            "  <dict>",
-            "    <key>NSStringLocalizedFormatKey</key>",
-            "    <string>%#@n@</string>",
-            "    <key>n</key>",
-            "    <dict>",
-            "      <key>NSStringFormatSpecTypeKey</key>",
-            "      <string>NSStringPluralRuleType</string>",
-            "      <key>NSStringFormatValueTypeKey</key>",
-            "      <string>d</string>",
-        ]
-        for qty in ("one", "few", "many", "other"):
-            if qty in forms:
-                val = forms[qty].replace("{n}", "%d")
-                lines.append(f"      <key>{qty}</key>")
-                lines.append(f"      <string>{plist_escape(val)}</string>")
-        lines += ["    </dict>", "  </dict>"]
-    lines += ["</dict>", "</plist>", ""]
-    return "\n".join(lines)
-
-
 def client_words() -> dict[str, set[str]]:
     """Every word each client looks up in the catalog."""
     android, _, _, _ = parse_android_sources()
@@ -558,8 +446,6 @@ def client_words() -> dict[str, set[str]]:
         "Android": set(android),
         "desktop": scan_code_keys(desktop_sources(), RUST_TR_RE) | scan_code_keys(desktop_slint_sources(), SLINT_TR_RE),
         "terminal": cli_words(),
-        "web": web_word_literals(),
-        "iPod": scan_code_keys(ios_sources(), SWIFT_L_RE),
     }
 
 
@@ -604,17 +490,6 @@ def build_outputs() -> tuple[dict[Path, str], list[str]]:
     outputs[ROOT / "crates/desktop/src/i18n_gen.rs"] = render_rust_table(locales, None)
     outputs[ROOT / "crates/cli/src/i18n_gen.rs"] = render_rust_table(locales, None)
 
-    # Web lazy locale JSON bundles
-    web_keys = web_word_literals()
-    for lang, loc in locales.items():
-        outputs[ROOT / f"web/src/i18n/{lang}.json"] = render_web_json(loc, web_keys or None)
-
-    # iPod .lproj bundles
-    ios_keys = scan_code_keys(ios_sources(), SWIFT_L_RE)
-    for lang, loc in locales.items():
-        outputs[ROOT / f"ios/Resources/{lang}.lproj/Localizable.strings"] = render_ios_strings(loc, ios_keys or None)
-        outputs[ROOT / f"ios/Resources/{lang}.lproj/Localizable.stringsdict"] = render_ios_stringsdict(loc)
-
     return outputs, errors
 
 
@@ -634,7 +509,7 @@ def cmd_generate() -> int:
 def cmd_check() -> int:
     outputs, errors = build_outputs()
     _, plurals, arrays, _ = parse_android_sources()
-    plurals = set(plurals) | set(scan_plural_calls(desktop_sources() + cli_sources() + web_sources() + ios_sources()))
+    plurals = set(plurals) | set(scan_plural_calls(desktop_sources() + cli_sources()))
     words = client_words()
     for p in sorted(I18N_DIR.glob("*.json")):
         if p.stem != "en":

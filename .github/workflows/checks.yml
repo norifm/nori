@@ -21,9 +21,7 @@ jobs:
     outputs:
       rust: ${{ steps.touched.outputs.rust }}
       desktop: ${{ steps.touched.outputs.desktop }}
-      web: ${{ steps.touched.outputs.web }}
       android: ${{ steps.touched.outputs.android }}
-      ipod: ${{ steps.touched.outputs.ipod }}
       windows: ${{ steps.touched.outputs.windows }}
     steps:
       # Affected crates per client are read from the workspace (tools/affected.py).
@@ -34,7 +32,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           all() {
-            printf 'rust=true\ndesktop=true\nweb=true\nandroid=true\nipod=true\nwindows=true\n' >> "$GITHUB_OUTPUT"
+            printf 'rust=true\ndesktop=true\nandroid=true\nwindows=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           }
           case "$BEFORE" in ''|*[!0]*) ;; *) all ;; esac
@@ -48,9 +46,9 @@ jobs:
           ! grep -qx 'tools/ci-mtime.py' <<< "$files" || all
           shared='^(crates/|vendor/|wit/|Cargo\.|\.cargo/|\.config/|\.github/|tools/(affected|ci-mtime)\.py)'
           # Rust's tests and builds also read these: core's native calls and the app's Kotlin (nori-android's
-          # doors), the fonts, licenses, icons, the map, the web build's compression, the scripts that start
-          # a client (crates/testdir/tests/host_peers.rs).
-          read_by_rust='^(android/core/|android/app/src/main/kotlin/|AGENTS\.md|android/app/src/main/assets/|android/app/src/main/res/font/|docs/brand/|web/compress\.sh|tools/[^/]+\.sh$)'
+          # doors), the fonts, licenses, icons, the map, the scripts that start a client
+          # (crates/testdir/tests/host_peers.rs).
+          read_by_rust='^(android/core/|android/app/src/main/kotlin/|AGENTS\.md|android/app/src/main/assets/|android/app/src/main/res/font/|docs/brand/|tools/[^/]+\.sh$)'
           # Every path AGENTS.md names exists (crates/testdir/tests/agents_map.rs).
           moved=$(jq '[.files[] | select(.status == "removed" or .status == "renamed")] | length' <<< "$compare")
           touches() { grep -qE "$1" <<< "$files" && echo true || echo false; }
@@ -69,23 +67,11 @@ jobs:
             else
               echo desktop=false
             fi
-            # web/fonts.mjs cuts the shell's fonts from Android's.
-            if [ "$(touches '^(web/|tools/(wasm-clang\.sh|with-resource\.py)|android/app/src/main/res/font/)')" = true ] || reaches nori-web; then
-              echo web=true
-            else
-              echo web=false
-            fi
             # Gradle runs uniffi-bindgen for the Kotlin bindings; no crate nori-android builds depends on it.
             if [ "$(touches '^(android/|crates/uniffi-bindgen/|gradle|gradlew|build\.gradle\.kts|settings\.gradle\.kts|tools/(android-startup|app|feature-e2e|smoke|e2e-lib|ui-dump|dev-server)\.sh|tools/(dev-user|lying-proxy|with-resource)\.py|tools/UiDump\.java)')" = true ] || reaches nori-android; then
               echo android=true
             else
               echo android=false
-            fi
-            # The app takes Android's fonts and license texts.
-            if [ "$(touches '^(ios/|tools/ipod\.sh|tools/ios-build/|tools/with-resource\.py|android/app/src/main/res/font/|android/app/src/main/assets/licences/)')" = true ] || reaches nori-ios; then
-              echo ipod=true
-            else
-              echo ipod=false
             fi
             # The media controls, the host the job builds with them, and the plugin host under it.
             if reaches nori-host; then
@@ -261,32 +247,6 @@ jobs:
       # Unified build avoids compiling the windows crate twice with different feature sets.
       - run: cargo nextest run --locked --build-jobs 4 --test-threads 4 -p nori-mpris -p nori-host -p nori-plugins --lib -E 'package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
       - run: py=$(command -v python3 || command -v python); "$py" tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
-  web:
-    needs: changes
-    if: needs.changes.outputs.web == 'true'
-    timeout-minutes: 40
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/web-toolchain
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: web
-          cache-workspace-crates: true
-          cache-directories: ~/.cache/nori-ci-mtimes
-          save-if: ${{ github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/') }}
-      - run: python3 tools/ci-mtime.py restore "$HOME/.cache/nori-ci-mtimes/state.json"
-      # Skip shipping-only size optimization (fat LTO, -Oz, brotli), which web.yml builds on master; wasm-opt runs at -O0.
-      - env:
-          CARGO_PROFILE_WEB_LTO: 'off'
-          CARGO_PROFILE_WEB_OPT_LEVEL: '0'
-          CARGO_PROFILE_WEB_CODEGEN_UNITS: '16'
-        run: web/build.sh --check
-      - name: Clippy, both web modules
-        run: |
-          cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets -- -D warnings
-          cargo clippy -j4 --target wasm32-unknown-unknown -p nori-web --all-targets --no-default-features -- -D warnings
-      - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
   # A debug APK (android-dev); nightly.yml and release.yml build the shipping core (dist).
   android:
     needs: changes
@@ -294,40 +254,3 @@ jobs:
     uses: ./.github/workflows/android-tests.yml
     with:
       source: ${{ github.sha }}
-  # The iPod's Swift is compiled only here and by the release builds.
-  ipod:
-    needs: changes
-    if: needs.changes.outputs.ipod == 'true'
-    timeout-minutes: 40
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v7
-      # Build directly in the host daemon: buildx's docker-container driver spent ~100-140 s exporting
-      # the 2 GB Swift image tarball and stored 1.5 GB in GitHub's cache.
-      - name: Build iPod toolchain image
-        run: docker build -t nori-ios-build tools/ios-build
-      - id: ipod-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/nori-ios-cache
-          key: ipod-${{ hashFiles('tools/ios-build/**', 'Cargo.lock') }}
-          restore-keys: |
-            ipod-
-      # Compile and link check only: skip LTO, size optimization and strip (nightly.yml and release.yml ship dist).
-      - env:
-          NORI_IOS_IMAGE_BUILT: '1'
-          CARGO_PROFILE_DIST_LTO: 'off'
-          CARGO_PROFILE_DIST_OPT_LEVEL: '0'
-          CARGO_PROFILE_DIST_CODEGEN_UNITS: '16'
-          CARGO_PROFILE_DIST_STRIP: 'false'
-          NORI_SWIFT_FLAGS: -Onone
-        run: |
-          mkdir -p "$HOME/nori-ios-cache"
-          python3 tools/ci-mtime.py restore "$HOME/nori-ios-cache/ci-mtimes.json"
-          NORI_IOS_CACHE_DIR="$HOME/nori-ios-cache" tools/with-resource.py build tools/ipod.sh build
-          python3 tools/ci-mtime.py save "$HOME/nori-ios-cache/ci-mtimes.json"
-      - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.ipod-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/nori-ios-cache
-          key: ipod-${{ hashFiles('tools/ios-build/**', 'Cargo.lock') }}

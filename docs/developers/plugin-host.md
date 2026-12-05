@@ -1,9 +1,9 @@
 # The plugin host
 
 The plugin host, `crates/plugins` (`nori-plugins`), installs plugins, checks them, compiles them with
-wasmtime and Cranelift, and runs each one in a sandbox. It is one crate under every client but the web
-client and the iPod app. A client gives it the open profile's transport, the settings and a `Client` for
-what only the platform can do, and draws what it answers. With no plugin on, it reads a few small files
+wasmtime and Cranelift, and runs each one in a sandbox. It is one crate under every client. A client
+gives it the open profile's transport, the settings and a `Client` for what only the platform can do,
+and draws what it answers. With no plugin on, it reads a few small files
 and does nothing else: no engine, no compiling, no thread.
 
 For what a plugin can do, see [Plugins](plugins.md). For the manifest, the limits and the API, see the
@@ -20,7 +20,7 @@ For what a plugin can do, see [Plugins](plugins.md). For the manifest, the limit
 |---|---|---|
 | The API | `wit/` | The `nori:plugin` package: host interfaces, extension points, the `plugin` world |
 | The SDK | `crates/plugin-sdk` | The WIT as Rust, the manifest's encoding, `plugin!`, the signing example |
-| The index rules | `crates/plugin-index` | `index.json`, the manifest section, package checks, `web_blocks`, README blocks |
+| The index rules | `crates/plugin-index` | `index.json`, the manifest section, package checks, README blocks |
 | The host | `crates/plugins` | Installing, compiling, workers, host interfaces, safe mode, repos |
 | Sound stages in the chain | `crates/player/src/stage.rs` | The master and song slots, inputs, the tap for preparation |
 | Overrides | `crates/settings/src/overrides.rs` | The layer laid over the settings, the tunables |
@@ -28,7 +28,6 @@ For what a plugin can do, see [Plugins](plugins.md). For the manifest, the limit
 | Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth |
 | Android glue | `android/core/src/main/kotlin/dev/nori/music/plugins/` | `PluginHost.kt`, Bluetooth, receivers, the LAN |
 | Casts in the engine | `crates/engine/src/cast.rs`, `cast/deep.rs` | The cast output card, the deep sink pump |
-| The web host | `web/src/plugins/` | Plugins in a browser, as JavaScript |
 
 In `crates/plugins`, each file holds one part. These are the ones most changes touch:
 
@@ -533,28 +532,6 @@ a file does not come back. One installed here under another pinned key (another 
 own store, switches and place. A backup leaves out `cache/` and `assets/`, which the plugin fetches
 again.
 
-## The web host
-
-A browser has no wasmtime, so the web client (`web/src/plugins/`) runs a plugin as JavaScript.
-Installing transpiles the component with `@bytecodealliance/jco-transpile` (`install.ts`), a 4 MB
-module fetched only then, and keeps the code in IndexedDB with the plugin's store. While no plugin is
-installed, none of this loads: `nori-plugins` in `localStorage` says one is.
-
-- What runs there is one rule, `nori_plugin_index::web_blocks`, for a repo's listing and for a package
-  being installed. Lifecycle, hooks, sound stages, slots and overrides run. Other points and imports are
-  greyed out with the reason.
-- A plugin runs in its own worker (`runner.ts`), since its host calls block and only a worker has
-  synchronous XHR. WASI is a stub of clocks and stderr (`wasi.ts`). `settings.stored` and `effective`
-  answer none, since a worker's call can't wait for the core.
-- A sound stage runs in the AudioWorklet (`stage.ts`, `web/src/worklet.ts`). It sees the sound after the
-  volume, with no `latency` compensation, and its route is always `speaker`.
-- Browsers will not send most of a plugin's requests. Most sites send no CORS headers, and `Origin` and
-  `User-Agent` can't be set. `/plugin-http` on the page's own server carries them (`web/serve.py`, HTTPS
-  to public addresses only, `X-Plugin-Http: 1` in answer to `?ping`). Without that route, a plugin that
-  names hosts is greyed out as `OtherSites`, and packages install only from a file.
-- A package installs on the same terms as natively: `nori_plugin_index::package` checks its sha256 and
-  signature in the worker.
-
 ## Rules that hold
 
 - With no plugin on, the host makes no engine, compiles nothing and starts no thread. The engine's perf
@@ -565,14 +542,13 @@ installed, none of this loads: `nori-plugins` in `localStorage` says one is.
   change.
 - No event is built that no enabled plugin hears, and no timer that may not fire holds a wake.
 - A plugin's overrides never write the user's settings.
-- A rule both hosts follow lives once, in `crates/plugin-index`: package checks, what an install keeps,
-  what runs in a browser.
+- A rule of the host lives once, in `crates/plugin-index`: package checks, what an install keeps.
 
 ## Where to change things
 
 - **A new host interface or call.** Add it to `wit/host.wit` or `wit/net.wit` and to the `plugin`
-  world, link it in `runtime::linker` and `runtime::LINKED`, and implement it on `Host`. Add it to
-  `WEB_IMPORTS` in `crates/plugin-index` if the web host answers it. Update the fingerprint in
+  world, link it in `runtime::linker` and `runtime::LINKED`, and implement it on `Host`. Update the
+  fingerprint in
   `tests/api.rs`. The API version stays.
 - **A changed record, function or export, or a new extension point.** This is a new API. Raise `API` in
   `crates/plugin-index/src/section.rs` and in the SDK's `manifest.rs`. Raise the package version in

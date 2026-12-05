@@ -7,23 +7,21 @@
 # container is called) is used as it is. Docker or Podman, whichever is installed.
 #
 # On its first run it generates Alpha Waves, Beta Band and Gamma Ray Trio, each with the albums First Light
-# and Second Wind: four tones of 43-112 s, every third one FLAC. The web checks (web/check/fixtures.mjs)
-# play Alpha Waves' Second Wind, and go from Alpha Waves' First Light into Beta Band's Second Wind for
-# their transitions. Besides them it seeds what the e2e checks need (tools/e2e-lib.sh, local mode):
+# and Second Wind: four tones of 43-112 s, every third one FLAC. Besides them it seeds what the e2e checks
+# need (tools/e2e-lib.sh, local mode):
 #   Nori E2E / Long Album       twelve songs of 80-135 s, every third one FLAC (the bridge, album pages);
-#                               05 and 06 with timed lyrics (the web's lyrics checks and screenshots)
+#                               05 and 06 with timed lyrics (the lyrics checks and screenshots)
 #   Nori E2E Two / Far Side     three songs of 150-190 s off another album (crossfades are not gapless
 #                               album joins), "Far Song One" the one transcoded to Opus in the checks;
-#                               the web's playlist edits and a jam guest's request
-#   Nori Codecs / Lossless      one Apple Lossless song of 20 s (no browser decodes ALAC: the web client's
-#                               Rust decoders)
+#                               playlist edits and a jam guest's request
+#   Nori Codecs / Lossless      one Apple Lossless song of 20 s (decoded by the Rust codecs)
 #   Taylor Swift / Midnights (Deluxe)  one generated song, an album Apple has a moving cover for under
-#                               a near name: what web/check/plugins.mjs plays
+#                               a near name
 #   Pale Ink / Paper Sleeve     one song under a near-white cover: the status bar's icons over a pale page
 #                               (tools/feature-e2e.sh status-bar); "Pale Song" one of admin's favorites
-#                               (the web's Favorites filter)
+#                               (the Favorites filter)
 #   Nori Bench 1000 (playlist)  a thousand songs, for opening a long page (tools/open-bench.sh) and the
-#                               web's playlist filter
+#                               playlist filter
 set -euo pipefail
 common=$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
 if [ -n "$common" ] && [ "$(basename "$common")" = .git ]; then top=$(dirname "$common"); else top="$(cd "$(dirname "$0")/.." && pwd)"; fi
@@ -193,7 +191,7 @@ print("&".join("songId=" + songs[i % len(songs)]["id"] for i in range(1000)) if 
   [ -n "$ids" ] && curl -s -X POST "localhost:4533/rest/createPlaylist" --data "$a&name=${big// /%20}&$ids" >/dev/null &&
     echo "navidrome: made the playlist \"$big\""
 fi
-# Pale Song a favorite of admin's, for the songs list's Favorites filter (web/check/check.mjs): starred
+# Pale Song a favorite of admin's, for the songs list's Favorites filter: starred
 # again on every run, should a check have taken it off.
 pale=$(curl -s "localhost:4533/rest/search3?$a&query=Pale%20Song&songCount=1&artistCount=0&albumCount=0" |
   python3 -c 'import sys, json; print(next((s["id"] for s in json.load(sys.stdin)["subsonic-response"].get("searchResult3", {}).get("song", []) if s["title"] == "Pale Song"), ""))')

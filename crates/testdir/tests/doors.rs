@@ -1,6 +1,6 @@
-//! Checks that every door another language calls into (Android's JNI natives, the iPod's C ABI) runs
-//! its body through `nori_core::door`: a panic unwinding out of one aborts the app. An Android door that
-//! answers names what it answers after a panic (`door_or`): its failure value, which Kotlin takes as one.
+//! Checks that every door another language calls into (Android's JNI natives) runs its body through
+//! `nori_core::door`: a panic unwinding out of one aborts the app. An Android door that answers names
+//! what it answers after a panic (`door_or`): its failure value, which Kotlin takes as one.
 
 use std::fs;
 use std::path::Path;
@@ -39,8 +39,6 @@ fn unguarded(dir: &Path, named: bool, found: &mut Vec<String>) {
 fn every_door_is_guarded() {
     let root = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let mut found = Vec::new();
-    for (crate_dir, named) in [("crates/android/src", true), ("crates/ios/src", false)] {
-        unguarded(&root.join(crate_dir), named, &mut found);
-    }
+    unguarded(&root.join("crates/android/src"), true, &mut found);
     assert_eq!(found, Vec::<String>::new());
 }

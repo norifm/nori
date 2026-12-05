@@ -20,8 +20,7 @@ Each client needs more. Install only what you build:
 | Desktop and terminal, macOS | Xcode's command line tools |
 | Desktop and terminal, Windows | The MSVC build tools (Visual Studio's C++ workload) |
 | Desktop and terminal, Linux | The packages below |
-| Web client | The tools in [Build the web client](#build-the-web-client) |
-| iPod app, Linux release packages | Docker |
+| Linux release packages | Docker |
 
 For Android, add the targets and `cargo-ndk`:
 
@@ -69,8 +68,7 @@ The workspace defines these profiles in `Cargo.toml`:
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
-| `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped |
-| `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
+| `dist` | Release, perf and nightly APKs, desktop packages | Fat LTO, one codegen unit, stripped |
 
 `dist` takes minutes to link. It keeps `panic = "unwind"`, so a panic in the core comes out in Kotlin as
 an exception. To get backtrace lines or a debugger's variables, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`
@@ -218,94 +216,6 @@ The terminal app keeps its data in `nori-terminal`, beside the desktop app's `no
 `--data DIR` names another folder, `--script` runs included. One app runs on a folder at a time. Up to
 1.3.0 the terminal used `nori` too; it now starts in its own folder, empty.
 
-## Build the web client
-
-The web client is `crates/web` (nori-web, built for `wasm32-unknown-unknown` with wasm-bindgen) and
-`web/` (Svelte 5, TypeScript and Vite). Built natively, nori-web is an empty library, so workspace tests
-and clippy skip it.
-
-### Install the web tools
-
-- The target: `rustup target add wasm32-unknown-unknown`.
-- wasm-bindgen-cli at the version in `Cargo.lock`: `cargo install wasm-bindgen-cli --version 0.2.128`.
-- `wasm-opt` (from binaryen) and `brotli`.
-- Node 20 or newer with npm.
-- A clang that targets wasm32, for SQLite's C code, with `llvm-ar` beside it. `tools/wasm-clang.sh` takes
-  the first it finds: Homebrew LLVM's (`brew install llvm`), the newest Android NDK's in the SDK that
-  Gradle uses (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `sdk.dir` in `local.properties`, else
-  `~/Library/Android/sdk` or `~/Android/Sdk`), then the `clang` on the PATH. Apple's own clang has no
-  wasm32 backend. To use another clang, set `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`.
-
-### Build and serve it
-
-```sh
-web/build.sh                       # everything into web/dist, then a size table
-web/build.sh --shell               # only the Svelte shell, over the wasm modules already built
-web/build.sh --check               # compile and type-check, wasm-opt at -O0, no precompression (used by CI)
-tools/dev-server.sh                # the local Navidrome, admin/admin
-python3 web/serve.py               # http://localhost:8080, with /rest/ passed to localhost:4533
-```
-
-If `web/build.sh` says "no clang with a wasm32 target", install Homebrew LLVM or the Android NDK, or set
-`CC_wasm32_unknown_unknown`.
-
-`web/serve.py` is for development only. It also takes `--port`, `--server URL` (the Subsonic server for
-`/rest/`), `--log`, and `--kbps N` and `--files-kbps N` to slow the API or the client's own files.
-
-`web/build.sh` builds three wasm modules. `core.wasm` holds sign-in and the library. `player.wasm` holds
-the session and the engine, decoding with WebCodecs. `player-codecs.wasm` is the same with Vorbis, ALAC
-and Opus decoded in Rust, for browsers without them. The page loads a player module at the first Play.
-
-The glyphs are nori's Iconoir set, in the sprite in `web/index.html`. After you use a new glyph in
-`web/src`, run `python3 tools/glyphs.py <iconoir>/icons` again.
-
-To check that the web crate compiles, without a full build:
-
-```sh
-tools/check.sh web                 # CI's wasm clippy of both modules
-cargo check -j4 --target wasm32-unknown-unknown -p nori-web                        # the player module
-cargo check -j4 --target wasm32-unknown-unknown -p nori-web --no-default-features  # the core module
-```
-
-### Deploy it
-
-`web/dist` is static. How the page finds its server depends on where you serve it:
-
-- From the same origin as a Subsonic API (its `/rest/ping` answers), the page signs in to that server
-  only.
-- From anywhere else, it asks for the server's address. That server must answer CORS preflights.
-  Navidrome does, and octo-fiesta does from commit `fbe3dc1`.
-
-The page needs a secure context (https, or localhost), and a page served over https cannot reach a
-server over plain http. Serve `.wasm` as `application/wasm`, and send the `.br` and `.gz` copies that
-the build writes beside every file. In nginx, that is `gzip_static on;`, and `brotli_static on;` with its
-brotli module. Without them, a first load costs about three times the bytes.
-
-A service worker keeps the shell and modules of one build. A new build takes over at the next load,
-which reloads the page once.
-
-Every push to master that touches `web/` builds the multi-arch (`linux/amd64`, `linux/arm64`) image
-`ghcr.io/norifm/nori-web` (`web/Dockerfile`). It runs a non-root Caddy server on port `8080` (`PORT`)
-with precompressed `.br`/`.gz` serving, `/healthz`, and optional reverse proxying:
-
-- Default (no environment variables): serves the standalone web player at `/`.
-- `NORI_NAVIDROME_URL` (for example `http://navidrome:4533`): proxies `/rest/*` and `/nori/*` so the
-  web client and native Subsonic clients can connect through the same origin.
-- `NORI_NAVIDROME_PROXY_ALL=true` (requires `NORI_NAVIDROME_URL`): also proxies Navidrome's web UI
-  and internal APIs (`/app/*`, `/auth/*`, `/api/*`, `/share/*`, `/ping`), redirects `/navi` to
-  `/app/`, and shows an Open in Navidrome button in the web client. Never exposes `/metrics`.
-- `NORI_DANGEROUS_AUTO_LOGIN=true` with `NORI_DANGEROUS_USER` and `NORI_DANGEROUS_PASSWORD` (and
-  `NORI_DANGEROUS_SERVER_URL` if `NORI_NAVIDROME_URL` is unset): serves first-visit auto-login
-  credentials from `/nori-config.json` with `Cache-Control: no-store`. Use only behind a VPN, private
-  LAN, or SSO.
-
-To copy only the static files into another image, build with `--target files`.
-
-## Build the iPod app
-
-`tools/ipod.sh build` builds the iPod app in Docker, the only thing the machine needs. With an iPod on
-USB, `tools/ipod.sh` also installs and runs it. [iPod internals](ipod-internals.md) covers the setup.
-
 ## Check the crates without `std`
 
 nori-player, nori-model and nori-remote also build with their `std` feature off, for firmware on a
@@ -334,14 +244,9 @@ Heavy commands go through one machine-wide queue, so worktrees and agents take t
 | `tools/check.sh rust --workspace` | `cargo nextest run` with four build jobs and four test threads |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
-| `tools/check.sh web` | CI's wasm clippy of both web modules |
-| `tools/check.sh ipod` | Clippy of nori-ios alone, without the desktop parts |
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
 | `python3 tools/with-resource.py build <command>` | Any other command |
-
-`tools/check.sh web` and `tools/check.sh ipod` catch what a workspace build misses. Natively, nori-web is
-empty, and a workspace build turns on the desktop parts of nori-host that the iPod app leaves out.
 
 ### Worktrees and disk space
 
@@ -373,7 +278,7 @@ python3 tools/measure-dev.py --name rust-edit tools/check.sh android
 ## Native builds with Bazel (optional)
 
 Bazel is an optional backend for cached native builds and tests across worktrees. Cargo manifests and
-`Cargo.lock` stay the source of truth. APKs, the iPod app, release packages, doctests and device checks
+`Cargo.lock` stay the source of truth. APKs, release packages, doctests and device checks
 keep their own tools.
 
 ```sh
@@ -399,8 +304,8 @@ tools/check.sh bazel test //crates/...
 
 ## Make a release
 
-`tools/release.sh` builds and publishes a release from this machine. It builds the signed APKs, the iPod
-app, and the macOS and Linux desktop and terminal packages for both architectures. Publishing needs GitHub CLI
+`tools/release.sh` builds and publishes a release from this machine. It builds the signed APKs, and the
+macOS and Linux desktop and terminal packages for both architectures. Publishing needs GitHub CLI
 authentication and a clean tree. It does not build Windows.
 
 ```sh
@@ -423,7 +328,6 @@ The guided release can also push the release commit and leave the build to the F
 | `--jni-libs DIR` | Builds the APK around a core already built, in `DIR/<abi>/` |
 | `--no-test` | Skips the tests |
 | `--no-hosts` | Skips the desktop and terminal packages |
-| `--no-ipod` | Skips the iPod app |
 | `--check-notes` | Only checks that `CHANGELOG.md` has this version's section |
 | `--docker-macos` | Builds the Mac packages in Docker, even on a Mac |
 | `--allow-untested-macos` | On Linux, accepts that the Mac packages cannot run there |
@@ -467,7 +371,7 @@ script needs `uv` or `python3` 3.10 or newer. A `--native` Linux build needs app
 
 ### Publish what release workers built
 
-Put the APKs, the IPA and every desktop package with its checksum manifest in one folder, and keep the
+Put the APKs and every desktop package with its checksum manifest in one folder, and keep the
 host subfolders. Then, from the matching source checkout, run:
 
 ```sh
@@ -550,12 +454,11 @@ The workflows are in `.github/workflows/`:
 
 | Workflow | When it runs | What it does |
 | --- | --- | --- |
-| Checks (`checks.yml`) | Every push, any branch | Clippy, tests, the web build, the Kotlin compile, the iPod build |
+| Checks (`checks.yml`) | Every push, any branch | Clippy, tests, the Kotlin compile |
 | Full release (`release.yml`) | By hand | Every platform from a chosen revision, published or as an artifact |
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
-| Web image (`web.yml`) | Pushes to master that touch `web/` | The `ghcr.io/norifm/nori-web` image |
 | Nix (`nix.yml`) | Pushes that touch `flake.nix`, `flake.lock` or `packaging/nix/` | `nix flake check`: builds both flake packages |
 | Caches (`caches.yml`) | After the others, and daily | Deletes caches no job restores |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
@@ -583,7 +486,7 @@ The workflows cache Rust dependencies and workspace crates (`Swatinem/rust-cache
 `cache-workspace-crates: true`, one key per job and platform), Gradle and npm. `tools/ci-mtime.py`
 records tracked file git blob SHAs and mtimes beside each cache so unchanged workspace crates stay
 fresh across checkouts while any changed file rebuilds. Only master (and `candidate/*`) saves caches
-(including `rust-fixtures`, `plugin-fixture`, `dev-music` and `ipod`), and every branch reads them, so
+(including `rust-fixtures`, `plugin-fixture` and `dev-music`), and every branch reads them, so
 branch pushes do not evict caches from GitHub's 10 GB. The release link (fat LTO) is never cached.
 `caches.yml` deletes a replaced cache, and a branch's caches a day after their last use.
 

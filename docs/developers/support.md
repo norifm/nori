@@ -28,9 +28,8 @@ stops monthly support with one tap. The Worker stores nothing. Stripe keeps ever
   has the day each season starts on either side of the equator, and each season's colors. The core writes it. A test in `crates/core/src/support.rs`
   (`the_worker_offers_what_the_core_does`) fails when the file is stale, and
   `NORI_BLESS=1 cargo test -p nori-core worker_offers` writes it again. Do not edit it by hand.
-- Each client draws the page: Android's `SupportScreen.kt`, `web/src/pages/Support.svelte` over
-  `crates/web/src/support.rs`, the iPod's `Support.swift` over `crates/ios/src/support.rs`,
-  `crates/cli/src/support.rs`, and the desktop app.
+- Each client draws the page: Android's `SupportScreen.kt`, `crates/cli/src/support.rs`, and the desktop
+  app.
 
 Each currency offers five amounts for each cadence, then **Other** for a typed amount. A typed amount
 must lie between the currency's least and most amounts. In a country with its own offered currency, the
@@ -151,16 +150,11 @@ Each client pays in one of two ways. The core's `PayIn` says which one.
 | Client | Pays in | After paying |
 |---|---|---|
 | Android | Stripe's PaymentSheet (`paymentsheet`), with Google Pay | Asks when the sheet completes |
-| The web | Stripe's Payment Element under an email field (the Link Authentication Element), in a sheet | A bank's page returns to `#/support/paid` |
 | The desktop app | Checkout in the browser | Asks again when the app is in focus |
 | The terminal app | Checkout in the browser, with the link and a QR code | Asks again when the app is in focus |
-| The iPod app | Checkout in Safari, with a QR code to pay from a phone | Asks again when the app is in focus |
-
-The iPod shows the QR code because iOS 12's Safari might be too old for Checkout.
 
 Every client asks for the email. Android's sheet always collects it (`BillingDetailsCollectionConfiguration`),
-and Checkout asks while the customer has none. The Payment Element asks only for some methods. So the web
-client puts an email field above it, and passes the email as the payment's billing email.
+and Checkout asks while the customer has none.
 
 While a monthly payment runs or is set to stop, the page offers **Stop**, in Spring's rose, or **Keep
 going**. These call the core's `support_stop` and `support_keep`, and the settings keep the end date
@@ -179,9 +173,8 @@ A build has a Support page only when its Rust build gets two environment variabl
 Without them, `support_service()` returns `None`, and no client shows the page. A `pk_test_` key selects
 Stripe's test mode and Google Pay's test environment.
 
-CI takes both from the repository variables of the same names. The nightly, release, host release and web
-workflows put them into every build. `tools/ipod.sh` and `tools/host-release/build.py` pass them into
-Docker. Each workflow fails at its first step when either variable is empty, so no published build lacks
+CI takes both from the repository variables of the same names. The nightly, release and host release
+workflows put them into every build. `tools/host-release/build.py` passes them into Docker. Each workflow fails at its first step when either variable is empty, so no published build lacks
 the page. Gradle lists both as inputs of the Rust build, so it rebuilds the core when they change.
 
 ## Deploy the service

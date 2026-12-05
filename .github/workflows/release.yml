@@ -118,7 +118,7 @@ jobs:
         env:
           NORI_RELEASE_WORKSPACE: ${{ github.workspace }}/source
         run: |
-          ../release-tooling/tools/with-resource.py build ../release-tooling/tools/release.sh --build --no-hosts --no-ipod --no-test --jni-libs ../jniLibs
+          ../release-tooling/tools/with-resource.py build ../release-tooling/tools/release.sh --build --no-hosts --no-test --jni-libs ../jniLibs
           mkdir -p ../android-release
           cp build/release-*/*.apk build/release-*/SHA256SUMS ../android-release/
       - uses: actions/upload-artifact@v7
@@ -169,25 +169,6 @@ jobs:
           name: android-startup-api-${{ matrix.api }}
           path: build/e2e/
           if-no-files-found: ignore
-  ipod:
-    needs: resolve
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-      - name: Build iPod app
-        run: |
-          tools/with-resource.py build tools/ipod.sh build
-          (cd build/ios && sha256sum -- *.ipa > SHA256SUMS-ipod)
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ipod
-          overwrite: true
-          path: |
-            build/ios/*.ipa
-            build/ios/SHA256SUMS-ipod
-          if-no-files-found: error
   test:
     needs: resolve
     runs-on: ubuntu-26.04
@@ -221,7 +202,7 @@ jobs:
       - run: tools/with-resource.py build cargo test -j4 --workspace
   release:
     name: Assemble release
-    needs: [resolve, hosts, android, android-startup, android-search, ipod, test]
+    needs: [resolve, hosts, android, android-startup, android-search, test]
     runs-on: ubuntu-22.04
     defaults:
       run:
@@ -241,7 +222,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: source/build/workflow-release
-          pattern: '{android,ipod,host-*}'
+          pattern: '{android,host-*}'
           merge-multiple: true
       - name: Verify and prepare release artifacts
         env:

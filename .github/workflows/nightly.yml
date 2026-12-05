@@ -1,6 +1,6 @@
 name: Nightly
 # Each night master has moved, one rolling prerelease tagged `nightly` is replaced: the "nori nightly" APK
-# (beside the real app; it updates itself from here), the desktop and terminal packages and the iPod app.
+# (beside the real app; it updates itself from here) and the desktop and terminal packages.
 # Its title carries the version nori nightly's updater compares (crates/core/src/update.rs). It stays the
 # first release listed: once another is published, it is made again over the same commit and files.
 on:
@@ -85,23 +85,9 @@ jobs:
           name: android
           path: nightly/*.apk
           if-no-files-found: error
-  ipod:
-    timeout-minutes: 40
-    needs: stamp
-    if: needs.stamp.outputs.changed == 'true'
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: tools/bump-version.sh "${{ needs.stamp.outputs.version }}"
-      - run: tools/with-resource.py build tools/ipod.sh build
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ipod
-          path: build/ios/*.ipa
-          if-no-files-found: error
   publish:
     timeout-minutes: 15
-    needs: [stamp, hosts, android, ipod]
+    needs: [stamp, hosts, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -112,7 +98,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: packages
-          pattern: '{android,ipod,host-*}'
+          pattern: '{android,host-*}'
           merge-multiple: true
       - name: Replace the nightly release
         env:

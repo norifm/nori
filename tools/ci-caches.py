@@ -4,7 +4,7 @@ and GitHub never evicts a cache a job still needs.
 
 On master, a cache is kept only while it is its family's newest: a new Cargo.lock, Rust or package list
 saves another, and the one before is never restored again. A branch's caches are deleted a day after
-they were last used. Gradle and npm keep their own.
+they were last used. Gradle keeps its own.
 
   tools/ci-caches.py [--dry-run]     needs gh, signed in with actions:write
 """
@@ -15,17 +15,17 @@ from datetime import datetime, timedelta, timezone
 
 MASTER = "refs/heads/master"
 # Caches their own actions look after.
-OWN = ("gradle-", "node-cache-")
+OWN = ("gradle-",)
 BRANCH_UNUSED = timedelta(days=1)
 
 
 def family(key):
     """What a cache replaces: the key without its hashes. rust-cache ends a key with the Rust
-    environment's hash and the lockfiles' hash; the apt, ipod, dev-music, and fixtures actions end with a hash."""
+    environment's hash and the lockfiles' hash; the apt, dev-music, and fixtures actions end with a hash."""
     parts = key.split("-")
     if key.startswith("v0-rust-"):
         return "-".join(parts[:-2])
-    if key.startswith(("apt-", "ipod-", "dev-music-", "rust-fixtures-", "plugin-fixture-")):
+    if key.startswith(("apt-", "dev-music-", "rust-fixtures-", "plugin-fixture-")):
         return "-".join(parts[:-1])
     return None
 

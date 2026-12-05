@@ -15,7 +15,7 @@ Two rules shape most changes:
 
 - **A bug fix starts with a test that fails on the bug.** Find the cause first, then fix it there.
 - **A feature is built in Rust first.** Then it is wired into every client that has the screen for it:
-  Android, the desktop app, the terminal app, the iPod app and the web client. If you leave a client
+  Android, the desktop app and the terminal app. If you leave a client
   out, say which one and why in the pull request.
 
 ## Before you commit
@@ -35,7 +35,6 @@ the batch reaches:
 | The batch changes | Run |
 |---|---|
 | Anything | `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace` |
-| A crate the web or iPod clients use (core, host, engine, remote) | `tools/check.sh web` and `tools/check.sh ipod` |
 | Code that reaches Android | `tools/check.sh android`, `tools/smoke.sh`, and the `--only` sections of `tools/audio-e2e.sh` and `tools/feature-e2e.sh` that it touches |
 
 `tools/check.sh` runs one heavy build at a time across worktrees. Two at once make the machine swap.

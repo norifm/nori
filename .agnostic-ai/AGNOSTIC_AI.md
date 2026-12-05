@@ -89,8 +89,6 @@ tools/check.sh changed                              # tests and clippy of the cr
 tools/check.sh rust --workspace                     # every Rust test (nextest), queued across worktrees; once per batch
 tools/check.sh clippy --workspace                   # none; CI fails on any; once per batch
 tools/check.sh rust-doc --workspace                 # doctests
-tools/check.sh web                                  # CI's wasm clippy of both web modules
-tools/check.sh ipod                                 # the iPod crate alone: its host without the desktop parts
 tools/check.sh android                              # queued debug APK with incremental optimized Rust
 tools/device-check.sh smoke                         # lease one device from NORI_E2E_DEVICES
 python3 tools/rust.py test --workspace               # optional Bazel native tests; shared worktree cache
@@ -109,16 +107,12 @@ tools/perf-host.sh [rev]                            # engine wakes/CPU/allocs pe
 cargo run --release -p nori-cli                     # terminal client
 cargo run --release -p nori-desktop                 # desktop client
 (cd tools/diagrams && npm ci && npm run draw)       # docs/developers/diagrams/*.d2 to SVG; npm run check after
-tools/ipod.sh [build install run]                   # the iPod app's .ipa, built in Docker; installs and runs it if an iPod is on USB (docs/developers/ipod-internals.md)
-tools/ipod-bench.sh nori|music                      # iPod battery/CPU for 30 min, unplugged, SSH over Wi-Fi (NORI_IPOD_HOST)
 ```
 
 Each commit: `tools/check.sh changed` (the tests and clippy of the crates it reaches), and for Kotlin
 `tools/with-resource.py build ./gradlew :app:compileDebugKotlin`. Once per batch, before it goes to
 master or a PR is marked ready: `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace`;
-`tools/check.sh web` and `tools/check.sh ipod` when the batch touches a crate those clients use (core,
-host, engine, remote): natively nori-web is empty, and a workspace build gives the host the desktop
-parts the iPod leaves out; if it reaches Android, `tools/check.sh android`, `tools/smoke.sh` and the
+if it reaches Android, `tools/check.sh android`, `tools/smoke.sh` and the
 `--only` sections it touches. The full e2e suites run once per batch. Heavy commands (a workspace cargo
 run, Gradle, a wasm build) go through `tools/check.sh` or `tools/with-resource.py build <command>`,
 never straight to cargo: two at once make the machine swap.
@@ -150,7 +144,7 @@ via nori-core):
 | automix | analysis store, transition planner, beat model location |
 | local | local files: finding the music on the device, its tags, pictures and fingerprint, a song's identity across moves, albums and artists |
 | stretch | time stretch and pitch shift, a pure Rust port of Signalsmith Stretch (checked against the C++ in its tests) |
-| cert | a profile's client certificate: its PKCS#12 file read, checked and kept, for every client but the web |
+| cert | a profile's client certificate: its PKCS#12 file read, checked and kept, for every client |
 | backup | a backup of the settings, sound profiles and plugins (their stores, order, being on), one file sealed with a password (Argon2id, XChaCha20-Poly1305); restoring reinstalls the plugins from their repos |
 | settings / settings-derive | every setting is one `StoredPrefs` field with a `#[setting(...)]` line; codecs, store, settings model |
 | lyrics | services, formats, scoring, sync against the vocal curve, the lyrics clock |
@@ -162,18 +156,16 @@ via nori-core):
 | perf | perf recorder bookkeeping and report (tooling, English) |
 | plugins | the plugin host: installing, compiling (wasmtime, Cranelift) and running plugins, their stores, overrides laid over the settings, sound stages, and the page a client draws (docs/developers/plugins.md) |
 | sink-protocol | the frames between nori and a deep cast sink (a speaker taking bursts on credit), both directions, `no_std` for its firmware |
-| plugin-index | a plugin repo's `index.json`, what stops a plugin running in a browser (`web_blocks`) and whether a package may install (its sha256, signature and pinned key), pure, for every client |
+| plugin-index | a plugin repo's `index.json` and whether a package may install (its sha256, signature and pinned key), pure, for every client |
 | plugin-sdk | for plugin authors: `wit/` as Rust, a trait per extension point (build.rs writes them), the manifest kept in the wasm, `plugin!` |
 | android | Android only: the `norimusic` cdylib, uniffi scaffolding, JNI doors, AudioTrack writer (track.rs), playback path (player.rs) |
 | http, output-cpal, mpris | desktop: ureq transport, cpal output, Linux media controls |
 | cli, desktop | terminal (ratatui) and desktop (Slint) clients |
 | sign-in-window | desktop: a provider's sign-in page in the system web view, the client's own binary run as a second process |
-| web | the web client's core in a browser's Dedicated Worker (`core.wasm`, `player.wasm`), over fetch, played through an AudioWorklet |
 | desktop-ui | the desktop client's Slint interface (`ui/app.slint`), its own crate so Rust edits don't recompile it |
-| ios | the iPod touch client's static library over nori-host behind a C ABI (docs/developers/ipod-internals.md) |
 | remote | remote control and jams: one protocol (wire.rs) over octo-fiesta's relay or the LAN door (lan.rs); what a controlled device admits (device.rs), a jam's members and requests (jam.rs) |
-| tasks, time | where async work runs (one thread per executor natively, the event loop in a browser); the one clock every crate reads |
-| host | the session every client shares (terminal, desktop and iPod today; Android is moving onto it): engine, queue saving, remote and jams, config, index sync, media controls |
+| tasks, time | where async work runs (one thread per executor); the one clock every crate reads |
+| host | the session every client shares (terminal and desktop today; Android is moving onto it): engine, queue saving, remote and jams, config, index sync, media controls |
 | uniffi-jni-runtime, uniffi-bindgen | upstream uniffi JNI runtime with changes marked `NORI`; Kotlin binding generator |
 | testdir | `TempDir` for tests; every test that writes files uses it |
 
@@ -182,9 +174,6 @@ The other languages:
 - Android, Kotlin: `android/core/src/main/kotlin/dev/nori/music/` is the library with no UI (media3 service,
   `playback/RustPlayer.kt`, downloads, the `Nori.kt` object graph). `android/app/src/main/kotlin/dev/nori/music/app/`
   is UI only: `vm/` ViewModels, `ui/` Compose (`ui/Design.kt` shapes, `ui/Say.kt` words).
-- iPod, Swift: `ios/Sources/`, `Bridge.swift` and `nori_ios.h` over crates/ios, `Say.swift` words.
-- Web, Svelte: `web/src/` (`pages/` screens, `ui/` parts, `state/`, `words.ts`, `rpc.ts` to the worker in
-  crates/web); browser checks in `web/check/`.
 - Tooling: `tools/` (device scripts, release, perf, Bazel).
 - Support service, TypeScript: `support/worker` (the Cloudflare Worker over Stripe the Support page pays through); docs/developers/support.md.
 
@@ -193,7 +182,7 @@ The other languages:
 The developer docs live here, in `docs/developers/` (`README.md` is their index), and change with the
 code in the same commit: `architecture.md` the whole system, `testing.md` test tiers and the local server,
 `writing-a-client.md` what is core vs client, `building.md` builds and the perf build, `perf.md` measuring
-and the benches, `plugins.md` and `plugin-*.md` plugins, `ipod-internals.md` the iPod client. The user
+and the benches, `plugins.md` and `plugin-*.md` plugins. The user
 docs live in the website's repository, `norifm/norifm.com` (private), under `src/content/docs/docs/`,
 published at norifm.com/docs: when a change alters what users see, update the page there if it's
 wanted, as a commit in that repository. Write and review every doc with the `writing-docs` skill
@@ -204,24 +193,23 @@ the owner asked to save, research and plans (`docs/research/plugins.md` is the p
 
 ## Boundaries
 
-- Every decision lives once, in Rust, tested there; the clients (Kotlin, Swift, Slint, ratatui) are
+- Every decision lives once, in Rust, tested there; the clients (Kotlin, Slint, ratatui) are
   shells over it. How music plays or sounds goes in `crates/player`/`crates/engine`; what a session
   does (queue saving, skip after an error, autofill, remote control and jam rules, what a guest may
   do) goes in the core or `crates/host`. A client keeps only what its platform forces on it: drawing,
   words, and the OS hooks (media3 service and `Player`, AudioTrack/MediaCodec, OkHttp, NSD, routes,
-  permissions, AURemoteIO, cpal). Kotlin only decodes, outputs and asks.
+  permissions, cpal). Kotlin only decodes, outputs and asks.
 - A feature is built in Rust first, then wired into every client that has the screen for it. Before
   writing logic in a client, look for it in `crates/host`/the core; if it is there, call it; if another
   client would need it too, it belongs in Rust. A rule written in two languages is a bug. A feature
-  only one platform can have (Android Auto, widgets, launcher shortcuts, the iPod's lock screen) may
+  only one platform can have (Android Auto, widgets, launcher shortcuts) may
   live wholly in that client; what it shows still comes from the core where the core already has it.
-- Clients keep parity: every client (Android, the desktop, the web, the terminal) has every feature,
+- Clients keep parity: every client (Android, the desktop, the terminal) has every feature,
   works the same way and speaks the same design language; only layout and sizes fit the platform (the
   terminal draws in characters, a QR code included). Every change and fix (a screen, a control, a
   behavior, a flow such as the first run) is made in all of them in the same change, even when the
   request names only one, unless the request says otherwise. A missing screen is built, never a reason
-  to leave a client out, and never a question for the owner. Only the iPod may lack a feature, when
-  its hardware or OS can't do it (no plugins); the report names it and says why.
+  to leave a client out, and never a question for the owner.
 - The core returns data and enums, never user-facing text. Words live in each client: Android string
   resources (`strings.xml`, `strings_ui.xml`, read via `ui/Say.kt`), `crates/cli/src/text.rs`,
   the desktop's `words.rs`. Logs, perf report and self test are English.
@@ -244,7 +232,7 @@ the owner asked to save, research and plans (`docs/research/plugins.md` is the p
 
 ## Design: Nori Seasons
 
-Android is the reference; the Mac, web, terminal and iPod clients follow it, not another app. They make
+Android is the reference; the desktop and terminal clients follow it, not another app. They make
 Android's choices: what a screen holds, its pages and sub-pages, sheets and back steps, flows and words.
 They don't flatten, merge or restructure them. Only the layout fits the platform: a wide window gets a
 layout made for it, not a phone screen scaled up, and a structure changes only where it plainly works

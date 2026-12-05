@@ -16,19 +16,17 @@ pub struct Credit {
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum CreditClient {
     Android,
-    Web,
     Desktop,
     Terminal,
-    Ipod,
 }
 
-use CreditClient::{Android as A, Desktop as D, Ipod as I, Terminal as T, Web as W};
+use CreditClient::{Android as A, Desktop as D, Terminal as T};
 
-const EVERY: &[CreditClient] = &[A, W, D, T, I];
-/// The clients with a plugin host, backups and a camera's QR codes: all but the web and the iPod.
+const EVERY: &[CreditClient] = &[A, D, T];
+/// The clients with a plugin host, backups and a camera's QR codes.
 const PLUGIN_HOSTS: &[CreditClient] = &[A, D, T];
 /// The clients with a window: all but the terminal, which draws in its own font.
-const WINDOWED: &[CreditClient] = &[A, W, D, I];
+const WINDOWED: &[CreditClient] = &[A, D];
 
 /// One credit and where it ships. `crates` are the Cargo packages behind it, each in the dependency tree of
 /// every client in `on` (`a|b`: either); empty for what is not a crate (an app library, a typeface, a
@@ -65,7 +63,7 @@ const CORE: &[Entry] = &[
     entry(EVERY, &["rusqlite"], "rusqlite", "The library index, full-text search and caches", "Copyright (c) 2014 The rusqlite developers", "MIT", MIT),
     entry(
         EVERY,
-        &["libsqlite3-sys|sqlite-wasm-rs"],
+        &["libsqlite3-sys"],
         "SQLite",
         "The database itself, bundled into the core",
         "D. Richard Hipp and the SQLite developers, dedicated to the public domain",
@@ -148,7 +146,7 @@ const CORE: &[Entry] = &[
     entry(EVERY, &["futures-util"], "futures-util", "Asking the lyrics services together", "Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors", "MIT or Apache-2.0", MIT),
     entry(EVERY, &["qrcode"], "qrcode", "The QR code of a jam's invite", "Copyright (c) 2016 kennytm", "MIT or Apache-2.0", MIT),
     entry(
-        &[A, D, T, I],
+        &[A, D, T],
         &["rqrr"],
         "rqrr",
         "Reading a pairing QR code from the camera",
@@ -157,7 +155,7 @@ const CORE: &[Entry] = &[
         MIT,
     ),
     entry(
-        &[A, D, T, I],
+        &[A, D, T],
         &["aes", "cbc", "des", "rc2"],
         "aes, cbc, des and rc2",
         "Opening a profile's client certificate",
@@ -165,8 +163,8 @@ const CORE: &[Entry] = &[
         "MIT or Apache-2.0",
         MIT,
     ),
-    entry(&[A, D, T, I], &["rustls"], "rustls", "The encryption of network connections", "Copyright (c) 2016 Joseph Birr-Pixton", "MIT or Apache-2.0", MIT),
-    entry(&[D, T, I], &["ureq"], "ureq", "Every network request", "Copyright (c) 2019 Martin Algesten", "MIT or Apache-2.0", MIT),
+    entry(&[A, D, T], &["rustls"], "rustls", "The encryption of network connections", "Copyright (c) 2016 Joseph Birr-Pixton", "MIT or Apache-2.0", MIT),
+    entry(&[D, T], &["ureq"], "ureq", "Every network request", "Copyright (c) 2019 Martin Algesten", "MIT or Apache-2.0", MIT),
     entry(
         PLUGIN_HOSTS,
         &["wasmtime", "cranelift-codegen"],
@@ -176,8 +174,8 @@ const CORE: &[Entry] = &[
         "Apache-2.0 with LLVM exception",
         APACHE,
     ),
-    entry(&[A, W, D, T], &["ed25519-dalek"], "ed25519-dalek", "Checking a plugin package's signature", "Copyright (c) 2017-2019 isis agora lovecruft", "BSD-3-Clause", Some("BSD-3-Clause")),
-    entry(&[A, W, D, T], &["pulldown-cmark"], "pulldown-cmark", "A plugin's readme", "Copyright 2015 Google Inc.", "MIT", MIT),
+    entry(&[A, D, T], &["ed25519-dalek"], "ed25519-dalek", "Checking a plugin package's signature", "Copyright (c) 2017-2019 isis agora lovecruft", "BSD-3-Clause", Some("BSD-3-Clause")),
+    entry(&[A, D, T], &["pulldown-cmark"], "pulldown-cmark", "A plugin's readme", "Copyright 2015 Google Inc.", "MIT", MIT),
     entry(PLUGIN_HOSTS, &["zip"], "zip", "Plugin packages and backups", "Copyright (c) 2014 Mathijs van de Nes", "MIT", MIT),
     entry(PLUGIN_HOSTS, &["argon2", "chacha20poly1305"], "argon2 and chacha20poly1305", "Sealing a backup with its password", "Copyright (c) RustCrypto Developers", "MIT or Apache-2.0", MIT),
 ];
@@ -257,36 +255,6 @@ const CLIENT: &[Entry] = &[
         MIT,
     ),
     entry(&[T], &["image", "icy_sixel"], "image and icy_sixel", "Pictures handed to the terminal", "Copyright the image-rs developers and Mike Krüger", "MIT or Apache-2.0", MIT),
-    // The web client's libraries, Rust's and the page's.
-    entry(&[W], &[], "Svelte", "The user interface", "Copyright (c) 2016-2025 Svelte Contributors", "MIT", MIT),
-    entry(
-        &[W],
-        &["wasm-bindgen", "js-sys", "web-sys"],
-        "wasm-bindgen, js-sys and web-sys",
-        "The core's calls into the browser and back",
-        "Copyright (c) 2014 Alex Crichton and the wasm-bindgen developers",
-        "MIT or Apache-2.0",
-        MIT,
-    ),
-    entry(
-        &[W],
-        &["sqlite-wasm-rs", "sqlite-wasm-vfs"],
-        "sqlite-wasm-rs and sqlite-wasm-vfs",
-        "SQLite built for the browser, its files kept in the browser's own storage",
-        "Copyright (c) 2024 Spxg",
-        "MIT",
-        MIT,
-    ),
-    entry(
-        &[W],
-        &[],
-        "jco",
-        "Plugins made into JavaScript, the way a browser runs them",
-        "Copyright the Bytecode Alliance and the jco contributors",
-        "Apache-2.0 with LLVM exception",
-        APACHE,
-    ),
-    entry(&[W], &[], "hls.js", "A plugin's moving cover where the browser can't play its stream itself", "Copyright (c) 2017 Dailymotion", "Apache-2.0", APACHE),
 ];
 
 /// The typefaces and icons a client with a window draws with, then the third-party data and services.
@@ -414,7 +382,7 @@ mod tests {
         // Every licence named is bundled for the licences page, no client's page lists one twice, and every
         // licence text bundled is named by a credit.
         let texts = std::path::PathBuf::from(format!("{}/../../android/app/src/main/assets/licences", std::env::var("CARGO_MANIFEST_DIR").unwrap()));
-        for client in [A, W, D, T, I] {
+        for client in [A, D, T] {
             let all = [core_credits(client), client_credits(client), data_credits(client)].concat();
             let missing: Vec<&String> = all.iter().filter_map(|c| c.file.as_ref()).filter(|f| !texts.join(format!("{f}.txt")).is_file()).collect();
             assert!(missing.is_empty(), "{client:?}: licence texts named but not in android/app/src/main/assets/licences: {missing:?}");

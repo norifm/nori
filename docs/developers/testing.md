@@ -16,12 +16,10 @@ Run the tiers that match your change:
 | Changed crates | The tests and clippy of the crates a change reaches | `tools/check.sh changed` | Every commit |
 | Rust tests | Every Rust test | `tools/check.sh rust --workspace` | Once per batch of changes |
 | Clippy | Every warning, as CI's errors | `tools/check.sh clippy --workspace` | Once per batch of changes |
-| Web and iPod clippy | What a workspace build misses | `tools/check.sh web`, `tools/check.sh ipod` | Once per batch that changes core, host, engine or remote |
 | Kotlin unit tests | The Kotlin logic, with no device | `./gradlew :core:testDebugUnitTest :app:testDebugUnitTest` | Kotlin changes |
 | Smoke check | The Android glue, in about two minutes | `tools/smoke.sh` | Once per batch that reaches Android |
 | Touched sections | The device sections a change touches | `tools/audio-e2e.sh --only …`, `tools/feature-e2e.sh --only …` | Once per batch that reaches Android |
 | Full device suites | Every device check | `tools/audio-e2e.sh`, `tools/feature-e2e.sh` | Once per batch of changes |
-| Web browser checks | The worker, the AudioWorklet, the pages | `node web/check/check.mjs` | Web client changes |
 
 ### What CI runs
 
@@ -81,7 +79,7 @@ These files in `crates/engine/tests` cover the engine's harder cases:
 | `replan.rs` | Settings changed while a song plays |
 | `album.rs` | Albums stay gapless |
 | `along.rs` | Jam guests listening along |
-| `pushed.rs`, `driven.rs`, `later.rs` | Pushed and late-decoded songs, for the web client |
+| `pushed.rs`, `driven.rs`, `later.rs` | Pushed and late-decoded songs |
 | `decoders.rs` | FLAC, ALAC and Opus decoding, with a digest to compare a change against |
 | `core.rs` | The core's queue |
 
@@ -127,7 +125,7 @@ Engine tests run on a clock that only the test moves:
 
 - Make each test song once per binary, cached by length and seed, as `music()` in `engine.rs` does.
 - Give a table of slow cases a thread per case (`each` in `automix/tests.rs`), or make one test per row.
-- Tests build nori-player, nori-engine, nori-android, nori-ios and every dependency at opt-level 2.
+- Tests build nori-player, nori-engine, nori-android and every dependency at opt-level 2.
   Other workspace crates, nori-core among them, are unoptimized, so keep their test data small.
 - Process-wide state (the core's queue, the active client, the AutoEQ fetch, the watch hook) needs its
   own test binary. Otherwise, the test must filter to what it made itself.
@@ -273,13 +271,13 @@ It seeds these fixtures:
 
 | Fixture | What it holds | What uses it |
 | --- | --- | --- |
-| Alpha Waves, Beta Band and Gamma Ray Trio / First Light and Second Wind | Generated at the first run: four tones of 43-112 s on each album, every third one FLAC | The web checks: Alpha Waves' Second Wind plays, and Alpha Waves' First Light leads into Beta Band's Second Wind for the transitions |
-| Nori E2E / Long Album | Twelve songs of 80-135 s, every third one FLAC | The bridge, album pages, AutoMix, lyrics, the web's lyrics and plugin checks |
-| Nori E2E Two / Far Side | Three songs of 150-190 s, "Far Song One" transcoded | Crossfades between albums, the web's playlist edits, a web jam guest's request |
-| Nori Codecs / Lossless | One 20 s Apple Lossless song | M4A seeks, the web client's Rust decoders |
-| Taylor Swift / Midnights (Deluxe) | One generated song on an album with a moving cover | `web/check/plugins.mjs` |
-| Pale Ink / Paper Sleeve | One song under a near-white cover, a favorite of `admin`'s | The `status-bar` section, the web's Favorites filter |
-| Nori Bench 1000 | A playlist of a thousand songs | `tools/open-bench.sh`, the web's playlist filter |
+| Alpha Waves, Beta Band and Gamma Ray Trio / First Light and Second Wind | Generated at the first run: four tones of 43-112 s on each album, every third one FLAC | Alpha Waves' Second Wind plays, and Alpha Waves' First Light leads into Beta Band's Second Wind for the transitions |
+| Nori E2E / Long Album | Twelve songs of 80-135 s, every third one FLAC | The bridge, album pages, AutoMix, lyrics and plugin checks |
+| Nori E2E Two / Far Side | Three songs of 150-190 s, "Far Song One" transcoded | Crossfades between albums and a jam guest's request |
+| Nori Codecs / Lossless | One 20 s Apple Lossless song | M4A seeks |
+| Taylor Swift / Midnights (Deluxe) | One generated song on an album with a moving cover | Plugin checks |
+| Pale Ink / Paper Sleeve | One song under a near-white cover, a favorite of `admin`'s | The `status-bar` section, the Favorites filter |
+| Nori Bench 1000 | A playlist of a thousand songs | `tools/open-bench.sh` |
 
 Tracks 05 and 06 of the Long Album have timed LRC lyrics beside them.
 
@@ -489,83 +487,6 @@ python3 tools/desktop-app.py do pause
 - Run unattended checks in Xvfb, with a private audio sink, so the owner's desktop and audio stay free.
 
 To measure the desktop app's CPU, heap and GPU, see [Desktop profiling](desktop-performance.md).
-
-## Test the web client
-
-Rust tests what the web client plays (`pushed.rs`, `driven.rs` and `later.rs` in the engine's tests).
-The browser checks cover only what Rust cannot reach: the worker, the AudioWorklet, the browser's
-decoders, OPFS, streaming `fetch` and the pages.
-
-```sh
-npm --prefix web/check install
-tools/dev-server.sh
-python3 web/serve.py
-node web/check/check.mjs http://localhost:8080/                  # every phase
-node web/check/check.mjs http://localhost:8080/ play,seekbar     # only these phases
-```
-
-The checks drive headless Chrome. `CHROME` names the browser. Without it they use Google Chrome on a
-Mac, and elsewhere the first of `google-chrome-stable`, `google-chrome`, `chromium` and `chromium-browser`
-on the PATH (`web/check/chrome.mjs`). They play the fixtures of [the local server](#the-local-server),
-found by name and artist (`web/check/fixtures.mjs`), and stop with a message naming one that is missing.
-
-The phases are `browse`, `lit`, `lists`, `profile`, `play`, `recolor`, `lyrics`, `skip`, `stats`, `queue`,
-`menus`, `topmark`, `storage`, `about`, `eq`, `albumfind`, `row`, `back`, `instant`, `automix`, `crossfade`,
-`codecs`, `seekbar`, `edit`, `stale`, `switch`, `crash`, `seals`, `reopen`, `tabs`, `offline`, `early` and `slowstart`.
-`stale` makes a group of two profiles of the local server, so a playlist and an album have one id in both
-members, and opens each as one member's and then the other's while that read is held: nothing of the first
-member's may show meanwhile, and an edit made then goes to the member shown. `switch` opens a second
-profile from the top bar's profile menu with a search showing (the same query must be asked of the new
-profile) and renames a playlist from its page's menu (the change must go through). `seals` stars a song on the
-server itself while its album shows, then starts the player worker again over the saved queue, which reads
-the favourites: the row's seal must follow through the page's `seals` calls, with no `read`.
-
-Two variables add phases on a slow network:
-
-- `THROTTLED_URL=http://localhost:8082/`, with `python3 web/serve.py --port 8082 --kbps 400` running,
-  times a song's first sound at 400 kbit/s (`slowstart`).
-- `SLOW_URL` adds a Play during a slow load.
-
-Headless Chrome is muted, so the checks read what the AudioWorklet played. They cannot check audio with a
-locked screen, Safari's or Firefox's codecs, or real latency.
-
-The checks time sound to tens of milliseconds. On a computer where other work builds, run them under
-`python3 tools/with-resource.py build node web/check/check.mjs ...`: under load, the first sound, a lyric
-line's tap and a crossfade miss their times or run dry.
-
-Two more scripts need the relay. Start it, then serve the client through it:
-
-```sh
-tools/jam-server.sh
-python3 web/serve.py --port 8081 --server http://localhost:5274
-node web/check/jam.mjs http://localhost:8081/                 # Play On and a jam between two browser profiles
-node web/check/shots.mjs http://localhost:8081/ <folder>      # screenshots of both layouts in Day, Night, Midnight and two seasons
-```
-
-`node web/check/plugins.mjs <url>` checks the plugin host in the browser. Its default address is
-`http://localhost:8099/`. Every plugin the repos list must offer its install or be greyed with its reasons.
-Orbit, playback and moving-covers are then installed and run, each one the browser offers; one it doesn't
-offer is skipped, with its reasons printed.
-
-`node web/check/local.mjs <url> [folder]` checks a local files profile in the browser, with no server.
-It makes FLAC files with ffmpeg and puts them in the origin's private file system. That folder stands in for
-the folder picker a headless browser lacks. It checks the albums, their covers, search, a song played
-from its file, and the folder read again at the next visit. With a folder, it saves screenshots there.
-
-## Test the iPod app
-
-`cargo test -p nori-ios` tests `IosOutput` on a simulated sink, and the session behind the C ABI on
-`WavOutput`. Check these on the device:
-
-- AURemoteIO itself. Play the engine's test tone, a sine, through the jack for a minute. It must not
-  underrun at 93 ms, at 10 ms, or across a Bluetooth route change.
-- Bonjour announcing and finding, the render timestamps' host time, the volume view, and the lock screen
-  while another device plays.
-- UIKit's drawing: the card and queue sliding, the word fill with CoreText, a dragged queue row. Look at
-  these by eye.
-
-`tools/ipod.sh run` shows the process and its log. Measure battery and CPU with `tools/ipod-bench.sh`,
-unplugged, over SSH on Wi-Fi. [iPod internals](ipod-internals.md) has the setup.
 
 ## Test the tooling
 

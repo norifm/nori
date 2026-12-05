@@ -96,20 +96,15 @@ nori never downloads native code. It compiles each plugin from its wasm at insta
 
 ## Which clients run plugins
 
-Every client except the iPod app runs plugins. Some parts need what only some platforms have:
+Every client runs plugins. Some parts need what only some platforms have:
 
 | Client | Runs plugins | What it leaves out |
 |---|---|---|
 | Android | Yes | Pipes to other programs |
 | The desktop app | Yes | Notification buttons, wakes, and Bluetooth on Windows |
 | The terminal app | Yes | The same as the desktop app |
-| The web client | Some | Most extension points and host interfaces |
-| The iPod app | No | Every plugin |
 
-The desktop and terminal apps run commands from other apps on Linux only. The web client runs only the
-`lifecycle`, `hooks`, `sound-stage` and `slots` extension points. There, a plugin can use its rows, the
-settings, its store and cache, HTTP, timers, notices and the log. Its HTTP needs the server that serves
-the web client to carry it.
+The desktop and terminal apps run commands from other apps on Linux only.
 
 ## How plugins reach listeners
 

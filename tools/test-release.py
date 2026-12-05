@@ -38,7 +38,7 @@ class Release(unittest.TestCase):
 
     def stage(self, hosts=False):
         return subprocess.run(["bash", str(self.root / "tools/release.sh"), "--build", "--from", str(self.output),
-                               "--no-ipod", *([] if hosts else ["--no-hosts"])],
+                               *([] if hosts else ["--no-hosts"])],
                               env=self.environment, capture_output=True, text=True)
 
     def test_stage_worker_artifacts_without_building(self):

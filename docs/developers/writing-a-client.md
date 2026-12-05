@@ -9,8 +9,6 @@ It covers every client:
 - Android: `android/app/`, `android/core/` and `crates/android`.
 - The desktop app: `crates/desktop` and `crates/desktop-ui`.
 - The terminal app: `crates/cli`.
-- The iPod app: `crates/ios` and `ios/`.
-- The web client, in development: `crates/web` and `web/`.
 
 The [rules that hold](architecture.md#rules-that-hold) in Architecture hold for every client. Read them
 first. Before you write logic in a client, look for it in `crates/host` or the core. If another client
@@ -18,11 +16,9 @@ would need it too, it belongs in Rust.
 
 ## Start from nori-host
 
-`nori-host` (`crates/host`) is the session that the desktop app, the terminal app and the iPod app
-share. Each of them is an interface over its `Session` (`crates/host/src/session.rs`). The web client
-runs the same session in a browser worker with `Session::open_driven`, where the caller turns the engine
-instead of a thread. Android does the same work through the core directly and is moving onto
-`nori-host`.
+`nori-host` (`crates/host`) is the session that the desktop app and the terminal app share. Each of them
+is an interface over its `Session` (`crates/host/src/session.rs`). Android does the same work through the
+core directly and is moving onto `nori-host`.
 
 `Session::open` takes an `Open` with what only the platform can give:
 
@@ -33,8 +29,7 @@ instead of a thread. Android does the same work through the core directly and is
 - The profile kinds it opens (`Kinds`, see [Providers](providers.md)).
 
 `memory_mb` bounds the audio held ahead. The engine holds a quarter of it, at least 16 MB and at most
-48 MB (`nori_player::transport::load_control`). It is 256 on the desktop, 96 on the iPod and 128 on the
-web.
+48 MB (`nori_player::transport::load_control`). It is 256 on the desktop.
 
 ### What the session does
 
@@ -61,7 +56,7 @@ replaces its session calls `close_for` with the profile that takes over.
 
 ### The desktop feature
 
-The `desktop` feature of `nori-host` is on by default. The iPod app and the web client turn it off. It
+The `desktop` feature of `nori-host` is on by default. It
 adds what the terminal app and the desktop app share:
 
 - the cpal sound card (`nori-output-cpal`) and ureq's HTTP (`nori-http`)
@@ -136,8 +131,7 @@ A profile's form lists its fields in `ProviderInfo::fields`, each plain or folde
 advanced part. A client draws what `form_fields(info, platform, profile, adding)` returns, in that
 order, and keeps no list of its own. `form_fields` leaves out these fields:
 
-- Wi-Fi only on `Platform::Computer` and `Platform::Ipod`. The desktop and terminal apps say every
-  network is unmetered, and the iPod has only Wi-Fi.
+- Wi-Fi only on `Platform::Computer`. The desktop and terminal apps say every network is unmetered.
 - The user and password, while an API key is given.
 - The name, when the form edits a saved profile. A saved profile is renamed from its menu.
 
@@ -234,9 +228,7 @@ The clients apply the rule as follows:
   The window checks before it opens and the client gets `NoWindow::NoTls`, saying what to install,
   with pasting below.
 - What reaches the web outside a session goes over the active profile's connections too: a jam joined
-  (`Root::http` on the desktop and terminal apps, the session's `Client::transport` on the iPod), and
-  plugins' requests before a session opens.
-- A browser's `fetch` takes no proxy, so the web client has no proxy fields.
+  (`Root::http` on the desktop and terminal apps), and plugins' requests before a session opens.
 
 Plugins' sockets, the cast sinks, the LAN door and mDNS never use the proxy: they open their own
 sockets. Plugins' HTTP requests, remote-control polls, a provider's streams and a moving cover use the
@@ -283,7 +275,7 @@ Three more parts are off unless the client gives them:
   touches the samples (`nori_player::policy`).
 - Bit-perfect output is `Engine::set_output` with `OutputFacts::bit_perfect`.
 - Platform decoders are `Platform::aac` for HE-AAC (Android lends MediaCodec) and `Platform::later` for
-  a decoder that answers later (a browser's WebCodecs). Without one, HE-AAC plays its AAC-LC core.
+  a decoder that answers later. Without one, HE-AAC plays its AAC-LC core.
 
 ### Disk
 
@@ -307,8 +299,7 @@ A client on `nori-host` tells its session when the app leaves sight (`Session::i
 calls `Settings::checkpoint` when it leaves sight, as Android does in `onStop`.
 
 The client gives `nori_engine::Store` a directory for the stream cache and downloads. The core holds
-the stream cache to the `cache_mb` setting, in its own eviction order. A browser keeps no files
-(`keeps_music: false`).
+the stream cache to the `cache_mb` setting, in its own eviction order.
 
 A download's file is named by its row, not by the profile that looks at it. `Core::download_name` gives
 the name: the song's id and the id of the profile whose rows hold it, the same from that profile and
@@ -319,12 +310,11 @@ A client that keeps downloads elsewhere does the same with `Core::download_names
 
 ### Media controls
 
-The media controls are `nori-mpris` on Linux and macOS, the media session on Android, and
-`MPRemoteCommandCenter` with `MPNowPlayingInfoCenter` on the iPod. Media keys go to
+The media controls are `nori-mpris` on Linux and macOS and the media session on Android. Media keys go to
 `Handle::media_key`, and a toggle or a skip goes to the core's `media_button`, where a plugin can
 decide.
 
-While another device plays, MPRIS, Now Playing and the iPod's lock screen show nothing
+While another device plays, MPRIS and Now Playing show nothing
 (`Playback::shown_to_system`). The system takes them for sound that comes out of this device, and it
 tells Bluetooth headsets so. A headset joined to both devices would then pause and resume this device,
 when the presses belong to the other one. Android instead shows the other device as remote playback
@@ -349,7 +339,7 @@ The client notices the event. The engine and the core decide what follows.
   playing, or the app coming on screen, polls again. The client tells it only what it already does:
   `played` and `sight`.
 
-A feature only one platform can have, such as Android Auto, widgets or the iPod's lock screen, may live
+A feature only one platform can have, such as Android Auto or widgets, may live
 wholly in its client. What it shows still comes from the core.
 
 ### Covers
@@ -386,7 +376,7 @@ wholly in its client. What it shows still comes from the core.
   (`Session::setting` does this on `nori-host`).
 - **Backup.** The client picks the file and asks for the password. `backup_make` gives the sealed bytes,
   and `backup_restore` answers a `SettingChange` to apply, as a setting does. Backups need the `plugins`
-  feature of `nori-core`, so the iPod app and the web client have none.
+  feature of `nori-core`.
 - **Motion.** The `motion` setting is Full, Reduced or E-ink, and nori's choice wins over the system's.
   The durations and curves of moves, fades and the page stack are the core's `Stage`. A gesture's feel
   is the client's.
@@ -399,8 +389,7 @@ wholly in its client. What it shows still comes from the core.
   copy at once, with no placeholders.
 - **Appearance.** The `theme` setting is a `ThemeMode` and the `season` setting a `ThemeSeason`.
   `theme_palette` gives the palette for the date, and `covers_tint_pages` is false only for Midnight.
-  The client resolves System from the OS. The iPod has no system scheme, so the iPod app reads System as
-  Night.
+  The client resolves System from the OS.
 - **Drawing cost.** Redraw only when something visible changes. A paused player draws nothing.
 - **A perf recorder** is optional. It reads the platform's counters into `nori-perf` (the perf build in
   [Building](building.md)).
@@ -486,10 +475,6 @@ Each client fills the same parts with its platform's pieces:
 | Android | The core and `nori-engine`, from Kotlin | AudioTrack, MediaCodec, offload, bit-perfect USB | OkHttp through media3 | media3 session, Android Auto, widget | Bitmaps (`CoverPixels`) |
 | The terminal app | `nori-host` | cpal | `nori-http` | MPRIS, macOS Now Playing | RGBA, through ratatui-image |
 | The desktop app | `nori-host` | cpal | `nori-http` | MPRIS, macOS Now Playing | RGBA, in Slint |
-| The iPod app | `nori-host`, behind a C ABI | AURemoteIO | `nori-http` | `MPRemoteCommandCenter` | RGBA, into `CGImage` |
-| The web client | `nori-host`, its engine driven by a worker | AudioWorklet, WebCodecs | `fetch` | The Media Session API | The browser, from addresses |
-
-[iPod internals](ipod-internals.md) describes the iPod app.
 
 ### Android around the engine
 
@@ -529,11 +514,8 @@ Calls are coarse: one response or one page per call. Each client crosses the bou
   `@CriticalNative` (no env, no class). A short door over arrays or direct buffers that calls nothing
   back is `@FastNative`. The Kotlin `external fun` and the Rust function must agree. Every raw pointer
   is checked for null and length before a slice is made of it. Doors only convert.
-- **The iPod app** calls a hand-written C ABI (`crates/ios/src/lib.rs`, `ios/Sources/nori_ios.h`). Coarse
-  calls answer JSON. Per-buffer work is the render callback.
-- **The web client** calls wasm-bindgen exports that answer JSON.
 
-A panic must not unwind out of a raw JNI door or a C ABI function: Rust then aborts the app. Each one's
+A panic must not unwind out of a raw JNI door: Rust then aborts the app. Each one's
 body runs in `nori_core::door::door` (or `door_or` where zero means something), which answers zero, false
 or null instead; the panic hook has logged it. An Android door that answers names that value with
 `door_or`: its failure value, the one it answers when it can't (a handle let go), which Kotlin takes as a

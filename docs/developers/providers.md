@@ -5,9 +5,8 @@ music files on the device, or a plugin's provider export (YouTube Music and Soun
 implementation of the `Provider` trait in `crates/core/src/providers/`. Nothing else in the core, the
 engine or a client names a provider. They ask the profile's provider, and they draw what it describes.
 
-Every client opens Subsonic profiles. Android, the desktop app, the terminal app and the iPod app open
-local files ([Local files](#local-files)). Android, the desktop app and the terminal app also open plugin
-providers.
+Every client opens Subsonic profiles. Android, the desktop app and the terminal app also open local files
+([Local files](#local-files)) and plugin providers.
 
 A provider here is not an octo-fiesta provider song (an `ext-` id that a Subsonic server fetches from a
 streaming service). Those are songs of a Subsonic profile.
@@ -218,8 +217,8 @@ who signs in under a name, the server under an account, the provider's words whe
   in use: the profile in use joins a group and plays on, and a group not in use stays so. Removing a
   profile takes it out of every group (`settings::servers_removed`); removing a group puts its members
   back on their own.
-- A profile moves by a drag (a long press on Android, the mouse on the desktop and the web, a hold on
-  the iPod, the terminal's `K`/`J`) or its menu's Move to group (`providers::profile_places`: the
+- A profile moves by a drag (a long press on Android, the mouse on the desktop, the terminal's `K`/`J`)
+  or its menu's Move to group (`providers::profile_places`: the
   groups it is not in, and No group for a member; the terminal's `a`). Dropped on a group's row it joins
   it; dropped on a profile, both in no group, the two make a new group, its name asked
   (`providers::profile_drop`, `settings::servers_grouped`). Let go between rows, it goes where the rows
@@ -233,16 +232,16 @@ who signs in under a name, the server under an account, the provider's words whe
   move that leaves groups without members (`settings::profile_place_empties`) first asks to remove them:
   yes moves the profile and removes them, no moves nothing. The move happens only when the groups it
   empties then are the ones agreed to; otherwise nothing moves.
-- A profile's circle can show a picture the user picks (`ProfileIcon::Picture`): Android's and the iPod's
-  photo pickers, a file dialog on the desktop, a file input on the web, a path in the terminal. nori-covers makes it
+- A profile's circle can show a picture the user picks (`ProfileIcon::Picture`): Android's photo picker,
+  a file dialog on the desktop, a path in the terminal. nori-covers makes it
   (`picture::profile_picture_kept`): a file over 20 MB is refused (`PictureError::TooLarge`, read no
   further than `picture_read_most`), the rest decoded, center-cropped square, scaled to 256 px and kept
   as a PNG under the data directory's `pictures/`, named by the profile and a fresh suffix
   (`settings::pictures`), so a new picture is a new address. `core::covers::profile_picture` gives the
-  address a circle draws. The web keeps them in the origin's private files (OPFS), written by the worker.
+  address a circle draws.
   Another icon lets the picture go: the settings' writer removes its file once the settings it wrote no
   longer name it (`pictures_dropped`), and each client removes the files no profile shows as it starts
-  (`forget_unused_pictures`, the web's `pictures_unused`). A backup carries them. The terminal draws no
+  (`forget_unused_pictures`). A backup carries them. The terminal draws no
   profile circles, so it names the picture.
 - A group's core holds no music: its provider (`providers/group.rs`) reads nothing and writes nowhere. Its
   rules are what any member offers (`browse::group_rules`). It keeps what is about listening: the queue
@@ -368,7 +367,7 @@ Each part goes to the song's source by its key:
 - Lyrics are looked up through the source's client. A scrobble and now playing go to the song's source.
 
 A key becomes one string only where a value must cross as a string. Those are media3's item id, a
-download's id, a cache key, the iPod's and the web's song ids, and a cover id of another source.
+download's id, a cache key, and a cover id of another source.
 `ItemKey::text` writes it and `ItemKey::from_text` reads it. Only Android's `Library.coverUrl` splits one
 too, and its twin holds it to the Rust. For the profile's own source the text is the id alone. Stream cache keys
 (`stream_cache_key`), the saved queue and every stored row of a profile of one source keep the values
@@ -376,8 +375,7 @@ they had. A download is the exception: its file is named by its row (`Core::down
 a member's own profile and in its group.
 
 Over FFI the key is a record (`source`, `id`). Kotlin builds it from a song's fields. It turns a list of
-keys into media ids and back with `item_key_texts` and `item_keys_of`, one call per list. The iPod's and
-the web's song rows carry the text as `key`, and the apps compare and send it as it is.
+keys into media ids and back with `item_key_texts` and `item_keys_of`, one call per list.
 
 Other devices hear of the profile's own songs alone (`ItemKey::own_id`): the server's play queue, a
 jam's lyrics and transitions. A queue's seals carry their source ([Favorite marks](#favorite-marks)).
@@ -391,7 +389,7 @@ rows read from the database. So a cover id that goes on alone still names its so
 queue's covers, the car's art, a download's notice. The profile's own covers keep their ids.
 
 - `Core::cover_address` makes a cover's URL with the provider of the source the id names. The host's
-  clients (the desktop app, the terminal app, the iPod app, the web) load every cover through it.
+  clients (the desktop app and the terminal app) load every cover through it.
 - Android builds URLs itself from `Core::cover_prefixes`, one prefix for each source. It splits the id at
   `CoverRules::source_mark` (`Library.coverUrl`, twin in `CoreTwins.kt`).
 - A row keeps the cover's own id (`nori_model::cover_id`), and its `server` names the source.
@@ -407,7 +405,7 @@ asks the core: `Core::starred_in` for one item, `Core::seals` for a list. It ask
 - `Client::star_in` marks the item in its source's core and tells the client at once. If the source
   refuses, the mark from before comes back, and the client is told again.
 - A source's pages are laid over with that source's marks alone. A page kept for offline shows them too.
-- `Core::starred_in` answers for one item. The desktop, terminal, web and iPod apps ask it for each row,
+- `Core::starred_in` answers for one item. The desktop and terminal apps ask it for each row,
   and every client asks it for the player's seal. Android asks `Core::seals` for a whole list at once, off
   the UI thread, and again whenever it is told the marks moved.
 - A queue restored at start holds each song's seal as it was when queued.
@@ -459,7 +457,6 @@ the edge. It never takes the accent. `settings::source_profile` names the saved 
 |---|---|
 | Android | `SourceCorner` in `Cover` (`ui/Components.kt`) |
 | The desktop app | the `Art` component's corner, its mark from the `SourceMarks` global |
-| The iPod app | `CoverView.showSource`, from an item's `mark` |
 | The terminal app | the source profile's letter before the name, as `‹N›` |
 
 ## What a client does
@@ -516,7 +513,6 @@ A client's only code for each provider is its words. Each client keeps one entry
 | Android | `providerWords` in `android/app/src/main/kotlin/dev/nori/music/app/ui/Say.kt` |
 | The desktop app | `words::provider` in `crates/desktop/src/words.rs` |
 | The terminal app | `text::provider` in `crates/cli/src/text.rs` |
-| The iPod app | `Say.provider` in `ios/Sources/Say.swift` |
 
 ## Local files
 
@@ -527,26 +523,17 @@ builds the library. `providers/local/` keeps it in the index and answers the rea
 ### Where the files come from
 
 The client gives the core a `nori_local::Files`. It says where the files are (`MusicPlace`), lists them
-and opens them. A song plays through the same opener (`SongFile`, the engine's `Source::Opened`), so a
-browser's file plays as a file on disk does.
+and opens them. A song plays through the same opener (`SongFile`, the engine's `Source::Opened`).
 
 | Client | `Files` | `MusicPlace` |
 |---|---|---|
 | Android | `MediaLibrary` (MediaStore, behind the music permission) through `DeviceMusic` | `Device` |
 | The desktop app, the terminal app | `Disk::folders`: the folders the profile names, at first this computer's Music folder (`nori_local::music_folder`) | `Folders` |
-| The iPod app | `Disk::device`: the app's Documents folder, filled through file sharing | `Device` |
-| The web client | `WebFiles` in `crates/web/src/files.rs`: the files of a folder the page picked, read with `FileReaderSync` | `Device` |
 
 Adding a local profile asks nothing, so its kind's first step is `AddNow`. With `Folders`, `check` gives a
 profile that names no folders the platform's own (`Files::default_folders`). Only a saved profile's form
 shows `FormField::Folders`. In its sheet, the desktop app adds a folder through the system's folder picker
-(`rfd`) and takes one off. Android asks for the music permission as the kind is chosen. The web page asks
-for a folder, the only pick a browser forces.
-
-A browser keeps no path. The page walks the folder and hands its `File`s to the worker
-(`Nori::local_files`), each visit. With the File System Access API, the page keeps the folder's handle in
-IndexedDB by the profile's id. At the next visit it reads the folder again if the browser still allows
-it. Otherwise Home shows a row that asks for the folder again (`web/src/state/folder.svelte.ts`).
+(`rfd`) and takes one off. Android asks for the music permission as the kind is chosen.
 
 Sometimes the files can't be read at all: a folder is gone, a drive is unplugged, or the permission is
 not given. Then `Files::list` returns None and the sync changes nothing. The library, its seals and its
@@ -570,9 +557,7 @@ plays stay until the files can be read again.
 Nothing changed, nothing is written. A sync stopped between keeping the files it read and indexing them
 is finished by the next, though no file changed since: keeping them forgets what the pictures and
 playlists were, so the next sees a change. A local profile's rules have `rescans`, so the session syncs it each
-time the profile opens and each time the app comes back into sight. The web syncs it as its folder is
-handed over. Nothing watches the files. In a browser, the scan gives the worker's thread back every few
-files, so pages and playback go on.
+time the profile opens and each time the app comes back into sight. Nothing watches the files.
 
 ### A song's identity
 
@@ -590,7 +575,7 @@ their folder, and a folder named as a disc ("CD 2") counts as its parent. Songs 
 different artists make a compilation. A folder's picture (`cover.jpg`, `folder.jpg` and the like) is its
 album's cover, else the picture a file holds. A cover's address comes from `Files::cover_address`.
 Natively it is `file://` and the path, which the cover loader reads in place (`nori_local::cover_bytes`).
-In a browser it is a blob address of the picture. `.m3u` files are playlists, read only.
+`.m3u` files are playlists, read only.
 
 Android lists only music, as the music permission lets it read nothing else. MediaStore reads the rest
 itself. An album with no picture of its own takes MediaStore's (`Files::album_art`), which comes from its

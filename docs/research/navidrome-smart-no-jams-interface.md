@@ -1,6 +1,7 @@
 # Navidrome smart playlists, no jams, interface settings and columns
 
-This plan covers four pieces of work, each its own PR that reaches every client in the same change:
+This plan covers four pieces of work, each its own PR that reaches Android, desktop and terminal in
+the same change:
 
 1. Smart playlists become Navidrome's. nori's own rules and their evaluator go.
 2. Jams leave nori. Remote control stays, and works without octo-fiesta over the local network.
@@ -10,6 +11,11 @@ This plan covers four pieces of work, each its own PR that reaches every client 
 
 The order is 4, 3, 2, 1. Parts 4 and 3 stand alone. Part 2 is a removal across every layer. Part 1
 has the undocumented server routes and the largest removal of its own.
+
+> **Scope change (2026-12-05).** The owner is removing the web client, the iOS app and the iPod
+> before this plan continues (epic `nori-332`, P0). Every "client" below means Android, desktop and
+> terminal only; the web and iPod tasks are closed and their code is deleted first. The website
+> (`norifm/norifm.com`) is out of scope.
 
 ## Decisions
 
@@ -48,7 +54,7 @@ The owner settled these on 2026-12-05.
 
 - Song tables share one set of columns. Each table leaves out the column its page is about.
 - The default set is today's: number or cover, title, artist, album, time, the seal.
-- On phones and the iPod, the set chooses the line under a song's title: two details at most.
+- On phones, the set chooses the line under a song's title: two details at most.
 - Column heads only label. They don't sort.
 
 ## Part 1: Navidrome smart playlists
@@ -59,9 +65,9 @@ The owner settled these on 2026-12-05.
   `items` joined with `song_stats`. `crates/core/src/smart.rs` stores definitions in the
   `smart_playlists` table and evaluates pages of them on the device.
 - `smart_defaults()` holds seven built-in templates. `smart/draft.rs` is the editor's flat form.
-- Android (`ui/SmartScreens.kt`, `vm/SmartViewModels.kt`) and the iPod (`crates/ios/src/pages.rs`,
-  `ios/Sources/`) have the list and the editor. The desktop, the web and the terminal have neither
-  (`crates/cli/src/app.rs:5308`: "The terminal has no smart playlists to edit").
+- Android (`ui/SmartScreens.kt`, `vm/SmartViewModels.kt`) has the list and the editor. The desktop and
+  the terminal have neither (`crates/cli/src/app.rs:5308`: "The terminal has no smart playlists to
+  edit").
 - `LibrarySection::Smart` and `PageKind::Smart` (`crates/library/src/menus.rs`) give the page its menu.
 - Smart playlists made on the server already show as read-only playlists (`Playlist::read_only`).
 
@@ -156,8 +162,7 @@ more. A playlist is smart when `rules` holds an expression.
 can't edit is `readonly` too, so `readonly` alone doesn't mark a smart playlist; `rules` in the native
 list does.
 
-Left for step 0: CORS for the web client, the time `random` sort takes on a large library, and
-recorded answers as test fixtures.
+Left for step 0: the time `random` sort takes on a large library, and recorded answers as test fixtures.
 
 ### Step 0: record the native API
 
@@ -165,9 +170,7 @@ recorded answers as test fixtures.
    above with curl.
 2. Save each request and answer as a fixture under `crates/core/src/providers/subsonic/fixtures/`,
    with a 401 and an `invalid expression key` answer among them.
-3. Check whether the browser can call `/api` from the web client's origin (CORS). If it can't, the web
-   client lists and plays smart playlists but can't edit them, and the report says why.
-4. Time the "Never played" template's `random` sort on a library of the dev server's largest size.
+3. Time the "Never played" template's `random` sort on a library of the dev server's largest size.
 
 ### Rust
 
@@ -256,8 +259,7 @@ Every client gets the smart rows under Playlists, **New smart playlist** there, 
 editor, in Android's structure:
 
 - Android: `SmartScreens.kt` and `SmartViewModels.kt` move to the Navidrome model and fields.
-- iPod: its smart pages move the same way.
-- Desktop, web and terminal: the screens are built. The terminal's editor is a form of rows, as its
+- Desktop and terminal: the screens are built. The terminal's editor is a form of rows, as its
   other settings pages are.
 
 The words for every field and operator live in each client. Profiles without Navidrome show no smart
@@ -320,13 +322,10 @@ local network without it.
   - Clients: Android `ui/Jam.kt`, `RemoteScreens.kt`, `PlayerScreen.kt`, `RemoteViewModel.kt`,
     `Remotes.kt`, `PlaybackService.kt`, `PlayerConnection.kt`, `RustPlayer.kt`, the jam strings in every
     language; the desktop's `jam.rs`, `app.rs`, `words.rs` and `app.slint`; the terminal's `app.rs`,
-    `ui.rs`, `runner.rs`, `backend.rs`, `text.rs`; the web's `JamHost.svelte`, `JamQueue.svelte`,
-    `JoinJam.svelte`, `state/remote.svelte.ts`, `words.ts` and `crates/web/src/play.rs`; the iPod's
-    `crates/ios/src/jam.rs`, `session.rs`, `pages.rs` and `Queue.swift`, `Shell.swift`, `Bridge.swift`,
-    `Devices.swift`, `Player.swift`, `Say.swift`, `nori_ios.h`.
+    `ui.rs`, `runner.rs`, `backend.rs`, `text.rs`.
   - Tooling: `tools/jam-host.py`, `tools/jam-guest.py`, `tools/jam-server.sh` and the jam sections of
     `tools/feature-e2e.sh`.
-  - Docs: `docs/developers/architecture.md`, `providers.md`, `ipod-internals.md`, `testing.md`, and
+  - Docs: `docs/developers/architecture.md`, `providers.md`, `testing.md`, and
     `docs/research/jam-host-stream.md`.
 - **Two things stay.** The engine's `Event::Placed` and the clock exchange (`crates/remote/src/clock.rs`)
   also serve remote control: a device mirroring the active one shows its playhead by them. The
@@ -356,7 +355,7 @@ local network without it.
    sheet keeps its device list, transfer, pairing and outputs.
 6. **Remove the tooling and update the docs.** Delete the three jam tools and the jam sections of
    `feature-e2e.sh`; delete `docs/research/jam-host-stream.md`; take jams out of
-   `architecture.md`, `providers.md`, `ipod-internals.md` and `testing.md`; remove the user docs' jam
+   `architecture.md`, `providers.md` and `testing.md`; remove the user docs' jam
    page in `norifm/norifm.com`. The Layout table's `remote` row in `CLAUDE.md` says "remote control:
    one protocol over octo-fiesta's relay or the LAN door".
 
@@ -397,7 +396,7 @@ The stored format test is blessed once (`NORI_BLESS=1`).
 - `playerControls` names the controls the full player has when the work starts. They are read from
   `PlayerScreen.kt` then, so the enum matches what exists.
 - `density` and `gridSize` are enums in Rust. Each client maps them to its own sizes: Android's
-  `ui/Design.kt`, the desktop's `Frame`, the web's CSS, the terminal's row spacing.
+  `ui/Design.kt`, the desktop's `Frame`, the terminal's row spacing.
 
 ### Library sections, per profile
 
@@ -452,7 +451,7 @@ profile's Home, at the end, and **Unpin** removes it. `pinnedPlaylists`, `pins_t
   - **Add section** picks a kind, then its playlist, genre or decade.
   - Each section's own page sets its layout and size, and removes it.
 - On Home, a menu on each section's title: **Move up**, **Move down**, **Layout**, **Size**, **Hide**.
-  The desktop and the web open it with a right click or the title's "…"; Android with a long press;
+  The desktop opens it with a right click or the title's "…"; Android with a long press;
   the terminal with its menu key.
 
 ### Tests
@@ -472,8 +471,7 @@ profile's Home, at the end, and **Unpin** removes it. `pinnedPlaylists`, `pins_t
 
 - The desktop's `SongLine` (`crates/desktop-ui/ui/app.slint:3527`) splits the width left beside the
   cover, the marks and the time 40, 30 and 30 % between title, artist and album.
-- The web's `SongList.svelte` repeats the split in CSS (`grid-template-columns: 44px 4fr 3fr 3fr`).
-- Android and the iPod show a song as a title and a line under it. The terminal draws its own lines.
+- Android shows a song as a title and a line under it. The terminal draws its own lines.
 - The `Song` record already carries year, genre, suffix, bit rate, sampling rate, bit depth, user
   rating, starred, created, play count, played, BPM, channel count and size.
 
@@ -489,20 +487,20 @@ profile's Home, at the end, and **Unpin** removes it. `pinnedPlaylists`, `pins_t
 - `columns_for(page, chosen)` leaves out the column a page is about: album on an album page, artist on
   an artist page. Tables stay one set without repeating the page's subject.
 - `column_shares(columns)` gives each text column its share of the free width, and fixed columns
-  their size class. The desktop and the web size columns from it, so the hard-coded splits go.
+  their size class. The desktop sizes columns from it, so the hard-coded splits go.
 - `cell(song, column)` returns typed data (`Text`, `Seconds`, `Count`, `Date`, `Rating`,
   `Format { codec, kbps, hz }`). Each client turns it into words.
-- `row_details(chosen, page)` gives the line under a song's title on a phone and the iPod: the first
+- `row_details(chosen, page)` gives the line under a song's title on a phone: the first
   two chosen columns after the title that `columns_for` keeps.
 - Column heads only label. Sorting stays in each list's sort menu.
 
 **Clients:**
 
-- Desktop and web: a right click on the column heads opens a checklist. Look gets a Columns sub-page
+- Desktop: a right click on the column heads opens a checklist. Look gets a Columns sub-page
   to reorder them and go back to the defaults.
 - Terminal: the same sub-page in `crates/cli/src/settings_view.rs`, and its song lines draw the chosen
   columns as far as the width allows.
-- Android and the iPod: the same setting chooses what the line under a song's title shows
+- Android: the same setting chooses what the line under a song's title shows
   (`row_details`), two details at most. An Android window wide enough for a table draws the desktop's
   table.
 
@@ -512,7 +510,7 @@ profile's Home, at the end, and **Unpin** removes it. `pinnedPlaylists`, `pins_t
 - `column_shares` sums to the free width for any chosen set.
 - A table test of `cell` for each column, including songs with missing fields.
 - `row_details` gives at most two details and skips the page's own column.
-- Desktop: a snapshot test of a table with a changed set. Web: a `web/check/` test. Terminal:
+- Desktop: a snapshot test of a table with a changed set. Terminal:
   TestBackend screens.
 
 ## Checks for each batch
@@ -520,12 +518,10 @@ profile's Home, at the end, and **Unpin** removes it. `pinnedPlaylists`, `pins_t
 - Each commit: `tools/check.sh changed`, and for Kotlin
   `tools/with-resource.py build ./gradlew :app:compileDebugKotlin`.
 - Before a PR is ready: `tools/check.sh rust --workspace`, `tools/check.sh clippy --workspace`,
-  `tools/check.sh web` and `tools/check.sh ipod` (all four parts reach the core or the remote),
   `tools/check.sh android`, `tools/smoke.sh`, and the `--only` sections each part touches.
 
 ## Open questions
 
-Step 0 of part 1 answers these; none needs the owner:
+Step 0 of part 1 answers this; none needs the owner:
 
-- Whether the web client may call Navidrome's `/api` from its origin (CORS).
 - How long the "Never played" template's `random` sort takes on a large library.

@@ -3,7 +3,7 @@ name = "nori-cert"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A profile's client certificate: its PKCS#12 file read, checked and kept, for every client but the web"
+description = "A profile's client certificate: its PKCS#12 file read, checked and kept"
 publish = false
 
 [lib]

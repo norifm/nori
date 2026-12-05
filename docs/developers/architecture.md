@@ -9,9 +9,8 @@ client, media controls and permissions. This page covers every client.
   <img alt="nori's layers: the clients, nori-host, nori-core, nori-engine and the platform output" src="diagrams/layers.svg">
 </picture>
 
-Android calls the core and the engine directly from Kotlin. The desktop app, the terminal app, the iPod
-app and the web client share `nori-host`, which holds the core and the engine for them. Android is
-moving onto `nori-host` too.
+Android calls the core and the engine directly from Kotlin. The desktop app and the terminal app share
+`nori-host`, which holds the core and the engine for them. Android is moving onto `nori-host` too.
 
 ## The parts
 
@@ -24,8 +23,6 @@ The crates fall into five groups. [AGENTS.md](../../AGENTS.md) lists every crate
 | Android | Kotlin, Compose | `android/app/` (UI), `android/core/` (service, no UI), `crates/android` |
 | The desktop app | Rust, Slint | `crates/desktop`, `crates/desktop-ui` |
 | The terminal app | Rust, ratatui | `crates/cli` |
-| The iPod app | Swift, UIKit | `ios/`, `crates/ios` |
-| The web client (in development) | Svelte, TypeScript | `web/`, `crates/web` |
 
 On Android, `android/app/` is UI only: `vm/` holds the ViewModels and `ui/` the Compose screens.
 `android/core/` is the library under it, with the media3 service (`playback/PlaybackService.kt`), the
@@ -61,8 +58,8 @@ blocks.
 - the rest: `nori-remote` (remote control and jams), `nori-plugins` (the plugin host), `nori-backup`,
   `nori-perf`
 
-`nori-tasks` says where async work runs: one thread per executor natively, the event loop in a
-browser. `nori-time` is the one clock every crate reads, and tests move it by hand.
+`nori-tasks` says where async work runs: one thread per executor.
+`nori-time` is the one clock every crate reads, and tests move it by hand.
 
 ### The app database
 
@@ -94,8 +91,7 @@ A damaged file is repaired before anything else opens it (`crates/db/src/repair.
 1. `salvage.rs` reads the file's pages itself, as SQLite's file format lays them out, with the newest
    committed pages of its `-wal` over them. A page that doesn't read loses only its own rows. When
    neither the header nor the `-wal` gives the page size, the salvage uses the smallest size at which
-   the schema reads and finds the most tables. The browser's SQLite writes 8192-byte pages; the
-   others write 4096-byte pages.
+   the schema reads and finds the most tables.
 2. The rows of the user's tables go into a new file, in the tables' own schema. The app's migrations
    bring it up to date as it opens. The tables that refill start empty: the library index and its
    search, cached reads, song analysis, the server's play history and the AutoEQ list. A local
@@ -106,8 +102,7 @@ A damaged file is repaired before anything else opens it (`crates/db/src/repair.
 3. The damaged file, with its `-wal` and `-shm`, is set aside as `nori.db.damaged-<ms>`, the log as
    it was: the connection that checks the file doesn't checkpoint it as it closes, and a file without
    a header beside a log isn't opened at all (SQLite would delete the log). The new file
-   takes its place. Natively the copy is never deleted; the user can reach it and remove it. On the
-   web nobody can reach it, so a repair deletes the copies set aside before it.
+   takes its place. Natively the copy is never deleted; the user can reach it and remove it.
 
 The new file is written as `nori.db-repair`, in one transaction that ends with what the repair did.
 An app that dies while the files move leaves that file whole, and the next open finishes the moves
@@ -141,11 +136,9 @@ only ever tried, never waited for:
 - A repair closes its own connections before it lets go of the lease, then opens the file again under
   the shared lock.
 
-A browser's tabs are kept apart by its file pool, which one tab holds at a time. While another connection holds it, as an
-older profile's core can during a switch, the core opens an in-memory copy of what reads, and the
-next start repairs the file. Settings opened a second time over a held file, as the iPod's Profiles
-screen opens them while music plays, get the file as it is. A read that meets damage later fails as
-any database error does, and the next start repairs the file.
+While another connection holds it, as an older profile's core can during a switch, the core opens an
+in-memory copy of what reads, and the next start repairs the file. A read that meets damage later fails
+as any database error does, and the next start repairs the file.
 
 Where no file can be written, on a full disk or in a read-only folder, what reads is kept in an
 in-memory database for the run. `Settings::database` gives the cores its name. Nothing lasts past the
@@ -153,10 +146,7 @@ run.
 
 What happened waits in `app_kv` as a `Repair`: the user's data that couldn't all be read back
 (`UserData`), and whether it was saved. Each client says it once in its own words, then calls
-`Settings::repair_said`. The web keeps its files in the origin's private file system
-(`crates/web/src/opfs.rs`). That storage holds a fixed number of files, so the web reserves room for
-a repair's files when it opens. Its SQLite starts before nori can take its error log, so there damage
-is found only as the file opens.
+`Settings::repair_said`.
 
 ### The engine and the player
 
@@ -175,9 +165,6 @@ Some crates exist only for one platform:
 - `nori-http`, `nori-output-cpal` and `nori-mpris` are the desktop's HTTP (ureq), sound card (cpal)
   and media controls.
 - `nori-sign-in-window` shows a provider's sign-in page in the desktop's system web view.
-- `nori-ios` puts `nori-host` behind a C ABI for the iPod app ([iPod internals](ipod-internals.md)).
-- `nori-web` runs the core in a browser's Dedicated Worker, over `fetch`, played through an
-  AudioWorklet.
 - `nori-sink-protocol` is the frames between nori and a deep cast sink. It is `no_std`, for the sink's
   firmware.
 
@@ -259,8 +246,8 @@ These rules hold everywhere. Some of them are absences, which code cannot show y
 - **Every decision lives once, in Rust.** A rule written in two languages is a bug. The clients are
   shells: Kotlin only decodes, outputs and asks.
 - **The core returns no user-facing text.** It returns data and enums. Every word lives in a client:
-  Android's `strings.xml` and `strings_ui.xml` (read through `ui/Say.kt`), `crates/desktop/src/words.rs`,
-  `crates/cli/src/text.rs`, `ios/Sources/Say.swift` and `web/src/words.ts`. Logs, the perf report and
+  Android's `strings.xml` and `strings_ui.xml` (read through `ui/Say.kt`), `crates/desktop/src/words.rs`
+  and `crates/cli/src/text.rs`. Logs, the perf report and
   the self test are English.
 - **Calls across the boundary are coarse.** One call answers one response or one page. Per-buffer work
   uses raw JNI doors on direct buffers.

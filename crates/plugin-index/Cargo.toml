@@ -3,7 +3,7 @@ name = "nori-plugin-index"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A plugin repo's index.json, what stops a plugin running in a browser, and whether a package may install: no plugin host here, so it builds for the web"
+description = "A plugin repo's index.json, what stops a plugin running in a browser, and whether a package may install: no plugin host here"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
