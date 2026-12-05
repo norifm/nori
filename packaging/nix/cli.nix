@@ -13,6 +13,7 @@
   libpulseaudio,
   libsoup_3,
   libx11,
+  sqlite,
   webkitgtk_4_1,
   xdg-utils,
   withSignInWindow ? true,
@@ -47,7 +48,10 @@ rustPlatform.buildRustPackage {
     makeWrapper
   ];
 
-  buildInputs = lib.optionals stdenv.hostPlatform.isLinux (
+  buildInputs = [
+    sqlite
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isLinux (
     [
       alsa-lib
     ]

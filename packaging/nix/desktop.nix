@@ -24,6 +24,7 @@
   libxi,
   libxkbcommon,
   libxrandr,
+  sqlite,
   vulkan-loader,
   wayland,
   webkitgtk_4_1,
@@ -90,7 +91,10 @@ rustPlatform.buildRustPackage {
     wrapGAppsHook3
   ];
 
-  buildInputs = lib.optionals stdenv.hostPlatform.isLinux [
+  buildInputs = [
+    sqlite
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isLinux [
     alsa-lib
     dbus
     fontconfig

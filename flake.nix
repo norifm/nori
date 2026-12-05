@@ -119,6 +119,6 @@
         inherit (self.packages.${system}) nori-desktop nori-cli;
       });
 
-      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt);
+      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);
     };
 }
