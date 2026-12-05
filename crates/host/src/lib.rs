@@ -240,22 +240,17 @@ fn profiles_kept(settings: &Settings, change: impl FnOnce(ServerList) -> Option<
     }) == Some(true)
 }
 
-/// Group `id` taking saved profile `member` as one more member, after its others; what is in use stays
-/// in use.
-pub fn member_added(settings: &Settings, id: &str, member: &str) {
-    profiles_kept(settings, |list| {
-        let saved = list.servers.iter().find(|s| s.id == member).cloned()?;
-        Some(nori_core::settings::servers_member_added(list, id.to_string(), saved))
-    });
-}
-
-/// Saved profile `id` moved into a group or out of every group, and the groups it empties, `agreed`
-/// (`settings::profile_place_empties`), removed with it (`settings::servers_profile_placed`), over the
-/// profiles written (`Settings::profiles_change`). None when it didn't move: the profiles changed since the
-/// user was asked. Else whether the profile in use plays from other profiles now, or is another, so it
-/// opens again. The client forgets what the groups kept only after this returns Ok, the move written.
-pub fn profile_placed(settings: &Settings, id: &str, to: ProfilePlace, agreed: &[String]) -> Result<Option<bool>, nori_core::CoreError> {
-    profiles_changed(settings, |list| nori_core::settings::servers_profile_placed(list, id.to_string(), to, agreed.to_vec()))
+/// Saved profile `id` put at `to`, among a group's members or the profiles listed, and the groups it
+/// empties, `agreed` (`settings::profile_place_empties`), removed with it (`settings::servers_profile_placed`),
+/// over the profiles written (`Settings::profiles_change`). None when it didn't move. Else what that does to
+/// the profile open (`settings::in_use_after`). The client forgets what the groups kept only after this
+/// returns Ok, the move written.
+pub fn profile_placed(settings: &Settings, id: &str, to: ProfilePlace, agreed: &[String]) -> Result<Option<nori_core::settings::InUseAfter>, nori_core::CoreError> {
+    let changed = settings.profiles_change(|list| nori_core::settings::servers_profile_placed(list, id.to_string(), to, agreed.to_vec()))?;
+    Ok(changed.map(|c| {
+        let after = ServerList { servers: c.change.prefs.servers, active_server_id: c.change.prefs.active_server_id };
+        nori_core::settings::in_use_after(c.before, after, id.to_string(), agreed.to_vec())
+    }))
 }
 
 /// Saved profiles `onto` and `id`, in no group, as a new group called `name` in `onto`'s place; whether the
@@ -272,15 +267,6 @@ pub fn profile_picture_shown(settings: &Settings, id: &str, name: String) {
 /// Saved profile `id` showing `icon` on its circle; any icon but a picture lets its picture go.
 pub fn profile_icon_set(settings: &Settings, id: &str, icon: nori_core::settings::ProfileIcon) {
     profile_look(settings, id, |p| *p = nori_core::settings::profile_with_icon(std::mem::take(p), icon));
-}
-
-/// Group `id`'s member `member` moved `by` places among its members.
-pub fn member_moved(settings: &Settings, id: &str, member: &str, by: i32) {
-    profile_look(settings, id, |p| {
-        let Some(at) = p.members.iter().position(|s| s == member) else { return };
-        let to = (at as i64 + by as i64).max(0) as u32;
-        *p = nori_core::settings::group_member_placed(std::mem::take(p), member.to_string(), to);
-    });
 }
 
 /// Where a session keeps its songs, streamed and downloaded ([`nori_engine::Store`]).

@@ -219,35 +219,7 @@ impl Nori {
         self.enter(profile)
     }
 
-    /// Adds local profile `id` of a folder called `name` as a member of group `to`.
-    pub async fn add_local_member(&self, to: String, id: String, name: String) -> Result<(), JsValue> {
-        self.may_change()?;
-        let form = SavedServer { id, kind: nori_core::settings::ServerKind::Local, name, ..Default::default() };
-        let member = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Member { group: to }).await.map_err(net_error)?;
-        self.profile_saved(&member.id)
-    }
-
-    /// Signs in to `url` and keeps the new profile as a member of group `to`.
-    pub async fn login_member(&self, to: String, url: String, user: String, password: String) -> Result<(), JsValue> {
-        self.may_change()?;
-        let form = SavedServer { id: nori_core::settings::new_server_id(), name: user.clone(), url, user, password, ..Default::default() };
-        let member = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Member { group: to }).await.map_err(net_error)?;
-        self.profile_saved(&member.id)
-    }
-
-    /// Keeps `member` as a member of group `to` (the core's `servers_member_added`); the group, in use,
-    /// takes it in place.
-    fn member_joined(&self, to: &str, member: SavedServer) -> Result<(), JsValue> {
-        let id = member.id.clone();
-        let mut prefs = self.app.settings.current().unwrap_or_default();
-        let list = nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-        let next = nori_core::settings::servers_member_added(list, to.to_string(), member);
-        (prefs.servers, prefs.active_server_id) = (next.servers, next.active_server_id);
-        self.app.settings.put(prefs);
-        self.profile_saved(&id)
-    }
-
-    /// Saved profile `id` changed (its form saved, or it joined a group): the session open takes it in
+    /// Saved profile `id` changed (its form saved, or it joined the group open): the session open takes it in
     /// place where it reaches it, playing on (the host's `Handle::profile_saved`); with none open, the
     /// profile in use it reaches opens.
     fn profile_saved(&self, id: &str) -> Result<(), JsValue> {
@@ -263,37 +235,43 @@ impl Nori {
         }
     }
 
-    /// Profile `id`, in use, opens again as it is saved now.
-    fn reopened(&self, id: &str) -> Result<(), JsValue> {
-        match self.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == id) {
-            Some(active) => self.enter(active),
-            None => Ok(()),
-        }
-    }
-
     /// A new profile's id.
     pub fn new_profile_id(&self) -> String {
         nori_core::settings::new_server_id()
     }
 
-    /// The groups and the profiles in no group, in their order (`profiles_listed`), as `{ picks, icons,
-    /// list: [{ id, kind, label, user, host, icon, letter, picture, own, on, moves, members }], saved }`,
-    /// `moves` when it has a group to move to (`profile_places`), `members` the members a group's line
-    /// names as `{ label, kind }` (`group_line`; null: none, they are its name),
-    /// each called as among them (`member_label`; empty: its kind names it); `saved` every saved profile's
-    /// row, a group's members too, for the marks and the one in use.
+    /// The profiles page's rows, top to bottom (`profile_rows`): each group a folder, its members under it,
+    /// as `{ picks, icons, list: [{ id, kind, label, user, host, icon, letter, picture, own, on, moves,
+    /// members, group, called, under, noUser }], saved }`. `moves` when it has a place to move to
+    /// (`profile_places`); `members` the members a group's line names as `{ label, kind }` (`group_line`;
+    /// null: none, they are its name), each called as among them (`member_label`; empty: its kind names it);
+    /// a member's `group` the group it is under, `called` what it is called there, `under` the line under
+    /// that, `noUser` when that line is its provider's words for no account (`member_under`). `saved`:
+    /// every saved profile's row, for the marks and the one in use.
     pub fn profiles(&self) -> String {
-        use nori_core::settings::{group_line, member_label, profile_icons, profiles_listed};
+        use nori_core::settings::{group_line, member_label, profile_icons};
         let prefs = self.app.settings.current().unwrap_or_default();
-        let list: Vec<Value> = profiles_listed(prefs.servers.clone())
+        let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
+        let list: Vec<Value> = nori_core::settings::profile_rows(&prefs.servers, &[])
             .iter()
-            .map(|p| {
+            .filter_map(|r| {
+                let p = find(&r.id)?;
                 let mut row = profile_row(p, &prefs.active_server_id);
                 row["moves"] = Value::Bool(!nori_core::providers::profile_places(prefs.servers.clone(), p.id.clone()).is_empty());
                 row["members"] = group_line(prefs.servers.clone(), p.clone())
                     .map(|line| line.iter().map(|m| json!({ "label": member_label(line.clone(), m.clone()), "kind": m.kind.id() })).collect::<Vec<_>>())
                     .into();
-                row
+                if let Some(group) = r.group.as_deref().and_then(find) {
+                    let members = nori_core::settings::group_members(prefs.servers.clone(), group.clone());
+                    row["group"] = Value::String(group.id.clone());
+                    row["called"] = Value::String(member_label(members.clone(), p.clone()));
+                    match nori_core::settings::member_under(members, p.clone()) {
+                        nori_core::settings::MemberUnder::Text { text } => row["under"] = Value::String(text),
+                        nori_core::settings::MemberUnder::NoUser => row["noUser"] = Value::Bool(true),
+                        nori_core::settings::MemberUnder::Nothing => {}
+                    }
+                }
+                Some(row)
             })
             .collect();
         let icons: Vec<String> = profile_icons().iter().map(|i| format!("{i:?}")).collect();
@@ -301,65 +279,18 @@ impl Nori {
         json!({ "picks": self.changes_profile(), "icons": icons, "list": list, "saved": saved }).to_string()
     }
 
-    /// Profile `id` and, when it is a group, its members in order and the saved profiles it can take:
-    /// `{ profile, members, offered }`.
-    pub fn group_members(&self, id: String) -> Result<String, JsValue> {
-        let prefs = self.app.settings.current().unwrap_or_default();
-        let profile = prefs.servers.iter().find(|p| p.id == id).cloned().ok_or_else(|| error("no such profile"))?;
-        let row = |p: &SavedServer| profile_row(p, "");
-        let saved = nori_core::settings::group_members(prefs.servers.clone(), profile.clone());
-        // A member's row: `called` what it is called among them ("" its provider's name), `under` the line
-        // under that, `noUser` when that line is its provider's words for no account.
-        let member = |p: &SavedServer| {
-            let mut v = profile_row(p, &prefs.active_server_id);
-            v["called"] = Value::String(nori_core::settings::member_label(saved.clone(), p.clone()));
-            match nori_core::settings::member_under(saved.clone(), p.clone()) {
-                nori_core::settings::MemberUnder::Text { text } => v["under"] = Value::String(text),
-                nori_core::settings::MemberUnder::NoUser => v["noUser"] = Value::Bool(true),
-                nori_core::settings::MemberUnder::Nothing => {}
-            }
-            v
-        };
-        let members: Vec<Value> = saved.iter().map(member).collect();
-        let offered: Vec<Value> = if profile.is_group() { nori_core::providers::members_offered(prefs.servers.clone()).iter().map(row).collect() } else { Vec::new() };
-        Ok(json!({ "profile": row(&profile), "members": members, "offered": offered }).to_string())
+    /// Saved profile `id`'s row.
+    pub fn profile(&self, id: String) -> Result<String, JsValue> {
+        Ok(profile_row(&self.saved(&id)?, "").to_string())
     }
 
-    /// A new group called `name`, no members yet; its id.
-    pub fn group_new(&self, name: String) -> Result<String, JsValue> {
-        self.may_change()?;
-        let group = nori_core::settings::group_new(name.trim().to_string(), Vec::new());
-        let id = group.id.clone();
-        let mut prefs = self.app.settings.current().unwrap_or_default();
-        prefs.servers.push(group);
-        self.app.settings.put(prefs);
-        Ok(id)
-    }
-
-    /// Group `id` as `change` leaves it; the group, in use, opens again as it is now.
-    fn group_changed(&self, id: &str, change: impl FnOnce(SavedServer) -> SavedServer) -> Result<(), JsValue> {
+    /// A new group called `name`, an empty folder after the profiles.
+    pub fn group_new(&self, name: String) -> Result<(), JsValue> {
         self.may_change()?;
         let mut prefs = self.app.settings.current().unwrap_or_default();
-        if let Some(g) = prefs.servers.iter_mut().find(|s| s.id == id) {
-            *g = change(std::mem::take(g));
-        }
+        prefs.servers.push(nori_core::settings::group_new(name.trim().to_string(), Vec::new()));
         self.app.settings.put(prefs);
-        self.reopened(id)
-    }
-
-    /// Group `id` takes saved profile `member` as its last member.
-    pub fn member_add(&self, id: String, member: String) -> Result<(), JsValue> {
-        self.may_change()?;
-        let member = self.saved(&member)?;
-        self.member_joined(&id, member)
-    }
-
-    /// Group `id`'s member `member` moved `by` places (-1 earlier, +1 later).
-    pub fn member_move(&self, id: String, member: String, by: i32) -> Result<(), JsValue> {
-        self.group_changed(&id, |g| {
-            let at = g.members.iter().position(|m| *m == member).unwrap_or_default() as i32;
-            nori_core::settings::group_member_placed(g, member, (at + by).max(0) as u32)
-        })
+        Ok(())
     }
 
     /// The active server's music libraries, when it has more than one and this profile may pick them
@@ -434,68 +365,68 @@ impl Nori {
         Value::Object(drops).to_string()
     }
 
-    /// Where saved profile `id`'s Move to group offers to put it, as `[{ group, profile }]`: each group it
-    /// can go into, its row, then `group` null for no group where it is in one (`providers::profile_places`).
+    /// Where saved profile `id`'s Move to group offers to put it, as `[{ group, before, profile }]`: each
+    /// group it can go into, its row, then `group` null for no group where it is in one
+    /// (`providers::profile_places`).
     pub fn profile_places(&self, id: String) -> String {
-        use nori_core::settings::ProfilePlace;
         let servers = self.app.settings.prefs(|p| p.servers.clone());
         let places: Vec<Value> = nori_core::providers::profile_places(servers.clone(), id)
             .iter()
-            .map(|to| match to {
-                ProfilePlace::Group { group } => json!({ "group": group, "profile": servers.iter().find(|s| s.id == *group).map(|g| profile_row(g, "")) }),
-                ProfilePlace::Alone => json!({ "group": null, "profile": null }),
+            .map(|to| {
+                let mut v = place_json(to);
+                v["profile"] = place_group(to).and_then(|g| servers.iter().find(|s| s.id == g)).map(|g| profile_row(g, "")).into();
+                v
             })
             .collect();
         Value::from(places).to_string()
     }
 
-    /// The groups saved profile `id`'s move into `group` (null: out of every group) leaves with no member,
-    /// as their rows: the user agrees to their removal first (`settings::profile_place_empties`). Empty
-    /// when every group keeps one.
-    pub fn profile_place_empties(&self, id: String, group: Option<String>) -> String {
+    /// Where saved profile `id`, held on the profiles page whose folders `folded` are shut with `above` of
+    /// its other rows over it, `under` once under the whole list, is let go (`providers::profile_slot`), as
+    /// `{ group, before }`; null for one not saved.
+    pub fn profile_slot(&self, id: String, folded: Vec<String>, above: u32, under: bool) -> String {
         let servers = self.app.settings.prefs(|p| p.servers.clone());
-        let rows: Vec<Value> = nori_core::settings::profile_place_empties(servers, id, place(group)).iter().map(|g| profile_row(g, "")).collect();
-        Value::from(rows).to_string()
+        nori_core::providers::profile_slot(servers, folded, id, above, under).map(|s| place_json(&s.to)).unwrap_or(Value::Null).to_string()
     }
 
-    /// Saved profile `id` moved into `group`, or out of every group (null), and the groups it empties, those
-    /// in `agreed`, removed with it; "Changed" when the groups changed since the user agreed (nothing moved;
-    /// ask again), "Unmoved" when it moves nowhere now (a group gone, or it is there already). The profile in use opens again where it plays from other profiles now, on the page it was
-    /// moved from ("Same"); a group in use that goes opens the next, as `profile_remove` says.
-    pub fn profile_place(&self, id: String, group: Option<String>, agreed: Vec<String>) -> Result<String, JsValue> {
-        use nori_core::settings::{in_use_holds, in_use_remade, ServerList};
+    /// The groups putting saved profile `id` at `to` (`{ group, before }`) leaves with no member, as their
+    /// rows: the user agrees to their removal first (`settings::profile_place_empties`). Empty when every
+    /// group keeps one.
+    pub fn profile_place_empties(&self, id: String, to: String) -> Result<String, JsValue> {
+        let servers = self.app.settings.prefs(|p| p.servers.clone());
+        let rows: Vec<Value> = nori_core::settings::profile_place_empties(servers, id, place(&to)?).iter().map(|g| profile_row(g, "")).collect();
+        Ok(Value::from(rows).to_string())
+    }
+
+    /// Saved profile `id` put at `to` (`{ group, before }`), and the groups it empties, those in `agreed`,
+    /// removed with it; "Unmoved" when nothing moved. The profile open as the move leaves it
+    /// (`settings::in_use_after`): "Same" on the page it was moved from, a group in use that goes opens the
+    /// next ("Opened"), as `profile_remove` says, or none is left ("None").
+    pub fn profile_place(&self, id: String, to: String, agreed: Vec<String>) -> Result<String, JsValue> {
+        use nori_core::settings::{in_use_after, InUseAfter, ServerList};
         self.may_change()?;
         // Written before what the groups kept is forgotten; a failed write moves nothing.
-        let Some(changed) = self.app.settings.profile_place(id.clone(), place(group.clone()), agreed.clone()).map_err(error)? else {
-            // Asked again when the groups it empties changed; with those the same, the move itself can't happen now.
-            let set = |mut ids: Vec<String>| {
-                ids.sort();
-                ids.dedup();
-                ids
-            };
-            let servers = self.app.settings.prefs(|p| p.servers.clone());
-            let empties = nori_core::settings::profile_place_empties(servers, id, place(group)).into_iter().map(|g| g.id).collect();
-            return Ok(if set(empties) == set(agreed) { "Unmoved" } else { "Changed" }.into());
-        };
+        let Some(changed) = self.app.settings.profile_place(id.clone(), place(&to)?, agreed.clone()).map_err(error)? else { return Ok("Unmoved".into()) };
         let (before, prefs) = (changed.before, changed.change.prefs);
         let in_use = before.active_server_id.clone();
-        let held = in_use_holds(before.clone(), id.clone());
-        let remade = in_use_remade(before, ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() });
+        let after = in_use_after(before, ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() }, id.clone(), agreed.clone());
         let next = prefs.active_server().cloned();
-        let goes = agreed.contains(&in_use);
-        if goes {
+        if after == InUseAfter::Went {
             self.leave_for(next.as_ref());
         }
         for group in agreed {
             nori_core::db::db_forget_server(db(), group).map_err(error)?;
         }
-        // The group in use takes a profile in place, as one added to it; one that goes opens the next.
-        match (goes, next) {
-            (true, Some(p)) => return self.enter(p).map(|_| "Opened".into()),
-            (true, None) => return Ok("None".into()),
-            (false, _) if remade && held => self.reopened(&in_use)?,
-            (false, _) if remade => self.profile_saved(&id)?,
-            (false, _) => {}
+        match (after, next) {
+            (InUseAfter::Went, Some(p)) => return self.enter(p).map(|_| "Opened".into()),
+            (InUseAfter::Went, None) => return Ok("None".into()),
+            (InUseAfter::Reopens, _) => {
+                if let Some(p) = self.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == in_use) {
+                    self.enter(p)?;
+                }
+            }
+            (InUseAfter::Joined, _) => self.profile_saved(&id)?,
+            (InUseAfter::Same, _) => {}
         }
         Ok("Same".into())
     }
@@ -1620,7 +1551,32 @@ fn profile_row(p: &SavedServer, active: &str) -> Value {
     json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": nori_core::settings::label("", &p.url), "icon": format!("{:?}", p.icon), "letter": letter, "picture": picture, "own": p.own_picture, "on": p.id == active })
 }
 
-/// Where a move puts a profile: into `group`, or out of every group (none).
-fn place(group: Option<String>) -> nori_core::settings::ProfilePlace {
-    group.map_or(nori_core::settings::ProfilePlace::Alone, |group| nori_core::settings::ProfilePlace::Group { group })
+/// A place a profile is put at, as the page has it: `{ group, before }`, `group` null among the listed.
+fn place_json(to: &nori_core::settings::ProfilePlace) -> Value {
+    match to {
+        nori_core::settings::ProfilePlace::Group { group, before } => json!({ "group": group, "before": before }),
+        nori_core::settings::ProfilePlace::Alone { before } => json!({ "group": null, "before": before }),
+    }
+}
+
+/// The group `to` puts a profile into, if any.
+fn place_group(to: &nori_core::settings::ProfilePlace) -> Option<&str> {
+    match to {
+        nori_core::settings::ProfilePlace::Group { group, .. } => Some(group),
+        nori_core::settings::ProfilePlace::Alone { .. } => None,
+    }
+}
+
+/// The place [`place_json`] wrote.
+fn place(to: &str) -> Result<nori_core::settings::ProfilePlace, JsValue> {
+    #[derive(serde::Deserialize)]
+    struct Place {
+        group: Option<String>,
+        before: Option<String>,
+    }
+    let Place { group, before } = serde_json::from_str(to).map_err(error)?;
+    Ok(match group {
+        Some(group) => nori_core::settings::ProfilePlace::Group { group, before },
+        None => nori_core::settings::ProfilePlace::Alone { before },
+    })
 }

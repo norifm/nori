@@ -181,10 +181,11 @@ pub enum Row {
     Prose { text: String, quiet: bool },
     /// A plugin repo; d removes one the user added.
     Repo { url: String, title: String, detail: String, removable: bool },
-    /// A saved profile: enter switches to it; K J move it to place `up` or `down` where it can go, e
-    /// renames it from `name`, i picks among its `icons` and d removes it, where it may be changed (a jam
-    /// guest's profiles stay as they are). `name`, `icons` and `scrobbling` are set when it may.
-    Server { id: String, label: String, detail: String, active: bool, up: Option<u32>, down: Option<u32>, name: Option<String>, icons: Option<Icons>, scrobbling: Option<Scrobbling>, members: Option<Members> },
+    /// A saved profile or a group's folder, `fold` its place in one: enter switches to it, ← → shut or open
+    /// a folder; K J move it a row up or down, e renames it from `name`, i picks among its `icons` and d
+    /// removes it, where it may be changed (a jam guest's profiles stay as they are). `name`, `icons` and
+    /// `scrobbling` are set when it may.
+    Server { id: String, label: String, detail: String, active: bool, fold: Fold, name: Option<String>, icons: Option<Icons>, scrobbling: Option<Scrobbling> },
     Button { title: String, action: Act },
     /// A lyrics service in the ranked list, or a Home row shown: enter switches it (`name`), ← → move it (the
     /// setting `moves`), `key` adds or changes a service's key. `asks_key`: switching it on asks for its key.
@@ -227,12 +228,6 @@ pub fn icons_of(sv: &SavedServer, label: &str, provider: &str) -> Icons {
     Icons { names, chosen: icons.iter().position(|&i| i == sv.icon), picture: sv.own_picture.is_some() }
 }
 
-/// Saved profile `id`'s icon picker, from its group's menu.
-pub fn member_icon_menu(p: &StoredPrefs, kinds: &Kinds, id: &str) -> Option<Overlay> {
-    let sv = p.servers.iter().find(|s| s.id == id)?;
-    Some(icon_picker(id, &icons_of(sv, &text::profile_label(sv, kinds), &text::provider_of(kinds, &sv.kind).name)))
-}
-
 /// Saved profile `id`'s Move to group: each group it can go into, a new group with each profile it can
 /// make one with (as dropping it on that profile does), then No group where it is in one; None where it
 /// goes nowhere (a group, a jam's guest).
@@ -241,12 +236,12 @@ pub fn place_menu(p: &StoredPrefs, kinds: &Kinds, id: &str) -> Option<Overlay> {
     let sv = p.servers.iter().find(|s| s.id == id)?;
     let places = nori_core::providers::profile_places(p.servers.clone(), id.to_string());
     let groups = places.iter().filter_map(|to| match to {
-        ProfilePlace::Group { group } => p.servers.iter().find(|s| &s.id == group).map(|g| (text::profile_label(g, kinds), group.clone())),
-        ProfilePlace::Alone => None,
+        ProfilePlace::Group { group, .. } => p.servers.iter().find(|s| &s.id == group).map(|g| (text::profile_label(g, kinds), group.clone())),
+        ProfilePlace::Alone { .. } => None,
     });
     let lone = nori_core::settings::profile_group(p.servers.clone(), id.to_string()).is_none();
     let with = p.servers.iter().filter(|s| lone && profile_drop(p.servers.clone(), id.to_string(), s.id.clone()) == Some(ProfileDrop::NewGroup)).map(|s| (tr("New group with {name}").replace("{name}", &text::profile_label(s, kinds)), s.id.clone()));
-    let alone = places.contains(&ProfilePlace::Alone).then(|| (tr("No group").to_string(), String::new()));
+    let alone = places.iter().any(|to| matches!(to, ProfilePlace::Alone { .. })).then(|| (tr("No group").to_string(), String::new()));
     let options: Vec<(String, String)> = groups.chain(with).chain(alone).collect();
     (!options.is_empty()).then(|| Overlay::Picker { title: tr("Move {name} to a group").replace("{name}", &text::profile_label(sv, kinds)), options, sel: Sel::default(), target: Target::ProfilePlace(id.to_string()) })
 }
@@ -289,6 +284,8 @@ pub struct Facts {
     pub rules: nori_core::browse::ProfileRules,
     /// Those the profile in use's account may act as, its own first.
     pub identities: Vec<nori_core::providers::Identity>,
+    /// The groups whose folders the viewer shut on the profiles page, by id.
+    pub folded: Vec<String>,
 }
 
 /// A page line: group heading, section title or row.
@@ -340,12 +337,14 @@ pub struct Scrobbling {
     pub accounts: Vec<nori_core::settings::SavedScrobbler>,
 }
 
-/// A group's members: those it plays from (`(id, label)` in order) and saved profiles it can take.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Members {
-    /// Each member's id, label, and whether it is the profile in use.
-    pub members: Vec<(String, String, bool)>,
-    pub offered: Vec<(String, String)>,
+/// A profile row's place on the profiles page: on its own, a group's folder open or shut, or a member
+/// under its group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fold {
+    Loose,
+    Open,
+    Shut,
+    Member,
 }
 
 /// The icons a profile's mark can show, in the core's order then its picture where it has one, as the
@@ -451,8 +450,9 @@ impl SettingsView {
         self.pages = None;
     }
 
+    /// The facts loaded, the folders shut as they were.
     pub fn set_facts(&mut self, f: Facts) {
-        self.facts = f;
+        self.facts = Facts { folded: std::mem::take(&mut self.facts.folded), ..f };
         self.invalidate();
     }
 
@@ -639,7 +639,7 @@ impl SettingsView {
         match (self.own.stack.last(), self.selected()) {
             (_, Some(Row::Plugin { .. })) => h::PLUGIN_ROW,
             (_, Some(Row::Flags { .. })) => h::FLAGS_ROW,
-            (_, Some(Row::Server { name: Some(_), members: Some(_), .. })) => h::GROUP_ROW,
+            (_, Some(Row::Server { name: Some(_), fold: Fold::Open | Fold::Shut, .. })) => h::GROUP_ROW,
             (_, Some(Row::Server { name: Some(_), .. })) => h::PROFILE_ROW,
             (Some((PluginPage::Browser, _)), _) => h::PLUGIN_BROWSER,
             (Some((PluginPage::Plugin(_), _)), _) => h::PLUGIN_PAGE,
@@ -654,8 +654,19 @@ impl SettingsView {
         open_row(self.selected()?.clone(), self.row.across())
     }
 
-    /// ← or → on the selection: previous or next option, off or on, a slider step.
+    /// ← or → on the selection: previous or next option, off or on, a slider step; a folder shut or opened.
     pub fn step(&mut self, up: bool) -> Vec<Cmd> {
+        if let Some(Row::Server { id, fold: Fold::Open | Fold::Shut, .. }) = self.selected() {
+            let id = id.clone();
+            let folded = &mut self.facts.folded;
+            match (folded.iter().position(|f| *f == id), up) {
+                (Some(at), true) => drop(folded.remove(at)),
+                (None, false) => folded.push(id),
+                _ => {}
+            }
+            self.invalidate();
+            return Vec::new();
+        }
         self.selected().cloned().map_or_else(Vec::new, |row| step_row(row, up, &mut self.row))
     }
 
@@ -681,12 +692,14 @@ impl SettingsView {
         self.own.plugins.iter().find(|c| c.id == *id)
     }
 
-    /// K or J on the selection: a profile or a plugin one place up or down, where it can go.
+    /// K or J on a profile: where it goes a row up or down (`profile_moved_by`), in a folder or the list.
+    pub fn profile_step(&self, p: &StoredPrefs, up: bool) -> Option<(String, ProfilePlace)> {
+        let Some(Row::Server { id, name: Some(_), .. }) = self.selected() else { return None };
+        nori_core::providers::profile_moved_by(&p.servers, &self.facts.folded, id, if up { -1 } else { 1 }).map(|to| (id.clone(), to))
+    }
+
+    /// K or J on a plugin: one place up or down, where it can go.
     pub fn move_here(&self, up: bool) -> Option<Cmd> {
-        if let Some(Row::Server { id, up: above, down: below, .. }) = self.selected() {
-            let to = if up { *above } else { *below }?;
-            return Some(Cmd::Setting("profilePlace".into(), format!("{id}:{to}")));
-        }
         self.plugin_move(up)
     }
 
@@ -722,50 +735,23 @@ impl SettingsView {
         Some(icon_picker(id, icons))
     }
 
-    /// a on a profile in no group: the groups it can go into ([`place_menu`]).
+    /// a on a profile: where it can go ([`place_menu`]).
     pub fn place_here(&self, p: &StoredPrefs) -> Option<Overlay> {
-        let Some(Row::Server { id, members: None, name: Some(_), .. }) = self.selected() else { return None };
+        let Some(Row::Server { id, name: Some(_), .. }) = self.selected() else { return None };
         place_menu(p, &self.own.kinds, id)
     }
 
-    /// The selected profile's scrobbling list: its server first, where it takes plays, then its accounts;
-    /// picking one switches it, then each account removes one, then adding one.
+    /// The selected profile's menu: its Edit form, then its scrobbling list: its server first, where it takes
+    /// plays, then its accounts; picking one switches it, then each account removes one, then adding one.
     pub fn scrobbling_menu(&self) -> Option<Overlay> {
         let Some(Row::Server { id, label, scrobbling: Some(Scrobbling { itself, accounts }), .. }) = self.selected() else { return None };
         let switch = |on: bool| if on { "off" } else { "on" };
-        let mut options: Vec<(String, String)> = itself.iter().map(|(name, on)| (text::scrobbler_itself_line(name, *on), format!("{}:", switch(*on)))).collect();
+        let mut options: Vec<(String, String)> = vec![(tr("Edit").to_string(), "edit".to_string())];
+        options.extend(itself.iter().map(|(name, on)| (text::scrobbler_itself_line(name, *on), format!("{}:", switch(*on)))));
         options.extend(accounts.iter().map(|a| (text::scrobbler_line(a), format!("{}:{}", switch(a.on), a.id))));
         options.extend(accounts.iter().map(|a| (tr("Remove {name}").replace("{name}", &(text::scrobbler_name(a)).to_string()), format!("remove:{}", a.id))));
         options.push((tr("Add scrobbler").to_string(), "add".to_string()));
-        Some(Overlay::Picker { title: tr("Scrobbling for {label}").replace("{label}", &label.to_string()), options, sel: Sel::default(), target: Target::Scrobbling(id.clone()) })
-    }
-
-    /// The selected group's members: each opened on its own, edited, moved or taken out, the profiles it
-    /// lacks added, or a new one signed in to.
-    pub fn members_menu(&self) -> Option<Overlay> {
-        let Some(Row::Server { id, label, members: Some(Members { members, offered }), .. }) = self.selected() else { return None };
-        let mut options: Vec<(String, String)> = Vec::new();
-        let last = members.len().saturating_sub(1);
-        for (i, (sid, name, in_use)) in members.iter().enumerate() {
-            options.push((tr("Edit {name}").replace("{name}", &name.to_string()), format!("edit:{sid}")));
-            if !in_use {
-                options.push((tr("Open {name}").replace("{name}", &name.to_string()), format!("open:{sid}")));
-            }
-            if i > 0 {
-                options.push((tr("Move up {name}").replace("{name}", &name.to_string()), format!("earlier:{sid}")));
-            }
-            if i < last {
-                options.push((tr("Move down {name}").replace("{name}", &name.to_string()), format!("later:{sid}")));
-            }
-            options.push((tr("Icon for {name}").replace("{name}", &name.to_string()), format!("icon:{sid}")));
-            options.push((tr("Move {name} to a group").replace("{name}", &name.to_string()), format!("move:{sid}")));
-            options.push((tr("Remove {name} from the group").replace("{name}", &name.to_string()), format!("remove:{sid}")));
-        }
-        for (oid, name) in offered {
-            options.push((tr("Add {name}").replace("{name}", &name.to_string()), format!("add:{oid}")));
-        }
-        options.push((tr("Sign in to a new one").to_string(), "new".to_string()));
-        Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Members(id.clone()) })
+        Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Scrobbling(id.clone()) })
     }
 
     pub fn plugin_menu(&self) -> Option<Overlay> {
@@ -1687,11 +1673,28 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             let sv = p.servers.get(index as usize)?;
             let active = sv.id == p.active_server_id;
             let words = text::provider_of(kinds, &sv.kind);
-            let members = nori_core::settings::group_members(p.servers.clone(), sv.clone());
-            // Who signs in; a group's members, unless they are its name.
-            let who = match sv.is_group() {
-                true => nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| line.iter().map(|s| text::member_label(&line, s, kinds)).collect::<Vec<_>>().join(", ")),
-                false => Some(sv.user.clone()),
+            // A member, under its group, is called as its group calls it; a shut folder's isn't drawn.
+            let group = p.servers.iter().find(|g| r.depth > 0 && g.is_group() && g.members.contains(&sv.id));
+            if group.is_some_and(|g| f.folded.contains(&g.id)) {
+                return None;
+            }
+            let members = group.map(|g| nori_core::settings::group_members(p.servers.clone(), g.clone()));
+            let fold = match (group, sv.is_group(), f.folded.contains(&sv.id)) {
+                (Some(_), _, _) => Fold::Member,
+                (None, true, true) => Fold::Shut,
+                (None, true, false) => Fold::Open,
+                (None, false, _) => Fold::Loose,
+            };
+            // Who signs in; a shut group's members, unless they are its name.
+            let who = match (&members, fold) {
+                (Some(members), _) => match nori_core::settings::member_under(members.clone(), sv.clone()) {
+                    nori_core::settings::MemberUnder::Text { text } => Some(text),
+                    nori_core::settings::MemberUnder::NoUser => Some(String::new()),
+                    nori_core::settings::MemberUnder::Nothing => None,
+                },
+                (None, Fold::Open) if !sv.members.is_empty() => None,
+                (None, Fold::Open | Fold::Shut) => nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| line.iter().map(|s| text::member_label(&line, s, kinds)).collect::<Vec<_>>().join(", ")),
+                (None, _) => Some(sv.user.clone()),
             };
             let who = who.map(|w| if w.is_empty() { words.no_user.to_string() } else { w });
             let mut parts: Vec<String> = Vec::new();
@@ -1703,29 +1706,19 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             if !sv.alt_url.trim().is_empty() {
                 parts.push(tr("second address").to_string());
             }
-            let label = Some(nori_core::settings::label(&sv.name, &sv.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| words.name.clone());
+            let label = match &members {
+                Some(members) => text::member_label(members, sv, kinds),
+                None => Some(nori_core::settings::label(&sv.name, &sv.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| words.name.clone()),
+            };
             let movable = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
-            // Its place among the profiles listed, where it moves to (`profilePlace`).
-            let listed = nori_core::settings::profiles_listed(p.servers.clone());
-            let at = listed.iter().position(|s| s.id == sv.id)? as u32;
-            let up = at.checked_sub(1).filter(|_| movable);
-            let down = Some(at + 1).filter(|to| movable && (*to as usize) < listed.len());
             // The open profile's rules as its session has them; another's as the core reads the saved profile.
-            let scrobbling = movable.then(|| {
+            // A group keeps no scrobbling of its own: its members' plays go to theirs.
+            let scrobbling = (movable && !sv.is_group()).then(|| {
                 let takes = if active { f.rules.scrobbles } else { kinds.rules_of(sv.clone(), false).scrobbles };
                 Scrobbling { itself: takes.then(|| (words.name.clone(), !sv.scrobble_off)), accounts: sv.scrobblers.clone() }
             });
-            let members = (movable && sv.is_group()).then(|| {
-                let offered = nori_core::providers::members_offered(p.servers.clone());
-                Members {
-                    members: members.iter().map(|s| (s.id.clone(), text::member_label(&members, s, kinds), s.id == p.active_server_id)).collect(),
-                    offered: offered.iter().map(|s| (s.id.clone(), text::member_label(&offered, s, kinds))).collect(),
-                }
-            });
-            // A group keeps no scrobbling of its own: its members' plays go to theirs.
-            let scrobbling = scrobbling.filter(|_| !sv.is_group());
             let icons = movable.then(|| icons_of(sv, &label, &words.name));
-            Row::Server { id: sv.id.clone(), label, detail: parts.join(" · "), active, up, down, name: movable.then(|| sv.name.clone()), icons, scrobbling, members }
+            Row::Server { id: sv.id.clone(), label, detail: parts.join(" · "), active, fold, name: movable.then(|| sv.name.clone()), icons, scrobbling }
         }
         RowItem::MusicFolder { index, on, tapped } => {
             Row::Toggle { switch: Switch::Stores("musicFolders".into(), tapped), title: f.folders.get(index as usize)?.name.clone(), detail: String::new(), on, enabled }
@@ -1814,7 +1807,16 @@ pub fn row_words(row: &Row) -> (String, String) {
         Row::Note { text } => (String::new(), text.clone()),
         Row::Action { title, detail, .. } => (title.clone(), detail.clone()),
         Row::Slider { label, .. } => (label.clone(), String::new()),
-        Row::Server { label, detail, .. } => (label.clone(), detail.clone()),
+        // A folder's mark before its group, its members one step in under it.
+        Row::Server { label, detail, fold, .. } => {
+            let mark = match fold {
+                Fold::Loose => "",
+                Fold::Open => "▾ ",
+                Fold::Shut => "▸ ",
+                Fold::Member => "    ",
+            };
+            (format!("{mark}{label}"), detail.clone())
+        }
         Row::Season { name, kanji, .. } => (format!("{kanji}  {name}"), String::new()),
         Row::Button { .. } => (String::new(), String::new()),
     }

@@ -831,14 +831,6 @@ pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: Saved
     prefs
 }
 
-/// The saved profiles a group can take as members: each profile in no group, never a jam's guest
-/// profile.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn members_offered(servers: Vec<SavedServer>) -> Vec<SavedServer> {
-    let alone = crate::settings::profiles_listed(servers);
-    alone.into_iter().filter(|s| !s.is_group() && !nori_remote::is_guest_key(&s.api_key)).collect()
-}
-
 /// Whether saved profile `id` can join a group: it is a profile, not a group nor a jam's guest.
 fn groupable(servers: &[SavedServer], id: &str) -> bool {
     servers.iter().any(|s| s.id == id && !s.is_group() && !nori_remote::is_guest_key(&s.api_key))
@@ -856,29 +848,95 @@ pub enum ProfileDrop {
 
 /// What dropping saved profile `id` on `onto` does ([`ProfileDrop`]); None where that drop isn't offered:
 /// a group or a jam's guest dropped, or dropped on itself, on the group it is in, on a profile in a group,
-/// or on a guest.
+/// on a guest, or, itself in a group, on a profile.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_drop(servers: Vec<SavedServer>, id: String, onto: String) -> Option<ProfileDrop> {
     let target = servers.iter().find(|s| s.id == onto)?;
     if id == onto || !groupable(&servers, &id) {
         return None;
     }
+    let lone = |p: &str| crate::settings::profile_group(servers.clone(), p.to_string()).is_none();
     match target.is_group() {
         true => (!target.members.contains(&id)).then_some(ProfileDrop::Into),
-        false => (groupable(&servers, &onto) && crate::settings::profile_group(servers.clone(), onto).is_none()).then_some(ProfileDrop::NewGroup),
+        false => (groupable(&servers, &onto) && lone(&onto) && lone(&id)).then_some(ProfileDrop::NewGroup),
     }
 }
 
-/// Where saved profile `id`'s Move to group offers to put it: each group it is not in, then on its own
-/// when it is in one. None for a group or a jam's guest: a group never goes into a group.
+/// Where saved profile `id`'s Move to group offers to put it: each group it is not in, after its
+/// members, then on its own, right after the group it leaves, when it is in one. None for a group or a
+/// jam's guest: a group never goes into a group.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_places(servers: Vec<SavedServer>, id: String) -> Vec<ProfilePlace> {
     if !groupable(&servers, &id) {
         return Vec::new();
     }
-    let groups = servers.iter().filter(|g| g.is_group() && !g.members.contains(&id)).map(|g| ProfilePlace::Group { group: g.id.clone() });
-    let alone = crate::settings::profile_group(servers.clone(), id.clone()).map(|_| ProfilePlace::Alone);
+    let groups = servers.iter().filter(|g| g.is_group() && !g.members.contains(&id)).map(|g| ProfilePlace::Group { group: g.id.clone(), before: None });
+    let alone = crate::settings::profile_group(servers.clone(), id.clone()).map(|left| {
+        let listed = crate::settings::profiles_listed(servers.clone());
+        let after = listed.iter().position(|s| s.id == left.id).map_or(listed.len(), |at| at + 1);
+        ProfilePlace::Alone { before: listed.get(after).map(|s| s.id.clone()) }
+    });
     groups.chain(alone).collect()
+}
+
+/// Where a row held on a profiles page would be let go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ProfileSlot {
+    /// The place it takes ([`crate::settings::servers_profile_placed`]): among a group's members it is
+    /// drawn one step in.
+    pub to: ProfilePlace,
+    /// How many of the page's other rows are over it there.
+    pub at: u32,
+}
+
+/// Where saved profile or group `id`, held on a profiles page whose folders `folded` are shut
+/// ([`crate::settings::profile_rows`]), is let go: with `above` of the page's other rows over it (a held
+/// group's members move with it, and count as none), `under` once it is held under the whole list. A
+/// profile between a group's header and the row after its last member joins the group there, and leaves
+/// a last group by going under the list; one held where it is stays as it is. A group, or a jam's guest,
+/// goes only among the listed, past the members of a group it is held over. None for one not saved.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_slot(servers: Vec<SavedServer>, folded: Vec<String>, id: String, above: u32, under: bool) -> Option<ProfileSlot> {
+    servers.iter().find(|s| s.id == id)?;
+    let all = crate::settings::profile_rows(&servers, &folded);
+    let moves = |r: &&crate::settings::ProfileRow| r.id != id && r.group.as_deref() != Some(id.as_str());
+    let rows: Vec<&crate::settings::ProfileRow> = all.iter().filter(moves).collect();
+    let above = (above as usize).min(rows.len());
+    let (over, below) = (above.checked_sub(1).map(|at| rows[at]), rows.get(above).copied());
+    let out = under && below.is_none();
+    let slot = |to, at: usize| Some(ProfileSlot { to, at: at as u32 });
+    // Where it is: its group's row, or its own among the listed, whatever the rows around it would say.
+    let home = all.iter().take_while(|r| r.id != id).filter(moves).count();
+    let here = all.iter().find(|r| r.id == id).filter(|_| above == home && !out);
+    // The folder a row is in or opens: a member's group, or an open group's own row.
+    let folder = |r: &crate::settings::ProfileRow| r.group.clone().or_else(|| servers.iter().any(|g| g.id == r.id && g.is_group() && !folded.contains(&g.id)).then(|| r.id.clone()));
+    let inside = match here {
+        Some(row) => row.group.clone(),
+        None if !groupable(&servers, &id) || out => None,
+        None => below.and_then(|b| b.group.clone()).or_else(|| over.and_then(folder)),
+    };
+    if let Some(group) = inside {
+        return slot(ProfilePlace::Group { before: below.filter(|b| b.group.as_ref() == Some(&group)).map(|b| b.id.clone()), group }, above);
+    }
+    let at = above + rows[above..].iter().take_while(|r| r.group.is_some()).count();
+    slot(ProfilePlace::Alone { before: rows.get(at).map(|r| r.id.clone()) }, at)
+}
+
+/// Where saved profile `id`, dragged `by` rows (down +) on the profiles page with the folders `folded` shut,
+/// or moved `by` rows with keys, goes ([`profile_slot`]): past the last row, out of the last folder. None
+/// where that is where it stands.
+pub fn profile_moved_by(servers: &[SavedServer], folded: &[String], id: &str, by: i32) -> Option<crate::settings::ProfilePlace> {
+    let rows = crate::settings::profile_rows(servers, folded);
+    let home = rows.iter().position(|r| r.id == id)?;
+    let to = (home as i32 + by).clamp(0, rows.len() as i32 - 1) as usize;
+    // The rows over it there, which a group held carries its members past.
+    let others = |rows: &[crate::settings::ProfileRow]| rows.iter().filter(|r| r.id != id && r.group.as_deref() != Some(id)).count() as u32;
+    let above = if by > 0 { others(&rows[..=to]) } else { others(&rows[..to]) };
+    // Only a move past the last row goes under the list, out of the last folder.
+    let under = by > 0 && home as i32 + by >= rows.len() as i32;
+    let slot = |above, under| profile_slot(servers.to_vec(), folded.to_vec(), id.to_string(), above, under).map(|s| s.to);
+    slot(above, under).filter(|to| slot(others(&rows[..home]), false).as_ref() != Some(to))
 }
 
 /// Every request a profile's provider has nowhere to send: not an I/O failure, so a write is dropped,
@@ -1393,16 +1451,9 @@ mod tests {
         vec![group("g", &["a"]), profile("a"), profile("b"), group("h", &["c"]), profile("c"), profile("d"), guest]
     }
 
-    /// A group is offered each profile in no group: never a group, a member of another, nor a jam's guest.
-    #[test]
-    fn a_group_is_offered_the_profiles_in_no_group() {
-        let servers = grouping();
-        let offered: Vec<String> = members_offered(servers).into_iter().map(|s| s.id).collect();
-        assert_eq!(offered, ["b", "d"]);
-    }
-
-    /// A profile dropped on a group joins it; on a profile in no group, the two make a group. A group never
-    /// goes into a group, and no drop is offered on itself, its own group, a member, or with a guest.
+    /// A profile dropped on a group joins it; on a profile in no group, itself in none, the two make a
+    /// group. A group never goes into a group, and no drop is offered on itself, its own group, a member,
+    /// or with a guest.
     #[test]
     fn drops_are_offered_by_what_meets() {
         let servers = grouping();
@@ -1411,6 +1462,7 @@ mod tests {
             ("b", "g", Some(ProfileDrop::Into)),
             ("a", "h", Some(ProfileDrop::Into)),
             ("b", "d", Some(ProfileDrop::NewGroup)),
+            ("a", "b", None),
             ("h", "g", None),
             ("g", "b", None),
             ("b", "b", None),
@@ -1424,16 +1476,97 @@ mod tests {
         }
     }
 
-    /// Move to group offers each group a profile is not in, then on its own when it is in one; a group
-    /// and a guest go nowhere.
+    /// Move to group offers each group a profile is not in, then on its own, right after the group it
+    /// leaves, when it is in one; a group and a guest go nowhere.
     #[test]
     fn a_profile_is_offered_the_groups_it_is_not_in() {
         let servers = grouping();
         let places = |id: &str| profile_places(servers.clone(), id.into());
-        let group = |g: &str| ProfilePlace::Group { group: g.into() };
-        assert_eq!(places("a"), [group("h"), ProfilePlace::Alone]);
+        let group = |g: &str| ProfilePlace::Group { group: g.into(), before: None };
+        let alone = |before: &str| ProfilePlace::Alone { before: Some(before.into()) };
+        assert_eq!(places("a"), [group("h"), alone("b")]);
+        assert_eq!(places("c"), [group("g"), alone("d")]);
         assert_eq!(places("b"), [group("g"), group("h")]);
         assert!(places("g").is_empty() && places("guest").is_empty());
+    }
+
+    /// A row held on the profiles page a, g [b, c], d, h [], e, guest goes where the rows around it say: a
+    /// profile between a folder's header and the row after its last member joins it there, a group or a
+    /// guest only among the listed, and what is held where it is stays as it is.
+    #[test]
+    fn a_held_row_is_let_go_in_a_folder_or_the_list() {
+        let profile = |id: &str| SavedServer { id: id.into(), ..Default::default() };
+        let group = |id: &str, members: &[&str]| SavedServer { id: id.into(), kind: ServerKind::Group, members: members.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let guest = SavedServer { api_key: nori_remote::guest_key("k"), ..profile("guest") };
+        let servers = vec![profile("a"), group("g", &["b", "c"]), profile("b"), profile("c"), profile("d"), group("h", &[]), profile("e"), guest];
+        let into = |g: &str, before: Option<&str>| ProfilePlace::Group { group: g.into(), before: before.map(String::from) };
+        let alone = |before: Option<&str>| ProfilePlace::Alone { before: before.map(String::from) };
+        // (held, folded, rows over its middle, under the list) -> its place, the rows over it there
+        let cases = [
+            ("d", vec![], 4, false, alone(Some("h")), 4),
+            ("d", vec![], 3, false, into("g", Some("c")), 3),
+            ("d", vec![], 2, false, into("g", Some("b")), 2),
+            ("d", vec![], 1, false, alone(Some("g")), 1),
+            ("d", vec![], 5, false, into("h", None), 5),
+            ("d", vec![], 6, false, alone(Some("guest")), 6),
+            ("d", vec![], 9, true, alone(None), 7),
+            ("d", vec!["g"], 2, false, alone(Some("h")), 2),
+            ("d", vec!["g"], 1, false, alone(Some("g")), 1),
+            ("d", vec!["h"], 5, false, alone(Some("e")), 5),
+            ("a", vec![], 3, false, into("g", None), 3),
+            ("c", vec![], 3, false, into("g", None), 3),
+            ("c", vec![], 2, false, into("g", Some("b")), 2),
+            ("c", vec![], 4, false, alone(Some("h")), 4),
+            ("b", vec![], 2, false, into("g", Some("c")), 2),
+            ("b", vec![], 1, false, alone(Some("g")), 1),
+            ("g", vec![], 1, false, alone(Some("d")), 1),
+            ("g", vec![], 3, false, alone(Some("e")), 3),
+            ("h", vec![], 2, false, alone(Some("d")), 4),
+            ("h", vec![], 3, false, alone(Some("d")), 4),
+            ("guest", vec![], 3, false, alone(Some("d")), 4),
+            ("guest", vec![], 6, false, alone(Some("e")), 6),
+        ];
+        for (id, folded, above, under, to, at) in cases {
+            let folded: Vec<String> = folded.into_iter().map(String::from).collect();
+            assert_eq!(profile_slot(servers.clone(), folded.clone(), id.into(), above, under), Some(ProfileSlot { to, at }), "{id} with {above} over it, {folded:?} folded");
+        }
+        assert_eq!(profile_slot(servers, Vec::new(), "gone".into(), 0, false), None);
+        // The last member of the last group leaves it by going under the list.
+        let last = vec![group("g", &["a", "b"]), profile("a"), profile("b")];
+        let slot = |under| profile_slot(last.clone(), Vec::new(), "b".into(), 2, under).map(|s| s.to);
+        assert_eq!((slot(false), slot(true)), (Some(into("g", None)), Some(alone(None))));
+    }
+
+    /// A profile dragged on the profiles page goes where the rows it is let go between say: into a folder
+    /// among its members, out of one, or among the listed, or nowhere where it stands; a group carries its
+    /// members past the rows.
+    #[test]
+    fn a_dragged_profile_lands_in_a_folder_or_the_list() {
+        let saved = |id: &str| SavedServer { id: id.into(), ..Default::default() };
+        let group = SavedServer { kind: ServerKind::Group, members: vec!["a".into(), "b".into()], ..saved("g") };
+        let servers = vec![saved("x"), group, saved("a"), saved("b"), saved("y")];
+        let into = |before: Option<&str>| Some(crate::settings::ProfilePlace::Group { group: "g".into(), before: before.map(String::from) });
+        let alone = |before: Option<&str>| Some(crate::settings::ProfilePlace::Alone { before: before.map(String::from) });
+        // x g [a b] y, as drawn: (held, rows moved, shut folders) -> where it goes
+        for (id, by, folded, to) in [
+            ("x", 2, vec![], into(Some("b"))),
+            ("y", -1, vec![], into(Some("b"))),
+            ("b", 1, vec![], alone(None)),
+            ("a", -2, vec![], alone(Some("x"))),
+            ("y", -1, vec!["g"], alone(Some("g"))),
+            ("g", 3, vec![], alone(None)),
+            ("x", -1, vec![], None),
+            ("y", 1, vec![], None),
+            ("y", 3, vec!["g"], None),
+        ] {
+            let folded: Vec<String> = folded.into_iter().map(String::from).collect();
+            assert_eq!(profile_moved_by(&servers, &folded, id, by), to, "{id} by {by}, {folded:?} shut");
+        }
+        // x g [a b], the folder last: a member moved onto the last row stays in it; only past it, out.
+        let servers = &servers[..4];
+        for (id, by, to) in [("a", 1, into(None)), ("b", 1, alone(None)), ("b", -1, into(Some("a")))] {
+            assert_eq!(profile_moved_by(servers, &[], id, by), to, "{id} by {by}, the folder last");
+        }
     }
 
     /// A jam's guest profile lasts only while it is the one open.

@@ -356,7 +356,7 @@ class Nori private constructor(private val context: Context) {
         }
         // Its icon and picture as changed while the provider checked it.
         val accepted = dev.nori.music.ffi.settings.checkedProfileLooks(settings.value.serverList().servers, checked)
-        if (how is dev.nori.music.ffi.settings.SignIn.Added) {
+        if (how == dev.nori.music.ffi.settings.SignIn.ADDED) {
             activate(accepted)
             return@withContext accepted
         }
@@ -411,13 +411,20 @@ class Nori private constructor(private val context: Context) {
     /**
      * Saved profile [id] moved in or out of a group, and the groups it leaves without members, those in
      * [agreed], removed with it (the core's `servers_profile_placed`), written before what the groups kept is
-     * forgotten; whether it moved (not when the profiles changed since the user was asked). A group in use
-     * among them gives way to the next profile. Throws the core's CoreException when the move couldn't be
-     * saved: nothing moved.
+     * forgotten; whether it moved. The profile in use as the move leaves it (the core's `in_use_after`): a group in use among
+     * those gives way to the next profile; one whose members changed opens again. Throws the core's
+     * CoreException when the move couldn't be saved: nothing moved.
      */
     suspend fun profilePlaced(id: String, to: dev.nori.music.ffi.settings.ProfilePlace, agreed: List<String>): Boolean {
         val before = withContext(Dispatchers.IO) { settings.profilePlaced(id, to, agreed) } ?: return false
-        profilesGone(before, agreed)
+        when (dev.nori.music.ffi.settings.inUseAfter(before, settings.value.serverList(), id, agreed)) {
+            dev.nori.music.ffi.settings.InUseAfter.WENT -> profilesGone(before, agreed)
+            dev.nori.music.ffi.settings.InUseAfter.SAME -> agreed.forEach(::forgetServer)
+            dev.nori.music.ffi.settings.InUseAfter.JOINED, dev.nori.music.ffi.settings.InUseAfter.REOPENS -> {
+                agreed.forEach(::forgetServer)
+                settings.value.server?.let(::activate)
+            }
+        }
         return true
     }
 

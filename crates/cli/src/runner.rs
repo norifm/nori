@@ -781,10 +781,9 @@ impl Runner {
                     AddDo::Open { added } => added,
                     _ => None,
                 };
-                // A saved profile's form saved, or a group's new member: what is in use stays in use, taking
-                // the change where it reaches it, and the settings again.
-                let (member, edited) = (app.login.member_of.take(), app.login.editing.take());
-                if member.is_some() || edited.is_some() {
+                // A saved profile's form saved: what is in use stays in use, taking the change where it
+                // reaches it, and the settings again.
+                if app.login.editing.take().is_some() {
                     prefs_changed(app);
                     self.profile_saved(app, &p.id);
                     if self.session.is_some() {
@@ -1071,11 +1070,7 @@ impl Runner {
             }
             Cmd::Login(draft) => {
                 let (root, tx) = (self.root.clone(), self.tx.clone());
-                let how = match (&app.login.member_of, &app.login.editing) {
-                    (Some(group), _) => nori_core::settings::SignIn::Member { group: group.clone() },
-                    (None, Some(_)) => nori_core::settings::SignIn::Edited,
-                    (None, None) => nori_core::settings::SignIn::Added,
-                };
+                let how = if app.login.editing.is_some() { nori_core::settings::SignIn::Edited } else { nori_core::settings::SignIn::Added };
                 std::thread::spawn(move || {
                     let _ = tx.send(Msg::LoggedIn(crate::backend::check_login(&root, *draft, how)));
                 });
@@ -1138,30 +1133,6 @@ impl Runner {
                 }
                 return prefs_changed(app);
             }
-            Cmd::Member { profile, change } => {
-                let settings = &self.root.app.settings;
-                let added = match &change {
-                    crate::app::MemberChange::Add(id) => Some(id.clone()),
-                    _ => None,
-                };
-                match change {
-                    crate::app::MemberChange::Add(id) => nori_host::member_added(settings, &profile, &id),
-                    crate::app::MemberChange::Move { id, by } => nori_host::member_moved(settings, &profile, &id, by),
-                }
-                prefs_changed(app);
-                // A member added joins the group in use in place, playing on; else the group in use opens
-                // again on its members as they are now, where it was changed.
-                if let Some(id) = added {
-                    self.profile_saved(app, &id);
-                    // The group's facts count the member added too.
-                    if app.view == View::Settings {
-                        app.cmds.push(Cmd::Load(crate::backend::Req::Facts));
-                    }
-                } else if settings.current().is_some_and(|pr| pr.active_server_id == profile) {
-                    self.reopen_here(app);
-                }
-                return;
-            }
             Cmd::NewGroup(name) => {
                 nori_host::group_made(&self.root.app.settings, &name);
                 return prefs_changed(app);
@@ -1182,41 +1153,36 @@ impl Runner {
                 return;
             }
             Cmd::PlaceProfile { id, to, emptied } => {
-                let settings = &self.root.app.settings;
-                let held = settings.prefs(|p| nori_core::settings::in_use_holds(nori_core::settings::ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, id.clone()));
-                let in_use = settings.prefs(|p| p.active_server_id.clone());
-                let goes_in_use = emptied.contains(&in_use);
-                let remade = match nori_host::profile_placed(settings, &id, to.clone(), &emptied) {
-                    Ok(Some(remade)) => remade,
-                    Ok(None) => {
-                        // The profiles changed since the user agreed: asked again, about them as they are now.
-                        prefs_changed(app);
-                        if !emptied.is_empty() {
-                            app.overlay = app.profile_placing(id, to).or(app.overlay.take());
-                        }
-                        return;
-                    }
+                use nori_core::settings::InUseAfter;
+                let after = match nori_host::profile_placed(&self.root.app.settings, &id, to, &emptied) {
+                    Ok(Some(after)) => after,
+                    Ok(None) => return prefs_changed(app),
                     Err(e) => {
                         nori_core::alog::info(&format!("moving a profile: {e}"));
                         return app.say(crate::text::profiles_unsaved(), true);
                     }
                 };
                 // The session open on a group that goes closes before its rows do.
-                if goes_in_use {
+                if after == InUseAfter::Went {
                     if let Some(s) = self.session.take() {
                         s.close_for(None);
                     }
                 }
+                self.root.groups_removed(&emptied);
                 prefs_changed(app);
-                // The group in use takes a profile in place, playing on, as one added to it; it opens again
-                // once it lost one, unless it goes, which opens the next.
-                match self.root.groups_removed(&in_use, &emptied) {
-                    ProfileRemoved::Opens(next) => self.open(app, *next, None, View::Settings),
-                    ProfileRemoved::Last => app.session_ended(),
-                    ProfileRemoved::Elsewhere => match remade {
-                        true if held => self.reopen_here(app),
-                        true => self.profile_saved(app, &id),
-                        false => {}
+                match after {
+                    InUseAfter::Same => {}
+                    InUseAfter::Joined => {
+                        self.profile_saved(app, &id);
+                        // The group's facts count the member it took too.
+                        if app.view == View::Settings {
+                            app.cmds.push(Cmd::Load(crate::backend::Req::Facts));
+                        }
+                    }
+                    InUseAfter::Reopens => self.reopen_here(app),
+                    InUseAfter::Went => match self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
+                        Some(next) => self.open(app, next, None, View::Settings),
+                        None => app.session_ended(),
                     },
                 }
                 return;
@@ -1493,7 +1459,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::Member { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
+            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
         }
     }
 
@@ -1610,7 +1576,6 @@ impl nori_core::providers::code::CodeHeard for Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::MemberChange;
     use crate::tests::{draw, dump, key};
     use nori_core::settings::ServerKind;
     use ratatui::crossterm::event::KeyCode;
@@ -1725,16 +1690,14 @@ mod tests {
         let (mut r, mut app, rx) = runner(&dir, vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")]);
         settings_page(&mut r, &mut app, &rx);
         let open = r.session.as_ref().map(|s| s.id);
-        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Group { group: "g".into() }, emptied: Vec::new() });
+        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Group { group: "g".into(), before: None }, emptied: Vec::new() });
         let members = |r: &Runner| r.root.app.settings.current().unwrap().servers.iter().find(|s| s.id == "g").map(|g| g.members.clone());
         assert_eq!(members(&r), Some(vec!["a".to_string(), "b".to_string()]));
         assert_eq!(r.session.as_ref().map(|s| s.id), open, "the same session, playing on");
         assert!(r.session.as_ref().unwrap().core.rules_of(&Some("b".into())).is_some(), "b is a source of the group in use");
-        // Agreed to as emptying a group it no longer empties: nothing moves or goes, and the move is asked again.
-        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Alone, emptied: vec!["g".into()] });
+        // Agreed to as emptying a group it no longer empties: nothing moves or goes.
+        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Alone { before: None }, emptied: vec!["g".into()] });
         assert_eq!(members(&r), Some(vec!["a".to_string(), "b".to_string()]));
-        assert!(app.cmds.iter().any(|c| matches!(c, Cmd::PlaceProfile { emptied, .. } if emptied.is_empty())), "asked again: it empties none now");
-        app.cmds.retain(|c| !matches!(c, Cmd::PlaceProfile { .. }));
 
         // A 2 x 1 PNG.
         const PNG: [u8; 71] = [
@@ -1753,8 +1716,8 @@ mod tests {
         assert_eq!(app.note.as_ref().map(|n| n.0.as_str()), Some(crate::text::picture_error(nori_covers::PictureError::Unreadable)));
         assert_eq!(app.prefs.servers.iter().find(|s| s.id == "b").map(|s| s.icon), Some(ProfileIcon::Letter));
 
-        r.carry(&mut app, Cmd::PlaceProfile { id: "a".into(), to: ProfilePlace::Alone, emptied: Vec::new() });
-        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Alone, emptied: vec!["g".into()] });
+        r.carry(&mut app, Cmd::PlaceProfile { id: "a".into(), to: ProfilePlace::Alone { before: None }, emptied: Vec::new() });
+        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Alone { before: Some("g".into()) }, emptied: vec!["g".into()] });
         let prefs = r.root.app.settings.current().unwrap();
         assert_eq!(prefs.servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b", "a"], "the group goes, its members on their own where it stood");
         assert_eq!(prefs.active_server_id, "b");
@@ -1762,7 +1725,7 @@ mod tests {
         r.session.take().unwrap().close();
     }
 
-    /// A member added to the group in use joins it in place, the session open as it was, on the page it
+    /// A profile put into the group in use joins it in place, the session open as it was, on the page it
     /// was changed from; one taken out opens the group again there, the cursor where it was; Home is asked
     /// again once it shows: no page stands on what the group held before.
     #[test]
@@ -1780,7 +1743,7 @@ mod tests {
         let pages = app.settings.pages(&app.prefs.clone()).to_vec();
         let at = crate::settings_view::SettingsView::lines(&pages).iter().position(|l| matches!(l, crate::settings_view::Line::Row(crate::settings_view::Row::Server { id, .. }) if id == "g")).expect("the group's row");
         app.settings.row.at = at;
-        r.carry(&mut app, Cmd::Member { profile: "g".into(), change: MemberChange::Add("b".into()) });
+        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: nori_core::settings::ProfilePlace::Group { group: "g".into(), before: None }, emptied: Vec::new() });
         assert_eq!(r.session.as_ref().map(|s| s.id), session, "the same session, playing on");
         let s = draw(&mut app, 140, 40);
         dump("member-change", &s);
@@ -1791,7 +1754,7 @@ mod tests {
         assert_eq!(app.settings.row.at, at, "and once the group's facts are read");
         assert!(r.session.as_ref().unwrap().core.rules_of(&Some("b".into())).is_some(), "the member added is a source of the group open");
         // A member taken out opens the group again, the page and its cursor as they were.
-        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: nori_core::settings::ProfilePlace::Alone, emptied: Vec::new() });
+        r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: nori_core::settings::ProfilePlace::Alone { before: None }, emptied: Vec::new() });
         let s = draw(&mut app, 140, 40);
         assert_eq!((app.view, app.settings.row.at), (View::Settings, at), "after a member taken out:\n{s}");
         answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Facts, _)));
@@ -1815,11 +1778,10 @@ mod tests {
         r.take(app, Msg::LoggedIn(Ok(profile)));
     }
 
-    /// A group's member edited, or a new member signed in to from its page, leaves the profile in use in
-    /// use, whichever it is, and the session open as it was (its music playing on), taking the member where
-    /// it is the group's; the settings show again.
+    /// A group's member edited leaves the profile in use in use, whichever it is, and the session open as
+    /// it was (its music playing on); the settings show again.
     #[test]
-    fn a_member_saved_or_signed_in_keeps_the_session() {
+    fn a_member_saved_keeps_the_session() {
         for open in ["g", "b"] {
             let dir = nori_testdir::TempDir::new("cli-runner-member-saved");
             let mut servers = vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")];
@@ -1829,35 +1791,30 @@ mod tests {
             let session = r.session.as_ref().map(|s| s.id);
             app.login.editing = Some("a".into());
             signed_in(&mut r, &mut app, SavedServer { password: "new".into(), ..saved("a", "Ann") }, nori_core::settings::SignIn::Edited);
-            app.login.member_of = Some("g".into());
-            signed_in(&mut r, &mut app, saved("c", "Cy"), nori_core::settings::SignIn::Member { group: "g".into() });
             let s = draw(&mut app, 140, 40);
             dump(&format!("member-saved-{open}-in-use"), &s);
             assert_eq!(r.root.app.settings.current().unwrap().active_server_id, open, "{open}: still in use");
             assert_eq!(r.session.as_ref().map(|s| s.id), session, "{open}: the same session, playing on");
             assert_eq!(app.view, View::Settings, "{open}: the settings again:\n{s}");
-            let holds = r.session.as_ref().unwrap().core.rules_of(&Some("c".into())).is_some();
-            assert_eq!(holds, open == "g", "{open}: the new member is a source of the group open alone");
             r.session.take().unwrap().close();
         }
     }
 
-    /// A group's members' menu edits a member as Android's sheet does: its form, called by it, filled
-    /// with what it is saved with, Save sending it as a saved profile's; Esc goes back to the settings,
-    /// as its keys say.
+    /// A group's member's menu edits it as Android's does: its form, called by it, filled with what it is
+    /// saved with, Save sending it as a saved profile's; Esc goes back to the settings, as its keys say.
     #[test]
-    fn a_member_is_edited_from_the_groups_menu() {
+    fn a_member_is_edited_from_its_menu() {
         let dir = nori_testdir::TempDir::new("cli-runner-member-edit");
         let (mut r, mut app, rx) = runner(&dir, vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")]);
         settings_page(&mut r, &mut app, &rx);
-        crate::tests::select_row(&mut app, |row| matches!(row, crate::settings_view::Row::Server { id, .. } if id == "g"));
-        let menu = app.settings.members_menu().expect("the group's menu");
+        crate::tests::select_row(&mut app, |row| matches!(row, crate::settings_view::Row::Server { id, .. } if id == "a"));
+        let menu = app.settings.scrobbling_menu().expect("the member's menu");
         let crate::app::Overlay::Picker { options, .. } = &menu else { panic!("a picker") };
-        assert_eq!(options.first().map(|(_, v)| v.as_str()), Some("edit:a"), "Edit first, as Android's: {options:?}");
+        assert_eq!(options.first().map(|(_, v)| v.as_str()), Some("edit"), "Edit first, as Android's: {options:?}");
         app.overlay = Some(menu);
         let s = draw(&mut app, 140, 40);
-        dump("group-members-menu", &s);
-        assert!(s.contains("Edit Ann"), "{s}");
+        dump("member-menu", &s);
+        assert!(s.contains("Edit"), "{s}");
         key(&mut app, KeyCode::Enter);
         let s = draw(&mut app, 140, 40);
         dump("member-edit-form", &s);

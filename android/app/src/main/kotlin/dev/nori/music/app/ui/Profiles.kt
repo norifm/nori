@@ -184,7 +184,7 @@ private fun ProfileSwitcher(vm: SettingsViewModel, open: Boolean, onDismiss: () 
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
             SheetTitle(say.profiles)
             GroupCard {
-                // The groups and the profiles in no group; a group's members are its to open.
+                // The groups and the profiles in no group; a group's members are listed on the profiles page.
                 val shown = remember(prefs.servers) { profilesListed(prefs.servers) }
                 shown.forEachIndexed { i, profile ->
                     val active = profile.id == prefs.activeServerId
@@ -264,7 +264,7 @@ fun ProfilePlaces(vm: SettingsViewModel, profile: SavedServer?, onDismiss: () ->
                         is ProfilePlace.Group -> prefs.servers.firstOrNull { it.id == place.group }?.let { g ->
                             ProfileLine(vm, g, active = false, divider = i < places.lastIndex, Modifier.testTag("place-${g.id}"), onClick = pick)
                         }
-                        ProfilePlace.Alone -> GroupRow(say.noGroup, pick, Modifier.testTag("place-alone"), icon = Iconoir.User, divider = i < places.lastIndex)
+                        is ProfilePlace.Alone -> GroupRow(say.noGroup, pick, Modifier.testTag("place-alone"), icon = Iconoir.User, divider = i < places.lastIndex)
                     }
                 }
             }
@@ -276,19 +276,19 @@ fun ProfilePlaces(vm: SettingsViewModel, profile: SavedServer?, onDismiss: () ->
 data class ProfileMove(val id: String, val to: ProfilePlace, val emptied: List<SavedServer>)
 
 /**
- * Saved profile [id] moved to [to] at once, or, when that leaves groups without members, the move to ask
- * about first.
+ * Saved profile or group [id] put at [to] at once ([unmoved] when the core moves nothing), or, when that leaves
+ * groups without members, the move to ask about first.
  */
-fun profileMove(vm: SettingsViewModel, id: String, to: ProfilePlace): ProfileMove? {
+fun profileMove(vm: SettingsViewModel, id: String, to: ProfilePlace, unmoved: () -> Unit = {}): ProfileMove? {
     val emptied = vm.placeEmpties(id, to)
     if (emptied.isNotEmpty()) return ProfileMove(id, to, emptied)
-    vm.placeProfile(id, to, emptyList())
+    vm.placeProfile(id, to, emptyList(), unmoved)
     return null
 }
 
 /**
  * Asks whether to remove the groups [move] leaves without members: Remove moves the profile and removes
- * them; Cancel moves nothing. When the groups changed meanwhile, [onAsk] asks again about the move as it is now.
+ * them; Cancel moves nothing.
  */
 @Composable
 fun ProfileMoveAsk(vm: SettingsViewModel, move: ProfileMove?, onAsk: (ProfileMove?) -> Unit) {
@@ -299,7 +299,7 @@ fun ProfileMoveAsk(vm: SettingsViewModel, move: ProfileMove?, onAsk: (ProfileMov
             confirmButton = {
                 TextAction(say.remove, {
                     onAsk(null)
-                    vm.placeProfile(m.id, m.to, m.emptied.map { it.id }) { onAsk(profileMove(vm, m.id, m.to)) }
+                    vm.placeProfile(m.id, m.to, m.emptied.map { it.id })
                 }, Modifier.testTag("group-emptied-confirm"), destructive = true)
             },
             dismissButton = { TextAction(say.cancel, { onAsk(null) }) },

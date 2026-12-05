@@ -7,8 +7,9 @@
   // the top bar's menu has too. Servers lists the saved profiles as Android does: the one in use checked,
   // another opened with a click, each with its icon picked from its circle and a menu to rename it, edit it
   // (its page, `#/settings/Servers/<id>`, with its scrobbling), move it to a group or remove it; then adding
-  // one. A group's members are listed in its dialog. A profile dragged onto a group goes into it, onto
-  // another profile makes a group of the two; a member dragged out of its dialog's list is on its own. Plugins come
+  // one. A group is a folder, its members under it, one step in, shut or opened by its chevron. A profile
+  // dragged onto a group goes into it, onto another profile makes a group of the two; let go between rows,
+  // it goes where the core says they put it (`profile_slot`): into a folder, out of one, or among the listed. Plugins come
   // before About, the last, as Android lists them; About draws itself, with its licenses page under it.
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
@@ -18,7 +19,7 @@
   import { route, href, startOver } from "../state/route.svelte";
   import { refreshTheme, worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
-  import type { GroupMembers, Member, MusicFolderSwitch, Profile, ProfileIcon, ProfilePlace, Profiles, SettingRow, SettingsSection } from "../state/types";
+  import type { MusicFolderSwitch, Place, Profile, ProfileIcon, ProfilePlace, ProfileRow, Profiles, SettingRow, SettingsSection } from "../state/types";
   import { W } from "../words";
   import About from "../ui/About.svelte";
   import AddProfile from "../ui/AddProfile.svelte";
@@ -32,7 +33,6 @@
   import ProfileIconPicker from "../ui/ProfileIconPicker.svelte";
   import ProfileMark from "../ui/ProfileMark.svelte";
   import ProfilePlaces from "../ui/ProfilePlaces.svelte";
-  import SourcePickerDialog from "../ui/SourcePickerDialog.svelte";
 
   const glyphs: Record<string, string> = { Playing: "play", Sound: "control-slider", Look: "palette", Lyrics: "quote-message", Library: "album-list", Data: "cloud-download", Servers: "server", Plugins: "view-grid", About: "info-circle" };
   let rev = $state(0);
@@ -86,45 +86,27 @@
     }
     looksChanged();
   }
-  /** A profile's circle changed: the list and the group open show it. */
+  /** A profile's circle changed: the list shows it. */
   function looksChanged() {
     ui.profilesRev++;
-    if (group && !group.adding) void openGroup(group.id);
   }
   /** A profile being added. */
   let adding = $state(false);
-  /** A group whose members' dialog is open, and whether its picker of profiles to add is (`adding`). */
-  let group = $state<{ id: string; adding: boolean; data: GroupMembers } | null>(null);
-  /** The group a profile being signed in to joins. */
-  let signingInFor = $state<string | null>(null);
-  let membersDialog = $state<HTMLDialogElement>();
-  $effect(() => {
-    if (group && !group.adding) membersDialog?.showModal();
-  });
+  /** The groups whose folders are shut, by id: this viewer's, while the page lives. */
+  let folded = $state<string[]>([]);
+  const fold = (id: string) => (folded = folded.includes(id) ? folded.filter((f) => f !== id) : [...folded, id]);
+  /** The rows drawn: a shut folder's members are none of them. */
+  const rows = $derived((profiles?.list ?? []).filter((r) => !r.group || !folded.includes(r.group)));
+  const isGroup = (r: ProfileRow) => r.kind === "group";
+  /** Under its name: a member's line among its group's; who signs in; an open group's, nothing. */
+  const detail = (r: ProfileRow) => (r.group ? (r.under ?? (r.noUser ? W.noUser(r.kind) : "")) : isGroup(r) && !folded.includes(r.id) && r.members?.length ? "" : sub(r));
 
-  const memberDetail = (m: Member) => m.under ?? (m.noUser ? W.noUser(m.kind) : "");
-
-  /** Opens group `id`'s members (`adding`: its picker of profiles to add). */
-  async function openGroup(id: string, adding = false) {
-    const data = JSON.parse(await ask<string>("group_members", id)) as GroupMembers;
-    group = { id, adding, data };
-  }
-
-  /** A change to group `id`'s members (`call`, the worker's): the group reads again, open where it was. */
-  async function memberChange(id: string, call: string, ...args: unknown[]) {
-    // The group in use opens again with its members as they are now; one that does not shows why.
-    if (!(await ui.opening(() => ask(call, id, ...args)))) return;
-    reopened();
-    await openGroup(id);
-  }
-
-  /** A new group, named as asked, its members' dialog open to add them. */
+  /** A new group, named as asked: an empty folder after the profiles. */
   async function newGroup() {
     const name = await ui.ask(W.newGroup);
     if (!name) return;
-    const id = await ask<string>("group_new", name);
+    await ask("group_new", name);
     ui.profilesRev++;
-    await openGroup(id, true);
   }
 
   /** The profile whose Move to group dialog is open, and the places it offers. */
@@ -132,23 +114,18 @@
   async function openPlaces(p: Profile) {
     placing = { profile: p, places: JSON.parse(await ask<string>("profile_places", p.id)) as ProfilePlace[] };
   }
-  /** Profile `p` moved into `to`, or out of every group (null). A move that leaves groups with no member
-   * asks first to remove them, as their Remove does, and asks again when they changed meanwhile. */
-  async function place(p: Profile, to: string | null) {
-    const emptied = JSON.parse(await ask<string>("profile_place_empties", p.id, to)) as Profile[];
+  /** Profile `p` put at `to`. A move that leaves groups with no member asks first to remove them, as their
+   * Remove does. */
+  async function place(p: Profile, to: Place) {
+    const at = JSON.stringify({ group: to.group, before: to.before });
+    const emptied = JSON.parse(await ask<string>("profile_place_empties", p.id, at)) as Profile[];
     if (emptied.length && !(await ui.confirm(W.removeProfileTitle(emptied.map(named).join(", ")), W.removeProfileLine, W.remove))) return;
-    const agreed = emptied.map((g) => g.id);
     let left = "";
-    if (!(await profilesSaved(() => ui.opening(async () => (left = await ask<string>("profile_place", p.id, to, agreed)))))) return;
+    if (!(await profilesSaved(() => ui.opening(async () => (left = await ask<string>("profile_place", p.id, at, emptied.map((g) => g.id))))))) return;
     if (left === "Unmoved") return;
-    if (left === "Changed") return place(p, to);
     if (left === "None") return signedOut();
     if (left === "Opened") opened();
     else reopened();
-    if (group && !group.adding) {
-      if (agreed.includes(group.id)) group = null;
-      else await openGroup(group.id);
-    }
   }
   /** `change` to the saved profiles, which `ui.opening` runs; one that couldn't be written changed nothing,
    * and says so. Whether it went through. */
@@ -164,56 +141,70 @@
   async function dropped(id: string, onto: string, how: "Into" | "NewGroup") {
     const p = profiles?.saved.find((s) => s.id === id);
     if (!p) return;
-    if (how === "Into") return place(p, onto);
+    if (how === "Into") return place(p, { group: onto, before: null });
     const name = await ui.ask(W.newGroup);
     if (!name) return;
     await ask("profiles_grouped", onto, id, name);
     ui.profilesRev++;
   }
 
-  /** A profile held and dragged: its row's id, where the press started, how far it moved, the rows that
-   * take it and how (`profile_drops`; a member's: none, it goes out), and the row it is over ("out": the
-   * member's way out of its group). */
-  let held = $state<{ id: string; y0: number; dy: number; drops: Record<string, "Into" | "NewGroup">; member: boolean; over: string | null } | null>(null);
+  /** A profile held and dragged: its row's id, how far it moved, the rows that take it and how
+   * (`profile_drops`), the row it is over, and else how many of the other rows drawn are over it and whether
+   * it is under them all, which say where it is let go. */
+  let held = $state<{ id: string; dy: number; drops: Record<string, "Into" | "NewGroup">; over: string | null; above: number; under: boolean } | null>(null);
   /** Moved this far, a press drags its row. */
   const DRAG = 4;
-  /** A press on a profile's row, away from its circle and menu, which drags it once it moves. */
-  function press(e: PointerEvent, id: string, member: boolean) {
+  /** The rows drawn that move with `id`: itself, and a group's members under it. */
+  const block = (id: string) => rows.filter((r) => r.id === id || r.group === id).map((r) => r.id);
+  /** The other rows drawn, those a held row passes. */
+  const others = $derived(held ? rows.filter((r) => !block(held!.id).includes(r.id)) : []);
+  /** A press on a profile's row, away from its circle, chevron and menu, which drags it once it moves. */
+  function press(e: PointerEvent, id: string) {
     if (e.button !== 0 || !profiles?.picks || (e.target as Element).closest(".mark, .glyph")) return;
     const y0 = e.clientY;
+    const list = document.getElementById("profiles");
+    const box = (rid: string) => list?.querySelector<HTMLElement>(`[data-profile="${CSS.escape(rid)}"]`)?.getBoundingClientRect();
+    const start = box(id);
     let started = false;
     const move = (m: PointerEvent) => {
       if (!started && Math.abs(m.clientY - y0) <= DRAG) return;
       if (!started) {
         started = true;
-        held = { id, y0, dy: 0, drops: {}, member, over: null };
-        if (!member) void ask<string>("profile_drops", id).then((d) => held?.id === id && (held.drops = JSON.parse(d)));
+        held = { id, dy: 0, drops: {}, over: null, above: 0, under: false };
+        void ask<string>("profile_drops", id).then((d) => held?.id === id && (held.drops = JSON.parse(d)));
       }
       held!.dy = m.clientY - y0;
-      held!.over = target(m);
+      aim(m);
     };
-    /** What the drag is over at `m`: "out" for a member's way out, a row that takes it, or null. */
-    const target = (m: PointerEvent) => {
-      const under = document.elementFromPoint(m.clientX, m.clientY);
-      const row = under?.closest<HTMLElement>("[data-profile]")?.dataset.profile;
-      return member ? (under?.closest("#member-out") ? "out" : null) : row && held!.drops[row] ? row : null;
+    /** What the drag is over at `m`: a row that takes it, else its place between the rows. */
+    const aim = (m: PointerEvent) => {
+      const h = held!;
+      const row = document.elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>("[data-profile]")?.dataset.profile;
+      h.over = row && h.drops[row] ? row : null;
+      if (!start) return;
+      const middle = start.top + start.height / 2 + h.dy;
+      const shown = others.map((r) => box(r.id)).filter((b) => b !== undefined);
+      h.above = shown.filter((b) => b.top + b.height / 2 < middle).length;
+      const end = shown.at(-1);
+      h.under = !!end && h.above === shown.length && middle > end.bottom + start.height / 2;
     };
     // A drag the browser cancels drops nothing.
-    const up = (e: PointerEvent) => {
+    const up = async (e: PointerEvent) => {
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
       removeEventListener("pointercancel", up);
       const h = held;
-      if (h && e.type === "pointerup") h.over = target(e);
+      if (h && e.type === "pointerup") aim(e);
       held = null;
       if (!started || !h || e.type === "pointercancel") return;
       // The click that ends a drag opens nothing.
       const swallow = (c: MouseEvent) => c.stopPropagation();
       addEventListener("click", swallow, { capture: true, once: true });
       setTimeout(() => removeEventListener("click", swallow, { capture: true }));
+      if (h.over) return void dropped(h.id, h.over, h.drops[h.over]);
       const p = profiles?.saved.find((s) => s.id === h.id);
-      if (p && h.over === "out") void place(p, null);
-      else if (h.over && h.drops[h.over]) void dropped(h.id, h.over, h.drops[h.over]);
+      const to = JSON.parse(await ask<string>("profile_slot", h.id, folded, h.above, h.under)) as Place | null;
+      if (p && to) void place(p, to);
     };
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);
@@ -244,7 +235,7 @@
     if (left === "Opened") opened();
     else ui.profilesRev++;
   }
-  const menu = (e: MouseEvent, p: Profile & { moves: boolean }) =>
+  const menu = (e: MouseEvent, p: ProfileRow) =>
     ui.drop(e, [
       {
         label: W.rename,
@@ -255,7 +246,7 @@
           ui.profilesRev++;
         },
       },
-      { label: W.edit, run: () => (p.kind === "group" ? void openGroup(p.id) : (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(p.id)}`)) },
+      ...(isGroup(p) ? [] : [{ label: W.edit, run: () => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(p.id)}`) }]),
       ...(p.moves ? [{ label: W.moveToGroup, run: () => openPlaces(p) }] : []),
       { label: W.remove, run: () => remove(p) },
     ]);
@@ -325,25 +316,32 @@
 
 {#snippet serversPage()}
   <div class="group-label">{W.profiles}</div>
-  <div class="group" id="profiles" role="list" class:lifted={held && !held.member}>
-    {#each profiles?.list ?? [] as p (p.id)}
+  <div class="group" id="profiles" role="list" class:lifted={held}>
+    {#each rows as p (p.id)}
       <div
         class="group-row profile"
         role="listitem"
         class:on={p.on}
+        class:inset={!!p.group}
         class:held={held?.id === p.id}
         class:over={held?.over === p.id}
-        style:translate={held?.id === p.id ? `0 ${held.dy}px` : null}
+        class:gap-above={held && !held.over && others[held.above]?.id === p.id}
+        class:gap-below={held && !held.over && held.above === others.length && others.at(-1)?.id === p.id}
+        style:translate={held && block(held.id).includes(p.id) ? `0 ${held.dy}px` : null}
         data-profile={p.id}
-        onpointerdown={(e) => press(e, p.id, false)}
+        onpointerdown={(e) => press(e, p.id)}
       >
         {#if profiles?.picks}
           <button class="mark" aria-label={W.profileIcon} title={W.profileIcon} onclick={() => (picking = p)}><ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} /></button>
         {:else}
           <ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} />
         {/if}
-        <button class="opens" disabled={p.on} onclick={() => void open(p)}><span class="words"><span>{named(p)}</span>{#if sub(p)}<span class="sub">{sub(p)}</span>{/if}</span></button>
+        <button class="opens" disabled={p.on} onclick={() => void open(p)}><span class="words"><span>{p.called || named(p)}</span>{#if detail(p)}<span class="sub">{detail(p)}</span>{/if}</span></button>
         {#if p.on}<span class="in-use" title={W.inUse} aria-label={W.inUse}><Icon name="check" /></span>{/if}
+        {#if isGroup(p)}
+          {@const shut = folded.includes(p.id)}
+          <button class="glyph fold" aria-label={shut ? W.showProfiles : W.hideProfiles} title={shut ? W.showProfiles : W.hideProfiles} aria-expanded={!shut} onclick={() => fold(p.id)}><Icon name={shut ? "nav-arrow-right" : "nav-arrow-down"} /></button>
+        {/if}
         {#if profiles?.picks}<button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => menu(e, p)}><Icon name="more-horiz" /></button>{/if}
       </div>
     {/each}
@@ -374,77 +372,6 @@
   {#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} />{/if}
   {#if picking && profiles}{@const p = picking}<ProfileIconPicker profile={p} icons={profiles.icons} pick={(icon) => void pickIcon(p, icon)} picked={(file) => void pickPicture(p, file)} close={() => (picking = null)} />{/if}
   {#if placing}{@const pl = placing}<ProfilePlaces profile={pl.profile} places={pl.places} pick={(to) => void place(pl.profile, to)} close={() => (placing = null)} />{/if}
-  {#if group?.adding}
-    {@const g = group}
-    <SourcePickerDialog
-      title={W.addMember}
-      offered={g.data.offered}
-      pick={(oid) => void memberChange(g.id, "member_add", oid)}
-      signIn={() => {
-        group = null;
-        signingInFor = g.id;
-      }}
-      close={() => void openGroup(g.id)}
-    />
-  {:else if group}
-    {@const g = group}
-    <dialog class="menu card" id="group-members" bind:this={membersDialog} onclose={() => group?.adding || (group = null)}>
-      <div class="body">
-        <h2>{named(g.data.profile)}</h2>
-        <div class="group" role="list" class:lifted={held?.member}>
-          {#each g.data.members as s, i (s.id)}
-            <div
-              class="group-row profile member"
-              role="listitem"
-              class:held={held?.id === s.id}
-              style:translate={held?.id === s.id ? `0 ${held.dy}px` : null}
-              data-member={s.id}
-              onpointerdown={(e) => press(e, s.id, true)}
-            >
-              <button class="mark" aria-label={W.profileIcon} title={W.profileIcon} onclick={() => (picking = s)}><ProfileMark icon={s.icon} letter={s.letter} kind={s.kind} picture={s.picture} /></button>
-              <button class="opens" disabled={s.on} onclick={() => ((group = null), void open(s))}><span class="words"><span>{s.called || named(s)}</span>{#if memberDetail(s)}<span class="sub">{memberDetail(s)}</span>{/if}</span></button>
-              {#if s.on}<span class="in-use" title={W.inUse} aria-label={W.inUse}><Icon name="check" /></span>{/if}
-              <button
-                class="glyph"
-                aria-label={W.more}
-                title={W.more}
-                onclick={(e) =>
-                  ui.drop(e, [
-                    { label: W.edit, run: () => ((group = null), (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(s.id)}`)) },
-                    ...(i > 0 ? [{ label: W.moveUp, run: () => memberChange(g.id, "member_move", s.id, -1) }] : []),
-                    ...(i < g.data.members.length - 1 ? [{ label: W.moveDown, run: () => memberChange(g.id, "member_move", s.id, 1) }] : []),
-                    { label: W.moveToGroup, run: () => openPlaces(s) },
-                    { label: W.removeFromGroup, run: () => place(s, null) },
-                  ])}><Icon name="more-horiz" /></button
-              >
-            </div>
-          {/each}
-          <button class="group-row" id="add-member-row" onclick={() => (group = { ...g, adding: true })}>
-            <Icon name="plus" />
-            <span class="words">{W.addMember}</span>
-          </button>
-        </div>
-        <!-- While a member is held, its way out of the group, where Done stands. -->
-        {#if held?.member}
-          <div class="out" id="member-out" class:over={held.over === "out"}>{W.noGroup}</div>
-        {:else}
-          <div class="end"><button type="button" class="text-action" onclick={() => (group = null)}>{W.done}</button></div>
-        {/if}
-      </div>
-    </dialog>
-  {/if}
-  {#if signingInFor}
-    {@const target = signingInFor}
-    <AddProfile
-      forGroup={target}
-      close={() => (signingInFor = null)}
-      added={() => {
-        signingInFor = null;
-        reopened();
-        void openGroup(target);
-      }}
-    />
-  {/if}
 {/snippet}
 
 {#snippet settingsPage()}
@@ -664,25 +591,22 @@
     box-shadow: inset 0 0 0 2px var(--ink);
     border-radius: var(--r-tile);
   }
-  .profile,
-  .member {
+  .profile {
     touch-action: pan-x;
   }
-  /* A held member's way out of its group: a pill where Done stands, ringed in ink once it is over it. */
-  .out {
-    display: grid;
-    place-items: center;
-    height: 40px;
-    margin-top: 12px;
-    border-radius: 20px;
-    box-shadow: inset 0 0 0 1px var(--hair);
-    color: var(--ink2);
-    font-size: 13px;
+  /* A folder's member, one step in from the profiles around the folder. */
+  .inset {
+    padding-left: 42px;
   }
-  .out.over {
-    background: var(--raised);
-    box-shadow: inset 0 0 0 2px var(--ink);
-    color: var(--ink);
+  .inset::after {
+    left: 96px;
+  }
+  /* Where a held profile would be let go between the rows: a line of ink. */
+  .gap-above {
+    box-shadow: inset 0 2px 0 var(--ink);
+  }
+  .gap-below {
+    box-shadow: inset 0 -2px 0 var(--ink);
   }
   .mark {
     display: grid;

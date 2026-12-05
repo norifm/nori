@@ -199,15 +199,16 @@ export type Profile = { id: string; kind: string; label: string; user: string; h
 /** The groups and the profiles in no group in their order, the icons a circle can show in the picker's
  * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
  * group's members too. */
-export type Profiles = { picks: boolean; icons: ProfileIcon[]; list: (Profile & { /** It has a group to move to. */ moves: boolean })[]; saved: Profile[] };
+export type Profiles = { picks: boolean; icons: ProfileIcon[]; list: ProfileRow[]; saved: Profile[] };
+/** A row of the profiles page (`profile_rows`): a profile or a group's folder, `moves` when it has a place to
+ * move to; a member's `group` the group it is under, `called` what it is called there (the core's
+ * `member_label`; "" its provider's name), `under` the line under that, `noUser` when that line is its
+ * provider's words for no account (the core's `member_under`). */
+export type ProfileRow = Profile & { moves: boolean; group?: string; called?: string; under?: string; noUser?: boolean };
+/** Where a profile is put: among group `group`'s members, or the listed (null), before `before` (null: last). */
+export type Place = { group: string | null; before: string | null };
 /** A place the Move to group dialog offers (`profile_places`): a group, its row, or no group (null). */
-export type ProfilePlace = { group: string | null; profile: Profile | null };
-/** A group's member: `called` what it is called among them (the core's `member_label`; "" its provider's
- * name), `under` the line under that, `noUser` when that line is its provider's words for no account
- * (the core's `member_under`). */
-export type Member = Profile & { called: string; under?: string; noUser?: boolean };
-/** A profile, and when it is a group, its members in order and the saved profiles it can take (`group_members`). */
-export type GroupMembers = { profile: Profile; members: Member[]; offered: Profile[] };
+export type ProfilePlace = Place & { profile: Profile | null };
 /** One of the active server's music libraries (`music_folders`): whether it is shown, and the
  * `musicFolders` value switching it stores. */
 export type MusicFolderSwitch = { id: string; name: string; on: boolean; tapped: string };

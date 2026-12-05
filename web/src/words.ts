@@ -391,10 +391,10 @@ export const W = localized({
   profilesUnsaved: "Could not save the profiles.",
   scrobbling: "Scrobbling",
   newGroup: "New group",
-  addMember: "Add profile",
-  removeFromGroup: "Remove from group",
   moveToGroup: "Move to group",
   noGroup: "No group",
+  showProfiles: "Show profiles",
+  hideProfiles: "Hide profiles",
   choosePicture: "Choose picture",
   removePicture: "Remove picture",
   /** Why a picture picked for a profile's circle wasn't taken (the core's `PictureError`). */
@@ -405,11 +405,9 @@ export const W = localized({
       default: return t("The picture couldn't be saved");
     }
   },
-  groupEmpty: "No profiles yet",
   /** The members a group's line names (the core's `group_line`; null: none), each by what it is called among them (`member_label`), else by its kind. */
   membersLine: (members: { label: string; kind: string }[] | null) =>
     !members ? "" : members.length ? members.map((m) => m.label || (m.kind === "local" ? t("Local files") : t("OpenSubsonic"))).join(", ") : t("No profiles yet"),
-  sourceSignIn: "Sign in to a new one",
   scrobblingNote: "Plays go to each one that's on, whatever this profile plays from",
   scrobbler: (kind: string) => ({ listenbrainz: "ListenBrainz", librefm: "Libre.fm", lastfm: "Last.fm" })[kind] ?? kind,
   addScrobbler: (kind: string) => tf("Add %1$s", W.scrobbler(kind)),

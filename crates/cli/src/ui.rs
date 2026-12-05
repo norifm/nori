@@ -2429,7 +2429,7 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
 /// saved profiles.
 fn provider_choice(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let shown = &app.prefs.servers;
-    let servers = if app.login.member_of.is_some() { 0 } else { shown.len() as u16 };
+    let servers = shown.len() as u16;
     let lines = provider_rows(app);
     let rows = (lines.len() as u16).min(area.height.saturating_sub(10));
     let r = centred(area, 64, 9 + rows + servers);

@@ -316,10 +316,13 @@ impl Page<'_> {
 
     fn servers(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
         let p = self.p;
-        // The groups beside the profiles in no group, in the order they are kept; a group's members are
-        // listed inside it.
-        let listed = crate::settings::profiles_listed(p.servers.clone());
-        let mut accounts: Vec<SettingsRow> = (0..p.servers.len() as u32).filter(|&i| listed.iter().any(|l| l.id == p.servers[i as usize].id)).map(|index| row(RowItem::Server { index })).collect();
+        // The groups beside the profiles in no group, in the order they are kept; each group a folder, its
+        // members under it. A client hides those of a folder its viewer shut.
+        let index = |id: &str| p.servers.iter().position(|s| s.id == id).map(|i| i as u32);
+        let mut accounts: Vec<SettingsRow> = crate::settings::profile_rows(&p.servers, &[])
+            .iter()
+            .filter_map(|r| Some(SettingsRow { depth: r.group.is_some() as u8, ..row(RowItem::Server { index: index(&r.id)? }) }))
+            .collect();
         accounts.push(row(RowItem::Action { action: SettingsAction::AddServer }));
         accounts.push(row(RowItem::Action { action: SettingsAction::NewGroup }));
         let shown = p.active_server().map(|s| s.music_folder_ids.clone()).unwrap_or_default();
@@ -755,14 +758,14 @@ mod tests {
         assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage, SectionId::Backup]);
     }
 
-    /// The profiles page lists the groups and the profiles in no group; a member is listed in its group.
+    /// The profiles page lists the groups and the profiles in no group, a group's members under it, one step in.
     #[test]
-    fn a_member_is_listed_only_in_its_group() {
+    fn a_member_is_listed_under_its_group() {
         let group = SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, members: vec!["b".into()], ..SavedServer::default() };
-        let d = StoredPrefs { servers: vec![SavedServer { id: "a".into(), ..SavedServer::default() }, group, SavedServer { id: "b".into(), ..SavedServer::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
+        let d = StoredPrefs { servers: vec![SavedServer { id: "b".into(), ..SavedServer::default() }, SavedServer { id: "a".into(), ..SavedServer::default() }, group], active_server_id: "a".into(), ..StoredPrefs::default() };
         let servers = page(SettingsPage::Servers, SettingsClient::Phone, &d, &state(&d, Output::default(), &model()), &facts());
-        let listed: Vec<u32> = servers[0].rows.iter().filter_map(|r| if let RowItem::Server { index } = r.item { Some(index) } else { None }).collect();
-        assert_eq!(listed, [0, 1]);
+        let listed: Vec<(u32, u8)> = servers[0].rows.iter().filter_map(|r| if let RowItem::Server { index } = r.item { Some((index, r.depth)) } else { None }).collect();
+        assert_eq!(listed, [(1, 0), (2, 0), (0, 1)]);
     }
 
     #[test]

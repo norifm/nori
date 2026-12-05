@@ -68,12 +68,11 @@ class Folder {
     if (picked) await this.read(id, turn, picked);
   }
 
-  /** Adds a profile of `picked`, open from then on (or a member of group `forGroup`). */
-  async add(picked: Picked, forGroup?: string) {
+  /** Adds a profile of `picked`, open from then on. */
+  async add(picked: Picked) {
     const turn = this.turn;
     const id = await ask<string>("new_profile_id");
-    if (forGroup) await ask("add_local_member", forGroup, id, picked.name);
-    else await ask("add_local", id, picked.name);
+    await ask("add_local", id, picked.name);
     this.id = id;
     await this.read(id, turn, picked);
   }

@@ -35,7 +35,6 @@
 "Accept self-signed certificate" = "Aceptar certificado autosignificado";
 "Add" = "Añadir";
 "Add %@" = "Añadir %@";
-"Add a profile" = "Añadir un perfil";
 "Add a scrobbler" = "Añadir un servicio de scrobbling";
 "Add albums" = "Añadir álbumes";
 "Add one in Settings → Profiles." = "Añade uno en Ajustes → Perfiles.";
@@ -217,6 +216,7 @@
 "Headphone presets" = "Presets de auriculares";
 "Headphone sound" = "Sonido de los auriculares";
 "Hide advanced" = "Ocultar avanzado";
+"Hide profiles" = "Ocultar perfiles";
 "High pass" = "Paso alto";
 "High shelf" = "Filtro de estante alto";
 "High shelf (slope)" = "Filtro de estante alto (pendiente)";
@@ -385,7 +385,6 @@
 "Presets" = "Preajustes";
 "Previous" = "Anterior";
 "Profiles" = "Perfiles";
-"Profiles in the group" = "Perfiles del grupo";
 "Proxy" = "Proxy";
 "Public URL" = "URL pública";
 "Quality" = "Calidad";
@@ -404,7 +403,6 @@
 "Remove download" = "Quitar descarga";
 "Remove downloads" = "Quitar descargas";
 "Remove from favorites" = "Quitar de favoritos";
-"Remove from group" = "Quitar del grupo";
 "Remove from playlist" = "Quitar de la lista";
 "Remove picture" = "Quitar imagen";
 "Remove proxy" = "Quitar proxy";
@@ -438,10 +436,10 @@
 "Share link" = "Enlace compartido";
 "Shared playlists" = "Listas compartidas";
 "Shared secret" = "Secreto compartido";
+"Show profiles" = "Mostrar perfiles";
 "Show translations" = "Mostrar traducciones";
 "Shuffle" = "Aleatorio";
 "Sign in again to download." = "Vuelve a iniciar sesión para descargar.";
-"Sign in to a new one" = "Iniciar sesión en otro";
 "Similar artists" = "Artistas similares";
 "Similar music" = "Música similar";
 "Singing" = "Cantando";

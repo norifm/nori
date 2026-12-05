@@ -8,7 +8,7 @@
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { remote } from "../state/remote.svelte";
-  import type { GroupMembers, Profile, Scrobbling, ScrobblerKindForm } from "../state/types";
+  import type { Profile, Scrobbling, ScrobblerKindForm } from "../state/types";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import AddScrobbler from "./AddScrobbler.svelte";
@@ -22,7 +22,7 @@
     // Fails for a profile that is not saved.
     const scrobbling = JSON.parse(await ask<string>("scrobblers", id)) as Scrobbling;
     const kinds = JSON.parse(await ask<string>("scrobbler_kinds")) as ScrobblerKindForm[];
-    const { profile } = JSON.parse(await ask<string>("group_members", id)) as GroupMembers;
+    const profile = JSON.parse(await ask<string>("profile", id)) as Profile;
     return { profile, scrobbling, kinds };
   });
 

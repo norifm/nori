@@ -158,9 +158,11 @@ const server = JSON.parse(await ask("profiles")).list.find((p) => p.on);
 // Back to the folder's profile from the server's: its folder is still handed, not asked for or walked again.
 await ask("profile_open", open.id);
 expect((await ask("local_waits")) == null, "switching back to the folder's profile keeps its folder");
-const group = await ask("group_new", "Both");
-await ask("member_add", group, open.id);
-await ask("member_add", group, server.id);
+await ask("group_new", "Both");
+const group = JSON.parse(await ask("profiles")).list.find((p) => p.kind === "group" && p.label === "Both").id;
+const into = JSON.stringify({ group, before: null });
+await ask("profile_place", open.id, into, []);
+await ask("profile_place", server.id, into, []);
 await ask("profile_open", group);
 // Made through the worker, not the page: a start over the saved group, so the page knows its members.
 await page.goto(url, { waitUntil: "load" });
@@ -189,7 +191,9 @@ await shot("web-lookalike");
 // own folder's songs, the first's untouched by the second's files.
 tone("Zed/Other/01.flac", 880, { title: "Other Song", artist: "Zed", album: "Other", track: "1" });
 const other = await ask("new_profile_id");
-await ask("add_local_member", group, other, "Other");
+await ask("add_local", other, "Other");
+await ask("profile_place", other, into, []);
+await ask("profile_open", group);
 const otherFile = fs.readFileSync(path.join(music, "Zed/Other/01.flac")).toString("base64");
 await page.evaluate(async (id, b) => {
   const file = new File([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))], "01.flac");

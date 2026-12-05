@@ -381,7 +381,7 @@ fn session_of_saved(dir: &nori_testdir::TempDir, saved: Vec<SavedServer>, open: 
     (s, songs)
 }
 
-/// A saved profile signed in to again, or a group's new member, reaches the open session in place
+/// A saved profile signed in to again, or a profile put into a group, reaches the open session in place
 /// where it is the profile open or one of its members: the music plays on, without a gap, and the
 /// account or member is as saved now. Any other profile leaves the session as it was.
 #[test]
@@ -408,8 +408,10 @@ fn a_profile_saved_is_taken_in_place_playing_on() {
         for (id, reaches) in saved {
             let list = |p: &nori_core::settings::StoredPrefs| nori_core::settings::ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() };
             let prefs = settings.current().unwrap();
-            let how = if *id == "c" { nori_core::settings::SignIn::Member { group: "g".into() } } else { nori_core::settings::SignIn::Edited };
-            let after = nori_core::settings::servers_signed_in(list(&prefs), SavedServer { password: "new".into(), ..server(id) }, how);
+            let after = nori_core::settings::servers_signed_in(list(&prefs), SavedServer { password: "new".into(), ..server(id) }, nori_core::settings::SignIn::Edited);
+            // A new profile, c, goes into group g.
+            let into = nori_core::settings::ProfilePlace::Group { group: "g".into(), before: None };
+            let after = if *id == "c" { nori_core::settings::servers_profile_placed(after, "c".into(), into, Vec::new()).unwrap() } else { after };
             settings.put(nori_core::settings::StoredPrefs { servers: after.servers, active_server_id: after.active_server_id, ..prefs });
             let before = (card.secs(), s.client.in_source(&Some((*id).into())).ok());
             assert_eq!(s.profile_saved(id), *reaches, "{open} open, {id} saved");

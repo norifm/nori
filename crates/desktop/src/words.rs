@@ -206,10 +206,6 @@ pub fn new_group() -> &'static str {
     tr("New group")
 }
 #[cfg(test)]
-pub fn add_member() -> &'static str {
-    tr("Add profile")
-}
-#[cfg(test)]
 pub fn scrobbling_hint() -> &'static str {
     tr("Plays go to each one that’s on, whatever this profile plays from")
 }

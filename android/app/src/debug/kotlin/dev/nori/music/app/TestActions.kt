@@ -113,12 +113,17 @@ object TestActions {
         if (verb == "lyrics") lastLyrics = null
         when (verb) {
             // "group <name>|<user>|<user>...": a new group called <name> of the saved profiles signed in as those
-            // users, in that order, as its sheet makes one, then in use.
+            // users, in that order, each moved into its folder, then in use.
             "group" -> {
                 val (name, users) = ref.split('|').let { it[0] to it.drop(1) }
-                val id = settings.newGroup(name)
-                users.forEach { user -> settings.groupUi(id)?.offered?.firstOrNull { it.user == user }?.let { settings.addMember(id, it) } }
-                settings.groupUi(id)?.group?.takeIf { it.id != settings.prefs.value.activeServerId }?.let(settings::switchServer)
+                val isGroup = { p: dev.nori.music.ffi.settings.SavedServer -> p.kind == dev.nori.music.ffi.settings.ServerKind.Group }
+                settings.newGroup(name)
+                val id = settings.prefs.value.servers.last { isGroup(it) && it.name == name }.id
+                users.forEach { user ->
+                    settings.prefs.value.servers.firstOrNull { !isGroup(it) && it.user == user }
+                        ?.let { nori.profilePlaced(it.id, dev.nori.music.ffi.settings.ProfilePlace.Group(id, null), emptyList()) }
+                }
+                settings.prefs.value.servers.firstOrNull { it.id == id && it.id != settings.prefs.value.activeServerId }?.let(settings::switchServer)
                 return@attempt
             }
             // "signin <url>|<user>|<password>|<name>: <value>": the bridge's login with that header in the profile's
