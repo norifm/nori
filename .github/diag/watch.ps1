@@ -63,7 +63,6 @@ for ($i = 1; $i -le 60; $i++) {
     59 { Shot "t295"; Stacks "stacks-end" }
   }
 }
-}
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 Copy-Item -Recurse "$env:LOCALAPPDATA\nori\logs" out/logs -ErrorAction SilentlyContinue
 Get-ChildItem -Recurse "$env:LOCALAPPDATA\nori" -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-File out/data-files.txt
