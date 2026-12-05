@@ -519,6 +519,24 @@ impl Mixer {
 
     /// Mixes `inc` into `out` in place.
     pub fn process<T: Sample>(&mut self, out: &mut [T], inc: &[T]) {
+        self.mix(out, inc, T::to_f64, T::from_f64);
+    }
+
+    /// [`Mixer::process`] over little-endian PCM bytes.
+    pub fn process_bytes(&mut self, out: &mut [u8], inc: &[u8], enc: Encoding) {
+        match enc {
+            Encoding::Pcm16 => self.process_le::<2>(out, inc, |b| i16::from_le_bytes(b).to_f64(), |v| i16::from_f64(v).to_le_bytes()),
+            Encoding::Float => self.process_le::<4>(out, inc, |b| f32::from_le_bytes(b).to_f64(), |v| f32::from_f64(v).to_le_bytes()),
+        }
+    }
+
+    fn process_le<const W: usize>(&mut self, out: &mut [u8], inc: &[u8], load: impl Fn([u8; W]) -> f64, store: impl Fn(f64) -> [u8; W]) {
+        self.mix(out.as_chunks_mut::<W>().0, inc.as_chunks::<W>().0, load, store);
+    }
+
+    /// Mixes samples `inc` into `out` in place, each read with `load` and written with `store`.
+    #[inline(always)]
+    fn mix<S: Copy>(&mut self, out: &mut [S], inc: &[S], load: impl Fn(S) -> f64, store: impl Fn(f64) -> S) {
         let ch = self.ch;
         let frames = (out.len() / ch).min(inc.len() / ch);
         if frames == 0 {
@@ -533,67 +551,8 @@ impl Mixer {
         if ch == 2 {
             let mut o = [[0.0f64; 2]; FADE_RUN as usize];
             let mut i = [[0.0f64; 2]; FADE_RUN as usize];
-            let (out_pairs, inc_pairs) = (&mut out.as_chunks_mut::<2>().0[..frames], &inc.as_chunks::<2>().0[..frames]);
-            let mut at = 0;
-            while at < frames {
-                if self.pos >= self.len {
-                    out_pairs[at..].copy_from_slice(&inc_pairs[at..]);
-                    self.pos += (frames - at) as u64;
-                    return;
-                }
-                if !(self.fades.start..self.fades.end).contains(&self.pos) {
-                    self.fades = self.fade_run(self.pos);
-                }
-                let n = ((self.fades.end - self.pos) as usize).min(frames - at);
-                for (k, (&fo, &fi)) in out_pairs[at..at + n].iter().zip(&inc_pairs[at..at + n]).enumerate() {
-                    o[k] = [fo[0].to_f64(), fo[1].to_f64()];
-                    i[k] = [fi[0].to_f64(), fi[1].to_f64()];
-                }
-                self.mix_stereo_run(&mut o[..n], &mut i[..n]);
-                for (fo, &v) in out_pairs[at..at + n].iter_mut().zip(&o[..n]) {
-                    *fo = [T::from_f64(v[0]), T::from_f64(v[1])];
-                }
-                at += n;
-            }
-            return;
-        }
-        let (mut o, mut i) = ([0f64; MAX_CHANNELS], [0f64; MAX_CHANNELS]);
-        for (fo, fi) in out.chunks_exact_mut(ch).zip(inc.chunks_exact(ch)) {
-            for c in 0..ch {
-                (o[c], i[c]) = (fo[c].to_f64(), fi[c].to_f64());
-            }
-            self.mix_frame(&mut o, &mut i);
-            for c in 0..ch {
-                fo[c] = T::from_f64(o[c]);
-            }
-        }
-    }
-
-    /// [`Mixer::process`] over little-endian PCM bytes.
-    pub fn process_bytes(&mut self, out: &mut [u8], inc: &[u8], enc: Encoding) {
-        match enc {
-            Encoding::Pcm16 => self.process_le::<2>(out, inc, |b| i16::from_le_bytes(b).to_f64(), |v| i16::from_f64(v).to_le_bytes()),
-            Encoding::Float => self.process_le::<4>(out, inc, |b| f32::from_le_bytes(b).to_f64(), |v| f32::from_f64(v).to_le_bytes()),
-        }
-    }
-
-    fn process_le<const W: usize>(&mut self, out: &mut [u8], inc: &[u8], load: impl Fn([u8; W]) -> f64, store: impl Fn(f64) -> [u8; W]) {
-        let (ch, fb) = (self.ch, self.ch * W);
-        let frames = (out.len() / fb).min(inc.len() / fb);
-        if frames == 0 {
-            return;
-        }
-        if self.pos >= self.len {
-            let n = frames * fb;
-            out[..n].copy_from_slice(&inc[..n]);
-            self.pos += frames as u64;
-            return;
-        }
-        if ch == 2 {
-            let mut o = [[0.0f64; 2]; FADE_RUN as usize];
-            let mut i = [[0.0f64; 2]; FADE_RUN as usize];
-            let out_s = &mut out.as_chunks_mut::<W>().0.as_chunks_mut::<2>().0[..frames];
-            let inc_s = &inc.as_chunks::<W>().0.as_chunks::<2>().0[..frames];
+            let out_s = &mut out.as_chunks_mut::<2>().0[..frames];
+            let inc_s = &inc.as_chunks::<2>().0[..frames];
             let mut at = 0;
             while at < frames {
                 if self.pos >= self.len {
@@ -618,14 +577,13 @@ impl Mixer {
             return;
         }
         let (mut o, mut i) = ([0f64; MAX_CHANNELS], [0f64; MAX_CHANNELS]);
-        let sample = |f: &[u8], c: usize| -> [u8; W] { f[c * W..c * W + W].try_into().unwrap() };
-        for (fo, fi) in out.chunks_exact_mut(fb).zip(inc.chunks_exact(fb)) {
+        for (fo, fi) in out.chunks_exact_mut(ch).zip(inc.chunks_exact(ch)) {
             for c in 0..ch {
-                (o[c], i[c]) = (load(sample(fo, c)), load(sample(fi, c)));
+                (o[c], i[c]) = (load(fo[c]), load(fi[c]));
             }
             self.mix_frame(&mut o, &mut i);
             for c in 0..ch {
-                fo[c * W..c * W + W].copy_from_slice(&store(o[c]));
+                fo[c] = store(o[c]);
             }
         }
     }

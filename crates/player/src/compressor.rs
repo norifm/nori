@@ -60,18 +60,9 @@ fn linear_to_db(x: f64) -> f64 {
     e * TWENTY_LOG10_2 + LOG_LUT_DB[idx] + TWENTY_OVER_LN10 * ln1p
 }
 
-/// Soft-knee gain reduction (dB, >= 0) for a level `over` dB past the threshold with knee width `w`.
-/// The slope is `1 - 1/ratio`.
+/// Soft-knee gain reduction (dB, >= 0) for a level `over` dB past the threshold, with the slope
+/// `1 - 1/ratio`, `half_knee` half the knee's width and `knee_scale = slope / (2 * width)`.
 /// Both sides are computed and one picked: music crosses the knee too often for a branch to guess.
-#[inline(always)]
-fn curve_db(over: f64, slope: f64, w: f64) -> f64 {
-    use core::hint::select_unpredictable as pick;
-    let knee = slope * (over + w / 2.0).powi(2) / (2.0 * w);
-    let above = pick(2.0 * over.abs() <= w && w > 0.0, knee, slope * over);
-    pick(2.0 * over <= -w, 0.0, above)
-}
-
-/// [`curve_db`] with precomputed `half_knee = w / 2` and `knee_scale = slope / (2 * w)`.
 #[inline(always)]
 fn curve_db_fast(over: f64, slope: f64, half_knee: f64, knee_scale: f64) -> f64 {
     use core::hint::select_unpredictable as pick;
@@ -172,11 +163,6 @@ impl CompressorSettings {
             knee_db: held(self.knee_db, KNEE_DB, d.knee_db),
         }
     }
-
-    /// Static gain reduction (dB) for a steady peak level `x_db`.
-    pub fn reduction_db(&self, x_db: f64) -> f64 {
-        curve_db(x_db - self.threshold_db, 1.0 - 1.0 / self.ratio, self.knee_db)
-    }
 }
 
 /// Frames the compressor's gain is interpolated over.
@@ -192,9 +178,7 @@ pub struct Compressor {
     half_knee: f64,
     knee_scale: f64,
     attack: f64,
-    one_minus_attack: f64,
     release: f64,
-    one_minus_release: f64,
     makeup: f64,
     /// Detector stages, dB of reduction.
     y1: f64,
@@ -212,9 +196,7 @@ impl Compressor {
             half_knee: 0.0,
             knee_scale: 0.0,
             attack: 0.0,
-            one_minus_attack: 1.0,
             release: 0.0,
-            one_minus_release: 1.0,
             makeup: 1.0,
             y1: 0.0,
             y: 0.0,
@@ -234,9 +216,7 @@ impl Compressor {
         self.half_knee = s.knee_db * 0.5;
         self.knee_scale = if s.knee_db > 0.0 { self.slope / (2.0 * s.knee_db) } else { 0.0 };
         self.attack = coeff(s.attack_ms);
-        self.one_minus_attack = 1.0 - self.attack;
         self.release = coeff(s.release_ms);
-        self.one_minus_release = 1.0 - self.release;
         self.makeup = 10f64.powf(s.makeup_db / 20.0);
     }
 
@@ -254,7 +234,7 @@ impl Compressor {
     #[inline(always)]
     fn detect_run(&mut self, peaks: &[f64; GAIN_RUN], n: usize, max_peak: f64) -> f64 {
         let (mut y1, mut y, mut meter_db) = (self.y1, self.y, self.meter_db);
-        let (attack, one_minus_attack, release, one_minus_release) = (self.attack, self.one_minus_attack, self.release, self.one_minus_release);
+        let (attack, one_minus_attack, release, one_minus_release) = (self.attack, 1.0 - self.attack, self.release, 1.0 - self.release);
         if max_peak <= self.quiet {
             if y != 0.0 || y1 != 0.0 {
                 for _ in 0..n {
@@ -331,26 +311,15 @@ impl Compressor {
             return;
         }
         let mut from = self.gain();
-        let (quiet, threshold_db, slope, half_knee, knee_scale) = (self.quiet, self.s.threshold_db, self.slope, self.half_knee, self.knee_scale);
-        let (attack, one_minus_attack, release, one_minus_release) = (self.attack, self.one_minus_attack, self.release, self.one_minus_release);
-        let (mut y1, mut y, mut meter_db) = (self.y1, self.y, self.meter_db);
         for chunk in pairs.chunks_mut(GAIN_RUN) {
             let n = chunk.len();
-            for &[l, r] in chunk.iter() {
-                let peak = l.abs().max(r.abs());
-                let c = if peak > quiet {
-                    curve_db_fast(linear_to_db(peak) - threshold_db, slope, half_knee, knee_scale)
-                } else {
-                    0.0
-                };
-                y1 = c.max(release * y1 + one_minus_release * c);
-                y = attack * y + one_minus_attack * y1;
-                if y < 1e-9 {
-                    y = 0.0;
-                }
-                meter_db = meter_db.max(y);
+            let mut peaks = [0f64; GAIN_RUN];
+            let mut max_peak = 0f64;
+            for (p, &[l, r]) in peaks.iter_mut().zip(chunk.iter()) {
+                *p = l.abs().max(r.abs());
+                max_peak = max_peak.max(*p);
             }
-            let to = if y == 0.0 { self.makeup } else { self.makeup * 10f64.powf(-y / 20.0) };
+            let to = self.detect_run(&peaks, n, max_peak);
             if from == to {
                 if to != 1.0 {
                     for p in chunk.iter_mut() {
@@ -368,7 +337,6 @@ impl Compressor {
             }
             from = to;
         }
-        (self.y1, self.y, self.meter_db) = (y1, y, meter_db);
     }
 
     pub fn reset(&mut self) {
@@ -381,6 +349,16 @@ mod tests {
     use super::*;
 
     const RATE: f64 = 48_000.0;
+
+    impl CompressorSettings {
+        /// Static gain reduction (dB) for a steady peak level `x_db`, the curve written out.
+        fn reduction_db(&self, x_db: f64) -> f64 {
+            let (over, slope, w) = (x_db - self.threshold_db, 1.0 - 1.0 / self.ratio, self.knee_db);
+            let knee = slope * (over + w / 2.0).powi(2) / (2.0 * w);
+            let above = if 2.0 * over.abs() <= w && w > 0.0 { knee } else { slope * over };
+            if 2.0 * over <= -w { 0.0 } else { above }
+        }
+    }
 
     fn hard(threshold_db: f64, ratio: f64) -> CompressorSettings {
         CompressorSettings { threshold_db, ratio, attack_ms: 5.0, release_ms: 100.0, makeup_db: 0.0, knee_db: 0.0 }

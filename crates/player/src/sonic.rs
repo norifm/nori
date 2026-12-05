@@ -62,6 +62,28 @@ fn frames<T>(out: &mut [T], from: usize, count: usize, ch: usize) -> std::slice:
     out[from * ch..(from + count) * ch].chunks_exact_mut(ch)
 }
 
+/// Walks `rate` over `steps` input frames: `emit(pos, of, ratio)` makes output frame `of` from input
+/// frames `pos` and `pos + 1`, weighing `pos` by `ratio` of `new_rate`.
+#[inline(always)]
+fn walk_rate(steps: usize, rate: &mut RateCursor, out_frames: &mut usize, mut emit: impl FnMut(usize, usize, i64)) {
+    let (old_rate, new_rate) = (rate.old_rate, rate.new_rate);
+    let (mut old_pos, mut new_pos, mut of) = (rate.old_pos, rate.new_pos, *out_frames);
+    for pos in 0..steps {
+        let right_pos = (old_pos + 1) * new_rate;
+        while right_pos > new_pos * old_rate {
+            emit(pos, of, right_pos - new_pos * old_rate);
+            new_pos += 1;
+            of += 1;
+        }
+        old_pos += 1;
+        if old_pos == old_rate {
+            old_pos = 0;
+            new_pos = 0;
+        }
+    }
+    (rate.old_pos, rate.new_pos, *out_frames) = (old_pos, new_pos, of);
+}
+
 /// The `period` samples from `p` and the `period` after them.
 fn periods<T>(samples: &[T], p: usize, period: usize) -> (&[T], &[T]) {
     samples[p..p + 2 * period].split_at(period)
@@ -74,18 +96,6 @@ impl Sample for i16 {
         }
         let n = frame_count as i64;
         let div = FastDiv::new(n);
-        if ch == 2 {
-            let out_p = out[out_pos * 2..(out_pos + frame_count) * 2].as_chunks_mut::<2>().0;
-            let down_p = input[down * 2..].as_chunks::<2>().0;
-            let up_p = input[up * 2..].as_chunks::<2>().0;
-            for (t, ((o, &d), &u)) in out_p.iter_mut().zip(down_p).zip(up_p).enumerate() {
-                let t = t as i64;
-                let w = n - t;
-                o[0] = div.div(d[0] as i64 * w + u[0] as i64 * t) as i16;
-                o[1] = div.div(d[1] as i64 * w + u[1] as i64 * t) as i16;
-            }
-            return;
-        }
         for (t, ((o, d), u)) in frames(out, out_pos, frame_count, ch).zip(input[down * ch..].chunks_exact(ch)).zip(input[up * ch..].chunks_exact(ch)).enumerate() {
             let t = t as i64;
             let w = n - t;
@@ -96,52 +106,22 @@ impl Sample for i16 {
     }
 
     fn interpolate_frames(pitch_buf: &[i16], steps: usize, ch: usize, out: &mut [i16], out_frames: &mut usize, rate: &mut RateCursor) {
-        let (old_rate, new_rate) = (rate.old_rate, rate.new_rate);
-        let div = FastDiv::new(new_rate);
-        let width = new_rate;
-        let (mut old_pos, mut new_pos, mut of) = (rate.old_pos, rate.new_pos, *out_frames);
+        let width = rate.new_rate;
+        let div = FastDiv::new(width);
         if ch == 2 {
-            let src = pitch_buf.as_chunks::<2>().0;
-            let dst = out.as_chunks_mut::<2>().0;
-            for pos in 0..steps {
-                let [l0, r0] = [src[pos][0] as i64, src[pos][1] as i64];
-                let [l1, r1] = [src[pos + 1][0] as i64, src[pos + 1][1] as i64];
-                let right_pos = (old_pos + 1) * new_rate;
-                while right_pos > new_pos * old_rate {
-                    let ratio = right_pos - new_pos * old_rate;
-                    let w_r = width - ratio;
-                    dst[of] = [div.div(ratio * l0 + w_r * l1) as i16, div.div(ratio * r0 + w_r * r1) as i16];
-                    new_pos += 1;
-                    of += 1;
-                }
-                old_pos += 1;
-                if old_pos == old_rate {
-                    old_pos = 0;
-                    new_pos = 0;
-                }
-            }
+            let (src, dst) = (pitch_buf.as_chunks::<2>().0, out.as_chunks_mut::<2>().0);
+            walk_rate(steps, rate, out_frames, |pos, of, ratio| {
+                let ([l0, r0], [l1, r1], w_r) = (src[pos], src[pos + 1], width - ratio);
+                dst[of] = [div.div(ratio * l0 as i64 + w_r * l1 as i64) as i16, div.div(ratio * r0 as i64 + w_r * r1 as i64) as i16];
+            });
         } else {
-            for pos in 0..steps {
-                let base = pos * ch;
-                let right_pos = (old_pos + 1) * new_rate;
-                while right_pos > new_pos * old_rate {
-                    let ratio = right_pos - new_pos * old_rate;
-                    let w_r = width - ratio;
-                    let ob = of * ch;
-                    for i in 0..ch {
-                        out[ob + i] = div.div(ratio * pitch_buf[base + i] as i64 + w_r * pitch_buf[base + ch + i] as i64) as i16;
-                    }
-                    new_pos += 1;
-                    of += 1;
+            walk_rate(steps, rate, out_frames, |pos, of, ratio| {
+                let (base, ob, w_r) = (pos * ch, of * ch, width - ratio);
+                for i in 0..ch {
+                    out[ob + i] = div.div(ratio * pitch_buf[base + i] as i64 + w_r * pitch_buf[base + ch + i] as i64) as i16;
                 }
-                old_pos += 1;
-                if old_pos == old_rate {
-                    old_pos = 0;
-                    new_pos = 0;
-                }
-            }
+            });
         }
-        (rate.old_pos, rate.new_pos, *out_frames) = (old_pos, new_pos, of);
     }
 
     fn find_period(samples: &[i16], pos_frames: usize, ch: usize, min_period: i32, max_period: i32) -> (i32, f64, f64) {
@@ -204,53 +184,24 @@ impl Sample for f32 {
     }
 
     fn interpolate_frames(pitch_buf: &[f32], steps: usize, ch: usize, out: &mut [f32], out_frames: &mut usize, rate: &mut RateCursor) {
-        let (old_rate, new_rate) = (rate.old_rate, rate.new_rate);
+        let new_rate = rate.new_rate;
         let width_f = new_rate as f32;
-        let (mut old_pos, mut new_pos, mut of) = (rate.old_pos, rate.new_pos, *out_frames);
         if ch == 2 {
-            let src = pitch_buf.as_chunks::<2>().0;
-            let dst = out.as_chunks_mut::<2>().0;
-            for pos in 0..steps {
-                let [l0, r0] = src[pos];
-                let [l1, r1] = src[pos + 1];
-                let right_pos = (old_pos + 1) * new_rate;
-                while right_pos > new_pos * old_rate {
-                    let ratio = right_pos - new_pos * old_rate;
-                    let rf = ratio as f32;
-                    let wf = (new_rate - ratio) as f32;
-                    dst[of] = [(rf * l0 + wf * l1) / width_f, (rf * r0 + wf * r1) / width_f];
-                    new_pos += 1;
-                    of += 1;
-                }
-                old_pos += 1;
-                if old_pos == old_rate {
-                    old_pos = 0;
-                    new_pos = 0;
-                }
-            }
+            let (src, dst) = (pitch_buf.as_chunks::<2>().0, out.as_chunks_mut::<2>().0);
+            walk_rate(steps, rate, out_frames, |pos, of, ratio| {
+                let ([l0, r0], [l1, r1]) = (src[pos], src[pos + 1]);
+                let (rf, wf) = (ratio as f32, (new_rate - ratio) as f32);
+                dst[of] = [(rf * l0 + wf * l1) / width_f, (rf * r0 + wf * r1) / width_f];
+            });
         } else {
-            for pos in 0..steps {
-                let base = pos * ch;
-                let right_pos = (old_pos + 1) * new_rate;
-                while right_pos > new_pos * old_rate {
-                    let ratio = right_pos - new_pos * old_rate;
-                    let rf = ratio as f32;
-                    let wf = (new_rate - ratio) as f32;
-                    let ob = of * ch;
-                    for i in 0..ch {
-                        out[ob + i] = (rf * pitch_buf[base + i] + wf * pitch_buf[base + ch + i]) / width_f;
-                    }
-                    new_pos += 1;
-                    of += 1;
+            walk_rate(steps, rate, out_frames, |pos, of, ratio| {
+                let (base, ob) = (pos * ch, of * ch);
+                let (rf, wf) = (ratio as f32, (new_rate - ratio) as f32);
+                for i in 0..ch {
+                    out[ob + i] = (rf * pitch_buf[base + i] + wf * pitch_buf[base + ch + i]) / width_f;
                 }
-                old_pos += 1;
-                if old_pos == old_rate {
-                    old_pos = 0;
-                    new_pos = 0;
-                }
-            }
+            });
         }
-        (rate.old_pos, rate.new_pos, *out_frames) = (old_pos, new_pos, of);
     }
 
     fn find_period(samples: &[f32], pos_frames: usize, ch: usize, min_period: i32, max_period: i32) -> (i32, f64, f64) {
