@@ -171,10 +171,10 @@ const alike = await until(async () => {
   await window.ask("search_typed", "far song one");
   const v = JSON.parse(await window.ask("search_ask", "far song one"));
   const far = v?.songs?.filter((s) => s.title === "Far Song One") ?? [];
-  return far.length === 2 && far.map((s) => ({ source: s.source, marked: !!s.sourceMarked }));
+  return far.length === 2 && far.map((s) => ({ source: s.source }));
 }, 60000).then((h) => h.jsonValue()).catch(() => []);
 report.lookalike = alike;
-expect(alike.length === 2 && alike.every((s) => s.marked) && alike[0].source !== alike[1].source, "two members' look-alike songs each name their member");
+expect(alike.length === 2 && alike.every((s) => s.source) && alike[0].source !== alike[1].source, "two members' look-alike songs each name their member");
 await page.evaluate(() => (location.hash = "#/search/far%20song%20one"));
 await until(() => window.nori.page === "search");
 // All's view: one of them may be the top result, the other in the songs beside it.

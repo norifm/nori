@@ -473,6 +473,9 @@ class Nori private constructor(private val context: Context) {
     /** A profile renamed; blank, it is called after its provider again. */
     fun renameProfile(profile: SavedServer, name: String) = setProfileLook(profile.copy(name = name.trim()))
 
+    /** Group [profile] with its items showing the member each comes from, or not. */
+    fun showSources(profile: SavedServer, on: Boolean) = setProfileLook(dev.nori.music.ffi.settings.profileSourcesShown(profile, on))
+
     /** [profile] saved with its scrobbling accounts changed. */
     fun setScrobblers(profile: SavedServer) = setProfileLook(profile)
 

@@ -122,8 +122,6 @@ export struct Card {
     seconds: int,
     // A playlist of nori's own, kept on this device, its songs from any source.
     mixed: bool,
-    // Shown with its source's mark (the core's `source_marked`).
-    marked: bool,
     // On a shelf's newer answer: how many places it moved (it slides there from the old one), or that it
     // is new (it fades in).
     shift: int,
@@ -288,8 +286,6 @@ export struct SongRow {
     album-id: string,
     // The source it comes from; empty for the profile's own.
     source: string,
-    // Shown with its source's mark (the core's `source_marked`).
-    marked: bool,
     time: string,
     art: string,
     // The list index a click plays or jumps to.
@@ -1748,13 +1744,14 @@ component PluginTile inherits Rectangle {
 // The marks of the profile's sources (app.rs answers): a source's by its id, "" the profile's own, as its
 // circle in the profile lists shows it.
 export global SourceMarks {
+    // Covers show the mark of the source each item comes from (the core's `source_marks_shown`).
+    in property <bool> shown;
     pure callback mark(string) -> Mark;
 }
 
 component Art inherits Rectangle {
     in property <image> source;
-    // Shown with its source's mark (the core's `source_marked`), of `mark-source` ("" the profile's own).
-    in property <bool> marked;
+    // The source whose mark it shows where marks show ("" the profile's own, which shows none).
     in property <string> mark-source;
     border-radius: 12px;
     background: Theme.fill;
@@ -1785,7 +1782,7 @@ component Art inherits Rectangle {
     }
     // The source's mark in the bottom corner, on a plate of the page's paper centred on the corner's arc, so
     // its edge follows the corner; on a round cover, inside its edge.
-    if root.marked: Rectangle {
+    if SourceMarks.shown && root.mark-source != "": Rectangle {
         property <bool> round: root.border-radius * 2 >= root.width;
         property <length> plate: self.round ? 24px : max(root.border-radius * 2, 16px);
         property <length> centre: self.round ? root.width / 2 + (root.width / 2 - self.plate / 2) * 0.7071 : root.width - root.border-radius;
@@ -2377,7 +2374,6 @@ component CardView inherits Moving {
         width: root.cover;
         height: root.cover;
         source: root.picture;
-        marked: root.card.marked;
         mark-source: root.card.source;
         border-radius: root.round ? self.width / 2 : root.tile ? 4px : 12px;
         Rectangle {
@@ -3563,7 +3559,6 @@ component SongLine inherits Rectangle {
             height: 44px;
             border-radius: 5px;
             source: root.picture;
-            marked: root.song.marked;
             mark-source: root.song.source;
         }
         if !root.thumb: Rectangle {
@@ -5438,7 +5433,6 @@ component QueueView inherits Rectangle {
                                 height: 100%;
                                 border-radius: 8px;
                                 source: qrow.on-screen ? root.art(s.art, 0, root.covers-rev) : root.art("", 0, 0);
-                                marked: s.marked;
                                 mark-source: s.source;
                             }
                             // The song playing: its cover darkened under the playing glyph.
@@ -6136,14 +6130,15 @@ component ProfileCircle inherits Rectangle {
         border-radius: root.width / 2;
         background: ta.has-hover ? Theme.hover : transparent;
     }
+    public function open-picker() {
+        root.picker = ProfileIcons.picker(root.profile);
+        root.hovered = -1;
+        pop.show();
+    }
     ta := TouchArea {
         enabled: root.pickable;
         mouse-cursor: pointer;
-        clicked => {
-            root.picker = ProfileIcons.picker(root.profile);
-            root.hovered = -1;
-            pop.show();
-        }
+        clicked => { root.open-picker(); }
     }
     pop := PopupWindow {
         x: 0;
@@ -9811,6 +9806,9 @@ export component AppWindow inherits Window {
     in property <bool> login-adding;
     // The form is a saved profile's Edit page, and the rows under it: its account and where its plays go.
     in property <bool> login-editing;
+    // The profile the Edit page is open on, and its circle.
+    in property <string> login-profile;
+    in property <Mark> login-mark;
     in property <[SettingRow]> profile-rows;
     in property <FirstRunWords> first-run-words;
     // The first run's welcome (the core's `WelcomeFlow`): the sources to pick from, whether Continue goes on
@@ -10166,6 +10164,29 @@ export component AppWindow inherits Window {
                         form-column := VerticalLayout {
                             width: 360px;
                             spacing: 12px;
+                            // A saved profile's circle atop its page; it or Edit picture picks what it shows.
+                            if root.login-editing: VerticalLayout {
+                                alignment: center;
+                                spacing: 4px;
+                                padding-bottom: 4px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    head := ProfileCircle {
+                                        width: 88px;
+                                        height: 88px;
+                                        profile: root.login-profile;
+                                        mark: root.login-mark;
+                                        pickable: true;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    TextButton {
+                                        text: L10n.t("Edit picture");
+                                        clicked => { head.open-picker(); }
+                                    }
+                                }
+                            }
                             Text {
                                 text: root.login-form.name;
                                 color: Theme.text;

@@ -170,6 +170,8 @@ char *nori_ios_profile_slot(const char *data_dir, const char *id, const char *fo
 int32_t nori_ios_place_profile(const char *data_dir, const char *id, const char *group, const char *before, const char *agreed);
 /// Saved profile `id` as the login JSON has it, for its Edit, as JSON to free; NULL for one not saved.
 char *nori_ios_profile_form(const char *data_dir, const char *id);
+/// Group `id`'s items show the member each comes from (`on`), or not.
+void nori_ios_sources_shown(const char *data_dir, const char *id, bool on);
 /// Renames saved server `id`; blank, it is called after its provider again.
 void nori_ios_rename_server(const char *data_dir, const char *id, const char *name);
 /// Server `id`'s scrobbling accounts as JSON to free: [{id, kind, user, host, on}], `kind` "listenbrainz",

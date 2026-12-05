@@ -24,7 +24,7 @@ impl Core {
     pub fn mixed_playlist(&self, id: String) -> Result<Option<PlaylistDetail>> {
         let c = self.db.lock();
         let Some(name) = c.prepare_cached("SELECT name FROM mixed_playlists WHERE server=sid() AND id=?1")?.query_row([&id], |r| r.get::<_, String>(0)).optional()? else { return Ok(None) };
-        let songs = nori_library::merged::marked(songs_of(&c, &id)?);
+        let songs = songs_of(&c, &id)?;
         let playlist = Playlist {
             id,
             name,

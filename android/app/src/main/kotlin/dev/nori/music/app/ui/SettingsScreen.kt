@@ -742,8 +742,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                                 }
                                 if (options) MoreButton(listOf(
                                     say.rename to { renaming = true },
-                                    // A group has no form: its members are the rows under it.
-                                    (say.edit to { editing = profile.also(vm::openLogin) }).takeIf { row.folded == null },
+                                    say.edit to { editing = profile.also(vm::openLogin) },
                                     (say.moveToGroup to { moving = true }).takeIf { moves },
                                     say.remove to { removing = true },
                                 ).filterNotNull())

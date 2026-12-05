@@ -246,7 +246,7 @@
           ui.profilesRev++;
         },
       },
-      ...(isGroup(p) ? [] : [{ label: W.edit, run: () => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(p.id)}`) }]),
+      { label: W.edit, run: () => (location.hash = `${href("settings", "Servers")}/${encodeURIComponent(p.id)}`) },
       ...(p.moves ? [{ label: W.moveToGroup, run: () => openPlaces(p) }] : []),
       { label: W.remove, run: () => remove(p) },
     ]);
@@ -274,7 +274,7 @@
 {#if name === "Plugins" && (route.sub || !ui.wide)}
   <Plugins />
 {:else if name === "Servers" && route.sub}
-  <ProfileEdit id={route.sub} />
+  <ProfileEdit id={route.sub} pick={(p) => (picking = p)} />
 {:else if name === "About" && route.sub}
   <Licences />
 {:else if ui.wide}

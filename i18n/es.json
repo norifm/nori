@@ -1801,7 +1801,6 @@
     "Shuffle the queue on or off": "Activar o desactivar el modo aleatorio de la cola",
     "Sideways": "Horizontal",
     "Sign In": "Iniciar sesión",
-    "Sign In with a Code": "Iniciar sesión con un código",
     "Sign in": "Iniciar sesión",
     "Sign in again": "Volver a iniciar sesión",
     "Sign in again to download.": "Vuelve a iniciar sesión para descargar.",
@@ -2691,6 +2690,9 @@
     "−%1$s dB": "−%1$s dB",
     "⏎ add · d no": "⏎ añadir · d no",
     "⏎ listen": "⏎ escuchar",
-    "⏎ stop": "⏎ detener"
+    "⏎ stop": "⏎ detener",
+    "Edit picture": "Editar imagen",
+    "Show sources": "Mostrar fuentes",
+    "Hide sources": "Ocultar fuentes"
   }
 }

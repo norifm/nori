@@ -415,6 +415,8 @@ export const W = localized({
   /** The profile's own server, first among where its plays go. */
   scrobblerServer: "OpenSubsonic",
   scrobblerBuiltIn: "Built in",
+  showSources: "Show sources",
+  editPicture: "Edit picture",
   advanced: "Advanced",
   addScrobblerTitle: "Add a scrobbler",
   /** What an account costs, where it does. */

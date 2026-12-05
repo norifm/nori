@@ -29,6 +29,8 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         let drops: [String: String]
         /// The group it is under; empty for none.
         let parent: String
+        /// A group whose items show no member's mark.
+        let hidesSources: Bool
         var group: Bool { kind == "group" }
     }
 
@@ -77,7 +79,8 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
                       letter: $0["letter"] as? String ?? "",
                       picture: $0["picture"] as? String, own: $0["own"] as? Bool ?? false,
                       drops: $0["drops"] as? [String: String] ?? [:],
-                      parent: $0["group"] as? String ?? "")
+                      parent: $0["group"] as? String ?? "",
+                      hidesSources: $0["hidesSources"] as? Bool ?? false)
             }
             DispatchQueue.main.async {
                 self.all = saved
@@ -280,7 +283,17 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         }
         rename.backgroundColor = Theme.secondary
         var all = [forget, rename]
-        if !s.group {
+        if s.group {
+            let sources = UIContextualAction(style: .normal, title: s.hidesSources ? Say.showSources : Say.hideSources) { [weak self] _, _, done in
+                done(true)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    dataDirectory().path.withCString { d in s.id.withCString { nori_ios_sources_shown(d, $0, s.hidesSources) } }
+                    DispatchQueue.main.async { self?.load() }
+                }
+            }
+            sources.backgroundColor = Theme.secondary
+            all.append(sources)
+        } else {
             let scrobbling = UIContextualAction(style: .normal, title: Say.scrobbling) { [weak self] _, _, done in
                 done(true)
                 self?.scrobbling(s)

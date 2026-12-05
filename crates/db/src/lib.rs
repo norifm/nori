@@ -991,7 +991,7 @@ mod tests {
     }
 
     fn full_artist() -> Artist {
-        Artist { id: "ar1".into(), name: "Massive Attack".into(), cover_art: Some("c".into()), artist_image_url: Some("u".into()), album_count: Some(5), starred: true, is_external: false, source: None, source_marked: false }
+        Artist { id: "ar1".into(), name: "Massive Attack".into(), cover_art: Some("c".into()), artist_image_url: Some("u".into()), album_count: Some(5), starred: true, is_external: false, source: None }
     }
 
     #[test]

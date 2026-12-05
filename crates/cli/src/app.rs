@@ -225,6 +225,8 @@ pub enum Cmd {
     RemoveProfile(String),
     /// Saved profile or group `0`'s mark shows icon `1`.
     ProfileIcon(String, nori_core::settings::ProfileIcon),
+    /// Group `0`'s items showing the member each comes from, or not.
+    SourcesShown(String, bool),
     /// Saved profile `0`'s mark shows the picture in the file at `1`, made square and kept.
     ProfilePicture(String, String),
     /// Saved profile `id` moved into a group or out of every group; `emptied`: the group its move empties,
@@ -1564,6 +1566,8 @@ pub enum Target {
     ProfileName(String),
     /// A line of saved profile `0`'s scrobbling accounts ([`crate::settings_view::SettingsView::scrobbling_menu`]).
     Scrobbling(String),
+    /// Whether group `0`'s items show the member each comes from: `on` or `off`.
+    Sources(String),
     /// Saved profile or group `0`'s icon, by its place in `ProfileIcon::ALL` then its picture
     /// ([`crate::settings_view::icon_picker`]).
     ProfileIcon(String),
@@ -1634,6 +1638,7 @@ impl Target {
                 let icon = ProfileIcon::ALL.into_iter().chain([ProfileIcon::Picture]).nth(value.parse().ok()?)?;
                 Some(Cmd::ProfileIcon(id, icon))
             }
+            Target::Sources(id) => Some(Cmd::SourcesShown(id, value == "on")),
             Target::PictureFile(id) => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(|path| Cmd::ProfilePicture(id, path)),
             Target::ProfilePlace(_) => None,
             Target::Scrobbling(profile) => {
@@ -4319,7 +4324,7 @@ impl App {
                     self.jam_with(item);
                 }
             },
-            Action::Menu if self.on_settings() => match self.settings.plugin_menu().or_else(|| self.settings.scrobbling_menu()) {
+            Action::Menu if self.on_settings() => match self.settings.plugin_menu().or_else(|| self.settings.scrobbling_menu()).or_else(|| self.settings.group_menu()) {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },

@@ -702,7 +702,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 let moves = !nori_core::providers::profile_places(p.servers.clone(), sv.id.clone()).is_empty();
                 [
                     Some((tr("Rename").to_string(), format!("rename:{}", sv.id))),
-                    (!sv.is_group()).then(|| (tr("Edit").to_string(), format!("edit:{}", sv.id))),
+                    Some((tr("Edit").to_string(), format!("edit:{}", sv.id))),
                     moves.then(|| (tr("Move to group").to_string(), format!("move:{}", sv.id))),
                     Some((tr("Remove").to_string(), format!("remove:{}", sv.id))),
                 ]
@@ -758,6 +758,8 @@ pub enum ProfilePart {
     Scrobbler(String),
     RemoveScrobbler(String),
     AddScrobbler,
+    /// A group's items showing the member each comes from, switched.
+    ShowSources,
 }
 
 impl ProfilePart {
@@ -772,6 +774,7 @@ impl ProfilePart {
             "profile-account" => Some(ProfilePart::Account),
             "scrobble-server" => Some(ProfilePart::ServerScrobbles),
             "scrobbler-add" => Some(ProfilePart::AddScrobbler),
+            "show-sources" => Some(ProfilePart::ShowSources),
             _ => None,
         }
     }
@@ -783,6 +786,7 @@ impl ProfilePart {
             ProfilePart::Scrobbler(id) => format!("scrobbler:{id}"),
             ProfilePart::RemoveScrobbler(id) => format!("scrobbler-remove:{id}"),
             ProfilePart::AddScrobbler => "scrobbler-add".into(),
+            ProfilePart::ShowSources => "show-sources".into(),
         }
     }
 }
@@ -791,6 +795,11 @@ impl ProfilePart {
 /// in to one, then where its plays go: its own server first where it takes them (`itself`, the core's
 /// rules), each scrobbling account with its switch and a menu removing it, then adding one.
 pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, itself: bool, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
+    // A group's members sign in and scrobble on their own.
+    if sv.is_group() {
+        let sources = Row { kind: TOGGLE, name: ProfilePart::ShowSources.name(), title: tr("Show sources").into(), on: !sv.hides_sources, enabled: true, ..Default::default() };
+        return model(vec![(String::new(), vec![sources])], p, f, today);
+    }
     let mut groups = Vec::new();
     if kinds.providers().into_iter().any(|i| i.kind == sv.kind && !i.sign_in.is_empty()) {
         let signed = !sv.user.is_empty();
@@ -2313,16 +2322,16 @@ mod tests {
                 .map(|r| (r.name, r.title, r.detail, r.fold, r.rank, r.options.into_iter().map(|(_, v)| v).collect::<Vec<_>>()))
                 .collect::<Vec<_>>()
         };
-        let menu = |id: &str, edits: bool, moves: bool| [Some(format!("rename:{id}")), edits.then(|| format!("edit:{id}")), moves.then(|| format!("move:{id}")), Some(format!("remove:{id}"))].into_iter().flatten().collect::<Vec<_>>();
+        let menu = |id: &str, moves: bool| [Some(format!("rename:{id}")), Some(format!("edit:{id}")), moves.then(|| format!("move:{id}")), Some(format!("remove:{id}"))].into_iter().flatten().collect::<Vec<_>>();
         let row = |id: &str, title: &str, detail: &str, fold, rank, options| (id.to_string(), title.to_string(), detail.to_string(), fold, rank, options);
         let button = |name: &str, title: &str| row(name, title, "", Fold::Loose, 0, vec![]);
         assert_eq!(
             listed(&[]),
             [
-                row("home", "home", "", Fold::Open, 0, menu("home", false, false)),
-                row("a", "a", "API key", Fold::Member, 1, menu("a", true, true)),
-                row("l", "Local files", "On this computer", Fold::Member, 2, menu("l", true, true)),
-                row("c", "c", "API key", Fold::Loose, 3, menu("c", true, true)),
+                row("home", "home", "", Fold::Open, 0, menu("home", false)),
+                row("a", "a", "API key", Fold::Member, 1, menu("a", true)),
+                row("l", "Local files", "On this computer", Fold::Member, 2, menu("l", true)),
+                row("c", "c", "API key", Fold::Loose, 3, menu("c", true)),
                 button(ADD_SERVER, "Add profile"),
                 button(NEW_GROUP, "New group"),
             ]

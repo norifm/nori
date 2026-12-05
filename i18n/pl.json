@@ -1875,7 +1875,6 @@
     "Shuffle the queue on or off": "Włącz lub wyłącz losowanie kolejki",
     "Sideways": "Poziomo",
     "Sign In": "Zaloguj się",
-    "Sign In with a Code": "Zaloguj się kodem",
     "Sign in": "Zaloguj się",
     "Sign in again": "Zaloguj się ponownie",
     "Sign in again to download.": "Zaloguj się ponownie, aby pobrać.",
@@ -2765,6 +2764,9 @@
     "−%1$s dB": "−%1$s dB",
     "⏎ add · d no": "⏎ dodaj · d nie",
     "⏎ listen": "⏎ słuchaj",
-    "⏎ stop": "⏎ zatrzymaj"
+    "⏎ stop": "⏎ zatrzymaj",
+    "Edit picture": "Edytuj obraz",
+    "Show sources": "Pokaż źródła",
+    "Hide sources": "Ukryj źródła"
   }
 }

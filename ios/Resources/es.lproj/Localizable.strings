@@ -217,6 +217,7 @@
 "Headphone sound" = "Sonido de los auriculares";
 "Hide advanced" = "Ocultar avanzado";
 "Hide profiles" = "Ocultar perfiles";
+"Hide sources" = "Ocultar fuentes";
 "High pass" = "Paso alto";
 "High shelf" = "Filtro de estante alto";
 "High shelf (slope)" = "Filtro de estante alto (pendiente)";
@@ -437,6 +438,7 @@
 "Shared playlists" = "Listas compartidas";
 "Shared secret" = "Secreto compartido";
 "Show profiles" = "Mostrar perfiles";
+"Show sources" = "Mostrar fuentes";
 "Show translations" = "Mostrar traducciones";
 "Shuffle" = "Aleatorio";
 "Sign in again to download." = "Vuelve a iniciar sesión para descargar.";

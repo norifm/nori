@@ -185,7 +185,8 @@ pub enum Row {
     /// a folder; K J move it a row up or down, e renames it from `name`, i picks among its `icons` and d
     /// removes it, where it may be changed (a jam guest's profiles stay as they are). `name`, `icons` and
     /// `scrobbling` are set when it may.
-    Server { id: String, label: String, detail: String, active: bool, fold: Fold, name: Option<String>, icons: Option<Icons>, scrobbling: Option<Scrobbling> },
+    /// `sources`: a group's items showing the member each comes from, set where it may change.
+    Server { id: String, label: String, detail: String, active: bool, fold: Fold, name: Option<String>, icons: Option<Icons>, scrobbling: Option<Scrobbling>, sources: Option<bool> },
     Button { title: String, action: Act },
     /// A lyrics service in the ranked list, or a Home row shown: enter switches it (`name`), ← → move it (the
     /// setting `moves`), `key` adds or changes a service's key. `asks_key`: switching it on asks for its key.
@@ -752,6 +753,13 @@ impl SettingsView {
         options.extend(accounts.iter().map(|a| (tr("Remove {name}").replace("{name}", &(text::scrobbler_name(a)).to_string()), format!("remove:{}", a.id))));
         options.push((tr("Add scrobbler").to_string(), "add".to_string()));
         Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Scrobbling(id.clone()) })
+    }
+
+    /// The selected group's menu: whether its items show the member each comes from, picking it switching it.
+    pub fn group_menu(&self) -> Option<Overlay> {
+        let Some(Row::Server { id, label, sources: Some(on), .. }) = self.selected() else { return None };
+        let options = vec![(text::sources_line(*on), if *on { "off" } else { "on" }.to_string())];
+        Some(Overlay::Picker { title: label.clone(), options, sel: Sel::default(), target: Target::Sources(id.clone()) })
     }
 
     pub fn plugin_menu(&self) -> Option<Overlay> {
@@ -1718,7 +1726,8 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 Scrobbling { itself: takes.then(|| (words.name.clone(), !sv.scrobble_off)), accounts: sv.scrobblers.clone() }
             });
             let icons = movable.then(|| icons_of(sv, &label, &words.name));
-            Row::Server { id: sv.id.clone(), label, detail: parts.join(" · "), active, fold, name: movable.then(|| sv.name.clone()), icons, scrobbling }
+            let sources = (movable && sv.is_group()).then_some(!sv.hides_sources);
+            Row::Server { id: sv.id.clone(), label, detail: parts.join(" · "), active, fold, name: movable.then(|| sv.name.clone()), icons, scrobbling, sources }
         }
         RowItem::MusicFolder { index, on, tapped } => {
             Row::Toggle { switch: Switch::Stores("musicFolders".into(), tapped), title: f.folders.get(index as usize)?.name.clone(), detail: String::new(), on, enabled }

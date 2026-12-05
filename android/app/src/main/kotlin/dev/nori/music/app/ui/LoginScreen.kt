@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import dev.nori.music.ffi.settings.ServerKind
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -106,47 +107,72 @@ private fun AccountPart(vm: SettingsViewModel, info: ProviderInfo, profile: Stri
         }
         return
     }
-    Column(Modifier.padding(horizontal = GROUP_MARGIN), Arrangement.spacedBy(12.dp)) { SignInWays(vm, info, ui) }
+    SignInWays(vm, info, ui)
 }
 
-/** The ways [info]'s provider signs in, for an account that is not signed in, or whose session [ui] says ended. */
+/**
+ * The ways [info]'s provider signs in, for an account that is not signed in, or whose session [ui] says
+ * ended: a row each on one card, in the provider's order; pasting what the browser shows opens its sheet.
+ */
 @Composable
 private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.music.app.vm.AccountUi) {
     val words = providerWords(vm, info.kind).account
-    var answer by remember { mutableStateOf("") }
-    val page = info.signIn.any { it is SignIn.WebPage }
-    val code = SignIn.Code in info.signIn
-    val pastes = info.signIn.any { it is SignIn.Paste }
-    var pasting by remember { mutableStateOf(!page && !code) }
-    // Words in line with the label above, the buttons as wide as a card.
-    val inLine = Modifier.padding(horizontal = GROUP_MARGIN)
-    if (ui.account == AccountState.ENDED) Text(words.signedOutAgain, inLine, color = MaterialTheme.colorScheme.error)
-    Text(words.signInHint, inLine, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    // The ways in the provider's order, the first prominent.
-    for (way in info.signIn) when (way) {
-        SignIn.Code -> PillButton(words.code.button, null, vm::signInWithCode, Modifier.fillMaxWidth().testTag("sign-in-code"), prominent = way == info.signIn.first(), enabled = !ui.busy)
-        is SignIn.WebPage -> PillButton(words.pageButton, null, vm::openSignInPage, Modifier.fillMaxWidth().testTag("sign-in-page"), prominent = way == info.signIn.first(), enabled = !ui.busy)
-        SignIn.Paste -> {}
+    var pasting by remember { mutableStateOf(false) }
+    val inLine = Modifier.padding(horizontal = GROUP_MARGIN + GROUP_INSET)
+    if (ui.account == AccountState.ENDED) Text(words.signedOutAgain, inLine.padding(bottom = 8.dp), color = MaterialTheme.colorScheme.error)
+    Text(words.signInHint, inLine.padding(bottom = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    GroupCard {
+        info.signIn.forEachIndexed { i, way ->
+            val divider = i < info.signIn.lastIndex
+            when (way) {
+                SignIn.Code -> GroupRow(words.code.button, vm::signInWithCode.takeIf { !ui.busy }, Modifier.testTag("sign-in-code"), icon = Iconoir.Key, chevron = true, divider = divider)
+                is SignIn.WebPage -> GroupRow(words.pageButton, vm::openSignInPage.takeIf { !ui.busy }, Modifier.testTag("sign-in-page"), icon = Iconoir.Globe, chevron = true, divider = divider)
+                SignIn.Paste -> GroupRow(words.pasteInstead, { pasting = true }, Modifier.testTag("paste-instead"), icon = Iconoir.Copy, chevron = true, divider = divider)
+            }
+        }
     }
-    if (pastes && !pasting) {
-        TextAction(words.pasteInstead, { pasting = true }, Modifier.padding(start = GROUP_MARGIN - 12.dp).testTag("paste-instead"))
-    } else if (pastes) {
+    Text(words.risk, inLine.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    NoriSheet(pasting, { pasting = false }) { PasteSheet(vm, info, ui, words) }
+}
+
+/** Signing in with what the provider's page shows, pasted: its steps, the guide, the box and Sign in. */
+@Composable
+private fun PasteSheet(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.music.app.vm.AccountUi, words: AccountWords) {
+    var answer by remember { mutableStateOf("") }
+    val inLine = Modifier.padding(horizontal = Space.gutter)
+    Column(Modifier.windowInsetsPadding(gestureBarRoom).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        SheetTitle(words.pasteInstead)
         Column(inLine, Arrangement.spacedBy(4.dp)) {
             words.pasteSteps.forEachIndexed { n, step -> Text("${n + 1}. $step", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         val uri = LocalUriHandler.current
-        TextAction(words.pasteGuide, { runCatching { uri.openUri(dev.nori.music.ffi.pasteGuide()) } }, Modifier.padding(start = GROUP_MARGIN - 12.dp).testTag("paste-guide"))
+        TextAction(words.pasteGuide, { runCatching { uri.openUri(dev.nori.music.ffi.pasteGuide()) } }, Modifier.padding(start = Space.gutter - 12.dp).testTag("paste-guide"))
         info.signIn.firstNotNullOfOrNull { (it as? SignIn.WebPage)?.startUrl }?.let { BrowserSignInLinks(it, "paste-sign-in") }
-        FormField(answer, { answer = it }, label = { Text(words.pasteLabel) }, minLines = 3, maxLines = 6, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().testTag("pasted"))
+        FormField(answer, { answer = it }, label = { Text(words.pasteLabel) }, minLines = 3, maxLines = 6, visualTransformation = PasswordVisualTransformation(), modifier = inLine.fillMaxWidth().testTag("pasted"))
         // The sign-in page shows its own failures.
         ui.failed?.takeIf { ui.flow.shown !is dev.nori.music.ffi.SignInShown.Page && ui.flow.shown !is dev.nori.music.ffi.SignInShown.Code }?.let { Text(say.signIn(words, it), inLine.testTag("sign-in-failed"), color = MaterialTheme.colorScheme.error) }
         PillButton(
             if (ui.busy) say.connecting else say.signInAction, null, { vm.signIn(answer) },
-            Modifier.fillMaxWidth().testTag("sign-in"), enabled = !ui.busy && answer.isNotBlank(),
+            inLine.fillMaxWidth().padding(vertical = 8.dp).testTag("sign-in"), prominent = true, enabled = !ui.busy && answer.isNotBlank(),
         )
     }
-    Text(words.risk, inLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
+
+/** A saved profile's circle atop its page; a tap picks what it shows (its icon or a picture). */
+@Composable
+private fun ProfileHead(vm: SettingsViewModel, profile: SavedServer) {
+    var picking by remember { mutableStateOf(false) }
+    ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        ProfileMark(
+            profile, profileLabel(vm, profile), HEAD,
+            Modifier.clip(androidx.compose.foundation.shape.CircleShape).clickable { picking = true }.testTag("profile-head"),
+        )
+        TextAction(say.editPicture, { picking = true }, Modifier.testTag("edit-picture"))
+    }
+}
+
+private val HEAD = 88.dp
 
 /** One the account is or may act as: its picture, its name and what tells it apart, a check in the accent on the one it acts as. */
 @Composable
@@ -328,6 +354,14 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 trailing = onClose?.let { close -> { GlyphButton(Iconoir.Xmark, say.cancel, Modifier.testTag("close"), onClick = close) } },
             )
             if (adding && words.hint.isNotEmpty()) Text(words.hint, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val saved = vm.prefs.collectAsStateWithLifecycle().value.servers.firstOrNull { it.id == p.id }?.takeIf { !adding }
+            if (saved != null) ProfileHead(vm, saved)
+            if (saved != null && saved.kind == ServerKind.Group) GroupCard(Modifier.padding(top = 8.dp)) {
+                GroupRow(say.showSources, { vm.showSources(saved, saved.hidesSources) }, Modifier.testTag("show-sources"), divider = false) {
+                    Spacer(Modifier.width(12.dp))
+                    NoriSwitch(!saved.hidesSources, { on -> vm.showSources(saved, on) })
+                }
+            }
             val main = shown.filter { !it.advanced }.map { it.what }
             val folded = shown.filter { it.advanced }.map { it.what }
             if (!asksNothing) Options(main)
@@ -362,8 +396,8 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 )
             }
             if (info != null && info.signIn.isNotEmpty() && !adding) AccountPart(vm, info, p.id) { name -> p = p.copy(user = name) }
-            val saved = vm.prefs.collectAsStateWithLifecycle().value.servers.firstOrNull { it.id == p.id }?.takeIf { !adding }
-            if (saved != null) ScrobblingPart(vm, saved)
+            // A group's members scrobble on their own.
+            if (saved != null && saved.kind != ServerKind.Group) ScrobblingPart(vm, saved)
             Spacer(Modifier.height(24.dp))
         }
     }

@@ -148,7 +148,7 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
             };
             Some(serde_json::json!({ "id": s.id, "label": called, "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
                 "waits": waits, "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
-                "group": r.group.clone().unwrap_or_default() }))
+                "group": r.group.clone().unwrap_or_default(), "hidesSources": s.hides_sources }))
         })
         .collect())
 }
@@ -159,6 +159,14 @@ pub(crate) fn group_made(dir: &Path, name: &str) -> Result<String, String> {
     let id = nori_host::group_made(&settings, name);
     settings.writer.flush();
     Ok(id)
+}
+
+/// Group `id`'s items showing the member each comes from, or not.
+pub(crate) fn sources_shown(dir: &Path, id: &str, on: bool) -> Result<(), String> {
+    let settings = live_settings(dir)?;
+    nori_host::sources_shown(&settings, id, on);
+    settings.writer.flush();
+    Ok(())
 }
 
 /// Saved server `id`'s circle shows `icon`; an unknown id changes nothing.
@@ -815,6 +823,17 @@ pub unsafe extern "C" fn nori_ios_profile_form(data_dir: *const c_char, id: *con
     nori_core::door::door(|| match saved_form(Path::new(&text(data_dir)), &text(id)) {
         Ok(Some(form)) => owned(&form.to_string()).into_raw(),
         _ => std::ptr::null_mut(),
+    })
+}
+
+/// Group `id`'s items show the member each comes from (`on`), or not.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_sources_shown(data_dir: *const c_char, id: *const c_char, on: bool) {
+    nori_core::door::door(|| {
+        let _ = sources_shown(Path::new(&text(data_dir)), &text(id), on);
     })
 }
 

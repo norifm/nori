@@ -4432,7 +4432,17 @@ impl App {
         ui.set_login_url(profile.url.as_str().into());
         ui.set_login_user(profile.user.as_str().into());
         ui.set_login_password("".into());
-        if let Some(info) = providers.iter().find(|i| i.kind == profile.kind).or(providers.first()) {
+        let label = words::profile_label(&profile, self.kinds());
+        ui.set_login_profile(profile.id.as_str().into());
+        ui.set_login_mark(crate::settings::profile_mark(&self.plugged, &profile, &label));
+        if profile.is_group() {
+            // A group has no form: its page holds its picture and its switch.
+            ui.set_login_form(LoginKind { name: label.into(), ..Default::default() });
+            ui.set_login_plain(ModelRc::default());
+            ui.set_login_advanced(ModelRc::default());
+            ui.set_login_error("".into());
+            self.form = None;
+        } else if let Some(info) = providers.iter().find(|i| i.kind == profile.kind).or(providers.first()) {
             // A saved profile is renamed from its menu (its form doesn't show its name); with nothing else
             // to ask, nothing is saved here.
             let words = login_form(self.kinds(), info, None, nori_core::providers::FirstStep::Form);
@@ -4478,6 +4488,10 @@ impl App {
             ProfilePart::Scrobbler(account) => nori_host::scrobbler_switched(settings, &id, &account, on),
             ProfilePart::RemoveScrobbler(account) => nori_host::scrobbler_removed(settings, &id, &account),
             ProfilePart::AddScrobbler => return self.ui().set_scrobbler_step(1),
+            ProfilePart::ShowSources => {
+                nori_host::sources_shown(settings, &id, on);
+                self.profiles_shown();
+            }
         }
         self.profile_parts_shown();
     }
@@ -6386,10 +6400,12 @@ impl App {
         }
     }
 
-    /// The gear menu's profiles in their saved order, the one in use checked where it stands, and its mark
-    /// on the top pill.
+    /// The gear menu's profiles in their saved order, the one in use checked where it stands, its mark
+    /// on the top pill, and whether covers show their source's mark.
     fn profiles_shown(&mut self) {
         let prefs = self.root.app.settings.current().unwrap_or_default();
+        let list = nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() };
+        self.ui().global::<crate::SourceMarks>().set_shown(nori_core::settings::source_marks_shown(list));
         let wanted = prefs.servers.iter().filter_map(|s| self.plugged.picture_of(s)).collect();
         self.want_pictures(wanted);
         let ui = self.ui();
@@ -7001,6 +7017,12 @@ impl App {
     /// The profiles' circles drawn again where they show: the list and the menu.
     fn profile_looks_shown(&mut self) {
         self.settings_shown();
+        // The Edit page's circle, while it shows.
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        if let Some(profile) = self.editing.as_ref().and_then(|id| prefs.servers.iter().find(|s| &s.id == id)) {
+            let mark = crate::settings::profile_mark(&self.plugged, profile, &words::profile_label(profile, self.kinds()));
+            self.ui().set_login_mark(mark);
+        }
     }
 
     /// Profile `id`'s circle takes a picture from a file the user picks, made square and kept away from
@@ -7444,7 +7466,7 @@ fn album_card(a: &nori_core::Album) -> Card {
         year: a.year as i32,
         count: a.song_count as i32,
         seconds: a.duration as i32,
-        marked: a.source_marked,
+       
         ..Default::default()
     }
 }
@@ -7629,7 +7651,7 @@ fn genre_card(g: &nori_core::browse::GenreTile) -> Card {
 
 fn artist_card(a: &nori_core::Artist) -> Card {
     let count = a.album_count.unwrap_or(0) as i32;
-    Card { id: a.id.as_str().into(), source: card_source(&a.source), title: a.name.as_str().into(), sub: a.album_count.filter(|&n| n > 0).map(words::albums).unwrap_or_default().into(), art: a.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 1, remote: a.is_external, count, marked: a.source_marked, ..Default::default() }
+    Card { id: a.id.as_str().into(), source: card_source(&a.source), title: a.name.as_str().into(), sub: a.album_count.filter(|&n| n > 0).map(words::albums).unwrap_or_default().into(), art: a.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 1, remote: a.is_external, count, ..Default::default() }
 }
 
 /// A playlist's card: its song count, or its own line (a provider's, who made it) when not counted.
@@ -7638,7 +7660,7 @@ fn playlist_card(p: &nori_core::Playlist) -> Card {
         Some(line) if p.song_count == 0 => line.clone(),
         _ => words::songs(p.song_count as usize),
     };
-    Card { id: p.id.as_str().into(), source: card_source(&p.source), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count as i32, seconds: p.duration as i32, mixed: p.mixed, marked: p.source_marked, ..Default::default() }
+    Card { id: p.id.as_str().into(), source: card_source(&p.source), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count as i32, seconds: p.duration as i32, mixed: p.mixed, ..Default::default() }
 }
 
 /// A shared playlist's card: its owner before the song count so multi-user playlists tell who made them.
@@ -7654,7 +7676,7 @@ fn shared_playlist_card(p: &nori_core::Playlist) -> Card {
 /// A song's card on a Home section: played from it, with the section's songs after.
 fn song_card(s: &Song) -> Card {
     let sub_artist = s.artist_id.clone().unwrap_or_default().into();
-    Card { id: s.id.as_str().into(), source: card_source(&s.source), title: s.title.as_str().into(), sub: s.artist.as_str().into(), art: s.cover_art.clone().unwrap_or_default().into(), sub_artist, kind: 3, remote: s.is_external, marked: s.source_marked, ..Default::default() }
+    Card { id: s.id.as_str().into(), source: card_source(&s.source), title: s.title.as_str().into(), sub: s.artist.as_str().into(), art: s.cover_art.clone().unwrap_or_default().into(), sub_artist, kind: 3, remote: s.is_external, ..Default::default() }
 }
 
 fn row(s: &Song, index: usize, playing: bool) -> SongRow {
@@ -7668,7 +7690,7 @@ fn row(s: &Song, index: usize, playing: bool) -> SongRow {
         time: nori_core::numbers::clock(s.duration as i64, false).into(),
         art: s.cover_art.clone().unwrap_or_default().into(),
         source: card_source(&s.source),
-        marked: s.source_marked,
+       
         index: index as i32,
         playing,
         played: false,

@@ -170,6 +170,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyMap())
 
+    /** [sourceProfiles] of the members whose marks the open profile's covers show ([sourceMarksShown]). */
+    val sourceMarks: StateFlow<Map<String, SavedServer>> = combine(nori.settings.prefs, sourceProfiles) { p, profiles ->
+        val shown = logged("source marks") { dev.nori.music.ffi.settings.sourceMarksShown(dev.nori.music.ffi.settings.ServerList(p.servers, p.activeServerId)) } ?: false
+        if (shown) profiles.entries.mapNotNull { (id, profile) -> id?.let { it to profile } }.toMap() else emptyMap()
+    }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyMap())
+
     /** What each of [sourceProfiles] is called ([sourceName]). */
     val sourceNames: StateFlow<Map<String?, String>> = combine(nori.settings.prefs, sourceProfiles, nori.plugins.names) { prefs, profiles, names ->
         profiles.mapValues { (_, p) -> sourceName(prefs, p, names) }
@@ -943,6 +949,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun removeScrobbler(profile: SavedServer, id: String) =
         nori.setScrobblers(dev.nori.music.ffi.settings.profileScrobblerRemoved(profile, id))
     fun renameProfile(profile: SavedServer, name: String) = nori.renameProfile(profile, name)
+
+    /** Group [profile]'s items showing the member each comes from, or not. */
+    fun showSources(profile: SavedServer, on: Boolean) = nori.showSources(profile, on)
     fun removeServer(id: String) = profilesChange { nori.removeServer(id) }
 
     /**

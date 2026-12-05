@@ -483,6 +483,8 @@
     <string name="add_scrobbler_account">Dodaj usługę rejestrowania odsłuchów</string>
     <string name="add_scrobbler_title">Dodaj usługę rejestrowania odsłuchów</string>
     <string name="scrobbler_built_in">Wbudowany</string>
+    <string name="show_sources">Pokaż źródła</string>
+    <string name="edit_picture">Edytuj obraz</string>
     <string name="lastfm_cost">Wymaga Last.fm Pro</string>
     <string name="lastfm_help">Uzyskaj klucz API</string>
     <string name="listenbrainz_help">Pobierz token</string>

@@ -743,6 +743,9 @@ pub struct SavedServer {
     /// ([`group_members`]). Empty for a profile of its own.
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub members: Vec<String>,
+    /// A group's items show no mark of the member each comes from ([`source_marks_shown`]).
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub hides_sources: bool,
 }
 
 impl SavedServer {
@@ -1585,6 +1588,7 @@ fn server_from(v: &Value) -> Option<SavedServer> {
         scrobblers: o.get("scrobblers").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(scrobbler_from).collect()),
         folders: o.get("folders").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(String::from).collect()),
         members: o.get("members").and_then(Value::as_array).filter(|_| kind == Some("group")).map_or_else(Vec::new, |a| a.iter().map(text).collect()),
+        hides_sources: kind == Some("group") && opt_bool(o, "hidesSources"),
     })
 }
 
@@ -1661,6 +1665,9 @@ fn server_json(s: &SavedServer) -> Value {
     }
     if s.is_group() {
         v["members"] = s.members.clone().into();
+    }
+    if s.is_group() && s.hides_sources {
+        v["hidesSources"] = true.into();
     }
     v
 }
@@ -2843,6 +2850,20 @@ pub fn profile_scrobbler_put(mut profile: SavedServer, account: SavedScrobbler) 
         None => profile.scrobblers.push(account),
     }
     profile
+}
+
+/// Group `profile` with its items showing the member each comes from, or not.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_sources_shown(mut profile: SavedServer, on: bool) -> SavedServer {
+    profile.hides_sources = !on;
+    profile
+}
+
+/// Whether an item of the profile in use shows the mark of the source it comes from: in a group, unless
+/// the group hides them, every item that names its source does.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn source_marks_shown(list: ServerList) -> bool {
+    list.servers.iter().find(|s| s.id == list.active_server_id).is_some_and(|s| s.is_group() && !s.hides_sources)
 }
 
 /// `profile` with its server or provider told what plays, or not.
@@ -4140,4 +4161,17 @@ mod tests {
         assert_eq!([0, 1, 2, 3, 4, 5, 11, 12, 14, 21, 22, 24, 25, 112, 122].map(|n| plural_category("pl", n)), [Many, One, Few, Few, Few, Many, Many, Many, Many, Many, Few, Few, Many, Many, Few]);
     }
 
+    /// An item shows its source's mark only in a group in use that doesn't hide them; a group keeps hiding
+    /// them once saved, a profile never does.
+    #[test]
+    fn source_marks_show_in_a_group_unless_it_hides_them() {
+        let group = |hides: bool| SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["a".into()], hides_sources: hides, ..Default::default() };
+        let a = SavedServer { id: "a".into(), hides_sources: true, ..Default::default() };
+        for (servers, active, shown) in [(vec![group(false), a.clone()], "g", true), (vec![group(true), a.clone()], "g", false), (vec![group(false), a.clone()], "a", false)] {
+            assert_eq!(source_marks_shown(ServerList { servers, active_server_id: active.into() }), shown, "{active}");
+        }
+        assert!(server_from(&server_json(&group(true))).unwrap().hides_sources);
+        assert!(!server_from(&server_json(&a)).unwrap().hides_sources, "a profile's isn't kept");
+        assert!(profile_sources_shown(group(false), false).hides_sources && !profile_sources_shown(group(true), true).hides_sources);
+    }
 }

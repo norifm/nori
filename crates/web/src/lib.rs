@@ -276,7 +276,8 @@ impl Nori {
             .collect();
         let icons: Vec<String> = profile_icons().iter().map(|i| format!("{i:?}")).collect();
         let saved: Vec<Value> = prefs.servers.iter().map(|p| profile_row(p, &prefs.active_server_id)).collect();
-        json!({ "picks": self.changes_profile(), "icons": icons, "list": list, "saved": saved }).to_string()
+        let marks = nori_core::settings::source_marks_shown(nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() });
+        json!({ "picks": self.changes_profile(), "icons": icons, "list": list, "saved": saved, "marks": marks }).to_string()
     }
 
     /// Saved profile `id`'s row.
@@ -523,6 +524,11 @@ impl Nori {
         let list: Vec<Value> =
             p.scrobblers.iter().map(|a| json!({ "id": a.id, "kind": a.kind.id(), "user": a.user, "host": nori_core::settings::label("", &a.url), "on": a.on })).collect();
         Ok(json!({ "itself": takes.then(|| json!({ "on": !p.scrobble_off })), "list": list }).to_string())
+    }
+
+    /// Group `id`'s items showing the member each comes from, or not.
+    pub fn sources_show(&self, id: String, on: bool) -> Result<(), JsValue> {
+        self.profile_changed(&id, |p| nori_core::settings::profile_sources_shown(p, on))
     }
 
     /// Saved profile `id`'s own server told what plays, or not.
@@ -1548,7 +1554,7 @@ fn profile_row(p: &SavedServer, active: &str) -> Value {
     let named = nori_core::settings::label(&p.name, &p.url);
     let letter = nori_core::settings::profile_letter(p.clone(), named.clone());
     let picture = p.own_picture.as_ref().filter(|_| p.icon == nori_core::settings::ProfileIcon::Picture);
-    json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": nori_core::settings::label("", &p.url), "icon": format!("{:?}", p.icon), "letter": letter, "picture": picture, "own": p.own_picture, "on": p.id == active })
+    json!({ "id": p.id, "kind": p.kind.id(), "label": named, "user": p.user, "host": nori_core::settings::label("", &p.url), "icon": format!("{:?}", p.icon), "letter": letter, "picture": picture, "own": p.own_picture, "on": p.id == active, "hidesSources": p.hides_sources })
 }
 
 /// A place a profile is put at, as the page has it: `{ group, before }`, `group` null among the listed.

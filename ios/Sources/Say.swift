@@ -441,6 +441,8 @@ enum Say {
     static var moveToGroup: String { L("Move to group") }
     static var noGroup: String { L("No group") }
     static var showProfiles: String { L("Show profiles") }
+    static var showSources: String { L("Show sources") }
+    static var hideSources: String { L("Hide sources") }
     static var hideProfiles: String { L("Hide profiles") }
     static var edit: String { L("Edit") }
     static var groupEmpty: String { L("No profiles yet") }

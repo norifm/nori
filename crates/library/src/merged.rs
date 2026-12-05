@@ -45,9 +45,6 @@ pub trait OneItem: Clone {
 
     /// The source it comes from (None: the profile's own).
     fn source(&self) -> &Option<String>;
-
-    /// Shows its source's mark, or not ([`marked`]).
-    fn set_source_marked(&mut self, on: bool);
 }
 
 /// `text` as matches compare it: lowercase, its spaces one each and none at the ends, a typographic
@@ -98,9 +95,6 @@ impl OneItem for Song {
         &self.source
     }
 
-    fn set_source_marked(&mut self, on: bool) {
-        self.source_marked = on;
-    }
 }
 
 impl OneItem for Album {
@@ -129,9 +123,6 @@ impl OneItem for Album {
         &self.source
     }
 
-    fn set_source_marked(&mut self, on: bool) {
-        self.source_marked = on;
-    }
 }
 
 impl OneItem for Artist {
@@ -156,9 +147,6 @@ impl OneItem for Artist {
         &self.source
     }
 
-    fn set_source_marked(&mut self, on: bool) {
-        self.source_marked = on;
-    }
 }
 
 impl OneItem for Playlist {
@@ -183,19 +171,6 @@ impl OneItem for Playlist {
         &self.source
     }
 
-    fn set_source_marked(&mut self, on: bool) {
-        self.source_marked = on;
-    }
-}
-
-/// `items`, a list shown, each showing its source's mark where it has one: in a group, every item names
-/// the member it comes from, whether or not another member has it too.
-pub fn marked<T: OneItem>(mut items: Vec<T>) -> Vec<T> {
-    for item in &mut items {
-        let on = item.source().is_some();
-        item.set_source_marked(on);
-    }
-    items
 }
 
 /// The sources' items as one list, in the sources' order: an item another source has already listed
@@ -213,7 +188,7 @@ pub fn merged<T: OneItem>(lists: Vec<Sourced<Vec<T>>>) -> Vec<T> {
             }
         }
     }
-    marked(shown.into_iter().map(|(_, item)| item).collect())
+    shown.into_iter().map(|(_, item)| item).collect()
 }
 
 /// How a list of albums in `sort`'s order compares two albums of different sources: None where only
@@ -302,9 +277,9 @@ impl<T: OneItem> ListMerge<T> {
         lane.waiting.extend(new);
     }
 
-    /// Items `from..from + n`, as far as they show, each marked as that page shows it ([`marked`]).
+    /// Items `from..from + n`, as far as they show.
     pub fn page(&self, from: usize, n: usize) -> Vec<T> {
-        marked(self.shown.iter().skip(from).take(n).map(|(_, i)| i.clone()).collect())
+        self.shown.iter().skip(from).take(n).map(|(_, i)| i.clone()).collect()
     }
 
     /// The source whose next item shows next; None when none has one.
@@ -347,7 +322,7 @@ pub fn merged_found(found: Vec<Sourced<SearchResult>>) -> SearchResult {
         parts.2.push(Sourced { kind: f.kind, items: f.items.songs });
         playlists.extend(f.items.playlists);
     }
-    SearchResult { artists: merged(parts.0), albums: merged(parts.1), songs: merged(parts.2), playlists: marked(playlists) }
+    SearchResult { artists: merged(parts.0), albums: merged(parts.1), songs: merged(parts.2), playlists }
 }
 
 #[cfg(test)]
@@ -456,17 +431,6 @@ mod tests {
             m.got(at, page, 2);
         }
         assert_eq!(m.page(0, 4).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["r1", "r2", "s1"]);
-    }
-
-    /// Every item of a member shows its member's mark, one only that member has included; one of the
-    /// profile's own shows none.
-    #[test]
-    fn every_item_of_a_member_shows_its_mark() {
-        let album = |name: &str, source: Option<&str>| Album { name: name.into(), artist: "Daft Punk".into(), source: source.map(String::from), ..Default::default() };
-        let shown = |list: Vec<Album>| marked(list).into_iter().map(|a| a.source_marked).collect::<Vec<_>>();
-        assert_eq!(shown(vec![album("Discovery", Some("yt")), album("Homework", Some("nd")), album("Alive", None)]), [true, true, false]);
-        let merged_list = merged(vec![Sourced { kind: Library, items: vec![album("Homework", Some("nd"))] }, Sourced { kind: Service, items: vec![Album { year: 1997, song_count: 16, ..album("Homework", Some("yt")) }, album("Alive", Some("yt"))] }]);
-        assert_eq!(merged_list.iter().map(|a| (a.source.as_deref(), a.source_marked)).collect::<Vec<_>>(), [(Some("nd"), true), (Some("yt"), true)], "one item by the exact match shows once, marked");
     }
 
     #[test]

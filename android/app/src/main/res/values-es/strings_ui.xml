@@ -475,6 +475,8 @@
     <string name="add_scrobbler_account">Añadir servicio de scrobbling</string>
     <string name="add_scrobbler_title">Añadir un servicio de scrobbling</string>
     <string name="scrobbler_built_in">Construido en</string>
+    <string name="show_sources">Mostrar fuentes</string>
+    <string name="edit_picture">Editar imagen</string>
     <string name="lastfm_cost">Necesidades Last.fm Pro</string>
     <string name="lastfm_help">Obtener una clave de API</string>
     <string name="listenbrainz_help">Consigue tu token</string>

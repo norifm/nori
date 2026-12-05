@@ -207,6 +207,11 @@ pub fn server_scrobble_switched(settings: &Settings, id: &str, on: bool) {
     profile_look(settings, id, |p| *p = nori_core::settings::profile_scrobble_switched(std::mem::take(p), on));
 }
 
+/// Group `id`'s items showing the member each comes from, or not.
+pub fn sources_shown(settings: &Settings, id: &str, on: bool) {
+    profile_look(settings, id, |p| *p = nori_core::settings::profile_sources_shown(std::mem::take(p), on));
+}
+
 /// Saved profile `id` without its scrobbling account `account`.
 pub fn scrobbler_removed(settings: &Settings, id: &str, account: &str) {
     profile_look(settings, id, |p| *p = nori_core::settings::profile_scrobbler_removed(std::mem::take(p), account.to_string()));

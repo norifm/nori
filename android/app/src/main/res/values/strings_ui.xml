@@ -379,7 +379,7 @@
     <string name="provider_sign_in_hint">Sign in to see your own Home, your library and your likes.</string>
     <string name="provider_sign_in_page">Sign in to %1$s</string>
     <string name="provider_paste_instead">Paste cookies instead</string>
-    <string name="provider_code_button">Sign In with a Code</string>
+    <string name="provider_code_button">Sign in with a code</string>
     <string name="provider_code_how">Open the page in a browser where you’re signed in to %1$s, check the code, and allow nori.</string>
     <string name="provider_code_asking">Getting a code…</string>
     <string name="sign_in_open_browser">Open in browser</string>
@@ -484,6 +484,8 @@
     <string name="add_scrobbler_account">Add scrobbler</string>
     <string name="add_scrobbler_title">Add a scrobbler</string>
     <string name="scrobbler_built_in">Built in</string>
+    <string name="show_sources">Show sources</string>
+    <string name="edit_picture">Edit picture</string>
     <string name="lastfm_cost">Needs Last.fm Pro</string>
     <string name="lastfm_help">Get an API key</string>
     <string name="listenbrainz_help">Get your token</string>

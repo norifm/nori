@@ -441,11 +441,9 @@ pub fn cover(core: &Core, id: &str, px: u32) -> String {
     core.cover_address(id.to_string(), nori_core::covers::cover_rendition(px)).unwrap_or_default()
 }
 
-/// `item` as JSON with its cover's address, its heart as this session marked it (`starred_in`), beside it
-/// its record's (`record`), which a list asks [`seals`] with once the marks moved, and `sourceMarked` where
-/// the list it came in marks it with its source (the core's `source_marked`, which the record's own JSON
-/// never keeps).
-fn with_cover<T: serde::Serialize>(core: &Core, item: &T, art: Option<&String>, source: Option<&str>, marked: bool, heart: (Starrable, &str, bool)) -> Value {
+/// `item` as JSON with its cover's address, its heart as this session marked it (`starred_in`), and beside it
+/// its record's (`record`), which a list asks [`seals`] with once the marks moved.
+fn with_cover<T: serde::Serialize>(core: &Core, item: &T, art: Option<&String>, source: Option<&str>, heart: (Starrable, &str, bool)) -> Value {
     let mut v = serde_json::to_value(item).unwrap_or(Value::Null);
     if let Value::Object(m) = &mut v {
         if let Some(art) = art {
@@ -453,19 +451,16 @@ fn with_cover<T: serde::Serialize>(core: &Core, item: &T, art: Option<&String>, 
         }
         m.insert("starred".into(), Value::Bool(core.starred_in(source.map(String::from), heart.0, heart.1, heart.2)));
         m.insert("record".into(), Value::Bool(heart.2));
-        if marked {
-            m.insert("sourceMarked".into(), Value::Bool(true));
-        }
     }
     v
 }
 
 fn album(core: &Core, a: &Album) -> Value {
-    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), a.source_marked, (Starrable::Album, &a.id, a.starred))
+    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), (Starrable::Album, &a.id, a.starred))
 }
 
 fn artist(core: &Core, a: &Artist) -> Value {
-    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), a.source_marked, (Starrable::Artist, &a.id, a.starred))
+    with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), (Starrable::Artist, &a.id, a.starred))
 }
 
 fn albums(core: &Core, v: &[Album]) -> Value {
@@ -478,7 +473,7 @@ fn artists(core: &Core, v: &[Artist]) -> Value {
 
 /// A song as the web draws it; `key` tells it apart in the queue and the player ([`nori_core::ItemKey::text`]).
 pub fn song(core: &Core, s: &Song) -> Value {
-    let mut v = with_cover(core, s, s.cover_art.as_ref(), s.source.as_deref(), s.source_marked, (Starrable::Song, &s.id, s.starred));
+    let mut v = with_cover(core, s, s.cover_art.as_ref(), s.source.as_deref(), (Starrable::Song, &s.id, s.starred));
     v["key"] = Value::String(nori_core::Keyed::key(s).text().into_owned());
     v
 }
@@ -500,9 +495,6 @@ pub(crate) fn playlist(client: &Client, p: &nori_core::Playlist) -> Value {
         m.insert("shared".into(), Value::Bool(core.playlist_is_shared(p)));
         m.insert("pinned".into(), Value::Bool(core.playlist_pinned(p.id.clone(), nori_core::sources::playlist_at(p))));
         m.insert("remote".into(), Value::Bool(nori_core::is_provider_id(&p.id)));
-        if p.source_marked {
-            m.insert("sourceMarked".into(), Value::Bool(true));
-        }
     }
     v
 }

@@ -217,18 +217,24 @@ struct Marks<'a> {
     tags: Tags<'a>,
 }
 
-/// What names a profile's sources in rows: an item the core marks (`source_marked`) shows its source's
-/// tag before its name.
+/// What names a profile's sources in rows: where the profile in use shows them
+/// (`source_marks_shown`), an item of a source shows its tag before its name.
 #[derive(Clone, Copy)]
 struct Tags<'a> {
     prefs: &'a nori_core::settings::StoredPrefs,
     kinds: &'a nori_core::providers::Kinds,
+    shown: bool,
 }
 
-impl Tags<'_> {
-    /// `name`, after its source's tag when `marked`.
-    fn named(&self, name: &str, marked: bool, source: &Option<String>) -> String {
-        if marked { format!("{} {name}", crate::text::source_tag(self.prefs, self.kinds, source)) } else { name.to_string() }
+impl<'a> Tags<'a> {
+    fn of(prefs: &'a nori_core::settings::StoredPrefs, kinds: &'a nori_core::providers::Kinds) -> Tags<'a> {
+        let list = nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() };
+        Tags { prefs, kinds, shown: nori_core::settings::source_marks_shown(list) }
+    }
+
+    /// `name`, after the tag of the source it comes from.
+    fn named(&self, name: &str, source: &Option<String>) -> String {
+        if self.shown && source.is_some() { format!("{} {name}", crate::text::source_tag(self.prefs, self.kinds, source)) } else { name.to_string() }
     }
 }
 
@@ -269,7 +275,7 @@ fn song_line(s: &Song, marks: &Marks, number: usize, w: usize, t: &Theme, playin
     let (mark, sealed) = marks.mark(s);
     let title_style = if playing { t.current() } else { Style::default().fg(t.ink) };
     let tw = c[1].saturating_sub(mark.width() + 2);
-    let mut spans = vec![num, Span::styled(pad(&marks.tags.named(&s.title, s.source_marked, &s.source), tw), title_style), Span::styled(pad(mark, mark.width() + 2), if sealed { Style::default().fg(t.accent) } else { t.dim() })];
+    let mut spans = vec![num, Span::styled(pad(&marks.tags.named(&s.title, &s.source), tw), title_style), Span::styled(pad(mark, mark.width() + 2), if sealed { Style::default().fg(t.accent) } else { t.dim() })];
     if c[2] > 0 {
         spans.push(Span::styled(pad(&s.artist, c[2].saturating_sub(2)), t.dim()));
         spans.push(Span::raw("  "));
@@ -286,12 +292,12 @@ fn song_line(s: &Song, marks: &Marks, number: usize, w: usize, t: &Theme, playin
 /// the end.
 fn item_line(item: &Item, w: usize, t: &Theme, starred: bool, playing: bool, tags: Tags) -> Line<'static> {
     let (name, by, end) = match item {
-        Item::Album(a) | Item::DownloadedAlbum(a) => (tags.named(&a.name, a.source_marked, &a.source), a.artist.clone(), if a.year > 0 { a.year.to_string() } else { String::new() }),
-        Item::Song(songs, at) => (tags.named(&songs[*at].title, songs[*at].source_marked, &songs[*at].source), songs[*at].artist.clone(), clock(songs[*at].duration as i64 * 1000)),
-        Item::Playlist(p) => (tags.named(&p.name, p.source_marked, &p.source), p.owner.clone().unwrap_or_default(), crate::text::playlist_line(p)),
+        Item::Album(a) | Item::DownloadedAlbum(a) => (tags.named(&a.name, &a.source), a.artist.clone(), if a.year > 0 { a.year.to_string() } else { String::new() }),
+        Item::Song(songs, at) => (tags.named(&songs[*at].title, &songs[*at].source), songs[*at].artist.clone(), clock(songs[*at].duration as i64 * 1000)),
+        Item::Playlist(p) => (tags.named(&p.name, &p.source), p.owner.clone().unwrap_or_default(), crate::text::playlist_line(p)),
         Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), String::new(), String::new()),
         Item::Genre(g) => (g.name.clone(), String::new(), crate::text::count(g.song_count as u64, "song", "songs")),
-        Item::Artist(a) => (tags.named(&a.name, a.source_marked, &a.source), String::new(), a.album_count.map(crate::text::albums).unwrap_or_default()),
+        Item::Artist(a) => (tags.named(&a.name, &a.source), String::new(), a.album_count.map(crate::text::albums).unwrap_or_default()),
     };
     let name = name.as_str();
     let name_w = (w * 11 / 20).max(12);
@@ -615,7 +621,7 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     }
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
     let App { home, hits, seals, rules, prefs, settings, .. } = app;
-    let tags = Tags { prefs, kinds: &settings.own.kinds };
+    let tags = Tags::of(prefs, &settings.own.kinds);
     let h = &*home;
     let row = |i: usize, w: usize| match lines[i] {
         HomeLine::Offer => offer_line(h.offer.shown(), w, t),
@@ -686,7 +692,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     let lines = app.library_lines();
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
     let App { library: l, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
-    let tags = Tags { prefs, kinds: &settings.own.kinds };
+    let tags = Tags::of(prefs, &settings.own.kinds);
     let stars = rules.stars;
     let marks = Marks::of(seals, rules, devices, tags);
     let reading = match view {
@@ -789,7 +795,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
 fn history(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
     let App { library: l, hits, seals, rules, devices, prefs, settings, .. } = app;
-    let tags = Tags { prefs, kinds: &settings.own.kinds };
+    let tags = Tags::of(prefs, &settings.own.kinds);
     let marks = Marks::of(seals, rules, devices, tags);
     let body = heading(f, area, View::History.name(), "", t);
     let words = [(Span::styled(crate::text::listening_stats(), Style::default().fg(t.ink)), Button::Stats), (Span::styled(crate::text::clear_history(), t.dim()), Button::ClearHistory)];
@@ -954,7 +960,7 @@ fn top_list(title: &str, rows: &[(String, String, u32)], w: usize, t: &Theme) ->
 fn favorites(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
     let App { library: l, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
-    let tags = Tags { prefs, kinds: &settings.own.kinds };
+    let tags = Tags::of(prefs, &settings.own.kinds);
     let marks = Marks::of(seals, rules, devices, tags);
     let caption = l.favorites.ready().map_or(String::new(), |v| crate::text::count(v.len() as u64, "song", "songs"));
     let body = heading(f, area, View::Favorites.name(), &caption, t);
@@ -1012,7 +1018,7 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let body = below(area, 3);
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
     let App { search: s, hits, seals, rules, devices, prefs, settings, .. } = app;
-    let tags = Tags { prefs, kinds: &settings.own.kinds };
+    let tags = Tags::of(prefs, &settings.own.kinds);
     let stars = rules.stars;
     let marks = Marks::of(seals, rules, devices, tags);
     let lit = focused && !s.editing;
@@ -1106,7 +1112,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let actions = app.page_actions();
     let missing = app.page_missing();
     let App { pages, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
-    let tags = Tags { prefs, kinds: &settings.own.kinds };
+    let tags = Tags::of(prefs, &settings.own.kinds);
     let marks = Marks::of(seals, rules, devices, tags);
     let Some(p) = pages.last_mut() else { return };
     let reading = match p {
@@ -1269,7 +1275,7 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         _ => return loading(f, body, t),
     }
     let App { downloads, downloads_sel, hits, prefs, settings, .. } = app;
-    let tags = Tags { prefs, kinds: &settings.own.kinds };
+    let tags = Tags::of(prefs, &settings.own.kinds);
     let rows = downloads.ready().map(|d| d.rows()).unwrap_or_default();
     if rows.is_empty() {
         return empty(f, body, t, tr("Nothing downloaded yet"));
@@ -1284,7 +1290,7 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         crate::app::DownloadRow::Song(list, i, Some(why)) => {
             let failure = crate::text::download_failure(*why);
             let song = &list[*i];
-            let title = tags.named(&song.title, song.source_marked, &song.source);
+            let title = tags.named(&song.title, &song.source);
             let title = fit(&title, w.saturating_sub(failure.width() + 5).max(8));
             Line::from(vec![Span::styled(format!("  {title}"), Style::default().fg(t.ink)), Span::styled(format!(" · {failure}"), t.dim())])
         }

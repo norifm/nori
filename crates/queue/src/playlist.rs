@@ -297,7 +297,7 @@ impl Session {
             (ids, view)
         });
         if !ids.is_empty() {
-            view.songs = nori_library::merged::marked(self.songs(ids));
+            view.songs = self.songs(ids);
         }
         view
     }

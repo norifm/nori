@@ -4062,6 +4062,24 @@ fn two_profiles_make_a_group_from_move_to_group() {
 }
 
 /// A group is a folder: its members under it, one step in, until ← shuts it and → opens it again. K and
+/// m on a group's row offers its Show sources line, which switches it.
+#[test]
+fn a_group_menu_switches_its_sources() {
+    use nori_core::settings::{SavedServer, ServerKind};
+    let g = SavedServer { id: "g".into(), name: "Home".into(), kind: ServerKind::Group, members: vec!["a".into()], hides_sources: true, ..Default::default() };
+    let a1 = SavedServer { id: "a".into(), name: "A".into(), url: "http://a".into(), ..Default::default() };
+    let mut a = app_over(StoredPrefs { servers: vec![g, a1], active_server_id: "a".into(), ..StoredPrefs::default() });
+    a.go(View::Settings);
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
+    key(&mut a, KeyCode::Char('m'));
+    let s = draw(&mut a, 140, 40);
+    assert!(s.contains("Show sources · off"), "{s}");
+    a.cmds.clear();
+    pick(&mut a, "on");
+    assert_eq!(a.cmds.pop(), Some(Cmd::SourcesShown("g".into(), true)));
+}
+
 /// J move a profile a row, into a folder or out of it; a offers the groups and No group to any profile.
 /// Moving a group's last member out asks first to remove the group, as removing it does.
 #[test]

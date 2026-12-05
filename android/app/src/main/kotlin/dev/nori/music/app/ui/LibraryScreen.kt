@@ -528,7 +528,7 @@ private fun ArtistRows(vm: AlbumsViewModel) {
                 LazyRow(Modifier.bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(row, key = { it.rowKey }, contentType = { "cover" }) { a ->
                         val cardMenu = LocalCardMenu.current
-                        CoverCard(a.name, if (a.year > 0u) "${a.year}" else "", vm.cover(a.coverArt, CoverSize.CARD), ARTIST_COVER, { nav.album(a.id, a) }, itemMotion(), remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }, mark = marked(a.sourceMarked, a.source))
+                        CoverCard(a.name, if (a.year > 0u) "${a.year}" else "", vm.cover(a.coverArt, CoverSize.CARD), ARTIST_COVER, { nav.album(a.id, a) }, itemMotion(), remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }, mark = a.source)
                     }
                 }
             }
@@ -555,7 +555,7 @@ private fun Artists(vm: ArtistsViewModel = viewModel()) {
                     val cardMenu = LocalCardMenu.current
                     Column {
                         Row(Modifier.fillMaxWidth().combinedClickable(onClick = { nav.artist(a.id, a) }, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }).padding(horizontal = Space.gutter, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = marked(a.sourceMarked, a.source))
+                            Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, radius = 24.dp, mark = a.source)
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(a.name, style = MaterialTheme.typography.bodyLarge)
                                 a.albumCount?.let { n -> Text(remember(n) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -680,7 +680,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             NavRow(
                 p.name, { nav.playlist(p.id, p) }, onLongClick = menu,
                 subtitle = subtitle,
-                leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = marked(p.sourceMarked, p.source)) },
+                leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, mark = p.source) },
                 action = { IconButton(menu, Modifier.size(40.dp)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
             )
         }
@@ -727,7 +727,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
                 val cardMenu = LocalCardMenu.current
                 NavRow(
                     a.name, { nav.artist(a.id, a) }, chevron = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
-                    leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 44.dp, radius = 22.dp, mark = marked(a.sourceMarked, a.source)) },
+                    leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 44.dp, radius = 22.dp, mark = a.source) },
                 )
             }
             songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) })
