@@ -75,6 +75,7 @@ The desktop client (crates/desktop, crates/desktop-ui, nori-desktop; not part of
   wgpu — Copyright (c) 2025 The gfx-rs developers, MIT or Apache-2.0
   winit, glutin — the winit contributors, Kirill Chibisov; Apache-2.0
   arboard — Copyright (c) 2022 The Arboard contributors, MIT or Apache-2.0
+  smithay-clipboard — Copyright (c) 2018 Lucas Timmins & Victor Berger, MIT
   OpenH264 (a plugin's moving cover, built from source) — Copyright (c) 2013, Cisco Systems, BSD-2-Clause
     (full text: android/app/src/main/assets/licences/BSD-2-Clause.txt); the openh264 crate — Ralf Biedert,
     BSD-2-Clause

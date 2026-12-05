@@ -151,6 +151,7 @@ impl WindowAdapter for Layer {
             redraw(&s);
         }
     }
+
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -213,9 +214,50 @@ struct Shared {
     /// Run once the main window exists on Windows, with its HWND (for SMTC and taskbar thumbnail buttons).
     #[cfg(target_os = "windows")]
     on_window: RefCell<Option<Box<dyn FnOnce(isize)>>>,
-    /// The clipboard, opened at the first copy and kept for the app's life: on X11 the text copied is served
-    /// from this handle, so with no clipboard manager it would go with a handle dropped after the copy.
-    clipboard: RefCell<Option<arboard::Clipboard>>,
+    /// The clipboard, opened with the window on Wayland and at the first copy elsewhere, and kept while the
+    /// event loop runs: the text copied is served from this handle, so with no clipboard manager it would go
+    /// with a handle dropped after the copy.
+    clipboard: RefCell<Option<SystemClipboard>>,
+}
+
+/// On Wayland the window's own connection (arboard speaks only X11 there, which a Wayland session may not
+/// have, as in the Flatpak); arboard elsewhere.
+enum SystemClipboard {
+    Arboard(arboard::Clipboard),
+    #[cfg(target_os = "linux")]
+    Wayland(smithay_clipboard::Clipboard),
+}
+
+impl SystemClipboard {
+    /// The window's Wayland connection, if it has one. Opened with the window: the clipboard learns the
+    /// selection only from keyboard focus it has seen.
+    #[cfg(target_os = "linux")]
+    fn wayland(window: &WinitWindow) -> Option<Self> {
+        use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+        let RawDisplayHandle::Wayland(wayland) = window.display_handle().ok()?.as_raw() else { return None };
+        // SAFETY: the display is winit's connection, open while the event loop runs; `Runner::exiting` drops
+        // the clipboard before the loop closes it.
+        Some(Self::Wayland(unsafe { smithay_clipboard::Clipboard::new(wayland.display.as_ptr()) }))
+    }
+
+    fn set_text(&mut self, text: String) -> Result<(), String> {
+        match self {
+            Self::Arboard(c) => c.set_text(text).map_err(|e| e.to_string()),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => {
+                c.store(text);
+                Ok(())
+            }
+        }
+    }
+
+    fn text(&mut self) -> Result<String, String> {
+        match self {
+            Self::Arboard(c) => c.get_text().map_err(|e| e.to_string()),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(c) => c.load().map_err(|e| e.to_string()),
+        }
+    }
 }
 
 type FocusSource = Box<dyn Fn() -> Option<Focus>>;
@@ -265,11 +307,11 @@ pub struct Raised {
 const RAISED_MAX: usize = 4;
 
 impl Shared {
-    fn with_clipboard<R>(&self, f: impl FnOnce(&mut arboard::Clipboard) -> Result<R, arboard::Error>) -> Result<R, arboard::Error> {
+    fn with_clipboard<R>(&self, f: impl FnOnce(&mut SystemClipboard) -> Result<R, String>) -> Result<R, String> {
         let mut held = self.clipboard.borrow_mut();
         let clipboard = match &mut *held {
             Some(c) => c,
-            None => held.insert(arboard::Clipboard::new()?),
+            None => held.insert(arboard::Clipboard::new().map(SystemClipboard::Arboard).map_err(|e| e.to_string())?),
         };
         f(clipboard)
     }
@@ -337,7 +379,7 @@ impl slint::platform::Platform for Platform {
 
     fn set_clipboard_text(&self, text: &str, clipboard: slint::platform::Clipboard) {
         if clipboard == slint::platform::Clipboard::DefaultClipboard {
-            let _ = self.shared.with_clipboard(|c| c.set_text(text));
+            let _ = self.shared.with_clipboard(|c| c.set_text(text.to_owned()));
         }
     }
 
@@ -345,7 +387,7 @@ impl slint::platform::Platform for Platform {
         if clipboard != slint::platform::Clipboard::DefaultClipboard {
             return None;
         }
-        self.shared.with_clipboard(|c| c.get_text()).ok()
+        self.shared.with_clipboard(SystemClipboard::text).ok()
     }
 }
 
@@ -421,7 +463,7 @@ impl Compositor {
     }
 
     /// Puts `text` on the system clipboard, where it stays after the call.
-    pub fn copy(&self, text: String) -> Result<(), arboard::Error> {
+    pub fn copy(&self, text: String) -> Result<(), String> {
         self.0.with_clipboard(|c| c.set_text(text))
     }
 
@@ -876,6 +918,7 @@ impl ApplicationHandler<Wake> for Runner {
         {
             let refresh = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).filter(|rate| *rate > 0).unwrap_or(60_000);
             self.shared.frames.borrow_mut().interval = Duration::from_secs_f64(1000.0 / refresh as f64);
+            *self.shared.clipboard.borrow_mut() = SystemClipboard::wayland(&window);
         }
         let size = window.inner_size();
         self.shared.size.set(PhysicalSize::new(size.width, size.height));
@@ -886,6 +929,7 @@ impl ApplicationHandler<Wake> for Runner {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.shared.clipboard.borrow_mut().take();
         let f = self.shared.on_exit.borrow_mut().take();
         if let Some(f) = f {
             f();

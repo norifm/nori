@@ -227,6 +227,7 @@ const CLIENT: &[Entry] = &[
     entry(&[D], &["wgpu"], "wgpu", "The graphics card the window is drawn on", "Copyright (c) 2025 The gfx-rs developers", "MIT or Apache-2.0", MIT),
     entry(&[D], &["winit", "glutin"], "winit and glutin", "The window, its keys and its pointer", "Copyright the winit contributors and Kirill Chibisov", "Apache-2.0", APACHE),
     entry(&[D], &["arboard"], "arboard", "Copying to the clipboard", "Copyright (c) 2022 The Arboard contributors", "MIT or Apache-2.0", MIT),
+    entry(&[D], &["smithay-clipboard"], "smithay-clipboard", "Copying and pasting on Wayland", "Copyright (c) 2018 Lucas Timmins & Victor Berger", "MIT", MIT),
     entry(
         &[D],
         &["openh264"],

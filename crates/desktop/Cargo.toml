@@ -35,7 +35,8 @@ slint = { version = "=1.18.1", default-features = false, features = ["std", "com
 # Phase-preserving wheel events use Slint's backend API.
 i-slint-core = { version = "=1.18.1", default-features = false }
 i-slint-renderer-skia = { version = "=1.18.1", default-features = false, features = ["unstable-wgpu-30"] }
-# compositor.rs: winit window and events, pollster for GPU setup, arboard for the clipboard.
+# compositor.rs: winit window and events, pollster for GPU setup, arboard for the clipboard
+# (smithay-clipboard on Wayland).
 winit = "0.30"
 # Slint's wgpu, with WGSL for glass.wgsl.
 wgpu = { version = "30", default-features = false, features = ["wgsl"] }
@@ -53,6 +54,7 @@ openh264 = "0.9"
 x11rb = { version = "0.13", default-features = false }
 glow = "0.18"
 glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
+smithay-clipboard = "0.7"
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
