@@ -553,6 +553,16 @@ enum Say {
     static var serverUrl: String { L("Server URL") }
     static var advanced: String { L("Advanced") }
     static var hideAdvanced: String { L("Hide advanced") }
+    /// A part of the login form (nori_ios_form_fields' `group`).
+    static func formGroup(_ group: String) -> String {
+        switch group {
+        case "profile": return L("Profile")
+        case "server": return L("Server")
+        case "account": return L("Account")
+        case "security": return L("Security")
+        default: return L("Network")
+        }
+    }
     static var name: String { L("Name") }
     static var optional: String { L("Optional") }
     static var secondAddress: String { L("Second address") }

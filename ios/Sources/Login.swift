@@ -46,7 +46,8 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
         "clientCert": certRow,
         "proxy": proxyRow,
     ]
-    private let advancedCard = GroupCard([], margin: 0)
+    /// Advanced's parts, each its name over a card of its rows.
+    private let advancedCard = UIStackView()
     private let more = UIButton(type: .system)
     private let scroll = UIScrollView()
     private let connect = UIButton(type: .system)
@@ -124,6 +125,7 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
         more.addTarget(self, action: #selector(moreTapped), for: .touchUpInside)
         kindChanged()
         if let form = saved?.form { fill(form) }
+        advancedCard.axis = .vertical
         let stack = UIStackView(arrangedSubviews: [kind, address, user, password, more, advancedCard, connect, spinner, status, hint])
         stack.axis = .vertical
         stack.spacing = 12
@@ -214,11 +216,20 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
     /// its order.
     private func shown() {
         let fields = formJSON().withCString { takenJSON(nori_ios_form_fields($0)) } as? [[String: Any]] ?? []
-        let named = { (advanced: Bool) in fields.filter { $0["advanced"] as? Bool == advanced }.compactMap { $0["what"] as? String } }
-        let (plain, folded) = (named(false), named(true))
+        let plain = fields.filter { $0["advanced"] as? Bool == false }.compactMap { $0["what"] as? String }
         for (what, box) in boxes { box.isHidden = !plain.contains(what) }
-        advancedCard.set(folded.compactMap { rows[$0] })
-        more.isHidden = folded.isEmpty
+        var parts: [(group: String, rows: [UIView])] = []
+        for f in fields where f["advanced"] as? Bool == true {
+            guard let what = f["what"] as? String, let row = rows[what] else { continue }
+            let group = f["group"] as? String ?? ""
+            if parts.last?.group == group { parts[parts.count - 1].rows.append(row) } else { parts.append((group, [row])) }
+        }
+        advancedCard.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for part in parts {
+            advancedCard.addArrangedSubview(GroupLabel(Say.formGroup(part.group), margin: 0))
+            advancedCard.addArrangedSubview(GroupCard(part.rows, margin: 0))
+        }
+        more.isHidden = parts.isEmpty
     }
 
     /// An API key typed or cleared takes the user and password away or brings them back.

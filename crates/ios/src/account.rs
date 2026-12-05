@@ -4,7 +4,7 @@ use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
 
 use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomeSource};
-use nori_core::providers::{form_fields, form_taken, log_in, FormField, Platform, ProfileDrop};
+use nori_core::providers::{form_fields, form_sections, form_taken, log_in, FieldGroup, FormField, Platform, ProfileDrop};
 use nori_core::proxy::{proxy_address, proxy_from_form, ProxyError};
 use nori_core::settings::{in_use_remade, profile_icons, profile_letter, ProfileIcon, ProfilePlace, SavedServer, ServerKind, ServerList, StoredPrefs};
 use nori_core::settings_store::Settings;
@@ -429,6 +429,17 @@ fn draft(form: &Form) -> Result<SavedServer, i32> {
 }
 
 /// A field as the login JSON names it.
+/// What the app calls a part of the form.
+fn group_key(group: FieldGroup) -> &'static str {
+    match group {
+        FieldGroup::Profile => "profile",
+        FieldGroup::Server => "server",
+        FieldGroup::Account => "account",
+        FieldGroup::Security => "security",
+        FieldGroup::Network => "network",
+    }
+}
+
 fn field_key(what: FormField) -> &'static str {
     match what {
         FormField::Name => "name",
@@ -457,8 +468,9 @@ pub extern "C" fn nori_ios_providers() -> *mut c_char {
     })
 }
 
-/// The fields the login form shows for `form` as typed (the login JSON), in order, as JSON to free:
-/// `[{what, advanced}]`, `what` the login JSON's key it fills (`proxy`: the proxy's entry, whose sheet
+/// The fields the login form shows for `form` as typed (the login JSON), part by part, as JSON to free:
+/// `[{what, advanced, group}]`, `group` the part it is in (profile, server, account, security, network),
+/// `what` the login JSON's key it fills (`proxy`: the proxy's entry, whose sheet
 /// fills `proxy`, `proxyUser` and `proxyPassword`; `clientCert`: the certificate's, which
 /// `nori_ios_import_cert` fills). An API key typed takes the user and password away.
 ///
@@ -470,7 +482,10 @@ pub unsafe extern "C" fn nori_ios_form_fields(form: *const c_char) -> *mut c_cha
         let form = Form::parse(&text(form));
         let typed = typed(&form).unwrap_or_else(|_| SavedServer { kind: form.kind.clone(), api_key: form.key.trim().to_string(), ..SavedServer::default() });
         let fields = info(&form).map(|i| form_fields(&i, Platform::Ipod, &typed, true)).unwrap_or_default();
-        let rows: Vec<serde_json::Value> = fields.iter().map(|f| serde_json::json!({ "what": field_key(f.what), "advanced": f.advanced })).collect();
+        let rows: Vec<serde_json::Value> = form_sections(&fields)
+            .into_iter()
+            .flat_map(|s| s.fields.into_iter().map(move |f| serde_json::json!({ "what": field_key(f), "advanced": s.advanced, "group": group_key(s.group) })))
+            .collect();
         owned(&serde_json::Value::from(rows).to_string()).into_raw()
     })
 }
@@ -1343,20 +1358,23 @@ mod tests {
         assert_eq!((p.legacy_auth, p.allow_self_signed, p.client_cert.as_str(), p.client_cert_password.as_str()), (true, true, "p1.p12", "pw"));
     }
 
-    /// The page shows what the core lists for the iPod, in order: no Wi-Fi only on a device that has only
-    /// Wi-Fi, and no user or password while an API key is typed.
+    /// The page shows what the core lists for the iPod, part by part: no Wi-Fi only on a device that has
+    /// only Wi-Fi, and no user or password while an API key is typed.
     #[test]
     fn the_form_shows_what_the_ipod_honors() {
-        let shown = |json: &str| -> Vec<String> {
+        let fields = |json: &str| -> Vec<serde_json::Value> {
             let json = owned(json);
             let raw = unsafe { nori_ios_form_fields(json.as_ptr()) };
             let v: serde_json::Value = serde_json::from_str(unsafe { CStr::from_ptr(raw) }.to_str().unwrap()).unwrap();
             unsafe { crate::nori_ios_free(raw) };
-            v.as_array().unwrap().iter().map(|f| f["what"].as_str().unwrap().to_string()).collect()
+            v.as_array().unwrap().clone()
         };
+        let shown = |json: &str| -> Vec<String> { fields(json).iter().map(|f| f["what"].as_str().unwrap().to_string()).collect() };
         let all = ["url", "user", "password", "name", "alt", "key", "legacyAuth", "selfSigned", "clientCert", "headers", "proxy"];
         assert_eq!(shown(r#"{"kind":"subsonic"}"#), all);
         assert_eq!(shown(r#"{"kind":"subsonic","key":"k"}"#), all.iter().filter(|w| !["user", "password"].contains(w)).copied().collect::<Vec<_>>());
+        let folded: Vec<_> = fields(r#"{"kind":"subsonic"}"#).into_iter().filter(|f| f["advanced"] == true).map(|f| f["group"].as_str().unwrap().to_string()).collect();
+        assert_eq!(folded, ["profile", "server", "account", "account", "security", "security", "network", "network"], "Advanced in its parts");
     }
 
     #[test]

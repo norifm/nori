@@ -87,14 +87,15 @@ func label(_ font: UIFont, _ color: UIColor, lines: Int = 1) -> UILabel {
 final class GroupLabel: UIView {
     let text = label(Fonts.font(11.5, .semibold, .caption1), Theme.secondary)
 
-    init(_ words: String) {
+    /// `margin`: its card's, from the page's side.
+    init(_ words: String, margin: CGFloat = Space.groupMargin) {
         super.init(frame: .zero)
         set(words)
         text.translatesAutoresizingMaskIntoConstraints = false
         addSubview(text)
         NSLayoutConstraint.activate([
-            text.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.groupMargin + Space.groupInset + 2),
-            text.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Space.groupMargin - Space.groupInset - 2),
+            text.leadingAnchor.constraint(equalTo: leadingAnchor, constant: margin + Space.groupInset + 2),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -margin - Space.groupInset - 2),
             text.topAnchor.constraint(equalTo: topAnchor, constant: 22),
             text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
         ])

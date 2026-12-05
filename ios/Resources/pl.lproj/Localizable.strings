@@ -33,6 +33,7 @@
 "API key" = "Klucz API";
 "About" = "O aplikacji";
 "Accepts this server’s own certificate. Not needed for installed certificates." = "Akceptuje własny certyfikat tego serwera. Niepotrzebne przy zainstalowanych certyfikatach.";
+"Account" = "Konto";
 "Add" = "Dodaj";
 "Add %@" = "Dodaj %@";
 "Add a scrobbler" = "Dodaj usługę rejestrowania odsłuchów";
@@ -307,6 +308,7 @@
 "Navidrome counts plays from when it was updated to 0.59, without skips or time listened." = "Navidrome liczy odtworzenia od aktualizacji do 0.59. Nie uwzględnia pominięć ani czasu słuchania.";
 "Navidrome, octo-fiesta or any Subsonic server" = "Navidrome, octo-fiesta lub dowolny serwer Subsonic";
 "Needs Last.fm Pro" = "Wymaga Last.fm Pro";
+"Network" = "Sieć";
 "Never played" = "Jeszcze nie odtwarzano";
 "New group" = "Nowa grupa";
 "New mix" = "Nowy miks";
@@ -382,6 +384,7 @@
 "Prefer word-timed lyrics" = "Preferuj teksty synchronizowane słowo po słowie";
 "Presets" = "Profile";
 "Previous" = "Poprzedni";
+"Profile" = "Profil";
 "Profiles" = "Profile";
 "Proxy" = "Proxy";
 "Quality" = "Jakość";
@@ -426,6 +429,7 @@
 "Search %lld headphones" = "Przeszukaj modele słuchawek (%lld)";
 "Season" = "Pora roku";
 "Second address" = "Drugi adres";
+"Security" = "Bezpieczeństwo";
 "Self-signed certificate" = "Certyfikat samopodpisany";
 "Sends the password instead of a token. Set automatically when the server requires it." = "Wysyła hasło zamiast tokenu. Włączane samo, gdy serwer tego wymaga.";
 "September" = "Wrzesień";

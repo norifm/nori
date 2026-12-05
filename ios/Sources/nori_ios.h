@@ -620,8 +620,9 @@ char *nori_ios_repair(const char *data_dir);
 void nori_ios_repair_said(const char *data_dir);
 /// The kinds of profile the login page offers, as JSON to free: [{kind}].
 char *nori_ios_providers(void);
-/// The fields the login form shows for `form` as typed (nori_ios_login's JSON), in order, as JSON to
-/// free: [{what, advanced}], `what` the form's key it fills (name, url, user, password, alt, key, headers,
+/// The fields the login form shows for `form` as typed (nori_ios_login's JSON), part by part, as JSON to
+/// free: [{what, advanced, group}], `group` the part it is in (profile, server, account, security,
+/// network), `what` the form's key it fills (name, url, user, password, alt, key, headers,
 /// legacyAuth, selfSigned; clientCert, the certificate's entry, which nori_ios_import_cert fills; proxy,
 /// the proxy's entry, whose sheet fills proxy, proxyUser and proxyPassword). An API key typed takes the
 /// user and password away.
