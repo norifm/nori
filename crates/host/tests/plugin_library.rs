@@ -1,5 +1,5 @@
 //! A plugin provider's Library, through the plugin API: its artists and its songs a page at a time,
-//! as every client reads them.
+//! as every client reads them, and a song's public address.
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use nori_core::transport::block_on;
 use nori_core::Core;
 
 #[test]
-fn a_plugins_library_lists_its_artists_and_songs() {
+fn a_plugins_library_lists_its_artists_and_songs_and_shares_a_song() {
     let dir = nori_testdir::TempDir::new("plugin-library");
     let settings = Settings::new();
     let path = nori_host::db_path(dir.path());
@@ -31,4 +31,11 @@ fn a_plugins_library_lists_its_artists_and_songs() {
     let page = block_on(client.songs_listed("title".into(), false, false, 0, 0, 1)).unwrap();
     assert_eq!(page.songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["two", "three"], "from the offset asked, in the plugin's order");
     assert!(page.exhausted, "fewer than a page: the list ends there");
+
+    let shared = |id: &str| match block_on(client.read_now(Read::ShareLink { id: id.into() })) {
+        Ok(Page::ShareUrl { v }) => Some(v),
+        _ => None,
+    };
+    assert_eq!(shared("test-two").as_deref(), Some("https://songs.example/two"), "a song is shared at the address its manifest names");
+    assert_eq!(shared("other"), None);
 }

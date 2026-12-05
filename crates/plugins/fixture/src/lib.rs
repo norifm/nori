@@ -23,7 +23,7 @@ use nori_plugin_sdk::types::Value;
 use nori_plugin_sdk::slots::{InfoLine, Motion, Sleeve};
 use nori_plugin_sdk::provider;
 use nori_plugin_sdk::types::{Artist, Error, Explicit, Found, Item, Playlist, PlaylistPage, Song};
-use nori_plugin_sdk::{settings, state, store, Glyph, Hooks, ItemKind, Lifecycle, Manifest, MenuAction, Place, Provider, Row, Slot, Slots, SoundStage};
+use nori_plugin_sdk::{settings, state, store, Glyph, Hooks, ItemKind, Lifecycle, Manifest, MenuAction, Place, Provider, Row, Slot, Slots, SongLink, SoundStage};
 
 #[derive(Default)]
 struct Test {
@@ -357,6 +357,7 @@ const MANIFEST: Manifest = Manifest {
     cache_mb: hooked::CACHE_MB,
     assets: hooked::ASSETS,
     pipes: pipes::PIPES,
+    song_link: Some(SongLink { ids: "test-", url: "https://songs.example/{id}" }),
     ..Manifest::new(if cfg!(feature = "second") { "fm.nori.test.second" } else { "fm.nori.test" })
 };
 

@@ -205,6 +205,14 @@ impl DeviceFilter {
     }
 }
 
+/// A song's public address: one whose id starts with `ids` is shared as `url`, its `{id}` the rest of the
+/// song's id.
+#[derive(Clone, Copy)]
+pub struct SongLink {
+    pub ids: &'static str,
+    pub url: &'static str,
+}
+
 pub struct Manifest {
     /// Reverse DNS ("fm.nori.orbit").
     pub id: &'static str,
@@ -238,11 +246,13 @@ pub struct Manifest {
     /// any of them, or one, `"discord-ipc-0"`). nori installs no plugin naming another. A plugin naming
     /// any is written for API 8, which nori before 1.3.1 lacks.
     pub pipes: &'static [&'static str],
+    /// A provider's songs' public addresses, which Share gives.
+    pub song_link: Option<SongLink>,
 }
 
 impl Manifest {
     pub const fn new(id: &'static str) -> Manifest {
-        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[] }
+        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None }
     }
 }
 
@@ -466,7 +476,12 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
         o = o.u32(m.cover_sizes[k]);
         k += 1;
     }
-    o.strs(m.pipes)
+    o = o.strs(m.pipes);
+    // An empty address for none.
+    match m.song_link {
+        Some(l) => o.str(l.ids).str(l.url),
+        None => o.str("").str(""),
+    }
 }
 
 /// The section's bytes (`N` from [`encoded_len`]).

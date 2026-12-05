@@ -110,6 +110,9 @@ pub struct Section {
     pub cover_sizes: Vec<u32>,
     /// The pipes it may open, a trailing `*` taking in any ending; empty from a plugin built before them.
     pub pipes: Vec<String>,
+    /// Its songs' public addresses: the start of the ids it takes and the address, `{id}` for the rest of
+    /// the id; none from a plugin built before them.
+    pub song_link: Option<(String, String)>,
 }
 
 /// Reads the section's fields in order.
@@ -212,7 +215,13 @@ impl Section {
             _ => Vec::new(),
         };
         let pipes = if i.0.is_empty() { Vec::new() } else { i.strs()? };
-        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes })
+        let song_link = if i.0.is_empty() {
+            None
+        } else {
+            let ids = i.str()?;
+            i.opt_str()?.map(|url| (ids, url))
+        };
+        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link })
     }
 
     /// Its extension points, by name.

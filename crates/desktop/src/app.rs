@@ -3895,7 +3895,7 @@ impl App {
         let lyrics = player && self.lyrics.as_ref().is_some_and(|l| !l.is_empty());
         let excluded = s.core.mix_excluded_songs().is_ok_and(|keys| keys.contains(&nori_core::Keyed::key(&one)));
         let quality = words::quality(&one);
-        let items = song_menu(one, starred.unwrap_or_default(), excluded, download, player, lyrics, starred.is_some(), s.rules().account, s.rules().playlists, s.rules().downloads, s.rules().radio, s.rules().asks, page);
+        let items = song_menu(one, starred.unwrap_or_default(), excluded, download, player, lyrics, starred.is_some(), s.rules().account, s.rules().shares, s.rules().playlists, s.rules().downloads, s.rules().radio, s.rules().asks, page);
         let lines = items.into_iter().map(|m| {
             let (kind, id) = match &m.action {
                 A::Favourite { .. } => (0, String::new()),

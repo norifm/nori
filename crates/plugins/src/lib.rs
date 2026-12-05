@@ -68,7 +68,7 @@ pub use lan::PeerWaits;
 pub use sink::{Encoding, Sink};
 pub use notification::{ButtonPress, NotificationButton};
 pub use package::PackageId;
-pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, Hook, ItemKind, Manifest, MenuSpec, Permission, PipeGrant, Place, Refusal, RowKind, RowSpec, Slot, WakeEvent, API, POINTS};
+pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, Hook, ItemKind, Manifest, MenuSpec, Permission, PipeGrant, Place, Refusal, RowKind, RowSpec, Slot, SongLink, WakeEvent, API, POINTS};
 pub use session::{Control, Found, Library, Moment, Profile, Repeat, Route};
 pub use wake::Command;
 pub use runtime::{Host, LINKED};

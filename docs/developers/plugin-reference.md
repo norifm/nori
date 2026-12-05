@@ -42,6 +42,7 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 | `category` | `Category` | `Other` | The page of Get plugins it is listed on |
 | `cover_sizes` | `&[u32]` | Empty | The sizes, in pixels, at which its covers' image server keeps pictures ready |
 | `pipes` | `&[&str]` | Empty | Discord's pipes on the computer it may open: `discord-ipc-*`, or one, such as `discord-ipc-0` |
+| `song_link` | `Option<SongLink>` | `None` | A provider's songs' public address, which a song's Share gives |
 
 `category` is `Category::Service` for a music service to play from, `Device` for headphones, speakers and
 other devices, `Playback` for how music plays and sounds, and `Other` for the rest. Get plugins shows a
@@ -61,6 +62,11 @@ until the user allows them on the plugin's page. A manifest that names pipes mak
 and make every other size when it is asked for, which is slower. nori fills `{size}` with the smallest
 listed size at least the size it wants, so no picture is softer. Past the largest, it takes the largest.
 With an empty list, it takes the size it wants. YouTube Music lists `&[226, 544, 1200]`.
+
+`song_link` is `SongLink { ids, url }`. A song whose id starts with `ids` is shared as `url`, with the
+rest of its id in place of `{id}`. YouTube Music gives
+`SongLink { ids: "yt-", url: "https://music.youtube.com/watch?v={id}" }`. Without it, a provider's songs
+have no link to share.
 
 `plugin!` writes the manifest into the wasm's `nori:plugin` custom section. It adds the version from the
 crate's `Cargo.toml`, the API version, and the extension points named after the manifest. nori calls

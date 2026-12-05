@@ -97,7 +97,7 @@ impl App {
         let download = self.downloaded.get(&nori_core::Keyed::key(song)).copied().unwrap_or(SongDownload::None);
         let lyrics = self.lyrics.found().is_some_and(|l| !l.pick.lyrics.lines.is_empty()) && self.song.as_ref().is_some_and(|s| nori_core::Keyed::key(s) == nori_core::Keyed::key(song));
         let r = &self.rules;
-        let items = nori_core::menus::song_menu(song.clone(), starred, self.excluded.contains(&nori_core::Keyed::key(song)), download, player, lyrics, r.stars, r.account, r.playlists, r.downloads, r.radio, self.guest(), page);
+        let items = nori_core::menus::song_menu(song.clone(), starred, self.excluded.contains(&nori_core::Keyed::key(song)), download, player, lyrics, r.stars, r.account, r.shares, r.playlists, r.downloads, r.radio, self.guest(), page);
         let mut lines = Vec::with_capacity(items.len() + 1);
         let mut more = false;
         for i in items.into_iter().filter(|i| offered(&i.action) && i.enabled) {

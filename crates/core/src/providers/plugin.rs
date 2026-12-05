@@ -50,14 +50,17 @@ pub(crate) struct PluginProvider {
     unkept: RwLock<Vec<Starrable>>,
     /// The sizes its covers' image server keeps ready, as its manifest says.
     cover_sizes: Vec<u32>,
+    /// Its songs' public addresses, as its manifest says.
+    song_link: Option<nori_plugins::SongLink>,
 }
 
 impl PluginProvider {
     pub(crate) fn new(id: &str, plugins: Arc<Plugins>) -> Option<PluginProvider> {
         let worker = plugins.worker(id)?;
-        let cover_sizes = plugins.running().into_iter().find(|i| i.manifest.id == id).map(|i| i.manifest.cover_sizes.clone()).unwrap_or_default();
+        let manifest = plugins.running().into_iter().find(|i| i.manifest.id == id).map(|i| i.manifest);
+        let (cover_sizes, song_link) = manifest.map(|m| (m.cover_sizes.clone(), m.song_link.clone())).unwrap_or_default();
         let serves = Arc::new(RwLock::new(worker.clone()));
-        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), unkept: RwLock::default(), cover_sizes })
+        Some(PluginProvider { id: id.to_string(), worker, serves, rules: RwLock::new(None), open: Arc::default(), account: RwLock::new(AccountState::SignedOut), unkept: RwLock::default(), cover_sizes, song_link })
     }
 
     /// The plugin as it serves `profile`.
@@ -96,7 +99,8 @@ impl PluginProvider {
         };
         self.unkept.write().clear();
         let ahead = said.as_ref().and_then(|r| r.ahead).map(|a| a as usize);
-        let rules = rules(said, guest);
+        // A song's link is the address the plugin names for it.
+        let rules = ProfileRules { shares: self.song_link.is_some() && !guest, ..rules(said, guest) };
         *self.rules.write() = Some((rules.clone(), ahead));
         rules
     }
@@ -162,6 +166,7 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         scrobbles: r.scrobbles && !guest,
         feed: r.feed,
         mixes: r.account && !guest,
+        shares: false,
     };
     if guest {
         shown.settings.retain(|p| !matches!(p, ServerOptions | Downloads));
@@ -463,6 +468,9 @@ impl PluginProvider {
     async fn answer(&self, client: &Client, read: Read, parts: Option<Parts>) -> NetResult<Option<Answer>> {
         if matches!(read, Read::StarredItems) && self.rules.read().as_ref().is_some_and(|(r, _)| r.stars_here) {
             return Ok(None);
+        }
+        if let Read::ShareLink { id } = &read {
+            return Ok(self.song_link.as_ref().and_then(|l| l.of(id)).map(|v| Answer::Page(Box::new(Page::ShareUrl { v }))));
         }
         let Some(asked) = request(&read) else { return Ok(None) };
         let call = move |s: &mut Store, x: &nori_plugins::wit::Plugin| x.nori_plugin_provider().call_read(s, &asked);

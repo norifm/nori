@@ -443,6 +443,7 @@ mod tests {
             later: None,
             cover_sizes: vec![],
             pipes: vec![],
+            song_link: None,
         };
         let p = web_plugin(&section, &[], "name = \"Orbit\"\nround = \"Round\"\nshape_hint = \"How\"\n", false);
         assert_eq!((p.name.as_str(), p.about), ("Orbit", None));

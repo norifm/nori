@@ -133,6 +133,7 @@ fn rules() -> ProfileRules {
         scrobbles: false,
         feed: false,
         mixes: true,
+        shares: false,
     }
 }
 
