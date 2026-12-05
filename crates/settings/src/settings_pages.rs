@@ -2,7 +2,7 @@
 //! live, and how deep each sits under the one above. Every client draws these and words them; which
 //! settings a client offers and when a row applies are decided here once.
 
-use crate::settings::{GainMode, StoredPrefs};
+use crate::settings::{GainMode, HomeRow, StoredPrefs};
 use crate::settings_model::{value_of, SettingSpec, SettingsState};
 
 /// Which client the settings are drawn by: each offers what its platform has.
@@ -53,15 +53,17 @@ pub enum SettingsPage {
     Lyrics,
     /// Every lyrics service in rank order, and their keys (reached from Lyrics on a phone).
     LyricsSources,
+    /// Home's rows to show, hide and order (reached from Look). The phone draws its own.
+    HomeRows,
     Library,
     Data,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 9] = {
+    pub const ALL: [SettingsPage; 10] = {
         use SettingsPage::*;
-        [Servers, Playing, Sound, Look, Lyrics, LyricsSources, Library, Data, About]
+        [Servers, Playing, Sound, Look, HomeRows, Lyrics, LyricsSources, Library, Data, About]
     };
 }
 
@@ -80,6 +82,10 @@ pub enum SectionId {
     Output,
     Theme,
     Home,
+    /// Home's rows shown, in order.
+    HomeRows,
+    /// Home's rows not shown.
+    HomeHidden,
     Screen,
     Motion,
     Display,
@@ -159,6 +165,8 @@ pub enum RowItem {
     MusicFolder { index: u32, on: bool, tapped: String },
     /// `SettingsState::lyrics_sources[index]`, switched by `lyricsService:<id>` and moved by `lyricsMove`.
     LyricsSource { index: u32 },
+    /// A Home row and whether Home shows it, switched by `homeRow:<row>` and moved by `homeMove`.
+    HomeRow { row: HomeRow, on: bool },
     /// The compressor's gain reduction, read from the player while the page is on screen.
     CompressionMeter,
     /// Changes made here the server has not taken: queued, and dropped since the profile opened.
@@ -210,7 +218,7 @@ pub struct PageFacts {
 
 /// The pages `client` has, in the order the root lists them; those the profile opens.
 pub fn pages(client: SettingsClient, parts: &[SettingsPart]) -> Vec<SettingsPage> {
-    let offered = |p: SettingsPage| match client {
+    let offered = |p: SettingsPage| p != SettingsPage::HomeRows && match client {
         SettingsClient::Phone => true,
         SettingsClient::Desktop | SettingsClient::Terminal => p != SettingsPage::LyricsSources,
         SettingsClient::Web => matches!(p, SettingsPage::Playing | SettingsPage::Sound | SettingsPage::Look | SettingsPage::Lyrics | SettingsPage::Library | SettingsPage::Data | SettingsPage::About),
@@ -224,7 +232,7 @@ fn page_parts(page: SettingsPage) -> &'static [SettingsPart] {
         SettingsPage::Servers => &[Profiles],
         SettingsPage::Playing => &[Playback],
         SettingsPage::Sound => &[Sound],
-        SettingsPage::Look => &[Look],
+        SettingsPage::Look | SettingsPage::HomeRows => &[Look],
         SettingsPage::Lyrics | SettingsPage::LyricsSources => &[Lyrics],
         SettingsPage::Library => &[Library],
         SettingsPage::Data => &[Streaming, Downloads, Storage],
@@ -297,6 +305,7 @@ impl Page<'_> {
             SettingsPage::Playing => self.playing(),
             SettingsPage::Sound => self.sound(),
             SettingsPage::Look => self.look(),
+            SettingsPage::HomeRows => self.home_rows(),
             SettingsPage::Lyrics => self.lyrics(),
             SettingsPage::LyricsSources => self.lyrics_sources(),
             SettingsPage::Library => self.library(),
@@ -390,13 +399,13 @@ impl Page<'_> {
             theme.push(self.chips("theme"));
         }
         theme.push(self.setting("language"));
-        if self.web() {
-            return vec![(SectionId::Theme, theme)];
+        let home = vec![row(RowItem::Link { to: SettingsLink::HomeRows })];
+        if !self.phone() {
+            return vec![(SectionId::Theme, theme), (SectionId::Home, home)];
         }
         let mut out = vec![(SectionId::Theme, theme)];
         if self.phone() {
             use crate::settings::DimIdle;
-            let home = vec![row(RowItem::Link { to: SettingsLink::HomeRows })];
             let mut screen = vec![
                 self.setting("hideStatusBar"),
                 self.setting("keepAwake"),
@@ -431,6 +440,17 @@ impl Page<'_> {
         out.push((SectionId::Sources, sources));
         if !self.phone() && !self.web() {
             out.extend(self.lyrics_sources().into_iter().map(|(id, rows)| (id, rows.into_iter().map(|r| SettingsRow { enabled: r.enabled && online, ..r }).collect())));
+        }
+        out
+    }
+
+    /// Home's rows shown, in their order, then those not shown.
+    fn home_rows(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
+        let rows = |shown: Vec<HomeRow>, on| shown.into_iter().map(|r| row(RowItem::HomeRow { row: r, on })).collect();
+        let mut out = vec![(SectionId::HomeRows, rows(self.p.home_rows.clone(), true))];
+        let hidden = crate::settings::home_rows_hidden(self.p.home_rows.clone());
+        if !hidden.is_empty() {
+            out.push((SectionId::HomeHidden, rows(hidden, false)));
         }
         out
     }
@@ -666,6 +686,33 @@ mod tests {
     }
 
     #[test]
+    fn home_rows_are_a_page_look_links_to() {
+        use HomeRow::{Newest, Pinned, Random, Recent};
+        let p = StoredPrefs { home_rows: vec![Newest, Pinned, Recent], ..StoredPrefs::default() };
+        let s = state(&p, Output::default(), &model());
+        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
+            assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::HomeRows), "{client:?}: not a category of its own");
+            let look = page(SettingsPage::Look, client, &p, &s, &facts());
+            let links: Vec<_> = look.iter().flat_map(|s| &s.rows).filter_map(|r| match r.item {
+                RowItem::Link { to } => Some(to),
+                _ => None,
+            }).collect();
+            assert_eq!(links, [SettingsLink::HomeRows], "{client:?}");
+            assert!(!look.iter().flat_map(|s| &s.rows).any(|r| matches!(r.item, RowItem::HomeRow { .. })), "{client:?}: none on Look itself");
+        }
+        let rows = page(SettingsPage::HomeRows, SettingsClient::Desktop, &p, &s, &facts());
+        let rows: Vec<_> = rows.iter().flat_map(|s| s.rows.iter()).filter_map(|r| match r.item {
+            RowItem::HomeRow { row, on } => Some((row, on)),
+            _ => None,
+        }).collect();
+        assert_eq!(rows[..4], [(Newest, true), (Pinned, true), (Recent, true), (Random, false)], "shown in order, then the rest");
+        assert!(rows[3..].iter().all(|(r, on)| !on && *r != Pinned));
+        let all = StoredPrefs { home_rows: HomeRow::FRESH.to_vec(), ..p.clone() };
+        let ids: Vec<_> = page(SettingsPage::HomeRows, SettingsClient::Web, &all, &s, &facts()).iter().map(|s| s.id).collect();
+        assert_eq!(ids, [SectionId::HomeRows], "nothing left to show");
+    }
+
+    #[test]
     fn a_browser_offers_what_applies_there() {
         let d = StoredPrefs::default();
         assert_eq!(pages(SettingsClient::Web, &ALL_PARTS), [SettingsPage::Playing, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Lyrics, SettingsPage::Library, SettingsPage::Data, SettingsPage::About]);
@@ -683,7 +730,7 @@ mod tests {
             RowItem::Link { to } => Some(to),
             _ => None,
         }).collect();
-        assert_eq!(links, [SettingsLink::Equalizer], "the equalizer is the web's one page within Settings");
+        assert_eq!(links, [SettingsLink::Equalizer, SettingsLink::HomeRows], "the equalizer and the Home rows are the web's pages within Settings");
         let actions: Vec<_> = rows.iter().filter_map(|r| match r.item {
             RowItem::Action { action } => Some(action),
             _ => None,

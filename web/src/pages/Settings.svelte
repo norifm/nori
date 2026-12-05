@@ -54,8 +54,8 @@
   const pages = $derived((page.data?.names ?? []).filter((n) => n !== "About"));
   const about = $derived(page.data?.names.includes("About") ?? false);
   const tabs = $derived([["Servers", W.servers], ...pages.map((n) => [n, W.settingsPages[n]?.[0] ?? n]), ["Plugins", W.plugins], ...(about ? [["About", W.settingsPages.About[0]]] : [])]);
-  /** The page's sections the rows draw: Appearance is the look, drawn whole. */
-  const drawn = $derived(name === "Look" ? [] : (page.data?.sections ?? []));
+  /** The page's sections the rows draw: Appearance is the look, drawn whole, then the row opening Home's rows. */
+  const drawn = $derived((page.data?.sections ?? []).filter((s) => name !== "Look" || s.id === "Home"));
 
   async function set(setting: string, value: string) {
     await ask("setting", setting, value);
@@ -479,8 +479,8 @@
       <button class="pill quiet small" disabled={!r.enabled} onclick={() => void clearLyrics()}>{W.clear}</button>
     </div>
   {:else if r.item.kind === "link"}
-    <a class="group-row" href={href(r.item.to)} data-link={r.item.to}><span class="words">{W.equalizer}</span><Icon name="nav-arrow-right" /></a>
-  {:else}
+    <a class="group-row" href={href(r.item.to)} data-link={r.item.to}><span class="words">{r.item.to === "home-rows" ? W.homeRowsPage : W.equalizer}</span><Icon name="nav-arrow-right" /></a>
+  {:else if r.item.kind === "setting"}
     {@const it = r.item}
     {#if it.type === "Switch"}
       <label class="group-row" class:under={r.depth > 0} class:off={!r.enabled} data-setting={it.name}>

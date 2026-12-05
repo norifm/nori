@@ -56,6 +56,8 @@ const FACT: i32 = 26;
 /// A group's member in its dialog: its circle, what it is called and its menu; dragged to another place,
 /// or out of the group.
 pub(crate) const MEMBER: i32 = 27;
+/// A Home row shown: its switch, dragged to another place.
+pub(crate) const HOME_ROW: i32 = 28;
 
 /// The appearance row's name: the theme setting, offered as segments.
 pub const APPEARANCE: &str = "appearance";
@@ -153,6 +155,8 @@ impl<'a> Target<'a> {
 }
 
 const EQUALIZER: &str = "equalizer";
+/// The row opening Home's rows' page.
+const HOME_ROWS: &str = "home-rows";
 const COPY_REPORT: &str = "copy-report";
 const LICENCES: &str = "licences";
 /// A credit's row on the licenses page is `licence:<its place in the page>`.
@@ -189,6 +193,8 @@ pub fn toggled(name: &str, on: bool) -> (&str, String) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     Equalizer,
+    /// Home's rows' page: which it shows, in what order.
+    HomeRows,
     /// About's facts copied, for a bug report.
     CopyReport,
     /// The licenses page.
@@ -248,6 +254,7 @@ impl Act {
         }
         match name {
             EQUALIZER => Some(Act::Equalizer),
+            HOME_ROWS => Some(Act::HomeRows),
             COPY_REPORT => Some(Act::CopyReport),
             LICENCES => Some(Act::Licences),
             ADD_SERVER => Some(Act::AddServer),
@@ -367,6 +374,7 @@ pub fn tab_name(tab: Tab) -> &'static str {
         SettingsPage::Playing => tr("Playback"),
         SettingsPage::Sound => tr("Sound"),
         SettingsPage::Look => tr("Appearance"),
+        SettingsPage::HomeRows => tr("Home rows"),
         SettingsPage::Lyrics | SettingsPage::LyricsSources => tr("Lyrics"),
         SettingsPage::Library => tr("Library"),
         SettingsPage::Data => tr("Downloads and storage"),
@@ -396,6 +404,8 @@ fn section_title(id: SectionId) -> &'static str {
         Output => tr("Output"),
         Theme => tr("Theme"),
         Home => tr("Layout"),
+        HomeRows => tr("Hold a row to move it"),
+        HomeHidden => tr("Not shown"),
         Screen => tr("Screen"),
         Motion => tr("Motion"),
         Display => tr("Display"),
@@ -616,6 +626,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             ];
             info(tr("Changes not sent"), parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
         }
+        RowItem::Link { to: SettingsLink::HomeRows } => Row { kind: LINK, name: HOME_ROWS.into(), title: tr("Home rows").into(), enabled: r.enabled, ..Default::default() },
         RowItem::Link { .. } | RowItem::CompressionMeter => return None,
         RowItem::Action { action: a } => {
             let (songs, albums, artists) = f.indexed;
@@ -685,6 +696,11 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let (name, _) = f.folders.get(index as usize)?;
             Row { kind: TOGGLE, name: format!("{MUSIC_FOLDERS}={tapped}"), title: name.clone(), on, enabled, ..Default::default() }
         }
+        RowItem::HomeRow { row, on: true } => {
+            let rank = p.home_rows.iter().position(|r| *r == row)? as i32;
+            Row { kind: HOME_ROW, name: row.name().into(), title: words::home_row(row).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
+        }
+        RowItem::HomeRow { row, on: false } => Row { kind: TOGGLE, name: format!("homeRow:{}", row.name()), title: words::home_row(row).into(), on: false, enabled: r.enabled, ..Default::default() },
         RowItem::LyricsSource { index } => {
             let src = s.lyrics_sources.get(index as usize)?;
             let (title, about) = service(&src.id)?;
@@ -1028,6 +1044,11 @@ pub fn rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts
     self::model(groups(model, p, f, kinds, plugged, tab_page(f, tab), today), p, f, today)
 }
 
+/// Home's rows' page, opened from Look.
+pub fn home_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
+    self::model(groups(model, p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
+}
+
 /// The first run's last page: Settings' own season group and its appearance row, as Settings draws them.
 pub fn setup_look_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
     let look = groups(model, p, f, kinds, plugged, SettingsPage::Look, today)
@@ -1065,7 +1086,7 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
                 appearance_pick(p)
             } else if r.kind == SEASONS {
                 seasons(p, today).worn
-            } else if r.kind == RANKED || r.kind == SERVER {
+            } else if r.kind == RANKED || r.kind == SERVER || r.kind == HOME_ROW {
                 r.rank
             } else { r.options.iter().position(|o| o.1 == v).map_or(-1, |i| i as i32) };
             let labels: Vec<SharedString> = r.options.iter().map(|o| o.0.as_str().into()).collect();
@@ -2258,6 +2279,24 @@ mod tests {
         assert_eq!(source(&p, "LRCLIB"), ("".into(), false));
         let keyed = StoredPrefs { paxsenix_key: "k".into(), ..p };
         assert_eq!(source(&keyed, "PAXSENIX_SPOTIFY"), ("Change key".into(), false));
+    }
+
+    /// Look opens Home's rows' page, where those shown are dragged in their order and those not shown
+    /// switched on under them.
+    #[test]
+    fn home_rows_are_a_page_look_opens() {
+        use nori_core::settings::HomeRow;
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).unwrap() as i32;
+        let p = StoredPrefs { home_rows: vec![HomeRow::TopSongs, HomeRow::Recent], ..StoredPrefs::default() };
+        let today = Today { month: 10, day: 19, southern: false };
+        let look = rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
+        assert!(slint::Model::iter(&look).any(|r| r.kind == LINK && Act::of(&r.name) == Some(Act::HomeRows)));
+        assert!(!slint::Model::iter(&look).any(|r| r.kind == HOME_ROW), "none on Look itself");
+        let rows = home_rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), today);
+        let shown: Vec<_> = slint::Model::iter(&rows).filter(|r| r.kind == HOME_ROW).map(|r| (r.name.to_string(), r.chosen, r.on)).collect();
+        assert_eq!(shown, [("TOP_SONGS".to_string(), 0, true), ("RECENT".to_string(), 1, true)]);
+        assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "homeRow:RANDOM" && !r.on), "a row not shown");
     }
 
     #[test]

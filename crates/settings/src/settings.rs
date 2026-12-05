@@ -513,6 +513,38 @@ impl HomeRow {
     pub fn every() -> &'static [HomeRow] {
         <HomeRow as Choice>::ALL
     }
+
+    /// Its stored name, which `homeRow:<name>` and `homeMove` take.
+    pub fn name(self) -> &'static str {
+        <HomeRow as Choice>::name(self)
+    }
+}
+
+/// The home rows with the one at `from` moved to `to`; unchanged when either is not a row.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_rows_moved(mut rows: Vec<HomeRow>, from: u32, to: u32) -> Vec<HomeRow> {
+    let (from, to) = (from as usize, to as usize);
+    if from < rows.len() && to < rows.len() {
+        let row = rows.remove(from);
+        rows.insert(to, row);
+    }
+    rows
+}
+
+/// The home rows with `row` switched on (at the end) or off.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_rows_toggled(mut rows: Vec<HomeRow>, row: HomeRow, on: bool) -> Vec<HomeRow> {
+    rows.retain(|r| *r != row);
+    if on {
+        rows.push(row);
+    }
+    rows
+}
+
+/// The rows offered that are not shown, in the order a new install shows them.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_rows_hidden(shown: Vec<HomeRow>) -> Vec<HomeRow> {
+    HomeRow::FRESH.iter().copied().filter(|r| !shown.contains(r)).collect()
 }
 
 /// One of the library's sections; the client names it. Stored by name, in the order the Library page lists them.
@@ -1910,6 +1942,15 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
             n.lyrics_on = on;
             Some(())
         }
+        // A home row shown moved by places, as far as the ends: `NEWEST:-1`.
+        "homeMove" => value.split_once(':').and_then(|(row, by)| {
+            let at = p.home_rows.iter().position(|r| Some(*r) == HomeRow::named(row.trim()))?;
+            let to = (at as i64 + by.trim().parse::<i64>().ok()?).clamp(0, p.home_rows.len() as i64 - 1);
+            n.home_rows = home_rows_moved(p.home_rows.clone(), at as u32, to as u32);
+            Some(())
+        }),
+        // `homeRow:NEWEST`: one home row shown (at the end) or not.
+        _ if name.starts_with("homeRow:") => HomeRow::named(&name["homeRow:".len()..]).map(|r| n.home_rows = home_rows_toggled(p.home_rows.clone(), r, on(value))),
         // A profile moved to a place in the list (drag and drop): `<id>:<place>`.
         "profilePlace" => value.rsplit_once(':').and_then(|(id, to)| servers_placed_listed(&p.servers, id, to.trim().parse().ok()?)).map(|s| n.servers = s),
         // One service moved to a rank (drag and drop): `NETEASE:3`.
@@ -3071,6 +3112,19 @@ mod tests {
         assert!(!bare_pins(&raw(&[("servers", servers), ("pinnedPlaylists", t("b\u{1f}p2"))])));
         assert_eq!(load(&raw(&[("crossfadeSec", PrefValue::Number { v: 0 })])).home_rows, HomeRow::every(), "an older install's rows stay");
         assert_eq!(load(&raw(&[])).home_rows, HomeRow::FRESH, "a new install's");
+
+        // Home rows edit.
+        use HomeRow::{Frequent as C, Newest as B, Recent as A};
+        let rows = vec![A, B, C];
+        assert_eq!(home_rows_toggled(rows.clone(), B, false), [A, C]);
+        assert_eq!(home_rows_toggled(vec![A, C], B, true), [A, C, B]);
+        assert_eq!(home_rows_toggled(rows.clone(), A, true), [B, C, A], "never twice");
+        let shown = [HomeRow::Pinned, HomeRow::Playlists, HomeRow::Recent, HomeRow::Frequent, HomeRow::TopSongs, HomeRow::Random];
+        assert_eq!(home_rows_hidden(shown.to_vec()), [HomeRow::Newest, HomeRow::Starred]);
+        assert!(!home_rows_hidden(vec![]).contains(&HomeRow::Pinned), "never offered");
+        assert_eq!(home_rows_moved(rows.clone(), 0, 2), [B, C, A]);
+        assert_eq!(home_rows_moved(rows.clone(), 2, 0), [C, A, B]);
+        assert_eq!(home_rows_moved(rows.clone(), 1, 3), rows, "out of range: unchanged");
         assert!(load(&raw(&[("listPrefs", t("{"))])).list_prefs.is_empty());
     }
 
@@ -3202,6 +3256,15 @@ mod tests {
         assert_eq!((back.lyrics_on, back.lyrics_order, back.paxsenix_key), (keyed.lyrics_on.clone(), keyed.lyrics_order.clone(), "k".to_string()));
         assert_eq!(load(&HashMap::new()).lyrics_on, crate::lyrics_sources::default_on(), "nothing stored: the default services");
         assert_eq!(load(&HashMap::new()).lyrics_order, crate::lyrics_sources::default_order());
+
+        // Home rows by name.
+        let p = StoredPrefs { home_rows: vec![HomeRow::Recent, HomeRow::Newest, HomeRow::TopSongs], ..StoredPrefs::default() };
+        assert_eq!(set_by_name(&p, "homeRow:NEWEST", "false").unwrap().prefs.home_rows, [HomeRow::Recent, HomeRow::TopSongs]);
+        assert_eq!(set_by_name(&p, "homeRow:RANDOM", "true").unwrap().prefs.home_rows, [HomeRow::Recent, HomeRow::Newest, HomeRow::TopSongs, HomeRow::Random]);
+        assert_eq!(set_by_name(&p, "homeMove", "TOP_SONGS:-2").unwrap().prefs.home_rows, [HomeRow::TopSongs, HomeRow::Recent, HomeRow::Newest]);
+        assert_eq!(set_by_name(&p, "homeMove", "RECENT:5").unwrap().prefs.home_rows, [HomeRow::Newest, HomeRow::TopSongs, HomeRow::Recent], "as far as the end");
+        assert!(set_by_name(&p, "homeMove", "RANDOM:-1").is_none(), "only a row shown moves");
+        assert!(set_by_name(&p, "homeRow:NOPE", "true").is_none());
 
         // Effects by name.
         let p = StoredPrefs::default();

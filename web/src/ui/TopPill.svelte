@@ -97,7 +97,7 @@
   {#if hostConfig.navidromeUi}
     <a class="glyph quiet gear" id="navidrome-link" href={hostConfig.target.href} target="_blank" rel="noopener" aria-label={hostConfig.target.label} title={hostConfig.target.label}><Icon name="server" /></a>
   {/if}
-  <a class="glyph quiet gear" class:on={on("settings", "equalizer")} aria-label={W.settings} title={W.settings} data-top="settings" href={href("settings")}><Icon name="settings" /></a>
+  <a class="glyph quiet gear" class:on={on("settings", "equalizer", "home-rows")} aria-label={W.settings} title={W.settings} data-top="settings" href={href("settings")}><Icon name="settings" /></a>
   {#if inUse}
     <button class="profile" id="profile-mark" aria-label={W.profiles} title={named(inUse)} aria-haspopup="menu" onclick={open}><ProfileMark icon={inUse.icon} letter={inUse.letter} kind={inUse.kind} picture={inUse.picture} side={28} /></button>
   {/if}

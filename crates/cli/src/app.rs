@@ -5691,8 +5691,9 @@ impl App {
     }
 
     fn plugin_page(&mut self, page: crate::settings_view::PluginPage) {
+        let plugins = page != crate::settings_view::PluginPage::HomeRows;
         self.settings.enter(page, &self.prefs);
-        if matches!(self.settings.own.shelf, crate::settings_view::Shelf::Unasked) {
+        if plugins && matches!(self.settings.own.shelf, crate::settings_view::Shelf::Unasked) {
             self.cmds.push(Cmd::Plugin(PluginCmd::Look));
         }
         self.cmds.extend(self.settings.readme_wanted());

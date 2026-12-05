@@ -169,6 +169,8 @@ export const W = localized({
   /** The mixes on "For you", by the core's `MixName`. */
   mixNames: { Favourites: "Favorites", QuickPicks: "Quick picks", Discover: "Discover", Rewind: "Rewind", ListenAgain: "Listen again", Top: "Top songs" } as Record<string, string>,
   /** Under a mix's name: what it is made from. */
+  /** The page of which rows Home shows, in what order. */
+  homeRowsPage: "Home rows",
   /** Home's rows, by the core's `HomeRow`. */
   homeRows: {
     Pinned: "Favorite playlists",
@@ -573,6 +575,9 @@ export const W = localized({
     Online: "Online",
     Devices: "Other devices",
     Theme: "Theme",
+    Home: "Layout",
+    HomeRows: "Hold a row to move it",
+    HomeHidden: "Not shown",
     Motion: "Motion",
     Streaming: "Streaming",
     Storage: "Storage",

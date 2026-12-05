@@ -26,7 +26,7 @@ import "../../../android/app/src/main/res/font/inter.ttf";
 import "../../../android/app/src/main/res/font/literata.ttf";
 
 // The main window's views. `shelf` is one of Home's shelves shown whole, `for-you` Home's picks.
-export enum View { home, search, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, licences }
+export enum View { home, search, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, licences, home-rows }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
 // How the page view lays out what it shows: an album's, an artist's, or a list's (a playlist or a mix).
@@ -6330,6 +6330,26 @@ component SettingLine inherits VerticalLayout {
             }
         }
     }
+    // A Home row shown: dragged to another place; switched off, it goes under Not shown.
+    if root.item.kind == 28: RankPlate {
+        item: root.item;
+        placed(id, by) => { root.placed(id, by); }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Wrapped {
+                text: root.item.title;
+                color: Theme.text.transparentize(root.item.enabled ? 0 : 0.55);
+                font-size: 14px;
+            }
+        }
+        Toggle {
+            y: (parent.height - self.height) / 2;
+            on: true;
+            enabled: root.item.enabled;
+            toggled(v) => { root.toggled("homeRow:" + root.item.name, v); }
+        }
+    }
     // A saved profile: a click switches to it, the one in use checked in the accent where it stands. Where
     // it has a menu (Rename, Edit, Remove), its icon is its to change and it is dragged to another place in the list.
     if root.item.kind == 8: RankPlate {
@@ -8978,7 +8998,7 @@ component TopContent inherits Rectangle {
         IconButton {
             y: (parent.height - self.height) / 2;
             glyph: Icons.settings;
-            lit: root.view == View.settings || root.view == View.equalizer || root.view == View.support || root.view == View.licences;
+            lit: root.view == View.settings || root.view == View.equalizer || root.view == View.support || root.view == View.licences || root.view == View.home-rows;
             quiet: true;
             size: 36px;
             clicked => { root.go(View.settings); }
@@ -9407,8 +9427,9 @@ export component AppWindow inherits Window {
     // The Support page (view support, the last of the settings categories): see SupportPage.
     // The licenses page (view licences, from About): its title, its credits as settings rows, and the credit
     // open in its sheet: its name, whose it is, its terms, their full text, and the sheet's button.
-    in property <string> licences-title;
-    in property <[SettingRow]> licence-rows;
+    // A page of Settings' that is a list of rows: the licenses, or Home's rows.
+    in property <string> sub-title;
+    in property <[SettingRow]> sub-rows;
     in-out property <bool> licence-open;
     in property <string> licence-name;
     in property <string> licence-owner;
@@ -12230,10 +12251,12 @@ export component AppWindow inherits Window {
                 // The equalizer, as the Android app's: the switch, graphic or parametric, the bands, the presets,
                 // the pre-amp, then the output.
                 // Every credit, grouped, in Settings' column: a press opens its license in a sheet.
-                if root.view == View.licences: licences-page := Fade {
+                if root.view == View.licences || root.view == View.home-rows: licences-page := Fade {
                     property <length> column-w: min(720px, Frame.column-w(self.width));
                     property <length> column-x: Frame.column-x(self.width) + (Frame.column-w(self.width) - self.column-w) / 2;
                     Flickable {
+                        // A mouse's press and drag moves a Home row; the wheel and touch still scroll.
+                        mouse-drag-pan-enabled: false;
                         content-width: self.width;
                         content-height: credits.preferred-height;
                         credits := VerticalLayout {
@@ -12246,7 +12269,7 @@ export component AppWindow inherits Window {
                                 Text {
                                     x: 14px;
                                     y: Frame.title-y;
-                                    text: root.licences-title;
+                                    text: root.sub-title;
                                     color: Theme.text;
                                     font-family: Type.title;
                                     font-size: 34px;
@@ -12257,9 +12280,11 @@ export component AppWindow inherits Window {
                             Rectangle {
                                 height: 16px;
                             }
-                            for r in root.licence-rows: SettingLine {
+                            for r in root.sub-rows: SettingLine {
                                 item: r;
                                 action(name) => { root.setting-action(name); }
+                                toggled(name, on) => { root.setting-toggled(name, on); }
+                                placed(id, by) => { root.row-placed(r.kind, id, by); }
                             }
                         }
                     }
@@ -12378,7 +12403,7 @@ export component AppWindow inherits Window {
 
                 // Back, on a page that was opened from another: a disc under the top pill's left, where Android
                 // has its arrow.
-                if root.view == View.page || root.view == View.shelf || root.view == View.for-you || root.view == View.history || root.view == View.downloads || root.view == View.stats || root.view == View.genres || root.view == View.decades: Rectangle {
+                if root.view == View.page || root.view == View.shelf || root.view == View.for-you || root.view == View.history || root.view == View.downloads || root.view == View.stats || root.view == View.genres || root.view == View.decades || root.view == View.home-rows: Rectangle {
                     x: root.page-x;
                     y: Frame.back-y;
                     width: 40px;

@@ -1527,6 +1527,8 @@ fn settings_row(r: &settings_pages::SettingsRow, stored: &Stored) -> Option<Valu
         RowItem::Setting { spec, value, chips } => json!({ "kind": "setting", "name": spec.name, "type": format!("{:?}", spec.kind), "options": spec.options, "min": spec.min, "max": spec.max, "value": value, "chips": chips }),
         RowItem::Note { note } => json!({ "kind": "note", "note": format!("{note:?}") }),
         RowItem::Link { to: settings_pages::SettingsLink::Equalizer } => json!({ "kind": "link", "to": "equalizer" }),
+        RowItem::Link { to: settings_pages::SettingsLink::HomeRows } => json!({ "kind": "link", "to": "home-rows" }),
+        RowItem::HomeRow { row, on } => json!({ "kind": "homeRow", "row": format!("{row:?}"), "name": row.name(), "on": on }),
         RowItem::Stored => {
             let total = stored.lyrics + stored.index;
             let part = |part: &str, b: i64| json!({ "part": part, "share": b as f64 / total.max(1) as f64, "size": size(b) });

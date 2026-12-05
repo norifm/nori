@@ -2,6 +2,7 @@
 
 use nori_model::{Album, HistoryEntry, ItemKey, ListeningStats, Playlist, Song};
 use nori_settings::settings::HomeRow;
+pub use nori_settings::settings::{home_rows_hidden, home_rows_moved, home_rows_toggled};
 pub use nori_settings::settings::LibrarySection;
 
 /// A day, in milliseconds.
@@ -153,39 +154,12 @@ pub fn split_playlists(playlists: Vec<Playlist>, shared: impl Fn(&Playlist) -> b
     out
 }
 
-/// The home rows with the one at `from` moved to `to`; unchanged when either is not a row.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_rows_moved(rows: Vec<HomeRow>, from: u32, to: u32) -> Vec<HomeRow> {
-    moved(rows, from, to)
-}
-
-fn moved<T>(mut rows: Vec<T>, from: u32, to: u32) -> Vec<T> {
-    let (from, to) = (from as usize, to as usize);
-    if from < rows.len() && to < rows.len() {
-        let row = rows.remove(from);
-        rows.insert(to, row);
-    }
-    rows
-}
-
-/// The home rows with `row` switched on (at the end) or off.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_rows_toggled(rows: Vec<HomeRow>, row: HomeRow, on: bool) -> Vec<HomeRow> {
-    toggled(rows, row, on)
-}
-
 fn toggled<T: PartialEq>(mut rows: Vec<T>, row: T, on: bool) -> Vec<T> {
     rows.retain(|r| *r != row);
     if on {
         rows.push(row);
     }
     rows
-}
-
-/// The rows offered that are not shown, in the order a new install shows them.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_rows_hidden(shown: Vec<HomeRow>) -> Vec<HomeRow> {
-    HomeRow::FRESH.iter().copied().filter(|r| !shown.contains(r)).collect()
 }
 
 /// The Library page's sections: every one it lists, in its order, that the profile `offered`.
@@ -1081,20 +1055,9 @@ mod tests {
         let pinned = home_pinned(vec![p("a"), p("b"), p("c")], vec![pin("c"), pin("a"), pin("z")], "me");
         assert_eq!(pinned.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
 
-        // Home rows and pins edit.
-        use HomeRow::{Frequent as C, Newest as B, Recent as A};
-        let rows = vec![A, B, C];
-        assert_eq!(home_rows_toggled(rows.clone(), B, false), [A, C]);
-        assert_eq!(home_rows_toggled(vec![A, C], B, true), [A, C, B]);
-        assert_eq!(home_rows_toggled(rows.clone(), A, true), [B, C, A], "never twice");
-        let shown = [HomeRow::Pinned, HomeRow::Playlists, HomeRow::Recent, HomeRow::Frequent, HomeRow::TopSongs, HomeRow::Random];
-        assert_eq!(home_rows_hidden(shown.to_vec()), [HomeRow::Newest, HomeRow::Starred]);
-        assert!(!home_rows_hidden(vec![]).contains(&HomeRow::Pinned), "never offered");
+        // Pins edit.
         assert_eq!(pins_toggled(vec![pin("p")], pin("q"), true), [pin("p"), pin("q")]);
         assert_eq!(pins_toggled(vec![pin("p"), pin("q")], pin("p"), false), [pin("q")]);
-        assert_eq!(home_rows_moved(rows.clone(), 0, 2), [B, C, A]);
-        assert_eq!(home_rows_moved(rows.clone(), 2, 0), [C, A, B]);
-        assert_eq!(home_rows_moved(rows.clone(), 1, 3), rows, "out of range: unchanged");
     }
 
     #[test]

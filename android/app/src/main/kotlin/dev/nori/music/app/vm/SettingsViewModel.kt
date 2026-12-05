@@ -990,7 +990,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Moves one home shelf up or down the page (the core's `home_rows_moved`). */
     fun moveHomeRow(from: Int, to: Int) = update { p ->
-        p.copy(homeRows = dev.nori.music.ffi.library.homeRowsMoved(p.homeRows, from.toUInt(), to.toUInt()))
+        p.copy(homeRows = dev.nori.music.ffi.settings.homeRowsMoved(p.homeRows, from.toUInt(), to.toUInt()))
     }
 
     /**

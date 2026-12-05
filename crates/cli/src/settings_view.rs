@@ -186,9 +186,9 @@ pub enum Row {
     /// guest's profiles stay as they are). `name`, `icons` and `scrobbling` are set when it may.
     Server { id: String, label: String, detail: String, active: bool, up: Option<u32>, down: Option<u32>, name: Option<String>, icons: Option<Icons>, scrobbling: Option<Scrobbling>, members: Option<Members> },
     Button { title: String, action: Act },
-    /// A lyrics service in the ranked list: enter switches it, ← → move it, `key` adds or changes its key.
-    /// `asks_key`: switching it on asks for its key.
-    Ranked { name: String, id: String, title: String, detail: String, on: bool, asks_key: bool, key: KeyAction, enabled: bool },
+    /// A lyrics service in the ranked list, or a Home row shown: enter switches it (`name`), ← → move it (the
+    /// setting `moves`), `key` adds or changes a service's key. `asks_key`: switching it on asks for its key.
+    Ranked { name: String, moves: &'static str, id: String, title: String, detail: String, on: bool, asks_key: bool, key: KeyAction, enabled: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -421,9 +421,11 @@ impl Own {
     }
 }
 
-/// A page under Settings › Plugins.
+/// A page Settings opens over its groups: one under Plugins, or Home's rows under Appearance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginPage {
+    /// Which rows Home shows, in what order.
+    HomeRows,
     Browser,
     Repos,
     /// A plugin's page, installed or only offered, by its id.
@@ -461,6 +463,7 @@ impl SettingsView {
             let today = Day::now();
             let alone = self.alone != Alone::No;
             self.pages = Some(match self.own.stack.last() {
+                Some((PluginPage::HomeRows, _)) => vec![Page { title: tr("Home rows").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeRows, prefs, &state, &self.facts, &self.own, today) }],
                 Some((PluginPage::Browser, _)) => vec![Page { title: tr("Get plugins").into(), summary: String::new(), sections: browser(&self.own) }],
                 Some((PluginPage::Repos, _)) => vec![Page { title: tr("Repos").into(), summary: String::new(), sections: repos_page(&self.own) }],
                 Some((PluginPage::Plugin(id), _)) => vec![plugin_page(&self.own, id)],
@@ -839,28 +842,31 @@ pub fn page(id: Gid, p: &StoredPrefs, s: &SettingsState, f: &Facts, own: &Own, t
         Gid::About if !f.rules.settings.contains(&SettingsPart::About) => Vec::new(),
         Gid::About => about(own),
         Gid::Support => vec![section("", vec![Row::Link { title: tr("Support nori").into(), status: String::new(), action: Act::Support }])],
-        Gid::Core(page) => {
-            let facts = page_facts(f);
-            let mut sections = Vec::new();
-            for sec in settings_pages::page(page, SettingsClient::Terminal, p, s, &facts) {
-                let mut rows = Vec::new();
-                for r in sec.rows.into_iter().filter(|r| r.shown) {
-                    // The seasons stand above their section, under a title of their own.
-                    if let Some(seasons) = season_rows(&r, p, own.dark, today) {
-                        sections.push(section(tr("Season"), seasons));
-                        continue;
-                    }
-                    let identities = identity_row(&r, p, f, &own.kinds);
-                    rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, &own.kinds).into_iter().collect()));
-                    rows.extend(identities);
-                }
-                sections.push(section(section_title(sec.id), rows));
-            }
-            sections
-        }
+        Gid::Core(page) => core_sections(page, p, s, f, own, today),
     };
     let summary = localized_groups().iter().find(|g| g.id == id).map_or("", |g| g.summary).to_string();
     Page { title, summary, sections }
+}
+
+/// Core page `page`'s sections as the terminal draws them.
+fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Facts, own: &Own, today: Day) -> Vec<Section> {
+    let facts = page_facts(f);
+    let mut sections = Vec::new();
+    for sec in settings_pages::page(page, SettingsClient::Terminal, p, s, &facts) {
+        let mut rows = Vec::new();
+        for r in sec.rows.into_iter().filter(|r| r.shown) {
+            // The seasons stand above their section, under a title of their own.
+            if let Some(seasons) = season_rows(&r, p, own.dark, today) {
+                sections.push(section(tr("Season"), seasons));
+                continue;
+            }
+            let identities = identity_row(&r, p, f, &own.kinds);
+            rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, &own.kinds).into_iter().collect()));
+            rows.extend(identities);
+        }
+        sections.push(section(section_title(sec.id), rows));
+    }
+    sections
 }
 
 /// The first run's look: the Look page's season and theme sections, as Settings draws them for the
@@ -1228,7 +1234,7 @@ pub fn step_row(row: Row, up: bool, sel: &mut Sel) -> Vec<Cmd> {
             target.cmd(v.to_string()).into_iter().collect()
         }
         Row::Plugin { id, on, .. } if on != up => vec![Cmd::Plugin(PluginCmd::Turn(id, up))],
-        Row::Ranked { id, enabled: true, .. } => vec![Cmd::Setting("lyricsMove".into(), format!("{id}:{}", if up { 1 } else { -1 }))],
+        Row::Ranked { id, moves, enabled: true, .. } => vec![Cmd::Setting(moves.into(), format!("{id}:{}", if up { 1 } else { -1 }))],
         _ => Vec::new(),
     }
 }
@@ -1367,6 +1373,9 @@ fn section_title(id: SectionId) -> &'static str {
         Output => tr("Output"),
         Theme => tr("Theme"),
         Home => tr("Layout"),
+        // The page's title says it; ← → move a row.
+        HomeRows => "",
+        HomeHidden => tr("Not shown"),
         Screen => tr("Screen"),
         Motion => tr("Motion"),
         Display => tr("Display"),
@@ -1615,6 +1624,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             };
             Row::Link { title: tr("Equalizer and crossfeed").into(), status: status.into(), action: Act::Equalizer }
         }
+        RowItem::Link { to: SettingsLink::HomeRows } => Row::Link { title: tr("Home rows").into(), status: String::new(), action: Act::Page(PluginPage::HomeRows) },
         RowItem::Link { to: SettingsLink::Downloads } => {
             Row::Action { title: tr("Downloads").into(), detail: tr("Remove them from the Downloads page.").into(), button: tr("Show").into(), enabled: true, action: Act::Downloads }
         }
@@ -1720,11 +1730,16 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
         RowItem::MusicFolder { index, on, tapped } => {
             Row::Toggle { switch: Switch::Stores("musicFolders".into(), tapped), title: f.folders.get(index as usize)?.name.clone(), detail: String::new(), on, enabled }
         }
+        RowItem::HomeRow { row, on: true } => {
+            let id = row.name().to_string();
+            Row::Ranked { name: format!("homeRow:{id}"), moves: "homeMove", id, title: text::home_row(row).into(), detail: String::new(), on: true, asks_key: false, key: KeyAction::None, enabled }
+        }
+        RowItem::HomeRow { row, on: false } => Row::Toggle { switch: Switch::Setting(format!("homeRow:{}", row.name())), title: text::home_row(row).into(), detail: String::new(), on: false, enabled },
         RowItem::LyricsSource { index } => {
             let LyricsSource { id, on, key_set, key, asks_key_on_enable, .. } = s.lyrics_sources.get(index as usize)?;
             let (title, about) = service(id);
             let detail = if *key_set { tr("{about} Key set.").replace("{about}", about) } else { about.to_string() };
-            Row::Ranked { name: format!("lyricsService:{id}"), id: id.clone(), title: title.into(), detail, on: *on, asks_key: *asks_key_on_enable, key: *key, enabled: r.enabled }
+            Row::Ranked { name: format!("lyricsService:{id}"), moves: "lyricsMove", id: id.clone(), title: title.into(), detail, on: *on, asks_key: *asks_key_on_enable, key: *key, enabled: r.enabled }
         }
     })
 }
@@ -2258,6 +2273,32 @@ mod tests {
     }
 
     #[test]
+    fn home_rows_are_a_page_appearance_opens() {
+        use nori_core::settings::HomeRow;
+        let prefs = StoredPrefs { home_rows: vec![HomeRow::Recent, HomeRow::Newest], ..StoredPrefs::default() };
+        let mut v = SettingsView::default();
+        let pages = v.pages(&prefs).to_vec();
+        let lines = SettingsView::lines(&pages);
+        assert!(!lines.iter().any(|l| matches!(l, Line::Row(Row::Ranked { moves: "homeMove", .. }))), "none on Appearance itself");
+        let link = lines.iter().position(|l| matches!(l, Line::Row(Row::Link { action: Act::Page(PluginPage::HomeRows), .. }))).expect("Appearance opens them");
+        v.row.at = link;
+        assert!(matches!(v.open(), Some(Opened::Plugins(PluginPage::HomeRows))));
+        v.enter(PluginPage::HomeRows, &prefs);
+        let pages = v.pages(&prefs).to_vec();
+        let lines = SettingsView::lines(&pages);
+        let shown: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| matches!(l, Line::Row(Row::Ranked { moves: "homeMove", .. }))).map(|(i, _)| i).collect();
+        assert_eq!(shown.len(), 2);
+        v.row.at = shown[1];
+        assert_eq!(v.step(false), [Cmd::Setting("homeMove".into(), "NEWEST:-1".into())]);
+        let Some(Opened::Cmds(c)) = v.open() else { panic!() };
+        assert_eq!(c, [Cmd::Setting("homeRow:NEWEST".into(), "false".into())]);
+        let hidden = lines.iter().position(|l| matches!(l, Line::Row(Row::Toggle { switch: Switch::Setting(n), on: false, .. }) if n == "homeRow:RANDOM")).expect("a row not shown");
+        v.row.at = hidden;
+        let Some(Opened::Cmds(c)) = v.open() else { panic!() };
+        assert_eq!(c, [Cmd::Setting("homeRow:RANDOM".into(), "true".into())]);
+    }
+
+    #[test]
     fn lyrics_sources_move_and_switch() {
         // Two are switched off: one without a key, one whose key is optional.
         let d = StoredPrefs::default();
@@ -2265,7 +2306,7 @@ mod tests {
         let mut v = SettingsView::default();
         let pages = v.pages(&prefs).to_vec();
         let lines = SettingsView::lines(&pages);
-        let ranked: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| matches!(l, Line::Row(Row::Ranked { .. }))).map(|(i, _)| i).collect();
+        let ranked: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| matches!(l, Line::Row(Row::Ranked { moves: "lyricsMove", .. }))).map(|(i, _)| i).collect();
         assert_eq!(ranked.len(), nori_core::lyrics_sources::LyricsService::ALL.len());
         assert!(lines.iter().all(|l| !matches!(l, Line::Row(Row::Ranked { title, .. }) if title == "?")), "every service has a name");
         let off = *ranked.iter().find(|i| matches!(lines[**i], Line::Row(Row::Ranked { on: false, asks_key: false, key: KeyAction::None, .. }))).unwrap();
@@ -2292,8 +2333,8 @@ mod tests {
         v.invalidate();
         let pages = v.pages(&quiet).to_vec();
         let lines = SettingsView::lines(&pages);
-        assert!(lines.iter().any(|l| matches!(l, Line::Row(Row::Ranked { .. }))));
-        assert!(lines.iter().all(|l| !matches!(l, Line::Row(Row::Ranked { enabled: true, .. }))));
+        assert!(lines.iter().any(|l| matches!(l, Line::Row(Row::Ranked { moves: "lyricsMove", .. }))));
+        assert!(lines.iter().all(|l| !matches!(l, Line::Row(Row::Ranked { moves: "lyricsMove", enabled: true, .. }))));
         v.row.at = keyed;
         assert!(v.open().is_none() && v.step(true).is_empty(), "a grayed source does nothing");
     }

@@ -150,6 +150,8 @@ export type SettingRow = {
     | { kind: "setting"; name: string; type: "Switch" | "Choice" | "Level" | "Text" | "Colour"; options: string[]; min: number; max: number; value: string; chips: boolean }
     | { kind: "note"; note: string }
     | { kind: "link"; to: string }
+    /** A Home row: `row` the core's `HomeRow`, `name` what `homeRow:<name>` and `homeMove` take. */
+    | { kind: "homeRow"; row: string; name: string; on: boolean }
     /** What this browser keeps: the total, then each part's share of the bar and its size. */
     | { kind: "stored"; total: string; parts: { part: string; share: number; size: string }[] }
     | { kind: "unsent"; waiting: number; dropped: number }

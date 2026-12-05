@@ -458,6 +458,8 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.OUTPUT -> R.string.settings_section_output
         SectionId.THEME -> R.string.settings_section_theme
         SectionId.HOME -> R.string.settings_section_home
+        SectionId.HOME_ROWS -> R.string.settings_home_rows
+        SectionId.HOME_HIDDEN -> R.string.not_shown
         SectionId.SCREEN -> R.string.settings_section_screen
         SectionId.MOTION -> R.string.settings_section_motion
         SectionId.DISPLAY -> R.string.settings_section_display
@@ -566,7 +568,8 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingRow.Info(settingKey(t), t, parts.filter { it.second > 0 }.joinToString(" · ") { (id, n) -> res.getQuantityString(id, n, n) })
         }
         is RowItem.CompressionMeter -> SettingRow.CompressionMeter("compression-meter", r.enabled)
-        is RowItem.MusicFolder -> null
+        // Not on the phone's pages: its Home rows are a page of their own (home-rows).
+        is RowItem.MusicFolder, is RowItem.HomeRow -> null
     }
 
     /** Whether the app is dark: its setting, or the system's. */

@@ -48,6 +48,7 @@
     search: () => import("../pages/Search.svelte"),
     settings: () => import("../pages/Settings.svelte"),
     equalizer: () => import("../pages/Equalizer.svelte"),
+    "home-rows": () => import("../pages/HomeRows.svelte"),
     support: () => import("../pages/Support.svelte"),
   };
   const nowPlaying = () => import("./NowPlaying.svelte");

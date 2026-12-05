@@ -199,7 +199,7 @@ enum BackTo {
 fn back_from(view: View, plugin_page: bool, place_from: View) -> BackTo {
     match view {
         View::Settings if plugin_page => BackTo::PluginPage,
-        View::Equalizer | View::Support | View::Licences => BackTo::View(View::Settings),
+        View::Equalizer | View::Support | View::Licences | View::HomeRows => BackTo::View(View::Settings),
         View::Downloads | View::History => BackTo::View(place_from),
         View::Stats => BackTo::View(View::History),
         View::Genres | View::Decades => BackTo::View(View::Search),
@@ -2361,9 +2361,14 @@ impl App {
             }
             View::Licences => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
-                ui.set_licences_title(words::licences().into());
+                ui.set_sub_title(words::licences().into());
                 ui.set_licence_close(words::close().into());
-                ui.set_licence_rows(crate::settings::licence_rows(&prefs, &self.facts, crate::look::Today::now()));
+                ui.set_sub_rows(crate::settings::licence_rows(&prefs, &self.facts, crate::look::Today::now()));
+                None
+            }
+            View::HomeRows => {
+                ui.set_sub_title(crate::settings::tab_name(crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::HomeRows)).into());
+                self.settings_shown();
                 None
             }
             // Each time it opens, what was paid elsewhere (a monthly payment, another device).
@@ -6551,6 +6556,9 @@ impl App {
             crate::eq::fill(&ui, &prefs);
             self.eq_extras();
         }
+        if view == View::HomeRows {
+            ui.set_sub_rows(crate::settings::home_rows(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
+        }
         self.setup_look_shown(&prefs, today);
     }
 
@@ -7078,7 +7086,7 @@ impl App {
         self.settings_shown();
     }
 
-    /// Row `id` of a ranked list (`kind`: a lyrics service, a profile listed, a group's member) dragged `by`
+    /// Row `id` of a ranked list (`kind`: a lyrics service, a profile listed, a group's member, a Home row) dragged `by`
     /// places (down +).
     fn row_placed(&mut self, kind: i32, id: &str, by: i32) {
         let Some(p) = self.root.app.settings.current() else { return };
@@ -7089,6 +7097,9 @@ impl App {
                 self.reopen_in_place();
             }
             return self.profile_looks_shown();
+        }
+        if kind == crate::settings::HOME_ROW {
+            return self.setting("homeMove", &format!("{id}:{by}"));
         }
         let (name, order): (&str, Vec<String>) = if kind == crate::settings::SERVER {
             ("profilePlace", nori_core::settings::profiles_listed(p.servers).into_iter().map(|s| s.id).collect())
@@ -7284,6 +7295,7 @@ impl App {
             Some(Act::Equalizer) => self.go(View::Equalizer),
             Some(Act::CopyReport) => self.copy(crate::settings::about_report(), words::report_copied()),
             Some(Act::Licences) => self.go(View::Licences),
+            Some(Act::HomeRows) => self.go(View::HomeRows),
             Some(Act::Licence(at)) => {
                 let Some((name, owner, terms, text)) = crate::settings::licence(at) else { return };
                 let ui = self.ui();
@@ -8077,6 +8089,7 @@ pub(crate) mod tests {
             (View::Equalizer, false, BackTo::View(View::Settings)),
             (View::Support, false, BackTo::View(View::Settings)),
             (View::Licences, false, BackTo::View(View::Settings)),
+            (View::HomeRows, false, BackTo::View(View::Settings)),
             (View::Settings, true, BackTo::PluginPage),
             (View::Settings, false, BackTo::View(View::Home)),
             (View::Page, false, BackTo::Trail),

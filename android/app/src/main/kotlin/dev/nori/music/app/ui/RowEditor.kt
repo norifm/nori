@@ -29,9 +29,9 @@ fun HomeRows(settings: SettingsViewModel) {
     val prefs by settings.prefs.collectAsStateWithLifecycle()
     // Which rows are left out, and where one switched on or off goes, are the core's (browse.rs).
     RowEditor(
-        say.homeRowsTitle, prefs.homeRows, remember(prefs.homeRows) { dev.nori.music.ffi.library.homeRowsHidden(prefs.homeRows) },
+        say.homeRowsTitle, prefs.homeRows, remember(prefs.homeRows) { dev.nori.music.ffi.settings.homeRowsHidden(prefs.homeRows) },
         key = { it.name }, label = say::homeRow,
-        onToggle = { row, on -> settings.update { p -> p.copy(homeRows = dev.nori.music.ffi.library.homeRowsToggled(p.homeRows, row, on)) } },
+        onToggle = { row, on -> settings.update { p -> p.copy(homeRows = dev.nori.music.ffi.settings.homeRowsToggled(p.homeRows, row, on)) } },
         onMove = settings::moveHomeRow,
     )
 }
