@@ -859,7 +859,7 @@ private data class PlayerTitleMeta(
 )
 
 private fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?, radio: String?) = song?.let {
-    PlayerTitleMeta(it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId), it.artistId, it.albumId, it.source)
+    PlayerTitleMeta(it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId != null), it.artistId, it.albumId, it.source)
 } ?: PlayerTitleMeta(null, say.playerIdle(radio), "", "", null, null, null)
 
 /**

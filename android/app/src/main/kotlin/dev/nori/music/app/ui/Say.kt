@@ -227,7 +227,7 @@ class Say(private val r: Resources) {
     fun title(t: String): String = t.ifBlank { untitled }
     private val single: String = r.getString(R.string.player_single)
     /** A song's album as the player names it: Single for one that has none but a release to open. */
-    fun album(name: String?, id: String?): String = name.orEmpty().ifEmpty { if (id != null) single else "" }
+    fun album(name: String?, opens: Boolean): String = name.orEmpty().ifEmpty { if (opens) single else "" }
     val yourAlbums: String = r.getString(R.string.library_your_albums)
     val yourPlaylists: String = r.getString(R.string.library_your_playlists)
     val myPlaylists: String = r.getString(R.string.my_playlists)
