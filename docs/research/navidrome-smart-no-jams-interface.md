@@ -515,10 +515,8 @@ profile's Home, at the end, and **Unpin** removes it. `pinnedPlaylists`, `pins_t
 
 ## Checks for each batch
 
-- Each commit: `tools/check.sh changed`, and for Kotlin
-  `tools/with-resource.py build ./gradlew :app:compileDebugKotlin`.
-- Before a PR is ready: `tools/check.sh rust --workspace`, `tools/check.sh clippy --workspace`,
-  `tools/check.sh android`, `tools/smoke.sh`, and the `--only` sections each part touches.
+- Each commit: `tools/check.sh`.
+- Once per batch, before pushing: `tools/check.sh land`, and the `--only` sections each part touches.
 
 ## Open questions
 

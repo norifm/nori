@@ -83,49 +83,27 @@ performance come first; the UI speaks nori's own design language, Nori Seasons (
 
 ## Commands
 
+Checks run locally, and CI isn't a gate: nobody waits on it.
+
+- After each commit: `tools/check.sh`. Clippy on the crates the change affects, tests of the crates
+  whose files changed, and a Kotlin compile when Kotlin or the FFI surface changed.
+- Once per batch, on `master` after the batch's branches are rebased onto it, before pushing:
+  `tools/check.sh land`. Tests of every affected crate, and the Android debug build plus
+  `tools/smoke.sh` when the batch reaches Android.
+
+Other heavy commands (a workspace cargo run, Gradle, a wasm build) go through the queue,
+`tools/with-resource.py build <command>`; it runs a second build only when memory allows.
+
 ```sh
-cargo test -j4 -p <crate>                           # one crate while iterating; never -j above 4 (the machine runs out of memory)
-tools/check.sh changed                              # tests and clippy of the crates the change reaches; each commit
-tools/check.sh rust --workspace                     # every Rust test (nextest), queued across worktrees; once per batch
-tools/check.sh clippy --workspace                   # none; CI fails on any; once per batch
-tools/check.sh rust-doc --workspace                 # doctests
-tools/check.sh android                              # queued debug APK with incremental optimized Rust
-tools/device-check.sh smoke                         # lease one device from NORI_E2E_DEVICES
-python3 tools/rust.py test --workspace               # optional Bazel native tests; shared worktree cache
-python3 tools/rust.py test -p nori-player            # Bazel tests for one crate, with workspace features
-python3 tools/rust.py build -p nori-desktop          # optional Bazel native desktop build
-python3 tools/rust.py run -p nori-cli                # optional Bazel terminal client
-cargo test -p nori-player --test pipeline    # player end to end on a virtual clock
-cargo +nightly check -p nori-player -p nori-model -p nori-remote -p nori-sink-protocol --no-default-features --target riscv32imafc-unknown-none-elf  # still no_std
-./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a    # Kotlin compiles (this Mac's emulator is arm64)
-./gradlew :app:assembleDebug -PrustTargets=arm64-v8a         # debug APK for the emulator
-tools/dev-server.sh                                 # local Navidrome, admin/admin, http://10.0.2.2:4533 from the emulator
-NORI_E2E_SERVER=local tools/smoke.sh                # device smoke check, ~2 min
-tools/audio-e2e.sh --only <sections>                # device checks for the touched area (--list names them)
-tools/feature-e2e.sh --only <sections>
-tools/perf-host.sh [rev]                            # engine wakes/CPU/allocs per minute vs another revision, on the host
-cargo run --release -p nori-cli                     # terminal client
-cargo run --release -p nori-desktop                 # desktop client
-(cd tools/diagrams && npm ci && npm run draw)       # docs/developers/diagrams/*.d2 to SVG; npm run check after
+cargo test -j4 -p <crate>             # one crate while iterating; never -j above 4 (the machine runs out of memory)
+cargo run --release -p nori-cli       # terminal client
+cargo run --release -p nori-desktop   # desktop client
+tools/check.sh android                # debug APK, through the queue
+tools/dev-server.sh                   # local Navidrome, admin/admin, http://10.0.2.2:4533 from the emulator
 ```
 
-Each commit: `tools/check.sh changed` (the tests and clippy of the crates it reaches), and for Kotlin
-`tools/with-resource.py build ./gradlew :app:compileDebugKotlin`. Once per batch, before it goes to
-master or a PR is marked ready: `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace`;
-if it reaches Android, `tools/check.sh android`, `tools/smoke.sh` and the
-`--only` sections it touches. The full e2e suites run once per batch. Heavy commands (a workspace cargo
-run, Gradle, a wasm build) go through `tools/check.sh` or `tools/with-resource.py build <command>`,
-never straight to cargo: the queue runs a second build only when memory allows.
-Device scripts lease their emulator; `tools/device-check.sh` allocates from `NORI_E2E_DEVICES`.
-Multiple emulators are supported, with isolated fixture accounts and ports. See docs/developers/building.md.
-
-The optional Bazel wrapper generates BUILD files from Cargo manifests and Cargo.lock and queues heavy
-work automatically. Use it for cached native checks across worktrees; Cargo remains useful for local
-edits. Passing Bazel tests may be cached; execute them again with
-`tools/check.sh bazel test //crates/... --nocache_test_results`.
-Cargo handles doctests, and Cargo/Gradle handle mobile
-builds and releases. After manifest changes, run `python3 tools/bazel/generate.py`; generated BUILD
-files are not edited by hand. See the native Rust Bazel section in docs/developers/building.md.
+[Building](docs/developers/building.md) and [Testing](docs/developers/testing.md) have the rest: Bazel,
+the `no_std` check, device checks and their sections, diagrams.
 
 ## Layout
 

@@ -351,7 +351,18 @@ tools/check.sh bazel test //crates/...
 - Tests build with the workspace's default and development features. `-p` narrows the targets, not the
   features. Other feature selections and cross-compiling do not work.
 - Bazel builds are optimized and are for development. Releases use Cargo.
-- Bazel caches a passing test and does not run it again. To run it anyway, add `--nocache_test_results`.
+- Bazel caches a passing test and does not run it again. To run it anyway, add `--nocache_test_results`:
+  `tools/check.sh bazel test //crates/... --nocache_test_results`.
+
+## Draw the diagrams
+
+The developer docs' diagrams are `docs/developers/diagrams/*.d2`. After you change one, draw its SVGs
+with Node.js and npm, then check that every committed SVG matches its source:
+
+```sh
+(cd tools/diagrams && npm ci && npm run draw)
+(cd tools/diagrams && npm run check)
+```
 
 ## Make a release
 

@@ -18,27 +18,20 @@ Two rules shape most changes:
   Android, the desktop app and the terminal app. If you leave a client
   out, say which one and why in the pull request.
 
-## Before you commit
+## Check your change
 
-With each commit, run clippy on the crates that your change reaches and the tests of those it touches:
+Checks run on your machine. CI isn't a gate: nobody waits on it.
 
-```sh
-tools/check.sh
-```
+| When | Run | It checks |
+|---|---|---|
+| After each commit | `tools/check.sh` | Clippy on the crates the change affects, tests of the crates whose files changed, and a Kotlin compile when Kotlin or the FFI surface changed |
+| Once per batch, on `master` after the batch's branches are rebased onto it, before pushing | `tools/check.sh land` | Tests of every affected crate, and the Android debug build and `tools/smoke.sh` when the batch reaches Android |
 
-Before a batch of commits goes to master, or before you mark a pull request ready, run the checks that
-the batch reaches:
+For a batch that reaches Android, also run the `--only` sections of `tools/audio-e2e.sh` and
+`tools/feature-e2e.sh` that it touches. [Testing](testing.md) names them and explains the emulator they
+need.
 
-| The batch changes | Run |
-|---|---|
-| Anything | `tools/check.sh land` |
-| Code that reaches Android | `tools/check.sh land`, which builds the APK and runs the smoke check, and the `--only` sections of `tools/audio-e2e.sh` and `tools/feature-e2e.sh` that it touches |
-
-`tools/check.sh` queues its builds across worktrees, so they don't make the machine swap.
-[Building](building.md#share-the-machine-with-other-worktrees) says what each command runs.
-
-CI fails on any clippy warning. `tools/audio-e2e.sh --list` and `tools/feature-e2e.sh --list` name the
-sections. [Testing](testing.md) explains the device checks and the emulator they need.
+Run other heavy commands through the shared queue, as [Building](building.md) shows.
 
 ## Commits
 

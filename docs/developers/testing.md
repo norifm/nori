@@ -13,19 +13,20 @@ Run the tiers that match your change:
 
 | Tier | Covers | Command | When to run |
 | --- | --- | --- | --- |
-| Commit | Clippy on the crates a change reaches, tests of those it touches, the Kotlin compile when needed | `tools/check.sh` | Every commit |
-| Land | Tests of every crate a batch reaches; for Android, the debug APK and the smoke check | `tools/check.sh land` | Once per batch, before pushing |
+| Commit check | Clippy on the crates a change affects, tests of the crates whose files changed, and a Kotlin compile when Kotlin or the FFI surface changed | `tools/check.sh` | After each commit |
+| Land check | Tests of every affected crate, and the Android debug build and smoke check when the batch reaches Android | `tools/check.sh land` | Once per batch, on `master` after the batch's branches are rebased onto it, before pushing |
 | Kotlin unit tests | The Kotlin logic, with no device | `./gradlew :core:testDebugUnitTest :app:testDebugUnitTest` | Kotlin changes |
-| Smoke check | The Android glue, in about two minutes | `tools/smoke.sh` | When `tools/check.sh land` skipped it |
+| Smoke check | The Android glue, in about two minutes | `tools/smoke.sh` | Part of the land check |
 | Touched sections | The device sections a change touches | `tools/audio-e2e.sh --only …`, `tools/feature-e2e.sh --only …` | Once per batch that reaches Android |
 | Full device suites | Every device check | `tools/audio-e2e.sh`, `tools/feature-e2e.sh` | Once per batch of changes |
 
 ### What CI runs
 
-On a push, CI runs the jobs that can change. For Rust, `tools/affected.py` picks the changed crates
-and their dependents. Changes to `Cargo.*`, `vendor/`, `wit/`, `.cargo/` or `.config/` run all Rust
-tests. A removed or renamed file runs the Rust tests too, because a test checks the paths
-that `AGENTS.md` names. A renamed file counts at its old path and its new one.
+CI isn't a gate: nobody waits on it. On a push, CI runs the jobs that can change. For Rust,
+`tools/affected.py` picks the changed crates and their dependents. Changes to `Cargo.*`, `vendor/`,
+`wit/`, `.cargo/` or `.config/` run all Rust tests. A removed or renamed file runs the Rust tests too,
+because a test checks the paths that `AGENTS.md` names. A renamed file counts at its old path and its
+new one.
 
 Android CI runs the Kotlin unit tests and opens the debug APK on an API 36 emulator. The search
 check replaces one visible result set with another. It exercises Compose's list rendering while
