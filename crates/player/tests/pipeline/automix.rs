@@ -66,7 +66,7 @@ fn enabling_measures_and_matches() {
     }
     // Planned from the measurements: bar-aligned, and b slowed to a's tempo for the overlap.
     assert!(p.run_until(12_000, |p| p.app.logged("transition a -> b: BeatMatched")), "{:?}", p.app.log);
-    let plan = p.app.log.iter().find(|l| l.contains("transition a -> b")).unwrap().clone();
+    let plan = p.app.log.iter().rfind(|l| l.contains("transition a -> b")).unwrap().clone();
     assert!(plan.contains("tempo x0.976"), "{plan}");
     assert!(p.run_until(70_000, |p| p.mixing()), "the mix is heard");
     assert!(p.app.logged("mixing: the next track arrived"), "{:?}", p.app.log);

@@ -231,6 +231,27 @@ fn the_status_shows_the_mix_out() {
     }
 }
 
+/// Planned again early in the song (a setting, an analysis landing, the queue changing) to the same
+/// ending: the mix out stays shown.
+#[test]
+fn a_replan_keeps_the_mix_out() {
+    let rig = Rig::new("replan-kept", &["k1", "k2"], false);
+    rig.engine.play_at(0, 0);
+    assert!(rig.until(SECS as u64, |r| r.engine.status().index == Some(0) && r.engine.status().mix_out.is_some()), "the mix out of k1 shows: {:?}", rig.engine.status());
+    let shown = rig.engine.status().mix_out;
+    rig.mix_outs.lock().unwrap().clear();
+    rig.engine.replan();
+    let mut spans = Vec::new();
+    rig.until(8, |r| {
+        r.engine.look();
+        spans.push(r.engine.status().mix_out);
+        false
+    });
+    let blank = spans.iter().filter(|s| **s != shown).count();
+    assert_eq!(blank, 0, "{blank} of {} looks did not show {shown:?}", spans.len());
+    assert!(rig.mix_outs.lock().unwrap().iter().all(|s| *s == shown), "{:?}", rig.mix_outs.lock().unwrap());
+}
+
 /// Paused with a mix planned out of the song, another song chosen while paused shows no mix out: the
 /// mark was the first song's.
 #[test]

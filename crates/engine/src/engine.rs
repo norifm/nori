@@ -2396,10 +2396,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Plans the transition out of the current song again; on the CPU an ending already made otherwise
     /// is made again ([`Player::replan_ending`]).
     fn replan(&mut self) {
-        if self.offloading() {
-            return self.p.engine.replan();
-        }
         self.p.now_ms = self.now();
+        if self.offloading() {
+            return self.p.replan();
+        }
         self.p.replan_ending();
     }
 

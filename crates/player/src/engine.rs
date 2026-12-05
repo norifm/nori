@@ -506,11 +506,13 @@ impl TransitionEngine {
         &self.heard
     }
 
-    /// Asks for the playing track's plan again at the next buffer (e.g. a new analysis arrived). A held
+    /// Asks for the playing track's plan again now (e.g. a new analysis arrived), so that the mix out
+    /// shown ([`Self::mix_out`]) is the new answer at once rather than none until the next buffer. A held
     /// ending keeps its plan, and one let go stays let go.
-    pub fn replan(&mut self) {
+    pub fn replan<H: Host>(&mut self, host: &mut H) {
         if self.flight.phase == Phase::Pass && !matches!(self.flight.ending, Ending::LetGo) {
             self.flight.ending = Ending::Ask;
+            self.refresh_plan(host);
         }
     }
 

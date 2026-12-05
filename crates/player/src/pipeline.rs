@@ -605,6 +605,11 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.start_reading(o.index, o.from_ms, o.offset_us, o.r);
     }
 
+    /// The plan out of the playing song is asked for again.
+    pub fn replan(&mut self) {
+        self.call(|e, _, a| e.replan(a));
+    }
+
     /// The plan out of the audible song is asked for again (settings, an analysis or the queue changed).
     /// If its ending was made otherwise and can still change, it is made again from where the old and
     /// new endings part. A mix already audible plays out as it began.
@@ -612,7 +617,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if self.playing() {
             self.follow_clock();
         }
-        self.engine.replan();
+        self.replan();
         if self.mixing() {
             return;
         }
@@ -1065,7 +1070,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             return;
         }
         self.app.measure_ahead(&mut self.tracks, &ids);
-        self.engine.replan();
+        self.replan();
     }
 
     /// Song `i` failed where it was read up to.
@@ -1122,7 +1127,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.stop_after = None;
             self.upcoming = None;
             self.sync_queue();
-            self.engine.replan();
+            self.replan();
             return;
         }
         // The song whose next is fetched ahead: once the current one has left the queue (a new queue, or
@@ -1167,7 +1172,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         }
         self.sync_queue();
         // The next song may have changed.
-        self.engine.replan();
+        self.replan();
         let Some(cur) = ahead_of else { return };
         // Prefetch and measure the new next song now, so its mix can be planned in time.
         let next = self.next_of(cur).map(|n| self.id_at(n));
@@ -1194,7 +1199,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     pub fn set_repeat(&mut self, mode: u8) {
         self.queue.set_repeat(mode);
         self.sync_queue();
-        self.engine.replan();
+        self.replan();
     }
 
     /// Sends the planner its window (previous song, then eight in play order, as the core's

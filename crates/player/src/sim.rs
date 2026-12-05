@@ -903,7 +903,7 @@ impl Player {
     /// New transition settings: replan, and measure ahead with AutoMix on.
     pub fn set_prefs(&mut self, prefs: TransitionPrefs) {
         self.app.prefs = prefs;
-        self.engine.replan();
+        self.replan();
         if prefs.auto_mix && self.measure_on_move {
             self.measure_ahead();
         }
