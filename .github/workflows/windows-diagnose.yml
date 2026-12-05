@@ -1,0 +1,57 @@
+# Diagnostic only, on its own branch: the released 1.3.0 Windows desktop and a symbolized build of the same
+# source, each signed in to Navidrome's public demo, clicked, and watched for a window that stops answering.
+name: windows-diagnose
+on:
+  push:
+    branches: [diag/windows-hang2]
+jobs:
+  released:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/diag
+      - shell: pwsh
+        run: |
+          gh release download v1.3.0 -R ${{ github.repository }} -p "nori-desktop-1.3.0-windows-x86_64.zip" -D dl
+          Expand-Archive dl/*.zip -DestinationPath app
+          $exe = (Get-ChildItem -Recurse app -Filter nori-desktop.exe).FullName
+          ./.github/diag/watch.ps1 -Exe $exe
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: diag-released
+          path: out
+  symbolized:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_PROFILING_LTO: thin
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/diag
+          path: diag
+      - uses: actions/checkout@v7
+        with:
+          ref: v1.3.0
+          path: src
+      - shell: bash
+        run: rustup update stable --no-self-update && rustup default stable
+      - shell: bash
+        working-directory: src
+        run: cargo build --profile profiling -p nori-desktop
+      - shell: pwsh
+        run: |
+          $exe = (Resolve-Path src/target/profiling/nori-desktop.exe).Path
+          ./diag/.github/diag/watch.ps1 -Exe $exe -Symbols (Resolve-Path src/target/profiling).Path
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: diag-symbolized
+          path: out
