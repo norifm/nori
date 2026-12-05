@@ -60,6 +60,37 @@ pub fn home_shelves(rows: Vec<HomeRow>) -> Vec<HomeShelf> {
     rows.into_iter().map(shelf).collect()
 }
 
+/// How Home draws a shelf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum HomeShape {
+    /// A row of cards.
+    Cards,
+    /// Two rows of small tiles.
+    Tiles,
+    /// Songs as rows, in columns.
+    Songs,
+}
+
+/// How Home draws the shelves of `rows`, in order: songs as rows in columns, the albums played lately as
+/// two rows of small tiles to go back to, the rest as a row of cards. Two of those dense blocks never stand
+/// together: the second is a row of cards, so the page keeps a rhythm.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_shapes(rows: Vec<HomeRow>) -> Vec<HomeShape> {
+    let mut last = HomeShape::Cards;
+    rows.into_iter()
+        .map(|row| {
+            last = match shelf(row) {
+                _ if last != HomeShape::Cards => HomeShape::Cards,
+                HomeShelf::Songs { .. } => HomeShape::Songs,
+                _ if row == HomeRow::Recent => HomeShape::Tiles,
+                _ => HomeShape::Cards,
+            };
+            last
+        })
+        .collect()
+}
+
 /// What page `offset` entries into a home row's full view ("see all") reads, in the same shapes as the
 /// shelf: `size` and `limit` are the page, and a page shorter than that is the last. The first page is the
 /// shelf's own read, so the full view opens on what Home shows, in its order; the pages after it continue
@@ -1054,6 +1085,21 @@ mod tests {
         let pin = |id: &str| ItemKey { source: Some("me".into()), id: id.into() };
         let pinned = home_pinned(vec![p("a"), p("b"), p("c")], vec![pin("c"), pin("a"), pin("z")], "me");
         assert_eq!(pinned.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+
+        // Songs are rows and the albums played lately tiles, but two dense shelves never stand together.
+        use HomeRow::{Newest as O, Recent as R, TopSongs as S};
+        use HomeShape::{Cards, Songs, Tiles};
+        let cases: [(&[HomeRow], &[HomeShape]); 5] = [
+            (&[O, R, O, S], &[Cards, Tiles, Cards, Songs]),
+            (&[R, S, O], &[Tiles, Cards, Cards]),
+            (&[S, R, S], &[Songs, Cards, Songs]),
+            (&[S, O, S], &[Songs, Cards, Songs]),
+            (&[], &[]),
+        ];
+        for (rows, shapes) in cases {
+            assert_eq!(home_shapes(rows.to_vec()), shapes, "{rows:?}");
+        }
+        assert_eq!(home_shapes(HomeRow::FRESH.to_vec()), [Cards, Tiles, Cards, Cards, Cards, Cards, Songs], "a new install's Home");
 
         // Pins edit.
         assert_eq!(pins_toggled(vec![pin("p")], pin("q"), true), [pin("p"), pin("q")]);

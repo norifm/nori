@@ -955,8 +955,8 @@ fn filter_chips(f: &LibraryFilter) -> ModelRc<FilterChip> {
 
 /// The library's Home shelves of `rows`, empty until read.
 fn home_shelves(rows: &[nori_core::settings::HomeRow]) -> Vec<Shelf> {
-    let shapes = home_shapes(&rows.iter().map(|&r| row_holds(r)).collect::<Vec<_>>());
-    rows.iter().zip(shapes).map(|(&r, shape)| Shelf { title: words::home_row(r).into(), cards: ModelRc::default(), loaded: false, shape }).collect()
+    let shapes = nori_core::browse::home_shapes(rows.to_vec());
+    rows.iter().zip(shapes).map(|(&r, shape)| Shelf { title: words::home_row(r).into(), cards: ModelRc::default(), loaded: false, shape: shelf_shape(shape) }).collect()
 }
 
 /// Home's sections as shown: each shelf, its songs (a song card plays the shelf's songs from it), and
@@ -984,9 +984,9 @@ fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: i
             }
             HomePlace::Feed { at } => {
                 let Some(f) = feed.get(at as usize).filter(|f| !(f.songs.is_empty() && f.albums.is_empty() && f.playlists.is_empty() && f.artists.is_empty())) else { continue };
-                let sections = feed_sections(vec![f.clone()]);
-                let shapes = home_shapes(&sections.iter().map(|(_, s, _)| if s.is_empty() { Holds::Other } else { Holds::Songs }).collect::<Vec<_>>());
-                for ((title, songs, fresh), shape) in sections.into_iter().zip(shapes) {
+                // Its songs as rows, the rest under them as cards.
+                for (title, songs, fresh) in feed_sections(vec![f.clone()]) {
+                    let shape = if songs.is_empty() { ShelfShape::Cards } else { ShelfShape::Songs };
                     let old = shown(out.shelves.len()).filter(|o| o.title == title.as_str());
                     out.shelves.push(Shelf { title: title.into(), cards: cards(moved(old.as_ref(), fresh).into_iter()), loaded: true, shape });
                     out.songs.push(songs);
@@ -1021,41 +1021,14 @@ fn sketch(req: &Req) -> Vec<SketchPart> {
     reading.map(|r| nori_core::sketch::sketch(r, true).into_iter().map(part).collect()).unwrap_or_default()
 }
 
-/// What a Home section holds, which decides its shape ([`home_shapes`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Holds {
-    Songs,
-    /// The albums played lately.
-    Recent,
-    Other,
-}
-
-fn row_holds(row: nori_core::settings::HomeRow) -> Holds {
-    use nori_core::browse::HomeShelf;
-    match nori_core::browse::home_shelves(vec![row])[..] {
-        [HomeShelf::Songs { .. }] => Holds::Songs,
-        _ if row == nori_core::settings::HomeRow::Recent => Holds::Recent,
-        _ => Holds::Other,
+/// A Home shelf's shape (`browse::home_shapes`) as app.slint draws it.
+fn shelf_shape(shape: nori_core::browse::HomeShape) -> ShelfShape {
+    use nori_core::browse::HomeShape;
+    match shape {
+        HomeShape::Cards => ShelfShape::Cards,
+        HomeShape::Tiles => ShelfShape::Tiles,
+        HomeShape::Songs => ShelfShape::Songs,
     }
-}
-
-/// How Home draws its sections, in order: songs as rows in columns, the albums played lately as two rows of
-/// small tiles to go back to, the rest as a row of cards. Two of those dense blocks never stand together: the
-/// second is a row of cards, so the page keeps a rhythm.
-fn home_shapes(holds: &[Holds]) -> Vec<ShelfShape> {
-    let mut last = ShelfShape::Cards;
-    holds
-        .iter()
-        .map(|h| {
-            last = match h {
-                _ if last != ShelfShape::Cards => ShelfShape::Cards,
-                Holds::Songs => ShelfShape::Songs,
-                Holds::Recent => ShelfShape::Tiles,
-                Holds::Other => ShelfShape::Cards,
-            };
-            last
-        })
-        .collect()
 }
 
 /// A source's feed as Home's sections, as Android splits it: each shelf's songs, then the rest of it
@@ -11301,28 +11274,6 @@ pub(crate) mod tests {
         wait(1000);
         click();
         assert_eq!(*opened.borrow(), ["a", "x"]);
-    }
-
-    /// Songs are rows and the albums played lately tiles, but two dense sections never stand together.
-    #[test]
-    fn home_sections_take_their_shapes() {
-        use nori_core::settings::HomeRow;
-        use Holds::{Other, Recent, Songs};
-        use ShelfShape as S;
-        let cases: [(&[Holds], &[ShelfShape]); 5] = [
-            (&[Other, Recent, Other, Songs], &[S::Cards, S::Tiles, S::Cards, S::Songs]),
-            (&[Recent, Songs, Other], &[S::Tiles, S::Cards, S::Cards]),
-            (&[Songs, Songs, Songs], &[S::Songs, S::Cards, S::Songs]),
-            (&[Songs, Other, Songs], &[S::Songs, S::Cards, S::Songs]),
-            (&[], &[]),
-        ];
-        for (holds, shapes) in cases {
-            assert_eq!(home_shapes(holds), shapes, "{holds:?}");
-        }
-        let rows = [HomeRow::TopSongs, HomeRow::Recent, HomeRow::Newest, HomeRow::Playlists, HomeRow::Pinned];
-        assert_eq!(rows.map(row_holds), [Songs, Recent, Other, Other, Other]);
-        let fresh: Vec<_> = home_shelves(HomeRow::FRESH).into_iter().map(|s| s.shape).collect();
-        assert_eq!(fresh, [S::Cards, S::Tiles, S::Cards, S::Cards, S::Cards, S::Cards, S::Songs], "a new install's Home");
     }
 
     /// A feed's shelf is its songs, then the rest under the same title; an empty part is no section.

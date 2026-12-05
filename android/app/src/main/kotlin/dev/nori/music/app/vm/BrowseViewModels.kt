@@ -99,6 +99,8 @@ data class HomeUi(
     val feed: List<dev.nori.music.ffi.model.FeedShelf> = emptyList(),
     val places: List<dev.nori.music.ffi.HomePlace> = emptyList(),
     val reading: Boolean = false,
+    /** How each of [rows] is drawn (the core's `home_shapes`). */
+    val shapes: List<dev.nori.music.ffi.library.HomeShape> = emptyList(),
 )
 
 /** What [shelf] holds, as the core weighs Home's shelves ([pinned] for the favourite playlists' row). */
@@ -236,6 +238,7 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
     }.filterNotNull().distinctUntilChanged().flatMapLatest { (rows, pins, profile, _, rules) ->
         val shown = homeRowsShown(rows, rules.account)
         val shelves = homeShelves(shown)
+        val shapes = dev.nori.music.ffi.library.homeShapes(shown)
         flow {
             val kept = runCatching { nori.library.homeKept(shown, rules.mixes) }.onFailure { dev.nori.music.NoriLog.w("home: nothing kept read: ${it.message}") }.getOrNull()
             val tiles = kept?.let(::opened).orEmpty()
@@ -267,6 +270,7 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
                     rows, p, f,
                     withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(rows.map { itemsOf(it, p) }, f) },
                     reading = s.all { it.first.isEmpty } && f.isEmpty() && !s.all { it.second },
+                    shapes = shapes,
                 )
             })
         }
