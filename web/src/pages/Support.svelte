@@ -8,7 +8,8 @@
   // core's (crates/web/src/support.rs); the words and the money as the browser writes it are here.
   // A method that pays on its own page (a bank's) comes back to `#/support/paid`. A seal that comes while the
   // page is open is thanked for: the page veiled, the seal stamped in the middle with the thanks under it, then
-  // carried to its place in the book and pressed there.
+  // carried to its place in the book and pressed there. `tabbed`: in Settings' column beside its rail, which
+  // gives it its title.
   import { tick } from "svelte";
   import { ask } from "../rpc";
   import { route } from "../state/route.svelte";
@@ -31,6 +32,7 @@
   const region = (navigator.language.split("-")[1] ?? "").toUpperCase();
   const zone = () => today()[2];
 
+  let { tabbed = false }: { tabbed?: boolean } = $props();
   let book = $state<Book | null>(null);
   let failed = $state<string | undefined>();
   let choice = $state<Choice | null>(null);
@@ -298,7 +300,13 @@
   </svg>
 {/snippet}
 
-<Page title={W.supportTitle} back narrow ready={!!book} error={failed}>
+{#if tabbed}
+  {#if failed}<p class="said">{failed}</p>{:else}{@render content()}{/if}
+{:else}
+  <Page title={W.supportTitle} back narrow ready={!!book} error={failed}>{@render content()}</Page>
+{/if}
+
+{#snippet content()}
   <p class="line">{W.supportLine}</p>
   {#if book && choice}
     <div class="book">
@@ -351,7 +359,7 @@
       {#if said && !paying}<p class="said">{said}</p>{/if}
     </div>
   {/if}
-</Page>
+{/snippet}
 
 {#if thanks}
   {@const tile = worn.tiles[thanks.season]}

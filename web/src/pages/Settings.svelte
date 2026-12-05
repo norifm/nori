@@ -29,6 +29,7 @@
   import Look from "../ui/Look.svelte";
   import Page from "../ui/Page.svelte";
   import Plugins from "../ui/Plugins.svelte";
+  import Support from "./Support.svelte";
   import ProfileEdit from "../ui/ProfileEdit.svelte";
   import ProfileIconPicker from "../ui/ProfileIconPicker.svelte";
   import ProfileMark from "../ui/ProfileMark.svelte";
@@ -54,7 +55,7 @@
   /** The core's pages but About, which follows Plugins. */
   const pages = $derived((page.data?.names ?? []).filter((n) => n !== "About"));
   const about = $derived(page.data?.names.includes("About") ?? false);
-  const tabs = $derived([["Servers", W.servers], ...pages.map((n) => [n, W.settingsPages[n]?.[0] ?? n]), ["Plugins", W.plugins], ...(about ? [["About", W.settingsPages.About[0]]] : [])]);
+  const tabs = $derived([["Servers", W.servers], ...pages.map((n) => [n, W.settingsPages[n]?.[0] ?? n]), ["Plugins", W.plugins], ...(about ? [["About", W.settingsPages.About[0]]] : []), ...(page.data?.supported ? [["Support", W.supportTitle]] : [])]);
   /** The page's sections the rows draw: Appearance is the look, drawn whole, then the row opening Home's rows. */
   const drawn = $derived((page.data?.sections ?? []).filter((s) => name !== "Look" || s.id === "Home"));
 
@@ -290,7 +291,7 @@
         {/each}
       </nav>
       <div class="column">
-        {#if name === "Servers"}{@render serversPage()}{:else if name === "Plugins"}<Plugins tabbed />{:else}{@render settingsPage()}{/if}
+        {#if name === "Servers"}{@render serversPage()}{:else if name === "Plugins"}<Plugins tabbed />{:else if name === "Support"}<Support tabbed />{:else}{@render settingsPage()}{/if}
       </div>
     </div>
   </Page>
@@ -304,6 +305,8 @@
       {#if page.data?.supported}<a class="group-row" href={href("support")}><Icon name="seal" /><span class="words">{W.supportTitle}</span><Icon name="nav-arrow-right" /></a>{/if}
     </div>
   </Page>
+{:else if name === "Support"}
+  <Support />
 {:else if name === "Servers"}
   <Page title={W.servers} back narrow ready={!!page.data} error={page.error}>{@render serversPage()}</Page>
 {:else}

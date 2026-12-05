@@ -8134,16 +8134,18 @@ component SupportPage inherits Rectangle {
     // The monthly payment's dialog: its card and receipts, stopping it or keeping it going.
     callback see-monthly();
     callback open-again();
-    // One reading column under the top pill, in its middle, as Settings' is.
-    property <length> column: min(Chrome.top-w, 520px);
-    property <length> left: Chrome.top-x + (Chrome.top-w - root.column) / 2;
+    // Settings' column it stands in, how far down its words start, and seals to a row.
+    in property <length> column;
+    in property <length> left;
+    in property <length> top;
+    in property <int> per-row: 5;
     property <length> gap: 14px;
-    property <length> side: (root.column - 4 * root.gap) / 5;
-    property <int> rows: floor((root.seals.length + 1 + 4) / 5);
+    property <length> side: (root.column - (root.per-row - 1) * root.gap) / root.per-row;
+    property <int> rows: floor((root.seals.length + root.per-row) / root.per-row);
     // Where the thanked seal's empty place is in the window, for the thanks; brought into view when asked.
     property <Pane> slot: {
-        x: book.absolute-position.x + root.left + mod(max(root.thanked, 0), 5) * (root.side + root.gap),
-        y: book.absolute-position.y + flick.content-y + 8px + floor(max(root.thanked, 0) / 5) * (root.side + root.gap),
+        x: book.absolute-position.x + root.left + mod(max(root.thanked, 0), root.per-row) * (root.side + root.gap),
+        y: book.absolute-position.y + flick.content-y + 8px + floor(max(root.thanked, 0) / root.per-row) * (root.side + root.gap),
         width: root.side, height: root.side, radius: 0,
     };
     property <length> middle: self.absolute-position.x + root.left + root.column / 2;
@@ -8156,27 +8158,20 @@ component SupportPage inherits Rectangle {
     property <bool> reveal: SupportSlot.reveal;
     changed reveal => {
         if self.reveal && root.thanked >= 0 {
-            let top = 8px + floor(root.thanked / 5) * (root.side + root.gap);
+            let top = 8px + floor(root.thanked / root.per-row) * (root.side + root.gap);
             if top + flick.content-y < 0 || top + root.side + flick.content-y > flick.height {
                 flick.content-y = clamp(-(top - (flick.height - root.side) / 2), min(0, flick.height - flick.content-height), 0);
             }
         }
     }
     VerticalLayout {
+        // Its line where a category's first header stands, in from the plates' edge.
         VerticalLayout {
-            padding-left: root.left;
+            padding-left: root.left + 16px;
             padding-right: root.width - root.left - root.column;
-            padding-top: Chrome.top-room + 8px;
+            padding-top: root.top;
             padding-bottom: 16px;
             spacing: 2px;
-            Text {
-                text: L10n.t("Support nori");
-                color: Theme.text;
-                font-family: Type.title;
-                font-size: 34px;
-                font-weight: 700;
-                letter-spacing: -0.5px;
-            }
             Text {
                 text: L10n.t("nori is and always will be free.");
                 color: Theme.dim;
@@ -8184,13 +8179,15 @@ component SupportPage inherits Rectangle {
             }
         }
         book := Rectangle {
-            vertical-stretch: 1;
+            // As tall as its seals, so what to give follows them; scrolled once they leave it no room.
+            vertical-stretch: 0;
+            preferred-height: flick.content-height;
             clip: true;
             flick := Flickable {
                 content-height: root.rows * (root.side + root.gap) + 24px;
                 for s[i] in root.seals: Rectangle {
-                    x: root.left + mod(i, 5) * (root.side + root.gap);
-                    y: 8px + floor(i / 5) * (root.side + root.gap);
+                    x: root.left + mod(i, root.per-row) * (root.side + root.gap);
+                    y: 8px + floor(i / root.per-row) * (root.side + root.gap);
                     width: root.side;
                     height: root.side;
                     if i == root.thanked: NextSeal {
@@ -8203,8 +8200,8 @@ component SupportPage inherits Rectangle {
                 }
                 if root.thanked < 0: NextSeal {
                     grows: root.landed;
-                    x: root.left + mod(root.seals.length, 5) * (root.side + root.gap);
-                    y: 8px + floor(root.seals.length / 5) * (root.side + root.gap);
+                    x: root.left + mod(root.seals.length, root.per-row) * (root.side + root.gap);
+                    y: 8px + floor(root.seals.length / root.per-row) * (root.side + root.gap);
                     width: root.side;
                     height: root.side;
                     season: root.next;
@@ -8378,6 +8375,9 @@ component SupportPage inherits Rectangle {
                     clicked => { root.open-again(); }
                 }
             }
+        }
+        Rectangle {
+            vertical-stretch: 1;
         }
     }
 }
@@ -12107,7 +12107,8 @@ export component AppWindow inherits Window {
                 // chips under the title otherwise, and the column of settings at one reading width. A category's
                 // words and the title share one line, its pill drawn round them; the rail's first row stands
                 // level with the column's first header.
-                if root.view == View.settings: settings-page := Fade {
+                // Support too: it shows in the column beside the rail, Support raised in it.
+                if root.view == View.settings || root.view == View.support: settings-page := Fade {
                     property <bool> whole: root.plugins-tab && root.plugin-top.back;
                     property <length> block-x: Frame.column-x(self.width);
                     property <length> block-w: Frame.column-w(self.width);
@@ -12167,7 +12168,7 @@ export component AppWindow inherits Window {
                             if !settings-page.whole: Rectangle {
                                 height: 16px;
                             }
-                            HorizontalLayout {
+                            if root.view == View.settings: HorizontalLayout {
                                 padding-left: settings-page.column-x;
                                 alignment: start;
                                 VerticalLayout {
@@ -12201,6 +12202,39 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    if root.view == View.support: SupportPage {
+                        // Where the column's rows start (under the chips, without the rail); its first line level
+                        // with the rail's first row, as a first header is.
+                        y: settings-page.column-y + (settings-page.rail ? 0 : 34px + 12px);
+                        height: settings-page.height - self.y;
+                        column: settings-page.column-w;
+                        left: settings-page.column-x;
+                        top: 14px;
+                        // As many as fit at about 72 px.
+                        per-row: max(5, floor((settings-page.column-w + 14px) / (72px + 14px)));
+                        seals: root.support-seals;
+                        next: root.support-next;
+                        thanked: root.support-thanked;
+                        landed: root.support-landed;
+                        amounts: root.support-amounts;
+                        pick: root.support-pick;
+                        other: root.support-other;
+                        limit: root.support-limit;
+                        monthly: root.support-monthly;
+                        currencies: root.support-currencies;
+                        currency: root.support-currency;
+                        give-words: root.support-give-words;
+                        can-give: root.support-can-give;
+                        monthly-value: root.support-monthly-value;
+                        waiting: root.support-waiting;
+                        picked(i) => { root.support-picked(i); }
+                        typed(t) => { root.support-typed(t); }
+                        monthly-set(on) => { root.support-monthly-set(on); }
+                        currency-picked(i) => { root.support-currency-picked(i); }
+                        give => { root.support-give(); }
+                        see-monthly => { root.support-monthly-open = true; }
+                        open-again => { root.support-open-again(); }
+                    }
                     // The rail: the categories one under another, the one shown raised, its first row level with
                     // the column's first header (whose words stand 22 px into it); it stays as the column scrolls.
                     if self.rail: VerticalLayout {
@@ -12210,6 +12244,11 @@ export component AppWindow inherits Window {
                         height: self.preferred-height;
                         spacing: 2px;
                         for t[i] in root.settings-tabs: Rectangle {
+                            accessible-role: tab;
+                            accessible-label: t;
+                            accessible-checkable: true;
+                            accessible-checked: i == root.settings-tab;
+                            accessible-action-default => { root.settings-tab-chosen(i); }
                             height: 36px;
                             border-radius: 18px;
                             background: i == root.settings-tab ? Theme.panel : rail-touch.has-hover ? Theme.hover : transparent;
@@ -12273,33 +12312,6 @@ export component AppWindow inherits Window {
                                 placed(id, by) => { root.row-placed(r.kind, id, by); }
                             }
                         }
-                    }
-                }
-
-                if root.view == View.support: Fade {
-                    SupportPage {
-                        seals: root.support-seals;
-                        next: root.support-next;
-                        thanked: root.support-thanked;
-                        landed: root.support-landed;
-                        amounts: root.support-amounts;
-                        pick: root.support-pick;
-                        other: root.support-other;
-                        limit: root.support-limit;
-                        monthly: root.support-monthly;
-                        currencies: root.support-currencies;
-                        currency: root.support-currency;
-                        give-words: root.support-give-words;
-                        can-give: root.support-can-give;
-                        monthly-value: root.support-monthly-value;
-                        waiting: root.support-waiting;
-                        picked(i) => { root.support-picked(i); }
-                        typed(t) => { root.support-typed(t); }
-                        monthly-set(on) => { root.support-monthly-set(on); }
-                        currency-picked(i) => { root.support-currency-picked(i); }
-                        give => { root.support-give(); }
-                        see-monthly => { root.support-monthly-open = true; }
-                        open-again => { root.support-open-again(); }
                     }
                 }
 

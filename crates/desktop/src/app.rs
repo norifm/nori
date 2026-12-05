@@ -1813,15 +1813,19 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_settings_tab_chosen, h, |a, t| {
         let tab = crate::settings::tabs(&a.facts.rules.settings).get(t.max(0) as usize).copied();
+        a.ui().set_settings_tab(t);
         if tab == Some(crate::settings::Tab::Support) {
             return a.go(View::Support);
         }
-        a.ui().set_settings_tab(t);
         a.plugins_read();
         if tab == Some(crate::settings::Tab::Plugins) {
             a.plugins_look();
         }
         a.follow_sound_page(View::Settings);
+        // From Support, which Settings' rail stays beside, back to Settings itself.
+        if a.ui().get_view() == View::Support {
+            return a.go(View::Settings);
+        }
         a.settings_shown();
     });
     on!(ui.on_setting_toggled, h, |a, name, on| match (crate::settings::PluginAct::of(&name), crate::settings::ProfilePart::of(&name)) {
@@ -2316,6 +2320,10 @@ impl App {
             }
             // Each time it opens, what was paid elsewhere (a monthly payment, another device).
             View::Support => {
+                // Shown in Settings' column, beside its rail with Support raised.
+                if let Some(t) = crate::settings::tabs(&self.facts.rules.settings).iter().position(|t| *t == crate::settings::Tab::Support) {
+                    ui.set_settings_tab(t as i32);
+                }
                 self.support_shown();
                 self.support_refresh();
                 None
@@ -8119,8 +8127,26 @@ pub(crate) mod tests {
         assert_eq!(trail.lit(View::Albums), View::Albums, "a tab lights itself");
     }
 
+    /// Support opens beside Settings' rail, raised in it, as every other category does.
     #[test]
-    fn the_support_foot_stands_where_it_is_however_many_seals() {
+    fn support_stands_beside_the_settings_rail() {
+        use i_slint_backend_testing::ElementHandle;
+        let rig = super::search_tests::rig(1440.0, 900.0, false);
+        rig.ui.set_settings_tabs(ModelRc::new(VecModel::from(vec![SharedString::from("Playback"), SharedString::from("Support nori")])));
+        rig.ui.set_settings_tab(1);
+        rig.ui.set_view(View::Support);
+        rig.settle();
+        let tab = |label: &str| {
+            ElementHandle::find_by_accessible_label(&rig.ui, label).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Tab)).map(|e| e.accessible_checked())
+        };
+        assert_eq!(tab("Support nori"), Some(Some(true)), "Support raised in the rail");
+        assert_eq!(tab("Playback"), Some(Some(false)));
+    }
+
+    /// What to give follows the book while it is short, and stays whole in the window however many seals.
+    #[test]
+    fn what_to_give_follows_the_book_and_stays_in_the_window() {
+        use i_slint_backend_testing::ElementHandle;
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
@@ -8128,30 +8154,26 @@ pub(crate) mod tests {
         ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
         ui.global::<crate::Chrome>().set_top_x(190.0);
         ui.global::<crate::Chrome>().set_top_w(900.0);
+        ui.set_settings_tabs(ModelRc::new(VecModel::from(vec![SharedString::from("Playback"), SharedString::from("Support nori")])));
+        ui.set_settings_tab(1);
         ui.set_view(View::Support);
         ui.show().unwrap();
         let mut support = crate::support::Support::default();
         let today = crate::look::Today { month: 11, day: 18, southern: false };
         // 2023-08 onward, a payment a month.
         let paid = |n: i64| (0..n).map(|i| 1_692_100_800 + i * 2_629_800).collect::<Vec<i64>>();
-        let mut foot = |seals: i64, name: &str| {
+        let mut give_ends = |seals: i64| {
             let prefs = nori_core::settings::StoredPrefs { support: nori_core::settings::Supporter { paid: paid(seals), ..Default::default() }, ..Default::default() };
             support.fill(&ui, &prefs, today);
             ui.window().take_snapshot().unwrap();
             slint::platform::update_timers_and_animations();
-            let shot = ui.window().take_snapshot().unwrap();
-            if let Some(dir) = std::env::var_os("NORI_DESKTOP_SHOTS") {
-                // As a PPM, which every image tool reads.
-                let mut ppm = format!("P6 {} {} 255\n", shot.width(), shot.height()).into_bytes();
-                ppm.extend(shot.as_bytes().chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
-                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("support-{name}.ppm")), ppm);
-            }
-            // From the card down.
-            shot.as_bytes()[560 * 1280 * 4..].to_vec()
+            ui.window().take_snapshot().unwrap();
+            let give = ElementHandle::find_by_accessible_label(&ui, &ui.get_support_give_words()).next().expect("Give");
+            give.absolute_position().y + give.size().height
         };
-        let few = foot(4, "few");
-        let many = foot(40, "many");
-        assert!(few == many, "what to give moved with the book");
+        let (few, more, many) = (give_ends(1), give_ends(16), give_ends(200));
+        assert!(few + 100.0 < more, "it follows the book: {few} {more}");
+        assert!(many <= 820.0 && many >= more, "whole in the window: {many}");
     }
 
     #[test]
@@ -11741,8 +11763,9 @@ pub(crate) mod tests {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
             ui.window().take_snapshot().unwrap();
+            // The words, not the rail row's pill that carries them as its label.
             let place = |label: &str| {
-                let e = ElementHandle::find_by_accessible_label(&ui, label).next().expect(label);
+                let e = ElementHandle::find_by_accessible_label(&ui, label).find(|e| e.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Tab)).expect(label);
                 (e.absolute_position(), e.size())
             };
             let at = |label: &str| {
