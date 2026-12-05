@@ -71,6 +71,8 @@ data class AccountUi(
     /** Those the signed-in account may act as, when its provider has them; empty until read. */
     val identities: List<dev.nori.music.ffi.Identity> = emptyList(),
     val flow: dev.nori.music.ffi.SignInFlow = dev.nori.music.ffi.SignInFlow(dev.nori.music.ffi.SignInShown.Closed, dev.nori.music.ffi.SignInAttempt.Idle),
+    /** The kind of the profile whose account this is, when it isn't the one open (an edit page's); its sign-in is that kind's. */
+    val apart: dev.nori.music.ffi.settings.ServerKind? = null,
 ) {
     val busy: Boolean get() = flow.attempt == dev.nori.music.ffi.SignInAttempt.Busy
     val failed: dev.nori.music.ffi.SignInResult? get() = (flow.attempt as? dev.nori.music.ffi.SignInAttempt.Failed)?.result
@@ -656,7 +658,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** The account part shows [profile]'s account (null: it left the screen); see `Nori.lookAtAccountOf`. */
     fun accountOf(profile: SavedServer?) = viewModelScope.launch(accountLane) {
         runCatching { nori.lookAtAccountOf(profile) }
-            .onSuccess { if (profile != null) lookAtAccount() }
+            .onSuccess {
+                _account.update { it.copy(apart = profile?.takeIf { p -> p.id != prefs.value.activeServerId }?.kind) }
+                if (profile != null) lookAtAccount()
+            }
             .onFailure {
                 _account.value = AccountUi()
                 dev.nori.music.NoriLog.w("the profile's account could not be opened", it)
@@ -703,7 +708,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun signOut() {
         viewModelScope.launch {
             logged("sign-out") { nori.signOut() } ?: return@launch
-            _account.value = AccountUi(account = dev.nori.music.ffi.AccountState.SIGNED_OUT)
+            // Still the same profile's account: signing in again goes to its provider.
+            _account.update { AccountUi(account = dev.nori.music.ffi.AccountState.SIGNED_OUT, apart = it.apart) }
         }
     }
 

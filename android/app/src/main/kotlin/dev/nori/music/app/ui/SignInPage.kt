@@ -57,13 +57,16 @@ import dev.nori.music.ffi.settings.ServerKind
 
 /**
  * Signing the account of a [kind] profile in elsewhere: on its provider's own page (the core's
- * `SignIn::WebPage`) or with a code allowed in a browser (`SignIn::Code`). The offer a just-added profile
+ * `SignIn::WebPage`) or with a code allowed in a browser (`SignIn::Code`), the profile open's unless the
+ * account looked at is another's. The offer a just-added profile
  * makes, the page and the code, shown over everything while the view model says so; nothing for a kind
  * signing in neither way.
  */
 @Composable
-fun SignInFlow(vm: SettingsViewModel, kind: ServerKind) {
+fun SignInFlow(vm: SettingsViewModel, open: ServerKind) {
     val ui by vm.account.collectAsStateWithLifecycle()
+    // The account's own kind: an edit page looks at a profile apart from the one open.
+    val kind = ui.apart ?: open
     val providers by vm.providers.collectAsStateWithLifecycle()
     val words = providerWords(vm, kind).account
     val ways = providers.firstOrNull { it.kind == kind }?.signIn.orEmpty()
