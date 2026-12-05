@@ -3,8 +3,8 @@
 import { ask } from "../rpc";
 import type { Profile, Profiles } from "./types";
 
-/** An item that may show its source's mark (the core's `source_marked`). */
-type Sourced = { source?: string | null; sourceMarked?: boolean };
+/** An item that may show the mark of the source it comes from. */
+type Sourced = { source?: string | null };
 
 class Sources {
   profiles = $state.raw<Profiles | null>(null);
@@ -15,9 +15,10 @@ class Sources {
     this.profiles = JSON.parse(await ask<string>("profiles")) as Profiles;
   }
 
-  /** The profile whose mark `item`'s cover shows: its source's, where the core marks it. */
+  /** The profile whose mark `item`'s cover shows: its source's, where the profile in use shows them
+   * (the core's `source_marks_shown`). */
   mark(item: Sourced): Profile | undefined {
-    return item.sourceMarked && item.source ? this.byId.get(item.source) : undefined;
+    return this.profiles?.marks && item.source ? this.byId.get(item.source) : undefined;
   }
 }
 

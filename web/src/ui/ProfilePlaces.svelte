@@ -1,11 +1,11 @@
 <script lang="ts">
   // A profile's Move to group: each group it can go into (`profile_places`), with the group's circle, then
   // No group, with its own, where it is in one. A click moves it there and closes the sheet.
-  import type { Profile, ProfilePlace } from "../state/types";
+  import type { Place, Profile, ProfilePlace } from "../state/types";
   import { W } from "../words";
   import ProfileMark from "./ProfileMark.svelte";
 
-  let { profile, places, pick, close }: { profile: Profile; places: ProfilePlace[]; pick: (group: string | null) => void; close: () => void } = $props();
+  let { profile, places, pick, close }: { profile: Profile; places: ProfilePlace[]; pick: (to: Place) => void; close: () => void } = $props();
   let dialog = $state<HTMLDialogElement>();
   $effect(() => {
     dialog?.showModal();
@@ -25,7 +25,7 @@
           data-place={to.group ?? ""}
           onclick={() => {
             close();
-            pick(to.group);
+            pick(to);
           }}
         >
           <ProfileMark icon={shown.icon} letter={shown.letter} kind={shown.kind} picture={shown.picture} />

@@ -192,16 +192,10 @@ impl Root {
         })
     }
 
-    /// What the groups a move removed (`settings::servers_profile_placed`) leave, once `nori_host::profile_placed`
-    /// wrote it: their rows forgotten, and the profile that opens when the one in use before the move,
-    /// `in_use`, was among them.
-    pub fn groups_removed(&self, in_use: &str, groups: &[String]) -> ProfileRemoved {
+    /// The groups a move removed (`settings::servers_profile_placed`), once `nori_host::profile_placed` wrote
+    /// it: their rows forgotten.
+    pub fn groups_removed(&self, groups: &[String]) {
         groups.iter().for_each(|g| self.forget(g));
-        match self.app.settings.current().and_then(|p| p.active_server().cloned()) {
-            _ if !groups.iter().any(|g| g == in_use) => ProfileRemoved::Elsewhere,
-            Some(p) => ProfileRemoved::Opens(Box::new(p)),
-            None => ProfileRemoved::Last,
-        }
     }
 
     /// Removed profile `id`'s rows and downloads forgotten, off this thread.

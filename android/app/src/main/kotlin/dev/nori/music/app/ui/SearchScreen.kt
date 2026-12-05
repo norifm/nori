@@ -271,7 +271,7 @@ private fun FoundArtist(a: dev.nori.music.ffi.model.Artist, vm: SearchViewModel,
     ArtistCard(
         a.name, remember(a.albumCount) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), size,
         onClick = { vm.remember(); nav.artist(a.id, a) }, modifier = modifier, remote = a.isExternal, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
-        mark = marked(a.sourceMarked, a.source),
+        mark = a.source,
     )
 }
 
@@ -281,7 +281,7 @@ private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewMo
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
     val line = remember(p.songCount, p.comment) { if (p.songCount > 0u) say.songs(p.songCount.toInt()) else p.comment.orEmpty() }
-    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), 120.dp, { vm.remember(); nav.playlist(p.id, p) }, modifier, fill = fill, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = marked(p.sourceMarked, p.source))
+    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), 120.dp, { vm.remember(); nav.playlist(p.id, p) }, modifier, fill = fill, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
 }
 
 /** The tile a genre is browsed from: its name in Literata on the surface, a cover of its songs running into the paper at the end. */

@@ -240,12 +240,16 @@ fn with_download_marks(s: &nori_host::session::Session, mut v: Value) -> Value {
     v
 }
 
-/// `v`'s items the core marks (`marked`) with their source's circle, `mark`: `{icon, letter}` as the
-/// profile lists show it, of the source `src` names (absent: the profile's own).
+/// `v`'s items with the circle of the source `src` names, `mark`: `{icon, letter}` as the profile lists
+/// show it, where the profile in use shows them (`source_marks_shown`).
 fn with_source_marks(s: &nori_host::session::Session, mut v: Value) -> Value {
-    let Some(sections) = v["sections"].as_array_mut() else { return v };
     let prefs = s.core.session.settings.current().unwrap_or_default();
-    for row in sections.iter_mut().filter_map(|x| x["items"].as_array_mut()).flatten().filter(|r| r["marked"] == true) {
+    let list = nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() };
+    if !nori_core::settings::source_marks_shown(list) {
+        return v;
+    }
+    let Some(sections) = v["sections"].as_array_mut() else { return v };
+    for row in sections.iter_mut().filter_map(|x| x["items"].as_array_mut()).flatten().filter(|r| r["src"].is_string()) {
         let source = row["src"].as_str().map(String::from);
         if let Some(sv) = nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), source) {
             let letter = nori_core::settings::profile_letter(sv.clone(), nori_core::settings::label(&sv.name, &sv.url));
@@ -340,7 +344,7 @@ pub(crate) fn song_json(s: &Song, i: usize) -> Value {
         "k": "song", "id": s.id, "key": nori_core::Keyed::key(s).text(), "ref": ItemRef::sent(&s.id, &s.source, false), "t": s.title, "s": s.artist, "a": s.album,
         "albumId": link(&s.album_id, &s.source), "artistId": link(&s.artist_id, &s.source),
         "c": cover(&s.cover_art), "d": s.duration, "i": i, "x": s.is_external, "n": s.track,
-        "disc": s.disc_number, "st": s.starred, "marked": s.source_marked, "src": s.source,
+        "disc": s.disc_number, "st": s.starred, "src": s.source,
     })
 }
 
@@ -352,7 +356,7 @@ fn album_json(a: &Album) -> Value {
     };
     json!({
         "k": "album", "id": a.id, "ref": ItemRef::sent(&a.id, &a.source, false), "t": a.name, "s": sub, "c": cover(&a.cover_art), "y": a.year,
-        "x": a.is_external, "artistId": link(&a.artist_id, &a.source), "marked": a.source_marked, "src": a.source,
+        "x": a.is_external, "artistId": link(&a.artist_id, &a.source), "src": a.source,
     })
 }
 
@@ -409,12 +413,12 @@ fn album_page(v: &nori_core::AlbumDetail) -> Value {
 }
 
 fn artist_json(a: &Artist) -> Value {
-    json!({ "k": "artist", "id": a.id, "ref": ItemRef::sent(&a.id, &a.source, false), "t": a.name, "n": a.album_count, "c": cover(&a.cover_art), "x": a.is_external, "marked": a.source_marked, "src": a.source })
+    json!({ "k": "artist", "id": a.id, "ref": ItemRef::sent(&a.id, &a.source, false), "t": a.name, "n": a.album_count, "c": cover(&a.cover_art), "x": a.is_external, "src": a.source })
 }
 
 /// A playlist row; `s` is its own line (a provider's, who made it), for one not counted until opened.
 pub(crate) fn playlist_json(p: &Playlist) -> Value {
-    let mut v = json!({ "k": "playlist", "id": p.id, "ref": ItemRef::sent(&p.id, &p.source, p.mixed), "t": p.name, "n": p.song_count, "d": p.duration, "c": cover(&p.cover_art), "marked": p.source_marked, "src": p.source });
+    let mut v = json!({ "k": "playlist", "id": p.id, "ref": ItemRef::sent(&p.id, &p.source, p.mixed), "t": p.name, "n": p.song_count, "d": p.duration, "c": cover(&p.cover_art), "src": p.source });
     if let Some(line) = &p.comment {
         v["s"] = json!(line);
     }

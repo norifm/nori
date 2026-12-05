@@ -135,12 +135,12 @@ void nori_ios_memory_warning(void);
 /// Closes the open session and opens the active saved server in its place: as nori_ios_open answers. Reopens take turns.
 char *nori_ios_reopen(const char *data_dir);
 
-/// The saved groups and the profiles in no group as JSON to free: [{id, label, name, url, active, kind, waits, icon,
-/// letter, picture, own, drops, members, offered}]; an empty label: call it by its kind. `icon` one of
+/// The profiles page's rows, top to bottom, as JSON to free: [{id, label, name, url, active, kind, waits, icon,
+/// letter, picture, own, drops, group}]; an empty label: call it by its kind. `icon` one of
 /// nori_ios_profile_icons' ids or "picture", `letter` the letter its circle shows (empty for none),
 /// `picture` a cover id its circle shows instead (null for none), `own` whether it keeps a picked
 /// picture, `drops` what dropping it on another row does by that row's id ("into" its group, "group" the
-/// two). A group's `members` [{id, label, active, icon, letter, picture}] and `offered` [{id, label}].
+/// two), `group` the group a member is under (empty for none), each group's members right after it.
 char *nori_ios_servers(const char *data_dir);
 /// The icons a profile's circle can show, in the picker's order, as JSON to free: ["letter", ...].
 char *nori_ios_profile_icons(void);
@@ -154,20 +154,24 @@ char *nori_ios_new_group(const char *data_dir, const char *name);
 /// Saved profiles `onto` and `id`, in no group, as a new group called `name` in `onto`'s place, as a row's
 /// `drops` offer it. 1 when the profile open must open again (nori_ios_reopen).
 int32_t nori_ios_group_profiles(const char *data_dir, const char *onto, const char *id, const char *name);
-/// Group `id` takes saved profile `member` (`by` 0), or moves it `by` places. 1 when the profile open took
-/// it in place (a member added), so nothing opens again.
-int32_t nori_ios_group_member(const char *data_dir, const char *id, const char *member, int32_t by);
-/// Where saved profile `id` can move, as JSON to free: [{id, label, empties, emptied}]: a group's id, or
-/// empty for no group; `empties` the labels of the groups that move leaves without members, null for none;
-/// `emptied` their ids, given back to nori_ios_place_profile.
+/// Where saved profile `id` can move, as JSON to free: [{group, before, label, empties, emptied}]: a group's
+/// id, or empty for no group; `before` the row it goes in front of, empty for the end; `empties` the
+/// labels of the groups that move leaves without members, null for none; `emptied` their ids, given back
+/// to nori_ios_place_profile.
 char *nori_ios_profile_places(const char *data_dir, const char *id);
-/// Moves saved profile `id` into group `group`, or out of every group for an empty one, once the groups it
-/// empties are `agreed` (ids one per line, from nori_ios_profile_places' `emptied`), removing them. 1 when
-/// the profile open must open again (nori_ios_reopen), 2 when nothing moved as the profiles changed since
-/// the user was asked, -1 when the move couldn't be saved (nothing moved), 0 otherwise.
-int32_t nori_ios_place_profile(const char *data_dir, const char *id, const char *group, const char *agreed);
+/// Where saved profile `id`, held on the page with the folders `folded` shut (ids one per line), is let go
+/// with `above` of the other rows over it (its own members not counted), `under` 1 once under the whole
+/// list, as JSON to free: {group, before, label, empties, emptied}; NULL where it stays.
+char *nori_ios_profile_slot(const char *data_dir, const char *id, const char *folded, uint32_t above, int32_t under);
+/// Moves saved profile `id` into group `group` (empty for none) in front of `before` (empty for the end),
+/// once the groups it empties are `agreed` (ids one per line, from `emptied`), removing them. 1 when the
+/// profile open must open again (nori_ios_reopen), -1 when the move couldn't be saved (nothing moved), 0
+/// otherwise.
+int32_t nori_ios_place_profile(const char *data_dir, const char *id, const char *group, const char *before, const char *agreed);
 /// Saved profile `id` as the login JSON has it, for its Edit, as JSON to free; NULL for one not saved.
 char *nori_ios_profile_form(const char *data_dir, const char *id);
+/// Group `id`'s items show the member each comes from (`on`), or not.
+void nori_ios_sources_shown(const char *data_dir, const char *id, bool on);
 /// Renames saved server `id`; blank, it is called after its provider again.
 void nori_ios_rename_server(const char *data_dir, const char *id, const char *name);
 /// Server `id`'s scrobbling accounts as JSON to free: [{id, kind, user, host, on}], `kind` "listenbrainz",
@@ -662,8 +666,7 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 #define NORI_LOGIN_PROXY_LOGIN 16
 #define NORI_LOGIN_PROXY_NO_ROUTE 17
 #define NORI_LOGIN_IO 18
-/// Saved over a profile, or a group's new member (`memberOf`), which the profile open took in place:
-/// nothing opens again.
+/// Saved over a profile, which the profile open took in place: nothing opens again.
 #define NORI_LOGIN_KEPT 21
 #define NORI_ERROR_NO_FILTERS 19
 #define NORI_ERROR_PLAYLIST_READ_ONLY 20
@@ -704,12 +707,10 @@ void nori_ios_jam_leave(void);
 void nori_ios_jam_listen(int32_t on);
 
 /// Pings the server and, when it answers, saves that profile: a new one as the active one
-/// (NORI_LOGIN_OK; the app opens it), a saved one (its `id`) or a group's new member (`memberOf`, the
-/// group's id) without changing which is in use, the profile open taking it in place (NORI_LOGIN_KEPT;
+/// (NORI_LOGIN_OK; the app opens it), a saved one (its `id`) without changing which is in use, the profile open taking it in place (NORI_LOGIN_KEPT;
 /// NORI_LOGIN_OK with none open). `detail`, when not NULL, receives a string to free with
 /// `nori_ios_free`, or is set NULL. `form` is JSON {id, kind, url, user, password, name, alt, key,
-/// headers, legacyAuth, selfSigned, clientCert, clientCertPassword, proxy, proxyUser, proxyPassword,
-/// memberOf}: `id` from nori_ios_new_id or a saved profile's, `alt` the second address, `key` an API key
+/// headers, legacyAuth, selfSigned, clientCert, clientCertPassword, proxy, proxyUser, proxyPassword}: `id` from nori_ios_new_id or a saved profile's, `alt` the second address, `key` an API key
 /// that stands in for the password, `headers` one per line, the switches booleans; any may be missing.
 int32_t nori_ios_login(const char *data_dir, const char *form, char **detail);
 

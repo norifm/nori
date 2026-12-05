@@ -31,10 +31,9 @@ export type Song = {
   /** Which merged source of the profile it comes from; omitted for the profile's own. Required here, so
    * nothing made of a song can leave it out. */
   source: string | null | undefined;
-  sourceMarked?: boolean;
 };
 /** `subtitle`: a card's line under its name, as the core words it. */
-export type Album = { id: string; name: string; artist: string; artistId?: string; year: number; cover?: string; songCount: number; duration: number; genre?: string; starred?: boolean; record?: boolean; subtitle?: string; /** A provider's, not in the library yet. */ isExternal?: boolean; source: string | null | undefined; sourceMarked?: boolean };
+export type Album = { id: string; name: string; artist: string; artistId?: string; year: number; cover?: string; songCount: number; duration: number; genre?: string; starred?: boolean; record?: boolean; subtitle?: string; /** A provider's, not in the library yet. */ isExternal?: boolean; source: string | null | undefined };
 /** What a card plays whole. */
 export type Whole = "album" | "playlist" | "artist" | "mix";
 /** A mix on Home's "For you" (the core's `mix_cards`): `name` the core's `MixName`, up to four covers, and
@@ -42,8 +41,8 @@ export type Whole = "album" | "playlist" | "artist" | "mix";
 export type MixTile = { id: string; name: string; favourites: boolean; covers: string[]; page: string; ink: string };
 /** A mix's page (the core's `mix_page`): the songs as they play. */
 export type MixPage = { id: string; name: string; favourites: boolean; seconds: number; covers: string[]; songs: Song[] };
-export type Artist = { id: string; name: string; cover?: string; albumCount?: number | null; starred?: boolean; record?: boolean; isExternal?: boolean; source: string | null | undefined; sourceMarked?: boolean };
-export type Playlist = { id: string; name: string; songCount: number; duration: number; cover?: string; comment?: string; owner?: string; /** The account may change it (the core's `playlist_editable`). */ editable?: boolean; /** Owned by another account (the core's `playlist_is_shared`). */ shared?: boolean; /** Pinned in this browser. */ pinned?: boolean; /** A provider's, not in the library yet. */ remote?: boolean; source: string | null | undefined; sourceMarked?: boolean; mixed?: boolean };
+export type Artist = { id: string; name: string; cover?: string; albumCount?: number | null; starred?: boolean; record?: boolean; isExternal?: boolean; source: string | null | undefined };
+export type Playlist = { id: string; name: string; songCount: number; duration: number; cover?: string; comment?: string; owner?: string; /** The account may change it (the core's `playlist_editable`). */ editable?: boolean; /** Owned by another account (the core's `playlist_is_shared`). */ shared?: boolean; /** Pinned in this browser. */ pinned?: boolean; /** A provider's, not in the library yet. */ remote?: boolean; source: string | null | undefined; mixed?: boolean };
 /** A playlist songs can go into: `adds`, the ones it lacks; `holds`, how many it has already. */
 export type PlaylistChoice = { playlist: Playlist; adds: SongAt[]; holds: number };
 /** Where an album, artist or playlist is kept: a merged source, or nori's own (`mixed`); neither for the profile's own.
@@ -195,19 +194,21 @@ export type ProfileIcon = "Letter" | "Provider" | "Sing" | "Surprise" | "Talking
 /** A saved profile (the worker's `profiles`): `label` its name or its address's host, `letter` the one
  * `Letter` shows, `picture` the picture's name its circle shows (null: none), `own` the one picked for it,
  * shown or not, `on` the one open. */
-export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
+export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
 /** The groups and the profiles in no group in their order, the icons a circle can show in the picker's
  * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
  * group's members too. */
-export type Profiles = { picks: boolean; icons: ProfileIcon[]; list: (Profile & { /** It has a group to move to. */ moves: boolean })[]; saved: Profile[] };
+/** `marks`: covers show the mark of the member each item comes from (the core's `source_marks_shown`). */
+export type Profiles = { picks: boolean; icons: ProfileIcon[]; list: ProfileRow[]; saved: Profile[]; marks: boolean };
+/** A row of the profiles page (`profile_rows`): a profile or a group's folder, `moves` when it has a place to
+ * move to; a member's `group` the group it is under, `called` what it is called there (the core's
+ * `member_label`; "" its provider's name), `under` the line under that, `noUser` when that line is its
+ * provider's words for no account (the core's `member_under`). */
+export type ProfileRow = Profile & { moves: boolean; group?: string; called?: string; under?: string; noUser?: boolean };
+/** Where a profile is put: among group `group`'s members, or the listed (null), before `before` (null: last). */
+export type Place = { group: string | null; before: string | null };
 /** A place the Move to group dialog offers (`profile_places`): a group, its row, or no group (null). */
-export type ProfilePlace = { group: string | null; profile: Profile | null };
-/** A group's member: `called` what it is called among them (the core's `member_label`; "" its provider's
- * name), `under` the line under that, `noUser` when that line is its provider's words for no account
- * (the core's `member_under`). */
-export type Member = Profile & { called: string; under?: string; noUser?: boolean };
-/** A profile, and when it is a group, its members in order and the saved profiles it can take (`group_members`). */
-export type GroupMembers = { profile: Profile; members: Member[]; offered: Profile[] };
+export type ProfilePlace = Place & { profile: Profile | null };
 /** One of the active server's music libraries (`music_folders`): whether it is shown, and the
  * `musicFolders` value switching it stores. */
 export type MusicFolderSwitch = { id: string; name: string; on: boolean; tapped: string };

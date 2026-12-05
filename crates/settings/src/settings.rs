@@ -743,6 +743,9 @@ pub struct SavedServer {
     /// ([`group_members`]). Empty for a profile of its own.
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub members: Vec<String>,
+    /// A group's items show no mark of the member each comes from ([`source_marks_shown`]).
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub hides_sources: bool,
 }
 
 impl SavedServer {
@@ -1585,6 +1588,7 @@ fn server_from(v: &Value) -> Option<SavedServer> {
         scrobblers: o.get("scrobblers").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(scrobbler_from).collect()),
         folders: o.get("folders").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(String::from).collect()),
         members: o.get("members").and_then(Value::as_array).filter(|_| kind == Some("group")).map_or_else(Vec::new, |a| a.iter().map(text).collect()),
+        hides_sources: kind == Some("group") && opt_bool(o, "hidesSources"),
     })
 }
 
@@ -1661,6 +1665,9 @@ fn server_json(s: &SavedServer) -> Value {
     }
     if s.is_group() {
         v["members"] = s.members.clone().into();
+    }
+    if s.is_group() && s.hides_sources {
+        v["hidesSources"] = true.into();
     }
     v
 }
@@ -1951,8 +1958,6 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
         }),
         // `homeRow:NEWEST`: one home row shown (at the end) or not.
         _ if name.starts_with("homeRow:") => HomeRow::named(&name["homeRow:".len()..]).map(|r| n.home_rows = home_rows_toggled(p.home_rows.clone(), r, on(value))),
-        // A profile moved to a place in the list (drag and drop): `<id>:<place>`.
-        "profilePlace" => value.rsplit_once(':').and_then(|(id, to)| servers_placed_listed(&p.servers, id, to.trim().parse().ok()?)).map(|s| n.servers = s),
         // One service moved to a rank (drag and drop): `NETEASE:3`.
         "lyricsPlace" => service(value).and_then(|(s, to)| to.parse().ok().map(|to| n.lyrics_order = lyrics_sources::placed(p, s, to))),
         // One service moved by places: `NETEASE:-1`.
@@ -2443,28 +2448,6 @@ pub fn servers_activated(list: ServerList, profile: SavedServer) -> ServerList {
     ServerList { servers, active_server_id }
 }
 
-/// Profile `id` moved to place `to` (past the end is last); the one in use stays in use.
-fn servers_placed(servers: &[SavedServer], id: &str, to: usize) -> Option<Vec<SavedServer>> {
-    let at = servers.iter().position(|s| s.id == id)?;
-    let mut servers = servers.to_vec();
-    let moved = servers.remove(at);
-    servers.insert(to.min(servers.len()), moved);
-    Some(servers)
-}
-
-/// Profile `id` moved to place `to` among the profiles a list shows ([`profiles_listed`]; past the end is
-/// last), the members kept where they are; None for one the list doesn't show.
-fn servers_placed_listed(servers: &[SavedServer], id: &str, to: usize) -> Option<Vec<SavedServer>> {
-    let listed = profiles_listed(servers.to_vec());
-    listed.iter().find(|s| s.id == id)?;
-    let before = listed.iter().filter(|s| s.id != id).nth(to).map(|s| s.id.clone());
-    let mut servers = servers.to_vec();
-    let moved = servers.remove(servers.iter().position(|s| s.id == id)?);
-    let at = before.and_then(|b| servers.iter().position(|s| s.id == b)).unwrap_or(servers.len());
-    servers.insert(at, moved);
-    Some(servers)
-}
-
 /// `checked`, a profile its provider checked, with the icon and picture saved for it now: the user may
 /// have changed them while it was checked.
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -2543,23 +2526,6 @@ pub fn source_profile(servers: Vec<SavedServer>, active: String, source: Option<
     servers.into_iter().find(|s| s.id == id)
 }
 
-/// `member` saved (in place of its namesake by id, else last) as a member of group `to`, after its
-/// others. A profile in another group moves to `to` unless that leaves its group without members: it
-/// stays there then, as removing a group is asked first ([`profile_place_empties`]). A group, or `to` not a
-/// saved group, joins nothing. The one in use stays in use: a profile that joins a group while it plays
-/// goes on playing.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn servers_member_added(list: ServerList, to: String, member: SavedServer) -> ServerList {
-    let id = member.id.clone();
-    let mut servers = list.servers;
-    match servers.iter_mut().find(|s| s.id == id) {
-        Some(saved) => *saved = member,
-        None => servers.push(member),
-    }
-    let list = ServerList { servers, active_server_id: list.active_server_id };
-    servers_profile_placed(list.clone(), id, ProfilePlace::Group { group: to }, Vec::new()).unwrap_or(list)
-}
-
 /// What a sign-in is for, which says what is in use after it ([`servers_signed_in`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -2568,13 +2534,11 @@ pub enum SignIn {
     Added,
     /// A saved profile's form saved: it changes in place, and what is in use stays in use.
     Edited,
-    /// From group `group`'s page: the profile joins the group, and what is in use stays in use.
-    Member { group: String },
 }
 
 /// `list` once `profile`, just signed in to for `how`, is kept in place of its namesake by id (else
-/// last), with what is in use as `how` says. Only a profile added is a switch: saving a profile, or a
-/// group's new member, leaves the one in use in use, playing on.
+/// last), with what is in use as `how` says. Only a profile added is a switch: saving a profile leaves the
+/// one in use in use, playing on.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_signed_in(list: ServerList, profile: SavedServer, how: SignIn) -> ServerList {
     match how {
@@ -2583,7 +2547,6 @@ pub fn servers_signed_in(list: ServerList, profile: SavedServer, how: SignIn) ->
             let active_server_id = list.active_server_id.clone();
             ServerList { active_server_id, ..servers_activated(list, profile) }
         }
-        SignIn::Member { group } => servers_member_added(list, group, profile),
     }
 }
 
@@ -2595,20 +2558,38 @@ pub fn in_use_holds(list: ServerList, id: String) -> bool {
     in_use.id == id || group_members(list.servers.clone(), in_use.clone()).iter().any(|m| m.id == id)
 }
 
+/// What a saved profile's move does to the profile open ([`servers_profile_placed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum InUseAfter {
+    /// It stays as it was.
+    Same,
+    /// The profile moved joined the group open: the session takes it in place, playing on.
+    Joined,
+    /// It plays from other profiles now ([`in_use_remade`]): it opens again.
+    Reopens,
+    /// It was a group the move removed: its session closes, then the profile in use now opens.
+    Went,
+}
+
+/// What saved profile `id` moved, the profiles `before` the move and `after` it, with the groups `gone`
+/// removed, does to the profile open.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn in_use_after(before: ServerList, after: ServerList, id: String, gone: Vec<String>) -> InUseAfter {
+    if gone.contains(&before.active_server_id) {
+        InUseAfter::Went
+    } else if !in_use_remade(before.clone(), after) {
+        InUseAfter::Same
+    } else if in_use_holds(before, id) {
+        InUseAfter::Reopens
+    } else {
+        InUseAfter::Joined
+    }
+}
+
 /// `group` without member `id`; anything else as it is.
 pub fn group_member_removed(mut group: SavedServer, id: String) -> SavedServer {
     group.members.retain(|s| *s != id);
-    group
-}
-
-/// `group` with member `id` moved to place `to` among its members (past the end is last).
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn group_member_placed(mut group: SavedServer, id: String, to: u32) -> SavedServer {
-    if let Some(at) = group.members.iter().position(|s| *s == id) {
-        let moved = group.members.remove(at);
-        let to = (to as usize).min(group.members.len());
-        group.members.insert(to, moved);
-    }
     group
 }
 
@@ -2630,40 +2611,56 @@ fn groups_of<'a>(servers: &'a [SavedServer], id: &'a str) -> impl Iterator<Item 
     servers.iter().filter(move |g| profile && g.is_group() && g.members.iter().any(|m| m == id))
 }
 
-/// Where a saved profile is moved: into a group, or out of every group.
+/// A row of a profiles page: a saved profile or group, and the group it is listed inside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileRow {
+    pub id: String,
+    pub group: Option<String>,
+}
+
+/// The rows a profiles page shows, top to bottom: the groups and the profiles in no group
+/// ([`profiles_listed`]), and under each group its members ([`group_members`]), a folder's, unless the
+/// viewer folded it (`folded`, by id).
+pub fn profile_rows(servers: &[SavedServer], folded: &[String]) -> Vec<ProfileRow> {
+    let mut rows = Vec::new();
+    for s in profiles_listed(servers.to_vec()) {
+        let members = if folded.contains(&s.id) { Vec::new() } else { group_members(servers.to_vec(), s.clone()) };
+        rows.push(ProfileRow { id: s.id.clone(), group: None });
+        rows.extend(members.into_iter().map(|m| ProfileRow { id: m.id, group: Some(s.id.clone()) }));
+    }
+    rows
+}
+
+/// Where a saved profile is put: among a group's members, or among the profiles listed on their own
+/// (a group is always one of those).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ProfilePlace {
-    /// Into group `group`, after its members.
-    Group { group: String },
-    /// In no group, listed on its own.
-    Alone,
+    /// Into group `group`, before its member `before`; after its members without one.
+    Group { group: String, before: Option<String> },
+    /// In no group, listed before the listed profile or group `before`; last without one.
+    Alone { before: Option<String> },
 }
 
-/// `list` with saved profile `id` moved to `to`: out of every group it is in, and into the group `to`
-/// names, after its members. Put back on its own, it is listed right after the group it leaves. None when
-/// nothing moves: a group, a profile not saved, a group to go into that isn't saved, or one it is in. What is
-/// in use stays in use.
+/// `list` with saved profile `id` put at `to`: out of every group it is in, then among the members of the
+/// group `to` names, or among the profiles listed. None when nothing moves: it is there already, it isn't
+/// saved, the group to go into isn't, or it is a group told to go into one. What is in use stays in use.
 fn profile_moved(list: &ServerList, id: &str, to: &ProfilePlace) -> Option<ServerList> {
-    let into = match to {
-        ProfilePlace::Group { group } if list.servers.iter().any(|s| s.id == *group && s.is_group() && !s.members.iter().any(|m| m == id)) => Some(group.clone()),
-        ProfilePlace::Group { .. } => return None,
-        ProfilePlace::Alone => None,
-    };
-    let left = profile_group(list.servers.clone(), id.to_string()).map(|g| g.id);
-    if !list.servers.iter().any(|s| s.id == id && !s.is_group()) || (into.is_none() && left.is_none()) {
-        return None;
+    let held = list.servers.iter().find(|s| s.id == id)?;
+    let mut servers: Vec<SavedServer> = list.servers.iter().map(|s| group_member_removed(s.clone(), id.to_string())).collect();
+    match to {
+        ProfilePlace::Group { group, before } => {
+            let into = servers.iter_mut().find(|g| g.id == *group && g.is_group()).filter(|_| !held.is_group())?;
+            let at = before.as_ref().and_then(|b| into.members.iter().position(|m| m == b)).unwrap_or(into.members.len());
+            into.members.insert(at, id.to_string());
+        }
+        ProfilePlace::Alone { before } => {
+            let moved = servers.remove(servers.iter().position(|s| s.id == id)?);
+            let at = before.as_ref().and_then(|b| servers.iter().position(|s| s.id == *b)).unwrap_or(servers.len());
+            servers.insert(at, moved);
+        }
     }
-    let mut servers: Vec<SavedServer> = list.servers.iter().map(|s| if Some(&s.id) == into.as_ref() { s.clone() } else { group_member_removed(s.clone(), id.to_string()) }).collect();
-    for g in servers.iter_mut().filter(|g| Some(&g.id) == into.as_ref()) {
-        g.members.push(id.to_string());
-    }
-    if let (None, Some(left)) = (&into, left) {
-        let after = servers.iter().position(|s| s.id == left).map_or(0, |at| at + 1);
-        let at = servers.iter().position(|s| s.id == id).unwrap_or_default();
-        servers = servers_placed(&servers, id, if at < after { after - 1 } else { after }).unwrap_or(servers);
-    }
-    Some(ServerList { servers, active_server_id: list.active_server_id.clone() })
+    (servers != list.servers).then(|| ServerList { servers, active_server_id: list.active_server_id.clone() })
 }
 
 /// The groups that moving saved profile `id` to `to` leaves without members: it is the last of each. The
@@ -2853,6 +2850,20 @@ pub fn profile_scrobbler_put(mut profile: SavedServer, account: SavedScrobbler) 
         None => profile.scrobblers.push(account),
     }
     profile
+}
+
+/// Group `profile` with its items showing the member each comes from, or not.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_sources_shown(mut profile: SavedServer, on: bool) -> SavedServer {
+    profile.hides_sources = !on;
+    profile
+}
+
+/// Whether an item of the profile in use shows the mark of the source it comes from: in a group, unless
+/// the group hides them, every item that names its source does.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn source_marks_shown(list: ServerList) -> bool {
+    list.servers.iter().find(|s| s.id == list.active_server_id).is_some_and(|s| s.is_group() && !s.hides_sources)
 }
 
 /// `profile` with its server or provider told what plays, or not.
@@ -3504,23 +3515,6 @@ mod tests {
         let l = servers_activated(list, SavedServer { password: "new".into(), ..saved });
         assert_eq!((l.servers.len(), l.active_server_id.as_str(), l.servers[0].password.as_str()), (2, "a1", "new"), "activated, not copied");
 
-        // A profile dragged to another place; the one in use stays in use.
-        let p = StoredPrefs { servers: vec![s("a", "A"), s("b", "B"), s("c", "C")], active_server_id: "b".into(), ..StoredPrefs::default() };
-        let placed = |value: &str| set_by_name(&p, "profilePlace", value).map(|c| (names(&c.prefs.servers), c.prefs.active_server_id, c.server));
-        let moved = |order: [&str; 3]| Some((order.map(String::from).to_vec(), "b".to_string(), false));
-        assert_eq!(placed("c:0"), moved(["C", "A", "B"]));
-        assert_eq!(placed("a:1"), moved(["B", "A", "C"]));
-        assert_eq!(placed("a:9"), moved(["B", "C", "A"]), "past the end is last");
-        assert_eq!(placed("b:1"), moved(["A", "B", "C"]));
-        assert_eq!((placed("z:0"), placed("a:x"), placed("a")), (None, None, None));
-        // Among the rows listed: a group's member, listed in it, keeps its place and is placed nowhere.
-        let g = SavedServer { id: "g".into(), name: "G".into(), kind: ServerKind::Group, members: vec!["m".into()], ..SavedServer::default() };
-        let p = StoredPrefs { servers: vec![s("a", "A"), g, s("m", "M"), s("c", "C")], ..StoredPrefs::default() };
-        let placed = |value: &str| set_by_name(&p, "profilePlace", value).map(|c| names(&c.prefs.servers));
-        assert_eq!(placed("c:1"), Some(["A", "C", "G", "M"].map(String::from).to_vec()));
-        assert_eq!(placed("a:1"), Some(["G", "M", "A", "C"].map(String::from).to_vec()));
-        assert_eq!(placed("m:0"), None);
-
         // Login form.
         let h = parse_headers("X-Auth: a:b\n: nope\nno colon\n  CF-Id :  x  \nX-Auth: c");
         assert_eq!(h.len(), 2);
@@ -3610,24 +3604,15 @@ mod tests {
         assert!(made.is_group() && made.name == "Both" && made.members == ["yt"] && !made.id.is_empty());
     }
 
-    /// Adding a member saves it and lists it last; taking one out leaves it a profile; removing a profile
-    /// takes it out of every group.
+    /// Taking a member out leaves it a profile; removing a profile takes it out of every group, and a
+    /// group removed leaves its members profiles.
     #[test]
-    fn members_are_added_placed_and_removed() {
-        let list = ServerList { servers: vec![group("g", &["a"]), profile("a")], active_server_id: "g".into() };
-        let added = servers_member_added(list.clone(), "g".into(), profile("b"));
-        assert_eq!((ids(&added.servers), added.servers[0].members.clone(), added.active_server_id.as_str()), (vec!["g", "a", "b"], vec!["a".to_string(), "b".to_string()], "g"));
-        assert_eq!(servers_member_added(added.clone(), "g".into(), profile("b")).servers[0].members, ["a", "b"], "added again, listed once");
-        let signed_in = ServerList { active_server_id: "c".into(), ..added.clone() };
-        let picked = servers_member_added(signed_in, "g".into(), profile("c"));
-        assert_eq!((picked.active_server_id.as_str(), picked.servers[0].members.last().map(String::as_str)), ("c", Some("c")), "the profile in use, picked: it stays in use, playing on");
-        assert_eq!(servers_member_added(added.clone(), "a".into(), profile("b")).servers[1].members, Vec::<String>::new(), "a profile takes no members");
-        assert_eq!(group_member_placed(added.servers[0].clone(), "b".into(), 0).members, ["b", "a"]);
-        assert_eq!(group_member_placed(added.servers[0].clone(), "a".into(), 9).members, ["b", "a"], "past the end is last");
-        assert_eq!(group_member_removed(added.servers[0].clone(), "a".into()).members, ["b"]);
-        let removed = servers_removed(added.clone(), "a".into());
+    fn members_and_groups_are_removed() {
+        let list = ServerList { servers: vec![group("g", &["a", "b"]), profile("a"), profile("b")], active_server_id: "g".into() };
+        assert_eq!(group_member_removed(list.servers[0].clone(), "a".into()).members, ["b"]);
+        let removed = servers_removed(list.clone(), "a".into());
         assert_eq!((ids(&removed.servers), removed.servers[0].members.clone()), (vec!["g", "b"], vec!["b".to_string()]));
-        let removed = servers_removed(added, "g".into());
+        let removed = servers_removed(list, "g".into());
         assert_eq!((ids(&removed.servers), removed.active_server_id.as_str()), (vec!["a", "b"], "a"), "its members stay profiles");
     }
 
@@ -3643,23 +3628,54 @@ mod tests {
         assert_eq!(ids(&profiles_listed(removed.servers)), ["a", "b", "c", "h", "d"], "its members on their own again");
     }
 
-    /// A profile moved into a group leaves any other and comes after the members; put on its own, it is
-    /// listed right after the group it left. A group, or a group that isn't saved, moves nowhere; what is
-    /// in use stays in use.
+    fn into(g: &str, before: Option<&str>) -> ProfilePlace {
+        ProfilePlace::Group { group: g.into(), before: before.map(String::from) }
+    }
+
+    fn alone(before: Option<&str>) -> ProfilePlace {
+        ProfilePlace::Alone { before: before.map(String::from) }
+    }
+
+    /// A page lists each group as a folder, its members under it in its order, unless the viewer folded it.
     #[test]
-    fn a_profile_moves_into_and_out_of_groups() {
+    fn a_group_is_a_folder_of_its_members() {
+        let servers = vec![profile("a"), group("g", &["c", "b"]), profile("b"), profile("c"), group("h", &["d"]), profile("d"), group("k", &[])];
+        let rows = |folded: &[&str]| profile_rows(&servers, &folded.iter().map(|f| f.to_string()).collect::<Vec<_>>()).into_iter().map(|r| (r.id, r.group)).collect::<Vec<_>>();
+        let row = |id: &str, g: Option<&str>| (id.to_string(), g.map(String::from));
+        assert_eq!(rows(&[]), [row("a", None), row("g", None), row("c", Some("g")), row("b", Some("g")), row("h", None), row("d", Some("h")), row("k", None)]);
+        assert_eq!(rows(&["g", "k"]), [row("a", None), row("g", None), row("h", None), row("d", Some("h")), row("k", None)]);
+    }
+
+    /// A profile is put at a place among a group's members, leaving any other group, or among the profiles
+    /// listed; a group only among those. Put where it is, not saved, or into a group that isn't, nothing
+    /// moves; what is in use stays in use.
+    #[test]
+    fn a_profile_is_put_at_a_place_in_a_group_or_the_list() {
         let list = ServerList { servers: vec![profile("a"), group("g", &["b", "c"]), profile("b"), group("h", &["d"]), profile("c"), profile("d")], active_server_id: "b".into() };
         let placed = |id: &str, to: ProfilePlace, agreed: &[&str]| servers_profile_placed(list.clone(), id.into(), to, agreed.iter().map(|g| g.to_string()).collect());
-        let into = |id: &str, g: &str| placed(id, ProfilePlace::Group { group: g.into() }, &[]).unwrap_or_else(|| list.clone());
         let members = |l: &ServerList, g: &str| l.servers.iter().find(|s| s.id == g).unwrap().members.clone();
-        let joined = into("a", "g");
-        assert_eq!((members(&joined, "g"), ids(&joined.servers), joined.active_server_id.as_str()), (vec!["b".to_string(), "c".into(), "a".into()], ids(&list.servers), "b"));
-        let moved = into("b", "h");
-        assert_eq!((members(&moved, "g"), members(&moved, "h")), (vec!["c".to_string()], vec!["d".to_string(), "b".into()]), "from one group to another");
-        let alone = placed("c", ProfilePlace::Alone, &[]).unwrap();
-        assert_eq!((members(&alone, "g"), ids(&alone.servers)), (vec!["b".to_string()], vec!["a", "g", "c", "b", "h", "d"]), "after the group it left");
-        assert_eq!(ids(&placed("d", ProfilePlace::Alone, &["h"]).unwrap().servers), ["a", "g", "b", "d", "c"], "in the place of its group, which goes");
-        for (what, after) in [("a group", placed("h", ProfilePlace::Group { group: "g".into() }, &[])), ("a group not saved", placed("a", ProfilePlace::Group { group: "gone".into() }, &[])), ("a profile not saved", placed("gone", ProfilePlace::Group { group: "g".into() }, &[])), ("on its own already", placed("a", ProfilePlace::Alone, &[])), ("in that group already", placed("b", ProfilePlace::Group { group: "g".into() }, &[]))] {
+        let listed = |l: &ServerList| profiles_listed(l.servers.clone()).into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let joined = placed("a", into("g", None), &[]).unwrap();
+        assert_eq!((members(&joined, "g"), listed(&joined), joined.active_server_id.as_str()), (vec!["b".to_string(), "c".into(), "a".into()], vec!["g".to_string(), "h".into()], "b"));
+        assert_eq!(members(&placed("a", into("g", Some("c")), &[]).unwrap(), "g"), ["b", "a", "c"], "before a member");
+        let moved = placed("b", into("h", Some("d")), &[]).unwrap();
+        assert_eq!((members(&moved, "g"), members(&moved, "h")), (vec!["c".to_string()], vec!["b".to_string(), "d".into()]), "from one group to another");
+        assert_eq!(members(&placed("b", into("g", None), &[]).unwrap(), "g"), ["c", "b"], "among its own group's members");
+        let out = placed("c", alone(Some("h")), &[]).unwrap();
+        assert_eq!((members(&out, "g"), listed(&out)), (vec!["b".to_string()], vec!["a".to_string(), "g".into(), "c".into(), "h".into()]), "out, before a listed one");
+        assert_eq!(listed(&placed("c", alone(None), &[]).unwrap()), ["a", "g", "h", "c"], "out, last");
+        assert_eq!(listed(&placed("d", alone(Some("a")), &["h"]).unwrap()), ["d", "a", "g"], "its group, left empty, goes");
+        assert_eq!(listed(&placed("h", alone(Some("a")), &[]).unwrap()), ["h", "a", "g"], "a group among the listed");
+        assert_eq!(listed(&placed("a", alone(None), &[]).unwrap()), ["g", "h", "a"], "a profile among the listed");
+        for (what, after) in [
+            ("a group into a group", placed("h", into("g", None), &[])),
+            ("into a group not saved", placed("a", into("gone", None), &[])),
+            ("into a profile", placed("a", into("b", None), &[])),
+            ("a profile not saved", placed("gone", into("g", None), &[])),
+            ("listed where it is", placed("a", alone(Some("g")), &[])),
+            ("a member where it is", placed("b", into("g", Some("c")), &[])),
+            ("the last member, last", placed("c", into("g", None), &[])),
+        ] {
             assert_eq!(after, None, "{what}");
         }
     }
@@ -3670,12 +3686,11 @@ mod tests {
     fn moving_a_last_member_empties_its_group() {
         let servers = vec![group("g", &["a", "b"]), group("h", &["c"]), profile("a"), profile("b"), profile("c"), profile("d")];
         let empties = |id: &str, to: ProfilePlace| profile_place_empties(servers.clone(), id.into(), to).into_iter().map(|g| g.id).collect::<Vec<_>>();
-        let to_g = || ProfilePlace::Group { group: "g".into() };
-        assert_eq!(empties("c", ProfilePlace::Alone), ["h"]);
-        assert_eq!(empties("c", to_g()), ["h"], "into another group");
-        assert!(empties("a", ProfilePlace::Alone).is_empty(), "b stays");
-        assert!(empties("d", to_g()).is_empty(), "in no group");
-        assert!(empties("a", to_g()).is_empty(), "where it is");
+        assert_eq!(empties("c", alone(None)), ["h"]);
+        assert_eq!(empties("c", into("g", None)), ["h"], "into another group");
+        assert!(empties("a", alone(None)).is_empty(), "b stays");
+        assert!(empties("d", into("g", None)).is_empty(), "in no group");
+        assert!(empties("a", into("g", Some("b"))).is_empty(), "where it is");
     }
 
     /// A move happens only once the user agreed to remove every group it empties, as the profiles are when
@@ -3686,20 +3701,20 @@ mod tests {
         let list = |servers: Vec<SavedServer>| ServerList { servers, active_server_id: "a".into() };
         let agreed = |ids: &[&str]| ids.iter().map(|g| g.to_string()).collect::<Vec<_>>();
         let twice = list(vec![group("g", &["a"]), group("h", &["a"]), profile("a")]);
-        assert_eq!(profile_place_empties(twice.servers.clone(), "a".into(), ProfilePlace::Alone).into_iter().map(|g| g.id).collect::<Vec<_>>(), ["g", "h"], "both groups");
-        assert_eq!(servers_profile_placed(twice.clone(), "a".into(), ProfilePlace::Alone, agreed(&["g"])), None, "one of the two agreed to");
-        let moved = servers_profile_placed(twice.clone(), "a".into(), ProfilePlace::Alone, agreed(&["h", "g"])).unwrap();
+        assert_eq!(profile_place_empties(twice.servers.clone(), "a".into(), alone(None)).into_iter().map(|g| g.id).collect::<Vec<_>>(), ["g", "h"], "both groups");
+        assert_eq!(servers_profile_placed(twice.clone(), "a".into(), alone(None), agreed(&["g"])), None, "one of the two agreed to");
+        let moved = servers_profile_placed(twice.clone(), "a".into(), alone(None), agreed(&["h", "g"])).unwrap();
         assert_eq!((ids(&moved.servers), moved.active_server_id.as_str()), (vec!["a"], "a"), "out of both, which go");
         let in_use = ServerList { servers: vec![group("g", &["a"]), profile("a"), profile("b")], active_server_id: "g".into() };
-        let moved = servers_profile_placed(in_use, "a".into(), ProfilePlace::Alone, agreed(&["g"])).unwrap();
+        let moved = servers_profile_placed(in_use, "a".into(), alone(Some("b")), agreed(&["g"])).unwrap();
         assert_eq!((ids(&moved.servers), moved.active_server_id.as_str()), (vec!["a", "b"], "a"), "the group in use goes, the first profile listed in use");
         let asked = list(vec![group("g", &["a"]), group("h", &["c"]), profile("a"), profile("b"), profile("c")]);
         let gained = list(vec![group("g", &["a", "b"]), group("h", &["c"]), profile("a"), profile("b"), profile("c")]);
-        assert_eq!(servers_profile_placed(gained, "a".into(), ProfilePlace::Group { group: "h".into() }, agreed(&["g"])), None, "g gained b since");
+        assert_eq!(servers_profile_placed(gained, "a".into(), into("h", None), agreed(&["g"])), None, "g gained b since");
         let went = list(vec![group("g", &["a"]), profile("a"), profile("b"), profile("c")]);
-        assert_eq!(servers_profile_placed(went, "a".into(), ProfilePlace::Group { group: "h".into() }, agreed(&["g"])), None, "h went since");
-        assert_eq!(servers_profile_placed(asked.clone(), "a".into(), ProfilePlace::Group { group: "h".into() }, Vec::new()), None, "g empties, nothing agreed");
-        assert!(servers_profile_placed(asked, "a".into(), ProfilePlace::Group { group: "h".into() }, agreed(&["g"])).is_some());
+        assert_eq!(servers_profile_placed(went, "a".into(), into("h", None), agreed(&["g"])), None, "h went since");
+        assert_eq!(servers_profile_placed(asked.clone(), "a".into(), into("h", None), Vec::new()), None, "g empties, nothing agreed");
+        assert!(servers_profile_placed(asked, "a".into(), into("h", None), agreed(&["g"])).is_some());
     }
 
     /// Two profiles in no group make a new group in the first one's place, it and then the other.
@@ -3716,19 +3731,6 @@ mod tests {
         for (what, onto, id) in [("onto a member", "a", "b"), ("a member dropped", "b", "a"), ("on itself", "b", "b"), ("one gone", "b", "gone"), ("onto a group", "g", "b")] {
             assert_eq!(servers_grouped(grouped.clone(), onto.into(), id.into(), "X".into()), grouped, "{what}");
         }
-    }
-
-    /// Signing in to a group's new member that is another group's profile moves it, unless that would
-    /// leave the other group without members: it stays there then.
-    #[test]
-    fn a_member_signed_in_keeps_one_group() {
-        let list = ServerList { servers: vec![group("g", &["a"]), group("h", &["b", "c"]), group("k", &[]), profile("a"), profile("b"), profile("c")], active_server_id: "a".into() };
-        let members = |l: &ServerList, g: &str| l.servers.iter().find(|s| s.id == g).unwrap().members.clone();
-        let stayed = servers_member_added(list.clone(), "k".into(), profile("a"));
-        assert_eq!((members(&stayed, "g"), members(&stayed, "k")), (vec!["a".to_string()], Vec::<String>::new()), "g would be left empty");
-        let moved = servers_member_added(list.clone(), "k".into(), profile("b"));
-        assert_eq!((members(&moved, "h"), members(&moved, "k")), (vec!["c".to_string()], vec!["b".to_string()]));
-        assert_eq!(servers_member_added(list.clone(), "k".into(), group("h", &["b", "c"])).servers, list.servers, "a group joins no group");
     }
 
     /// Removing the profile in use activates the first one listed, never a member hidden in a group.
@@ -3754,23 +3756,19 @@ mod tests {
         assert_eq!(server_from(&stored).map(|s| (s.icon, s.own_picture)), Some((ProfileIcon::Sing, None)));
     }
 
-    /// What is in use after a sign-in: an added profile; after a saved one's form or a group's new member,
-    /// whatever was, whichever profile or group that is. A change to the profile in use or one of its
+    /// What is in use after a sign-in: an added profile; after a saved one's form, whatever was, whichever
+    /// profile or group that is. A change to the profile in use or one of its
     /// members reaches it; to any other, nothing.
     #[test]
     fn a_sign_in_switches_only_for_a_profile_added() {
         let list = ServerList { servers: vec![group("g", &["a"]), group("h", &["b"]), profile("a"), profile("b"), profile("c")], active_server_id: String::new() };
         let edited = |id: &str| SavedServer { url: "https://moved.example".into(), ..profile(id) };
-        let member = || SignIn::Member { group: "g".into() };
         // (in use, saved, how) -> in use after, and whether the change reaches it
         let cases = [
             ("a", edited("a"), SignIn::Edited, "a", true),
             ("g", edited("a"), SignIn::Edited, "g", true),
             ("b", edited("a"), SignIn::Edited, "b", false),
             ("h", edited("a"), SignIn::Edited, "h", false),
-            ("g", profile("d"), member(), "g", true),
-            ("a", profile("d"), member(), "a", false),
-            ("h", profile("d"), member(), "h", false),
             ("g", profile("d"), SignIn::Added, "d", true),
             ("g", edited("b"), SignIn::Added, "b", true),
         ];
@@ -3781,9 +3779,6 @@ mod tests {
             assert_eq!(after.active_server_id, after_in_use, "{label}");
             assert_eq!(after.servers.iter().find(|s| s.id == id), Some(&saved), "{label}: kept");
             assert_eq!(in_use_holds(after.clone(), id.clone()), reaches, "{label}");
-            if let SignIn::Member { group } = how {
-                assert_eq!(after.servers.iter().find(|s| s.id == group).map(|g| g.members.clone()), Some(vec!["a".to_string(), "d".to_string()]), "{label}: joined");
-            }
         }
     }
 
@@ -3793,7 +3788,7 @@ mod tests {
     fn the_group_in_use_is_remade_when_its_members_change() {
         let list = ServerList { servers: vec![group("g", &["a", "b"]), profile("a"), profile("b"), profile("c")], active_server_id: "g".into() };
         let renamed = servers_updated(list.clone(), SavedServer { name: "B".into(), ..profile("b") });
-        let moved = servers_updated(list.clone(), group_member_placed(list.servers[0].clone(), "b".into(), 0));
+        let moved = servers_profile_placed(list.clone(), "b".into(), into("g", Some("a")), Vec::new()).unwrap();
         let alone = ServerList { active_server_id: "a".into(), ..list.clone() };
         for (what, before, after, remade) in [
             ("a member removed", &list, servers_removed(list.clone(), "b".into()), true),
@@ -3805,6 +3800,24 @@ mod tests {
         ] {
             assert_eq!(in_use_remade(before.clone(), after), remade, "{what}");
         }
+    }
+
+    /// A move leaves the profile open as it was, has the group open take a profile joining it in place,
+    /// opens it again once it lost one or is another, and gives way once the group open went with it.
+    #[test]
+    fn a_move_tells_what_the_profile_open_does() {
+        let list = |active: &str| ServerList { servers: vec![group("g", &["a"]), group("h", &["b", "c"]), profile("a"), profile("b"), profile("c"), profile("d")], active_server_id: active.into() };
+        let moved = |active: &str, id: &str, to: ProfilePlace, gone: &[&str]| {
+            let gone: Vec<String> = gone.iter().map(|g| g.to_string()).collect();
+            let after = servers_profile_placed(list(active), id.into(), to, gone.clone()).unwrap();
+            in_use_after(list(active), after, id.into(), gone)
+        };
+        assert_eq!(moved("h", "d", into("h", None), &[]), InUseAfter::Joined);
+        assert_eq!(moved("h", "b", alone(None), &[]), InUseAfter::Reopens, "a member out");
+        assert_eq!(moved("h", "c", into("h", Some("b")), &[]), InUseAfter::Reopens, "its members reordered");
+        assert_eq!(moved("g", "a", into("h", None), &["g"]), InUseAfter::Went);
+        assert_eq!(moved("d", "a", into("h", None), &["g"]), InUseAfter::Same);
+        assert_eq!(moved("b", "b", alone(None), &[]), InUseAfter::Same, "a profile in use, moved");
     }
 
     /// A profile that merged others in as its sources (1.2.1) loads as a group of it and them, named and
@@ -4148,4 +4161,17 @@ mod tests {
         assert_eq!([0, 1, 2, 3, 4, 5, 11, 12, 14, 21, 22, 24, 25, 112, 122].map(|n| plural_category("pl", n)), [Many, One, Few, Few, Few, Many, Many, Many, Many, Many, Few, Few, Many, Many, Few]);
     }
 
+    /// An item shows its source's mark only in a group in use that doesn't hide them; a group keeps hiding
+    /// them once saved, a profile never does.
+    #[test]
+    fn source_marks_show_in_a_group_unless_it_hides_them() {
+        let group = |hides: bool| SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["a".into()], hides_sources: hides, ..Default::default() };
+        let a = SavedServer { id: "a".into(), hides_sources: true, ..Default::default() };
+        for (servers, active, shown) in [(vec![group(false), a.clone()], "g", true), (vec![group(true), a.clone()], "g", false), (vec![group(false), a.clone()], "a", false)] {
+            assert_eq!(source_marks_shown(ServerList { servers, active_server_id: active.into() }), shown, "{active}");
+        }
+        assert!(server_from(&server_json(&group(true))).unwrap().hides_sources);
+        assert!(!server_from(&server_json(&a)).unwrap().hides_sources, "a profile's isn't kept");
+        assert!(profile_sources_shown(group(false), false).hides_sources && !profile_sources_shown(group(true), true).hides_sources);
+    }
 }

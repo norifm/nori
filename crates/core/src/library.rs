@@ -165,9 +165,6 @@ impl Client {
             if takes { held.extend(theirs) } else { refused.extend(theirs) }
         }
         held.extend(refused);
-        // A member's playlist shows its member's mark, as in every list.
-        let playlists = crate::merged::marked(held.iter().map(|(p, _)| p.clone()).collect());
-        let held = held.into_iter().zip(playlists).map(|((_, songs), p)| (p, songs)).collect();
         Ok(crate::menus::playlist_choices(held, &songs))
     }
 }

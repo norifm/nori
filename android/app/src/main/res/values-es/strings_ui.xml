@@ -454,10 +454,10 @@
     <string name="cert_unsupported">Este certificado está encriptado de forma que nori no lee.</string>
     <string name="scrobbling">Scrobbling</string>
     <string name="new_group">Nuevo grupo</string>
-    <string name="add_member">Añadir perfil</string>
-    <string name="remove_from_group">Quitar del grupo</string>
     <string name="move_to_group">Mover a un grupo</string>
     <string name="no_group">Sin grupo</string>
+    <string name="show_profiles">Mostrar perfiles</string>
+    <string name="hide_profiles">Ocultar perfiles</string>
     <string name="choose_picture">Elegir imagen</string>
     <string name="remove_picture">Quitar imagen</string>
     <string name="profile_icon_own">Tu imagen</string>
@@ -465,9 +465,6 @@
     <string name="picture_unreadable">nori no puede leer esa imagen</string>
     <string name="picture_not_kept">No se pudo guardar la imagen</string>
     <string name="group_empty">Aún sin perfiles</string>
-    <string name="source_sign_in">Iniciar sesión en otro</string>
-    <string name="source_earlier">Subir</string>
-    <string name="source_later">Bajar</string>
     <string name="scrobbling_hint">Se envían las reproducciones a todos los servicios activos, sea cual sea la fuente de este perfil</string>
     <string name="lastfm">Last.fm</string>
     <string name="librefm">Libre.fm</string>
@@ -478,6 +475,8 @@
     <string name="add_scrobbler_account">Añadir servicio de scrobbling</string>
     <string name="add_scrobbler_title">Añadir un servicio de scrobbling</string>
     <string name="scrobbler_built_in">Construido en</string>
+    <string name="show_sources">Mostrar fuentes</string>
+    <string name="edit_picture">Editar imagen</string>
     <string name="lastfm_cost">Necesidades Last.fm Pro</string>
     <string name="lastfm_help">Obtener una clave de API</string>
     <string name="listenbrainz_help">Consigue tu token</string>

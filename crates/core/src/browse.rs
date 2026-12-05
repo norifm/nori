@@ -43,12 +43,6 @@ impl Core {
         self.is_group().then(|| self.others().into_iter().filter(|(_, c)| c.core.rules().indexed).map(|(id, _)| id).collect())
     }
 
-    /// `items`, a list read from the index, as shown: in a group each item shows its member's mark
-    /// ([`nori_library::merged::marked`]).
-    pub(crate) fn index_shown<T: nori_library::merged::OneItem>(&self, items: Vec<T>) -> Vec<T> {
-        if self.is_group() { nori_library::merged::marked(items) } else { items }
-    }
-
     /// Every indexed song of `genre` (tag case aside, as its tile counts them), by artist, album and track.
     pub(crate) fn genre_songs_indexed(&self, genre: String) -> Result<Vec<crate::Song>> {
         let sql = format!(
@@ -61,7 +55,7 @@ impl Core {
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
         let songs = db::decoded(st.query_map([genre], |r| db::items::song(r, 0))?, "genre songs")?;
-        Ok(self.index_shown(songs))
+        Ok(songs)
     }
 
     /// What a Genres page lists of the server's `genres`: those with songs, by name, each with a cover of
@@ -110,14 +104,14 @@ impl Core {
         let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
         if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() {
             let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
-            return Ok(SongsPage { exhausted: (read as u32) < SONG_PAGE, songs: self.index_shown(songs) });
+            return Ok(SongsPage { exhausted: (read as u32) < SONG_PAGE, songs });
         }
         let (sql, args) = songs_filtered_sql(&self.indexed_rows(), key, descending != reversed, starred_only, &filter, offset, SONG_PAGE);
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
         let rows: Vec<_> = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?.collect();
         let exhausted = (rows.len() as u32) < SONG_PAGE;
-        Ok(SongsPage { exhausted, songs: self.index_shown(db::decoded(rows, "songs")?) })
+        Ok(SongsPage { exhausted, songs: db::decoded(rows, "songs")? })
     }
 
     /// A page of `limit` indexed albums at `offset` in `sort`'s order, `reversed` turning it around: the
@@ -127,7 +121,7 @@ impl Core {
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
         let albums = db::decoded(st.query_map(params![offset, limit], |r| db::items::album(r, 0))?, "albums")?;
-        Ok(self.index_shown(albums))
+        Ok(albums)
     }
 
     /// A page of `limit` indexed albums at `offset` in `sort`'s order, narrowed by `starred_only` and `filter`.
@@ -136,7 +130,7 @@ impl Core {
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
         let albums = db::decoded(st.query_map(rusqlite::params_from_iter(args), |r| db::items::album(r, 0))?, "albums")?;
-        Ok(self.index_shown(albums))
+        Ok(albums)
     }
 
     /// Distinct metadata values present in the offline index for the library filter UI; empty without an index.
@@ -245,7 +239,7 @@ impl Core {
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
         let songs = db::decoded(st.query_map([years.from, years.to], |r| db::items::song(r, 0))?, "decade songs")?;
-        Ok(self.index_shown(songs))
+        Ok(songs)
     }
 
     /// Decades with indexed songs, newest first, with song counts; none for a profile that keeps no index.

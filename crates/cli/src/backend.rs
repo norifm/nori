@@ -648,5 +648,7 @@ fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Opti
         unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
         rules: core.rules(),
         identities: if offline { Vec::new() } else { block_on(client.identities()).unwrap_or_default() },
+        // The view's own, kept as the facts come (`SettingsView::set_facts`).
+        folded: Vec::new(),
     }
 }

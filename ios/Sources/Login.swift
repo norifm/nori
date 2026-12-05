@@ -16,8 +16,6 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
     private let id: String
     /// The saved profile's form (`nori_ios_profile_form`) and name, for its Edit; nil for a new one.
     private let saved: (form: [String: Any], label: String)?
-    /// The group whose page the form was opened from, which the profile joins.
-    private let memberOf: String?
     private lazy var kind = UISegmentedControl(items: kinds.map { Say.provider($0).name })
     private let hint = UILabel()
     private let address = UITextField()
@@ -56,11 +54,10 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
     private let spinner = UIActivityIndicatorView()
     private let edge = UnderEdge(Theme.background)
 
-    init(kind: String? = nil, memberOf: String? = nil) {
+    init(kind: String? = nil) {
         given = kind
         id = taken(nori_ios_new_id()) ?? ""
         saved = nil
-        self.memberOf = memberOf
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -70,7 +67,6 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
         given = form["kind"] as? String
         id = editing
         saved = (form, label)
-        memberOf = nil
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -376,7 +372,6 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
             "legacyAuth": legacyAuth.isOn, "selfSigned": selfSigned.isOn,
             "clientCert": cert.name, "clientCertPassword": cert.password,
             "proxy": proxy.address, "proxyUser": proxy.user, "proxyPassword": proxy.password,
-            "memberOf": memberOf ?? "",
         ]
         return (try? JSONSerialization.data(withJSONObject: fields)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }

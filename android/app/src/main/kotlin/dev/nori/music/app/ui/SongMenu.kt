@@ -406,7 +406,7 @@ private fun PlaylistChoiceRow(c: dev.nori.music.ffi.library.PlaylistChoice, aske
                 .padding(horizontal = GROUP_INSET, vertical = 8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            Cover(actions.cover(c.playlist.coverArt, CoverSize.ROW), PICKED_COVER, radius = 6.dp, mark = marked(c.playlist.sourceMarked, c.playlist.source))
+            Cover(actions.cover(c.playlist.coverArt, CoverSize.ROW), PICKED_COVER, radius = 6.dp, mark = c.playlist.source)
             Column(Modifier.weight(1f).padding(horizontal = GROUP_INSET)) {
                 Text(c.playlist.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 // One that takes only its own source's songs says so; a tap says why it took none.

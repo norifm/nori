@@ -788,14 +788,11 @@ class Say(private val r: Resources) {
 
     val scrobbling: String = r.getString(R.string.scrobbling)
     val newGroup: String = r.getString(R.string.new_group)
-    val addMember: String = r.getString(R.string.add_member)
-    val removeFromGroup: String = r.getString(R.string.remove_from_group)
     val moveToGroup: String = r.getString(R.string.move_to_group)
     val noGroup: String = r.getString(R.string.no_group)
+    val showProfiles: String = r.getString(R.string.show_profiles)
+    val hideProfiles: String = r.getString(R.string.hide_profiles)
     val groupEmpty: String = r.getString(R.string.group_empty)
-    val sourceSignIn: String = r.getString(R.string.source_sign_in)
-    val sourceEarlier: String = r.getString(R.string.source_earlier)
-    val sourceLater: String = r.getString(R.string.source_later)
     val scrobblingHint: String = r.getString(R.string.scrobbling_hint)
     fun scrobbler(k: dev.nori.music.ffi.settings.ScrobblerKind): String = r.getString(
         when (k) {
@@ -823,6 +820,8 @@ class Say(private val r: Resources) {
     )
     val addScrobblerAccount: String = r.getString(R.string.add_scrobbler_account)
     val scrobblerBuiltIn: String = r.getString(R.string.scrobbler_built_in)
+    val showSources: String = r.getString(R.string.show_sources)
+    val editPicture: String = r.getString(R.string.edit_picture)
     val addScrobblerTitle: String = r.getString(R.string.add_scrobbler_title)
     /** What a [k] account costs, where it does. */
     fun scrobblerCost(k: dev.nori.music.ffi.settings.ScrobblerKind): String? =

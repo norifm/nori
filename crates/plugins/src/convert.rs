@@ -135,7 +135,7 @@ pub fn album_out(a: &Album) -> t::Album {
 }
 
 pub fn artist_in(a: t::Artist) -> Artist {
-    Artist { id: a.id, name: a.name, cover_art: a.cover, artist_image_url: a.image_url, album_count: a.album_count, starred: a.starred, is_external: a.external, source: None, source_marked: false }
+    Artist { id: a.id, name: a.name, cover_art: a.cover, artist_image_url: a.image_url, album_count: a.album_count, starred: a.starred, is_external: a.external, source: None }
 }
 
 pub fn artist_out(a: &Artist) -> t::Artist {

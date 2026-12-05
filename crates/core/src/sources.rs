@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use nori_library::merged::{album_order, marked, merged, merged_found, ListMerge, OneItem, SourceKind, Sourced};
+use nori_library::merged::{album_order, merged, merged_found, ListMerge, OneItem, SourceKind, Sourced};
 
 use crate::{ItemKey, Keyed};
 use crate::cache_policy::{kept_as, records, Page, Read};
@@ -234,7 +234,7 @@ fn merged_pages(pages: Vec<Sourced<Page>>) -> Option<Page> {
             Page::Artists { v }
         }
         Page::Songs { .. } => Page::Songs { v: merged(each(pages, Page::songs)) },
-        Page::Playlists { .. } => Page::Playlists { v: marked(pages.into_iter().flat_map(|p| if let Page::Playlists { v } = p.items { v } else { Vec::new() }).collect()) },
+        Page::Playlists { .. } => Page::Playlists { v: pages.into_iter().flat_map(|p| if let Page::Playlists { v } = p.items { v } else { Vec::new() }).collect() },
         Page::StarredPage { .. } => {
             let parts: Vec<Sourced<Starred>> = pages.into_iter().filter_map(|p| if let Page::StarredPage { v } = p.items { Some(Sourced { kind: p.kind, items: v }) } else { None }).collect();
             let artists = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.artists.clone() }).collect());
@@ -289,7 +289,7 @@ impl Client {
     /// first among the playlists.
     fn merged_page(&self, pages: Vec<Sourced<Page>>) -> Option<Page> {
         match merged_pages(pages)? {
-            Page::Playlists { v } => Some(Page::Playlists { v: marked(self.core.mixed_playlists().unwrap_or_default().into_iter().chain(v).collect()) }),
+            Page::Playlists { v } => Some(Page::Playlists { v: self.core.mixed_playlists().unwrap_or_default().into_iter().chain(v).collect() }),
             page => Some(page),
         }
     }
@@ -1596,33 +1596,33 @@ pub(crate) mod tests {
     }
 
     /// A group keeps no index of its own: its songs list, genres, decades, their pages, the index's size
-    /// and the offline search are its indexed members', each item naming its member and showing its mark.
+    /// and the offline search are its indexed members', each item naming its member.
     #[test]
     fn a_groups_index_is_its_indexed_members() {
         let (_dir, g) = indexed_group();
-        let named = |songs: &[crate::Song]| songs.iter().map(|s| (s.title.clone(), s.source.clone().unwrap_or_default(), s.source_marked)).collect::<Vec<_>>();
-        let of = |t: &str, m: &str, marked: bool| (t.to_string(), m.to_string(), marked);
+        let named = |songs: &[crate::Song]| songs.iter().map(|s| (s.title.clone(), s.source.clone().unwrap_or_default())).collect::<Vec<_>>();
+        let of = |t: &str, m: &str| (t.to_string(), m.to_string());
         // Two songs of one title may come in either order.
-        let sorted = |mut v: Vec<(String, String, bool)>| {
+        let sorted = |mut v: Vec<(String, String)>| {
             v.sort();
             v
         };
         let page = block(g.songs_listed("TITLE".into(), false, false, 0, 0, 0)).unwrap();
         let titles: Vec<&str> = page.songs.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["Ash", "Ash", "Birch", "Coal"], "by title across the members");
-        assert_eq!(sorted(named(&page.songs)), [of("Ash", "a", true), of("Ash", "b", true), of("Birch", "b", true), of("Coal", "a", true)], "each naming its member");
+        assert_eq!(sorted(named(&page.songs)), [of("Ash", "a"), of("Ash", "b"), of("Birch", "b"), of("Coal", "a")], "each naming its member");
         let genres: Vec<(String, u32)> = g.core.genre_tiles(10).unwrap().into_iter().map(|t| (t.name.to_lowercase(), t.song_count)).collect();
         assert_eq!(genres, [("rock".to_string(), 3), ("jazz".to_string(), 1)], "the service's shown page is no index");
         let decades: Vec<(u32, u32)> = g.core.browse_decades().unwrap().into_iter().map(|d| (d.start, d.song_count)).collect();
         assert_eq!(decades, [(2000, 1), (1990, 3)]);
-        assert_eq!(sorted(named(&block(g.genre_songs("ROCK".into())).unwrap())), [of("Ash", "a", true), of("Ash", "b", true), of("Coal", "a", true)], "a genre's page");
+        assert_eq!(sorted(named(&block(g.genre_songs("ROCK".into())).unwrap())), [of("Ash", "a"), of("Ash", "b"), of("Coal", "a")], "a genre's page");
         assert_eq!(named(&g.core.decade_songs(1990).unwrap()).len(), 3, "a decade's page");
         assert_eq!(g.core.library_facets(false).unwrap().genres, ["Jazz", "Rock"], "the filters' values");
         assert_eq!(g.core.index_size().unwrap().songs, 4, "what offline search searches");
         let found = g.core.local_search("ash".into(), 10).unwrap();
         let mut hits = named(&found.songs);
         hits.sort();
-        assert_eq!(hits, [of("Ash", "a", true), of("Ash", "b", true)], "offline search finds each member's");
+        assert_eq!(hits, [of("Ash", "a"), of("Ash", "b")], "offline search finds each member's");
         assert!(g.core.local_search("seen".into(), 10).unwrap().songs.is_empty(), "not what a service's page showed");
     }
 

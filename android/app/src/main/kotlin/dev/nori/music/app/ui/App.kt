@@ -251,8 +251,8 @@ val LocalMessages = staticCompositionLocalOf<(String) -> Unit> { {} }
  */
 val LocalRules = staticCompositionLocalOf { dev.nori.music.ffi.library.profileRules(false) }
 
-/** The saved profile each source of the open profile is, by the id its items carry (null: its own), for their marks. */
-val LocalSources = staticCompositionLocalOf<Map<String?, dev.nori.music.ffi.settings.SavedServer>> { emptyMap() }
+/** The member profile whose mark a cover shows, by the source id its item carries; empty where no marks show. */
+val LocalSourceMarks = staticCompositionLocalOf<Map<String, dev.nori.music.ffi.settings.SavedServer>> { emptyMap() }
 
 /** What each source of the open profile is called, by the id its items carry (null: its own). */
 val LocalSourceNames = staticCompositionLocalOf<Map<String?, String>> { emptyMap() }
@@ -470,7 +470,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalSealTap provides { s, on -> actions.star(s, on) },
             LocalMessages provides actions::tell,
             LocalRules provides rules,
-            LocalSources provides settings.sourceProfiles.collectAsStateWithLifecycle().value,
+            LocalSourceMarks provides settings.sourceMarks.collectAsStateWithLifecycle().value,
             LocalSourceNames provides settings.sourceNames.collectAsStateWithLifecycle().value,
             LocalAsked provides asked,
             LocalEinkScreen provides (prefs.motion == dev.nori.music.ffi.settings.Motion.EINK),

@@ -880,6 +880,11 @@ pub fn scrobbler_name(a: &nori_core::settings::SavedScrobbler) -> String {
 }
 
 /// The profile's server's line, first in its scrobbling list: picking it switches it.
+/// A group's line saying whether its items show the member each comes from: picking it switches it.
+pub fn sources_line(on: bool) -> String {
+    format!("{} · {}", tr("Show sources"), if on { tr("on") } else { tr("off") })
+}
+
 pub fn scrobbler_itself_line(name: &str, on: bool) -> String {
     message(tr("{name} · built in · {value}"), &[("name", name.to_string()), ("value", (if on { "on" } else { "off" }).to_string())])
 }
@@ -1464,8 +1469,8 @@ pub mod hints {
     pub const PLUGIN_BROWSER: Hints = &[("enter", "open"), ("/", "search"), ("← →", "repo"), ("esc", "back"), ("?", "keys")];
     pub const PLUGIN_REPOS: Hints = &[("enter", "add"), ("e", "rename"), ("d", "remove"), ("esc", "back"), ("?", "keys")];
     pub const SETTINGS: Hints = &[("enter", "switch"), ("← →", "change"), ("[ ]", "group"), ("?", "keys")];
-    pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("a", "to a group"), ("m", "scrobbling"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
-    pub const GROUP_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("a", "members"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
+    pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("a", "to a group"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
+    pub const GROUP_ROW: Hints = &[("enter", "switch"), ("← →", "shut, open"), ("e", "rename"), ("i", "icon"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
     pub const SUPPORT: Hints = &[("↑ ↓", "choose"), ("← →", "change"), ("enter", "type, pick or give"), ("R", "ask again"), ("esc", "back"), ("?", "keys")];
     pub const EQUALIZER: Hints = &[("← →", "choose"), ("↑ ↓", "change"), ("enter", "switch"), ("d", "remove a band"), ("?", "keys")];
     pub const DOWNLOADS: Hints = &[("enter", "play"), ("d", "remove"), ("esc", "back"), ("?", "keys")];

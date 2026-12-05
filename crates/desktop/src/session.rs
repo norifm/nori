@@ -362,6 +362,7 @@ impl Session {
                 syncing: false,
                 unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
                 rules: core.rules(),
+                folded: Vec::new(),
             })));
         });
     }

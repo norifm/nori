@@ -71,6 +71,8 @@ data class AccountUi(
     /** Those the signed-in account may act as, when its provider has them; empty until read. */
     val identities: List<dev.nori.music.ffi.Identity> = emptyList(),
     val flow: dev.nori.music.ffi.SignInFlow = dev.nori.music.ffi.SignInFlow(dev.nori.music.ffi.SignInShown.Closed, dev.nori.music.ffi.SignInAttempt.Idle),
+    /** The kind of the profile whose account this is, when it isn't the one open (an edit page's); its sign-in is that kind's. */
+    val apart: dev.nori.music.ffi.settings.ServerKind? = null,
 ) {
     val busy: Boolean get() = flow.attempt == dev.nori.music.ffi.SignInAttempt.Busy
     val failed: dev.nori.music.ffi.SignInResult? get() = (flow.attempt as? dev.nori.music.ffi.SignInAttempt.Failed)?.result
@@ -167,6 +169,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         .map { all -> all.filterValues { it != null }.mapValues { it.value!! } }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyMap())
+
+    /** [sourceProfiles] of the members whose marks the open profile's covers show ([sourceMarksShown]). */
+    val sourceMarks: StateFlow<Map<String, SavedServer>> = combine(nori.settings.prefs, sourceProfiles) { p, profiles ->
+        val shown = logged("source marks") { dev.nori.music.ffi.settings.sourceMarksShown(dev.nori.music.ffi.settings.ServerList(p.servers, p.activeServerId)) } ?: false
+        if (shown) profiles.entries.mapNotNull { (id, profile) -> id?.let { it to profile } }.toMap() else emptyMap()
+    }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyMap())
 
     /** What each of [sourceProfiles] is called ([sourceName]). */
     val sourceNames: StateFlow<Map<String?, String>> = combine(nori.settings.prefs, sourceProfiles, nori.plugins.names) { prefs, profiles, names ->
@@ -280,12 +288,18 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** What a settings page depends on besides the settings, from this platform. */
     val settingsFacts: StateFlow<SettingsFacts> by lazy {
-        combine(combine(dac, _sync, _storage, _folders, ::factsOf), update, nori.plugins.names, _backup) { f, u, names, b -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b) }
+        combine(combine(dac, _sync, _storage, _folders, ::factsOf), update, nori.plugins.names, _backup, _folded) { f, u, names, b, folded -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b, folded = folded) }
             .stateIn(
                 viewModelScope, SharingStarted.WhileSubscribed(5_000),
-                factsOf(dac.value, _sync.value, _storage.value, _folders.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value),
+                factsOf(dac.value, _sync.value, _storage.value, _folders.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value, folded = _folded.value),
             )
     }
+
+    /** The groups folded on the profiles page, by id: this viewer's, while the app lives. */
+    private val _folded = MutableStateFlow(emptySet<String>())
+
+    /** Folds group [id] on the profiles page, or opens it again. */
+    fun foldGroup(id: String) = _folded.update { if (id in it) it - id else it + id }
 
     private fun factsOf(d: DacState, s: SyncUi, st: StorageUi, folders: List<MusicFolder>) = SettingsFacts(
         dac = d,
@@ -303,13 +317,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         return true
     }
 
-    /**
-     * A ranked row (a profile, a lyrics service) picked up and dropped at place [to] of its list; whether the
-     * core took it. The order itself is the core's (`profilePlace`, `lyricsPlace`).
-     */
-    fun placeRanked(row: SettingRow.Placed, to: Int): Boolean {
-        val name = when (row) { is SettingRow.Server -> "profilePlace"; is SettingRow.Ranked -> "lyricsPlace" }
-        val change = nori.settings.core.settingSet(name, "${row.id}:$to") ?: return false
+    /** A lyrics service picked up and dropped at place [to] of its list (the core's `lyricsPlace`); whether the core took it. */
+    fun placeRanked(row: SettingRow.Ranked, to: Int): Boolean {
+        val change = nori.settings.core.settingSet("lyricsPlace", "${row.id}:$to") ?: return false
         apply(change)
         return true
     }
@@ -654,7 +664,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** The account part shows [profile]'s account (null: it left the screen); see `Nori.lookAtAccountOf`. */
     fun accountOf(profile: SavedServer?) = viewModelScope.launch(accountLane) {
         runCatching { nori.lookAtAccountOf(profile) }
-            .onSuccess { if (profile != null) lookAtAccount() }
+            .onSuccess {
+                _account.update { it.copy(apart = profile?.takeIf { p -> p.id != prefs.value.activeServerId }?.kind) }
+                if (profile != null) lookAtAccount()
+            }
             .onFailure {
                 _account.value = AccountUi()
                 dev.nori.music.NoriLog.w("the profile's account could not be opened", it)
@@ -701,7 +714,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun signOut() {
         viewModelScope.launch {
             logged("sign-out") { nori.signOut() } ?: return@launch
-            _account.value = AccountUi(account = dev.nori.music.ffi.AccountState.SIGNED_OUT)
+            // Still the same profile's account: signing in again goes to its provider.
+            _account.update { AccountUi(account = dev.nori.music.ffi.AccountState.SIGNED_OUT, apart = it.apart) }
         }
     }
 
@@ -762,9 +776,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
                     nori.plugins.kinds.serverReady(profile) to nori.plugins.kinds.addsProfile(prefs.value.serverList(), profile)
                 }
                 if (addOn(dev.nori.music.ffi.AddEvent.Send(ready, afterAdding.takeIf { adds })) !is dev.nori.music.ffi.AddDo.Send) return@launch
-                // Signed in to from a group's sheet: a member of that group; a saved profile's form: saved over it.
-                val how = memberFor?.let { dev.nori.music.ffi.settings.SignIn.Member(it) }
-                    ?: if (editingSaved) dev.nori.music.ffi.settings.SignIn.Edited else dev.nori.music.ffi.settings.SignIn.Added
+                // A saved profile's form is saved over it.
+                val how = if (editingSaved) dev.nori.music.ffi.settings.SignIn.EDITED else dev.nori.music.ffi.settings.SignIn.ADDED
                 nori.login(profile, how)
                 val opened = addOn(dev.nori.music.ffi.AddEvent.Accepted) as? dev.nori.music.ffi.AddDo.Open
                 val added = opened?.added
@@ -785,31 +798,22 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     fun switchServer(profile: SavedServer) = nori.activate(profile)
 
-    /** What a group's sheet lists: the group, its members in order, and the saved profiles it can take. */
-    data class GroupUi(val group: SavedServer, val members: List<SavedServer>, val offered: List<SavedServer>)
-
-    /** Group [id]'s members and the profiles it can take (the core's `group_members`, `members_offered`); null for no group. */
-    fun groupUi(id: String): GroupUi? {
-        val servers = prefs.value.servers
-        val group = servers.firstOrNull { it.id == id && it.kind == dev.nori.music.ffi.settings.ServerKind.Group } ?: return null
-        return GroupUi(group, dev.nori.music.ffi.settings.groupMembers(servers, group), dev.nori.music.ffi.membersOffered(servers))
-    }
-
     /** What dropping saved profile [id] on [onto] does (the core's `profile_drop`); null where it isn't offered. */
     fun profileDrop(id: String, onto: String): dev.nori.music.ffi.ProfileDrop? = dev.nori.music.ffi.profileDrop(prefs.value.servers, id, onto)
+
+    /** Where saved profile or group [id], held on the profiles page with [above] of its other rows over its middle, [under] the whole list, is let go (the core's `profile_slot`). */
+    fun profileSlot(id: String, above: Int, under: Boolean): dev.nori.music.ffi.ProfileSlot? =
+        dev.nori.music.ffi.profileSlot(prefs.value.servers, _folded.value.toList(), id, above.toUInt(), under)
 
     /** Where saved profile [id]'s Move to group offers to put it (the core's `profile_places`). */
     fun profilePlaces(id: String): List<ProfilePlace> = dev.nori.music.ffi.profilePlaces(prefs.value.servers, id)
 
-    /** The groups moving saved profile [id] to [to] leaves without members, removed once the user agrees. */
+    /** The groups putting saved profile [id] at [to] leaves without members, removed once the user agrees. */
     fun placeEmpties(id: String, to: ProfilePlace): List<SavedServer> = dev.nori.music.ffi.settings.profilePlaceEmpties(prefs.value.servers, id, to)
 
-    /**
-     * Saved profile [id] moved to [to] when it empties the groups [agreed] ([placeEmpties]), which are removed;
-     * [changed] when it didn't move as the profiles changed since the user was asked.
-     */
-    fun placeProfile(id: String, to: ProfilePlace, agreed: List<String>, changed: () -> Unit = {}) = profilesChange {
-        if (!nori.profilePlaced(id, to, agreed)) changed()
+    /** Saved profile or group [id] put at [to] when it empties the groups [agreed] ([placeEmpties]), which are removed; [unmoved] when nothing moved. */
+    fun placeProfile(id: String, to: ProfilePlace, agreed: List<String>, unmoved: () -> Unit = {}) = profilesChange {
+        if (!nori.profilePlaced(id, to, agreed)) unmoved()
     }
 
     private val _profilesUnsaved = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 1)
@@ -830,38 +834,20 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun groupProfiles(onto: String, id: String, name: String) =
         nori.sourcesChanged(dev.nori.music.ffi.settings.serversGrouped(prefs.value.serverList(), onto, id, name.trim()))
 
-    /** A new group called [name], with no members yet; its id. */
-    fun newGroup(name: String): String {
-        val group = dev.nori.music.ffi.settings.groupNew(name, emptyList())
+    /** A new group called [name], an empty folder after the profiles. */
+    fun newGroup(name: String) {
         val list = prefs.value.serverList()
-        nori.sourcesChanged(list.copy(servers = list.servers + group))
-        return group.id
+        nori.sourcesChanged(list.copy(servers = list.servers + dev.nori.music.ffi.settings.groupNew(name, emptyList())))
     }
-
-    /** Saved profile [member] as one more member of group [to]. */
-    fun addMember(to: String, member: SavedServer) =
-        nori.sourcesChanged(dev.nori.music.ffi.settings.serversMemberAdded(prefs.value.serverList(), to, member))
-
-    /** Group [id]'s member [member] moved [by] places among its members. */
-    fun moveMember(id: String, member: String, by: Int) = changeProfile(id) { p ->
-        val at = p.members.indexOf(member)
-        dev.nori.music.ffi.settings.groupMemberPlaced(p, member, (at + by).coerceAtLeast(0).toUInt())
-    }
-
 
     private fun changeProfile(id: String, change: (SavedServer) -> SavedServer) {
         val list = prefs.value.serverList()
         nori.sourcesChanged(list.copy(servers = list.servers.map { if (it.id == id) change(it) else it }))
     }
 
-    /** The group a profile signed in to becomes a member of ([signInAsMemberOf]); null for a profile of its own. */
-    private var memberFor: String? = null
-
     /** The form open changes a saved profile ([dev.nori.music.ffi.AddEvent.Edit]) rather than adding one. */
     private var editingSaved = false
 
-    /** A profile signed in to from now on becomes a member of group [id], from its sheet; null: a profile of its own again. */
-    fun signInAsMemberOf(id: String?) { memberFor = id }
     fun updateServer(profile: SavedServer) = nori.updateServer(profile)
     fun setProfileIcon(profile: SavedServer, icon: dev.nori.music.ffi.settings.ProfileIcon) = nori.setProfileIcon(profile, icon)
 
@@ -963,6 +949,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun removeScrobbler(profile: SavedServer, id: String) =
         nori.setScrobblers(dev.nori.music.ffi.settings.profileScrobblerRemoved(profile, id))
     fun renameProfile(profile: SavedServer, name: String) = nori.renameProfile(profile, name)
+
+    /** Group [profile]'s items showing the member each comes from, or not. */
+    fun showSources(profile: SavedServer, on: Boolean) = nori.showSources(profile, on)
     fun removeServer(id: String) = profilesChange { nori.removeServer(id) }
 
     /**

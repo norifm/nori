@@ -255,7 +255,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
                 items(playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
                     val line = remember(p.songCount, p.comment) { playlistLine(p) }
                     val cardMenu = LocalCardMenu.current
-                    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = marked(p.sourceMarked, p.source))
+                    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
                 }
             }
         }
@@ -297,7 +297,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songShelf(
             SectionTitle(title, onMore = { nav.homeRow(route) })
             LazyRow(Modifier.bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 itemsIndexed(songs, key = { _, s -> s.rowKey }, contentType = { _, _ -> "song" }) { i, s ->
-                    CoverCard(s.title, s.artist, vm.cover(s.coverArt, CoverSize.CARD), PRINT, { actions.play(songs, i, from) }, itemMotion(), onLongClick = { menu(s) }, mark = marked(s.sourceMarked, s.source))
+                    CoverCard(s.title, s.artist, vm.cover(s.coverArt, CoverSize.CARD), PRINT, { actions.play(songs, i, from) }, itemMotion(), onLongClick = { menu(s) }, mark = s.source)
                 }
             }
         }
@@ -331,7 +331,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songColumns(
                                 Modifier.fillMaxWidth().height(56.dp).combinedClickable(onClick = { actions.play(songs, i, from) }, onLongClick = { menu(s) }),
                                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                             ) {
-                                Cover(vm.cover(s.coverArt, CoverSize.CARD), 44.dp, radius = 4.dp, mark = marked(s.sourceMarked, s.source))
+                                Cover(vm.cover(s.coverArt, CoverSize.CARD), 44.dp, radius = 4.dp, mark = s.source)
                                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                     Text(say.title(s.title), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
                                     Text(s.artist, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -366,7 +366,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: Stri
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                     ) {
                         // The tile's corners are its cover's and the inset round it.
-                        Cover(vm.cover(a.coverArt, CoverSize.CARD), TILE - 12.dp, Modifier.padding(start = 6.dp), radius = 4.dp, mark = marked(a.sourceMarked, a.source))
+                        Cover(vm.cover(a.coverArt, CoverSize.CARD), TILE - 12.dp, Modifier.padding(start = 6.dp), radius = 4.dp, mark = a.source)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text(a.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
                             RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp))
@@ -508,7 +508,7 @@ private fun RowFull(key: String, actions: ActionsViewModel, vm: dev.nori.music.a
             is dev.nori.music.app.vm.RowEntries.Playlists -> PrintGrid(vm::loadMore) {
                 gridItems(e.playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
                     val cardMenu = LocalCardMenu.current
-                    CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = marked(p.sourceMarked, p.source))
+                    CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
                 }
             }
             is dev.nori.music.app.vm.RowEntries.Songs -> {

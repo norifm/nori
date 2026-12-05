@@ -462,10 +462,10 @@
     <string name="cert_unsupported">nori nie obsługuje metody szyfrowania tego certyfikatu.</string>
     <string name="scrobbling">Rejestrowanie odsłuchów</string>
     <string name="new_group">Nowa grupa</string>
-    <string name="add_member">Dodaj profil</string>
-    <string name="remove_from_group">Usuń z grupy</string>
     <string name="move_to_group">Przenieś do grupy</string>
     <string name="no_group">Bez grupy</string>
+    <string name="show_profiles">Pokaż profile</string>
+    <string name="hide_profiles">Ukryj profile</string>
     <string name="choose_picture">Wybierz obraz</string>
     <string name="remove_picture">Usuń obraz</string>
     <string name="profile_icon_own">Twój obraz</string>
@@ -473,9 +473,6 @@
     <string name="picture_unreadable">nori nie może odczytać tego obrazu</string>
     <string name="picture_not_kept">Nie udało się zapisać obrazu</string>
     <string name="group_empty">Jeszcze bez profili</string>
-    <string name="source_sign_in">Zaloguj się do nowego źródła</string>
-    <string name="source_earlier">Przesuń w górę</string>
-    <string name="source_later">Przesuń w dół</string>
     <string name="scrobbling_hint">Odtworzenia trafiają do wszystkich włączonych usług, niezależnie od źródła muzyki</string>
     <string name="lastfm">Last.fm</string>
     <string name="librefm">Libre.fm</string>
@@ -486,6 +483,8 @@
     <string name="add_scrobbler_account">Dodaj usługę rejestrowania odsłuchów</string>
     <string name="add_scrobbler_title">Dodaj usługę rejestrowania odsłuchów</string>
     <string name="scrobbler_built_in">Wbudowany</string>
+    <string name="show_sources">Pokaż źródła</string>
+    <string name="edit_picture">Edytuj obraz</string>
     <string name="lastfm_cost">Wymaga Last.fm Pro</string>
     <string name="lastfm_help">Uzyskaj klucz API</string>
     <string name="listenbrainz_help">Pobierz token</string>

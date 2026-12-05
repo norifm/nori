@@ -219,14 +219,14 @@ pub enum Cmd {
     RenameProfile(String, String),
     /// Saved profile `profile`'s scrobbling accounts changed, or one signed in to and added.
     Scrobbler { profile: String, change: ScrobblerChange },
-    /// Saved profile `profile`'s merged sources changed.
-    Member { profile: String, change: MemberChange },
     /// Makes a group of this name.
     NewGroup(String),
     /// Removes saved profile or group `0`.
     RemoveProfile(String),
     /// Saved profile or group `0`'s mark shows icon `1`.
     ProfileIcon(String, nori_core::settings::ProfileIcon),
+    /// Group `0`'s items showing the member each comes from, or not.
+    SourcesShown(String, bool),
     /// Saved profile `0`'s mark shows the picture in the file at `1`, made square and kept.
     ProfilePicture(String, String),
     /// Saved profile `id` moved into a group or out of every group; `emptied`: the group its move empties,
@@ -386,13 +386,6 @@ impl Cmd {
             _ => "an edit".into(),
         }
     }
-}
-
-/// A change to a group's members ([`Cmd::Member`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MemberChange {
-    Add(String),
-    Move { id: String, by: i32 },
 }
 
 /// `SoundTool` as a comparable command.
@@ -998,9 +991,7 @@ pub struct Login {
     pub flow: AddFlow,
     /// Selection among the first screen's providers ([`App::provider_lines`]).
     pub choice: Sel,
-    /// When set, signing in adds the new profile as a source of this profile id.
-    pub member_of: Option<String>,
-    /// The saved profile the form changes, opened from a group's members; None for a new one.
+    /// The saved profile the form changes, opened from its menu; None for a new one.
     pub editing: Option<String>,
 }
 
@@ -1575,8 +1566,8 @@ pub enum Target {
     ProfileName(String),
     /// A line of saved profile `0`'s scrobbling accounts ([`crate::settings_view::SettingsView::scrobbling_menu`]).
     Scrobbling(String),
-    /// A line of group `0`'s members ([`crate::settings_view::SettingsView::members_menu`]).
-    Members(String),
+    /// Whether group `0`'s items show the member each comes from: `on` or `off`.
+    Sources(String),
     /// Saved profile or group `0`'s icon, by its place in `ProfileIcon::ALL` then its picture
     /// ([`crate::settings_view::icon_picker`]).
     ProfileIcon(String),
@@ -1647,6 +1638,7 @@ impl Target {
                 let icon = ProfileIcon::ALL.into_iter().chain([ProfileIcon::Picture]).nth(value.parse().ok()?)?;
                 Some(Cmd::ProfileIcon(id, icon))
             }
+            Target::Sources(id) => Some(Cmd::SourcesShown(id, value == "on")),
             Target::PictureFile(id) => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(|path| Cmd::ProfilePicture(id, path)),
             Target::ProfilePlace(_) => None,
             Target::Scrobbling(profile) => {
@@ -1658,16 +1650,6 @@ impl Target {
                     _ => return None,
                 };
                 Some(Cmd::Scrobbler { profile, change })
-            }
-            Target::Members(profile) => {
-                let (what, id) = value.split_once(':')?;
-                let change = match what {
-                    "add" => MemberChange::Add(id.to_string()),
-                    "earlier" => MemberChange::Move { id: id.to_string(), by: -1 },
-                    "later" => MemberChange::Move { id: id.to_string(), by: 1 },
-                    _ => return None,
-                };
-                Some(Cmd::Member { profile, change })
             }
             Target::ScrobblerField { profile, form, step } => {
                 use nori_core::scrobblers::{scrobbler_fields, scrobbler_form_with, scrobbler_sign_in, ScrobblerSignIn};
@@ -3413,7 +3395,11 @@ impl App {
         if self.prefs.servers.iter().any(|s| s.id == value && !s.is_group()) {
             return Some(Overlay::Input { title: tr("New group").into(), text: String::new(), secret: false, target: Target::GroupWith { onto: value.to_string(), id } });
         }
-        let to = if value.is_empty() { ProfilePlace::Alone } else { ProfilePlace::Group { group: value.to_string() } };
+        let places = nori_core::providers::profile_places(self.prefs.servers.clone(), id.clone());
+        let to = places.into_iter().find(|to| match to {
+            ProfilePlace::Group { group, .. } => group == value,
+            ProfilePlace::Alone { .. } => value.is_empty(),
+        })?;
         self.profile_placing(id, to)
     }
 
@@ -3440,7 +3426,6 @@ impl App {
         self.login.headers = nori_core::settings::server_headers_text(saved.headers.clone());
         self.login.typed = saved;
         self.login.editing = Some(id.to_string());
-        self.login.member_of = None;
         self.login.on_list = false;
         self.login.focus = self.login_lines().first().copied().unwrap_or_default();
         self.view = View::Login;
@@ -3606,12 +3591,9 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') if l.on_list => l.sel.by(1, profiles),
             KeyCode::Up | KeyCode::Char('k') => l.choice.by(-1, providers),
             KeyCode::Down | KeyCode::Char('j') => l.choice.by(1, providers),
-            KeyCode::Tab if profiles > 0 && l.member_of.is_none() => l.on_list = !l.on_list,
+            KeyCode::Tab if profiles > 0 => l.on_list = !l.on_list,
             KeyCode::Esc if l.on_list => l.on_list = false,
-            KeyCode::Esc if profiles > 0 || l.member_of.is_some() => {
-                l.member_of = None;
-                self.view = View::Settings;
-            }
+            KeyCode::Esc if profiles > 0 => self.view = View::Settings,
             KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('p') => self.plugins_alone(Alone::Plugins),
             KeyCode::Enter if l.on_list => {
@@ -3904,27 +3886,12 @@ impl App {
                                     None
                                 }
                                 Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
-                                Target::Members(_) if value.starts_with("open:") => {
-                                    self.cmds.push(Cmd::SwitchServer(value["open:".len()..].to_string()));
+                                Target::Scrobbling(profile) if value == "edit" => {
+                                    self.edit_profile(&profile);
                                     None
                                 }
-                                Target::Members(_) if value.starts_with("edit:") => {
-                                    self.edit_profile(&value["edit:".len()..]);
-                                    None
-                                }
-                                Target::Members(_) if value.starts_with("icon:") => crate::settings_view::member_icon_menu(&self.prefs, &self.settings.own.kinds, &value["icon:".len()..]),
-                                Target::Members(_) if value.starts_with("move:") => crate::settings_view::place_menu(&self.prefs, &self.settings.own.kinds, &value["move:".len()..]),
-                                // Out of the group as Move to group's No group, asking first when it is the last.
-                                Target::Members(_) if value.starts_with("remove:") => self.profile_moving(value["remove:".len()..].to_string(), ""),
                                 Target::ProfileIcon(id) if value == crate::settings_view::PICTURE_CHOOSE => Some(Overlay::Input { title: tr("Picture file").into(), text: String::new(), secret: false, target: Target::PictureFile(id) }),
                                 Target::ProfilePlace(id) => self.profile_moving(id, &value),
-                                Target::Members(profile) if value == "new" => {
-                                    self.login.member_of = Some(profile);
-                                    self.login.flow.on(AddEvent::Start);
-                                    self.login.on_list = false;
-                                    self.view = View::Login;
-                                    None
-                                }
                                 Target::ScrobblerKind(profile) => {
                                     let kind = nori_core::settings::ScrobblerKind::from_id(&value);
                                     kind.map(|kind| crate::text::scrobbler_field(profile, Box::new(nori_core::scrobblers::ScrobblerForm { kind, ..Default::default() }), 0))
@@ -4357,11 +4324,11 @@ impl App {
                     self.jam_with(item);
                 }
             },
-            Action::Menu if self.on_settings() => match self.settings.plugin_menu().or_else(|| self.settings.scrobbling_menu()) {
+            Action::Menu if self.on_settings() => match self.settings.plugin_menu().or_else(|| self.settings.scrobbling_menu()).or_else(|| self.settings.group_menu()) {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
-            Action::Enqueue if self.on_settings() => match self.settings.members_menu().or_else(|| self.settings.place_here(&self.prefs)) {
+            Action::Enqueue if self.on_settings() => match self.settings.place_here(&self.prefs) {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
@@ -4371,9 +4338,12 @@ impl App {
             Action::Clear if self.queue_in_focus() => self.clear_queue(),
             Action::Keep if self.queue_in_focus() => self.keep_queue(),
             Action::Clear | Action::Keep => self.dirty = false,
-            Action::MoveUp | Action::MoveDown if self.view == View::Settings && !self.queue_in_focus() => match self.settings.move_here(a == Action::MoveUp) {
-                Some(c) => self.cmds.push(c),
-                None => self.dirty = false,
+            Action::MoveUp | Action::MoveDown if self.view == View::Settings && !self.queue_in_focus() => match self.settings.profile_step(&self.prefs, a == Action::MoveUp) {
+                Some((id, to)) => self.overlay = self.profile_placing(id, to).or(self.overlay.take()),
+                None => match self.settings.move_here(a == Action::MoveUp) {
+                    Some(c) => self.cmds.push(c),
+                    None => self.dirty = false,
+                },
             },
             Action::MoveUp | Action::MoveDown if !self.queue_in_focus() => self.dirty = false,
             Action::MoveUp | Action::MoveDown => self.queue_move(a == Action::MoveDown),

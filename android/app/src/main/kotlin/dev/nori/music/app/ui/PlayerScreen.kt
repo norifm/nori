@@ -3289,7 +3289,7 @@ private fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: ()
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Cover(vm.cover(s.coverArt, CoverSize.ROW), 44.dp, radius = Radius.cover, mark = marked(s.sourceMarked, s.source))
+                            Cover(vm.cover(s.coverArt, CoverSize.ROW), 44.dp, radius = Radius.cover, mark = s.source)
                             // The song playing: its cover darkened under the playing bars, as in Apple's queue.
                             if (i == state.index) {
                                 Box(Modifier.matchParentSize().drawBehind { drawRoundRect(QUEUE_NOW_VEIL, cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx())) })

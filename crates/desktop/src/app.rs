@@ -15,7 +15,7 @@ use nori_core::menus::{PageKind, PlaylistEdit};
 use nori_core::offer::Offered;
 use nori_core::paged::Paged;
 use nori_core::search::{SearchShown, SearchView};
-use nori_core::settings::{ProfileIcon, ProfilePlace, SavedServer, SignIn};
+use nori_core::settings::{InUseAfter, ProfileIcon, ProfilePlace, SavedServer, SignIn};
 use nori_core::Song;
 use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
 use nori_covers::loader::{Shown, Ticket};
@@ -754,11 +754,6 @@ pub struct App {
     /// The songs the playlist picker is open for (one whose menu asked, or the queue's), and the playlists
     /// offered for them.
     picking: Vec<Song>,
-    /// The group whose members' dialog, or its Add profile dialog, is open from the Profiles list.
-    source_target: Option<String>,
-    /// The group asking for a new member: the profile signed in to next becomes its member, and its dialog
-    /// opens again.
-    source_for: Option<String>,
     /// The profile whose Move to group dialog is open.
     placing: Option<String>,
     /// Two profiles in no group dropped on each other, waiting for their new group's name: the one dropped
@@ -1224,8 +1219,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             jam_link: String::new(),
             jam_hosting: false,
             picking: Vec::new(),
-            source_target: None,
-            source_for: None,
             placing: None,
             grouping: None,
             emptying: None,
@@ -1400,16 +1393,6 @@ fn login_form(kinds: &nori_core::providers::Kinds, info: &nori_core::providers::
         add: w.add.into(),
         ..Default::default()
     }
-}
-
-/// Puts group `id` on its dialog: its name, its members' rows and the profiles it can take. False when no
-/// such group is saved.
-fn group_shown(ui: &AppWindow, kinds: &nori_core::providers::Kinds, plugged: &crate::settings::Plugged, prefs: &nori_core::settings::StoredPrefs, facts: &crate::settings::Facts, id: &str) -> bool {
-    let Some(group) = prefs.servers.iter().find(|s| s.id == id) else { return false };
-    ui.set_source_list_title(words::profile_label(group, kinds).into());
-    ui.set_source_list_rows(crate::settings::source_list_rows(kinds, plugged, group, prefs, facts, crate::look::Today::now()));
-    ui.set_source_offered(ModelRc::new(VecModel::from(crate::settings::source_offered(plugged, prefs, kinds))));
-    true
 }
 
 /// The proxy's sheet saved what was typed in it: the proxy the core reads there, now the form's, the
@@ -1743,11 +1726,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_folder_removed, h, |a, at| a.on_form(|f, ui, _| f.folder_removed(ui, at.max(0) as usize)));
     // Back from a profile's Edit page goes to Settings, where it was opened.
     on!(ui.on_cancel_login, h, |a| {
-        // Leaving the first screen opened for a group's new member goes back to the group's dialog.
-        if let Some(group) = a.source_for.take() {
-            a.go(View::Settings);
-            return a.open_sources_dialog(group);
-        }
         let back = if a.editing.is_some() { View::Settings } else { View::Home };
         a.edited();
         a.go(back);
@@ -2104,11 +2082,7 @@ impl App {
         let list = nori_core::settings::ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id };
         let added = self.kinds().adds_profile(list, draft.clone()).then_some(after);
         if let AddDo::Send { .. } = self.add_on(AddEvent::Send { ready, added }) {
-            let how = match (&self.source_for, &self.editing) {
-                (Some(group), _) => SignIn::Member { group: group.clone() },
-                (None, Some(_)) => SignIn::Edited,
-                (None, None) => SignIn::Added,
-            };
+            let how = if self.editing.is_some() { SignIn::Edited } else { SignIn::Added };
             let (root, tx) = (self.root.clone(), self.tx.clone());
             std::thread::spawn(move || tx.send(Msg::LoggedIn(session::check_login(&root, draft, how))));
         }
@@ -2237,10 +2211,6 @@ impl App {
         self.follow_sound_page(view);
         self.plugged.stack.clear();
         self.plugged.choosing &= view == View::Login;
-        // A group's new member is one signed in to before these screens are left, as Android's sheet.
-        if view != View::Login {
-            self.source_for = None;
-        }
         let ui = self.ui();
         ui.set_failed("".into());
         ui.set_loading(false);
@@ -4462,7 +4432,17 @@ impl App {
         ui.set_login_url(profile.url.as_str().into());
         ui.set_login_user(profile.user.as_str().into());
         ui.set_login_password("".into());
-        if let Some(info) = providers.iter().find(|i| i.kind == profile.kind).or(providers.first()) {
+        let label = words::profile_label(&profile, self.kinds());
+        ui.set_login_profile(profile.id.as_str().into());
+        ui.set_login_mark(crate::settings::profile_mark(&self.plugged, &profile, &label));
+        if profile.is_group() {
+            // A group has no form: its page holds its picture and its switch.
+            ui.set_login_form(LoginKind { name: label.into(), ..Default::default() });
+            ui.set_login_plain(ModelRc::default());
+            ui.set_login_advanced(ModelRc::default());
+            ui.set_login_error("".into());
+            self.form = None;
+        } else if let Some(info) = providers.iter().find(|i| i.kind == profile.kind).or(providers.first()) {
             // A saved profile is renamed from its menu (its form doesn't show its name); with nothing else
             // to ask, nothing is saved here.
             let words = login_form(self.kinds(), info, None, nori_core::providers::FirstStep::Form);
@@ -4482,9 +4462,6 @@ impl App {
             .collect();
         ui.set_scrobbler_kinds(ModelRc::new(VecModel::from(kinds)));
         ui.set_scrobbler_step(0);
-        ui.set_source_list_open(false);
-        ui.set_source_add_open(false);
-        self.source_target = None;
         self.editing = Some(id);
         self.profile_parts_shown();
         self.go(View::Login);
@@ -4496,42 +4473,10 @@ impl App {
         self.ui().set_login_editing(false);
     }
 
-    /// Opens group `id`'s dialog of its members (from its row's Edit on Settings -> Profiles).
-    fn open_sources_dialog(&mut self, id: String) {
-        let prefs = self.root.app.settings.current().unwrap_or_default();
-        if group_shown(&self.ui(), self.kinds(), &self.plugged, &prefs, &self.facts, &id) {
-            self.source_target = Some(id);
-            self.ui().set_source_list_open(true);
-        }
-    }
-
-    /// Shows the open dialog of group `id` as the group is now; closed once the group is gone.
-    fn refresh_source_dialogs(&mut self, id: &str) {
-        let ui = self.ui();
-        if ui.get_source_list_open() {
-            let prefs = self.root.app.settings.current().unwrap_or_default();
-            ui.set_source_list_open(group_shown(&ui, self.kinds(), &self.plugged, &prefs, &self.facts, id));
-        }
-    }
-
-    /// What a row of the Edit page under its form (or a group's dialogs) does: `on` is a switch's new state.
+    /// What a row of the Edit page under its form does: `on` is a switch's new state.
     fn profile_part(&mut self, part: crate::settings::ProfilePart, on: bool) {
         use crate::settings::ProfilePart;
-        let is_source_part = matches!(
-            part,
-            ProfilePart::OpenAddSource
-                | ProfilePart::AddSource(_)
-                | ProfilePart::SourceEarlier(_)
-                | ProfilePart::SourceLater(_)
-                | ProfilePart::RemoveSource(_)
-                | ProfilePart::NewSource
-        );
-        let id = if is_source_part {
-            self.source_target.clone().or_else(|| self.editing.clone())
-        } else {
-            self.editing.clone()
-        };
-        let Some(id) = id else { return };
+        let Some(id) = self.editing.clone() else { return };
         let settings = &self.root.app.settings;
         match part.clone() {
             ProfilePart::Account => {
@@ -4543,33 +4488,10 @@ impl App {
             ProfilePart::Scrobbler(account) => nori_host::scrobbler_switched(settings, &id, &account, on),
             ProfilePart::RemoveScrobbler(account) => nori_host::scrobbler_removed(settings, &id, &account),
             ProfilePart::AddScrobbler => return self.ui().set_scrobbler_step(1),
-            // The picker shows in the group's dialog's place, which comes back once a profile is picked.
-            ProfilePart::OpenAddSource => return self.ui().set_source_add_open(true),
-            ProfilePart::AddSource(source) => nori_host::member_added(settings, &id, &source),
-            ProfilePart::SourceEarlier(source) => nori_host::member_moved(settings, &id, &source, -1),
-            ProfilePart::SourceLater(source) => nori_host::member_moved(settings, &id, &source, 1),
-            // Out of the group as Move to group's No group, asking first when it is the last.
-            ProfilePart::RemoveSource(source) => return self.profile_moving(&source, ProfilePlace::Alone),
-            ProfilePart::NewSource => {
-                self.source_for = Some(id);
-                self.source_target = None;
-                self.ui().set_source_list_open(false);
-                self.ui().set_source_add_open(false);
-                self.edited();
-                return self.choose_provider();
+            ProfilePart::ShowSources => {
+                nori_host::sources_shown(settings, &id, on);
+                self.profiles_shown();
             }
-        }
-        // The profile in use takes its sources as they are now: a member added in place, playing on; else
-        // it opens again.
-        if let ProfilePart::AddSource(source) = &part {
-            self.profile_saved(source);
-        } else if matches!(part, ProfilePart::SourceEarlier(_) | ProfilePart::SourceLater(_)) && settings.current().is_some_and(|p| p.active_server_id == id) {
-            self.reopen_in_place();
-        }
-        if matches!(part, ProfilePart::AddSource(_) | ProfilePart::SourceEarlier(_) | ProfilePart::SourceLater(_)) {
-            self.profiles_shown();
-            self.settings_shown();
-            self.refresh_source_dialogs(&id);
         }
         self.profile_parts_shown();
     }
@@ -5322,10 +5244,7 @@ impl App {
             _ => self.kinds().rules_of(profile.clone(), false).scrobbles,
         };
         let rows = crate::settings::profile_rows(self.kinds(), &profile, itself, &prefs, &self.facts, crate::look::Today::now());
-        let offered = crate::settings::source_offered(&self.plugged, &prefs, self.kinds());
-        let ui = self.ui();
-        ui.set_profile_rows(rows);
-        ui.set_source_offered(ModelRc::new(VecModel::from(offered)));
+        self.ui().set_profile_rows(rows);
     }
 
     /// The scrobbling dialog's form for adding kind `i` of [`nori_core::scrobblers::scrobbler_kinds`],
@@ -5397,16 +5316,14 @@ impl App {
         });
     }
 
-    /// A new group called `name`, its members' dialog open on its picker of a profile to add.
+    /// A new group called `name`, an empty folder open after the profiles.
     fn group_made(&mut self, name: &str) {
         if name.trim().is_empty() {
             return;
         }
-        let id = nori_host::group_made(&self.root.app.settings, name);
+        nori_host::group_made(&self.root.app.settings, name);
         self.profiles_shown();
         self.settings_shown();
-        self.open_sources_dialog(id);
-        self.ui().set_source_add_open(true);
     }
 
     fn rename_profile(&mut self, id: &str, name: &str) {
@@ -5643,7 +5560,8 @@ impl App {
             Msg::Search(v) => self.show_search(v),
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
-                self.facts = *f;
+                // The folders shut are the view's own.
+                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), ..*f };
                 self.settings_shown();
             }
             Msg::Note { text, error } => self.say(&text, error),
@@ -6048,17 +5966,12 @@ impl App {
                     let edited = self.editing.is_some();
                     self.edited();
                     self.ui().set_login_password("".into());
-                    // A saved profile's form saved, or a member signed in to from a group's dialog: what is in
-                    // use stays in use, taking the change where it reaches it, and the page it came from again.
-                    let member = self.source_for.take();
-                    if edited || member.is_some() {
+                    // A saved profile's form saved: what is in use stays in use, taking the change where it
+                    // reaches it, and the page it came from again.
+                    if edited {
                         self.profile_saved(&p.id);
                         self.profiles_shown();
-                        self.go(View::Settings);
-                        if let Some(group) = member {
-                            self.open_sources_dialog(group);
-                        }
-                        return;
+                        return self.go(View::Settings);
                     }
                     let kind = p.kind.clone();
                     self.open(p, added);
@@ -6487,10 +6400,12 @@ impl App {
         }
     }
 
-    /// The gear menu's profiles in their saved order, the one in use checked where it stands, and its mark
-    /// on the top pill.
+    /// The gear menu's profiles in their saved order, the one in use checked where it stands, its mark
+    /// on the top pill, and whether covers show their source's mark.
     fn profiles_shown(&mut self) {
         let prefs = self.root.app.settings.current().unwrap_or_default();
+        let list = nori_core::settings::ServerList { servers: prefs.servers.clone(), active_server_id: prefs.active_server_id.clone() };
+        self.ui().global::<crate::SourceMarks>().set_shown(nori_core::settings::source_marks_shown(list));
         let wanted = prefs.servers.iter().filter_map(|s| self.plugged.picture_of(s)).collect();
         self.want_pictures(wanted);
         let ui = self.ui();
@@ -7059,31 +6974,23 @@ impl App {
         self.settings_shown();
     }
 
-    /// Row `id` of a ranked list (`kind`: a lyrics service, a profile listed, a group's member, a Home row) dragged `by`
-    /// places (down +).
+    /// Row `id` of a ranked list (`kind`: a lyrics service, a profile, a Home row) dragged `by` rows (down +); a
+    /// profile goes where the core lets it go there, in a folder or the list (`profile_slot`).
     fn row_placed(&mut self, kind: i32, id: &str, by: i32) {
         let Some(p) = self.root.app.settings.current() else { return };
-        if kind == crate::settings::MEMBER {
-            let Some(group) = self.source_target.clone() else { return };
-            nori_host::member_moved(&self.root.app.settings, &group, id, by);
-            if p.active_server_id == group {
-                self.reopen_in_place();
-            }
-            return self.profile_looks_shown();
+        if kind == crate::settings::SERVER {
+            let Some(slot) = nori_core::providers::profile_moved_by(&p.servers, &self.facts.folded, id, by) else { return };
+            return self.profile_moving(id, slot);
         }
         if kind == crate::settings::HOME_ROW {
             return self.setting("homeMove", &format!("{id}:{by}"));
         }
-        let (name, order): (&str, Vec<String>) = if kind == crate::settings::SERVER {
-            ("profilePlace", nori_core::settings::profiles_listed(p.servers).into_iter().map(|s| s.id).collect())
-        } else {
-            let s = nori_core::settings_model::state(&p, nori_core::settings_model::Output::default(), &self.root.app.settings.model);
-            ("lyricsPlace", s.lyrics_sources.into_iter().map(|x| x.id).collect())
-        };
+        let s = nori_core::settings_model::state(&p, nori_core::settings_model::Output::default(), &self.root.app.settings.model);
+        let order: Vec<String> = s.lyrics_sources.into_iter().map(|x| x.id).collect();
         let Some(at) = order.iter().position(|x| x == id) else { return };
         let to = (at as i32 + by).clamp(0, order.len() as i32 - 1) as usize;
         if to != at {
-            self.setting(name, &format!("{id}:{to}"));
+            self.setting("lyricsPlace", &format!("{id}:{to}"));
         }
     }
 
@@ -7107,19 +7014,14 @@ impl App {
         self.profile_looks_shown();
     }
 
-    /// The profile in use opened again as its group changed. Opening again goes Home and back, which closes
-    /// every dialog: the group's stays, as the terminal stays where the change was made.
-    fn reopen_in_place(&mut self) {
-        let open = self.ui().get_source_list_open();
-        self.reopen();
-        self.ui().set_source_list_open(open);
-    }
-
-    /// The profiles' circles drawn again where they show: the list, the menu and a group's dialog.
+    /// The profiles' circles drawn again where they show: the list and the menu.
     fn profile_looks_shown(&mut self) {
         self.settings_shown();
-        if let Some(group) = self.source_target.clone() {
-            self.refresh_source_dialogs(&group);
+        // The Edit page's circle, while it shows.
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        if let Some(profile) = self.editing.as_ref().and_then(|id| prefs.servers.iter().find(|s| &s.id == id)) {
+            let mark = crate::settings::profile_mark(&self.plugged, profile, &words::profile_label(profile, self.kinds()));
+            self.ui().set_login_mark(mark);
         }
     }
 
@@ -7146,25 +7048,18 @@ impl App {
         }
     }
 
-    /// Whether saved profile `held`, dragged onto the row of `onto` (none: out of its group), can be
-    /// dropped there.
+    /// Whether saved profile `held`, dragged onto the row of `onto`, can be dropped there.
     fn profile_takes(&self, held: &str, onto: &str) -> bool {
         let servers = self.root.app.settings.prefs(|p| p.servers.clone());
-        match onto {
-            "" => nori_core::providers::profile_places(servers, held.to_string()).contains(&ProfilePlace::Alone),
-            _ => nori_core::providers::profile_drop(servers, held.to_string(), onto.to_string()).is_some(),
-        }
+        nori_core::providers::profile_drop(servers, held.to_string(), onto.to_string()).is_some()
     }
 
-    /// Saved profile `id` dropped on the row of `onto` (none: out of its group): it goes into that group,
-    /// or makes a new one with that profile once named.
+    /// Saved profile `id` dropped on the row of `onto`: it goes into that group, or makes a new one with
+    /// that profile once named.
     fn profile_dropped(&mut self, id: &str, onto: &str) {
         let servers = self.root.app.settings.prefs(|p| p.servers.clone());
-        if onto.is_empty() {
-            return self.profile_moving(id, ProfilePlace::Alone);
-        }
         match nori_core::providers::profile_drop(servers, id.to_string(), onto.to_string()) {
-            Some(nori_core::providers::ProfileDrop::Into) => self.profile_moving(id, ProfilePlace::Group { group: onto.to_string() }),
+            Some(nori_core::providers::ProfileDrop::Into) => self.profile_moving(id, ProfilePlace::Group { group: onto.to_string(), before: None }),
             Some(nori_core::providers::ProfileDrop::NewGroup) => {
                 self.grouping = Some((onto.to_string(), id.to_string()));
                 self.ask_field(crate::words::new_group(), crate::settings::GROUPING_NAME, false);
@@ -7179,8 +7074,7 @@ impl App {
         let servers = self.root.app.settings.prefs(|p| p.servers.clone());
         let groups = nori_core::settings::profile_place_empties(servers, id.to_string(), to.clone());
         if groups.is_empty() {
-            self.profile_placed(id, to, Vec::new());
-            return;
+            return self.profile_placed(id, to, Vec::new());
         }
         let named = groups.iter().map(|g| words::profile_label(g, self.kinds())).collect::<Vec<_>>().join(", ");
         let (title, note) = words::remove_profile(&named);
@@ -7188,33 +7082,33 @@ impl App {
         self.ask_sheet(&title, note, crate::settings::EMPTYING_GROUP, crate::words::remove(), None, false);
     }
 
-    /// Saved profile `id` moved to `to`, emptying the groups `agreed`; whether it moved. The group in use
-    /// takes it in place, playing on, as one added from its dialog; it opens again once it lost it. The
-    /// profiles changed since the user agreed: asked again.
-    fn profile_placed(&mut self, id: &str, to: ProfilePlace, agreed: Vec<String>) -> bool {
-        let held = self.root.app.settings.prefs(|p| nori_core::settings::in_use_holds(nori_core::settings::ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, id.to_string()));
-        let moved = match nori_host::profile_placed(&self.root.app.settings, id, to.clone(), &agreed) {
-            Ok(Some(true)) if held => {
-                self.reopen_in_place();
-                true
+    /// Saved profile `id` moved to `to`, emptying the groups `agreed`, which go, and the profile open as the
+    /// move leaves it (`settings::in_use_after`).
+    fn profile_placed(&mut self, id: &str, to: ProfilePlace, agreed: Vec<String>) {
+        match nori_host::profile_placed(&self.root.app.settings, id, to, &agreed) {
+            Ok(Some(after)) => {
+                // The session open on a group that goes closes before its rows do.
+                if after == InUseAfter::Went {
+                    if let Some(s) = self.session.take() {
+                        s.close_for(None);
+                    }
+                }
+                self.root.groups_removed(&agreed);
+                match after {
+                    InUseAfter::Same => {}
+                    InUseAfter::Joined => self.profile_saved(id),
+                    InUseAfter::Reopens => self.reopen(),
+                    InUseAfter::Went => match self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
+                        Some(next) => self.open(next, None),
+                        None => self.choose_provider(),
+                    },
+                }
             }
-            Ok(Some(true)) => {
-                self.profile_saved(id);
-                true
-            }
-            Ok(Some(false)) => true,
-            Ok(None) if !agreed.is_empty() => {
-                self.profile_moving(id, to);
-                false
-            }
-            Ok(None) => false,
-            Err(e) => {
-                self.profiles_unsaved(e);
-                false
-            }
-        };
-        self.profile_looks_shown();
-        moved
+            Ok(None) => {}
+            Err(e) => self.profiles_unsaved(e),
+        }
+        self.profiles_shown();
+        self.settings_shown();
     }
 
     /// A change to the saved profiles that couldn't be written, so nothing changed: said.
@@ -7227,30 +7121,7 @@ impl App {
     /// groups go with it.
     fn group_emptied(&mut self) {
         let Some((id, to, groups)) = self.emptying.take() else { return };
-        let in_use = self.root.app.settings.prefs(|p| p.active_server_id.clone());
-        if groups.contains(&in_use) {
-            // The group in use goes: its session closes before its rows do, and the next profile opens.
-            match nori_host::profile_placed(&self.root.app.settings, &id, to.clone(), &groups) {
-                Ok(Some(_)) => {}
-                Ok(None) => return self.profile_moving(&id, to),
-                Err(e) => return self.profiles_unsaved(e),
-            }
-            if let Some(s) = self.session.take() {
-                s.close_for(None);
-            }
-        } else if !self.profile_placed(&id, to, groups.clone()) {
-            return;
-        }
-        match self.root.groups_removed(&in_use, &groups) {
-            nori_host::desktop::ProfileRemoved::Elsewhere => {}
-            nori_host::desktop::ProfileRemoved::Opens(next) => self.open(*next, None),
-            nori_host::desktop::ProfileRemoved::Last => self.choose_provider(),
-        }
-        for group in &groups {
-            self.refresh_source_dialogs(group);
-        }
-        self.profiles_shown();
-        self.settings_shown();
+        self.profile_placed(&id, to, groups);
     }
 
     /// The two profiles dropped on each other, a new group called `name`.
@@ -7292,9 +7163,15 @@ impl App {
                 let Some(p) = nori_host::profile_picked(&self.root.app.settings, &id) else { return };
                 self.open(p, None);
             }
-            // A group's Edit is its members.
-            Some(Act::Edit(id)) if self.root.app.settings.current().is_some_and(|p| p.servers.iter().any(|s| s.id == id && s.is_group())) => self.open_sources_dialog(id),
             Some(Act::Edit(id)) => self.edit_profile(id),
+            Some(Act::Fold(id)) => {
+                let folded = &mut self.facts.folded;
+                match folded.iter().position(|f| *f == id) {
+                    Some(at) => drop(folded.remove(at)),
+                    None => folded.push(id),
+                }
+                self.settings_shown();
+            }
             Some(Act::NewGroup) => self.ask_field(crate::words::new_group(), crate::settings::GROUP_NAME, false),
             Some(Act::Move(id)) => {
                 let prefs = self.root.app.settings.current().unwrap_or_default();
@@ -7305,8 +7182,10 @@ impl App {
                 ui.set_move_open(true);
                 self.placing = Some(id);
             }
-            Some(Act::Place(to)) => {
-                if let Some(id) = self.placing.take() {
+            Some(Act::Place(at)) => {
+                let Some(id) = self.placing.take() else { return };
+                let servers = self.root.app.settings.prefs(|p| p.servers.clone());
+                if let Some(to) = nori_core::providers::profile_places(servers, id.clone()).into_iter().nth(at) {
                     self.profile_moving(&id, to);
                 }
             }
@@ -7587,7 +7466,7 @@ fn album_card(a: &nori_core::Album) -> Card {
         year: a.year as i32,
         count: a.song_count as i32,
         seconds: a.duration as i32,
-        marked: a.source_marked,
+       
         ..Default::default()
     }
 }
@@ -7772,7 +7651,7 @@ fn genre_card(g: &nori_core::browse::GenreTile) -> Card {
 
 fn artist_card(a: &nori_core::Artist) -> Card {
     let count = a.album_count.unwrap_or(0) as i32;
-    Card { id: a.id.as_str().into(), source: card_source(&a.source), title: a.name.as_str().into(), sub: a.album_count.filter(|&n| n > 0).map(words::albums).unwrap_or_default().into(), art: a.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 1, remote: a.is_external, count, marked: a.source_marked, ..Default::default() }
+    Card { id: a.id.as_str().into(), source: card_source(&a.source), title: a.name.as_str().into(), sub: a.album_count.filter(|&n| n > 0).map(words::albums).unwrap_or_default().into(), art: a.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 1, remote: a.is_external, count, ..Default::default() }
 }
 
 /// A playlist's card: its song count, or its own line (a provider's, who made it) when not counted.
@@ -7781,7 +7660,7 @@ fn playlist_card(p: &nori_core::Playlist) -> Card {
         Some(line) if p.song_count == 0 => line.clone(),
         _ => words::songs(p.song_count as usize),
     };
-    Card { id: p.id.as_str().into(), source: card_source(&p.source), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count as i32, seconds: p.duration as i32, mixed: p.mixed, marked: p.source_marked, ..Default::default() }
+    Card { id: p.id.as_str().into(), source: card_source(&p.source), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count as i32, seconds: p.duration as i32, mixed: p.mixed, ..Default::default() }
 }
 
 /// A shared playlist's card: its owner before the song count so multi-user playlists tell who made them.
@@ -7797,7 +7676,7 @@ fn shared_playlist_card(p: &nori_core::Playlist) -> Card {
 /// A song's card on a Home section: played from it, with the section's songs after.
 fn song_card(s: &Song) -> Card {
     let sub_artist = s.artist_id.clone().unwrap_or_default().into();
-    Card { id: s.id.as_str().into(), source: card_source(&s.source), title: s.title.as_str().into(), sub: s.artist.as_str().into(), art: s.cover_art.clone().unwrap_or_default().into(), sub_artist, kind: 3, remote: s.is_external, marked: s.source_marked, ..Default::default() }
+    Card { id: s.id.as_str().into(), source: card_source(&s.source), title: s.title.as_str().into(), sub: s.artist.as_str().into(), art: s.cover_art.clone().unwrap_or_default().into(), sub_artist, kind: 3, remote: s.is_external, ..Default::default() }
 }
 
 fn row(s: &Song, index: usize, playing: bool) -> SongRow {
@@ -7811,7 +7690,7 @@ fn row(s: &Song, index: usize, playing: bool) -> SongRow {
         time: nori_core::numbers::clock(s.duration as i64, false).into(),
         art: s.cover_art.clone().unwrap_or_default().into(),
         source: card_source(&s.source),
-        marked: s.source_marked,
+       
         index: index as i32,
         playing,
         played: false,
@@ -12448,8 +12327,10 @@ pub(crate) mod tests {
     /// The Profiles list shows a group beside the profiles, its line its members; its Edit lists the
     /// members, each movable and taken out, then Add profile, whose dialog offers the profiles it lacks; a
     /// profile's Edit has no members.
+    /// Settings -> Profiles draws a group as a folder: its members under it, stepped in, until its chevron
+    /// shuts it, which names them under the group instead.
     #[test]
-    fn a_groups_members_are_edited_in_its_dialog() {
+    fn a_group_shows_as_a_folder_of_its_members() {
         use nori_core::settings::StoredPrefs;
         let ui = shown_window(1280.0, 900.0);
         let kinds = nori_core::providers::Kinds::builtin();
@@ -12458,107 +12339,26 @@ pub(crate) mod tests {
         let nd = SavedServer { id: "nd".into(), name: "Navidrome".into(), url: "https://music.example".into(), user: "ann".into(), ..Default::default() };
         let local = SavedServer { id: "local".into(), name: "Local Music".into(), kind: nori_core::settings::ServerKind::Local, ..Default::default() };
         let extra = SavedServer { id: "extra".into(), name: "Archive".into(), url: "https://archive.example".into(), user: "carol".into(), ..Default::default() };
-        let prefs = StoredPrefs { servers: vec![group.clone(), nd, local, extra.clone()], active_server_id: "home".into(), ..StoredPrefs::default() };
-        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let prefs = StoredPrefs { servers: vec![group, nd, local, extra], active_server_id: "home".into(), ..StoredPrefs::default() };
         let today = crate::look::Today { month: 10, day: 15, southern: false };
-
-        // 1. Settings -> Profiles: the group, its members' names under it, then every profile, and New group.
         ui.set_view(View::Settings);
         ui.set_settings_tab(0);
         ui.set_settings_tabs(ModelRc::new(VecModel::from(vec![SharedString::from("Profiles"), SharedString::from("Sound"), SharedString::from("Appearance")])));
-        ui.set_settings(crate::settings::rows(&Default::default(), &prefs, &facts, &kinds, &plugged, 0, today));
+        let shown = |folded: Vec<String>| {
+            let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), folded, ..Default::default() };
+            ui.set_settings(crate::settings::rows(&Default::default(), &prefs, &facts, &kinds, &plugged, 0, today));
+            settled(&ui)
+        };
         ui.show().unwrap();
-        settled(&ui);
-        assert!(middle(&ui, "Everything").is_some() && middle(&ui, "Navidrome, Local Music").is_some() && middle(&ui, "Archive").is_some() && middle(&ui, "New group").is_some());
-        keep_shot(&ui.window().take_snapshot().unwrap(), "profiles-list");
-
-        // 2. The group's dialog lists its members and Add profile.
-        ui.set_source_list_title("Everything".into());
-        ui.set_source_list_rows(crate::settings::source_list_rows(&kinds, &plugged, &group, &prefs, &facts, today));
-        ui.set_source_list_open(true);
-        settled(&ui);
-        assert!(middle(&ui, "Navidrome").is_some() && middle(&ui, "Local Music").is_some() && middle(&ui, "Add profile").is_some());
-        keep_shot(&ui.window().take_snapshot().unwrap(), "group-members");
-        ui.set_source_list_open(false);
-
-        // 3. A profile's Edit has no members.
-        ui.set_view(View::Login);
-        ui.set_login_editing(true);
-        ui.set_login_choosing(false);
-        ui.set_login_adding(false);
-        ui.set_login_name("Archive".into());
-        ui.set_login_url("https://archive.example".into());
-        ui.set_login_user("carol".into());
-        ui.set_profile_rows(crate::settings::profile_rows(&kinds, &extra, true, &prefs, &facts, today));
-        settled(&ui);
-        assert!(middle(&ui, "Add profile").is_none(), "a profile's Edit has no members");
-
-        // 4. Add profile offers Archive, the profile the group lacks, and signing in to a new one; picking it
-        // sends source-add:extra.
-        ui.set_source_offered(ModelRc::new(VecModel::from(crate::settings::source_offered(&plugged, &prefs, &kinds))));
-        let actions = Rc::new(RefCell::new(Vec::new()));
-        let seen = actions.clone();
-        ui.on_setting_action(move |name| seen.borrow_mut().push(name.to_string()));
-        ui.set_source_add_open(true);
-        settled(&ui);
-        keep_shot(&ui.window().take_snapshot().unwrap(), "group-add-member");
-        let archive = middle(&ui, "Archive").expect("Archive offered");
-        assert!(middle(&ui, "Sign in to a new one").is_some());
-        press(ui.window(), archive.0, archive.1, slint::platform::PointerEventButton::Left);
-        settled(&ui);
-        assert!(!ui.get_source_add_open(), "closed once one is picked");
-        assert_eq!(*actions.borrow(), ["source-add:extra"]);
-    }
-
-    /// As Android's group sheet: a new group's dialog opens on its picker; each profile picked from it, the
-    /// group's dialog shows again with that member, its Add profile offering the profiles left, until Done.
-    #[test]
-    fn a_groups_dialog_stays_open_as_members_are_added() {
-        use crate::settings::ProfilePart;
-        let ui = shown_window(1280.0, 900.0);
-        let kinds = nori_core::providers::Kinds::builtin();
-        let plugged = crate::settings::Plugged::default();
-        let facts = crate::settings::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
-        let settings = nori_core::settings_store::Settings::new();
-        settings.open("").unwrap();
-        let saved = |id: &str, name: &str| SavedServer { id: id.into(), name: name.into(), url: format!("https://{id}.example"), user: "ann".into(), ..Default::default() };
-        let servers = vec![saved("nd", "Navidrome"), saved("extra", "Archive"), saved("more", "Attic")];
-        settings.put(nori_core::settings::StoredPrefs { servers, active_server_id: "nd".into(), ..Default::default() });
-        let group = nori_host::group_made(&settings, "Everything");
-        // Made, as App::group_made opens it: its picker, over the members' dialog.
-        assert!(group_shown(&ui, &kinds, &plugged, &settings.current().unwrap_or_default(), &facts, &group));
-        ui.set_source_list_open(true);
-        ui.set_source_add_open(true);
-        // The dialogs' rows do what App::profile_part does with them (an App needs the compositor's window).
-        let (weak, store, id) = (ui.as_weak(), settings.clone(), group.clone());
-        ui.on_setting_action(move |name| {
-            let ui = weak.unwrap();
-            match ProfilePart::of(&name) {
-                Some(ProfilePart::OpenAddSource) => ui.set_source_add_open(true),
-                Some(ProfilePart::AddSource(member)) => {
-                    nori_host::member_added(&store, &id, &member);
-                    ui.set_source_list_open(group_shown(&ui, &kinds, &plugged, &store.current().unwrap_or_default(), &facts, &id));
-                }
-                _ => panic!("{name} isn't the dialogs'"),
-            }
-        });
-        settled(&ui);
-        assert!(middle(&ui, "Archive").is_some() && middle(&ui, "Attic").is_some(), "the saved profiles offered");
-        assert!(middle(&ui, "Done").is_none(), "the members' dialog waits behind the picker");
-
-        click(&ui, "Archive");
-        assert!(ui.get_source_list_open() && !ui.get_source_add_open(), "the group's dialog again");
-        assert!(middle(&ui, "Everything").is_some() && middle(&ui, "Archive").is_some() && middle(&ui, "Done").is_some(), "its member listed");
-        keep_shot(&ui.window().take_snapshot().unwrap(), "group-member-added");
-
-        click(&ui, "Add profile");
-        assert!(middle(&ui, "Archive").is_none() && middle(&ui, "Attic").is_some(), "only the profiles left offered");
-        click(&ui, "Attic");
-        let (archive, attic) = (middle(&ui, "Archive").expect("Archive kept"), middle(&ui, "Attic").expect("Attic added"));
-        assert!(ui.get_source_list_open() && archive.1 < attic.1, "both members, in the order added");
-
-        click(&ui, "Done");
-        assert!(!ui.get_source_list_open() && !ui.get_source_add_open(), "closed by Done alone");
+        let open = shown(Vec::new());
+        let (group_at, member_at, archive_at) = (middle(&ui, "Everything").unwrap(), middle(&ui, "Navidrome").unwrap(), middle(&ui, "Archive").unwrap());
+        assert!(group_at.1 < member_at.1 && member_at.1 < archive_at.1, "the members under the group, before the profiles after it");
+        let left = |label: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().map(|e| e.absolute_position().x);
+        assert!(left("Local Music").zip(left("Archive")).is_some_and(|(member, profile)| member > profile), "stepped in");
+        keep_shot(&open, "profiles-folder-open");
+        let shut = shown(vec!["home".into()]);
+        assert!(middle(&ui, "Local Music").is_none() && middle(&ui, "Navidrome, Local Music").is_some(), "shut: named under the group");
+        keep_shot(&shut, "profiles-folder-shut");
     }
 
     #[test]

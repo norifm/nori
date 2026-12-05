@@ -4,25 +4,28 @@
   // to where it was opened from; then where its plays go
   // (`scrobblers`): its own server first, built in, where it takes them, then its scrobbling accounts, each
   // with its switch and a menu to remove it, then a row adding one. It is renamed, and its icon picked, from
-  // its row in the list.
+  // its row in the list; its circle heads the page, a click picking what it shows. A group's page holds
+  // its circle and whether its items show the member each comes from.
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { remote } from "../state/remote.svelte";
-  import type { GroupMembers, Profile, Scrobbling, ScrobblerKindForm } from "../state/types";
+  import type { Profile, Scrobbling, ScrobblerKindForm } from "../state/types";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import AddScrobbler from "./AddScrobbler.svelte";
   import Icon from "./Icon.svelte";
   import Page from "./Page.svelte";
+  import ProfileMark from "./ProfileMark.svelte";
 
-  let { id }: { id: string } = $props();
+  let { id, pick }: { id: string; pick: (p: Profile) => void } = $props();
   let rev = $state(0);
   const page = reading("settings", () => id, async () => {
     void rev;
+    void ui.profilesRev;
     // Fails for a profile that is not saved.
     const scrobbling = JSON.parse(await ask<string>("scrobblers", id)) as Scrobbling;
     const kinds = JSON.parse(await ask<string>("scrobbler_kinds")) as ScrobblerKindForm[];
-    const { profile } = JSON.parse(await ask<string>("group_members", id)) as GroupMembers;
+    const profile = JSON.parse(await ask<string>("profile", id)) as Profile;
     return { profile, scrobbling, kinds };
   });
 
@@ -63,7 +66,21 @@
 </script>
 
 <Page title={page.data?.profile ? sourceLabel(page.data.profile) : W.subsonic} back narrow ready={!!page.data} error={page.error}>
-  {#if page.data && page.data.profile.kind !== "local"}
+  {#if page.data}
+    {@const p = page.data.profile}
+    <div class="head">
+      <button class="mark" id="profile-head" aria-label={W.profileIcon} title={W.profileIcon} onclick={() => pick(p)}><ProfileMark icon={p.icon} letter={p.letter} kind={p.kind} picture={p.picture} side={88} /></button>
+      <button class="text-action" id="edit-picture" onclick={() => pick(p)}>{W.editPicture}</button>
+    </div>
+  {/if}
+  {#if page.data?.profile.kind === "group"}
+    <div class="group">
+      <label class="group-row" id="show-sources">
+        <span class="words"><span>{W.showSources}</span></span>
+        <input type="checkbox" class="switch" aria-label={W.showSources} checked={!page.data.profile.hidesSources} onchange={(e) => void change("sources_show", e.currentTarget.checked).then(() => ui.profilesRev++)} />
+      </label>
+    </div>
+  {:else if page.data && page.data.profile.kind !== "local"}
     <form class="form" id="profile-form" onsubmit={save}>
       <div class="group">
         <label class="group-row"><span class="name">{W.server}</span><input class="plain" type="url" bind:value={form.url} autocomplete="url" data-field="url" /></label>
@@ -74,7 +91,7 @@
       <button class="pill" id="profile-save" disabled={busy || !ready}>{busy ? W.connecting : W.save}</button>
     </form>
   {/if}
-  {#if page.data}
+  {#if page.data && page.data.profile.kind !== "group"}
     {@const s = page.data.scrobbling}
     <div class="group-label">{W.scrobbling}</div>
     <div class="group" id="scrobblers">
@@ -103,6 +120,22 @@
 </Page>
 
 <style>
+  .head {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    margin: 12px 0 8px;
+  }
+  .head .mark {
+    width: 88px;
+    height: 88px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    cursor: pointer;
+  }
   .form {
     display: flex;
     flex-direction: column;

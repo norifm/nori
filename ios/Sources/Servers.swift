@@ -1,11 +1,12 @@
 import UIKit
 
-/// Settings → Servers: the groups and the profiles in no group in their order with their marks, the active
-/// one ticked where it stands. A tap switches to it at once; a tap on its mark chooses its icon; holding and
-/// dragging one moves it in the order (the core's `profilePlace`), or, let go over the middle of another row,
-/// puts it in that group or makes a group of the two, as the core's `profile_drop` says; a swipe renames or forgets it, moves a
-/// profile to a group, and opens a profile's scrobbling or a group's members; the last rows add a profile
-/// or make a group.
+/// Settings → Servers: the profiles in their order with their marks (the core's `profile_rows`), each group
+/// a folder, its members under it one step in, shut or opened by its chevron; the active one ticked where it
+/// stands. A tap switches to it at once; a tap on its mark chooses its icon; holding and dragging one moves
+/// it where the core's `profile_slot` says (into a folder, out of one, or among the listed), or, let go over
+/// the middle of another row, puts it in that group or makes a group of the two, as `profile_drop` says; a
+/// swipe renames or forgets it, moves a profile to a group, and opens a profile's scrobbling; the last rows
+/// add a profile or make a group.
 final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDelegate {
     fileprivate struct Saved {
         let id: String
@@ -26,9 +27,10 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         let own: Bool
         /// What dropping it on another row does, by that row's id: "into" its group, "group" the two.
         let drops: [String: String]
-        /// A group's members, in order, and the profiles it lacks, `(id, label)`.
-        let members: [Member]
-        let offered: [(String, String)]
+        /// The group it is under; empty for none.
+        let parent: String
+        /// A group whose items show no member's mark.
+        let hidesSources: Bool
         var group: Bool { kind == "group" }
     }
 
@@ -39,7 +41,11 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         let tapped: String
     }
 
+    /// Every row, and those shown: a shut folder's members hidden.
+    private var all: [Saved] = []
     private var servers: [Saved] = []
+    /// The folders shut on this page; each opens with it.
+    private var folded: Set<String> = []
     private let pictures = ProfilePictures()
     private var folders: [Folder] = []
     private var foldersLoad = 0
@@ -73,14 +79,25 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
                       letter: $0["letter"] as? String ?? "",
                       picture: $0["picture"] as? String, own: $0["own"] as? Bool ?? false,
                       drops: $0["drops"] as? [String: String] ?? [:],
-                      members: Member.all($0["members"]), offered: named($0["offered"]))
+                      parent: $0["group"] as? String ?? "",
+                      hidesSources: $0["hidesSources"] as? Bool ?? false)
             }
             DispatchQueue.main.async {
-                self.servers = saved
-                self.tableView.reloadData()
+                self.all = saved
+                self.shown()
             }
         }
         loadFolders()
+    }
+
+    private func shown() {
+        servers = all.filter { !folded.contains($0.parent) }
+        tableView.reloadData()
+    }
+
+    private func fold(_ group: String) {
+        if folded.remove(group) == nil { folded.insert(group) }
+        shown()
     }
 
     private func loadFolders() {
@@ -144,8 +161,12 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         let cell = row(tableView, id: "server", style: .subtitle)
         let s = servers[indexPath.row]
         cell.textLabel?.text = s.label
-        cell.detailTextLabel?.text = s.waits ? Say.profileWaitsNoPlugins : s.group && s.members.isEmpty ? Say.groupEmpty : s.url.isEmpty ? nil : s.url
-        cell.accessoryType = s.active ? .checkmark : .none
+        let empty = s.group && !all.contains { $0.parent == s.id }
+        cell.detailTextLabel?.text = s.waits ? Say.profileWaitsNoPlugins : empty ? Say.groupEmpty : s.url.isEmpty ? nil : s.url
+        cell.accessoryType = s.active && !s.group ? .checkmark : .none
+        cell.accessoryView = s.group ? foldButton(s) : nil
+        cell.indentationLevel = s.parent.isEmpty ? 0 : 1
+        cell.indentationWidth = 28
         cell.tintColor = Theme.accent
         cell.imageView?.image = ProfileMark.image(s.icon, letter: s.letter, side: ProfileMark.side, group: s.group, picture: pictures.image(s.picture))
         if let mark = cell.imageView, mark.gestureRecognizers?.isEmpty ?? true {
@@ -154,8 +175,28 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         }
         cell.accessibilityCustomActions = [SpokenAction(Say.profileIcon) { [weak self] in self?.chooseIcon(s) },
                                            SpokenAction(Say.rename) { [weak self] in self?.rename(s) },
-                                           SpokenAction(s.group ? Say.members : Say.scrobbling) { [weak self] in self?.scrobbling(s) }]
+                                           s.group ? SpokenAction(folded.contains(s.id) ? Say.showProfiles : Say.hideProfiles) { [weak self] in self?.fold(s.id) }
+                                                   : SpokenAction(Say.scrobbling) { [weak self] in self?.scrobbling(s) }]
         return cell
+    }
+
+    /// A group's chevron, which shuts or opens its folder; the group in use ticked beside it.
+    private func foldButton(_ s: Saved) -> UIView {
+        let shut = folded.contains(s.id)
+        let chevron = UIButton(type: .custom)
+        chevron.setImage(Glyph.draw(shut ? Iconoir.navArrowRight : Iconoir.navArrowDown, 20).withRenderingMode(.alwaysTemplate), for: .normal)
+        chevron.tintColor = Theme.secondary
+        chevron.accessibilityLabel = shut ? Say.showProfiles : Say.hideProfiles
+        chevron.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        let id = s.id
+        chevron.addAction { [weak self] in self?.fold(id) }
+        guard s.active else { return chevron }
+        let tick = UIImageView(image: Glyph.check.withRenderingMode(.alwaysTemplate))
+        tick.tintColor = Theme.accent
+        let both = UIStackView(arrangedSubviews: [tick, chevron])
+        both.alignment = .center
+        both.frame = CGRect(x: 0, y: 0, width: 66, height: 44)
+        return both
     }
 
     @objc private func tappedMark(_ tap: UITapGestureRecognizer) {
@@ -163,20 +204,16 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         chooseIcon(servers[path.row])
     }
 
-    /// A profile's scrobbling; a group's members, which keep their own.
     private func scrobbling(_ s: Saved) {
-        navigationController?.pushViewController(s.group ? GroupPage(id: s.id) : ScrobblingPage(id: s.id), animated: true)
+        navigationController?.pushViewController(ScrobblingPage(id: s.id), animated: true)
     }
 
-    /// Asks a new group's name, makes it and opens its members.
+    /// Asks a new group's name and makes it, an empty open folder.
     private func newGroup() {
         askGroupName { [weak self] name in
             DispatchQueue.global(qos: .userInitiated).async {
-                let id = dataDirectory().path.withCString { d in name.withCString { taken(nori_ios_new_group(d, $0)) } }
-                DispatchQueue.main.async {
-                    self?.load()
-                    if let id { self?.navigationController?.pushViewController(GroupPage(id: id), animated: true) }
-                }
+                _ = dataDirectory().path.withCString { d in name.withCString { taken(nori_ios_new_group(d, $0)) } }
+                DispatchQueue.main.async { self?.load() }
             }
         }
     }
@@ -245,13 +282,24 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
             self?.rename(s)
         }
         rename.backgroundColor = Theme.secondary
-        let scrobbling = UIContextualAction(style: .normal, title: s.group ? Say.members : Say.scrobbling) { [weak self] _, _, done in
-            done(true)
-            self?.scrobbling(s)
-        }
-        scrobbling.backgroundColor = Theme.secondary
-        var all = [forget, rename, scrobbling]
-        if !s.group {
+        var all = [forget, rename]
+        if s.group {
+            let sources = UIContextualAction(style: .normal, title: s.hidesSources ? Say.showSources : Say.hideSources) { [weak self] _, _, done in
+                done(true)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    dataDirectory().path.withCString { d in s.id.withCString { nori_ios_sources_shown(d, $0, s.hidesSources) } }
+                    DispatchQueue.main.async { self?.load() }
+                }
+            }
+            sources.backgroundColor = Theme.secondary
+            all.append(sources)
+        } else {
+            let scrobbling = UIContextualAction(style: .normal, title: Say.scrobbling) { [weak self] _, _, done in
+                done(true)
+                self?.scrobbling(s)
+            }
+            scrobbling.backgroundColor = Theme.secondary
+            all.append(scrobbling)
             let move = UIContextualAction(style: .normal, title: Say.moveToGroup) { [weak self] _, _, done in
                 done(true)
                 guard let self else { return }
@@ -356,14 +404,21 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         proposed.section == 0 ? proposed : IndexPath(row: servers.count - 1, section: 0)
     }
 
+    /// Let go between rows: where the core's `profile_slot` puts it, counting the rows over it but its own
+    /// members, which move with it; let go last, under the whole list.
     override func tableView(_ tableView: UITableView, moveRowAt source: IndexPath, to destination: IndexPath) {
         guard source != destination else { return }
         let moved = servers.remove(at: source.row)
+        let above = servers[..<destination.row].filter { $0.parent != moved.id }.count
+        let under: Int32 = destination.row == servers.count ? 1 : 0
         servers.insert(moved, at: destination.row)
-        let place = "\(moved.id):\(destination.row)"
+        let shut = folded.joined(separator: "\n")
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = "profilePlace".withCString { n in place.withCString { v in nori_ios_set(n, v) } }
-            DispatchQueue.main.async { self.load() }
+            let to = dataDirectory().path.withCString { d in moved.id.withCString { i in shut.withCString { takenJSON(nori_ios_profile_slot(d, i, $0, UInt32(above), under)) } } } as? [String: Any]
+            DispatchQueue.main.async {
+                guard let to else { return self.load() }
+                placeProfile(moved.id, to, from: self) { self.load() }
+            }
         }
     }
 
@@ -395,265 +450,42 @@ private func moveToGroup(_ id: String, to: String? = nil, from host: UIViewContr
         let places = dataDirectory().path.withCString { d in id.withCString { takenJSON(nori_ios_profile_places(d, $0)) } } as? [[String: Any]] ?? []
         DispatchQueue.main.async {
             if let to {
-                if let place = places.first(where: { $0["id"] as? String ?? "" == to }) {
-                    placeProfile(id, to, empties: place["empties"] as? String, emptied: place["emptied"] as? [String] ?? [], from: host, done: done)
-                }
+                if let place = places.first(where: { $0["group"] as? String ?? "" == to }) { placeProfile(id, place, from: host, done: done) }
                 return
             }
             let sheet = Sheet(Say.moveToGroup, nil)
             for place in places {
-                let group = place["id"] as? String ?? ""
-                sheet.add(group.isEmpty ? Say.noGroup : place["label"] as? String ?? "") {
-                    placeProfile(id, group, empties: place["empties"] as? String, emptied: place["emptied"] as? [String] ?? [], from: host, done: done)
-                }
+                let group = place["group"] as? String ?? ""
+                sheet.add(group.isEmpty ? Say.noGroup : place["label"] as? String ?? "") { placeProfile(id, place, from: host, done: done) }
             }
             sheet.show(from: host)
         }
     }
 }
 
-/// Saved profile `id` moved into `group`, or out of every group for an empty one; one leaving the groups
-/// `empties` names (`emptied`, by id) without members asks first to forget them. Then `done`, the profile
-/// open opened again where the move changed what it plays from. Profiles changed since the user agreed:
-/// Move to group asks again.
-private func placeProfile(_ id: String, _ group: String, empties: String?, emptied: [String], from host: UIViewController, done: @escaping () -> Void) {
+/// Saved profile `id` put at `to`, the core's `{group, before, empties, emptied}`; one leaving the groups
+/// `empties` names without members asks first to forget them. Then `done`, the profile open opened again
+/// where the move changed what it plays from.
+private func placeProfile(_ id: String, _ to: [String: Any], from host: UIViewController, done: @escaping () -> Void) {
+    let group = to["group"] as? String ?? "", before = to["before"] as? String ?? ""
     let move = {
         DispatchQueue.global(qos: .userInitiated).async {
-            let agreed = emptied.joined(separator: "\n")
-            let placed = dataDirectory().path.withCString { d in id.withCString { i in group.withCString { g in agreed.withCString { nori_ios_place_profile(d, i, g, $0) } } } }
+            let agreed = (to["emptied"] as? [String] ?? []).joined(separator: "\n")
+            let placed = dataDirectory().path.withCString { d in id.withCString { i in group.withCString { g in before.withCString { b in agreed.withCString { nori_ios_place_profile(d, i, g, b, $0) } } } } }
             let reopen = placed == 1
             let failed = reopen ? Core.reopen() : nil
             DispatchQueue.main.async {
                 if reopen { Core.shared.opened() }
                 if let failed { Toast.show(failed) }
-                if placed == 2 { return moveToGroup(id, to: group, from: host, done: done) }
                 if placed == -1 { Toast.show(Say.profilesUnsaved) }
                 done()
             }
         }
     }
-    guard let empties else { return move() }
+    guard let empties = to["empties"] as? String else { return move() }
     let ask = Sheet(Say.forgetServer(empties), Say.forgetServerNote)
     ask.add(Say.forget, destructive: true) { move() }
     ask.show(from: host)
-}
-
-/// `(id, label)` pairs from the core's `[{id, label}]`.
-private func named(_ rows: Any?) -> [(String, String)] {
-    (rows as? [[String: Any]] ?? []).map { ($0["id"] as? String ?? "", $0["label"] as? String ?? "") }
-}
-
-/// A group's members, as Android's group sheet lists them: each opened on its own by a tap, with a swipe
-/// editing it, moving it up or down or taking it out, then a row adding a saved profile the group lacks
-/// or signing in to a new one. A member held and dragged moves among the members, or, let go on No group
-/// (shown in the last row's place while one is held), goes back on its own; the last one going asks first
-/// to remove the group.
-final class GroupPage: TablePage, UITableViewDragDelegate, UITableViewDropDelegate {
-    private let group: String
-    private var members: [Member] = []
-    private let pictures = ProfilePictures()
-    /// The member in use, if one is.
-    private var inUse: String?
-    private var offered: [(String, String)] = []
-    /// The member held, while one is dragged.
-    private var held: String? {
-        didSet { if held != oldValue { tableView.reloadSections(IndexSet(integer: 1), with: .none) } }
-    }
-
-    init(id: String) {
-        group = id
-        super.init(style: .grouped)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        dress(tableView)
-        pictures.came = { [weak self] in self?.tableView.reloadData() }
-        tableView.dragDelegate = self
-        tableView.dropDelegate = self
-        tableView.dragInteractionEnabled = true
-    }
-
-    /// Read again on coming back from a member's Edit or a new member's sign-in.
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        load()
-    }
-
-    private func load() {
-        let id = group
-        DispatchQueue.global(qos: .userInitiated).async {
-            let rows = dataDirectory().path.withCString { takenJSON(nori_ios_servers($0)) } as? [[String: Any]] ?? []
-            let row = rows.first { $0["id"] as? String == id }
-            DispatchQueue.main.async {
-                // Forgotten with its last member: back to the profiles.
-                guard let row else { self.navigationController?.popViewController(animated: true); return }
-                self.title = row["label"] as? String
-                self.members = Member.all(row["members"])
-                self.inUse = self.members.first { $0.active }?.id
-                self.offered = named(row["offered"])
-                self.tableView.reloadData()
-            }
-        }
-    }
-
-    /// Member `member` added (`by` 0) or moved `by` places; the group, in use, takes one added
-    /// in place, playing on, and opens again otherwise.
-    private func change(_ member: String, by: Int32) {
-        let id = group
-        DispatchQueue.global(qos: .userInitiated).async {
-            let kept = dataDirectory().path.withCString { d in id.withCString { g in member.withCString { nori_ios_group_member(d, g, $0, by) } } } == 1
-            let active = !kept && (dataDirectory().path.withCString { takenJSON(nori_ios_servers($0)) } as? [[String: Any]] ?? []).contains { $0["id"] as? String == id && $0["active"] as? Bool == true }
-            let failed = active ? Core.reopen() : nil
-            DispatchQueue.main.async {
-                if active || kept { Core.shared.opened() }
-                if let failed { Toast.show(failed) }
-                self.load()
-            }
-        }
-    }
-
-    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? members.count : 1
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = row(tableView, id: indexPath.section == 0 ? "member" : "add")
-        let member = indexPath.section == 0 ? members[indexPath.row] : nil
-        cell.textLabel?.text = member?.label ?? (held == nil ? Say.addMember : Say.noGroup)
-        cell.imageView?.image = member.map { ProfileMark.image($0.icon, letter: $0.letter, side: ProfileMark.side, picture: pictures.image($0.picture)) }
-        let on = member?.active == true
-        cell.accessoryType = indexPath.section == 0 ? (on ? .checkmark : .none) : (held == nil ? .disclosureIndicator : .none)
-        cell.selectionStyle = on ? .none : .default
-        return cell
-    }
-
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == 1 else { return open(members[indexPath.row].id) }
-        let sheet = Sheet(Say.addMember, nil)
-        for (id, label) in offered {
-            sheet.add(label) { [weak self] in self?.change(id, by: 0) }
-        }
-        let group = self.group
-        sheet.add(Say.sourceSignIn) { [weak self] in
-            self?.navigationController?.pushViewController(LoginPage(memberOf: group), animated: true)
-        }
-        sheet.show(from: self)
-    }
-
-    /// Member `id` opened on its own, as a profile in no group opens from the profiles.
-    private func open(_ id: String) {
-        guard id != inUse else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            dataDirectory().path.withCString { d in id.withCString { _ = nori_ios_pick_server(d, $0) } }
-            let failed = Core.reopen()
-            DispatchQueue.main.async {
-                Core.shared.opened()
-                if let failed { Toast.show(failed) }
-                self.load()
-            }
-        }
-    }
-
-    // MARK: a member held and dragged: among the members, or out of the group on No group
-
-    func tableView(_ tableView: UITableView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
-        guard indexPath.section == 0 else { return [] }
-        let item = UIDragItem(itemProvider: NSItemProvider())
-        item.localObject = members[indexPath.row].id
-        return [item]
-    }
-
-    func tableView(_ tableView: UITableView, dragSessionWillBegin session: UIDragSession) {
-        held = session.items.first?.localObject as? String
-    }
-
-    func tableView(_ tableView: UITableView, dragSessionDidEnd session: UIDragSession) {
-        held = nil
-    }
-
-    func tableView(_ tableView: UITableView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destination: IndexPath?) -> UITableViewDropProposal {
-        guard session.localDragSession != nil, let destination else { return UITableViewDropProposal(operation: .forbidden) }
-        return UITableViewDropProposal(operation: .move, intent: destination.section == 0 ? .insertAtDestinationIndexPath : .insertIntoDestinationIndexPath)
-    }
-
-    func tableView(_ tableView: UITableView, performDropWith coordinator: UITableViewDropCoordinator) {
-        guard coordinator.destinationIndexPath?.section == 1, let id = coordinator.session.localDragSession?.items.first?.localObject as? String else { return }
-        moveToGroup(id, to: "", from: self) { [weak self] in self?.load() }
-    }
-
-    override func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool { indexPath.section == 0 }
-
-    override func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt source: IndexPath, toProposedIndexPath proposed: IndexPath) -> IndexPath {
-        proposed.section == 0 ? proposed : IndexPath(row: members.count - 1, section: 0)
-    }
-
-    override func tableView(_ tableView: UITableView, moveRowAt source: IndexPath, to destination: IndexPath) {
-        guard source != destination else { return }
-        let moved = members.remove(at: source.row)
-        members.insert(moved, at: destination.row)
-        change(moved.id, by: Int32(destination.row - source.row))
-    }
-
-    override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool { indexPath.section == 0 }
-
-    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard indexPath.section == 0 else { return nil }
-        let (id, label) = (members[indexPath.row].id, members[indexPath.row].label)
-        var actions = [UIContextualAction(style: .destructive, title: Say.removeFromGroup) { [weak self] _, _, done in
-            done(true)
-            guard let self else { return }
-            moveToGroup(id, to: "", from: self) { self.load() }
-        }]
-        let edit = UIContextualAction(style: .normal, title: Say.edit) { [weak self] _, _, done in
-            done(true)
-            self?.navigationController?.pushViewController(LoginPage(editing: id, label: label), animated: true)
-        }
-        edit.backgroundColor = Theme.secondary
-        actions.append(edit)
-        let move = UIContextualAction(style: .normal, title: Say.moveToGroup) { [weak self] _, _, done in
-            done(true)
-            guard let self else { return }
-            moveToGroup(id, from: self) { self.load() }
-        }
-        move.backgroundColor = Theme.secondary
-        actions.append(move)
-        for (by, words) in [(Int32(1), Say.moveDown), (Int32(-1), Say.moveUp)] where (by > 0 ? indexPath.row < members.count - 1 : indexPath.row > 0) {
-            let move = UIContextualAction(style: .normal, title: words) { [weak self] _, _, done in
-                done(true)
-                self?.change(id, by: by)
-            }
-            move.backgroundColor = Theme.secondary
-            actions.append(move)
-        }
-        let swipe = UISwipeActionsConfiguration(actions: actions)
-        swipe.performsFirstActionWithFullSwipe = false
-        return swipe
-    }
-}
-
-/// A group's member as its page lists it: its circle, and whether it is the one in use.
-struct Member {
-    let id: String
-    let label: String
-    let active: Bool
-    let icon: ProfileIcon
-    let letter: String
-    let picture: String?
-
-    /// The core's `members` rows.
-    static func all(_ rows: Any?) -> [Member] {
-        (rows as? [[String: Any]] ?? []).map {
-            Member(id: $0["id"] as? String ?? "", label: $0["label"] as? String ?? "", active: $0["active"] as? Bool ?? false,
-                   icon: ($0["icon"] as? String).flatMap(ProfileIcon.init(rawValue:)) ?? .letter,
-                   letter: $0["letter"] as? String ?? "", picture: $0["picture"] as? String)
-        }
-    }
 }
 
 /// The pictures a page's profile circles show, each asked of the covers once and kept while the page is;

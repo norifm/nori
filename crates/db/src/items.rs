@@ -121,7 +121,6 @@ pub fn song(r: &Row, at: usize) -> rusqlite::Result<Song> {
         grouping: r.get(g(32))?,
         moods: r.get_ref(g(33))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         source: None,
-        source_marked: false,
         line: String::new(),
     }
     .dressed();
@@ -156,7 +155,6 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         release_date: None,
         original_release_date: None,
         source: None,
-        source_marked: false,
         subtitle: String::new(),
     }
     .dressed();
@@ -175,7 +173,6 @@ pub fn artist(r: &Row, at: usize) -> rusqlite::Result<Artist> {
         starred: flag(r, g(5))?,
         is_external: flag(r, g(6))?,
         source: None,
-        source_marked: false,
     };
     Ok(in_source(artist, r.get_ref(g(7))?.as_str_or_null()?))
 }

@@ -181,28 +181,45 @@ async function addProfile() {
   return added;
 }
 
-/** Makes group `name` of profiles `ids`, picked one by one in that order, and opens it from its row: the
- * group, its members as listed and the name over them. */
+/** A press on `from` held and moved to `to` (a selector, or a point), let go there. */
+async function drag(from, to) {
+  const a = await (await page.$(from)).boundingBox();
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 12, { steps: 3 });
+  const b = typeof to === "string" ? await (await page.$(to)).boundingBox() : null;
+  const at = b ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : to;
+  await page.mouse.move(at.x, at.y, { steps: 10 });
+  await page.mouse.up();
+}
+
+/** The members drawn under group `id`, in order. */
+const membersOf = (id) => profiles().then((p) => p.list.filter((r) => r.group === id).map((r) => r.id).join());
+
+/** Until the members drawn under group `id` are `ids`; then they are. */
+async function membersAre(id, ids) {
+  await page.waitForFunction(async (g, want) => JSON.parse(await window.ask("profiles")).list.filter((r) => r.group === g).map((r) => r.id).join() === want, { timeout: 10000, polling: 200 }, id, ids.join()).catch(() => {});
+  return membersOf(id);
+}
+
+/** Makes group `name`, an empty folder, drags profiles `ids` onto its row in that order and opens it from
+ * its row: the group, its members as drawn under it and its name. */
 async function makeGroup(name, ids) {
   await page.click("#new-group-row");
   await page.waitForSelector("dialog input.field");
   await page.type("dialog input.field", name);
   await page.keyboard.press("Enter");
+  const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("profiles")).list.find((p) => p.kind === "group" && p.label === n), { timeout: 10000, polling: 200 }, name)).jsonValue();
   for (const [n, id] of ids.entries()) {
-    if (n) await page.click("#add-member-row");
-    await page.waitForSelector(`#add-member [data-offered="${id}"]`);
-    await page.click(`#add-member [data-offered="${id}"]`);
-    await page.waitForSelector(`#group-members [data-member="${id}"]`);
+    await drag(`${profileRow(id)} .opens`, `${profileRow(made.id)} .opens`);
+    await membersAre(made.id, ids.slice(0, n + 1));
   }
-  const members = await page.$$eval("#group-members [data-member]", (r) => r.map((x) => x.dataset.member));
-  const named = await page.$eval("#group-members h2", (h) => h.textContent.trim());
-  await page.click("#group-members .end .text-action");
-  await page.waitForFunction(() => !document.querySelector("#group-members"));
+  const members = (await membersOf(made.id)).split(",");
   const { list } = await profiles();
-  const group = list.find((p) => p.kind === "group");
+  const group = list.find((p) => p.id === made.id);
   await page.click(`${profileRow(group.id)} .opens`);
   await profilesListed(list.length, group.id);
-  return { group, members, named };
+  return { group, members, named: group.label };
 }
 
 await page.goto(url, { waitUntil: "load" });
@@ -359,96 +376,68 @@ if (!only || only.includes("profile")) {
   await page.waitForSelector("#profiles");
   // Saved, the profile in use stays in use.
   await profilesListed(2, first.id);
-  // A group made of both: named, its members picked one by one, listed in that order, then opened from
-  // its row, reading its members' library as one; removed, the second opens again.
-  await page.click("#new-group-row");
-  await page.waitForSelector("dialog input.field");
-  await page.type("dialog input.field", "Both Doors");
-  await page.keyboard.press("Enter");
-  const member = async (id) => {
-    await page.waitForSelector(`#add-member [data-offered="${id}"]`);
-    await page.click(`#add-member [data-offered="${id}"]`);
-    await page.waitForSelector(`#group-members [data-member="${id}"]`);
+  // A group made of both: named, an empty folder; each profile dragged onto its row joins it, in that
+  // order, drawn under it one step in. Inside it, a member dragged over another goes before it; dragged
+  // under the whole list it goes back on its own; let go where it was, nothing moves. The last member
+  // dragged out asks first to remove the group, and Cancel keeps it. The chevron shuts the folder and opens
+  // it again. Dragged back onto the group's row, the first joins it again; the group opened from its row
+  // reads its members' library as one; removed, the second opens again.
+  const { group: both, members, named: membersNamed } = await makeGroup("Both Doors", [first.id, second.id]);
+  await hash("#/settings/Servers", "settings");
+  await page.waitForSelector(profileRow(second.id));
+  const box = async (id) => (await page.$(profileRow(id))).boundingBox();
+  const over = await box(first.id);
+  await drag(`${profileRow(second.id)} .opens`, { x: over.x + over.width / 2, y: over.y + 4 });
+  const movedUp = await membersAre(both.id, [second.id, first.id]);
+  const here = await box(second.id);
+  await drag(`${profileRow(second.id)} .opens`, { x: here.x + here.width / 2, y: here.y + here.height / 2 });
+  const droppedElsewhere = await membersOf(both.id);
+  const under = async () => {
+    const last = await box((await profiles()).list.at(-1).id);
+    return { x: last.x + last.width / 2, y: last.y + last.height * 1.75 };
   };
-  await member(first.id);
-  await page.click("#add-member-row");
-  await member(second.id);
-  const members = await page.$$eval("#group-members [data-member]", (r) => r.map((x) => x.dataset.member));
-  const membersNamed = await page.$eval("#group-members h2", (h) => h.textContent.trim());
-  // Each member's menu, over the group's dialog: the second moved up, the first taken out and added again.
-  const inOrder = () => page.$$eval("#group-members [data-member]", (r) => r.map((x) => x.dataset.member).join());
-  const memberMenu = async (id, label, after) => {
-    await page.click(`#group-members [data-member="${id}"] .glyph`);
-    await page.waitForSelector(".popover .popover-item");
-    const items = await page.$$(".popover .popover-item");
-    const words = await Promise.all(items.map((b) => b.evaluate((x) => x.textContent.trim())));
-    await items[words.indexOf(label)].click();
-    await page.waitForFunction((a) => [...document.querySelectorAll("#group-members [data-member]")].map((x) => x.dataset.member).join() === a, { timeout: 10000 }, after.join()).catch(() => {});
-    return inOrder();
-  };
-  const movedUp = await memberMenu(second.id, "Move up", [second.id, first.id]);
-  const takenOut = await memberMenu(first.id, "Remove from group", [second.id]);
-  /** A press on `from` held and moved onto `to`, found before the press, or once the drag started where
-   * it shows only then (No group). */
-  const drag = async (from, to) => {
-    const a = await (await page.$(from)).boundingBox();
-    const before = await (await page.$(to))?.boundingBox();
-    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 12, { steps: 3 });
-    const b = before ?? (await (await page.waitForSelector(to)).boundingBox());
-    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 10 });
-    await page.mouse.up();
-  };
-  // Dragged out of the group's dialog onto No group, shown where Done stands while a member is held, the
-  // first goes back on its own; let go elsewhere, nothing moves; the last member let go there asks first,
-  // and Cancel keeps it.
-  await page.click("#add-member-row");
-  await member(first.id);
-  const memberRow = (id) => `#group-members [data-member="${id}"] .opens`;
-  await drag(memberRow(first.id), "#group-members h2");
-  const droppedElsewhere = await inOrder();
-  await drag(memberRow(first.id), "#member-out");
-  const draggedOut = await page.waitForFunction((a) => [...document.querySelectorAll("#group-members [data-member]")].map((x) => x.dataset.member).join() === a, { timeout: 10000 }, second.id).then(() => inOrder(), () => inOrder());
-  await drag(memberRow(second.id), "#member-out");
+  await drag(`${profileRow(first.id)} .opens`, await under());
+  const takenOut = await membersAre(both.id, [second.id]);
+  const draggedOut = takenOut;
+  await drag(`${profileRow(second.id)} .opens`, await under());
   const lastAsked = await page.waitForSelector("#confirm", { timeout: 10000 }).then(() => true, () => false);
   if (lastAsked) await page.click("#confirm .end .text-action:not(#confirm-yes)");
   await page.waitForFunction(() => !document.querySelector("#confirm"), { timeout: 10000 });
-  const lastKept = await inOrder();
-  await page.click("#group-members .end .text-action");
-  await page.waitForFunction(() => !document.querySelector("#group-members"));
-  // Dragged from its label onto the group's row, the first goes back in: the row lifted under the pointer
-  // never takes the drop itself.
-  const grouped = (await profiles()).list.find((p) => p.kind === "group");
-  await drag(profileRow(first.id), profileRow(grouped.id));
-  const draggedIn = await page.waitForFunction((row) => !document.querySelector(row), { timeout: 10000 }, profileRow(first.id)).then(() => true, () => false);
+  const lastKept = await membersOf(both.id);
+  await page.click(`${profileRow(both.id)} .fold`);
+  const shut = await page.waitForFunction((r) => !document.querySelector(r), { timeout: 10000 }, profileRow(second.id)).then(() => true, () => false);
+  await page.click(`${profileRow(both.id)} .fold`);
+  const reopened = await page.waitForSelector(profileRow(second.id), { timeout: 10000 }).then(() => true, () => false);
+  await drag(`${profileRow(first.id)} .opens`, `${profileRow(both.id)} .opens`);
+  const draggedIn = (await membersAre(both.id, [second.id, first.id])) === [second.id, first.id].join();
   const made = (await profiles()).list.find((p) => p.kind === "group");
   await page.click(`${profileRow(made.id)} .opens`);
-  // Its members are listed in it alone.
-  await profilesListed(1, made.id);
+  // The group and its two members under it.
+  await profilesListed(3, made.id);
   const groupAlbums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
   const groupEntries = await removeProfile(made.id);
   // The group in use gone, the first profile listed opens and the list is drawn again over it: the second,
-  // as taking the first out of the group put it after the group.
+  // its members back on their own in its place.
   await profilesListed(2, second.id);
   // Removed while in use: the first opens, and its library reads.
   await removeProfile(second.id);
   await profilesListed(1, first.id);
   const albumsAfter = (await read({ kind: "albums", sort: "alphabeticalByName", size: 5, offset: 0 })).albums?.length ?? 0;
-  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await openProfile()).icon, entries, form, services, albumsAfter, group: { members, movedUp, takenOut, droppedElsewhere, draggedOut, lastAsked, lastKept, named: membersNamed, sub: made.members, entries: groupEntries, albums: groupAlbums } };
+  report.profile = { had: first.icon, icons: drawn.length, picked: kept.icon, back: (await openProfile()).icon, entries, form, services, albumsAfter, group: { members, movedUp, takenOut, droppedElsewhere, draggedOut, lastAsked, lastKept, shut, reopened, named: membersNamed, sub: made.members, entries: groupEntries, albums: groupAlbums } };
   expect(drawn.length === 8 && drawn.map((d) => d.icon).join() === icons.join(), "the icon picker draws every icon in the core's order");
   expect(drawn.filter((d) => d.on).map((d) => d.icon).join() === first.icon, "the icon picker checks the icon shown");
   expect(drawn.every((d) => d.icon === "Letter" || d.glyph), "every face and the server's mark has its glyph in the sprite");
   expect(kept.icon === other && report.profile.back === first.icon, "a picked icon is kept, and the one before comes back");
   expect(openedOn === "home", "a profile opened from its row starts at its Home, as Android's does");
   expect(entries.join() === "Rename,Edit,Remove", "a profile's menu is Rename, Edit, Remove: no group to move it to yet");
-  expect(members.join() === [first.id, second.id].join() && membersNamed === "Both Doors", "a new group lists its members in the order they were added, under its name");
-  expect(movedUp === [second.id, first.id].join() && takenOut === second.id, "a member's menu, over the group's dialog, moves it and takes it out");
-  expect(droppedElsewhere === [second.id, first.id].join() && draggedOut === second.id, "a member dragged onto No group goes back on its own, and nothing moves when it's let go elsewhere");
+  expect(members.join() === [first.id, second.id].join() && membersNamed === "Both Doors", "a new group's folder holds the profiles dragged onto it, in that order");
+  expect(movedUp === [second.id, first.id].join() && droppedElsewhere === movedUp, "a member dragged over another goes before it, and nothing moves when it's let go where it was");
+  expect(takenOut === second.id, "a member dragged under the list goes back on its own");
   expect(lastAsked && lastKept === second.id, "the last member dragged out asks first to remove the group, and Cancel keeps it");
+  expect(shut && reopened, "the chevron shuts a folder and opens it again");
   expect(draggedIn, "a lone profile dragged from its label onto a group's row joins it");
   expect(made.members.length === 2, "the group's row names both members");
-  expect(groupEntries.join() === "Rename,Edit,Remove", "a group's menu is Rename, Edit, Remove");
+  expect(groupEntries.join() === "Rename,Remove", "a group's menu is Rename, Remove");
   expect(groupAlbums > 0, "an open group reads its members' library");
   expect(form.url === secondAddress && form.user === "admin", "Edit's form is filled from the profile");
   expect(firstKept === true, "scrobbling switched on one profile leaves another's");

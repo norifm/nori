@@ -4061,9 +4061,27 @@ fn two_profiles_make_a_group_from_move_to_group() {
     assert_eq!(a.cmds.pop(), Some(Cmd::Grouped { onto: "a".into(), id: "b".into(), name: "Both".into() }));
 }
 
-/// A group's member is listed only inside it, and K and J pass over it. a on a profile in no group offers
-/// the groups; on a group, each member's icon and move too. Moving a group's last member out asks first to
-/// remove the group, as removing it does.
+/// A group is a folder: its members under it, one step in, until ← shuts it and → opens it again. K and
+/// m on a group's row offers its Show sources line, which switches it.
+#[test]
+fn a_group_menu_switches_its_sources() {
+    use nori_core::settings::{SavedServer, ServerKind};
+    let g = SavedServer { id: "g".into(), name: "Home".into(), kind: ServerKind::Group, members: vec!["a".into()], hides_sources: true, ..Default::default() };
+    let a1 = SavedServer { id: "a".into(), name: "A".into(), url: "http://a".into(), ..Default::default() };
+    let mut a = app_over(StoredPrefs { servers: vec![g, a1], active_server_id: "a".into(), ..StoredPrefs::default() });
+    a.go(View::Settings);
+    a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
+    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
+    key(&mut a, KeyCode::Char('m'));
+    let s = draw(&mut a, 140, 40);
+    assert!(s.contains("Show sources · off"), "{s}");
+    a.cmds.clear();
+    pick(&mut a, "on");
+    assert_eq!(a.cmds.pop(), Some(Cmd::SourcesShown("g".into(), true)));
+}
+
+/// J move a profile a row, into a folder or out of it; a offers the groups and No group to any profile.
+/// Moving a group's last member out asks first to remove the group, as removing it does.
 #[test]
 fn a_profile_moves_into_and_out_of_a_group() {
     use nori_core::settings::{ProfilePlace, SavedServer, ServerKind};
@@ -4072,37 +4090,43 @@ fn a_profile_moves_into_and_out_of_a_group() {
     let mut a = app_over(StoredPrefs { servers: vec![g, sv("a"), sv("b")], active_server_id: "b".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
-    let pages = a.settings.pages(&a.prefs.clone()).to_vec();
-    let listed: Vec<String> = SettingsView::lines(&pages).iter().filter_map(|l| match l { Line::Row(Row::Server { id, .. }) => Some(id.clone()), _ => None }).collect();
-    assert_eq!(listed, ["g", "b"], "a is listed in its group");
+    let listed = |a: &mut App| {
+        let pages = a.settings.pages(&a.prefs.clone()).to_vec();
+        SettingsView::lines(&pages).iter().filter_map(|l| match l { Line::Row(Row::Server { id, .. }) => Some(id.clone()), _ => None }).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&mut a), ["g", "a", "b"], "a under its group");
+    let s = draw(&mut a, 140, 40);
+    dump("profiles-folder-open", &s);
+    assert!(s.contains("▾ Home") && s.contains("    A"), "{s}");
+    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
+    key(&mut a, KeyCode::Left);
+    assert_eq!(listed(&mut a), ["g", "b"], "shut");
+    let s = draw(&mut a, 140, 40);
+    dump("profiles-folder-shut", &s);
+    assert!(s.contains("▸ Home"), "{s}");
+    key(&mut a, KeyCode::Right);
+    assert_eq!(listed(&mut a), ["g", "a", "b"], "open again");
+
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "b"));
     a.cmds.clear();
     key(&mut a, KeyCode::Char('K'));
-    assert_eq!(a.cmds.pop(), Some(Cmd::Setting("profilePlace".into(), "b:0".into())), "above the group, past its member");
+    assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Group { group: "g".into(), before: Some("a".into()) }, emptied: Vec::new() }), "into the folder, past its member");
 
     key(&mut a, KeyCode::Char('a'));
     let s = draw(&mut a, 140, 40);
     dump("profile-move-to-group", &s);
     assert!(s.contains("Move B to a group") && s.contains("Home"), "{s}");
     pick(&mut a, "g");
-    assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Group { group: "g".into() }, emptied: Vec::new() }));
+    assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "b".into(), to: ProfilePlace::Group { group: "g".into(), before: None }, emptied: Vec::new() }));
 
-    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
+    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "a"));
     key(&mut a, KeyCode::Char('a'));
-    let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("the group's menu") };
-    let values: Vec<&str> = options.iter().map(|o| o.1.as_str()).collect();
-    assert_eq!(values, ["edit:a", "open:a", "icon:a", "move:a", "remove:a", "add:b", "new"]);
-    pick(&mut a, "icon:a");
-    assert!(matches!(&a.overlay, Some(Overlay::Picker { target: crate::app::Target::ProfileIcon(id), .. }) if id == "a"), "a's icons");
-    a.overlay = None;
-    key(&mut a, KeyCode::Char('a'));
-    pick(&mut a, "move:a");
     pick(&mut a, "");
     let s = draw(&mut a, 140, 40);
     dump("profile-move-empties-group", &s);
     assert!(s.contains("Remove Home?"), "the group's last member: its removal asked first:\n{s}");
     key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "a".into(), to: ProfilePlace::Alone, emptied: vec!["g".into()] }));
+    assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "a".into(), to: ProfilePlace::Alone { before: Some("b".into()) }, emptied: vec!["g".into()] }));
 }
 
 /// i on a profile offers choosing a picture of its own, a file's path asked; one it has shows among its
@@ -4141,7 +4165,7 @@ fn a_profile_takes_a_picture_from_a_file() {
     assert_eq!(a.cmds.pop(), Some(Cmd::ProfileIcon("a".into(), ProfileIcon::Letter)));
 }
 
-/// The profiles are listed in their saved order; K and J move one, the order the core's to keep. A jam
+/// The profiles are listed in their saved order; K and J move one a row, where the core places it. A jam
 /// guest's stay put.
 #[test]
 fn a_profile_moves_with_k_and_j() {
@@ -4158,12 +4182,13 @@ fn a_profile_moves_with_k_and_j() {
     key(&mut a, KeyCode::Char('K'));
     assert!(a.cmds.is_empty(), "the first can't go higher");
     key(&mut a, KeyCode::Char('J'));
-    assert_eq!(a.cmds.pop(), Some(Cmd::Setting("profilePlace".into(), "a:1".into())));
+    let alone = |before: &str| nori_core::settings::ProfilePlace::Alone { before: Some(before.into()) };
+    assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "a".into(), to: alone("c"), emptied: Vec::new() }));
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "c"));
     key(&mut a, KeyCode::Char('J'));
     assert!(a.cmds.is_empty(), "the last can't go lower");
     key(&mut a, KeyCode::Char('K'));
-    assert_eq!(a.cmds.pop(), Some(Cmd::Setting("profilePlace".into(), "c:1".into())));
+    assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "c".into(), to: alone("b"), emptied: Vec::new() }));
 
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(true), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "b"));
@@ -4233,7 +4258,8 @@ fn a_profile_or_group_picks_its_icon() {
     assert!(!matches!(a.overlay, Some(Overlay::Picker { .. })), "no picker for a jam guest");
 }
 
-/// A group of two accounts on one server lists them by account, on its line and in its members' menu.
+/// A group of two accounts on one server lists them by account: on its line while shut, as its members'
+/// rows while open.
 #[test]
 fn a_groups_members_are_called_by_their_accounts() {
     let account = |id: &str, user: &str| nori_core::settings::SavedServer { id: id.into(), url: "http://10.0.2.2:4533".into(), user: user.into(), ..Default::default() };
@@ -4242,76 +4268,22 @@ fn a_groups_members_are_called_by_their_accounts() {
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
-    let s = draw(&mut a, 140, 40);
-    if let Some(dir) = std::env::var_os("NORI_TUI_DUMP") {
-        let _ = std::fs::write(std::path::Path::new(&dir).join("group-members.txt"), &s);
-    }
-    assert!(s.contains("admin, bob"), "{s}");
-    key(&mut a, KeyCode::Char('a'));
-    let menu = draw(&mut a, 140, 40);
-    assert!(menu.contains("Remove admin from the group") && menu.contains("Move up bob"), "{menu}");
+    let open = draw(&mut a, 140, 40);
+    assert!(open.contains("    admin") && open.contains("    bob"), "{open}");
+    key(&mut a, KeyCode::Left);
+    let shut = draw(&mut a, 140, 40);
+    assert!(shut.contains("admin, bob"), "{shut}");
 }
 
-/// The profiles list shows a group beside the profiles, its line its members; a group's `a` (hint `a
-/// members`) moves or takes out its members, adds a profile in no group, or signs in to a new one; a
-/// profile's moves it to a group. New group asks a name and makes it.
+/// A profile's a moves it to a group; New group asks a name and makes it, an empty folder.
 #[test]
-fn a_groups_members_are_added_moved_and_removed() {
-    use crate::app::MemberChange;
+fn a_new_group_is_made_by_its_name() {
     let sv = |id: &str, name: &str| nori_core::settings::SavedServer { id: id.into(), name: name.into(), url: format!("http://{id}"), ..Default::default() };
-    let group = nori_core::settings::SavedServer { id: "home".into(), name: "Home".into(), kind: nori_core::settings::ServerKind::Group, members: vec!["s1".into(), "s2".into()], ..Default::default() };
-    let mut a = app_over(StoredPrefs { servers: vec![group, sv("s1", "One"), sv("s2", "Two"), sv("extra", "Extra")], active_server_id: "home".into(), ..StoredPrefs::default() });
+    let mut a = app_over(StoredPrefs { servers: vec![sv("extra", "Extra")], active_server_id: "extra".into(), ..StoredPrefs::default() });
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
-    // A profile: no members, its group.
-    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "extra"));
-    let profile = draw(&mut a, 140, 40);
-    assert!(!profile.contains("a members") && profile.contains("a to a group"), "{profile}");
-    key(&mut a, KeyCode::Char('a'));
-    assert!(matches!(&a.overlay, Some(Overlay::Picker { target: Target::ProfilePlace(id), .. }) if id == "extra"), "a profile's Move to group");
-    a.overlay = None;
-
-    select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "home"));
-    let s = draw(&mut a, 140, 40);
-    assert!(s.contains("One, Two") && s.contains("a members") && s.contains("New group"), "the group's members and hint:\n{s}");
-    if let Some(dir) = std::env::var_os("NORI_TUI_DUMP") {
-        let _ = std::fs::write(std::path::Path::new(&dir).join("profiles-list.txt"), &s);
-    }
-    a.cmds.clear();
-    let pick = |a: &mut App, n: usize| {
-        key(a, KeyCode::Char('a'));
-        for _ in 0..n {
-            key(a, KeyCode::Down);
-        }
-        key(a, KeyCode::Enter);
-    };
-    key(&mut a, KeyCode::Char('a'));
-    let menu = draw(&mut a, 140, 40);
-    assert!(menu.contains("Move down One") && menu.contains("Remove One from the group") && menu.contains("Move up Two") && menu.contains("Add Extra") && menu.contains("Sign in to a new one") && !menu.contains("Add One"), "{menu}");
-    if let Some(dir) = std::env::var_os("NORI_TUI_DUMP") {
-        let _ = std::fs::write(std::path::Path::new(&dir).join("group-members.txt"), &menu);
-    }
-    key(&mut a, KeyCode::Esc);
-    // 0: Edit One, 1: Open One, 2: Move down One, 3: Icon for One, 4: Move One to a group, 5: Remove One,
-    // 6: Edit Two, 7: Open Two, 8: Move up Two, 9: Icon for Two, 10: Move Two to a group, 11: Remove Two,
-    // 12: Add Extra, 13: Sign in to a new one
-    pick(&mut a, 1);
-    assert_eq!(a.cmds.pop(), Some(Cmd::SwitchServer("s1".into())), "a member opened on its own");
-    pick(&mut a, 2);
-    assert_eq!(a.cmds.pop(), Some(Cmd::Member { profile: "home".into(), change: MemberChange::Move { id: "s1".into(), by: 1 } }));
-    pick(&mut a, 5);
-    assert_eq!(a.cmds.pop(), Some(Cmd::PlaceProfile { id: "s1".into(), to: nori_core::settings::ProfilePlace::Alone, emptied: Vec::new() }));
-    pick(&mut a, 12);
-    assert_eq!(a.cmds.pop(), Some(Cmd::Member { profile: "home".into(), change: MemberChange::Add("extra".into()) }));
-    pick(&mut a, 13);
-    assert_eq!(a.view, View::Login);
-    assert_eq!(a.login.member_of.as_deref(), Some("home"));
-    key(&mut a, KeyCode::Esc);
-    assert_eq!(a.view, View::Settings);
-    assert_eq!(a.login.member_of, None);
-
-    // New group: its name asked, then made.
     select_row(&mut a, |r| matches!(r, Row::Button { title, .. } if title == "New group"));
+    a.cmds.clear();
     key(&mut a, KeyCode::Enter);
     for c in "Mine".chars() {
         key(&mut a, KeyCode::Char(c));
@@ -4350,16 +4322,17 @@ fn a_profiles_scrobbling_accounts_are_switched_removed_and_added() {
         key(a, KeyCode::Enter);
     };
     key(&mut a, KeyCode::Esc);
-    pick(&mut a, 0);
-    assert_eq!(change(&mut a), ScrobblerChange::Itself(false));
+    // Its Edit form first.
     pick(&mut a, 1);
-    assert_eq!(change(&mut a), ScrobblerChange::Switch { id: "x".into(), on: false });
+    assert_eq!(change(&mut a), ScrobblerChange::Itself(false));
     pick(&mut a, 2);
+    assert_eq!(change(&mut a), ScrobblerChange::Switch { id: "x".into(), on: false });
+    pick(&mut a, 3);
     assert_eq!(change(&mut a), ScrobblerChange::Remove("x".into()));
 
     // Add scrobbler, then a kind: n lines down the kinds.
     let add = |a: &mut App, n: usize| {
-        pick(a, 3);
+        pick(a, 4);
         for _ in 0..n {
             key(a, KeyCode::Down);
         }

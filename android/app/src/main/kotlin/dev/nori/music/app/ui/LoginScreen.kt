@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import dev.nori.music.ffi.settings.ServerKind
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -106,47 +107,72 @@ private fun AccountPart(vm: SettingsViewModel, info: ProviderInfo, profile: Stri
         }
         return
     }
-    Column(Modifier.padding(horizontal = GROUP_MARGIN), Arrangement.spacedBy(12.dp)) { SignInWays(vm, info, ui) }
+    SignInWays(vm, info, ui)
 }
 
-/** The ways [info]'s provider signs in, for an account that is not signed in, or whose session [ui] says ended. */
+/**
+ * The ways [info]'s provider signs in, for an account that is not signed in, or whose session [ui] says
+ * ended: a row each on one card, in the provider's order; pasting what the browser shows opens its sheet.
+ */
 @Composable
 private fun SignInWays(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.music.app.vm.AccountUi) {
     val words = providerWords(vm, info.kind).account
-    var answer by remember { mutableStateOf("") }
-    val page = info.signIn.any { it is SignIn.WebPage }
-    val code = SignIn.Code in info.signIn
-    val pastes = info.signIn.any { it is SignIn.Paste }
-    var pasting by remember { mutableStateOf(!page && !code) }
-    // Words in line with the label above, the buttons as wide as a card.
-    val inLine = Modifier.padding(horizontal = GROUP_MARGIN)
-    if (ui.account == AccountState.ENDED) Text(words.signedOutAgain, inLine, color = MaterialTheme.colorScheme.error)
-    Text(words.signInHint, inLine, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    // The ways in the provider's order, the first prominent.
-    for (way in info.signIn) when (way) {
-        SignIn.Code -> PillButton(words.code.button, null, vm::signInWithCode, Modifier.fillMaxWidth().testTag("sign-in-code"), prominent = way == info.signIn.first(), enabled = !ui.busy)
-        is SignIn.WebPage -> PillButton(words.pageButton, null, vm::openSignInPage, Modifier.fillMaxWidth().testTag("sign-in-page"), prominent = way == info.signIn.first(), enabled = !ui.busy)
-        SignIn.Paste -> {}
+    var pasting by remember { mutableStateOf(false) }
+    val inLine = Modifier.padding(horizontal = GROUP_MARGIN + GROUP_INSET)
+    if (ui.account == AccountState.ENDED) Text(words.signedOutAgain, inLine.padding(bottom = 8.dp), color = MaterialTheme.colorScheme.error)
+    Text(words.signInHint, inLine.padding(bottom = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    GroupCard {
+        info.signIn.forEachIndexed { i, way ->
+            val divider = i < info.signIn.lastIndex
+            when (way) {
+                SignIn.Code -> GroupRow(words.code.button, vm::signInWithCode.takeIf { !ui.busy }, Modifier.testTag("sign-in-code"), icon = Iconoir.Key, chevron = true, divider = divider)
+                is SignIn.WebPage -> GroupRow(words.pageButton, vm::openSignInPage.takeIf { !ui.busy }, Modifier.testTag("sign-in-page"), icon = Iconoir.Globe, chevron = true, divider = divider)
+                SignIn.Paste -> GroupRow(words.pasteInstead, { pasting = true }, Modifier.testTag("paste-instead"), icon = Iconoir.Copy, chevron = true, divider = divider)
+            }
+        }
     }
-    if (pastes && !pasting) {
-        TextAction(words.pasteInstead, { pasting = true }, Modifier.padding(start = GROUP_MARGIN - 12.dp).testTag("paste-instead"))
-    } else if (pastes) {
+    Text(words.risk, inLine.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    NoriSheet(pasting, { pasting = false }) { PasteSheet(vm, info, ui, words) }
+}
+
+/** Signing in with what the provider's page shows, pasted: its steps, the guide, the box and Sign in. */
+@Composable
+private fun PasteSheet(vm: SettingsViewModel, info: ProviderInfo, ui: dev.nori.music.app.vm.AccountUi, words: AccountWords) {
+    var answer by remember { mutableStateOf("") }
+    val inLine = Modifier.padding(horizontal = Space.gutter)
+    Column(Modifier.windowInsetsPadding(gestureBarRoom).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        SheetTitle(words.pasteInstead)
         Column(inLine, Arrangement.spacedBy(4.dp)) {
             words.pasteSteps.forEachIndexed { n, step -> Text("${n + 1}. $step", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         val uri = LocalUriHandler.current
-        TextAction(words.pasteGuide, { runCatching { uri.openUri(dev.nori.music.ffi.pasteGuide()) } }, Modifier.padding(start = GROUP_MARGIN - 12.dp).testTag("paste-guide"))
+        TextAction(words.pasteGuide, { runCatching { uri.openUri(dev.nori.music.ffi.pasteGuide()) } }, Modifier.padding(start = Space.gutter - 12.dp).testTag("paste-guide"))
         info.signIn.firstNotNullOfOrNull { (it as? SignIn.WebPage)?.startUrl }?.let { BrowserSignInLinks(it, "paste-sign-in") }
-        FormField(answer, { answer = it }, label = { Text(words.pasteLabel) }, minLines = 3, maxLines = 6, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().testTag("pasted"))
+        FormField(answer, { answer = it }, label = { Text(words.pasteLabel) }, minLines = 3, maxLines = 6, visualTransformation = PasswordVisualTransformation(), modifier = inLine.fillMaxWidth().testTag("pasted"))
         // The sign-in page shows its own failures.
         ui.failed?.takeIf { ui.flow.shown !is dev.nori.music.ffi.SignInShown.Page && ui.flow.shown !is dev.nori.music.ffi.SignInShown.Code }?.let { Text(say.signIn(words, it), inLine.testTag("sign-in-failed"), color = MaterialTheme.colorScheme.error) }
         PillButton(
             if (ui.busy) say.connecting else say.signInAction, null, { vm.signIn(answer) },
-            Modifier.fillMaxWidth().testTag("sign-in"), enabled = !ui.busy && answer.isNotBlank(),
+            inLine.fillMaxWidth().padding(vertical = 8.dp).testTag("sign-in"), prominent = true, enabled = !ui.busy && answer.isNotBlank(),
         )
     }
-    Text(words.risk, inLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
+
+/** A saved profile's circle atop its page; a tap picks what it shows (its icon or a picture). */
+@Composable
+private fun ProfileHead(vm: SettingsViewModel, profile: SavedServer) {
+    var picking by remember { mutableStateOf(false) }
+    ProfileIconPicker(vm, profile.takeIf { picking }) { picking = false }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        ProfileMark(
+            profile, profileLabel(vm, profile), HEAD,
+            Modifier.clip(androidx.compose.foundation.shape.CircleShape).clickable { picking = true }.testTag("profile-head"),
+        )
+        TextAction(say.editPicture, { picking = true }, Modifier.testTag("edit-picture"))
+    }
+}
+
+private val HEAD = 88.dp
 
 /** One the account is or may act as: its picture, its name and what tells it apart, a check in the accent on the one it acts as. */
 @Composable
@@ -328,6 +354,14 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 trailing = onClose?.let { close -> { GlyphButton(Iconoir.Xmark, say.cancel, Modifier.testTag("close"), onClick = close) } },
             )
             if (adding && words.hint.isNotEmpty()) Text(words.hint, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val saved = vm.prefs.collectAsStateWithLifecycle().value.servers.firstOrNull { it.id == p.id }?.takeIf { !adding }
+            if (saved != null) ProfileHead(vm, saved)
+            if (saved != null && saved.kind == ServerKind.Group) GroupCard(Modifier.padding(top = 8.dp)) {
+                GroupRow(say.showSources, { vm.showSources(saved, saved.hidesSources) }, Modifier.testTag("show-sources"), divider = false) {
+                    Spacer(Modifier.width(12.dp))
+                    NoriSwitch(!saved.hidesSources, { on -> vm.showSources(saved, on) })
+                }
+            }
             val main = shown.filter { !it.advanced }.map { it.what }
             val folded = shown.filter { it.advanced }.map { it.what }
             if (!asksNothing) Options(main)
@@ -362,8 +396,8 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 )
             }
             if (info != null && info.signIn.isNotEmpty() && !adding) AccountPart(vm, info, p.id) { name -> p = p.copy(user = name) }
-            val saved = vm.prefs.collectAsStateWithLifecycle().value.servers.firstOrNull { it.id == p.id }?.takeIf { !adding }
-            if (saved != null) ScrobblingPart(vm, saved)
+            // A group's members scrobble on their own.
+            if (saved != null && saved.kind != ServerKind.Group) ScrobblingPart(vm, saved)
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -625,145 +659,4 @@ private fun OtherProfiles(vm: SettingsViewModel, profile: SavedServer) {
         }
         GroupRow(say.addProfile, { adding = true }, icon = Iconoir.Plus, divider = false)
     }
-}
-
-/**
- * A group's members, in order, each with its mark (picking its icon) and a menu editing, moving or taking it
- * out, then a row adding another. A member held and dragged onto No group, shown in that row's place while
- * one is held, goes back on its own; the last one going asks first to remove the group.
- */
-@Composable
-private fun MembersCard(
-    vm: SettingsViewModel,
-    groupId: String,
-    members: List<SavedServer>,
-    onEdit: (SavedServer) -> Unit,
-    onAdd: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var asking by remember { mutableStateOf<ProfileMove?>(null) }
-    ProfileMoveAsk(vm, asking) { asking = it }
-    var iconFor by remember { mutableStateOf<SavedServer?>(null) }
-    ProfileIconPicker(vm, iconFor) { iconFor = null }
-    var moving by remember { mutableStateOf<SavedServer?>(null) }
-    ProfilePlaces(vm, moving) { moving = null }
-    val out = { id: String -> asking = profileMove(vm, id, dev.nori.music.ffi.settings.ProfilePlace.Alone) }
-    // The member held, how far the finger has taken it, where each row's middle and the No group row are
-    // on the screen, and whether it is over that row.
-    var held by remember { mutableStateOf<String?>(null) }
-    var heldY by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    val middles = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
-    var zone by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var over by remember { mutableStateOf(false) }
-    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val prefs by vm.prefs.collectAsStateWithLifecycle()
-    GroupCard(modifier) {
-        members.forEachIndexed { i, s ->
-            val moves = listOfNotNull(
-                say.edit to { onEdit(s) },
-                (say.sourceEarlier to { vm.moveMember(groupId, s.id, -1) }).takeIf { i > 0 },
-                (say.sourceLater to { vm.moveMember(groupId, s.id, 1) }).takeIf { i < members.lastIndex },
-                say.moveToGroup to { moving = s },
-                say.removeFromGroup to { out(s.id) },
-            )
-            // Called as a member is everywhere (the core's `member_label`): two accounts of one server by their accounts.
-            val words = providerWords(vm, s.kind)
-            val called = dev.nori.music.ffi.settings.memberLabel(members, s).ifBlank { words.name }
-            val under = when (val u = dev.nori.music.ffi.settings.memberUnder(members, s)) {
-                is dev.nori.music.ffi.settings.MemberUnder.Text -> u.text
-                dev.nori.music.ffi.settings.MemberUnder.NoUser -> words.noUser
-                dev.nori.music.ffi.settings.MemberUnder.Nothing -> ""
-            }
-            val mine = held == s.id
-            val pickUp = Modifier
-                .zIndex(if (mine) 1f else 0f)
-                .onGloballyPositioned { middles[s.id] = it.boundsInRoot().center.y }
-                .graphicsLayer { translationY = if (mine) heldY else 0f }
-                .pointerInput(s.id) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = {
-                            held = s.id; heldY = 0f; over = false
-                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                        },
-                        onDragEnd = { if (over) out(s.id); held = null; heldY = 0f; over = false },
-                        onDragCancel = { held = null; heldY = 0f; over = false },
-                    ) { change, moved ->
-                        change.consume()
-                        heldY += moved.y
-                        val y = (middles[s.id] ?: 0f) + heldY
-                        val now = zone?.let { y in it.top..it.bottom } == true
-                        if (now != over) {
-                            over = now
-                            if (now) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                        }
-                    }
-                }
-                .testTag("member-${s.id}")
-            // A member opens on its own from here, as a profile in no group does from the list.
-            val inUse = s.id == prefs.activeServerId
-            ProfileLine(
-                vm, s, active = inUse, divider = true, pickUp, called = called, detail = under,
-                onMark = { iconFor = s }, trailing = { MoreButton(moves) }, onClick = if (inUse) null else ({ vm.switchServer(s) }),
-            )
-        }
-        if (held != null) {
-            val raised = if (over) MaterialTheme.colorScheme.surfaceContainerHighest else androidx.compose.ui.graphics.Color.Transparent
-            GroupRow(
-                say.noGroup, null,
-                Modifier.background(raised).onGloballyPositioned { zone = it.boundsInRoot() }.testTag("member-out"),
-                icon = Iconoir.User, divider = false,
-            )
-        } else GroupRow(say.addMember, onAdd, Modifier.testTag("add-member"), icon = Iconoir.Plus, divider = false)
-    }
-}
-
-/** Sheet picking a saved profile to add to group [groupId], or signing in to a new one. */
-@Composable
-private fun MemberPickerSheet(vm: SettingsViewModel, groupId: String, offered: List<SavedServer>, open: Boolean, onDismiss: () -> Unit) {
-    var signingIn by rememberSaveable(groupId) { mutableStateOf(false) }
-    NoriSheet(open, onDismiss) {
-        Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
-            SheetTitle(say.addMember)
-            GroupCard(Modifier.padding(bottom = 16.dp)) {
-                offered.forEach { o ->
-                    ProfileLine(vm, o, active = false, divider = true, Modifier.testTag("offered-${o.id}")) { vm.addMember(groupId, o); onDismiss() }
-                }
-                GroupRow(say.sourceSignIn, { onDismiss(); signingIn = true }, Modifier.testTag("member-sign-in"), icon = Iconoir.Plus, divider = false)
-            }
-        }
-    }
-    NoriDialog(signingIn, { signingIn = false }, DialogStyle.Page) {
-        // A new profile's flow from its start, the profile it adds then a member of the group.
-        androidx.compose.runtime.DisposableEffect(groupId) {
-            vm.addOn(dev.nori.music.ffi.AddEvent.Start)
-            vm.signInAsMemberOf(groupId)
-            onDispose { vm.signInAsMemberOf(null) }
-        }
-        LoginScreen(vm) { signingIn = false }
-    }
-}
-
-/** A group's sheet, opened from its Edit or once it is made ([adding]: its picker of profiles first): its members, edited, moved, taken out or added. */
-@Composable
-internal fun GroupSheet(
-    vm: SettingsViewModel,
-    groupId: String,
-    open: Boolean,
-    adding: Boolean,
-    onDismiss: () -> Unit,
-    onEdit: (SavedServer) -> Unit,
-) {
-    val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val ui by androidx.compose.runtime.produceState<SettingsViewModel.GroupUi?>(null, prefs.servers, groupId, open) {
-        value = if (open) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { vm.groupUi(groupId) } else null
-    }
-    var picking by remember(groupId, open) { mutableStateOf(open && adding) }
-    val shown = ui
-    NoriSheet(open && shown != null && !picking, onDismiss) {
-        Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
-            SheetTitle(shown?.let { profileLabel(vm, it.group) }.orEmpty())
-            MembersCard(vm, groupId, shown?.members.orEmpty(), onEdit = onEdit, onAdd = { picking = true }, modifier = Modifier.padding(bottom = 16.dp))
-        }
-    }
-    MemberPickerSheet(vm, groupId, shown?.offered.orEmpty(), open && picking && shown != null) { picking = false }
 }

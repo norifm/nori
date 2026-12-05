@@ -124,8 +124,8 @@ object CoverSize {
  * whatever is behind it (a mix tile's colour), and a missing one simply leaves that showing.
  */
 @Composable
-fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = Radius.cover, plate: Boolean = true, standIns: List<String?> = emptyList(), mark: Marked? = null) {
-    val profile = mark?.let { LocalSources.current[it.source] } ?: return CoverPicture(url, size, modifier, radius, plate, standIns)
+fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = Radius.cover, plate: Boolean = true, standIns: List<String?> = emptyList(), mark: String? = null) {
+    val profile = mark?.let { LocalSourceMarks.current[it] } ?: return CoverPicture(url, size, modifier, radius, plate, standIns)
     // Over the picture, which draws over the cover's own content; inside the cover's corner.
     Box((if (size > 0.dp) modifier.size(size) else modifier).clip(androidx.compose.foundation.shape.RoundedCornerShape(radius))) {
         CoverPicture(url, size, if (size > 0.dp) Modifier else Modifier.matchParentSize(), radius, plate, standIns)
@@ -202,13 +202,6 @@ val dev.nori.music.ffi.model.Song.rowKey: String get() = rowKey(source, id)
 val dev.nori.music.ffi.model.Album.rowKey: String get() = rowKey(source, id)
 val dev.nori.music.ffi.model.Artist.rowKey: String get() = rowKey(source, id)
 val dev.nori.music.ffi.model.Playlist.rowKey: String get() = if (mixed) "mixed\u001f$id" else rowKey(source, id)
-
-/** An item the core marks as a group member's (`source_marked`): the source it comes from (null: the profile's own). */
-@androidx.compose.runtime.Immutable
-data class Marked(val source: String?)
-
-/** [marked] and [source] as a cover's [Marked]: null for an item that shows no mark. */
-fun marked(marked: Boolean, source: String?): Marked? = if (marked) Marked(source) else null
 
 /**
  * A source's mark in a cover's bottom corner: its profile's circle on a plate of the page's paper, centred on
@@ -501,7 +494,7 @@ fun SongRow(
                     if (number > 0) "$number" else "", textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
                 )
-            } else Cover(coverUrl, 44.dp, radius = Radius.cover, mark = marked(song.sourceMarked, song.source))
+            } else Cover(coverUrl, 44.dp, radius = Radius.cover, mark = song.source)
             Column(Modifier.weight(1f).padding(start = if (number != null) 14.dp else 12.dp, end = 8.dp)) {
                 // With no second line (an album's own tracks) the cloud leads the title rather than standing alone under it.
                 RemoteLine(
@@ -800,7 +793,7 @@ private object SwipeActs {
 @OptIn(ExperimentalFoundationApi::class)
 fun CoverCard(
     title: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier,
-    fill: Boolean = false, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: Marked? = null,
+    fill: Boolean = false, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null,
 ) {
     Column((if (fill) modifier else modifier.width(size)).combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
         if (fill) Cover(coverUrl, 0.dp, Modifier.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
@@ -837,7 +830,7 @@ fun RemoteLine(
 
 /** A round portrait, for artists; [remote] leads the line under it with the cloud, as a [CoverCard]'s. */
 @Composable
-fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: Marked? = null) {
+fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null) {
     Column(modifier.width(size).combinedClickable(onClick = onClick, onLongClick = onLongClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Cover(coverUrl, size, radius = size / 2, mark = mark)
         // Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end.
@@ -859,7 +852,7 @@ fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, mo
         album.subtitle,
         coverUrl, size, onClick, modifier, fill, remote = album.isExternal,
         onLongClick = if (menu) { { open(dev.nori.music.app.vm.CardItem.OfAlbum(album)) } } else null,
-        mark = marked(album.sourceMarked, album.source),
+        mark = album.source,
     )
 }
 

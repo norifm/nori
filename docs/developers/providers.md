@@ -200,33 +200,39 @@ here are not indexed or synced. They go with the profile when it is removed, and
 A group plays from several saved profiles, its members, and browses them as one library. It is a saved
 profile of its own kind (`ServerKind::Group`), with a name and an icon picked as any profile's, and
 `SavedServer::members` lists its members in order (`settings::group_members`). A profile is in one group
-at most. The profile lists and switchers show the groups and the profiles in no group
-(`settings::profiles_listed`); a member is listed only inside its group, where its own settings (its form,
-sign-in and icon) stay reachable, and it stays a profile that opens on its own. Wherever a member
+at most. The switchers show the groups and the profiles in no group (`settings::profiles_listed`). The
+profiles page shows each group as a folder, its members under it one step in (`settings::profile_rows`),
+open until the viewer shuts it with its chevron (the viewer's own state, not saved); a member's row is an
+ordinary profile row, with its own menu (its form, sign-in and icon), and it stays a profile that opens on
+its own. Wherever a member
 stands for its music (the line under a group, the source an item names), it is called among its group's
 members by `settings::member_label`: its name, else its account (`admin@host` where another member has
 the same account), else its server; a client names one with none of these by its provider. The line
 under a group lists the members `settings::group_line` gives, none when they are already its name (a
 1.2.1 merged profile without a name becomes a group named by its members), and the line is left out.
-A group's Edit titles each member the same way, and `settings::member_under` gives the line under it:
+A member's row is titled the same way, and `settings::member_under` gives the line under it:
 who signs in under a name, the server under an account, the provider's words where no one signs in.
 
 - Settings → Profiles ends with New group (`SettingsAction::NewGroup`): its name is asked, and the group is
-  made empty (`settings::group_new`). A group's Edit lists its members, each edited (its own form),
-  moved (`settings::group_member_placed`) or taken out, then adds a profile in no group from
-  `providers::members_offered` (`settings::servers_member_added`) or a new one signed in to there
-  (`SignIn::Member`). Neither changes which profile is in use: the profile in use joins a group and plays
-  on, and a group not in use stays so. Removing a profile takes it out of every group
-  (`settings::servers_removed`); removing a group puts its members back on their own.
-- A profile moves between groups by a drag (a long press on Android, the mouse on the desktop and the web)
-  or its menu's Move to group (`providers::profile_places`: the groups it is not in, and No group for a
-  member; the terminal's `a`, the iPod's swipe; the iPod drags too). Dropped on a group it joins it; dropped on a profile in no
-  group the two make a new group, its name asked (`providers::profile_drop`, `settings::servers_grouped`);
-  a member dragged out goes back on its own. The move is `settings::servers_profile_placed` (nori-host's
-  `profile_placed`). A profile is in at most one group, and a group never goes into a group. A move that
-  leaves groups without members (`settings::profile_place_empties`), its Remove from group too, first
-  asks to remove them: yes moves the profile and removes them, no moves nothing. The move happens only
-  when the groups it empties then are the ones agreed to; otherwise nothing moves and the client asks again.
+  made empty (`settings::group_new`), an open folder after the profiles. Nothing changes which profile is
+  in use: the profile in use joins a group and plays on, and a group not in use stays so. Removing a
+  profile takes it out of every group (`settings::servers_removed`); removing a group puts its members
+  back on their own.
+- A profile moves by a drag (a long press on Android, the mouse on the desktop and the web, a hold on
+  the iPod, the terminal's `K`/`J`) or its menu's Move to group (`providers::profile_places`: the
+  groups it is not in, and No group for a member; the terminal's `a`). Dropped on a group's row it joins
+  it; dropped on a profile, both in no group, the two make a new group, its name asked
+  (`providers::profile_drop`, `settings::servers_grouped`). Let go between rows, it goes where the rows
+  around it say (`providers::profile_slot`, the terminal's `providers::profile_moved_by`): between a
+  folder's row and the row after its last member it joins that group there, ordered among its members;
+  elsewhere it is listed on its own; under the whole list it leaves the last folder. A group moves among
+  the listed only, its members with it. The move is `settings::servers_profile_placed` (nori-host's
+  `profile_placed`), and `settings::in_use_after` says what it does to the profile open: nothing, the group
+  open takes a member in place, it opens again with other members, or a group removed gives way to the
+  profile in use after it. A profile is in at most one group, and a group never goes into a group. A
+  move that leaves groups without members (`settings::profile_place_empties`) first asks to remove them:
+  yes moves the profile and removes them, no moves nothing. The move happens only when the groups it
+  empties then are the ones agreed to; otherwise nothing moves.
 - A profile's circle can show a picture the user picks (`ProfileIcon::Picture`): Android's and the iPod's
   photo pickers, a file dialog on the desktop, a file input on the web, a path in the terminal. nori-covers makes it
   (`picture::profile_picture_kept`): a file over 20 MB is refused (`PictureError::TooLarge`, read no

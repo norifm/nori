@@ -54,6 +54,7 @@ fn sample() -> StoredPrefs {
             }],
             folders: Vec::new(),
             members: Vec::new(),
+            hides_sources: false,
         }, SavedServer {
             id: "b2".into(),
             kind: ServerKind::Local,
@@ -67,6 +68,7 @@ fn sample() -> StoredPrefs {
             icon: nori_settings::settings::ProfileIcon::Picture,
             own_picture: Some("g3-0a1b2c3d.png".into()),
             members: vec!["a1".into(), "b2".into()],
+            hides_sources: true,
             ..SavedServer::default()
         }],
         active_server_id: "a1".into(),

@@ -106,51 +106,49 @@ pub(crate) fn member_label(members: &[SavedServer], member: &SavedServer) -> Str
 /// A row's circle, 36 pt at the iPod's 2x: the size a server's account picture is asked at.
 const MARK_PX: u32 = 72;
 
-/// The saved groups and the profiles in no group (`profiles_listed`) as `{id, label, name, url, active,
-/// kind, waits, icon, letter, picture, own, drops, members, offered}`, in the order they were saved; `name` as it was given (empty for none), `url` a group's members'
-/// names (empty when they are its name, `group_line`), `icon` as the settings store it, `letter` what its circle shows for the letter,
-/// `picture` the cover address its circle shows instead (`covers::profile_picture`), null for none, `own` whether it keeps a picture
-/// the user picked. `drops` what dropping it on another row does (`profile_drop`), by that row's id: `into` its group, or `group` the two.
-/// A group's `members` (`[{id, label, active, icon, letter, picture}]`) and `offered` (the profiles it lacks, `[{id, label}]`), in order.
+/// The profiles page's rows, top to bottom (`profile_rows`): each group a folder, its members under it, as
+/// `{id, label, name, url, active, kind, waits, icon, letter, picture, own, drops, group}`; `name` as it was
+/// given (empty for none), `url` a group's members' names (empty when they are its name, `group_line`), a
+/// member's line among its group's (`member_under`), `icon` as the settings store it, `letter` what its circle
+/// shows for the letter, `picture` the cover address its circle shows instead (`covers::profile_picture`),
+/// null for none, `own` whether it keeps a picture the user picked. `drops` what dropping it on another row
+/// does (`profile_drop`), by that row's id: `into` its group, or `group` the two. A member's `group` is the
+/// group it is under, empty for none, and its `label` what it is called there (`member_label`).
 pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
     let (_, prefs) = opened(dir)?;
-    let named = |list: Vec<SavedServer>| list.iter().map(|m| serde_json::json!({ "id": m.id, "label": label(m) })).collect::<Vec<_>>();
-    let circle = |s: &SavedServer| {
-        let letter = profile_letter(s.clone(), nori_core::settings::label(&s.name, &s.url));
-        (letter, nori_core::covers::profile_picture(dir.to_string_lossy().into(), s.clone(), MARK_PX))
-    };
-    let listed = nori_core::settings::profiles_listed(prefs.servers.clone());
-    Ok(listed
+    let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
+    let rows = nori_core::settings::profile_rows(&prefs.servers, &[]);
+    Ok(rows
         .iter()
-        .map(|s| {
-            let active = s.id == prefs.active_server_id;
+        .filter_map(|r| {
+            let s = find(&r.id)?;
             // A plugin's profile never opens here: the iPod runs none.
             let waits = crate::kinds().waits(s.clone()).is_some();
-            let (letter, picture) = circle(s);
-            let drops: serde_json::Map<String, serde_json::Value> = listed
+            let letter = profile_letter(s.clone(), nori_core::settings::label(&s.name, &s.url));
+            let picture = nori_core::covers::profile_picture(dir.to_string_lossy().into(), s.clone(), MARK_PX);
+            let drops: serde_json::Map<String, serde_json::Value> = rows
                 .iter()
                 .filter_map(|o| {
                     let drop = nori_core::providers::profile_drop(prefs.servers.clone(), s.id.clone(), o.id.clone())?;
                     Some((o.id.clone(), match drop { ProfileDrop::Into => "into", ProfileDrop::NewGroup => "group" }.into()))
                 })
                 .collect();
-            let members = nori_core::settings::group_members(prefs.servers.clone(), s.clone());
-            let url = match s.is_group() {
-                true => nori_core::settings::group_line(prefs.servers.clone(), s.clone()).map(|line| line.iter().map(|m| member_label(&line, m)).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
-                false => s.url.clone(),
+            let group = r.group.as_deref().and_then(find);
+            let members = group.map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone()));
+            let (called, url) = match &members {
+                Some(members) => {
+                    let under = match nori_core::settings::member_under(members.clone(), s.clone()) {
+                        nori_core::settings::MemberUnder::Text { text } => text,
+                        _ => String::new(),
+                    };
+                    (member_label(members, s), under)
+                }
+                None if s.is_group() => (label(s), nori_core::settings::group_line(prefs.servers.clone(), s.clone()).map(|line| line.iter().map(|m| member_label(&line, m)).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
+                None => (label(s), s.url.clone()),
             };
-            let offered = if s.is_group() { nori_core::providers::members_offered(prefs.servers.clone()) } else { Vec::new() };
-            let members_named: Vec<serde_json::Value> = members
-                .iter()
-                .map(|m| {
-                    let (letter, picture) = circle(m);
-                    serde_json::json!({ "id": m.id, "label": member_label(&members, m), "active": m.id == prefs.active_server_id,
-                        "icon": m.icon.id(), "letter": letter, "picture": picture })
-                })
-                .collect();
-            serde_json::json!({ "id": s.id, "label": label(s), "name": s.name, "url": url, "active": active, "kind": s.kind.id(), "waits": waits,
-                "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
-                "members": members_named, "offered": named(offered) })
+            Some(serde_json::json!({ "id": s.id, "label": called, "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
+                "waits": waits, "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
+                "group": r.group.clone().unwrap_or_default(), "hidesSources": s.hides_sources }))
         })
         .collect())
 }
@@ -163,16 +161,12 @@ pub(crate) fn group_made(dir: &Path, name: &str) -> Result<String, String> {
     Ok(id)
 }
 
-/// Group `id`'s members changed: `member` added (`by` 0), or moved `by` places. Whether the profile open
-/// took the change in place (a member added: it joins the group in use playing on), so nothing opens again.
-pub(crate) fn member_changed(dir: &Path, id: &str, member: &str, by: i32) -> Result<bool, String> {
+/// Group `id`'s items showing the member each comes from, or not.
+pub(crate) fn sources_shown(dir: &Path, id: &str, on: bool) -> Result<(), String> {
     let settings = live_settings(dir)?;
-    match by {
-        0 => nori_host::member_added(&settings, id, member),
-        by => nori_host::member_moved(&settings, id, member, by),
-    }
+    nori_host::sources_shown(&settings, id, on);
     settings.writer.flush();
-    Ok(by == 0 && crate::session::with_session(|s| s.profile_saved(member)) == Some(true))
+    Ok(())
 }
 
 /// Saved server `id`'s circle shows `icon`; an unknown id changes nothing.
@@ -202,49 +196,57 @@ pub(crate) fn grouped(dir: &Path, onto: &str, id: &str, name: &str) -> Result<bo
     Ok(remade)
 }
 
-/// Where saved profile `id`'s Move to group offers to put it (`profile_places`), as `{id, label, empties,
-/// emptied}`: a group's id, or empty for no group; `empties` the labels of the groups that move leaves
-/// without members, removed once the user agrees, null for none; `emptied` their ids, given back to
-/// [`place`].
+/// Saved profile `id` put at `to`, as the page offers it: `{group, before, label, empties, emptied}`, `group`
+/// a group's id, empty for none, `before` the row it goes in front of, empty for the end, `label` the
+/// group's; `empties` the labels of the groups that move leaves without members, removed once the user
+/// agrees, null for none; `emptied` their ids, given back to [`place`].
+fn place_row(servers: &[SavedServer], id: &str, to: &ProfilePlace) -> serde_json::Value {
+    let groups = nori_core::settings::profile_place_empties(servers.to_vec(), id.to_string(), to.clone());
+    let empties = (!groups.is_empty()).then(|| groups.iter().map(label).collect::<Vec<_>>().join(", "));
+    let emptied: Vec<String> = groups.into_iter().map(|g| g.id).collect();
+    let (group, before) = match to {
+        ProfilePlace::Group { group, before } => (group.clone(), before.clone()),
+        ProfilePlace::Alone { before } => (String::new(), before.clone()),
+    };
+    let called = servers.iter().find(|g| g.id == group).map(label).unwrap_or_default();
+    serde_json::json!({ "group": group, "before": before.unwrap_or_default(), "label": called, "empties": empties, "emptied": emptied })
+}
+
+/// Where saved profile `id`'s Move to group offers to put it (`profile_places`), as [`place_row`]s.
 pub(crate) fn places(dir: &Path, id: &str) -> Result<Vec<serde_json::Value>, String> {
     let (_, prefs) = opened(dir)?;
-    let servers = prefs.servers;
-    Ok(nori_core::providers::profile_places(servers.clone(), id.to_string())
-        .into_iter()
-        .map(|to| {
-            let groups = nori_core::settings::profile_place_empties(servers.clone(), id.to_string(), to.clone());
-            let empties = (!groups.is_empty()).then(|| groups.iter().map(label).collect::<Vec<_>>().join(", "));
-            let emptied: Vec<String> = groups.into_iter().map(|g| g.id).collect();
-            let (group, called) = match &to {
-                ProfilePlace::Group { group } => (group.clone(), servers.iter().find(|g| g.id == *group).map(label).unwrap_or_default()),
-                ProfilePlace::Alone => (String::new(), String::new()),
-            };
-            serde_json::json!({ "id": group, "label": called, "empties": empties, "emptied": emptied })
-        })
-        .collect())
+    Ok(nori_core::providers::profile_places(prefs.servers.clone(), id.to_string()).iter().map(|to| place_row(&prefs.servers, id, to)).collect())
 }
 
-/// What a move did ([`place`]).
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Placed {
-    /// It moved; whether the profile open must open again: the profile in use plays from other profiles
-    /// now, or is another; one joining the group in use is taken in place.
-    Moved { reopen: bool },
-    /// Nothing moved: the groups it would empty now aren't those agreed to, so the user is asked again.
-    Changed,
+/// Where saved profile `id`, held on the page with folders `folded` shut, is let go with `above` of the
+/// other rows over it, `under` once under the whole list (`profile_slot`), as a [`place_row`]; None where
+/// it stays.
+pub(crate) fn slot(dir: &Path, id: &str, folded: &[String], above: u32, under: bool) -> Result<Option<serde_json::Value>, String> {
+    let (_, prefs) = opened(dir)?;
+    let to = nori_core::providers::profile_slot(prefs.servers.clone(), folded.to_vec(), id.to_string(), above, under);
+    Ok(to.map(|s| place_row(&prefs.servers, id, &s.to)))
 }
 
-/// Saved profile `id` moved into group `group`, or out of every group for an empty one, once the groups
-/// it leaves without members are `agreed` ([`places`]' `emptied`); those are removed after it.
-pub(crate) fn place(dir: &Path, id: &str, group: &str, agreed: &[String]) -> Result<Placed, String> {
-    let to = if group.is_empty() { ProfilePlace::Alone } else { ProfilePlace::Group { group: group.to_string() } };
+/// Saved profile `id` moved into group `group` (empty for none), in front of `before` (empty for the end),
+/// once the groups it leaves without members are `agreed` ([`place_row`]'s `emptied`); those are removed
+/// after it. Whether the profile open must open again (`settings::in_use_after`): one joining the group in
+/// use is taken in place.
+pub(crate) fn place(dir: &Path, id: &str, group: &str, before: &str, agreed: &[String]) -> Result<bool, String> {
+    use nori_core::settings::InUseAfter;
     let settings = live_settings(dir)?;
-    let (joins_in_use, goes_in_use) = settings.prefs(|p| (p.active_server_id == group, agreed.contains(&p.active_server_id)));
+    let before = (!before.is_empty()).then(|| before.to_string());
+    let to = match group.is_empty() {
+        true => ProfilePlace::Alone { before },
+        false => ProfilePlace::Group { group: group.to_string(), before },
+    };
     // Forgotten only once the move is written.
-    let Some(remade) = nori_host::profile_placed(&settings, id, to, agreed).map_err(|e| e.to_string())? else { return Ok(Placed::Changed) };
+    let Some(after) = nori_host::profile_placed(&settings, id, to, agreed).map_err(|e| e.to_string())? else { return Ok(false) };
     agreed.iter().for_each(|g| forget(dir, g));
-    let kept = joins_in_use && crate::session::with_session(|s| s.profile_saved(id)) == Some(true);
-    Ok(Placed::Moved { reopen: goes_in_use || (remade && !kept) })
+    Ok(match after {
+        InUseAfter::Same => false,
+        InUseAfter::Joined => crate::session::with_session(|s| s.profile_saved(id)) != Some(true),
+        InUseAfter::Reopens | InUseAfter::Went => true,
+    })
 }
 
 /// Saved server `id` renamed; blank, it is called after its provider again. An unknown id changes nothing.
@@ -335,19 +337,16 @@ pub(crate) struct Form {
     pub proxy: String,
     pub proxy_user: String,
     pub proxy_password: String,
-    /// The group whose page the form was opened from, which the profile joins; empty for none.
-    pub member_of: String,
 }
 
 impl Form {
     /// The app's JSON `{id, kind, url, user, password, name, alt, key, headers, legacyAuth, selfSigned,
-    /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, memberOf}`, the switches booleans;
+    /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword}`, the switches booleans;
     /// a missing field is empty or off, and an unknown `kind` a server's.
     fn parse(json: &str) -> Form {
         let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
         let field = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         Form {
-            member_of: field("memberOf"),
             id: field("id"),
             kind: ServerKind::from_id(&field("kind")).unwrap_or_default(),
             headers: field("headers"),
@@ -382,14 +381,12 @@ fn saved_form(dir: &Path, id: &str) -> Result<Option<serde_json::Value>, String>
     })))
 }
 
-/// What a sign-in with `form` is for: a group's new member, a saved profile's form saved (its id is
-/// saved), or a profile added.
+/// What a sign-in with `form` is for: a saved profile's form saved (its id is saved), or a profile added.
 fn sign_in_of(form: &Form, prefs: &StoredPrefs) -> nori_core::settings::SignIn {
     use nori_core::settings::SignIn;
-    match form.member_of.is_empty() {
-        false => SignIn::Member { group: form.member_of.clone() },
-        true if prefs.servers.iter().any(|s| s.id == form.id) => SignIn::Edited,
-        true => SignIn::Added,
+    match prefs.servers.iter().any(|s| s.id == form.id) {
+        true => SignIn::Edited,
+        false => SignIn::Added,
     }
 }
 
@@ -737,8 +734,8 @@ pub unsafe extern "C" fn nori_ios_login(
     })
 }
 
-/// The saved servers and groups as JSON to free: `[{id, label, name, url, active, kind, waits, icon, letter,
-/// picture, own, drops, members, offered}]` ([`servers`]). NULL for an unreadable path.
+/// The profiles page's rows as JSON to free: `[{id, label, name, url, active, kind, waits, icon, letter,
+/// picture, own, drops, group}]` ([`servers`]). NULL for an unreadable path.
 ///
 /// # Safety
 /// `data_dir` is NUL-terminated UTF-8, or NULL.
@@ -816,16 +813,6 @@ pub unsafe extern "C" fn nori_ios_group_profiles(data_dir: *const c_char, onto: 
     nori_core::door::door(|| grouped(Path::new(&text(data_dir)), &text(onto), &text(id), &text(name)).map_or(0, i32::from))
 }
 
-/// Group `id` takes saved profile `member` (`by` 0), or moves it `by` places. 1 when the profile open took
-/// it in place (a member added), so nothing opens again; a member goes out with `nori_ios_place_profile`.
-///
-/// # Safety
-/// The strings are NUL-terminated UTF-8, or NULL.
-#[no_mangle]
-pub unsafe extern "C" fn nori_ios_group_member(data_dir: *const c_char, id: *const c_char, member: *const c_char, by: i32) -> i32 {
-    nori_core::door::door(|| member_changed(Path::new(&text(data_dir)), &text(id), &text(member), by).unwrap_or(false) as i32)
-}
-
 /// Saved profile `id` as the login JSON has it, for its Edit (`LoginPage`), as JSON to free; NULL for one
 /// not saved or an unreadable path.
 ///
@@ -836,6 +823,17 @@ pub unsafe extern "C" fn nori_ios_profile_form(data_dir: *const c_char, id: *con
     nori_core::door::door(|| match saved_form(Path::new(&text(data_dir)), &text(id)) {
         Ok(Some(form)) => owned(&form.to_string()).into_raw(),
         _ => std::ptr::null_mut(),
+    })
+}
+
+/// Group `id`'s items show the member each comes from (`on`), or not.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_sources_shown(data_dir: *const c_char, id: *const c_char, on: bool) {
+    nori_core::door::door(|| {
+        let _ = sources_shown(Path::new(&text(data_dir)), &text(id), on);
     })
 }
 
@@ -850,8 +848,8 @@ pub unsafe extern "C" fn nori_ios_rename_server(data_dir: *const c_char, id: *co
     })
 }
 
-/// Where saved profile `id` can move, as JSON to free: `[{id, label, empties}]` ([`places`]). NULL for an
-/// unreadable path.
+/// Where saved profile `id` can move, as JSON to free: `[{group, before, label, empties, emptied}]`
+/// ([`places`]). NULL for an unreadable path.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
@@ -863,20 +861,36 @@ pub unsafe extern "C" fn nori_ios_profile_places(data_dir: *const c_char, id: *c
     })
 }
 
-/// Moves saved profile `id` into group `group`, or out of every group for an empty one, once the groups
-/// it empties are `agreed` (their ids, one per line, from `nori_ios_profile_places`' `emptied`), removing
-/// them ([`place`]). 1 when the profile open must open again (nori_ios_reopen), 2 when nothing moved as the
-/// profiles changed since the user was asked, -1 when the move couldn't be saved (nothing moved), 0 otherwise.
+/// Where saved profile `id`, held on the page with the folders `folded` shut (ids, one per line), is let
+/// go with `above` of the other rows over it, `under` (1) once under the whole list, as JSON to free:
+/// `{group, before, label, empties, emptied}` ([`slot`]). NULL where it stays, or for an unreadable path.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_place_profile(data_dir: *const c_char, id: *const c_char, group: *const c_char, agreed: *const c_char) -> i32 {
+pub unsafe extern "C" fn nori_ios_profile_slot(data_dir: *const c_char, id: *const c_char, folded: *const c_char, above: u32, under: i32) -> *mut c_char {
+    nori_core::door::door(|| {
+        let folded: Vec<String> = text(folded).lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
+        match slot(Path::new(&text(data_dir)), &text(id), &folded, above, under == 1) {
+            Ok(Some(row)) => owned(&row.to_string()).into_raw(),
+            _ => std::ptr::null_mut(),
+        }
+    })
+}
+
+/// Moves saved profile `id` into group `group` (empty for none) in front of `before` (empty for the end),
+/// once the groups it empties are `agreed` (their ids, one per line, from `emptied`), removing them
+/// ([`place`]). 1 when the profile open must open again (nori_ios_reopen), -1 when the move couldn't be
+/// saved (nothing moved), 0 otherwise.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_place_profile(data_dir: *const c_char, id: *const c_char, group: *const c_char, before: *const c_char, agreed: *const c_char) -> i32 {
     nori_core::door::door(|| {
         let agreed: Vec<String> = text(agreed).lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
-        match place(Path::new(&text(data_dir)), &text(id), &text(group), &agreed) {
-            Ok(Placed::Moved { reopen }) => i32::from(reopen),
-            Ok(Placed::Changed) => 2,
+        match place(Path::new(&text(data_dir)), &text(id), &text(group), &text(before), &agreed) {
+            Ok(reopen) => i32::from(reopen),
             Err(e) => {
                 nori_core::alog::info(&format!("moving a profile: {e}"));
                 -1
@@ -1096,16 +1110,14 @@ mod tests {
         }
     }
 
-    /// A form signs in as it was opened: from a group's page a member, on a saved profile an edit, else an
-    /// addition.
+    /// A form signs in as it was opened: on a saved profile an edit, else an addition.
     #[test]
     fn a_form_signs_in_as_it_was_opened() {
         use nori_core::settings::SignIn;
         let prefs = StoredPrefs { servers: vec![profile("one", "ada")], ..StoredPrefs::default() };
-        let form = |id: &str, member_of: &str| Form::parse(&serde_json::json!({ "id": id, "memberOf": member_of }).to_string());
-        assert_eq!(sign_in_of(&form("one", ""), &prefs), SignIn::Edited);
-        assert_eq!(sign_in_of(&form("new", ""), &prefs), SignIn::Added);
-        assert_eq!(sign_in_of(&form("new", "g"), &prefs), SignIn::Member { group: "g".into() });
+        let form = |id: &str| Form::parse(&serde_json::json!({ "id": id }).to_string());
+        assert_eq!(sign_in_of(&form("one"), &prefs), SignIn::Edited);
+        assert_eq!(sign_in_of(&form("new"), &prefs), SignIn::Added);
     }
 
     /// A saved profile's Edit opens on what it is saved with: its form, sent unchanged, is that profile.
@@ -1216,7 +1228,7 @@ mod tests {
             keep(dir.path(), profile(id, user)).unwrap();
         }
         let g = group_made(dir.path(), "Home").unwrap();
-        member_changed(dir.path(), &g, "three", 0).unwrap();
+        place(dir.path(), "three", &g, "", &[]).unwrap();
         let drops = |id: &str| servers(dir.path()).unwrap().into_iter().find(|s| s["id"] == id).unwrap()["drops"].clone();
         let mut onto = serde_json::Map::new();
         onto.insert("two".into(), "group".into());
@@ -1226,13 +1238,13 @@ mod tests {
         grouped(dir.path(), "two", "one", " Pair ").unwrap();
         let rows = servers(dir.path()).unwrap();
         let pair = rows.iter().find(|s| s["label"] == "Pair").expect("the new group");
-        let mut members: Vec<_> = pair["members"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect();
+        let mut members: Vec<_> = rows.iter().filter(|r| r["group"] == pair["id"]).map(|m| m["id"].as_str().unwrap().to_string()).collect();
         members.sort();
-        assert_eq!((rows.len(), members), (2, vec!["one".to_string(), "two".to_string()]));
+        assert_eq!((rows.len(), members), (5, vec!["one".to_string(), "two".to_string()]));
     }
 
-    /// A member is listed only in its group; Move to group offers the groups a profile is not in, and No
-    /// group to a member, saying which group it leaves empty; that group goes with its last member.
+    /// A member is listed under its group; Move to group offers the groups a profile is not in, and No group
+    /// to a member, saying which group it leaves empty; that group goes with its last member once agreed.
     #[test]
     fn a_profile_moves_out_of_a_group_that_then_goes() {
         let _turn = no_session();
@@ -1240,15 +1252,18 @@ mod tests {
         keep(dir.path(), profile("one", "ada")).unwrap();
         keep(dir.path(), profile("two", "bob")).unwrap();
         let g = group_made(dir.path(), "Home").unwrap();
-        member_changed(dir.path(), &g, "two", 0).unwrap();
-        let ids = |d: &Path| { let mut v: Vec<String> = servers(d).unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect(); v.sort(); v };
-        assert_eq!(ids(dir.path()), { let mut v = vec!["one".to_string(), g.clone()]; v.sort(); v });
-        assert_eq!(places(dir.path(), "one").unwrap(), [serde_json::json!({ "id": g, "label": "Home", "empties": null, "emptied": [] })]);
-        assert_eq!(places(dir.path(), "two").unwrap(), [serde_json::json!({ "id": "", "label": "", "empties": "Home", "emptied": [g] })]);
-        assert_eq!(place(dir.path(), "two", "", &[]).unwrap(), Placed::Changed, "Home empties, not agreed to: nothing moves");
-        assert_eq!(ids(dir.path()), { let mut v = vec!["one".to_string(), g.clone()]; v.sort(); v });
-        assert!(matches!(place(dir.path(), "two", "", std::slice::from_ref(&g)).unwrap(), Placed::Moved { .. }));
-        assert_eq!(ids(dir.path()), ["one", "two"]);
+        place(dir.path(), "two", &g, "", &[]).unwrap();
+        let rows = |d: &Path| servers(d).unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["group"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        let home = vec![("one".to_string(), String::new()), (g.clone(), String::new()), ("two".to_string(), g.clone())];
+        assert_eq!(rows(dir.path()), home);
+        assert_eq!(places(dir.path(), "one").unwrap(), [serde_json::json!({ "group": g, "before": "", "label": "Home", "empties": null, "emptied": [] })]);
+        assert_eq!(places(dir.path(), "two").unwrap(), [serde_json::json!({ "group": "", "before": "", "label": "", "empties": "Home", "emptied": [g] })]);
+        let out = slot(dir.path(), "two", &[], 2, true).unwrap();
+        assert_eq!(out, Some(serde_json::json!({ "group": "", "before": "", "label": "", "empties": "Home", "emptied": [g] })), "held under the list, it leaves Home");
+        place(dir.path(), "two", "", "", &[]).unwrap();
+        assert_eq!(rows(dir.path()), home, "Home empties, not agreed to: nothing moves");
+        place(dir.path(), "two", "", "", std::slice::from_ref(&g)).unwrap();
+        assert_eq!(rows(dir.path()), [("one".to_string(), String::new()), ("two".to_string(), String::new())]);
     }
 
     #[test]
