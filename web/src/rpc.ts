@@ -24,7 +24,7 @@ let workerFailure: unknown;
 let worker: Worker;
 let build: Build = { kind: "core" };
 let calls = 0;
-const waiting = new Map<number, { done: (v: unknown) => void; failed: (e: Error) => void }>();
+const waiting = new Map<number, { done: (v: unknown) => void; failed: (e: Error) => void; part?: (v: unknown) => void }>();
 let opened!: () => void;
 /** Settles when calls may go on; pending while a worker is on its way. */
 let gate = new Promise<void>((r) => (opened = r));
@@ -122,6 +122,8 @@ function start(b: Build): Promise<void> {
         crashed(w, m.crashed);
       } else if (m.said) {
         listeners.forEach((l) => l(m.said));
+      } else if (m.id && m.part !== undefined) {
+        waiting.get(m.id)?.part?.(m.part);
       } else if (m.id) {
         const c = waiting.get(m.id);
         waiting.delete(m.id);
@@ -135,10 +137,10 @@ function start(b: Build): Promise<void> {
   });
 }
 
-function send<T>(call: string, args: unknown[], transfer: Transferable[] = []): Promise<T> {
+function send<T>(call: string, args: unknown[], transfer: Transferable[] = [], part?: (v: unknown) => void): Promise<T> {
   const id = ++calls;
   return new Promise((done, failed) => {
-    waiting.set(id, { done: done as (v: unknown) => void, failed });
+    waiting.set(id, { done: done as (v: unknown) => void, failed, part });
     try {
       worker.postMessage({ id, call, args }, transfer);
     } catch (e) {
@@ -152,15 +154,27 @@ function send<T>(call: string, args: unknown[], transfer: Transferable[] = []): 
 /** Calls the worker's `call` with `args`; while the worker is being replaced, once it is. Fails when
  * another tab has nori. */
 export async function ask<T = unknown>(call: string, ...args: unknown[]): Promise<T> {
+  await callable();
+  return send<T>(call, args);
+}
+
+/** Settles once calls may go to a worker; fails when none will come. */
+async function callable() {
   await gate;
   if (phase === "lockedOut" || phase === "movedAway") throw new Elsewhere("nori is open in another tab");
   if (phase === "failed") throw workerFailure;
-  return send<T>(call, args);
 }
 
 /** Reads a page (`{ kind, ... }`) as its JSON. */
 export async function read<T = Record<string, unknown>>(ask_: Record<string, unknown>): Promise<T> {
   return JSON.parse(await ask<string>("read", JSON.stringify(ask_)));
+}
+
+/** [`read`], telling `shown` a long playlist's first pages as they come before the whole (the worker's
+ * `read_showing`). */
+export async function readShowing<T = Record<string, unknown>>(ask_: Record<string, unknown>, shown: (part: T) => void): Promise<T> {
+  await callable();
+  return JSON.parse(await send<string>("read_showing", [JSON.stringify(ask_)], [], (p) => shown(JSON.parse(p as string) as T)));
 }
 
 /** The files of each local profile's folder as last handed (`handFolder`), by the profile's id: every

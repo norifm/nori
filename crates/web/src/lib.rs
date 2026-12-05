@@ -742,6 +742,16 @@ impl Nori {
         pages::read(&client, &ask).await
     }
 
+    /// [`Self::read`], calling `shown` with the JSON of a long playlist's first pages as they come
+    /// (`pages::read_showing`).
+    pub async fn read_showing(&self, ask: String, shown: js_sys::Function) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        pages::read_showing(&client, &ask, |json| {
+            let _ = shown.call1(&JsValue::NULL, &JsValue::from_str(&json));
+        })
+        .await
+    }
+
     /// The seals of `items` (JSON, `[{ id, source, record }]`, as a page read them) of `kind` (`song`, `album`,
     /// `artist`) as the core has them now (`pages::seals`): `[bool]`, in their order. A list asks once the
     /// marks moved elsewhere after its read (said as `starred`).

@@ -199,6 +199,8 @@ scope.onmessage = async (e: MessageEvent) => {
     if (call === "audio") audio(args[0] as MessagePort, args[1] as number, args[2] as number);
     else if (call === "heard") value = await diagnose();
     else if (call === "picture_kept") value = await pictureKept(args[0] as string, args[1] as Blob);
+    // What the page shows before the answer goes to it as it comes, a part of this call.
+    else if (call === "read_showing") value = await nori!.read_showing(args[0], (part: string) => scope.postMessage({ id, part }));
     else {
       const f = nori![call];
       if (typeof f !== "function") throw new Error(`no call ${call}`);

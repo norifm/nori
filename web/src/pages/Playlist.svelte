@@ -3,7 +3,7 @@
   // and its songs, each movable and removable; the menu and the edits only where the account may change
   // it (the core's `playlist_editable`). Deleting asks first. Its head shows at once from what the card that
   // opened it knew (`known`).
-  import { ask, read } from "../rpc";
+  import { ask, readShowing } from "../rpc";
   import { known } from "../state/known";
   import { reading } from "../state/library.svelte";
   import { changePlaylist, deletePlaylist, itemMark } from "../state/menus";
@@ -22,12 +22,20 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
+  type PlaylistRead = { playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean };
+  type Shown = PlaylistRead & { tools: string[] };
   const page = reading(
     "playlist",
     () => ({ kind: "playlist", id, source, mixed }),
-    async (asked) => {
-      const d = await read<{ playlist: Playlist; songs: Song[]; seconds: number; total: number }>(asked);
-      return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length)) as string[] };
+    async (asked, shown: (part: Shown) => void): Promise<Shown> => {
+      const tools = async (n: number) => JSON.parse(await ask<string>("page_actions", "Playlist", n)) as string[];
+      // A long playlist's first pages show while the rest comes (`filling`), their tools with them; none
+      // once the whole has come.
+      let whole = false;
+      const d = await readShowing<PlaylistRead>(asked, (part) => void tools(part.songs.length).then((t) => !whole && shown({ ...part, tools: t })));
+      const t = await tools(d.songs.length);
+      whole = true;
+      return { ...d, tools: t };
     },
   );
   const data = $derived(page.data);
@@ -113,7 +121,7 @@
       title={pl.name}
       fallback="playlist"
       item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
-      label={data ? (songs.length ? W.listCaption(data.total, data.seconds) : "") : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
+      label={data ? (!songs.length ? "" : data.filling ? W.songCount(data.total) : W.listCaption(data.total, data.seconds)) : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
       playable={!!data && songs.length > 0}
       onplay={(s) => void player.play(songs, 0, s, "Playlist", id)}
     >
@@ -131,8 +139,9 @@
     {#if rows?.length === 0}<p class="empty">{W.nothingMatches(filter)}</p>{/if}
     <Reads ready={!!data || !!page.error} reading="Playlist" known />
     {#if data}
-      {#if songs.length}<SongList {songs} {rows} kind="Playlist" {id} extra={edits} moved={pl.editable && !rows ? moved : undefined} />
+      {#if songs.length}<SongList {songs} {rows} kind="Playlist" {id} extra={edits} moved={pl.editable && !rows && !data.filling ? moved : undefined} />
       {:else}<p class="empty"><Icon name="music-note" />{W.noSongs}</p>{/if}
+      {#if data.filling}<p class="filling" role="status">{W.moreSongsComing}</p>{/if}
     {/if}
   {/if}
 </Page>
@@ -141,6 +150,14 @@
   .filter {
     width: min(320px, 100%);
     margin: 0 0 14px;
+  }
+  .filling {
+    height: 44px;
+    margin: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink2);
   }
   .comment {
     font-size: 15px;

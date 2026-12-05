@@ -242,6 +242,30 @@ pub async fn read(client: &std::sync::Arc<Client>, ask: &str) -> Result<String, 
     Ok(read_value(client, ask).await?.to_string())
 }
 
+/// [`read`], telling `shown` a long playlist's first pages as they come before the whole (`filling`), as
+/// their JSON.
+pub async fn read_showing(client: &std::sync::Arc<Client>, ask: &str, shown: impl FnMut(String)) -> Result<String, JsValue> {
+    match serde_json::from_str::<Ask>(ask).map_err(error)? {
+        Ask::Playlist { id, source, mixed } => Ok(playlist_page(client, id, source, mixed, shown).await?.to_string()),
+        ask => Ok(read_value(client, ask).await?.to_string()),
+    }
+}
+
+/// Playlist `id`'s page: its last answer's JSON, its first pages told to `shown` as they come.
+async fn playlist_page(client: &std::sync::Arc<Client>, id: String, source: Option<String>, mixed: bool, mut shown: impl FnMut(String)) -> Result<Value, JsValue> {
+    let at = if mixed { nori_core::sources::PlaylistAt::Device } else { nori_core::sources::PlaylistAt::Source { source } };
+    let mut last = None;
+    client
+        .clone()
+        .read_each_playlist(id, at, |p| match p {
+            Page::PlaylistPage { v } if v.filling => shown(page(client, Page::PlaylistPage { v }).to_string()),
+            p => last = Some(p),
+        })
+        .await
+        .map_err(net_error)?;
+    Ok(last.map_or(Value::Null, |p| page(client, p)))
+}
+
 /// Albums asked per page of the album grid, as the desktop's (`nori_host::pages::ALBUM_PAGE`, not in
 /// `core.wasm`).
 const GRID_PAGE: i32 = 500;
@@ -351,12 +375,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             client.clone().read_each_in(source, Read::ArtistAbout { id }, |p| last = Some(p)).await.map_err(net_error)?;
             return Ok(last.map_or(Value::Null, |p| page(client, p)));
         }
-        Ask::Playlist { id, source, mixed } => {
-            let at = if mixed { nori_core::sources::PlaylistAt::Device } else { nori_core::sources::PlaylistAt::Source { source } };
-            let mut last = None;
-            client.clone().read_each_playlist(id, at, |p| last = Some(p)).await.map_err(net_error)?;
-            return Ok(last.map_or(Value::Null, |p| page(client, p)));
-        }
+        Ask::Playlist { id, source, mixed } => return playlist_page(client, id, source, mixed, |_| {}).await,
         _ => {}
     }
     let paged = match &ask {
@@ -531,7 +550,7 @@ fn page(client: &Client, p: Page) -> Value {
                 "pinned": pinned.iter().map(|p| playlist(client, p)).collect::<Value>(),
             })
         }
-        Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total }),
+        Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total, "filling": v.filling }),
         Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs) }),
         Page::Genres { v } => json!({ "genres": v }),
         Page::Found { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "few": few(&v.songs) }),

@@ -80,8 +80,9 @@ export function bound<T>(read: () => Promise<T>): Promise<{ value: T } | null> {
  * `reader` reads it. `data` is the answer to what `asks` names now, once in: an answer to another ask, or
  * read while another profile was open, is not shown, while one read again (every visit and change) stays
  * until the newer comes. What the reader reads besides (an order picked on the page) reads it again, the last answer kept meanwhile.
+ * What the reader hands `shown` before its answer (a long playlist's first pages) shows until the answer comes.
  * Called while a component starts. */
-export function reading<A, T>(top: string, asks: () => A, reader: (ask: A) => Promise<T>): { readonly data: T | undefined; readonly error: Failure | undefined } {
+export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown: (part: T) => void) => Promise<T>): { readonly data: T | undefined; readonly error: Failure | undefined } {
   const ask = $derived(asks());
   const key = $derived(JSON.stringify([library.opened, ask]));
   let data = $state.raw<{ key: string; data: T }>();
@@ -91,7 +92,11 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A) => Pr
     void library.rev;
     const of = key;
     let gone = false;
-    bound(() => reader(ask)).then(
+    // What the page shows before its answer (`readShowing`), until the answer comes.
+    const shownPart = (part: T) => {
+      if (!gone) data = { key: of, data: part };
+    };
+    bound(() => reader(ask, shownPart)).then(
       (got) => {
         if (gone || !got) return;
         data = { key: of, data: got.value };

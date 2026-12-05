@@ -366,6 +366,7 @@ export const W = localized({
   noAlbums: "No albums yet",
   noPlaylists: "No playlists yet",
   noSongs: "No songs yet",
+  moreSongsComing: "More songs on the way",
   noFavoriteSongs: "No favorite songs yet. Tap the seal on a song and it will be here.",
   noFavoriteAlbums: "No favorite albums yet. Tap the seal on an album and it will be here.",
   loading: "Loading",

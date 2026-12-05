@@ -76,8 +76,8 @@ async function pickInMenu(label) {
 }
 
 /** Watches the page's calls to its workers, which all go through Worker.postMessage: each is kept in
- * `window.sent` (`{ call, args }`), and while `window.holding` names a source, a `read` naming it waits in
- * `window.held`. Returns what puts the calls back as they were. */
+ * `window.sent` (`{ call, args }`), and while `window.holding` names a source, a page's read naming it
+ * (`read`, a playlist's `read_showing`) waits in `window.held`. Returns what puts the calls back as they were. */
 async function watchCalls() {
   await page.evaluate(() => {
     const post = Worker.prototype.postMessage;
@@ -85,7 +85,7 @@ async function watchCalls() {
     Worker.prototype.postMessage = function (m, ...rest) {
       const send = () => post.call(this, m, ...rest);
       if (m?.call) window.sent.push({ call: m.call, args: m.args });
-      if (window.holding && m?.call === "read" && JSON.parse(m.args[0]).source === window.holding) window.held.push(send);
+      if (window.holding && (m?.call === "read" || m?.call === "read_showing") && JSON.parse(m.args[0]).source === window.holding) window.held.push(send);
       else send();
     };
   });
