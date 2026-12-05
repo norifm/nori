@@ -119,8 +119,9 @@ import dev.nori.music.app.vm.PlayerViewModel
 import dev.nori.music.app.vm.of
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.playback.Repeat
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -1622,7 +1623,7 @@ private fun SleeveCarousel(
     var offset by offsetBox
     // The one animation allowed to be running: a settle, or a record landing. A new gesture or a
     // button press takes it over.
-    var moving by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var moving by remember { mutableStateOf<Job?>(null) }
     // Bumped whenever a finger takes the record over. A landing that is cancelled half way still changes
     // the song, but it must not put the record back in the middle if a new drag is already moving it -
     // doing that wiped the new drag's first half, and the swipe that followed a swipe went nowhere.
@@ -1727,7 +1728,7 @@ private fun SleeveCarousel(
     val naturalNow by androidx.compose.runtime.rememberUpdatedState(natural)
     val nextIdNow by androidx.compose.runtime.rememberUpdatedState(songs.next)
     val previousIdNow by androidx.compose.runtime.rememberUpdatedState(songs.previous)
-    var naturalJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var naturalJob by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(natural) {
         if (natural.value == 0f) return@LaunchedEffect
         // The same lift, slide and settle as a press on the transport (see the buttons' `run` below).
@@ -1903,11 +1904,8 @@ private fun SleeveCarousel(
             changed = true
             // Same frame: the incoming record takes the middle, the sleeve goes back under it.
             arrive(0f)
-            // The new record settles back into the sleeve. The settle is let go of rather than waited
-            // for: the record is back in the sleeve as far as this change is concerned, so a press that
-            // comes in while it is still growing takes it over and lifts it again from wherever it has
-            // got to, instead of queueing behind the rest of an animation that is already finished with.
-            scope.launch { lift.animateTo(0f, spring(dampingRatio = 1f, stiffness = liftDown, visibilityThreshold = 0.001f)) }
+            // A new press or drag cancels the put-down with this move and lifts from the current size.
+            lift.animateTo(0f, spring(dampingRatio = 1f, stiffness = liftDown, visibilityThreshold = 0.001f))
         } finally {
             if (!changed) {
                 val caught = gesture != turn
@@ -1950,7 +1948,7 @@ private fun SleeveCarousel(
         // Whatever happened - a move that turned out to have nothing to move to, a landing cancelled
         // by a finger that then went nowhere - a record with nobody holding it and nothing to do
         // belongs centered and flat in its sleeve. Run as `moving` so any new drag or press cancels it.
-        moving?.join()
+        if (!awaitCurrentSleeveMove(moving) { moving }) return@LaunchedEffect
         if (!holding && (offset != 0f || lift.value != 0f)) {
             moving = scope.launch {
                 if (!live.value || AppMotion.reduce) {
@@ -2258,6 +2256,12 @@ internal class SleeveSlide {
 
     /** [go] is -1 for the next record, 1 for the one before. */
     fun ask(go: Int): Boolean = run?.invoke(go) ?: false
+}
+
+/** A canceled move can wake its cleanup before composition sees the move that took over. */
+internal suspend fun awaitCurrentSleeveMove(move: Job?, current: () -> Job?): Boolean {
+    move?.join()
+    return move === current()
 }
 
 /**
