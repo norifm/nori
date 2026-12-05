@@ -1,0 +1,171 @@
+{
+  lib,
+  stdenv,
+  rustPlatform,
+  fetchurl,
+  linkFarm,
+  pkg-config,
+  nasm,
+  wrapGAppsHook3,
+  desktop-file-utils,
+  alsa-lib,
+  dbus,
+  fontconfig,
+  freetype,
+  glib,
+  glib-networking,
+  gtk3,
+  libGL,
+  libpulseaudio,
+  libsoup_3,
+  libx11,
+  libxcb,
+  libxcursor,
+  libxi,
+  libxkbcommon,
+  libxrandr,
+  sqlite,
+  vulkan-loader,
+  wayland,
+  webkitgtk_4_1,
+  xdg-utils,
+  withSupport ? true,
+  supportUrl ? null,
+  stripeKey ? null,
+}:
+let
+  common = import ./common.nix { inherit lib; };
+  effectiveSupportUrl = if supportUrl != null then supportUrl else common.defaultSupportUrl;
+  effectiveStripeKey = if stripeKey != null then stripeKey else common.defaultStripeKey;
+
+  skiaEntry =
+    common.sources.skia.binaries.${stdenv.hostPlatform.system}
+      or (throw "nori-desktop has no prebuilt Skia archive configured for ${stdenv.hostPlatform.system}");
+
+  skiaTarball = fetchurl {
+    url = "https://github.com/rust-skia/skia-binaries/releases/download/${common.sources.skia.version}/skia-binaries-${skiaEntry.key}.tar.gz";
+    inherit (skiaEntry) hash;
+  };
+
+  # Naming the link with skia-bindings' expected key fails fast if a future
+  # skia-safe upgrade or feature change alters the key.
+  skiaBinariesDir = linkFarm "nori-skia-binaries" [
+    {
+      name = "skia-binaries-${skiaEntry.key}.tar.gz";
+      path = skiaTarball;
+    }
+  ];
+
+  runtimeLibs = [
+    alsa-lib
+    fontconfig
+    freetype
+    libGL
+    libpulseaudio
+    libx11
+    libxcb
+    libxcursor
+    libxi
+    libxkbcommon
+    libxrandr
+    vulkan-loader
+    wayland
+  ];
+in
+rustPlatform.buildRustPackage {
+  pname = "nori-desktop";
+  inherit (common) version src cargoLock;
+
+  cargoBuildFlags = [
+    "--package"
+    "nori-desktop"
+  ];
+
+  nativeBuildInputs = [
+    pkg-config
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isx86_64 [
+    nasm
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isLinux [
+    wrapGAppsHook3
+  ];
+
+  buildInputs = [
+    sqlite
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isLinux [
+    alsa-lib
+    dbus
+    fontconfig
+    freetype
+    glib
+    glib-networking
+    gtk3
+    libGL
+    libsoup_3
+    libx11
+    libxcb
+    libxcursor
+    libxi
+    libxkbcommon
+    libxrandr
+    vulkan-loader
+    wayland
+    webkitgtk_4_1
+  ];
+
+  env = {
+    RUSTC_WRAPPER = "";
+    CARGO_INCREMENTAL = "0";
+    SKIA_BINARIES_URL = "file://${skiaBinariesDir}/skia-binaries-{key}.tar.gz";
+  }
+  // lib.optionalAttrs withSupport {
+    NORI_SUPPORT_URL = effectiveSupportUrl;
+    NORI_STRIPE_KEY = effectiveStripeKey;
+  };
+
+  # Workspace tests build crates/plugins/fixture for wasm32-wasip2.
+  doCheck = false;
+
+  postInstall = ''
+    install -Dm644 LICENSE "$out/share/licenses/nori-desktop/LICENSE"
+  ''
+  + lib.optionalString stdenv.hostPlatform.isLinux ''
+    install -Dm644 packaging/linux/com.norifm.nori.desktop \
+      "$out/share/applications/com.norifm.nori.desktop"
+    install -Dm644 packaging/linux/com.norifm.nori.metainfo.xml \
+      "$out/share/metainfo/com.norifm.nori.metainfo.xml"
+    install -Dm644 packaging/linux/com.norifm.nori.png \
+      "$out/share/icons/hicolor/512x512/apps/com.norifm.nori.png"
+  '';
+
+  preFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
+    gappsWrapperArgs+=(
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs}
+      --prefix PATH : ${lib.makeBinPath [ xdg-utils ]}
+    )
+  '';
+
+  doInstallCheck = true;
+  nativeInstallCheckInputs = lib.optionals stdenv.hostPlatform.isLinux [
+    desktop-file-utils
+  ];
+  installCheckPhase = ''
+    runHook preInstallCheck
+    output="$("$out/bin/nori-desktop" --help 2>&1 || true)"
+    grep -q "usage: nori-desktop" <<< "$output"
+  ''
+  + lib.optionalString stdenv.hostPlatform.isLinux ''
+    desktop-file-validate "$out/share/applications/com.norifm.nori.desktop"
+  ''
+  + ''
+    runHook postInstallCheck
+  '';
+
+  meta = common.meta // {
+    description = "Desktop music player for Navidrome, Subsonic, YouTube Music, SoundCloud and local files";
+    platforms = builtins.attrNames common.sources.skia.binaries;
+    mainProgram = "nori-desktop";
+  };
+}

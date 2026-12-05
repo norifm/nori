@@ -1,0 +1,23 @@
+name: Nix
+# Builds the flake's packages when the flake or its packaging changes.
+on:
+  push:
+    paths:
+      - flake.nix
+      - flake.lock
+      - packaging/nix/**
+      - .github/workflows/nix.yml
+  workflow_dispatch:
+concurrency:
+  group: nix-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  flake-check:
+    timeout-minutes: 120
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      - run: nix flake check -L

@@ -496,6 +496,36 @@ flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo build/flatpa
 For Flathub domain verification of `com.norifm.nori`, publish the Flathub verification token on
 `norifm.com` via DNS TXT (`_flathub.norifm.com`) or `https://norifm.com/.well-known/org.flathub.VerifiedApps.txt`.
 
+### Nix flake
+
+The repository exposes a Nix flake at `flake.nix` backed by derivations in `packaging/nix/`:
+
+- `packages.<system>.nori-desktop` (also `nori` and `default`): builds `nori-desktop` from source, installs the
+  shared Linux desktop metadata from `packaging/linux/`, and wraps it with `wrapGAppsHook3` (WebKitGTK TLS via
+  `glib-networking`), GPU/windowing libraries, `libpulseaudio`, and `xdg-utils`.
+- `packages.<system>.nori-cli`: builds `nori-cli` from source; supports `.override { withSignInWindow = false; }`
+  for headless installs without WebKitGTK/GTK, and `.override { withNeuralBeats = true; }` for the beat model.
+- `overlays.default`: adds `nori-desktop`, `nori-cli`, and `nori` to `pkgs`.
+- `devShells.<system>.default`: provides the Rust toolchain and Linux desktop libraries for local builds.
+
+```sh
+nix run github:norifm/nori                       # run the desktop app
+nix run github:norifm/nori#nori-cli              # run the terminal app
+nix build .#nori-desktop .#nori-cli              # build both packages locally
+nix develop                                      # enter the development shell
+nix flake check                                  # build and run install checks
+```
+
+Both packages read the workspace version directly from `Cargo.toml` and crates.io dependencies from `Cargo.lock`.
+`packaging/nix/sources.json` pins the two inputs Nix cannot infer from `Cargo.lock` alone: the NAR hash of git
+dependencies in `Cargo.lock` (`uniffi-rs`) and the prebuilt `rust-skia/skia-binaries` tarballs supplied through
+`SKIA_BINARIES_URL`.
+
+```sh
+python3 tools/nix.py --check                     # verify sources.json matches Cargo.lock and Flatpak pins
+python3 tools/nix.py --update                    # refresh hashes after bumping uniffi-rs or skia-safe
+```
+
 ## CI workflows
 
 The workflows are in `.github/workflows/`:
@@ -508,6 +538,7 @@ The workflows are in `.github/workflows/`:
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Pushes to master that touch `web/` | The `ghcr.io/norifm/nori-web` image |
+| Nix (`nix.yml`) | Pushes that touch `flake.nix`, `flake.lock` or `packaging/nix/` | `nix flake check`: builds both flake packages |
 | Caches (`caches.yml`) | After the others, and daily | Deletes caches no job restores |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 

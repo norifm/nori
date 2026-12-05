@@ -17,3 +17,6 @@ __pycache__/
 /bazel-*
 /tools/bgtest/.phone-state.json
 crates/core/tests/golden/*.new
+# nix build
+/result
+/result-*

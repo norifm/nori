@@ -227,6 +227,7 @@ if [ "$GUIDED" = 1 ]; then
       tools/changelog.py --notes "$new" >/dev/null || die "CHANGELOG.md lost its [$new] section"
     fi
     python3 tools/flatpak.py --sync-metainfo --generate-sources
+    python3 tools/nix.py --check || die "packaging/nix/sources.json is out of sync; run python3 tools/nix.py --update"
   fi
   read -erp "publish $new as a (d)raft, (l)ive, or (s)top? [d/l/s] " a
   case "$a" in
