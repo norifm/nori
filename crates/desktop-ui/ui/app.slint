@@ -11912,7 +11912,11 @@ export component AppWindow inherits Window {
                                                 font-weight: 500;
                                                 wrap: word-wrap;
                                             }
+                                            // What the list holds fades in when the page's answer brings it.
                                             if root.page-caption != "": Text {
+                                                opacity: 0;
+                                                init => { self.opacity = 1; }
+                                                animate opacity { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
                                                 text: root.page-caption;
                                                 color: Theme.dim;
                                                 font-size: 13px;

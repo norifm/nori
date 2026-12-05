@@ -531,7 +531,7 @@ fn page(client: &Client, p: Page) -> Value {
                 "pinned": pinned.iter().map(|p| playlist(client, p)).collect::<Value>(),
             })
         }
-        Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds }),
+        Page::PlaylistPage { v } => json!({ "playlist": playlist(client, &v.playlist), "songs": songs(core, &v.songs), "seconds": v.seconds, "total": v.total }),
         Page::StarredPage { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs) }),
         Page::Genres { v } => json!({ "genres": v }),
         Page::Found { v } => json!({ "artists": artists(core, &v.artists), "albums": albums(core, &v.albums), "songs": songs(core, &v.songs), "few": few(&v.songs) }),

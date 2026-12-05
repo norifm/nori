@@ -15,7 +15,7 @@
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
-  import { still } from "./motion";
+  import { motion, still } from "./motion";
 
   let {
     cover,
@@ -51,7 +51,7 @@
   <div class="text">
     <h1 {...item}>{title}</h1>
     {#if by}<div class="by">{@render by()}</div>{/if}
-    {#if label && !ui.wide}<div class="label">{label}</div>{/if}
+    {#if label && !ui.wide}<div class="label">{@render held()}</div>{/if}
     <div class="hero-actions">
       <button class="pill" disabled={!playable} onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
       <button class="pill quiet shuffle" disabled={!playable} aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
@@ -61,7 +61,9 @@
   </div>
 </div>
 <!-- On a wide window what the list holds stands on a line of its own over it, as the desktop's. -->
-{#if ui.wide}<div class="info clip">{label}</div>{/if}
+{#if ui.wide}<div class="info clip">{@render held()}</div>{/if}
+<!-- What the list holds fades in when the page's answer brings it, and from one count to the next. -->
+{#snippet held()}{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label}</span>{/key}{/snippet}
 
 <style>
   /* Across the top of the page that scrolls (main), behind its head: drawn small and stretched, as it is

@@ -485,7 +485,8 @@ pub struct PlaylistDetail {
     /// More of its songs are on their way: the source showed its first pages before the whole. A queue
     /// started from it takes the rest when they come.
     pub filling: bool,
-    /// How many songs it has: those shown, or while it fills, as many as its source says where that is more.
+    /// How many songs it has: those shown, or as many as its source says where that is more (still on
+    /// their way while it fills; YouTube counts songs it no longer plays), so the count holds as it fills.
     pub total: u32,
 }
 
@@ -493,7 +494,7 @@ impl PlaylistDetail {
     pub fn new(playlist: Playlist, songs: Vec<Song>) -> Self {
         let seconds = total_seconds(&songs);
         let queue = PageQueue::of(OriginKind::Playlist, &playlist.id, playlist.source.clone());
-        let total = songs.len() as u32;
+        let total = playlist.song_count.max(songs.len() as u32);
         PlaylistDetail { playlist, songs, seconds, queue, filling: false, total }
     }
 }
@@ -546,6 +547,14 @@ mod tests {
 
     fn song(disc: u32) -> Song {
         Song { disc_number: disc, ..Default::default() }
+    }
+
+    /// A playlist counts what its source says when that is more than it lists (YouTube's songs it no
+    /// longer plays), so the count it showed while filling holds once the whole has come.
+    #[test]
+    fn a_playlist_counts_what_its_source_says_where_that_is_more() {
+        let count = |said: u32, listed: usize| PlaylistDetail::new(Playlist { song_count: said, ..Default::default() }, vec![song(1); listed]).total;
+        assert_eq!((count(248, 244), count(0, 3), count(2, 3)), (248, 3, 3));
     }
 
     /// An artist's releases count their songs only when every one says how many it holds: a service's

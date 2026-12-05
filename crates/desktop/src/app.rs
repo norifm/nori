@@ -2795,7 +2795,7 @@ impl App {
                 let caption = match (d.songs.is_empty(), d.filling) {
                     (true, _) => String::new(),
                     (false, true) => words::songs(d.total as usize),
-                    (false, false) => words::songs_caption(d.songs.len(), d.seconds),
+                    (false, false) => words::songs_caption(d.total as usize, d.seconds),
                 };
                 ui.set_page_caption(caption.into());
                 self.set_page_art(d.playlist.cover_art.clone());

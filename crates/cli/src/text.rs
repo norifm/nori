@@ -1107,7 +1107,7 @@ pub fn artist_caption(d: &nori_core::ArtistDetail) -> String {
 pub fn playlist_caption(d: &PlaylistDetail) -> String {
     match d.filling {
         true => tr("{caption} · more on the way").replace("{caption}", &count(d.total as u64, "song", "songs")),
-        false => songs_caption(d.songs.len() as u32, d.seconds),
+        false => songs_caption(d.total, d.seconds),
     }
 }
 

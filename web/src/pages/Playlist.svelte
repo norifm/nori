@@ -26,7 +26,7 @@
     "playlist",
     () => ({ kind: "playlist", id, source, mixed }),
     async (asked) => {
-      const d = await read<{ playlist: Playlist; songs: Song[]; seconds: number }>(asked);
+      const d = await read<{ playlist: Playlist; songs: Song[]; seconds: number; total: number }>(asked);
       return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length)) as string[] };
     },
   );
@@ -113,7 +113,7 @@
       title={pl.name}
       fallback="playlist"
       item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
-      label={data ? (songs.length ? W.listCaption(songs.length, data.seconds) : "") : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
+      label={data ? (songs.length ? W.listCaption(data.total, data.seconds) : "") : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
       playable={!!data && songs.length > 0}
       onplay={(s) => void player.play(songs, 0, s, "Playlist", id)}
     >

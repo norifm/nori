@@ -431,10 +431,13 @@ internal fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?
     val look = LocalLook.current
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = edge, end = actionsEnd), verticalAlignment = Alignment.CenterVertically) {
-            LookText(
-                label, { look.color(CoverLook.ON_VARIANT) }, Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            // What the list holds fades in when the page's answer brings it, and from one count to the next.
+            androidx.compose.animation.Crossfade(label, Modifier.weight(1f), if (AppMotion.reduce) androidx.compose.animation.core.snap() else AppMotion.fadeIn(), label = "list head") { words ->
+                LookText(
+                    words, { look.color(CoverLook.ON_VARIANT) }, Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
             actions?.invoke(this)
         }
         Box(Modifier.padding(end = hairlineEnd)) { Hairline(startIndent = edge, endIndent = 0.dp) }
