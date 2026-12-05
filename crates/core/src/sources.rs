@@ -18,8 +18,9 @@ use crate::settings::SavedServer;
 use crate::transport::Transport;
 use crate::{Core, Genre, Starred};
 
-/// The artists a source is asked for to find one of the same name.
-const ARTISTS_ASKED: i32 = 5;
+/// The artists a source is asked for to find those of the same name: YouTube Music lists a channel
+/// named as the query after a dozen others.
+const ARTISTS_ASKED: i32 = 25;
 
 /// A list of albums read across the sources a page at a time, as far as it was read.
 pub(crate) struct AlbumList {
@@ -579,8 +580,9 @@ impl Client {
     }
 
     /// The page of artist `id` of `source` as one artist across the profile's sources: its source's page
-    /// as it comes, then, once the others answered, one page with the albums and songs of the same artist
-    /// ([`OneItem::same`]) in every source, an item two of them have showing once.
+    /// as it comes, then, once the others answered, one page with the albums and songs of every artist of
+    /// the same name ([`OneItem::same`]) in every source, its own included, as merged search shows them
+    /// as one; an item two of them have shows once.
     pub async fn read_each_artist(self: Arc<Self>, source: Option<String>, id: String, mut each: impl FnMut(Page)) -> NetResult<()> {
         let mut opened = None;
         self.clone().read_each_in(source.clone(), Read::ArtistById { id }, |p| {
@@ -591,22 +593,27 @@ impl Client {
         })
         .await?;
         let Some(opened) = opened else { return Ok(()) };
-        let sources = std::iter::once((None, self.clone())).chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
+        let others = self.core.others();
+        if others.is_empty() {
+            return Ok(());
+        }
+        let sources = std::iter::once((None, self.clone())).chain(others.into_iter().map(|(id, c)| (Some(id), c)));
         let mut parts = Vec::new();
         for (at, c) in sources {
-            if at == source {
+            let opened_here = at == source;
+            if opened_here {
                 parts.push(Sourced { kind: c.core.holds(), items: opened.clone() });
-                continue;
             }
             let Ok(Page::Found { v }) = c.read_now_own(Read::Search { query: opened.artist.name.clone(), songs: 0, albums: 0, artists: ARTISTS_ASKED }).await else { continue };
-            let Some(same) = v.artists.into_iter().find(|a| a.same(&opened.artist)) else { continue };
-            if !self.still_in(at.as_deref()) {
-                continue;
-            }
-            if let Ok(Some(Page::ArtistPage { v })) = c.cached_or_fetched(Read::ArtistById { id: same.id }).await.map(|p| p.map(|p| stamped_in(p, at.as_deref()))) {
-                // A member that left meanwhile shows nothing.
-                if self.still_in(at.as_deref()) {
-                    parts.push(Sourced { kind: c.core.holds(), items: v });
+            for same in v.artists.into_iter().filter(|a| a.same(&opened.artist) && !(opened_here && a.id == opened.artist.id)) {
+                if !self.still_in(at.as_deref()) {
+                    break;
+                }
+                if let Ok(Some(Page::ArtistPage { v })) = c.cached_or_fetched(Read::ArtistById { id: same.id }).await.map(|p| p.map(|p| stamped_in(p, at.as_deref()))) {
+                    // A member that left meanwhile shows nothing.
+                    if self.still_in(at.as_deref()) {
+                        parts.push(Sourced { kind: c.core.holds(), items: v });
+                    }
                 }
             }
         }
@@ -1021,22 +1028,32 @@ pub(crate) mod tests {
         assert_eq!(c.core.download_cover_urls(vec![album.cover_art.unwrap()]), [at(544), at(1200)]);
     }
 
-    /// An artist's page shows the same artist of every source as one: the albums of both, an album both
-    /// have once, the library's.
+    /// An artist's page shows every artist of its name in every source as one, its own source's others
+    /// too (a service's artist and channel): the albums of all, an album two have once, the library's.
     #[test]
     fn an_artist_is_one_across_sources() {
         let (c, wire) = merged();
-        wire.answer(r#"{"subsonic-response":{"status":"ok","artist":{"id":"ar1","name":"Fay","album":[{"id":"a1","name":"Fakes","artist":"Fay"},{"id":"a2","name":"Mine","artist":"Fay"}]}}}"#);
-        let mut pages = Vec::new();
-        block(c.clone().read_each_artist(None, "ar1".into(), |p| {
-            if let Page::ArtistPage { v } = p {
-                pages.push(v.albums.iter().map(|a| (a.id.clone(), a.source.clone())).collect::<Vec<_>>());
-            }
-        }))
-        .unwrap();
+        let artist = r#"{"subsonic-response":{"status":"ok","artist":{"id":"ar1","name":"Fay","album":[{"id":"a1","name":"Fakes","artist":"Fay"},{"id":"a2","name":"Mine","artist":"Fay"}]}}}"#;
+        let found = r#"{"subsonic-response":{"status":"ok","searchResult3":{"artist":[{"id":"ar1","name":"Fay"}]}}}"#;
         let (own, yt) = (|id: &str| (id.to_string(), None), |id: &str| (id.to_string(), Some("yt".to_string())));
-        assert_eq!(pages.first().unwrap(), &[own("a1"), own("a2")], "its own source's page first");
-        assert_eq!(pages.last().unwrap(), &[own("a1"), own("a2"), yt("f-b")], "then every source's, Fakes once");
+        let pages = |source: Option<&str>, id: &str| {
+            let mut pages = Vec::new();
+            block(c.clone().read_each_artist(source.map(str::to_string), id.into(), |p| {
+                if let Page::ArtistPage { v } = p {
+                    pages.push(v.albums.iter().map(|a| (a.id.clone(), a.source.clone())).collect::<Vec<_>>());
+                }
+            }))
+            .unwrap();
+            pages
+        };
+        wire.answer(artist);
+        let shown = pages(None, "ar1");
+        assert_eq!(shown.first().unwrap(), &[own("a1"), own("a2")], "its own source's page first");
+        assert_eq!(shown.last().unwrap(), &[own("a1"), own("a2"), yt("f-b"), yt("f-ch-al")], "then every source's, Fakes once");
+        wire.answer(found);
+        wire.answer(artist);
+        let shown = pages(Some("yt"), "f-ar");
+        assert_eq!(shown.last().unwrap(), &[own("a1"), own("a2"), yt("f-b"), yt("f-ch-al")], "the channel of its own source joined");
     }
 
     /// Songs go to nori's own playlists in a profile of several sources, and to their one source's own

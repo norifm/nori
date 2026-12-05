@@ -99,13 +99,19 @@ impl Provider for Fake {
             }
             Read::Search { query, .. } => {
                 let songs = album().songs.into_iter().filter(|s| s.title.to_lowercase().contains(&query)).collect();
-                let artists = ["Fay"].into_iter().filter(|n| n.to_lowercase().contains(&query.to_lowercase())).map(|n| crate::Artist { id: "f-ar".into(), name: n.into(), ..Default::default() }).collect();
+                // Fay twice, as YouTube Music lists an artist and the channel of the same name.
+                let artists = [("f-ar", "Fay"), ("f-ch", "FAY")].into_iter().filter(|(_, n)| n.to_lowercase().contains(&query.to_lowercase())).map(|(id, n)| crate::Artist { id: id.into(), name: n.into(), ..Default::default() }).collect();
                 Some(Page::Found { v: SearchResult { songs, artists, ..Default::default() } })
             }
             // Its artist: Fay, with its two albums.
             Read::ArtistById { id } if id == "f-ar" => {
                 let album = |id: &str, name: &str| crate::Album { id: id.into(), name: name.into(), artist: "Fay".into(), ..Default::default() };
                 Some(Page::ArtistPage { v: crate::ArtistDetail::new(crate::Artist { id, name: "Fay".into(), ..Default::default() }, vec![album("f-b", "Bravo"), album("f-al", "Fakes")], album_songs()) })
+            }
+            // Fay's channel, with an album of its own.
+            Read::ArtistById { id } if id == "f-ch" => {
+                let album = crate::Album { id: "f-ch-al".into(), name: "Covers".into(), artist: "FAY".into(), ..Default::default() };
+                Some(Page::ArtistPage { v: crate::ArtistDetail::new(crate::Artist { id, name: "FAY".into(), ..Default::default() }, vec![album], Vec::new()) })
             }
             Read::AlbumById { id } if id == "f-al" => {
                 *self.albums_read.lock() += 1;
