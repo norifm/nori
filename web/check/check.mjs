@@ -150,7 +150,7 @@ async function switchTo(to) {
 
 /** Picks `label` in the menu of profile `id`'s row; the menu's words. */
 async function profileMenu(id, label) {
-  await page.click(`${profileRow(id)} .glyph`);
+  await page.click(`${profileRow(id)} .glyph:not(.fold)`);
   await page.waitForSelector(".popover .popover-item, dialog.menu .menu-item");
   const items = await page.$$(".popover .popover-item, dialog.menu .menu-item");
   const words = await Promise.all(items.map((b) => b.evaluate((x) => x.textContent.trim())));
