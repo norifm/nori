@@ -1687,6 +1687,11 @@ pub fn title(t: &str) -> &str {
     if t.trim().is_empty() { tr("Untitled") } else { t }
 }
 
+/// A song's album as the player names it: "Single" for one that has none but a release to open.
+pub fn album<'a>(name: &'a str, id: Option<&str>) -> &'a str {
+    if name.is_empty() && id.is_some() { tr("Single") } else { name }
+}
+
 /// What a profile is called: its name or address, else its provider's name.
 pub fn profile_label(p: &nori_core::settings::SavedServer, kinds: &nori_core::providers::Kinds) -> String {
     Some(nori_core::settings::label(&p.name, &p.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| provider_of(kinds, &p.kind).name)

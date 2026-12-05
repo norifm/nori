@@ -87,7 +87,7 @@
         {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} played />{/if}
       </div>
       <div class="line clip">
-        {#if s.artistId}<a href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.album}<span class="album">&nbsp;— {#if s.albumId}<a href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album}</a>{:else}{s.album}{/if}</span>{/if}
+        {#if s.artistId}<a href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.album || s.albumId}<span class="album">&nbsp;— {#if s.albumId}<a href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else}{s.album}{/if}</span>{/if}
       </div>
       {#if n?.device}
         <button class="there" onclick={() => (ui.pane = "devices")}><Icon name={kindGlyph[n.deviceKind ?? ""] ?? "computer"} />{W.playingOn(n.device)}</button>

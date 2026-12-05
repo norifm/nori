@@ -389,6 +389,8 @@ enum Say {
     /// The search's first chip: every kind.
     static var searchAll: String { L("All") }
     static var nothingPlaying: String { L("Nothing playing") }
+    /// A song's album as the player names it: Single for one that has none but a release to open.
+    static func album(_ name: String, id: String) -> String { name.isEmpty && !id.isEmpty ? L("Single") : name }
     static var lookingForLyrics: String { L("Looking for lyrics…") }
     static var noLyrics: String { L("No lyrics for this song") }
     static var lyricsFailed: String { L("Could not look up lyrics") }

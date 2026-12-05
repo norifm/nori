@@ -1043,6 +1043,11 @@ pub fn songs_caption(count: u32, seconds: u64) -> String {
     format!("{} · {}", self::count(count as u64, "song", "songs"), numbers::clock(seconds as i64, false))
 }
 
+/// A song's album as the player names it: "Single" for one that has none but a release to open.
+pub fn album<'a>(name: &'a str, id: Option<&str>) -> &'a str {
+    if name.is_empty() && id.is_some() { tr("Single") } else { name }
+}
+
 /// A record's format from one of its songs: "FLAC 24/96.0", "MP3 320 kbps".
 pub fn quality(s: &Song) -> Option<String> {
     numbers::quality(&s.suffix, s.bit_depth, s.sampling_rate, s.bit_rate)

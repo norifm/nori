@@ -77,6 +77,10 @@ final class PlayerCard: UIViewController {
         }
         seal.addTarget(self, action: #selector(sealTapped), for: .touchUpInside)
         more.addTarget(self, action: #selector(moreTapped), for: .touchUpInside)
+        // The artist and album lines keep their height when empty, so the seek bar and the transport stay put.
+        for l in [artist, album] {
+            l.heightAnchor.constraint(greaterThanOrEqualToConstant: ceil(l.font.lineHeight)).isActive = true
+        }
         let names = UIStackView(arrangedSubviews: [songTitle, artist, album])
         names.axis = .vertical
         names.spacing = 1
@@ -262,8 +266,7 @@ final class PlayerCard: UIViewController {
         }
         songTitle.text = song.title
         artist.text = song.subtitle
-        album.text = song.album
-        album.isHidden = song.album.isEmpty
+        album.text = Say.album(song.album, id: song.albumId)
         paintSeal()
         if panel == .lyrics && lyricsSong != song.key { show(.lyrics) }
         if paintedCover != song.cover {

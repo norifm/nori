@@ -996,6 +996,19 @@ fn queue_clear_needs_songs_after() {
     assert_eq!(a.cmds.len(), sent, "nothing after the song playing");
 }
 
+/// A song without an album's name is called a single when it has a release to open, else nothing.
+#[test]
+fn full_player_names_a_single() {
+    let cases = [(Some("al-1"), "Artist · Single"), (None, "Artist")];
+    for (album_id, line) in cases {
+        let mut a = app();
+        a.heard(Some(Song { album: String::new(), album_id: album_id.map(Into::into), ..song("s1", "First", 200) }));
+        key(&mut a, KeyCode::Char('P'));
+        let s = draw(&mut a, 170, 40);
+        assert!(s.contains(line) && (album_id.is_some() || !s.contains("Single")), "{album_id:?}:\n{s}");
+    }
+}
+
 #[test]
 fn full_player_shows_the_song_and_the_mix() {
     let mut a = app();

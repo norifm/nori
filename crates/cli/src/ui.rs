@@ -2091,7 +2091,7 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
         app.hits.push((Rect { x: r.x - 1, width: 3, ..r }, Hit::Button(Button::StarSong)));
     }
     y += 1;
-    let by = [song.artist.as_str(), song.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    let by = [song.artist.as_str(), crate::text::album(&song.album, song.album_id.as_deref())].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     text(f, row(y), &by, Style::default().fg(t.ink));
     y += 1;
     if let Some(q) = crate::text::quality(&song) {

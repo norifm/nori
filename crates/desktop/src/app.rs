@@ -7377,7 +7377,7 @@ impl App {
         ui.set_has_song(self.song.is_some());
         ui.set_now_title(words::title(&song.title).into());
         ui.set_now_artist(song.artist.as_str().into());
-        ui.set_now_album(song.album.as_str().into());
+        ui.set_now_album(words::album(&song.album, song.album_id.as_deref()).into());
         ui.set_now_artist_id(song.artist_id.clone().unwrap_or_default().into());
         ui.set_now_album_id(song.album_id.clone().unwrap_or_default().into());
         ui.set_now_source(card_source(&song.source));

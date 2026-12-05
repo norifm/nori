@@ -162,6 +162,8 @@ export const W = localized({
   sharedPlaylists: "Shared playlists",
   favorite: "Favorite",
   autoMix: "AutoMix",
+  /** A song's album as the player names it, when it has none but a release to open. */
+  single: "Single",
   empty: "Nothing here yet",
   forYou: "For you",
   /** The mixes on "For you", by the core's `MixName`. */

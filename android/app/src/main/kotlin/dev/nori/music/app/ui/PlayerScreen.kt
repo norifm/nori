@@ -680,6 +680,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                                 //
                                 // Apple holds these lines back from the title rather than colouring them: a
                                 // saturated accent here is the one thing that made the screen read as Material.
+                                // Each keeps its line when empty, so the seek bar and the transport stay put.
                                 LookText(
                                     m.artist, { live.color(CoverLook.ON_60) },
                                     Modifier.clickable(enabled = m.artistId != null) {
@@ -688,16 +689,14 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
-                                m.album.takeIf { it.isNotEmpty() }?.let { album ->
-                                    LookText(
-                                        album, { live.color(CoverLook.ON_45) },
-                                        Modifier.clickable(enabled = m.albumId != null) {
-                                            m.albumId?.let { nav.album(it, source = m.source) }
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                LookText(
+                                    m.album, { live.color(CoverLook.ON_45) },
+                                    Modifier.clickable(enabled = m.albumId != null) {
+                                        m.albumId?.let { nav.album(it, source = m.source) }
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -860,7 +859,7 @@ private data class PlayerTitleMeta(
 )
 
 private fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?, radio: String?) = song?.let {
-    PlayerTitleMeta(it.id, say.title(it.title), it.artist, it.album.orEmpty(), it.artistId, it.albumId, it.source)
+    PlayerTitleMeta(it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId), it.artistId, it.albumId, it.source)
 } ?: PlayerTitleMeta(null, say.playerIdle(radio), "", "", null, null, null)
 
 /**
