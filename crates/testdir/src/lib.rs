@@ -1,4 +1,4 @@
-//! `TempDir`: a unique test directory under the system temp directory, removed on drop (also on panic).
+//! `TempDir`: a unique test directory under the temp directory, removed on drop (also on panic).
 //! `STUCK`: how long a test waits for what must happen.
 
 use std::ops::Deref;
@@ -21,14 +21,27 @@ impl TempDir {
         // Global: a per-process counter keeps names unique across threads.
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("nori-{prefix}-{}-{n}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("a test directory at {}: {e}", dir.display()));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = base().join(format!("nori-{prefix}-{}-{n}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|e| panic!("a test directory at {}: {e}", dir.display()));
         TempDir(dir)
     }
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+}
+
+/// Where test directories go: the system's temp directory, but `/tmp` on macOS, whose per-user one is long
+/// enough that a Unix socket a test makes in it runs past the 104 bytes macOS allows a socket's path.
+fn base() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
     }
 }
 
