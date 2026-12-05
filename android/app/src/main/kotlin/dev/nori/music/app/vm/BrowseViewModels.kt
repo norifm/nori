@@ -247,10 +247,14 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
             // source is a library (the core's `library_home`).
             val library = withContext(Dispatchers.IO) { nori.client.libraryHome() }
             val keptFeed = kept?.feed.orEmpty()
-            val feed = refreshes.flatMapLatest { flow { nori.library.homeFeedRefreshed()?.let { emit(it) } }.catch { failed(it) } }.onStart { emit(keptFeed) }
+            // The feed with whether the sources answered: kept with something in it, or asked since (none changed:
+            // what they keep; failed: what was kept).
+            val feed = refreshes.flatMapLatest {
+                flow { emit((nori.library.homeFeedRefreshed() ?: nori.library.homeFeedKept().orEmpty()) to true) }.catch { failed(it); emit(keptFeed to true) }
+            }.onStart { emit(keptFeed to keptFeed.isNotEmpty()) }
             if (!library) {
-                kept?.let { emit(HomeUi(feed = keptFeed, places = it.places)) }
-                return@flow emitAll(feed.map { f -> HomeUi(feed = f, places = withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(emptyList(), f) }) })
+                kept?.let { emit(HomeUi(feed = keptFeed, places = it.places, reading = keptFeed.isEmpty())) }
+                return@flow emitAll(feed.map { (f, answered) -> HomeUi(feed = f, places = withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(emptyList(), f) }, reading = f.isEmpty() && !answered) })
             }
             val keptShelves = shown.zip(shelves).mapIndexed { i, (r, shelf) -> shelfOf(r, shelf, kept?.shelves?.getOrNull(i)) }
             val keptPinned = kept?.shelves?.getOrNull(shelves.indexOf(HomeShelf.Pinned))?.let { (it as? dev.nori.music.ffi.ShelfItems.Playlists)?.v }.orEmpty()
@@ -264,12 +268,13 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
             val known = keptShelves.mapIndexed { i, k -> !k.isEmpty || shelves[i] == HomeShelf.Pinned }
             val live = combine(shown.zip(shelves).mapIndexed { i, (r, shelf) -> source(r, shelf, keptShelves[i]).withIndex().map { (n, s) -> s to (n > 0 || known[i]) } }) { it.toList() }
                 .onStart { emit(keptShelves.zip(known)) }
-            emitAll(combine(live, pinned, feed) { s, p, f -> Triple(s, p, f) }.map { (s, p, f) ->
+            emitAll(combine(live, pinned, feed) { s, p, f -> Triple(s, p, f) }.map { (s, p, fed) ->
+                val (f, answered) = fed
                 val rows = s.map { it.first }
                 HomeUi(
                     rows, p, f,
                     withContext(Dispatchers.Default) { dev.nori.music.ffi.homePlaces(rows.map { itemsOf(it, p) }, f) },
-                    reading = s.all { it.first.isEmpty } && f.isEmpty() && !s.all { it.second },
+                    reading = s.all { it.first.isEmpty } && f.isEmpty() && (!answered || !s.all { it.second }),
                     shapes = shapes,
                 )
             })

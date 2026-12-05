@@ -327,11 +327,19 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         Ok(kept) => kept,
         Err(e) => return each(Err(e)),
     };
-    if mixes {
-        each(Ok(HomePart::Mixes(kept.mixes.clone())));
-    }
     let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone() };
-    each(Ok(HomePart::Shelves(home.clone())));
+    // With nothing kept below "For you", the page waits for the sources' Homes: until then it is still
+    // reading, its placeholders standing in.
+    let waits = kept.feed.is_none() && kept.shelves.iter().all(Option::is_none);
+    let opened = |home: &HomeShelves| {
+        if mixes {
+            each(Ok(HomePart::Mixes(kept.mixes.clone())));
+        }
+        each(Ok(HomePart::Shelves(home.clone())));
+    };
+    if !waits {
+        opened(&home);
+    }
     let mut any = mixes || kept.feed.is_some() || kept.shelves.iter().any(Option::is_some);
     let mut answered = |r: Result<(), NetError>| match r {
         Ok(()) => {
@@ -348,9 +356,14 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         if let Some(v) = fresh {
             home.places = home_woven(&home.rows, &v);
             home.feed = v;
-            each(Ok(HomePart::Shelves(home.clone())));
+            if !waits {
+                each(Ok(HomePart::Shelves(home.clone())));
+            }
         }
     });
+    if waits {
+        opened(&home);
+    }
     let shelves = home_shelves(if client.library_home() { rows } else { Vec::new() });
     // A feed that failed ends Home only when no shelf of the library follows: a group's other members
     // still have theirs, and say so if they fail too.
