@@ -6,9 +6,9 @@
 //! on Android, where another app's socket is out of reach. Blocking, on the plugin's own thread; each wait
 //! is bounded, and a plugin's pipes close at once when it stops ([`Open::close`]).
 //!
-//! What a pipe may reach is read at every connect, read and write from the record of the package in the
-//! plugin's folder (`package::Record`), the one place a grant is kept: it holds only for the code of that
-//! very package, and only while the plugin runs and hasn't stopped since its worker was made.
+//! What a pipe may reach is read at every connect from the record of the package in the plugin's folder
+//! (`package::Record`), the one place a grant is kept: it holds only for the code of that very package,
+//! and only while the plugin runs and hasn't stopped since its worker was made.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -119,24 +119,6 @@ impl Open {
         }
     }
 
-    /// The pipe of `key` closes, unless a stop is closing it already; it stays counted until let go.
-    fn end(&self, key: u64) {
-        let mut held = self.held();
-        let Some(p) = held.open.iter_mut().find(|p| p.key == key) else { return };
-        let Place::Open(closer) = std::mem::replace(&mut p.place, Place::Ending) else {
-            if !matches!(p.place, Place::Ending) {
-                p.place = Place::Closed;
-            }
-            return;
-        };
-        drop(held);
-        closer.close();
-        if let Some(p) = self.held().open.iter_mut().find(|p| p.key == key) {
-            p.place = Place::Closed;
-        }
-        self.settled.notify_all();
-    }
-
     /// The place of `key` given up, the pipe in it let go.
     fn let_go(&self, key: u64) {
         self.held().open.retain(|p| p.key != key);
@@ -174,16 +156,12 @@ impl Reach {
         Reach { open: open.clone(), id: id.to_string(), folder, made, code: None }
     }
 
-    /// Why the code it runs may not open pipe `name`, or go on with it: the record in its folder, read now,
-    /// doesn't let that install open it, or another nori sharing the folder turned the plugin off.
+    /// Why the code it runs may not open pipe `name`: the record in its folder, read now, doesn't let that
+    /// install open it.
     fn refused(&self, name: &str) -> Option<types::Error> {
         let record = crate::package::record(&self.folder);
         let allowed = self.code.as_ref().is_some_and(|code| record.is_some_and(|r| r.opens(code, name)));
-        if !allowed {
-            return Some(error(types::ErrorKind::Refused, format!("{name:?} is not among the pipes allowed the package it runs")));
-        }
-        let root = self.folder.parent().unwrap_or(&self.folder);
-        (!crate::on_in_index(root, &self.id)).then(stopped)
+        (!allowed).then(|| error(types::ErrorKind::Refused, format!("{name:?} is not among the pipes allowed the package it runs")))
     }
 
     /// A place among its plugin's pipes for one about to open, while it runs (`runs`, asked under the lock a
@@ -223,8 +201,6 @@ fn stopped() -> types::Error {
 
 pub struct Pipe {
     stream: platform::Stream,
-    /// The name it was opened by.
-    name: String,
     key: u64,
     open: Arc<Open>,
 }
@@ -260,16 +236,11 @@ fn failed(e: std::io::Error) -> types::Error {
 impl pipes::Host for Host {}
 
 impl Host {
-    /// Pipe `p`, while the code this instance runs may still use it: once the record says otherwise
-    /// (another nori sharing the plugins folder replaced the package), it closes.
+    /// Pipe `p`, while no stop ended it.
     fn pipe(&mut self, p: &Resource<Pipe>) -> Result<&mut Pipe, types::Error> {
         let pipe = self.table.get_mut(p).map_err(table)?;
         if !pipe.open.live(pipe.key) {
             return Err(stopped());
-        }
-        if let Some(refused) = self.pipes.refused(&pipe.name) {
-            pipe.open.end(pipe.key);
-            return Err(refused);
         }
         Ok(pipe)
     }
@@ -292,7 +263,7 @@ impl pipes::HostPipe for Host {
             }
         };
         self.pipes.hold(key, closer)?;
-        self.table.push(Pipe { stream, name, key, open: self.pipes.open.clone() }).map_err(table)
+        self.table.push(Pipe { stream, key, open: self.pipes.open.clone() }).map_err(table)
     }
 
     fn read(&mut self, p: Resource<Pipe>, max: u32, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
@@ -761,35 +732,6 @@ mod tests {
         stopping.recv_timeout(nori_testdir::STUCK).expect("the stop returns once the connect has");
         assert!(ended(&theirs), "what it opened is closed");
         assert!(open.held().open.is_empty(), "its place given up");
-    }
-
-    /// Two stops at once both return only once every pipe either closes is closed, and a refusal closing
-    /// one meanwhile is waited for too.
-    #[test]
-    fn overlapping_stops_each_wait_for_every_close() {
-        let open = Arc::new(Open::default());
-        let r = reach(&open);
-        let (mut stream, closer, theirs) = pipe();
-        let key = r.reserve(|| true).unwrap();
-        r.hold(key, closer).unwrap();
-        let reading = std::thread::spawn(move || stream.read(&mut [0; 16], nori_testdir::STUCK).map_err(|e| e.kind()));
-        match &open.held().open[0].place {
-            Place::Open(closer) => platform::tests::in_flight(closer),
-            _ => unreachable!("held"),
-        }
-        let at = open.stop(ID);
-        let stops: Vec<_> = (0..2)
-            .map(|_| {
-                let open = open.clone();
-                returns(move || open.close(ID, at))
-            })
-            .collect();
-        open.end(key);
-        for stopped in stops {
-            stopped.recv_timeout(nori_testdir::STUCK).expect("the stop returns");
-            assert!(ended(&theirs), "returned before the close");
-        }
-        assert_eq!(reading.join().unwrap(), Err(std::io::ErrorKind::ConnectionAborted));
     }
 
     /// A pipe a worker made after a stop opened stays open through that stop's close.

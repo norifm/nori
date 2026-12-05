@@ -225,12 +225,6 @@ pub(crate) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-
-/// Whether plugin `id` is on in the index under `dir`, as the nori sharing the folder that last wrote it left it.
-pub(crate) fn on_in_index(dir: &Path, id: &str) -> bool {
-    std::fs::read(dir.join("index.json")).ok().and_then(|b| serde_json::from_slice::<Index>(&b).ok()).is_some_and(|i| i.plugin.iter().any(|p| p.id == id && p.enabled))
-}
-
 impl Plugins {
     /// The plugins installed under `dir`, as its index lists them. One the last run stopped in a call
     /// of is turned off; a last start that never finished with none marked starts this one with every
@@ -505,22 +499,19 @@ impl Plugins {
     /// signed version pins its key. A plugin that can't start stays installed: its start only logs.
     /// `shown`: the digest of the package its install sheet showed, which installs only those bytes and
     /// lets them open the pipes the sheet listed (`package::stage` says which pipes any other install allows).
-    /// `over`: a restore's, which installs only its plugin by its author over the package checked.
-    pub(crate) fn install_as(&self, from: &Path, repo: Option<String>, key: Option<String>, turned: Turned, shown: Option<&str>, over: Option<kept::Over>) -> Result<Arc<Manifest>, Refusal> {
+    /// `over`: a restore's kept plugin, which installs only that plugin by its author.
+    pub(crate) fn install_as(&self, from: &Path, repo: Option<String>, key: Option<String>, turned: Turned, shown: Option<&str>, over: Option<&kept::KeptPlugin>) -> Result<Arc<Manifest>, Refusal> {
         // Held until what is installed is published: another install's admission and publication
         // come before or after this one's, never between.
         let swapped = package::install(from, &self.dir, key.as_deref(), repo.as_deref(), shown, |m, package_id| {
             self.admits(&m.id, key.as_deref(), turned)?;
-            if let Some(over) = &over {
+            if let Some(kept) = over {
                 let incoming = package::Identity { package: package_id.clone(), repo: repo.clone(), installed: String::new() };
-                if m.id != over.kept.id || !over.kept.by_author_of(&incoming) {
+                if m.id != kept.id || !kept.by_author_of(&incoming) {
                     return Err(Refusal::OtherKey);
                 }
-                if self.identity(&m.id)?.as_ref() != over.before {
-                    return Err(Refusal::Unreadable("Another package was put in the plugin's place meanwhile".into()));
-                }
             }
-            // Off before its new package is in place: no nori sharing the folder starts it between the two.
+            // Off before its new package is in place: nothing starts it between the two.
             if turned == Turned::Off && self.installed().iter().any(|i| i.manifest.id == m.id && i.enabled) {
                 self.turn(m.id.clone(), false);
             }
@@ -590,7 +581,7 @@ impl Plugins {
         let plugin = list.iter().map(|i| IndexEntry { id: i.manifest.id.clone(), enabled: i.enabled, repo: i.repo.clone(), held: i.held, key: i.key.clone(), crashed: i.crashed }).collect();
         let index = Index { plugin, repos: self.added_repos(), checked_ms: self.checked_ms() };
         let _ = std::fs::create_dir_all(&self.dir);
-        // Whole, at once: another nori sharing the folder reads it at any time (`on_in_index`).
+        // Whole, at once: nori stopping mid-write leaves the one before.
         let part = self.dir.join("index.json.part");
         if std::fs::write(&part, serde_json::to_vec(&index).unwrap_or_default()).is_ok() {
             let _ = std::fs::rename(part, self.dir.join("index.json"));

@@ -352,7 +352,7 @@ pub fn offers_found(offers: Vec<Offer>, query: String, repo: Option<String>) -> 
 
 impl Plugins {
     /// `over`: as [`Plugins::install_as`] takes it.
-    pub(crate) async fn fetch_and_install(&self, version: Version, turned: Turned, over: Option<crate::kept::Over<'_>>) -> Result<String, Refusal> {
+    pub(crate) async fn fetch_and_install(&self, version: Version, turned: Turned, over: Option<&crate::kept::KeptPlugin>) -> Result<String, Refusal> {
         let file = self.fetch(&version).await?;
         let installed = self.install_as(&file, Some(version.repo.clone()), version.key.clone(), turned, None, over).map(|m| m.id.clone());
         let _ = std::fs::remove_file(&file);

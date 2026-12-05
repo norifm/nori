@@ -277,15 +277,15 @@ impl Worker {
     }
 }
 
-/// The plugin in `dir`, compiled and linked, and the digest of the package it was compiled from.
-/// The plugin at `dir` compiled, while its package is still the one `manifest` was read from: another nori
-/// sharing the plugins folder may have replaced it, whose code then never runs with this manifest's reach.
+/// The plugin at `dir` compiled and linked, and the install it was compiled from, while its package is still
+/// the one `manifest` was read from: one installed since (a worker outlives its stop while a caller holds it)
+/// never runs with this manifest's reach.
 fn compile(dir: &std::path::Path, manifest: &Manifest) -> Result<(Component, Linker<Host>, crate::package::Code), Refusal> {
     let root = dir.parent().unwrap_or(dir);
     let (component, code) = crate::package::holding(root, || {
         let section = std::fs::read(dir.join(crate::package::MANIFEST)).map_err(|e| Refusal::Unreadable(format!("Could not read the plugin manifest: {e}")))?;
         if Manifest::of_section(&section)? != *manifest {
-            return Err(Refusal::Unreadable("The plugin was replaced by another nori sharing its folder".into()));
+            return Err(Refusal::Unreadable("The plugin was replaced since its worker was made".into()));
         }
         runtime::component(dir)
     })??;

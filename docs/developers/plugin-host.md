@@ -64,8 +64,7 @@ work, in this order:
    two files may differ only in case, so nothing is written outside the staged folder.
 2. It checks the manifest's API version, lowercase id, override keys
    (`nori_settings::overrides::overridable`), assets and stage slot.
-3. It takes the plugins folder's install lock (`.install.lock`, which every nori sharing the folder
-   takes, the terminal and the desktop alike) and finishes what a stopped install left
+3. It takes the plugins folder's install lock (`.install.lock`) and finishes what a stopped install left
    (`package::recover`), so a version set aside is back in place first. Then `Plugins::admits` checks
    the pinned key, read from the folder's record, from this nori's list only for a folder from before
    records (and, for an update, that the plugin is still installed), and it writes the files to `.<id>.staged/` beside
@@ -221,8 +220,7 @@ A worker reads `Open::now` before it reads the plugin. Its instances, even one i
 failed call, open nothing once the plugin has stopped since. A stop closes only the pipes of workers made
 before it (`Open::close`), so a worker made just after it, like the restart after `allow_pipes`, keeps
 what it opens. A connect checks for a stop before each place it tries, on Windows before each open. All
-its places share one wait. A refusal that closes a pipe (`Open::end`) runs its closer before the place
-counts as closed, so a stop overlapping it waits for it. A connect takes its place
+its places share one wait. A connect takes its place
 among the plugin's pipes under the lock the stop takes, and only while the plugin runs (`Plugins::runs`):
 a stop after that ends the place, and the stop waits until the connect under way has returned and the
 pipe it opened is closed. Two stops at once both wait until every close is done. A pipe a stop closed
@@ -237,19 +235,16 @@ the plugin's folder's `package.json` (`package::Record`). It holds the package (
 of its files, `package::digest`, and the key that signed it), the pipes its manifest names, those the
 user allowed, and the install's own mark (`installed`): the same package installed again is another
 install. An install writes the record into the folder it puts in place, so a package that
-replaces another replaces its grant too, in every nori sharing the folder. The key it names is the
+replaces another replaces its grant too. The key it names is the
 pinned one `admits` checks.
 
-The record is read again at every connect, read and write. A pipe opens only if the record names the
-install whose code the instance runs (`package::Code`: package, key and mark) and allows that name, and
-while the shared `index.json` says the plugin is on, so a plugin another nori turned off opens nothing
-here. `runtime::component` keeps compiled code under a name made of the engine and the package's digest
-(`compiled-<sha256>.cwasm`), so the install an instance runs is known. A worker still running another
-install's code opens nothing, even the same files reinstalled or signed by another key, and a pipe open
-when another nori replaces the package closes at its next read or write. An I/O call that passed its check
-before another nori replaced the package still finishes, within its wait. A worker compiles the plugin
-with the plugins folder held, and only while its folder's manifest is the one this nori read: code
-another nori put in place never runs with the reach of the manifest before it.
+The record is read again at every connect. A pipe opens only if the record names the install whose code
+the instance runs (`package::Code`: package, key and mark) and allows that name. `runtime::component`
+keeps compiled code under a name made of the engine and the package's digest (`compiled-<sha256>.cwasm`),
+so the install an instance runs is known. A worker still running another install's code opens nothing,
+even the same files reinstalled or signed by another key. A worker outlives its stop while a caller holds
+it, so it compiles the plugin with the plugins folder held, and only while its folder's manifest is the
+one it was made with: a package installed since never runs with the reach of the manifest before it.
 
 - The install sheet asks. `install_preview` installs only the bytes the sheet showed, its digest checked,
   and its record allows every pipe the sheet listed.

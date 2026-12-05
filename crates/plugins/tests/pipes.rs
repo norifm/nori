@@ -307,23 +307,6 @@ fn pipes_wait_to_be_allowed_after_an_unsigned_update() {
     assert_eq!(card(&plugins).pipes, vec![], "installed new without a sheet, it opens none");
 }
 
-/// What another nori sharing the plugins folder (the terminal beside the desktop) put in a plugin's place
-/// opens none of the pipes allowed for the package it replaced, though this one's instances started
-/// with them.
-#[test]
-fn a_package_replaced_beside_it_opens_no_pipes_allowed_for_the_one_before() {
-    let dir = nori_testdir::TempDir::new("pr");
-    let run = dir.join("r");
-    let session = Session::new(vec![run.clone()]);
-    let plugins = installed(&dir, &session, "");
-    let _discord = listen(&run.join("discord-ipc-0"));
-    // The instance is made first: one made after the replacement isn't made at all.
-    assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), Some(1));
-    let other = Plugins::open(dir.join("plugins"), session.clone());
-    other.install(&fixture("fewer-pipes")).unwrap();
-    assert_eq!(act(&plugins, &session, "pipe-open", "discord-ipc-0"), "ErrorKind::Refused");
-}
-
 /// An instance of a stopped plugin opens no pipe, nor does a fresh one its worker makes after a failed
 /// call: only a start after the stop takes the pipes allowed then.
 #[test]
@@ -364,66 +347,6 @@ fn a_worker_runs_no_package_put_in_place_since_its_manifest_was_read() {
     plugins.turn(ID.into(), true);
     let w = plugins.worker(ID).unwrap();
     assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), None);
-}
-
-/// A pipe open in one nori goes once another nori sharing the plugins folder puts another package in the
-/// plugin's place: its next read or write is refused.
-#[test]
-fn a_pipe_open_ends_when_another_nori_replaces_the_package() {
-    let dir = nori_testdir::TempDir::new("pe");
-    let run = dir.join("r");
-    let session = Session::new(vec![run.clone()]);
-    let plugins = installed(&dir, &session, "");
-    let listener = listen(&run.join("discord-ipc-0"));
-    let program = std::thread::spawn(move || ended(&mut listener.accept().unwrap().0));
-    assert_eq!(act(&plugins, &session, "pipe-open", "discord-ipc-0"), "open");
-    Plugins::open(dir.join("plugins"), session.clone()).install(&fixture("fewer-pipes")).unwrap();
-    assert_eq!(act(&plugins, &session, "pipe-say", "ping"), "ErrorKind::Refused");
-    assert_eq!(act(&plugins, &session, "pipe-close", ""), "closed");
-    program.join().unwrap();
-}
-
-/// The same bytes installed again without their sheet open none of the pipes allowed before, in any nori
-/// sharing the plugins folder.
-#[test]
-fn the_same_bytes_installed_again_without_their_sheet_open_no_pipe_anywhere() {
-    let dir = nori_testdir::TempDir::new("pi");
-    let run = dir.join("r");
-    let session = Session::new(vec![run.clone()]);
-    let plugins = installed(&dir, &session, "");
-    let _discord = listen(&run.join("discord-ipc-0"));
-    assert_eq!(act(&plugins, &session, "pipe-open", "discord-ipc-0"), "open");
-    Plugins::open(dir.join("plugins"), session.clone()).install(&fixture("")).unwrap();
-    assert_eq!(act(&plugins, &session, "pipe-open", "discord-ipc-0"), "ErrorKind::Refused");
-}
-
-/// A worker opens no pipe for a later install of its package, though that install's sheet allowed them
-/// again: it runs the install before.
-#[test]
-fn a_worker_opens_no_pipe_for_a_later_install_of_its_package() {
-    let dir = nori_testdir::TempDir::new("pl");
-    let run = dir.join("r");
-    let session = Session::new(vec![run.clone()]);
-    let plugins = installed(&dir, &session, "");
-    let _discord = listen(&run.join("discord-ipc-0"));
-    assert_eq!(act(&plugins, &session, "pipe-open", "discord-ipc-0"), "open");
-    let other = Plugins::open(dir.join("plugins"), session.clone());
-    let preview = other.preview_file(fixture("").to_string_lossy().into_owned(), "en".into()).unwrap();
-    other.install_preview(preview).unwrap();
-    assert_eq!(act(&plugins, &session, "pipe-open", "discord-ipc-0"), "ErrorKind::Refused");
-}
-
-/// A plugin another nori sharing the plugins folder turned off opens no pipe here.
-#[test]
-fn a_plugin_turned_off_in_another_nori_opens_no_pipe() {
-    let dir = nori_testdir::TempDir::new("pf");
-    let run = dir.join("r");
-    let session = Session::new(vec![run.clone()]);
-    let plugins = installed(&dir, &session, "");
-    let _discord = listen(&run.join("discord-ipc-0"));
-    assert_eq!(act(&plugins, &session, "pipe-open", "discord-ipc-0"), "open");
-    Plugins::open(dir.join("plugins"), session.clone()).turn(ID.into(), false);
-    assert_eq!(act(&plugins, &session, "pipe-open", "discord-ipc-0"), "ErrorKind::Refused");
 }
 
 /// With the switch over every plugin off, no instance opens a pipe, though nothing told the host yet (a

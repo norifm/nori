@@ -262,9 +262,8 @@ pub(crate) fn holding<T>(root: &Path, then: impl FnOnce() -> T) -> Result<T, Ref
     Ok(then())
 }
 
-/// Held over an install, an uninstall and [`recover`], by every nori sharing the plugins folder `root`
-/// (the terminal and the desktop share one): while it is free, what an install leaves beside the plugins
-/// was left by one that stopped.
+/// Held over an install, an uninstall and [`recover`] in plugins folder `root`: while it is free, what an
+/// install leaves beside the plugins was left by one that stopped.
 pub(crate) fn installing(root: &Path) -> std::io::Result<fs::File> {
     fs::create_dir_all(root)?;
     let file = fs::File::options().read(true).write(true).create(true).truncate(false).open(root.join(".install.lock"))?;
@@ -432,8 +431,7 @@ fn merge(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Finishes or undoes what installs that stopped (nori stopped during one) left under `root`, waiting
-/// for an install under way in another nori sharing the folder.
+/// Finishes or undoes what installs that stopped (nori stopped during one) left under `root`.
 pub(crate) fn recover(root: &Path) {
     if let Ok(_installing) = installing(root) {
         recovered(root);
@@ -568,31 +566,9 @@ mod tests {
             std::thread::yield_now();
         }
         let index: serde_json::Value = serde_json::from_slice(&fs::read(root.path().join("index.json")).unwrap()).unwrap();
-        assert_eq!(index["plugin"][0]["enabled"], false, "another nori reading the folder now finds it off");
+        assert_eq!(index["plugin"][0]["enabled"], false, "listed off before its package goes in");
         drop(held);
         assert_eq!(install.join().unwrap(), Ok(()));
-    }
-
-    #[test]
-    fn plugins_opened_at_any_step_of_an_install_wait_for_it() {
-        for at in 0..=STEPS.len() {
-            let root = nori_testdir::TempDir::new("plugins-open-beside");
-            let folder = installed(root.path());
-            // The desktop installs while the terminal opens the same folder.
-            let staged = stage(&fixture(""), root.path(), None, None, None, |_, _| Ok(())).unwrap();
-            for step in &STEPS[..at] {
-                staged.take(*step).unwrap();
-            }
-            let other = root.path().to_path_buf();
-            let opening = std::thread::spawn(move || drop(open(&other)));
-            for step in &STEPS[at..] {
-                staged.take(*step).unwrap();
-            }
-            drop(staged);
-            opening.join().unwrap();
-            kept(&folder);
-            assert_eq!(left(root.path()), [FIXTURE], "opened after {:?}", STEPS[..at].last());
-        }
     }
 
     #[test]

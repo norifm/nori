@@ -83,13 +83,6 @@ impl KeptPlugin {
     }
 }
 
-/// What a restore installs over: kept plugin `kept`'s package by its author, only while the one installed
-/// is still `before` (None: none is).
-pub(crate) struct Over<'a> {
-    pub(crate) kept: &'a KeptPlugin,
-    pub(crate) before: Option<&'a crate::package::Identity>,
-}
-
 impl Plugins {
     /// The installed plugins as a backup keeps them.
     pub fn kept(&self) -> KeptPlugins {
@@ -98,12 +91,8 @@ impl Plugins {
             .into_iter()
             .map(|i| {
                 let id = i.manifest.id.clone();
-                let folder = self.folder(&id);
-                // Read together, the plugins folder held: the store is labeled with the package that holds it.
-                let read = || (self.identity(&id), store::Store::new(&folder).values(""));
-                let (identity, store) = crate::package::holding(&self.dir, read).unwrap_or_else(|_| read());
-                let (identity, store) = match identity {
-                    Ok(identity) => (identity, store),
+                let (identity, store) = match self.identity(&id) {
+                    Ok(identity) => (identity, store::Store::new(&self.folder(&id)).values("")),
                     Err(e) => {
                         nori_model::alog::info(&format!("backup: plugin {id}: {e}; kept without its store"));
                         (None, BTreeMap::new())
@@ -137,55 +126,48 @@ impl Plugins {
                     nori_model::alog::info(&format!("restore: plugin {}: another author's package, left as it is", k.id));
                     PluginReturn::Unavailable { reason: Refusal::OtherKey.to_string() }
                 }
-                Ok(before) => self.restore_one(k, before, shelf.as_ref(), &mut back).await,
+                Ok(_) => self.restore_one(k, shelf.as_ref(), &mut back).await,
             };
             out.push(PluginRestored { id: k.id.clone(), version: k.version.clone(), outcome });
         }
-        // Each as kept only while the install its store went back into is still in place.
-        let applied = crate::package::holding(&self.dir, || {
-            let still: Vec<&KeptPlugin> = back.iter().filter(|(k, i)| self.identity(&k.id).ok().flatten().as_ref() == Some(i)).map(|(k, _)| *k).collect();
-            {
-                let mut list = self.installed.lock().expect("not poisoned");
-                let (mut ordered, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|i| still.iter().any(|k| k.id == i.manifest.id));
-                ordered.sort_by_key(|i| still.iter().position(|k| k.id == i.manifest.id));
-                *list = ordered.into_iter().chain(rest).collect();
-                self.keep(&list);
-            }
-            // As the user would: each held or not, then turned on or off, which lays it over the settings
-            // again and starts its lifecycle.
-            for k in still {
-                self.hold(k.id.clone(), k.held);
-                self.turn(k.id.clone(), k.enabled);
-            }
-        });
-        if let Err(e) = applied {
-            nori_model::alog::info(&format!("restore: plugins left off: {e}"));
+        {
+            let mut list = self.installed.lock().expect("not poisoned");
+            let (mut ordered, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|i| back.iter().any(|k| k.id == i.manifest.id));
+            ordered.sort_by_key(|i| back.iter().position(|k| k.id == i.manifest.id));
+            *list = ordered.into_iter().chain(rest).collect();
+            self.keep(&list);
+        }
+        // As the user would: each held or not, then turned on or off, which lays it over the settings
+        // again and starts its lifecycle.
+        for k in back {
+            self.hold(k.id.clone(), k.held);
+            self.turn(k.id.clone(), k.enabled);
         }
         out
     }
 
-    /// Kept plugin `k`, its package here (`before`) by its author or none: fetched as kept unless here at
-    /// that version, installed only over `before`, then its store put back. How it came back; the
-    /// install its store went back into is pushed onto `back`.
-    async fn restore_one<'k>(&self, k: &'k KeptPlugin, before: Option<crate::package::Identity>, shelf: Option<&crate::Offers>, back: &mut Vec<(&'k KeptPlugin, crate::package::Identity)>) -> PluginReturn {
+    /// Kept plugin `k`, its package here by its author or none: fetched as kept unless here at that
+    /// version, then its store put back. How it came back; a plugin whose store went back is pushed onto
+    /// `back`.
+    async fn restore_one<'k>(&self, k: &'k KeptPlugin, shelf: Option<&crate::Offers>, back: &mut Vec<&'k KeptPlugin>) -> PluginReturn {
         let here = self.installed().into_iter().find(|i| i.manifest.id == k.id).map(|i| i.manifest.version.clone());
         let listed = k.repo.as_ref().and_then(|repo| shelf?.offers.iter().find(|o| o.id == k.id && o.repo.url == *repo));
         let mut unavailable = None;
         // Signed by the key it was backed up with, or unsigned as it was.
         let signed = |v: &&crate::Version| v.key == k.key;
         let wanted = listed.and_then(|o| o.versions.iter().filter(signed).find(|v| v.version == k.version).or(o.versions.iter().find(signed)));
-        let (now, fetched) = match wanted {
-            _ if here.as_deref() == Some(k.version.as_str()) => (here, false),
-            Some(v) if here.as_deref() == Some(v.version.as_str()) => (here, false),
-            Some(v) => match self.fetch_and_install(v.clone(), crate::Turned::Off, Some(Over { kept: k, before: before.as_ref() })).await {
-                Ok(_) => (self.installed().into_iter().find(|i| i.manifest.id == k.id).map(|i| i.manifest.version.clone()), true),
+        let now = match wanted {
+            _ if here.as_deref() == Some(k.version.as_str()) => here,
+            Some(v) if here.as_deref() == Some(v.version.as_str()) => here,
+            Some(v) => match self.fetch_and_install(v.clone(), crate::Turned::Off, Some(k)).await {
+                Ok(_) => self.installed().into_iter().find(|i| i.manifest.id == k.id).map(|i| i.manifest.version.clone()),
                 Err(e) => {
                     nori_model::alog::info(&format!("restore: plugin {}: {e}", k.id));
                     unavailable = Some(e.to_string());
-                    (here, false)
+                    here
                 }
             },
-            None => (here, false),
+            None => here,
         };
         let outcome = match &now {
             Some(v) if *v == k.version => PluginReturn::AsKept,
@@ -205,11 +187,9 @@ impl Plugins {
                 }
             }
         };
-        // Put back only into the install checked: the one here before, or the one this restore put in place.
-        let expected = if fetched { None } else { before.as_ref() };
-        match self.put_back(k, expected) {
-            Ok(identity) => {
-                back.push((k, identity));
+        match self.put_back(k) {
+            Ok(()) => {
+                back.push(k);
                 outcome
             }
             Err(e) => {
@@ -220,19 +200,16 @@ impl Plugins {
     }
 
     /// Kept plugin `k`'s store, put back, the plugins folder held, into the package installed as its id
-    /// while it is by the author it was kept from, and, given `expected`, that very install: none put in
-    /// its place since takes it. The install it went into.
-    fn put_back(&self, k: &KeptPlugin, expected: Option<&crate::package::Identity>) -> Result<crate::package::Identity, Refusal> {
+    /// while it is by the author it was kept from.
+    fn put_back(&self, k: &KeptPlugin) -> Result<(), Refusal> {
         // Off until it is turned as kept: nothing starts it over the store it had.
         if self.installed().iter().any(|i| i.manifest.id == k.id && i.enabled) {
             self.turn(k.id.clone(), false);
         }
         self.stop(&k.id);
-        let identity = crate::package::holding(&self.dir, || {
-            let identity = self.identity(&k.id)?.filter(|i| k.by_author_of(i) && expected.is_none_or(|e| e == i)).ok_or(Refusal::OtherKey)?;
-            store::Store::new(&self.folder(&k.id)).replace(&k.store).map_err(|e| Refusal::Unreadable(format!("Could not write the plugin's store: {e}")))?;
-            Ok::<_, Refusal>(identity)
-        })??;
-        Ok(identity)
+        crate::package::holding(&self.dir, || {
+            self.identity(&k.id)?.filter(|i| k.by_author_of(i)).ok_or(Refusal::OtherKey)?;
+            store::Store::new(&self.folder(&k.id)).replace(&k.store).map_err(|e| Refusal::Unreadable(format!("Could not write the plugin's store: {e}")))
+        })?
     }
 }

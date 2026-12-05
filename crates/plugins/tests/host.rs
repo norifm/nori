@@ -1011,39 +1011,6 @@ fn a_restore_leaves_another_authors_plugin_as_it_is() {
     assert_eq!(plugins.rows(ID).get("gain"), Some(&Value::Level(-0.5)), "with its own store");
 }
 
-/// A backup names the author of the package its store came from, though another nori sharing the
-/// folder replaced the one this nori listed.
-#[test]
-fn a_backup_names_the_author_of_the_package_it_read() {
-    let dir = nori_testdir::TempDir::new("plugins-kept-author");
-    let session = Arc::new(Session::default());
-    let repo = "https://friend.example/index.json";
-    let pkg = package();
-    let ((sha, a, by_a), (_, b, by_b)) = (signed(&pkg, 1), signed(&pkg, 2));
-    let listed = |v: &str, key: &str, signature: &str| format!(r#"{{"version": "{v}", "api": 7, "url": "t-{v}.noriplugin", "sha256": "{sha}", "key": "{key}", "signature": "{signature}"}}"#);
-    let index = format!(r#"{{"plugins": [{{"id": "{ID}", "name": "Test", "versions": [{}, {}]}}]}}"#, listed("0.3.0", &b, &by_b), listed("0.1.0", &a, &by_a));
-    let mut serves = vec![(repo.to_string(), index.into_bytes())];
-    serves.extend(["0.1.0", "0.3.0"].map(|v| (format!("https://friend.example/t-{v}.noriplugin"), pkg.clone())));
-    *session.web.serves.lock().unwrap() = serves;
-    let open = || {
-        let p = Plugins::open(dir.path().to_path_buf(), session.clone());
-        p.set_transport(Some(session.web.clone()));
-        p
-    };
-    let install = |plugins: &Plugins, v: &str| {
-        let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == ID).unwrap();
-        nori_tasks::block_on(plugins.install_version(offer.versions.iter().find(|x| x.version == v).unwrap().clone())).unwrap()
-    };
-    let desktop = open();
-    add_repo(&session, &desktop, repo);
-    install(&desktop, "0.1.0");
-    let terminal = open();
-    terminal.uninstall(ID.into());
-    install(&terminal, "0.3.0");
-    assert_eq!(desktop.installed()[0].key.as_deref(), Some(a.as_str()), "the desktop still lists the first author's");
-    assert_eq!(desktop.kept().plugins[0].key.as_deref(), Some(b.as_str()));
-}
-
 /// A restore of a plugin from a repo fetches nothing over another author's unsigned plugin of the same id,
 /// from a file: its package stays in place, with its own store.
 #[test]
@@ -1105,38 +1072,6 @@ fn a_restore_installs_no_package_but_the_kept_plugins_by_its_author() {
         assert!(matches!(back[0].outcome, nori_plugins::PluginReturn::Unavailable { .. }), "{case}: {:?}", back[0].outcome);
         assert!(restored.installed().is_empty(), "{case}: nothing installed");
     }
-}
-
-/// What a restore turns on as kept is the install it put the store back into: another package put in its
-/// place meanwhile keeps its own switch.
-#[test]
-fn a_restore_turns_on_only_the_install_it_put_back() {
-    use nori_plugins::testing::package as packaged;
-    let dir = nori_testdir::TempDir::new("plugins-restore-cas");
-    let session = Arc::new(Session::default());
-    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
-    plugins.set_transport(Some(session.web.clone()));
-    let repo = "https://friend.example/index.json";
-    add_repo(&session, &plugins, repo);
-    let second = packaged("second");
-    let index = format!(r#"{{"plugins": [{{"id": "{SECOND}", "name": "Second", "versions": [{}]}}]}}"#, listed("0.1.0", &second, None));
-    *session.web.serves.lock().unwrap() = vec![(repo.to_string(), index.into_bytes()), ("https://friend.example/t-0.1.0.noriplugin".into(), second)];
-    plugins.install(&fixture("")).unwrap();
-    let offer = nori_tasks::block_on(plugins.offers()).offers.into_iter().find(|o| o.id == SECOND).unwrap();
-    nori_tasks::block_on(plugins.install_version(offer.versions[0].clone())).unwrap();
-    let kept = plugins.kept();
-    assert!(kept.plugins.iter().all(|k| k.enabled));
-
-    let elsewhere = nori_testdir::TempDir::new("plugins-restore-cas-here");
-    let restored = Plugins::open(elsewhere.path().to_path_buf(), session.clone());
-    restored.set_transport(Some(session.web.clone()));
-    restored.install(&fixture("")).unwrap();
-    // While the second plugin is fetched, another build of the first takes its place.
-    let me = Arc::downgrade(&restored);
-    *session.web.on_package.lock().unwrap() = Some(Box::new(move || drop(me.upgrade().unwrap().install(&rebuilt()).unwrap())));
-    nori_tasks::block_on(restored.restore(kept));
-    let first = restored.installed().into_iter().find(|i| i.manifest.id == ID).unwrap();
-    assert!(!first.enabled, "the build put in its place keeps its own switch");
 }
 
 /// An unsigned plugin's store goes back only to the package backed up, or one from its repo: another
