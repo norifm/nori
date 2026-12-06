@@ -230,9 +230,16 @@ static void rebuild_if_moved(void) {
             nori_ios_media_reset();
             return;
         }
-        if (was && AudioOutputUnitStart(unit) == noErr) {
-            playing = YES;
+        if (!was) {
+            return;
         }
+        OSStatus st = AudioOutputUnitStart(unit);
+        if (st != noErr) {
+            note([NSString stringWithFormat:@"the audio unit built again would not start (%d)", (int)st]);
+            nori_ios_media_reset();
+            return;
+        }
+        playing = YES;
     }
 }
 
