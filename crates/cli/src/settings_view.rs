@@ -1473,7 +1473,9 @@ fn section_title(id: SectionId) -> &'static str {
         Home => tr("Layout"),
         // The page's title says it; ← → move a row.
         HomeSections | Columns | PlayerControls | LibrarySections => "",
-        HomeHidden | ColumnsHidden | PlayerControlsHidden | LibrarySectionsHidden => tr("Not shown"),
+        AlbumColumns => tr("Albums"),
+        PlaylistColumns => tr("Playlists"),
+        HomeHidden | ColumnsHidden | AlbumColumnsHidden | PlaylistColumnsHidden | PlayerControlsHidden | LibrarySectionsHidden => tr("Not shown"),
         Player => tr("Player"),
         Screen => tr("Screen"),
         Motion => tr("Motion"),
@@ -1742,7 +1744,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
         RowItem::Link { to: SettingsLink::Downloads } => {
             Row::Action { title: tr("Downloads").into(), detail: tr("Remove them from the Downloads page.").into(), button: tr("Show").into(), enabled: true, action: Act::Downloads }
         }
-        RowItem::Link { .. } | RowItem::CompressionMeter => return None,
+        RowItem::Link { .. } | RowItem::CompressionMeter | RowItem::AlbumColumn { .. } | RowItem::PlaylistColumn { .. } => return None,
         RowItem::Action { action } => {
             let (indexed_songs, albums, artists) = f.indexed;
             let chore = |title: &str, detail: String, button: &str, chore| Row::Action { title: format!("{indent}{title}"), detail, button: button.into(), enabled, action: Act::Chore(chore) };
@@ -1760,6 +1762,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::RestoreBackup => Row::Action { title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, action: Act::Backup { restore: true } },
                 SettingsAction::CheckUpdate => Row::Action { title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, action: Act::CheckUpdate },
                 SettingsAction::ResetColumns => Row::Button { title: tr("Use the default columns").into(), action: Act::ResetColumns },
+                SettingsAction::ResetAlbumColumns | SettingsAction::ResetPlaylistColumns => return None,
                 SettingsAction::AddHomeSection => Row::Button { title: if r.enabled { tr("Add a section").into() } else { tr("Home has all the sections it holds").into() }, action: Act::AddHomeSection },
             }
         }

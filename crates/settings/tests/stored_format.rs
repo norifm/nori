@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use nori_settings::settings::{band_from, load, save, AutoFillBasis, AutoMixMode, AutoFillKind, CompressorPreset, ControlsSide, DimIdle, DimLevel, EqMode, GainMode, HeadphoneSound, Language, Level, Motion, HideBarWhen, SongColumn, AwakeWhen, MaxRate, PrefValue, SavedQuality, SavedServer, ServerKind, StoredPrefs, SwipeAction, TapAction, ThemeMode, ThemeSeason, Density, GridSize, PlayerControl, StartPage};
+use nori_settings::settings::{band_from, load, save, AutoFillBasis, AutoMixMode, AutoFillKind, CompressorPreset, ControlsSide, DimIdle, DimLevel, EqMode, GainMode, HeadphoneSound, Language, Level, Motion, HideBarWhen, SongColumn, AwakeWhen, MaxRate, PrefValue, SavedQuality, SavedServer, ServerKind, StoredPrefs, SwipeAction, TapAction, ThemeMode, ThemeSeason, Density, GridSize, PlayerControl, StartPage, AlbumColumn, PlaylistColumn, CollectionView};
 use nori_settings::settings_model::{specs, value_of};
 
 fn golden_path() -> String {
@@ -159,6 +159,12 @@ fn sample() -> StoredPrefs {
         swipe_left: SwipeAction::PlayNext,
         skip_explicit: true,
         song_columns: vec![SongColumn::Title, SongColumn::Genre, SongColumn::Artist],
+        album_view: CollectionView::List,
+        playlist_view: CollectionView::Table,
+        album_columns: vec![AlbumColumn::Title, AlbumColumn::Genre, AlbumColumn::Plays],
+        playlist_columns: vec![PlaylistColumn::Title, PlaylistColumn::Public, PlaylistColumn::Comment],
+        playlist_sort: PlaylistColumn::Time,
+        playlist_sort_descending: true,
         start_page: StartPage::LastPage,
         density: Density::Compact,
         grid_size: GridSize::Large,

@@ -316,7 +316,7 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
         SettingsAction.MAKE_BACKUP -> R.string.settings_back_up to R.string.settings_hint_backup
         SettingsAction.RESTORE_BACKUP -> R.string.settings_restore to R.string.settings_hint_backup
         SettingsAction.RESET_COLUMNS -> R.string.settings_use_default_columns to 0
-        SettingsAction.ADD_SERVER, SettingsAction.ADD_HOME_SECTION -> null
+        SettingsAction.ADD_SERVER, SettingsAction.ADD_HOME_SECTION, SettingsAction.RESET_ALBUM_COLUMNS, SettingsAction.RESET_PLAYLIST_COLUMNS -> null
     }
     is RowItem.Stored -> R.string.settings_stored to R.string.settings_hint_stored
     else -> null
@@ -483,6 +483,8 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.HOME_HIDDEN -> R.string.not_shown
         SectionId.COLUMNS -> R.string.settings_columns
         SectionId.COLUMNS_HIDDEN -> R.string.not_shown
+        SectionId.ALBUM_COLUMNS_HIDDEN, SectionId.PLAYLIST_COLUMNS_HIDDEN -> R.string.not_shown
+        SectionId.ALBUM_COLUMNS, SectionId.PLAYLIST_COLUMNS -> R.string.settings_columns
         SectionId.PLAYER, SectionId.PLAYER_CONTROLS -> R.string.settings_section_player
         SectionId.PLAYER_CONTROLS_HIDDEN -> R.string.not_shown
         SectionId.LIBRARY_SECTIONS -> R.string.library
@@ -613,7 +615,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         }
         is RowItem.CompressionMeter -> SettingRow.CompressionMeter("compression-meter", r.enabled)
         // Not on the phone's pages: its Home rows and columns are pages of their own.
-        is RowItem.MusicFolder, is RowItem.HomeSection, is RowItem.HomeHidden, is RowItem.SongColumn, is RowItem.PlayerControl, is RowItem.LibrarySection -> null
+        is RowItem.MusicFolder, is RowItem.HomeSection, is RowItem.HomeHidden, is RowItem.SongColumn, is RowItem.AlbumColumn, is RowItem.PlaylistColumn, is RowItem.PlayerControl, is RowItem.LibrarySection -> null
     }
 
     /** Whether the app is dark: its setting, or the system's. */
@@ -728,7 +730,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingsAction.MAKE_BACKUP -> backupRow(false, enabled)
             SettingsAction.RESTORE_BACKUP -> backupRow(true, enabled)
             SettingsAction.RESET_COLUMNS -> SettingRow.Button(str(R.string.settings_use_default_columns), "columnReset")
-            SettingsAction.ADD_HOME_SECTION -> null
+            SettingsAction.ADD_HOME_SECTION, SettingsAction.RESET_ALBUM_COLUMNS, SettingsAction.RESET_PLAYLIST_COLUMNS -> null
         }
     }
 

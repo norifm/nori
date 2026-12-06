@@ -57,6 +57,9 @@ const FACT: i32 = 26;
 pub(crate) const HOME_ROW: i32 = 28;
 /// A song table column shown: its switch, dragged to another place.
 pub(crate) const SONG_COLUMN: i32 = 29;
+/// An album table column and a playlist table column shown: each its switch, dragged to another place.
+pub(crate) const ALBUM_COLUMN: i32 = 32;
+pub(crate) const PLAYLIST_COLUMN: i32 = 33;
 /// A Library section shown, and a full player control shown: each its switch, dragged to another place.
 pub(crate) const LIBRARY_SECTION: i32 = 30;
 pub(crate) const PLAYER_CONTROL: i32 = 31;
@@ -166,6 +169,8 @@ const HOME_ROWS: &str = "home-rows";
 /// The row opening the song tables' columns' page.
 const COLUMNS: &str = "columns";
 const COLUMN_RESET: &str = "column-reset";
+const ALBUM_COLUMN_RESET: &str = "album-column-reset";
+const PLAYLIST_COLUMN_RESET: &str = "playlist-column-reset";
 /// The rows opening the Library sections' page and the player controls'.
 const LIBRARY_SECTIONS: &str = "library-sections";
 const PLAYER_CONTROLS: &str = "player-controls";
@@ -218,8 +223,11 @@ pub enum Act {
     HomeRows,
     /// The song tables' columns' page: which it shows, in what order.
     Columns,
-    /// Puts the song tables' columns back to what a new install shows.
+    /// Puts the song tables' columns back to what a new install shows, and the album tables' and the
+    /// playlist tables' each its own.
     ResetColumns,
+    ResetAlbumColumns,
+    ResetPlaylistColumns,
     /// The Library sections' page: which the Library shows, in what order.
     LibrarySections,
     /// The full player's controls' page: which it shows, in what order.
@@ -301,6 +309,8 @@ impl Act {
             HOME_ROWS => Some(Act::HomeRows),
             COLUMNS => Some(Act::Columns),
             COLUMN_RESET => Some(Act::ResetColumns),
+            ALBUM_COLUMN_RESET => Some(Act::ResetAlbumColumns),
+            PLAYLIST_COLUMN_RESET => Some(Act::ResetPlaylistColumns),
             LIBRARY_SECTIONS => Some(Act::LibrarySections),
             PLAYER_CONTROLS => Some(Act::PlayerControls),
             HOME_ADD => Some(Act::AddHomeSection),
@@ -474,8 +484,11 @@ fn section_title(id: SectionId) -> &'static str {
         Output => tr("Output"),
         Theme => tr("Theme"),
         Home => tr("Layout"),
-        HomeSections | Columns | PlayerControls | LibrarySections => tr("Hold a row to move it"),
-        HomeHidden | ColumnsHidden | PlayerControlsHidden | LibrarySectionsHidden => tr("Not shown"),
+        HomeSections | PlayerControls | LibrarySections => tr("Hold a row to move it"),
+        Columns => tr("Songs"),
+        AlbumColumns => tr("Albums"),
+        PlaylistColumns => tr("Playlists"),
+        HomeHidden | ColumnsHidden | AlbumColumnsHidden | PlaylistColumnsHidden | PlayerControlsHidden | LibrarySectionsHidden => tr("Not shown"),
         Player => tr("Player"),
         Screen => tr("Screen"),
         Motion => tr("Motion"),
@@ -533,6 +546,8 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "startPage" => (tr("Start page"), ""),
         "density" => (tr("Density"), ""),
         "gridSize" => (tr("Grid size"), ""),
+        "albumView" => (tr("Album view"), ""),
+        "playlistView" => (tr("Playlist view"), ""),
         "formatLine" => (tr("Show audio format"), ""),
         "lyricsSweep" => (tr("Fill in words as they're sung"), ""),
         "lyricsTranslation" => (tr("Show translations"), ""),
@@ -572,6 +587,9 @@ fn option_words(name: &str, v: &str) -> String {
         ("gridSize", "SMALL") => tr("Small").into(),
         ("gridSize", "MEDIUM") => tr("Medium").into(),
         ("gridSize", "LARGE") => tr("Large").into(),
+        ("albumView" | "playlistView", "GRID") => tr("Grid").into(),
+        ("albumView" | "playlistView", "LIST") => tr("List").into(),
+        ("albumView" | "playlistView", "TABLE") => tr("Table").into(),
         ("autoFill", "OFF") => tr("Stop").into(),
         ("autoFill", "SONGS") => tr("Add songs").into(),
         ("autoFill", "ALBUMS") => tr("Add albums").into(),
@@ -742,6 +760,8 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, ..Default::default() },
                 SettingsAction::CheckUpdate => Row { kind: ACTION, name: CHECK_UPDATE.into(), title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, ..Default::default() },
                 SettingsAction::ResetColumns => Row { kind: BUTTON, name: COLUMN_RESET.into(), title: tr("Use the default columns").into(), enabled: true, ..Default::default() },
+                SettingsAction::ResetAlbumColumns => Row { kind: BUTTON, name: ALBUM_COLUMN_RESET.into(), title: tr("Use the default columns").into(), enabled: true, ..Default::default() },
+                SettingsAction::ResetPlaylistColumns => Row { kind: BUTTON, name: PLAYLIST_COLUMN_RESET.into(), title: tr("Use the default columns").into(), enabled: true, ..Default::default() },
                 SettingsAction::AddHomeSection => Row { kind: BUTTON, name: HOME_ADD.into(), title: tr("Add section").into(), detail: if enabled { String::new() } else { tr("Home has no room for more sections").into() }, enabled, glyph: MarkGlyph::Plus, ..Default::default() },
             }
         }
@@ -833,6 +853,16 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             Row { kind: SONG_COLUMN, name: column.name().into(), control: format!("column:{}", column.name()), title: words::song_column(column).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
         }
         RowItem::SongColumn { column, on: false } => Row { kind: TOGGLE, name: format!("column:{}", column.name()), title: words::song_column(column).into(), on: false, enabled: r.enabled, ..Default::default() },
+        RowItem::AlbumColumn { column, on: true } => {
+            let rank = p.album_columns.iter().position(|c| *c == column)? as i32;
+            Row { kind: ALBUM_COLUMN, name: column.name().into(), control: format!("albumColumn:{}", column.name()), title: words::album_column(column).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
+        }
+        RowItem::AlbumColumn { column, on: false } => Row { kind: TOGGLE, name: format!("albumColumn:{}", column.name()), title: words::album_column(column).into(), on: false, enabled: r.enabled, ..Default::default() },
+        RowItem::PlaylistColumn { column, on: true } => {
+            let rank = p.playlist_columns.iter().position(|c| *c == column)? as i32;
+            Row { kind: PLAYLIST_COLUMN, name: column.name().into(), control: format!("playlistColumn:{}", column.name()), title: words::playlist_column(column).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
+        }
+        RowItem::PlaylistColumn { column, on: false } => Row { kind: TOGGLE, name: format!("playlistColumn:{}", column.name()), title: words::playlist_column(column).into(), on: false, enabled: r.enabled, ..Default::default() },
         RowItem::LyricsSource { index } => {
             let src = s.lyrics_sources.get(index as usize)?;
             let (title, about) = service(&src.id)?;
@@ -1201,7 +1231,7 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
                 appearance_pick(p)
             } else if r.kind == SEASONS {
                 seasons(p, today).worn
-            } else if matches!(r.kind, RANKED | SERVER | HOME_ROW | SONG_COLUMN | LIBRARY_SECTION | PLAYER_CONTROL) {
+            } else if matches!(r.kind, RANKED | SERVER | HOME_ROW | SONG_COLUMN | ALBUM_COLUMN | PLAYLIST_COLUMN | LIBRARY_SECTION | PLAYER_CONTROL) {
                 r.rank
             } else { r.options.iter().position(|o| o.1 == v).map_or(-1, |i| i as i32) };
             let labels: Vec<SharedString> = r.options.iter().map(|o| o.0.as_str().into()).collect();
@@ -2411,14 +2441,20 @@ mod tests {
         assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == HomeRowAt::Hidden(hidden).name() && !r.on), "a section not shown");
     }
 
-    /// Look opens the song tables' columns' page, where those shown are dragged in their order and those
-    /// not shown switched on under them.
+    /// Look opens the tables' columns' page, where those shown are dragged in their order and those not
+    /// shown switched on under them, for songs, albums and playlists, each with its way back to the defaults.
     #[test]
     fn columns_are_a_page_look_opens() {
-        use nori_core::settings::SongColumn;
+        use nori_core::settings::{AlbumColumn, CollectionView, PlaylistColumn, SongColumn};
         let facts = Facts { rules: nori_core::browse::profile_rules(), ..Default::default() };
         let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).unwrap() as i32;
-        let p = StoredPrefs { song_columns: vec![SongColumn::Year, SongColumn::Title, SongColumn::Genre], ..StoredPrefs::default() };
+        let p = StoredPrefs {
+            song_columns: vec![SongColumn::Year, SongColumn::Title, SongColumn::Genre],
+            album_columns: vec![AlbumColumn::Genre, AlbumColumn::Title],
+            playlist_columns: vec![PlaylistColumn::Title, PlaylistColumn::Comment],
+            playlist_view: CollectionView::Table,
+            ..StoredPrefs::default()
+        };
         let today = Today { month: 10, day: 19, southern: false };
         let look = rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
         assert!(slint::Model::iter(&look).any(|r| r.kind == LINK && Act::of(&r.name) == Some(Act::Columns)));
@@ -2427,7 +2463,19 @@ mod tests {
         let shown: Vec<_> = slint::Model::iter(&rows).filter(|r| r.kind == SONG_COLUMN).map(|r| (r.name.to_string(), r.chosen, r.on)).collect();
         assert_eq!(shown, [("YEAR".to_string(), 0, true), ("TITLE".to_string(), 1, true), ("GENRE".to_string(), 2, true)]);
         assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "column:ARTIST" && !r.on), "a column not shown");
-        assert!(slint::Model::iter(&rows).any(|r| r.kind == BUTTON && Act::of(&r.name) == Some(Act::ResetColumns)), "the way back to the defaults");
+        let resets: Vec<_> = slint::Model::iter(&rows).filter(|r| r.kind == BUTTON).filter_map(|r| Act::of(&r.name)).collect();
+        assert_eq!(resets, [Act::ResetColumns, Act::ResetAlbumColumns, Act::ResetPlaylistColumns], "the way back to the defaults, one per group");
+        let ranked = |kind| slint::Model::iter(&rows).filter(|r| r.kind == kind).map(|r| (r.name.to_string(), r.control.to_string(), r.chosen, r.title.to_string())).collect::<Vec<_>>();
+        assert_eq!(ranked(ALBUM_COLUMN), [("GENRE".to_string(), "albumColumn:GENRE".to_string(), 0, "Genre".to_string()), ("TITLE".to_string(), "albumColumn:TITLE".to_string(), 1, "Title".to_string())]);
+        assert_eq!(ranked(PLAYLIST_COLUMN), [("TITLE".to_string(), "playlistColumn:TITLE".to_string(), 0, "Title".to_string()), ("COMMENT".to_string(), "playlistColumn:COMMENT".to_string(), 1, "Comment".to_string())]);
+        assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "albumColumn:YEAR" && !r.on), "an album column not shown");
+        assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "playlistColumn:OWNER" && !r.on), "a playlist column not shown");
+        // The views are Look's, as three choices each.
+        for (name, chosen) in [("albumView", 0), ("playlistView", 2)] {
+            let row = slint::Model::iter(&look).find(|r| r.name == name).expect(name);
+            let labels: Vec<_> = slint::Model::iter(&row.options).map(|o| o.to_string()).collect();
+            assert_eq!((labels, row.chosen), (vec!["Grid".to_string(), "List".to_string(), "Table".to_string()], chosen), "{name}");
+        }
     }
 
     #[test]

@@ -55,7 +55,8 @@ The owner settled these on 2026-12-05.
 - Song tables share one set of columns. Each table leaves out the column its page is about.
 - The default set is today's: number or cover, title, artist, album, time, the seal.
 - On phones, the set chooses the line under a song's title: two details at most.
-- Column heads only label. They don't sort.
+- Column heads sort on the desktop where the list can sort by the column (decided 2026-12-06; they
+  first only labeled). A second click turns the way around.
 
 ## Part 1: Navidrome smart playlists
 
@@ -522,7 +523,8 @@ profile's Home, at the end, and **Unpin** removes it. `pinnedPlaylists`, `pins_t
   as its day, a rating as "4/5").
 - `row_details(chosen, page)` gives the line under a song's title on a phone: the first
   two chosen columns after the title that `columns_for` keeps.
-- Column heads only label. Sorting stays in each list's sort menu.
+- Column heads sort on the desktop (`served_*_heads`, `*_clicked`, `*_sorted` in `columns.rs`); the
+  sort menus stay where a phone has them.
 
 **Clients:**
 

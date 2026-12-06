@@ -16,7 +16,7 @@ use nori_core::offer::Offered;
 use nori_core::paged::Paged;
 use nori_core::search::{SearchShown, SearchView};
 use nori_core::columns::{self, ColumnWidth, SongCell};
-use nori_core::settings::{InUseAfter, ProfileIcon, ProfilePlace, SavedServer, SignIn, SongColumn};
+use nori_core::settings::{AlbumColumn, CollectionView, InUseAfter, PlaylistColumn, ProfileIcon, ProfilePlace, SavedServer, SignIn, SongColumn};
 use nori_core::Song;
 use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
 use nori_covers::loader::{Shown, Ticket};
@@ -41,7 +41,7 @@ use nori_core::providers::AfterAdding;
 
 mod smart;
 
-use crate::{AppWindow, ArtistLink, Card, ColumnChoice, ColumnRole, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TableCell, TableColumn, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, Arrangement, Card, CollectionRow, ColumnChoice, ColumnRole, TableKind, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TableCell, TableColumn, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
@@ -172,10 +172,9 @@ fn artist_caption(d: &nori_core::ArtistDetail) -> String {
     words::artist_caption(d.albums.len(), d.albums.iter().map(|a| a.song_count as usize).sum(), d.songs.len())
 }
 
-/// An artist's releases, a shelf per kind, each album under its year.
-fn release_shelves(d: &nori_core::ArtistDetail) -> Vec<Shelf> {
-    let card = |a: &nori_core::Album| Card { sub: if a.year > 0 { a.year.to_string().into() } else { "".into() }, sub_artist: SharedString::default(), ..album_card(a) };
-    d.groups.iter().map(|g| Shelf { title: words::release_shelf(g).into(), cards: cards(g.albums.iter().filter_map(|&i| d.albums.get(i as usize)).map(card)), loaded: true, ..Default::default() }).collect()
+/// An artist's releases, a kind each: its words and its albums.
+fn releases_of(d: &nori_core::ArtistDetail) -> Vec<(String, Vec<nori_core::Album>)> {
+    d.groups.iter().map(|g| (words::release_shelf(g), g.albums.iter().filter_map(|&i| d.albums.get(i as usize)).cloned().collect())).collect()
 }
 
 /// `fresh` shelves in `shown`, a page's: as the shelves' newer answer, their cards slide to their places
@@ -686,11 +685,20 @@ pub struct App {
     albums_favorites: bool,
     albums_filter: LibraryFilter,
     albums_facets: Option<LibraryFacets>,
+    /// The column the heads of every other album table order its list by (None: the list's own order), and
+    /// the albums those tables list: the favorite and the downloaded ones, the artist's releases by kind
+    /// (their words and albums).
+    album_order: Option<columns::Order<AlbumColumn>>,
+    favorite_albums: Vec<nori_core::Album>,
+    downloaded_albums: Vec<nori_core::Album>,
+    releases: Vec<(String, Vec<nori_core::Album>)>,
     /// The songs list's pages, its order (a `browse::song_sorts` name, turned around or not), and whether
     /// only the favorites.
     song_pages: Paged<u32>,
     song_sort: String,
     song_reversed: bool,
+    /// The column the heads of every other song table order its list by (None: the page's own order).
+    song_order: Option<columns::Order<SongColumn>>,
     songs_favorites: bool,
     songs_filter: LibraryFilter,
     songs_facets: Option<LibraryFacets>,
@@ -1007,7 +1015,7 @@ fn filter_chips(f: &LibraryFilter) -> ModelRc<FilterChip> {
 
 /// The library's Home shelves of `sections`, empty until read.
 fn home_shelves(sections: &[nori_core::settings::HomeSection]) -> Vec<Shelf> {
-    sections.iter().map(|s| Shelf { title: words::home_section(&s.kind, None).into(), cards: ModelRc::default(), loaded: false, shape: shelf_shape(s.layout), for_you: s.kind == nori_core::settings::HomeKind::ForYou }).collect()
+    sections.iter().map(|s| Shelf { title: words::home_section(&s.kind, None).into(), cards: ModelRc::default(), loaded: false, shape: shelf_shape(s.layout), for_you: s.kind == nori_core::settings::HomeKind::ForYou, ..Default::default() }).collect()
 }
 
 /// Home's shelves as shown: each shelf, its songs (a song card plays the shelf's songs from it), and
@@ -1039,7 +1047,7 @@ fn home_shown(parts: &HomeParts, sections: &[nori_core::settings::HomeSection], 
                 for (title, songs, fresh) in feed_sections(vec![f.clone()]) {
                     let shape = if songs.is_empty() { ShelfShape::Cards } else { ShelfShape::Songs };
                     let old = shown(out.shelves.len()).filter(|o| o.title == title.as_str());
-                    out.shelves.push(Shelf { title: title.into(), cards: cards(moved(old.as_ref(), fresh).into_iter()), loaded: true, shape, for_you: false });
+                    out.shelves.push(Shelf { title: title.into(), cards: cards(moved(old.as_ref(), fresh).into_iter()), loaded: true, shape, for_you: false, ..Default::default() });
                     out.songs.push(songs);
                     out.sections.push(None);
                 }
@@ -1208,6 +1216,11 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             album_pages: Paged::new(0),
             song_pages: Paged::new(0),
             song_sort: String::new(),
+            song_order: None,
+            album_order: None,
+            favorite_albums: Vec::new(),
+            downloaded_albums: Vec::new(),
+            releases: Vec::new(),
             song_reversed: false,
             songs_favorites: false,
             songs_filter: LibraryFilter::default(),
@@ -1549,14 +1562,17 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_profile_dropped, h, |a, id, onto| a.profile_dropped(&id, &onto));
     let choices = h.clone();
-    ui.global::<crate::TableColumns>().on_menu(move || {
+    ui.global::<crate::TableColumns>().on_menu(move |table| {
         let mut offered = Vec::new();
-        choices.with(|a| offered = a.column_choices());
+        choices.with(|a| offered = a.column_choices(table));
         ModelRc::new(VecModel::from(offered))
     });
     let toggled = h.clone();
     ui.global::<crate::TableColumns>()
-        .on_toggled(move |name, on| toggled.with(|a| a.column_toggled(&name, on)));
+        .on_toggled(move |table, name, on| toggled.with(|a| a.column_toggled(table, &name, on)));
+    let sorted = h.clone();
+    ui.global::<crate::TableColumns>()
+        .on_sorted(move |table, at| sorted.with(|a| a.head_clicked(table, at.max(0) as usize)));
     let marks = h.clone();
     ui.global::<crate::SourceMarks>().on_mark(move |source| {
         let mut mark = crate::Mark::default();
@@ -1782,6 +1798,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_choose_artist, h, |a, id, source| a.choose_artist(id.to_string(), source_of(&source)));
     on!(ui.on_play_chosen_artist, h, |a, shuffle| a.play_chosen_artist(shuffle));
     on!(ui.on_album_sort_chosen, h, |a, at| a.sort_albums(at as usize));
+    on!(ui.on_album_arranged, h, |a, shown| a.album_arranged(shown));
+    on!(ui.on_playlist_arranged, h, |a, shown| a.playlist_arranged(shown));
     on!(ui.on_albums_favorites_toggled, h, |a| a.toggle_album_favorites());
     on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(true));
     on!(ui.on_albums_filter_removed, h, |a, field| a.remove_meta_filter(true, field.as_str()));
@@ -2303,6 +2321,8 @@ impl App {
     fn go_at(&mut self, view: View, at: f32) {
         if view != self.ui().get_view() {
             self.page_left();
+            self.song_order = None;
+            self.album_order = None;
         }
         self.start_at(at);
         // A new page starts unfiltered.
@@ -2535,6 +2555,8 @@ impl App {
         let ui = self.ui();
         self.page_songs.clear();
         self.page_songs_all = false;
+        self.song_order = None;
+        self.album_order = None;
         let (fetch, page) = match &ask {
             PageAsk::Album(id, source) => (Fetch::Album(id.clone(), source.clone()), PageShown::Album),
             PageAsk::Artist(id, source) => (Fetch::Artist(id.clone(), source.clone()), PageShown::Artist),
@@ -2833,7 +2855,8 @@ impl App {
             }
             // Songs, Favorites, History and Downloads draw one list: an answer is taken only by its own view.
             Data::Page(PageGot::Favorites(v)) => {
-                ui.set_favorite_albums(cards(v.albums.iter().map(album_card)));
+                self.favorite_albums = v.albums;
+                self.show_favorite_albums();
                 ui.set_favorite_artists(cards(v.artists.iter().map(artist_card)));
                 if ui.get_view() != View::Favorites {
                     return;
@@ -2892,7 +2915,9 @@ impl App {
             Data::Page(PageGot::Artist(d)) if shown && ui.get_view() == View::Artists => {
                 ui.set_artist_name(d.artist.name.as_str().into());
                 ui.set_artist_caption(artist_caption(&d).into());
-                newer_shelves(ui.get_artist_shelves(), release_shelves(&d), |m| ui.set_artist_shelves(m));
+                self.releases = releases_of(&d);
+                newer_shelves(ui.get_artist_shelves(), self.release_shelves(), |m| ui.set_artist_shelves(m));
+                self.album_tables_shown();
             }
             Data::Page(PageGot::Artist(d)) if shown => {
                 ui.set_page_starred(self.session.as_ref().is_some_and(|s| s.core.starred_in(d.artist.source.clone(), nori_core::client::Starrable::Artist, &d.artist.id, d.artist.starred)));
@@ -2900,7 +2925,9 @@ impl App {
                 ui.set_page_sub("".into());
                 ui.set_page_caption(artist_caption(&d).into());
                 self.set_page_art(d.artist.cover_art.clone().or_else(|| d.albums.first().and_then(|a| a.cover_art.clone())));
-                newer_shelves(ui.get_page_shelves(), release_shelves(&d), |m| ui.set_page_shelves(m));
+                self.releases = releases_of(&d);
+                newer_shelves(ui.get_page_shelves(), self.release_shelves(), |m| ui.set_page_shelves(m));
+                self.album_tables_shown();
                 let moves = self.newer_songs(d.songs);
                 self.page_actions(PageKind::Artist);
                 self.show_page_rows(&moves);
@@ -2975,7 +3002,8 @@ impl App {
             Data::Downloads(d, failures) if ui.get_view() == View::Downloads => {
                 download_sections_shown(&ui, &d.sections, failures);
                 self.downloads_finished = Some(d.sections.finished.len());
-                ui.set_downloaded_albums(cards(d.stored.albums.iter().map(album_card)));
+                self.downloaded_albums = d.stored.albums;
+                self.show_downloaded_albums();
                 self.songs = d.stored.songs;
                 ui.set_more_songs(false);
                 self.show_songs();
@@ -3208,9 +3236,10 @@ impl App {
         let kind = self.page_kind();
         let all = self.page_songs_all || ui.get_page_kind() != PageLayout::Artist;
         let n = nori_core::browse::songs_shown(self.page_songs.len() as u32, all) as usize;
-        ui.set_page_columns(ModelRc::new(VecModel::from(table_columns(kind, &self.chosen_columns()))));
-        let rows = self.rows(&self.page_songs[..n], ui.get_page_kind() != PageLayout::Artist, kind);
-        let rows = if self.find.is_empty() { slid(rows, places) } else { rows };
+        ui.set_page_columns(self.song_table(kind));
+        let shown = self.ordered(&self.page_songs);
+        let rows = self.rows(&shown[..n], ui.get_page_kind() != PageLayout::Artist, kind);
+        let rows = if self.find.is_empty() && self.song_order.is_none() { slid(rows, places) } else { rows };
         show_songs_in(ui.get_page_songs(), rows, |m| ui.set_page_songs(m));
         ui.set_page_songs_more(n < self.page_songs.len());
         ui.set_page_filter_offered(ui.get_page_kind() == PageLayout::List && nori_core::pages::filter_offered(self.page_songs.len() as u32, !self.find.is_empty()));
@@ -3219,17 +3248,15 @@ impl App {
     /// Search's songs as listed.
     fn show_search_songs(&self) {
         let ui = self.ui();
-        let chosen = self.chosen_columns();
-        ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(PageKind::Search, &chosen))));
-        show_songs_in(ui.get_search_songs(), self.rows(&self.search_songs, false, PageKind::Search), |m| ui.set_search_songs(m));
+        ui.set_songs_columns(self.song_table(PageKind::Search));
+        show_songs_in(ui.get_search_songs(), self.rows(&self.ordered(&self.search_songs), false, PageKind::Search), |m| ui.set_search_songs(m));
     }
 
     /// The Songs tab's or Favorites' songs.
     fn show_songs(&self) {
         let ui = self.ui();
-        let chosen = self.chosen_columns();
-        ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(PageKind::Songs, &chosen))));
-        show_songs_in(ui.get_songs(), self.rows(&self.songs, false, PageKind::Songs), |m| ui.set_songs(m));
+        ui.set_songs_columns(self.song_table(PageKind::Songs));
+        show_songs_in(ui.get_songs(), self.rows(&self.ordered(&self.songs), false, PageKind::Songs), |m| ui.set_songs(m));
     }
 
     /// The columns a page's table uses: the chosen ones, less the column the page is about.
@@ -3251,8 +3278,311 @@ impl App {
             .song_columns
     }
 
-    /// What the table heads' checklist offers: those shown in their order, then those hidden. Title stays.
-    fn column_choices(&self) -> Vec<ColumnChoice> {
+    /// The columns a song table on `page` shows with their heads: the Songs tab's the server orders, the
+    /// others' the client does ([`App::ordered`]).
+    fn song_table(&self, page: PageKind) -> ModelRc<TableColumn> {
+        let chosen = self.chosen_columns();
+        let heads = if self.ui().get_view() == View::Songs {
+            columns::served_song_heads(columns::columns_for(page, chosen), &columns::Served { sort: self.song_sort.clone(), reversed: self.song_reversed })
+        } else {
+            page_heads(page, &chosen, self.song_order)
+        };
+        ModelRc::new(VecModel::from(table_columns(page, heads)))
+    }
+
+    /// The kind of song table the view shown draws.
+    fn table_page(&self) -> PageKind {
+        match self.ui().get_view() {
+            View::Search => PageKind::Search,
+            View::Page => self.page_kind(),
+            _ => PageKind::Songs,
+        }
+    }
+
+    /// `songs` in the order the heads chose (the Songs tab's come ordered by the server).
+    fn ordered<'a>(&self, songs: &'a [Song]) -> std::borrow::Cow<'a, [Song]> {
+        match self.song_order.filter(|_| self.ui().get_view() != View::Songs) {
+            Some(o) => std::borrow::Cow::Owned(columns::page_songs_sorted(songs.to_vec(), o.column, o.descending)),
+            None => std::borrow::Cow::Borrowed(songs),
+        }
+    }
+
+    /// The head at `at` of a table of `table` was clicked: its list is ordered by that column, the other way
+    /// on a second click.
+    fn head_clicked(&mut self, table: TableKind, at: usize) {
+        match table {
+            TableKind::Songs => self.song_head_clicked(at),
+            TableKind::Albums => self.album_head_clicked(at),
+            TableKind::Playlists => self.playlist_head_clicked(at),
+        }
+    }
+
+    /// A song table's head at `at`: the Songs tab asks the server for the order, the others order their list here.
+    fn song_head_clicked(&mut self, at: usize) {
+        let ui = self.ui();
+        let page = self.table_page();
+        let chosen = columns::columns_for(page, self.chosen_columns());
+        let Some(column) = at.checked_sub(1).and_then(|i| chosen.get(i).copied()) else { return };
+        if ui.get_view() == View::Songs {
+            let now = columns::Served { sort: self.song_sort.clone(), reversed: self.song_reversed };
+            if let Some(next) = columns::served_song_clicked(&now, column) {
+                self.songs_ordered(next.sort, next.reversed);
+            }
+        } else {
+            self.song_order = columns::song_clicked(self.song_order, column);
+            self.columns_changed();
+        }
+    }
+
+    /// The columns the album tables show, and how album lists are drawn.
+    fn album_columns(&self) -> Vec<AlbumColumn> {
+        self.root.app.settings.current().unwrap_or_default().album_columns
+    }
+
+    fn album_view(&self) -> CollectionView {
+        self.root.app.settings.current().unwrap_or_default().album_view
+    }
+
+    /// The albums an artist's page lists leave the artist out of their table; every other list keeps it.
+    fn album_table_page(&self) -> PageKind {
+        match self.ui().get_view() {
+            View::Artists => PageKind::Artist,
+            View::Page => self.page_kind(),
+            _ => PageKind::Songs,
+        }
+    }
+
+    /// The columns an album table on `page` shows with their heads: the Albums page's the server orders, the
+    /// others' the client does ([`App::ordered_albums`]).
+    fn album_table(&self, page: PageKind) -> ModelRc<TableColumn> {
+        let chosen = columns::album_columns_for(page, self.album_columns());
+        let heads = if self.ui().get_view() == View::Albums {
+            columns::served_album_heads(chosen, &columns::Served { sort: self.album_sort, reversed: false })
+        } else {
+            columns::album_heads(chosen, self.album_order)
+        };
+        ModelRc::new(VecModel::from(album_table_columns(heads)))
+    }
+
+    /// `albums` in the order the heads of an album table chose, where the list is a table (the Albums page's
+    /// come ordered by the server).
+    fn ordered_albums<'a>(&self, albums: &'a [nori_core::Album]) -> std::borrow::Cow<'a, [nori_core::Album]> {
+        match self.album_order.filter(|_| self.album_view() == CollectionView::Table && self.ui().get_view() != View::Albums) {
+            Some(o) => std::borrow::Cow::Owned(columns::albums_sorted(albums.to_vec(), o.column, o.descending)),
+            None => std::borrow::Cow::Borrowed(albums),
+        }
+    }
+
+    /// `albums` as the lines of a list or a table on `page`; none while the lists are cards. `by_artist`: the
+    /// albums are in the by-artist order, each artist's under a line of its own.
+    fn album_lines(&self, albums: &[nori_core::Album], page: PageKind, by_artist: bool) -> ModelRc<CollectionRow> {
+        if self.album_view() == CollectionView::Grid {
+            return ModelRc::default();
+        }
+        let chosen = self.album_columns();
+        let shown = columns::album_columns_for(page, chosen.clone());
+        let details = columns::album_row_details(chosen, page);
+        let starts: HashSet<u32> = if by_artist { nori_core::browse::artist_rows(albums.to_vec()).into_iter().collect() } else { HashSet::new() };
+        let lines = albums.iter().enumerate().flat_map(|(i, a)| starts.contains(&(i as u32)).then(|| artist_group_line(a)).into_iter().chain([album_line(a, &details, &shown)]));
+        ModelRc::new(VecModel::from(lines.collect::<Vec<_>>()))
+    }
+
+    /// The columns the playlist tables show, how playlist lists are drawn, and the order they are in.
+    fn playlist_columns(&self) -> Vec<PlaylistColumn> {
+        self.root.app.settings.current().unwrap_or_default().playlist_columns
+    }
+
+    fn playlist_view(&self) -> CollectionView {
+        self.root.app.settings.current().unwrap_or_default().playlist_view
+    }
+
+    fn playlist_order(&self) -> columns::Order<PlaylistColumn> {
+        let prefs = self.root.app.settings.current().unwrap_or_default();
+        columns::Order { column: prefs.playlist_sort, descending: prefs.playlist_sort_descending }
+    }
+
+    /// `playlists` in the order every playlist list is kept in.
+    fn playlists_ordered(&self, playlists: Vec<nori_core::Playlist>) -> Vec<nori_core::Playlist> {
+        let order = self.playlist_order();
+        columns::playlists_sorted(playlists, order.column, order.descending)
+    }
+
+    /// The playlist tables' columns with their heads.
+    fn playlist_table(&self) -> ModelRc<TableColumn> {
+        ModelRc::new(VecModel::from(playlist_table_columns(columns::playlist_heads(self.playlist_columns(), self.playlist_order()))))
+    }
+
+    /// `playlists` as the lines of a list or a table; none while the lists are cards.
+    fn playlist_lines(&self, playlists: &[nori_core::Playlist]) -> ModelRc<CollectionRow> {
+        if self.playlist_view() == CollectionView::Grid {
+            return ModelRc::default();
+        }
+        let chosen = self.playlist_columns();
+        let details = columns::playlist_row_details(chosen.clone());
+        ModelRc::new(VecModel::from(playlists.iter().map(|p| playlist_line(p, &details, &chosen)).collect::<Vec<_>>()))
+    }
+
+    fn playlist_tables_shown(&self) {
+        let ui = self.ui();
+        ui.set_playlist_view(arrangement(self.playlist_view()));
+        ui.set_playlist_columns(self.playlist_table());
+    }
+
+    /// The playlists search found, in the order every playlist list is kept in.
+    fn show_search_playlists(&self) {
+        let ui = self.ui();
+        let items = self.search_layout.sections.iter().find(|s| s.kind == nori_core::search::SearchKind::Playlists).map(|s| s.items.clone()).unwrap_or_default();
+        let found: Vec<nori_core::Playlist> = items.iter().filter_map(|&i| self.search_found.playlists.get(i as usize).cloned()).collect();
+        let playlists = self.playlists_ordered(found);
+        ui.set_search_playlists(cards(playlists.iter().map(playlist_card)));
+        ui.set_search_playlist_lines(self.playlist_lines(&playlists));
+        self.playlist_tables_shown();
+    }
+
+    /// The playlist view, columns or order changed: every list of playlists draws again.
+    fn playlists_changed(&self) {
+        self.narrowed();
+        self.show_search_playlists();
+    }
+
+    /// The playlist view `shown` chosen on a page.
+    fn playlist_arranged(&mut self, shown: Arrangement) {
+        let view = match shown {
+            Arrangement::Grid => "grid",
+            Arrangement::List => "list",
+            Arrangement::Table => "table",
+        };
+        self.setting("playlistView", view);
+    }
+
+    /// The playlist table's head at `at` was clicked: every playlist list is ordered by its column, the other
+    /// way on a second click (the core's `playlist_clicked`), kept.
+    fn playlist_head_clicked(&mut self, at: usize) {
+        let Some(column) = at.checked_sub(1).and_then(|i| self.playlist_columns().get(i).copied()) else { return };
+        let next = columns::playlist_clicked(self.playlist_order(), column);
+        self.setting("playlistSort", next.column.name());
+        self.setting("playlistSortDescending", if next.descending { "true" } else { "false" });
+    }
+
+    /// The album tables' columns, as the view shown draws them.
+    fn album_tables_shown(&self) {
+        let ui = self.ui();
+        ui.set_album_view(arrangement(self.album_view()));
+        ui.set_album_columns(self.album_table(PageKind::Songs));
+        ui.set_release_columns(self.album_table(PageKind::Artist));
+    }
+
+    /// The favorite albums as the Favorites page lists them.
+    fn show_favorite_albums(&self) {
+        let ui = self.ui();
+        let albums = self.ordered_albums(&self.favorite_albums);
+        ui.set_favorite_albums(cards(albums.iter().map(album_card)));
+        ui.set_favorite_album_lines(self.album_lines(&albums, PageKind::Songs, false));
+        self.album_tables_shown();
+    }
+
+    /// The downloaded albums as the Downloads page lists them.
+    fn show_downloaded_albums(&self) {
+        let ui = self.ui();
+        let albums = self.ordered_albums(&self.downloaded_albums);
+        ui.set_downloaded_albums(cards(albums.iter().map(album_card)));
+        ui.set_downloaded_album_lines(self.album_lines(&albums, PageKind::Songs, false));
+        self.album_tables_shown();
+    }
+
+    /// The albums search found, as the list of them lays them out.
+    fn show_search_albums(&self) {
+        let ui = self.ui();
+        let items = self.search_layout.sections.iter().find(|s| s.kind == nori_core::search::SearchKind::Albums).map(|s| s.items.clone()).unwrap_or_default();
+        let found: Vec<nori_core::Album> = items.iter().filter_map(|&i| self.search_found.albums.get(i as usize).cloned()).collect();
+        let albums = self.ordered_albums(&found);
+        ui.set_search_albums(cards(albums.iter().map(album_card)));
+        ui.set_search_album_lines(self.album_lines(&albums, PageKind::Songs, false));
+        self.album_tables_shown();
+    }
+
+    /// An artist's releases, a shelf per kind, as the Artists pane or the artist's page lists them.
+    fn release_shelves(&self) -> Vec<Shelf> {
+        let card = |a: &nori_core::Album| Card { sub: if a.year > 0 { a.year.to_string().into() } else { "".into() }, sub_artist: SharedString::default(), ..album_card(a) };
+        self.releases
+            .iter()
+            .map(|(title, albums)| {
+                let albums = self.ordered_albums(albums);
+                Shelf { title: title.as_str().into(), cards: cards(albums.iter().map(card)), loaded: true, lines: self.album_lines(&albums, PageKind::Artist, false), ..Default::default() }
+            })
+            .collect()
+    }
+
+    /// The releases again, drawn as the album view and columns now say.
+    fn show_releases(&self) {
+        let ui = self.ui();
+        let shelves = || ModelRc::new(VecModel::from(self.release_shelves()));
+        match ui.get_view() {
+            View::Artists => ui.set_artist_shelves(shelves()),
+            View::Page if ui.get_page_kind() == PageLayout::Artist => ui.set_page_shelves(shelves()),
+            _ => {}
+        }
+        self.album_tables_shown();
+    }
+
+    /// The album view or the album columns changed: every list of albums draws again.
+    fn albums_changed(&mut self) {
+        let shown = self.album_columns();
+        self.album_order = self.album_order.filter(|o| shown.contains(&o.column));
+        self.show_album_sorts();
+        self.narrowed();
+        self.show_favorite_albums();
+        self.show_downloaded_albums();
+        self.show_search_albums();
+        self.show_releases();
+    }
+
+    /// The album view `shown` chosen on a page.
+    fn album_arranged(&mut self, shown: Arrangement) {
+        let view = match shown {
+            Arrangement::Grid => "grid",
+            Arrangement::List => "list",
+            Arrangement::Table => "table",
+        };
+        self.setting("albumView", view);
+    }
+
+    /// An album table's head at `at`: the Albums page asks the server for the order, the others order their
+    /// list here.
+    fn album_head_clicked(&mut self, at: usize) {
+        let page = self.album_table_page();
+        let chosen = columns::album_columns_for(page, self.album_columns());
+        let Some(column) = at.checked_sub(1).and_then(|i| chosen.get(i).copied()) else { return };
+        if self.ui().get_view() == View::Albums {
+            let now = columns::Served { sort: self.album_sort, reversed: false };
+            if let Some(next) = columns::served_album_clicked(&now, column) {
+                self.albums_ordered(next.sort);
+            }
+        } else {
+            self.album_order = columns::album_clicked(self.album_order, column);
+            self.albums_changed();
+        }
+    }
+
+    /// What the table heads' checklist of `table` offers: those shown in their order, then those hidden. Title
+    /// stays.
+    fn column_choices(&self, table: TableKind) -> Vec<ColumnChoice> {
+        match table {
+            TableKind::Songs => self.song_column_choices(),
+            TableKind::Albums => {
+                let shown = self.album_columns();
+                let hidden = nori_core::settings::album_columns_hidden(shown.clone());
+                shown.iter().chain(hidden.iter()).map(|column| ColumnChoice { name: column.name().into(), title: words::album_column(*column).into(), on: shown.contains(column), locked: *column == AlbumColumn::Title }).collect()
+            }
+            TableKind::Playlists => {
+                let shown = self.playlist_columns();
+                let hidden = nori_core::settings::playlist_columns_hidden(shown.clone());
+                shown.iter().chain(hidden.iter()).map(|column| ColumnChoice { name: column.name().into(), title: words::playlist_column(*column).into(), on: shown.contains(column), locked: *column == PlaylistColumn::Title }).collect()
+            }
+        }
+    }
+
+    fn song_column_choices(&self) -> Vec<ColumnChoice> {
         let shown = self.chosen_columns();
         let hidden = nori_core::settings::song_columns_hidden(shown.clone());
         shown
@@ -3322,7 +3652,8 @@ impl App {
         let find = nori_core::pages::Find::new(&self.find);
         let pick = |v: &[Card]| cards(v.iter().filter(|c| find.keeps(&[c.title.as_str(), c.sub.as_str()])).cloned());
         let albums: Vec<nori_core::Album> = self.lists.albums.iter().filter(|a| find.keeps(&[&a.name, &a.artist])).cloned().collect();
-        if self.album_sort == AlbumSort::ArtistRows {
+        let by_artist = self.album_sort == AlbumSort::ArtistRows;
+        if by_artist && self.album_view() == CollectionView::Grid {
             let starts = nori_core::browse::artist_rows(albums.clone());
             let ends = starts.iter().skip(1).copied().chain([albums.len() as u32]);
             let rows = starts.iter().zip(ends).map(|(&from, to)| {
@@ -3334,14 +3665,21 @@ impl App {
             ui.set_album_rows(ModelRc::default());
         }
         ui.set_albums(cards(albums.iter().map(album_card)));
+        ui.set_albums_lines(self.album_lines(&albums, PageKind::Songs, by_artist));
+        self.album_tables_shown();
         ui.set_artists(pick(&self.lists.artists));
         let split = self.session.as_ref().map(|s| s.core.split_playlists(self.lists.playlists.clone())).unwrap_or_default();
         let keep_playlist = |p: &nori_core::Playlist| {
             let owner = p.owner.as_deref().unwrap_or("");
             find.keeps(&[p.name.as_str(), owner])
         };
-        ui.set_playlists(cards(split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card)));
-        ui.set_shared_playlists(cards(split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card)));
+        let mine = self.playlists_ordered(split.mine.iter().filter(|p| keep_playlist(p)).cloned().collect());
+        let shared = self.playlists_ordered(split.shared.iter().filter(|p| keep_playlist(p)).cloned().collect());
+        ui.set_playlists(cards(mine.iter().map(playlist_card)));
+        ui.set_playlists_lines(self.playlist_lines(&mine));
+        ui.set_shared_playlists(cards(shared.iter().map(shared_playlist_card)));
+        ui.set_shared_playlist_lines(self.playlist_lines(&shared));
+        self.playlist_tables_shown();
         self.smart_offered();
         ui.set_genres(pick(&self.lists.genres));
         self.show_songs();
@@ -3365,12 +3703,18 @@ impl App {
         };
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(sorts.iter().map(|&s| way(s)).collect::<Vec<i32>>())));
         ui.set_album_sort(sorts.iter().position(|&s| s == self.album_sort).unwrap_or(0) as i32);
-        ui.set_albums_in_rows(self.album_sort == AlbumSort::ArtistRows);
+        ui.set_albums_in_rows(self.album_sort == AlbumSort::ArtistRows && self.album_view() == CollectionView::Grid);
     }
 
     /// Reads the albums again in the order chosen in the sort menu, and keeps it.
     fn sort_albums(&mut self, at: usize) {
         let Some(&sort) = nori_core::browse::album_sorts().get(at) else { return };
+        self.albums_ordered(sort);
+    }
+
+    /// The Albums page's order, kept, and its albums read again in it. A by-artist order is the artist rows.
+    fn albums_ordered(&mut self, sort: AlbumSort) {
+        let sort = if sort == AlbumSort::ByArtist { AlbumSort::ArtistRows } else { sort };
         if sort == self.album_sort {
             return;
         }
@@ -3423,8 +3767,13 @@ impl App {
     /// Order `at` of the menu chosen: another order in its own way, the same one turned around (the core's
     /// `sort_picked`); kept, and the songs read again in it.
     fn sort_songs(&mut self, at: usize) {
-        use nori_core::browse::{song_sort_kept, sort_reversed_kept, SortedList};
         let Some((sort, reversed)) = song_order_picked(&self.song_sort, self.song_reversed, at) else { return };
+        self.songs_ordered(sort, reversed);
+    }
+
+    /// The Songs tab's order and way, kept, and its songs read again in them.
+    fn songs_ordered(&mut self, sort: String, reversed: bool) {
+        use nori_core::browse::{song_sort_kept, sort_reversed_kept, SortedList};
         (self.song_sort, self.song_reversed) = (sort, reversed);
         let settings = &self.root.app.settings;
         let mut prefs = settings.current().unwrap_or_default();
@@ -3792,6 +4141,8 @@ impl App {
         self.search_layout = page.layout;
         self.search_kinds = page.kinds;
         self.search_preview = page.preview;
+        self.show_search_albums();
+        self.show_search_playlists();
         self.show_search_songs();
     }
 
@@ -3941,29 +4292,33 @@ impl App {
         }
     }
 
+    /// The songs a table of `list` shows, in its order: the page's (0), the library lists' (1), search's (2).
+    fn listed(&self, list: i32) -> std::borrow::Cow<'_, [Song]> {
+        match list {
+            0 => self.ordered(&self.page_songs),
+            1 => self.ordered(&self.songs),
+            _ => self.ordered(&self.search_songs),
+        }
+    }
+
     fn list_song(&self, list: i32, i: usize) -> Option<Song> {
         match list {
-            0 => self.page_songs.get(i),
-            1 => self.songs.get(i),
-            3 => self.queue.as_ref().and_then(|q| q.songs.get(i)),
-            4 => self.preview_song(i).and_then(|at| self.search_found.songs.get(at)),
-            5 => self.card_song.as_ref().and_then(|(id, source)| self.shelf_song_at(id, source)).and_then(|(shelf, at)| self.shelf_songs_of(shelf).get(at)),
-            _ => self.search_songs.get(i),
+            3 => self.queue.as_ref().and_then(|q| q.songs.get(i)).cloned(),
+            4 => self.preview_song(i).and_then(|at| self.search_found.songs.get(at)).cloned(),
+            5 => self.card_song.as_ref().and_then(|(id, source)| self.shelf_song_at(id, source)).and_then(|(shelf, at)| self.shelf_songs_of(shelf).get(at)).cloned(),
+            _ => self.listed(list).get(i).cloned(),
         }
-        .cloned()
     }
 
     /// Song `id`, drawn at row `i` of `list`, and its index there now ([`nori_core::menus::held_at`]). The
     /// preview's and the song cards' (4, 5) are found by their row.
     fn list_song_of(&self, list: i32, i: usize, id: &str) -> Option<(usize, Song)> {
-        let songs: &[Song] = match list {
-            0 => &self.page_songs,
-            1 => &self.songs,
-            3 => self.queue.as_ref().map_or(&[], |q| &q.songs[..]),
+        let songs: std::borrow::Cow<[Song]> = match list {
+            3 => std::borrow::Cow::Borrowed(self.queue.as_ref().map_or(&[], |q| &q.songs[..])),
             4 | 5 => return self.list_song(list, i).map(|one| (i, one)),
-            _ => &self.search_songs,
+            _ => self.listed(list),
         };
-        let at = nori_core::menus::held_at(songs, i, |s| s.id == id)?;
+        let at = nori_core::menus::held_at(&songs, i, |s| s.id == id)?;
         Some((at, songs[at].clone()))
     }
 
@@ -3988,7 +4343,8 @@ impl App {
         });
         let mut lines = self.menu_lines(one, false, page);
         if list == 0 {
-            let edits = nori_core::menus::playlist_edits(i as u32, self.page_songs.len() as u32, self.page_playlist().is_some());
+            // A playlist is edited at its own places, not those of an order the heads chose.
+            let edits = nori_core::menus::playlist_edits(i as u32, self.page_songs.len() as u32, self.page_playlist().is_some() && self.song_order.is_none());
             let at = lines.iter().position(|l| l.kind == 7).map_or(lines.len(), |p| p + 1);
             lines.splice(at..at, edits.into_iter().map(|e| {
                 let (title, kind) = match e {
@@ -4069,10 +4425,10 @@ impl App {
             return self.play_found(one);
         }
         let (songs, origin) = match list {
-            0 => (self.page_songs.clone(), self.page_fetch.as_ref().map(Fetch::origin)),
-            1 => (self.songs.clone(), (self.ui().get_view() == View::Downloads).then(|| nori_core::PageOrigin::new(nori_core::OriginKind::Downloads, ""))),
+            0 => (self.listed(0).into_owned(), self.page_fetch.as_ref().map(Fetch::origin)),
+            1 => (self.listed(1).into_owned(), (self.ui().get_view() == View::Downloads).then(|| nori_core::PageOrigin::new(nori_core::OriginKind::Downloads, ""))),
             3 => (self.queue.as_ref().map(|q| q.songs.to_vec()).unwrap_or_default(), None),
-            _ => (self.search_songs.clone(), None),
+            _ => (self.listed(2).into_owned(), None),
         };
         match how {
             -1 if list == 3 => self.on_session(|s| s.jump(i)),
@@ -6653,11 +7009,19 @@ impl App {
         if name.starts_with("column") {
             self.columns_changed();
         }
+        if name == "albumView" || name.starts_with("albumColumn") {
+            self.albums_changed();
+        }
+        if name == "playlistView" || name.starts_with("playlistColumn") || name.starts_with("playlistSort") {
+            self.playlists_changed();
+        }
         self.pairing_shown();
     }
 
     /// The chosen columns changed: the table shown draws them again, its rows' cells with them.
     fn columns_changed(&mut self) {
+        let shown = self.chosen_columns();
+        self.song_order = self.song_order.filter(|o| shown.contains(&o.column));
         match self.ui().get_view() {
             View::Songs | View::Favorites | View::History | View::Downloads => self.show_songs(),
             View::Search => self.show_search_songs(),
@@ -6774,8 +7138,13 @@ impl App {
     }
 
     /// Column `name` switched on or off from the table heads' checklist.
-    fn column_toggled(&mut self, name: &str, on: bool) {
-        self.setting(&format!("column:{name}"), if on { "true" } else { "false" });
+    fn column_toggled(&mut self, table: TableKind, name: &str, on: bool) {
+        let setting = match table {
+            TableKind::Songs => "column",
+            TableKind::Albums => "albumColumn",
+            TableKind::Playlists => "playlistColumn",
+        };
+        self.setting(&format!("{setting}:{name}"), if on { "true" } else { "false" });
     }
 
     /// How restoring a backup goes: under the welcome's Restore while it shows, else in a note.
@@ -7234,6 +7603,12 @@ impl App {
         if kind == crate::settings::SONG_COLUMN {
             return self.setting("columnMove", &format!("{id}:{by}"));
         }
+        if kind == crate::settings::ALBUM_COLUMN {
+            return self.setting("albumColumnMove", &format!("{id}:{by}"));
+        }
+        if kind == crate::settings::PLAYLIST_COLUMN {
+            return self.setting("playlistColumnMove", &format!("{id}:{by}"));
+        }
         if kind == crate::settings::PLAYER_CONTROL {
             return self.setting("playerControlMove", &format!("{id}:{by}"));
         }
@@ -7405,6 +7780,8 @@ impl App {
             Some(Act::LibrarySections) => self.go(View::LibrarySections),
             Some(Act::PlayerControls) => self.go(View::PlayerControls),
             Some(Act::ResetColumns) => self.setting("columnReset", ""),
+            Some(Act::ResetAlbumColumns) => self.setting("albumColumnReset", ""),
+            Some(Act::ResetPlaylistColumns) => self.setting("playlistColumnReset", ""),
             Some(Act::AddHomeSection) => self.on_session(|s| s.home_additions()),
             Some(Act::HomeSection(at)) => {
                 self.home_section = at;
@@ -7959,35 +8336,113 @@ fn song_card(s: &Song) -> Card {
 /// with their cover.
 fn leading_column(page: PageKind) -> TableColumn {
     let (role, width) = if page == PageKind::Album { (ColumnRole::Number, 28) } else { (ColumnRole::Cover, 44) };
-    TableColumn { role, title: SharedString::default(), width, share: 0 }
+    TableColumn { role, title: SharedString::default(), width, share: 0, sortable: false, lit: false, descending: false }
 }
 
-/// The table columns `page` shows: its leading slot, then the chosen set without the column the page is
-/// about, each with its width class and the words of its head.
-fn table_columns(page: PageKind, chosen: &[SongColumn]) -> Vec<TableColumn> {
-    let columns = columns::columns_for(page, chosen.to_vec());
-    let widths = columns::column_shares(columns.clone());
-    let chosen = columns
-        .into_iter()
-        .zip(widths)
-        .map(|(column, width)| {
-            let (px, share) = match width {
-                ColumnWidth::Time => (50, 0),
-                ColumnWidth::Favorite => (22, 0),
-                ColumnWidth::Rating => (52, 0),
-                ColumnWidth::Year | ColumnWidth::Plays | ColumnWidth::Bpm => (44, 0),
-                ColumnWidth::Format => (80, 0),
-                ColumnWidth::Date => (88, 0),
-                ColumnWidth::Share(share) => (0, share as i32),
-            };
-            TableColumn {
-                role: column_role(column),
-                title: column_head(column).into(),
-                width: px,
-                share,
-            }
-        });
+/// The heads of a song table on `page` while its list is in `now` (None: the page's own order).
+fn page_heads(page: PageKind, chosen: &[SongColumn], now: Option<columns::Order<SongColumn>>) -> Vec<columns::Head<SongColumn>> {
+    columns::song_heads(columns::columns_for(page, chosen.to_vec()), now)
+}
+
+/// The table columns `page` shows: its leading slot, then the columns of `heads` (the chosen set without
+/// the column the page is about), each with its width class, the words of its head and the head's state.
+fn table_columns(page: PageKind, heads: Vec<columns::Head<SongColumn>>) -> Vec<TableColumn> {
+    let widths = columns::column_shares(heads.iter().map(|h| h.column).collect());
+    let chosen = heads.into_iter().zip(widths).map(|(head, width)| {
+        let (px, share) = width_class(width);
+        TableColumn {
+            role: column_role(head.column),
+            title: column_head(head.column).into(),
+            width: px,
+            share,
+            sortable: head.sortable,
+            lit: head.lit,
+            descending: head.descending,
+        }
+    });
     std::iter::once(leading_column(page)).chain(chosen).collect()
+}
+
+/// A column's width in pixels or, for a text column, its share of what the others leave.
+fn width_class(width: ColumnWidth) -> (i32, i32) {
+    match width {
+        ColumnWidth::Time => (50, 0),
+        ColumnWidth::Favorite => (22, 0),
+        ColumnWidth::Rating => (52, 0),
+        ColumnWidth::Year | ColumnWidth::Plays | ColumnWidth::Bpm => (44, 0),
+        ColumnWidth::Format => (80, 0),
+        ColumnWidth::Date => (88, 0),
+        ColumnWidth::Share(share) => (0, share as i32),
+    }
+}
+
+/// An album table's columns: its cover, then those of `heads`, each with its width, the words of its head
+/// and the head's state.
+fn album_table_columns(heads: Vec<columns::Head<AlbumColumn>>) -> Vec<TableColumn> {
+    let widths = columns::album_column_shares(heads.iter().map(|h| h.column).collect());
+    let cover = TableColumn { role: ColumnRole::Cover, title: SharedString::default(), width: 44, share: 0, sortable: false, lit: false, descending: false };
+    let chosen = heads.into_iter().zip(widths).map(|(head, width)| {
+        let (role, title) = match head.column {
+            AlbumColumn::Title => (ColumnRole::Title, words::album_column(head.column)),
+            AlbumColumn::Artist => (ColumnRole::Artist, words::album_column(head.column)),
+            AlbumColumn::Favorite => (ColumnRole::Favorite, ""),
+            AlbumColumn::Year | AlbumColumn::Songs | AlbumColumn::Time | AlbumColumn::Plays | AlbumColumn::Rating => (ColumnRole::Numeric, words::album_column(head.column)),
+            AlbumColumn::Added => (ColumnRole::Date, words::album_column(head.column)),
+            AlbumColumn::Genre => (ColumnRole::Text, words::album_column(head.column)),
+        };
+        let (px, share) = width_class(width);
+        TableColumn { role, title: title.into(), width: px, share, sortable: head.sortable, lit: head.lit, descending: head.descending }
+    });
+    std::iter::once(cover).chain(chosen).collect()
+}
+
+/// An album as a line of a list or a table: its card, the words under its title (`details`' cells) and its
+/// cells (the cover's empty slot, then `shown`'s).
+fn album_line(a: &nori_core::Album, details: &[AlbumColumn], shown: &[AlbumColumn]) -> CollectionRow {
+    let words = details.iter().map(|c| table_cell(columns::album_cell(a, *c)).text.to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+    let cells = std::iter::once(TableCell::default()).chain(shown.iter().map(|c| table_cell(columns::album_cell(a, *c))));
+    CollectionRow { card: album_card(a), details: words.into(), cells: ModelRc::new(VecModel::from(cells.collect::<Vec<_>>())), sealed: a.starred, group: false }
+}
+
+/// The line that names the artist of the albums after it, which opens the artist.
+fn artist_group_line(a: &nori_core::Album) -> CollectionRow {
+    CollectionRow { card: Card { id: a.artist_id.clone().unwrap_or_default().into(), source: card_source(&a.source), title: a.artist.as_str().into(), kind: 1, ..Default::default() }, group: true, ..Default::default() }
+}
+
+/// A playlist table's columns: its cover, then those of `heads`, each with its width, the words of its head
+/// and the head's state.
+fn playlist_table_columns(heads: Vec<columns::Head<PlaylistColumn>>) -> Vec<TableColumn> {
+    let widths = columns::playlist_column_shares(heads.iter().map(|h| h.column).collect());
+    let cover = TableColumn { role: ColumnRole::Cover, title: SharedString::default(), width: 44, share: 0, sortable: false, lit: false, descending: false };
+    let chosen = heads.into_iter().zip(widths).map(|(head, width)| {
+        let role = match head.column {
+            PlaylistColumn::Title => ColumnRole::Title,
+            PlaylistColumn::Owner | PlaylistColumn::Comment => ColumnRole::Text,
+            PlaylistColumn::Songs | PlaylistColumn::Time => ColumnRole::Numeric,
+            PlaylistColumn::Public => ColumnRole::Flag,
+        };
+        // The flag has a word for its head, not the seal's room.
+        let (px, share) = if head.column == PlaylistColumn::Public { (56, 0) } else { width_class(width) };
+        TableColumn { role, title: words::playlist_column(head.column).into(), width: px, share, sortable: head.sortable, lit: head.lit, descending: head.descending }
+    });
+    std::iter::once(cover).chain(chosen).collect()
+}
+
+/// A playlist as a line of a list or a table: its card, the words under its title (`details`' cells) and its
+/// cells (the cover's empty slot, then `shown`'s).
+fn playlist_line(p: &nori_core::Playlist, details: &[PlaylistColumn], shown: &[PlaylistColumn]) -> CollectionRow {
+    let words = details.iter().map(|c| table_cell(columns::playlist_cell(p, *c)).text.to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+    let cells = std::iter::once(TableCell::default()).chain(shown.iter().map(|c| table_cell(columns::playlist_cell(p, *c))));
+    CollectionRow { card: playlist_card(p), details: words.into(), cells: ModelRc::new(VecModel::from(cells.collect::<Vec<_>>())), sealed: false, group: false }
+}
+
+/// How a list of albums is drawn, as the album view setting says.
+fn arrangement(view: CollectionView) -> Arrangement {
+    match view {
+        CollectionView::Grid => Arrangement::Grid,
+        CollectionView::List => Arrangement::List,
+        CollectionView::Table => Arrangement::Table,
+    }
 }
 
 /// What each of [`table_columns`] holds for `s`, in their order: the leading slot's, then those of
@@ -8297,14 +8752,8 @@ pub(crate) mod tests {
         words::bind(ui.global::<crate::L10n>());
         // The tables draw a new install's columns until the app's own shows stand.
         let chosen = SongColumn::FRESH.to_vec();
-        ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(
-            PageKind::Songs,
-            &chosen,
-        ))));
-        ui.set_page_columns(ModelRc::new(VecModel::from(table_columns(
-            PageKind::Album,
-            &chosen,
-        ))));
+        ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(PageKind::Songs, page_heads(PageKind::Songs, &chosen, None)))));
+        ui.set_page_columns(ModelRc::new(VecModel::from(table_columns(PageKind::Album, page_heads(PageKind::Album, &chosen, None)))));
         ui
     }
 
@@ -9265,8 +9714,8 @@ pub(crate) mod tests {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
             let shot = ui.window().take_snapshot().unwrap();
-            // The first row, under the back disc and the page's head.
-            let (w, rows) = (shot.width() as usize, 380..420);
+            // The first row, under the back disc, the page's head and the column heads.
+            let (w, rows) = (shot.width() as usize, 408..448);
             rows.flat_map(|y| shot.as_slice()[y * w..(y + 1) * w].to_vec()).collect::<Vec<_>>()
         };
         let song = SongRow { title: "Glass Harbour".into(), time: "3:21".into(), index: 0, ..Default::default() };
@@ -9301,10 +9750,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let drawn = |chosen: &[SongColumn]| {
-            ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(
-                PageKind::Songs,
-                chosen,
-            ))));
+            ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(PageKind::Songs, page_heads(PageKind::Songs, chosen, None)))));
             let mut shown = row(&song, 0, false);
             let columns = columns::columns_for(PageKind::Songs, chosen.to_vec());
             shown.cells = ModelRc::new(VecModel::from(table_cells(&song, PageKind::Songs, &columns)));
@@ -9341,7 +9787,7 @@ pub(crate) mod tests {
             (PageKind::Playlist, ColumnRole::Cover, ""),
             (PageKind::Songs, ColumnRole::Cover, ""),
         ] {
-            let columns: Vec<ColumnRole> = table_columns(page, &chosen).iter().map(|c| c.role).collect();
+            let columns: Vec<ColumnRole> = table_columns(page, page_heads(page, &chosen, None)).iter().map(|c| c.role).collect();
             assert_eq!(columns, [role, ColumnRole::Title], "{page:?}");
             let cells: Vec<String> = table_cells(&song, page, &chosen).iter().map(|c| c.text.to_string()).collect();
             assert_eq!(cells, [number, "Nightfall"], "{page:?}");
@@ -9378,14 +9824,14 @@ pub(crate) mod tests {
             },
         ]);
         let choices = offered.clone();
-        ui.global::<crate::TableColumns>().on_menu(move || {
+        ui.global::<crate::TableColumns>().on_menu(move |_| {
             ModelRc::new(VecModel::from((*choices).clone()))
         });
         ui.show().unwrap();
         i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
         slint::platform::update_timers_and_animations();
         ui.window().take_snapshot().unwrap();
-        let heads = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SongHeads")
+        let heads = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TableHeads")
             .next()
             .expect("the table's heads");
         let at = heads.absolute_position();
@@ -9403,6 +9849,176 @@ pub(crate) mod tests {
                 .is_some()
         };
         assert!(shown("Year"), "the checklist offers the hidden column");
+    }
+
+    /// The head state a table's columns carry: the leading slot orders nothing, the others as their heads
+    /// say, and the lit one its way.
+    #[test]
+    fn the_columns_carry_their_heads_state() {
+        let chosen = [SongColumn::Title, SongColumn::Year];
+        let order = Some(columns::Order { column: SongColumn::Year, descending: true });
+        let state: Vec<(bool, bool, bool)> = table_columns(PageKind::Songs, page_heads(PageKind::Songs, &chosen, order)).iter().map(|c| (c.sortable, c.lit, c.descending)).collect();
+        assert_eq!(state, [(false, false, false), (true, false, false), (true, true, true)]);
+        let served = columns::served_song_heads(columns::columns_for(PageKind::Songs, vec![SongColumn::Title, SongColumn::Genre]), &columns::Served { sort: "TITLE".into(), reversed: false });
+        let state: Vec<(bool, bool)> = table_columns(PageKind::Songs, served).iter().map(|c| (c.sortable, c.lit)).collect();
+        assert_eq!(state, [(false, false), (true, true), (false, false)], "the server orders by title, not by genre");
+    }
+
+    /// A click on a head that can order its list asks to, by the column's place in the table; one that
+    /// cannot, and the leading slot's, are not asked; the lit head draws its way.
+    #[test]
+    fn a_click_on_a_sortable_head_asks_to_order_by_it() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_view(View::Songs);
+        ui.set_songs(song_rows(&["Glass Harbour"]));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        ui.global::<crate::TableColumns>().on_sorted(move |table, at| seen.borrow_mut().push((table, at)));
+        let columns_in = |order: Option<columns::Order<SongColumn>>| {
+            ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(PageKind::Songs, page_heads(PageKind::Songs, &[SongColumn::Title, SongColumn::Year], order)))));
+            ui.show().unwrap();
+            settled(&ui)
+        };
+        let plain = columns_in(None);
+        click(&ui, "Year");
+        click(&ui, "Title");
+        assert_eq!(*asked.borrow(), [(TableKind::Songs, 2), (TableKind::Songs, 1)]);
+        let lit = columns_in(Some(columns::Order { column: SongColumn::Year, descending: false }));
+        assert_ne!(plain.as_slice(), lit.as_slice(), "the lit head shows its way");
+        let served = columns::served_song_heads(columns::columns_for(PageKind::Songs, vec![SongColumn::Title, SongColumn::Genre]), &columns::Served { sort: "TITLE".into(), reversed: false });
+        ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(PageKind::Songs, served))));
+        settled(&ui);
+        asked.borrow_mut().clear();
+        click(&ui, "Genre");
+        assert!(asked.borrow().is_empty(), "the server does not order by genre");
+    }
+
+    /// An album page's tracks and search's songs have heads, as the other song tables.
+    #[test]
+    fn an_albums_tracks_and_searchs_songs_have_heads() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let heads = |ui: &AppWindow| i_slint_backend_testing::ElementHandle::find_by_element_type_name(ui, "TableHeads").count();
+        ui.set_view(View::Page);
+        ui.set_page_kind(PageLayout::Album);
+        ui.set_page_songs(song_rows(&["Glass Harbour"]));
+        ui.show().unwrap();
+        settled(&ui);
+        assert_eq!(heads(&ui), 1, "the album's tracks");
+        ui.set_view(View::Search);
+        ui.set_search_picked(0);
+        ui.set_search_songs(song_rows(&["Glass Harbour"]));
+        settled(&ui);
+        assert_eq!(heads(&ui), 1, "search's songs");
+    }
+
+    fn an_album() -> nori_core::Album {
+        nori_core::Album { id: "al-1".into(), name: "First".into(), artist: "Ann".into(), artist_id: Some("ar-1".into()), year: 1997, song_count: 9, starred: true, ..Default::default() }
+    }
+
+    /// An album's line holds its cells under the table's columns (the cover's slot first), the words under its
+    /// title in a list, and the seal; the artist's page leaves the artist out of both.
+    #[test]
+    fn an_albums_line_holds_its_cells_and_details() {
+        use AlbumColumn::*;
+        let chosen = vec![Title, Artist, Year, Songs, Favorite];
+        let album = an_album();
+        for (page, shown, cells, details) in [
+            (PageKind::Songs, vec![Title, Artist, Year, Songs, Favorite], vec!["", "First", "Ann", "1997", "9", ""], "Ann · 1997"),
+            (PageKind::Artist, vec![Title, Year, Songs, Favorite], vec!["", "First", "1997", "9", ""], "1997 · 9"),
+        ] {
+            assert_eq!(columns::album_columns_for(page, chosen.clone()), shown, "{page:?}");
+            let line = album_line(&album, &columns::album_row_details(chosen.clone(), page), &shown);
+            assert_eq!(line.details.as_str(), details, "{page:?}");
+            assert_eq!(line.cells.iter().map(|c| c.text.to_string()).collect::<Vec<_>>(), cells, "{page:?}");
+            assert_eq!(line.cells.iter().map(|c| c.on).collect::<Vec<_>>().last(), Some(&true), "the seal is on");
+            let roles: Vec<ColumnRole> = album_table_columns(columns::album_heads(shown, None)).iter().map(|c| c.role).collect();
+            assert_eq!(roles.len(), line.cells.row_count(), "a cell for every column, the cover's included");
+        }
+    }
+
+    /// A list shows each album's title over its details; a table shows the chosen columns under heads, a click
+    /// on one asking to order by it; cards show neither.
+    #[test]
+    fn albums_are_drawn_as_cards_a_list_or_a_table() {
+        use AlbumColumn::*;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_view(View::Albums);
+        let chosen = vec![Title, Songs, Year];
+        let shown = columns::album_columns_for(PageKind::Songs, chosen.clone());
+        let album = an_album();
+        ui.set_album_columns(ModelRc::new(VecModel::from(album_table_columns(columns::album_heads(shown.clone(), None)))));
+        ui.set_albums(cards([album_card(&album)].into_iter()));
+        ui.set_albums_lines(ModelRc::new(VecModel::from(vec![album_line(&album, &columns::album_row_details(chosen, PageKind::Songs), &shown)])));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        ui.global::<crate::TableColumns>().on_sorted(move |table, at| seen.borrow_mut().push((table, at)));
+        ui.show().unwrap();
+        let labelled = |label: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().is_some();
+        for (view, details, heads) in [(Arrangement::Grid, false, false), (Arrangement::List, true, false), (Arrangement::Table, false, true)] {
+            ui.set_album_view(view);
+            settled(&ui);
+            assert_eq!((labelled("9 · 1997"), labelled("Year")), (details, heads), "{view:?}");
+        }
+        click(&ui, "Year");
+        assert_eq!(*asked.borrow(), [(TableKind::Albums, 3)]);
+    }
+
+    fn a_playlist() -> nori_core::Playlist {
+        nori_core::Playlist { id: "pl-1".into(), name: "Mix".into(), owner: Some("Bo".into()), song_count: 12, public: true, ..Default::default() }
+    }
+
+    /// A playlist's line holds its cells under the table's columns (the cover's slot first) and the words
+    /// under its title in a list; the flag is a cell that is on; the table's heads show the order it is in.
+    #[test]
+    fn a_playlists_line_holds_its_cells_and_details() {
+        use PlaylistColumn::*;
+        let chosen = vec![Title, Owner, Songs, Public];
+        let line = playlist_line(&a_playlist(), &columns::playlist_row_details(chosen.clone()), &chosen);
+        assert_eq!(line.details.as_str(), "Bo · 12");
+        assert_eq!(line.cells.iter().map(|c| c.text.to_string()).collect::<Vec<_>>(), ["", "Mix", "Bo", "12", ""]);
+        assert_eq!(line.cells.iter().map(|c| c.on).collect::<Vec<_>>(), [false, false, false, false, true]);
+        let heads = columns::playlist_heads(chosen, columns::Order { column: Songs, descending: true });
+        let table = playlist_table_columns(heads);
+        assert_eq!(table.iter().map(|c| c.role).collect::<Vec<_>>(), [ColumnRole::Cover, ColumnRole::Title, ColumnRole::Text, ColumnRole::Numeric, ColumnRole::Flag]);
+        assert_eq!(table.iter().map(|c| (c.lit, c.descending)).collect::<Vec<_>>(), [(false, false), (false, false), (false, false), (true, true), (false, false)]);
+    }
+
+    /// A playlist table's heads are in the Playlists page: a click on one asks to order by it.
+    #[test]
+    fn playlists_are_drawn_as_a_table_under_heads() {
+        use PlaylistColumn::*;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_view(View::Playlists);
+        let chosen = vec![Title, Owner, Songs];
+        let playlist = a_playlist();
+        ui.set_playlist_columns(ModelRc::new(VecModel::from(playlist_table_columns(columns::playlist_heads(chosen.clone(), columns::Order { column: Title, descending: false })))));
+        ui.set_playlists(cards([playlist_card(&playlist)].into_iter()));
+        ui.set_playlists_lines(ModelRc::new(VecModel::from(vec![playlist_line(&playlist, &columns::playlist_row_details(chosen.clone()), &chosen)])));
+        ui.set_playlist_view(Arrangement::Table);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        ui.global::<crate::TableColumns>().on_sorted(move |table, at| seen.borrow_mut().push((table, at)));
+        ui.show().unwrap();
+        settled(&ui);
+        assert!(i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Mix").next().is_some(), "the playlist's line");
+        click(&ui, "Owner");
+        assert_eq!(*asked.borrow(), [(TableKind::Playlists, 2)]);
     }
 
     /// A song's menu does what its entries say: the seal beside the title stars the song and the menu stays
@@ -9461,7 +10077,7 @@ pub(crate) mod tests {
         use slint::platform::PointerEventButton::{Left, Right};
         // The menu opens where the row is pressed: the song at its head with its two glyphs at the end, then
         // Play, and the album's line a group below.
-        let row = (400.0, 400.0);
+        let row = (400.0, 428.0);
         // Its 6 px inset, the song's head (46 px, the glyphs 32 px at its end), its hairline, 32 px rows, and
         // 7 px between groups.
         let glyph = |n: f32| (row.0 + 260.0 - 6.0 - (2.0 - n) * 32.0 + 16.0, row.1 + 6.0 + 23.0);
@@ -11488,7 +12104,7 @@ pub(crate) mod tests {
     }
 
     /// A library grid keeps Home's frame: its margins grow with the window, 1440 px of it at most in the middle,
-    /// and cards from 150 px; the cards start under the title, and under the bar where the list has one.
+    /// and cards from 150 px; the cards start under the title and the list's bar.
     #[test]
     fn library_grids_keep_homes_frame() {
         i_slint_backend_testing::init_no_event_loop();
@@ -11512,8 +12128,8 @@ pub(crate) mod tests {
             (View::Albums, 1728, (144.0, 196.0, 161.0), "eight across 1440 in the middle, under the title and the bar"),
             (View::Albums, 1280, (40.0, 196.0, 153.0), "seven across"),
             (View::Albums, 760, (32.0, 196.0, 158.0), "four across"),
-            (View::Playlists, 1728, (144.0, 152.0, 161.0), "under the title alone"),
-            (View::Playlists, 760, (32.0, 152.0, 158.0), "under the title alone, narrow"),
+            (View::Playlists, 1728, (144.0, 196.0, 161.0), "under the title and the bar with its view switch"),
+            (View::Playlists, 760, (32.0, 196.0, 158.0), "under the title and the bar, narrow"),
         ] {
             assert_eq!(first(view, width), want, "{view:?} at {width}: {why}");
         }
@@ -11854,6 +12470,7 @@ pub(crate) mod tests {
             cards: cards((0..count.unwrap_or(0)).map(|i| Card { id: i.to_string().into(), title: format!("Item {i}").into(), sub: "Artist".into(), kind, ..Default::default() })),
             shape,
             for_you: false,
+            ..Default::default()
         };
         let shelves = Rc::new(VecModel::from(vec![shelf]));
         ui.set_shelves(ModelRc::from(shelves.clone()));

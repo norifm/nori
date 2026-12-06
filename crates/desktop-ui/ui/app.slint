@@ -59,15 +59,22 @@ export struct LibraryTabs {
 }
 
 // How a table's column is drawn: its artwork, the song's number, a link, the seal, or words.
-export enum ColumnRole { cover, number, title, artist, album, favorite, text, numeric, date }
+export enum ColumnRole { cover, number, title, artist, album, favorite, text, numeric, date, flag }
 
-// One column of a song table: what it is, its head's words (none for the leading cover, number and seal),
-// and either a fixed width in pixels or its part of the width left to the table's words.
+// The kinds of table: the settings' columns of each have their own checklist.
+export enum TableKind { songs, albums, playlists }
+
+// One column of a table: what it is, its head's words (none for the leading cover, number and seal), and
+// either a fixed width in pixels or its part of the width left to the table's words. Its head orders the
+// list when `sortable`; `lit` while the list is in its order, running `descending` or not.
 export struct TableColumn {
     role: ColumnRole,
     title: string,
     width: int,
     share: int,
+    sortable: bool,
+    lit: bool,
+    descending: bool,
 }
 
 // One cell of a song row as a table draws it: its words (already worded by the app), and for the seal, that
@@ -136,10 +143,12 @@ export global ProfileDrops {
     pure callback takes(/* held */ string, /* onto */ string) -> bool;
 }
 
-// The song tables' columns (app.rs answers): what the heads' checklist offers, and one shown or hidden.
+// The tables' columns (app.rs answers): what a kind of table's heads' checklist offers, one shown or hidden,
+// and a click on the head of the column at a place of the table's columns.
 export global TableColumns {
-    callback menu() -> [ColumnChoice];
-    callback toggled(string, bool);
+    callback menu(TableKind) -> [ColumnChoice];
+    callback toggled(TableKind, string, bool);
+    callback sorted(TableKind, int);
 }
 
 export struct Card {
@@ -167,6 +176,21 @@ export struct Card {
     new: bool,
     // A provider's, not in the library yet: the cloud leads its line, as Android's.
     remote: bool,
+}
+
+// How a list of albums or playlists is drawn: cards, a row each, or a line each under column heads.
+export enum Arrangement { grid, list, table }
+
+// One line of an album list or table: its card (a click opens it, a right press opens its menu), the words
+// under its title in a list, its cells under the table's columns (the leading cover's first), whether it is a
+// favorite, and whether it names a group of the lines after it (the by-artist order's artist, `card` the artist)
+// instead of an item.
+export struct CollectionRow {
+    card: Card,
+    details: string,
+    cells: [TableCell],
+    sealed: bool,
+    group: bool,
 }
 
 // A number the listening stats count, and what it counts.
@@ -622,6 +646,8 @@ export struct Shelf {
     shape: ShelfShape,
     // Home's picks stand in this place (the "For you" section), drawn as their own shelf.
     for-you: bool,
+    // An artist's releases as lines, where they are drawn as a list or a table.
+    lines: [CollectionRow],
 }
 
 // The chrome's geometry (the compositor's layout, compositor.rs, which must match) and its look.
@@ -2526,6 +2552,233 @@ component BarPill inherits Rectangle {
     }
 }
 
+component ArrangeButton inherits Rectangle {
+    in property <Glyph> glyph;
+    in property <bool> lit;
+    in property <string> label;
+    callback clicked;
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    background: root.lit ? Theme.panel : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    Icon {
+        glyph: root.glyph;
+        colour: root.lit ? Theme.text : Theme.dim;
+        width: 16px;
+        height: 16px;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The choice of how a list of albums or playlists is drawn: a pill of the three, the one in use raised.
+component ArrangeSwitch inherits Rectangle {
+    in property <Arrangement> arrangement;
+    callback picked(Arrangement);
+    horizontal-stretch: 0;
+    width: 102px;
+    height: 34px;
+    border-radius: 17px;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    HorizontalLayout {
+        ArrangeButton {
+            glyph: Icons.view-grid;
+            label: L10n.t("Grid");
+            lit: root.arrangement == Arrangement.grid;
+            clicked => { root.picked(Arrangement.grid); }
+        }
+        ArrangeButton {
+            glyph: ArrangeGlyphs.list;
+            label: L10n.t("List");
+            lit: root.arrangement == Arrangement.list;
+            clicked => { root.picked(Arrangement.list); }
+        }
+        ArrangeButton {
+            glyph: ArrangeGlyphs.table;
+            label: L10n.t("Table");
+            lit: root.arrangement == Arrangement.table;
+            clicked => { root.picked(Arrangement.table); }
+        }
+    }
+}
+
+component SectionTitle inherits Rectangle {
+    in property <string> text;
+    in property <bool> more;
+    callback clicked;
+    // A right press: the section's menu, where it has one.
+    callback secondary;
+    height: 32px;
+    min-width: label.min-width;
+    preferred-width: label.preferred-width + (root.more ? 28px : 0);
+    HorizontalLayout {
+        spacing: 8px;
+        label := Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.text;
+            font-size: 21px;
+            font-weight: 600;
+            letter-spacing: -0.2px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.more: Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.nav-arrow-right;
+            colour: Theme.dim;
+            width: 20px;
+            height: 20px;
+        }
+    }
+    TouchArea {
+        mouse-cursor: root.more ? pointer : default;
+        clicked => {
+            if root.more {
+                root.clicked();
+            }
+        }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                root.secondary();
+            }
+        }
+    }
+}
+
+// The columns' checklist, as the song menu's popover: every column, its check where it shows. Title is the
+// one always shown.
+component ColumnsPopup inherits PopupWindow {
+    in property <TableKind> table;
+    in-out property <[ColumnChoice]> choices;
+    width: MenuShape.width;
+    close-policy: close-on-click-outside;
+    Popover {
+        width: MenuShape.width;
+        VerticalLayout {
+            padding: MenuShape.inset;
+            for c[i] in root.choices: Rectangle {
+                height: MenuShape.row;
+                border-radius: MenuShape.inner;
+                background: check-touch.has-hover && !c.locked ? Theme.hover : transparent;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        glyph: Icons.check;
+                        colour: c.on ? Theme.text : transparent;
+                        width: 18px;
+                        height: 18px;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: c.title;
+                        color: c.locked ? Theme.dim : Theme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                check-touch := TouchArea {
+                    enabled: !c.locked;
+                    mouse-cursor: self.enabled ? pointer : default;
+                    clicked => {
+                        TableColumns.toggled(root.table, c.name, !c.on);
+                        root.choices = TableColumns.menu(root.table);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The column heads over a table: the same widths as its columns. A head that can order the list is pressable;
+// the one the list is in shows its way, in ink. A right press opens the columns' checklist.
+component TableHeads inherits Rectangle {
+    in property <[TableColumn]> columns;
+    in property <TableKind> table: TableKind.songs;
+    property <[ColumnChoice]> choices;
+    property <length> menu-x;
+    property <length> menu-y;
+    property <length> menu-at;
+    // The checklist opens where the press was: `x`, `y` in the heads, `abs-x`, `abs-y` in the window.
+    function open-menu(x: length, y: length, abs-x: length, abs-y: length) {
+        root.menu-x = x + Chrome.menu-flip(abs-x, MenuShape.width);
+        root.menu-y = y;
+        root.menu-at = abs-y;
+        root.choices = TableColumns.menu(root.table);
+        columns-menu.show();
+    }
+    gaps := TouchArea {
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                root.open-menu(self.mouse-x, self.mouse-y, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 12px;
+        for c[i] in root.columns: Rectangle {
+            preferred-width: c.width > 0 ? c.width * 1px : 0px;
+            horizontal-stretch: c.width > 0 ? 0 : c.share;
+            property <bool> figures: c.role == ColumnRole.numeric;
+            // The way's glyph takes the room beside the words.
+            property <length> glyph: c.lit ? 16px : 0px;
+            label := Text {
+                x: parent.figures ? parent.glyph : 0px;
+                width: parent.width - parent.glyph;
+                height: parent.height;
+                text: c.title;
+                color: c.lit ? Theme.text : Theme.dim;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-alignment: parent.figures ? right : left;
+                overflow: elide;
+            }
+            if c.lit: Icon {
+                x: parent.figures ? parent.width - min(label.preferred-width, parent.width - parent.glyph) - 15px : min(label.preferred-width, parent.width - parent.glyph) + 3px;
+                y: (parent.height - self.height) / 2;
+                glyph: c.descending ? Icons.arrow-down : Icons.arrow-up;
+                colour: Theme.text;
+                width: 12px;
+                height: 12px;
+            }
+            TouchArea {
+                mouse-cursor: c.sortable ? pointer : default;
+                clicked => {
+                    if c.sortable {
+                        TableColumns.sorted(root.table, i);
+                    }
+                }
+                pointer-event(e) => {
+                    if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                        root.open-menu(parent.x + self.mouse-x, parent.y + self.mouse-y, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+            }
+        }
+        Rectangle {
+            width: 18px;
+        }
+    }
+    columns-menu := ColumnsPopup {
+        x: root.menu-x;
+        y: root.menu-y - Chrome.menu-lift(root.menu-at, self.height);
+        table: root.table;
+        choices <=> root.choices;
+    }
+}
+
 // A long list's bar, as Android's: the order it is in and which way that runs (`ways`, each order's: 1 up,
 // -1 down, 0 shuffled), which opens the others; a filter (none: "") apart from the orders, its seal lit
 // while it is on; and with `shuffle`, Shuffle at its end.
@@ -2547,10 +2800,14 @@ component ListBar inherits HorizontalLayout {
     in property <string> tool;
     in property <string> note;
     callback tooled();
+    // The choice of how the list is drawn, before Shuffle.
+    in property <bool> arrangeable;
+    in property <Arrangement> arrangement;
+    callback arranged(Arrangement);
     height: 34px;
     spacing: 8px;
-    // The pills keep their own width; the room left goes before Shuffle.
-    alignment: root.shuffle ? stretch : start;
+    // The pills keep their own width; the room left goes before the choice and Shuffle.
+    alignment: root.shuffle || root.arrangeable ? stretch : start;
     if root.orders.length > 0: order-pill := BarPill {
         raised: true;
         clicked => { orders-menu.show(); }
@@ -2673,8 +2930,12 @@ component ListBar inherits HorizontalLayout {
         vertical-alignment: center;
         overflow: elide;
     }
-    if root.shuffle: Rectangle {
+    if root.shuffle || root.arrangeable: Rectangle {
         horizontal-stretch: 1;
+    }
+    if root.arrangeable: ArrangeSwitch {
+        arrangement: root.arrangement;
+        picked(a) => { root.arranged(a); }
     }
     if root.shuffle: IconButton {
         horizontal-stretch: 0;
@@ -2789,6 +3050,275 @@ component Remembered inherits Flickable {
     }
 }
 
+// The list and table glyphs, drawn in Iconoir's style (Iconoir's own are in [Icons]).
+global ArrangeGlyphs {
+    out property <Glyph> list: { lines: "M8 6H21M8 12H21M8 18H21M3 6.01L3.01 5.99M3 12.01L3.01 11.99M3 18.01L3.01 17.99" };
+    out property <Glyph> table: { plain: "M3 5.4C3 5.17909 3.17909 5 3.4 5H20.6C20.8209 5 21 5.17909 21 5.4V18.6C21 18.8209 20.8209 19 20.6 19H3.4C3.17909 19 3 18.8209 3 18.6V5.4Z", lines: "M3 10H21M3 14.5H21M9 10V19" };
+}
+
+// How tall a list's or a table's lines are: a list's rows, a table's under their heads.
+global RowShape {
+    public pure function step(arrangement: Arrangement) -> length {
+        return arrangement == Arrangement.table ? 44px : 56px;
+    }
+    public pure function head(arrangement: Arrangement, count: int) -> length {
+        return arrangement == Arrangement.table && count > 0 ? 28px : 0px;
+    }
+    public pure function height(arrangement: Arrangement, count: int) -> length {
+        return root.head(arrangement, count) + count * root.step(arrangement);
+    }
+}
+
+// A section's title with the choice of how its list is drawn at the row's end, as a page without a bar has
+// it. Without a title, the choice alone.
+component SectionBar inherits HorizontalLayout {
+    in property <string> title;
+    in property <Arrangement> arrangement;
+    callback arranged(Arrangement);
+    spacing: 8px;
+    if root.title != "": SectionTitle {
+        text: root.title;
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+    }
+    ArrangeSwitch {
+        arrangement: root.arrangement;
+        picked(a) => { root.arranged(a); }
+    }
+}
+
+// The cover of a line, with Play over it while the pointer is on the line or on it.
+component RowCover inherits Art {
+    in property <bool> hovered;
+    callback play;
+    callback hovering(bool);
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: Theme.ground.with-alpha(0.55);
+        opacity: root.hovered || play-touch.has-hover ? 1 : 0;
+        animate opacity { duration: Motion.reduced ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
+        Icon {
+            glyph: Icons.play-solid;
+            colour: Theme.text;
+            width: 16px;
+            height: 16px;
+        }
+    }
+    play-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.play(); }
+        changed has-hover => { root.hovering(self.has-hover); }
+    }
+}
+
+// One cell of a table line, drawn by what its column is: the cover, the artist's link, the seal, or words.
+component CollectionCell inherits Rectangle {
+    in property <TableColumn> column;
+    in property <CollectionRow> entry;
+    in property <image> picture;
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> hovered;
+    callback play;
+    callback hovering(bool);
+    if root.column.role == ColumnRole.cover: RowCover {
+        width: 36px;
+        height: 36px;
+        border-radius: 5px;
+        source: root.picture;
+        mark-source: root.entry.card.source;
+        hovered: root.hovered;
+        play => { root.play(); }
+        hovering(h) => { root.hovering(h); }
+    }
+    if root.column.role == ColumnRole.title: Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.column.role == ColumnRole.artist: Link {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        artist: root.entry.card.sub-artist;
+        source: root.entry.card.source;
+        color: Theme.dim;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.column.role == ColumnRole.favorite && root.on: Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: Icons.seal;
+        colour: Theme.accent;
+        width: 15px;
+        height: 15px;
+    }
+    if root.column.role == ColumnRole.flag && root.on: Icon {
+        y: (parent.height - self.height) / 2;
+        glyph: Icons.check;
+        colour: Theme.dim;
+        width: 16px;
+        height: 16px;
+    }
+    if root.column.role == ColumnRole.text || root.column.role == ColumnRole.date || root.column.role == ColumnRole.numeric: Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: Theme.dim;
+        font-size: 13px;
+        vertical-alignment: center;
+        horizontal-alignment: root.column.role == ColumnRole.numeric ? right : left;
+        overflow: elide;
+    }
+}
+
+// A line of a list or a table of albums or playlists: raised under the pointer; a click opens it, a right
+// press opens its menu, and its cover plays it. A group's line names the artist the lines after it are by.
+component CollectionLine inherits Rectangle {
+    in property <CollectionRow> entry;
+    in property <[TableColumn]> columns;
+    in property <Arrangement> arrangement;
+    in property <image> picture;
+    callback open(Card);
+    callback play(Card);
+    property <bool> on-cover;
+    border-radius: 7px;
+    background: (touch.has-hover || root.on-cover) && !root.entry.group ? Theme.hover : transparent;
+    animate background { duration: Motion.reduced ? 0ms : 140ms; enabled: !Motion.reduced; easing: ease-out; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(root.entry.card); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                Go.card-menu(root.entry.card, root.picture, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    if root.entry.group: Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.entry.card.title;
+        color: Theme.text;
+        font-family: Type.title;
+        font-size: 17px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if !root.entry.group && root.arrangement == Arrangement.list: HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 12px;
+        Rectangle {
+            width: 44px;
+            RowCover {
+                width: 44px;
+                height: 44px;
+                border-radius: 5px;
+                source: root.picture;
+                mark-source: root.entry.card.source;
+                hovered: touch.has-hover;
+                play => { root.play(root.entry.card); }
+                hovering(h) => { root.on-cover = h; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.entry.card.title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 500;
+                overflow: elide;
+            }
+            if root.entry.details != "": Text {
+                text: root.entry.details;
+                color: Theme.dim;
+                font-size: 12.5px;
+                overflow: elide;
+            }
+        }
+        if root.entry.sealed: Rectangle {
+            width: 22px;
+            Icon {
+                glyph: Icons.seal;
+                colour: Theme.accent;
+                width: 15px;
+                height: 15px;
+            }
+        }
+    }
+    if !root.entry.group && root.arrangement == Arrangement.table: HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 12px;
+        for c[i] in root.columns: CollectionCell {
+            column: c;
+            entry: root.entry;
+            picture: root.picture;
+            text: i < root.entry.cells.length ? root.entry.cells[i].text : "";
+            on: i < root.entry.cells.length && root.entry.cells[i].on;
+            hovered: touch.has-hover;
+            play => { root.play(root.entry.card); }
+            hovering(h) => { root.on-cover = h; }
+            preferred-width: c.width > 0 ? c.width * 1px : 0px;
+            horizontal-stretch: c.width > 0 ? 0 : c.share;
+        }
+        // The table's own edge, as its heads'.
+        Rectangle {
+            width: 18px;
+        }
+    }
+}
+
+// The lines of a list or a table under its column heads. Only those within `seen-from` to `seen-to` (from its
+// top, a screen and more of them) are made, as a page's song rows are.
+component CollectionRows inherits Rectangle {
+    in property <[CollectionRow]> rows;
+    in property <[TableColumn]> columns;
+    in property <Arrangement> arrangement;
+    in property <TableKind> table: TableKind.albums;
+    in property <int> rev;
+    in property <length> seen-from: -100000px;
+    in property <length> seen-to: 100000px;
+    pure callback art(string, int, int) -> image;
+    callback open(Card);
+    callback play(Card);
+    property <length> head: RowShape.head(root.arrangement, root.rows.length);
+    property <length> step: RowShape.step(root.arrangement);
+    height: RowShape.height(root.arrangement, root.rows.length);
+    if root.head > 0: TableHeads {
+        y: 0;
+        height: root.head;
+        table: root.table;
+        columns: root.columns;
+    }
+    for r[i] in root.rows: Rectangle {
+        y: root.head + i * root.step;
+        height: root.step;
+        if root.head + (i + 1) * root.step > root.seen-from && root.head + i * root.step < root.seen-to: CollectionLine {
+            width: parent.width;
+            height: parent.height - Frame.trim;
+            entry: r;
+            columns: root.columns;
+            arrangement: root.arrangement;
+            picture: root.art(r.card.art, 0, root.rev);
+            open(c) => { root.open(c); }
+            play(c) => { root.play(c); }
+        }
+    }
+}
+
 component Grid inherits Remembered {
     in property <[Card]> cards;
     in property <int> rev;
@@ -2815,6 +3345,15 @@ component Grid inherits Remembered {
     in property <string> tool;
     in property <string> note;
     callback tooled();
+    // How the list is drawn: cards, or `lines` (a row each, or a line each under heads of `line-columns`, of
+    // the `table` kind), and the choice of it in the bar.
+    in property <Arrangement> arrangement: Arrangement.grid;
+    in property <bool> arrangeable;
+    callback arranged(Arrangement);
+    in property <[CollectionRow]> lines;
+    in property <[TableColumn]> line-columns;
+    in property <TableKind> table: TableKind.albums;
+    property <bool> lined: root.arrangement != Arrangement.grid;
     // More cards may follow: the next page is asked for as the end comes within a screen, or when the cards
     // do not fill the grid.
     in property <bool> more;
@@ -2831,7 +3370,7 @@ component Grid inherits Remembered {
     changed content-y => { root.ask-more(); }
     changed content-height => { root.ask-more(); }
     changed more => { root.ask-more(); }
-    property <bool> barred: root.orders.length > 0 || root.tool != "" || root.note != "";
+    property <bool> barred: root.orders.length > 0 || root.tool != "" || root.note != "" || root.arrangeable;
     property <length> head: root.title == "" ? 0 : root.barred ? Frame.under-bar : Frame.under-title;
     if root.sketch-shown > 0: PageSketch {
         y: root.head;
@@ -2851,7 +3390,7 @@ component Grid inherits Remembered {
     property <length> row-step: root.side + 46px + 24px;
     property <int> first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * root.columns;
     property <int> visible-count: max(0, min(root.cards.length - root.first, (ceil(self.height / root.row-step) + 2) * root.columns));
-    content-height: root.head + ceil(root.cards.length / root.columns) * root.row-step + root.bottom;
+    content-height: root.head + (root.lined ? RowShape.height(root.arrangement, root.lines.length) : ceil(root.cards.length / root.columns) * root.row-step) + root.bottom;
     if root.title != "": Text {
         x: root.pad + (root.beside-back ? Frame.back-room : 0);
         width: root.width - self.x - root.pad;
@@ -2884,12 +3423,34 @@ component Grid inherits Remembered {
         tool: root.tool;
         note: root.note;
         tooled => { root.tooled(); }
+        arrangeable: root.arrangeable;
+        arrangement: root.arrangement;
+        arranged(a) => { root.arranged(a); }
     }
     // The cards drawn. A repeater over a count makes its cards anew whenever the count is worked out
     // again, a card under a press with them; held here, they are made anew only when the count changes.
     property <int> slots;
-    init => { root.slots = root.visible-count; }
-    changed visible-count => { root.slots = root.visible-count; }
+    function hold() { root.slots = root.lined ? 0 : root.visible-count; }
+    init => { root.hold(); }
+    changed visible-count => { root.hold(); }
+    changed lined => { root.hold(); }
+    // The lines, their words starting at the page's margin and their hover reaching 8 px past it.
+    if root.lined: CollectionRows {
+        x: max(0px, root.pad - 8px);
+        y: root.head;
+        width: root.width - 2 * self.x;
+        opacity: root.answer;
+        rows: root.lines;
+        columns: root.line-columns;
+        arrangement: root.arrangement;
+        table: root.table;
+        rev: root.rev;
+        seen-from: -root.content-y - root.head - 400px;
+        seen-to: -root.content-y - root.head + root.height + 400px;
+        art(a, s, r) => { return root.art(a, s, r); }
+        open(c) => { root.open(c); }
+        play(c) => { root.play(c); }
+    }
     Rectangle {
         opacity: root.answer;
         for slot in root.slots: CardView {
@@ -3028,54 +3589,13 @@ component GenreTile inherits Rectangle {
     }
 }
 
-component SectionTitle inherits Rectangle {
-    in property <string> text;
-    in property <bool> more;
-    callback clicked;
-    // A right press: the section's menu, where it has one.
-    callback secondary;
-    height: 32px;
-    min-width: label.min-width;
-    preferred-width: label.preferred-width + (root.more ? 28px : 0);
-    HorizontalLayout {
-        spacing: 8px;
-        label := Text {
-            horizontal-stretch: 1;
-            text: root.text;
-            color: Theme.text;
-            font-size: 21px;
-            font-weight: 600;
-            letter-spacing: -0.2px;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if root.more: Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: Icons.nav-arrow-right;
-            colour: Theme.dim;
-            width: 20px;
-            height: 20px;
-        }
-    }
-    TouchArea {
-        mouse-cursor: root.more ? pointer : default;
-        clicked => {
-            if root.more {
-                root.clicked();
-            }
-        }
-        pointer-event(e) => {
-            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                root.secondary();
-            }
-        }
-    }
-}
-
 // A titled section of the Playlists page split into the account's own and shared playlists.
 component PlaylistSection inherits VerticalLayout {
     in property <string> title;
     in property <[Card]> cards;
+    in property <Arrangement> arrangement;
+    in property <[CollectionRow]> lines;
+    in property <[TableColumn]> line-columns;
     in property <int> rev;
     pure callback art(string, int, int) -> image;
     callback open(Card);
@@ -3091,6 +3611,10 @@ component PlaylistSection inherits VerticalLayout {
         interactive: false;
         remember: false;
         cards: root.cards;
+        arrangement: root.arrangement;
+        lines: root.lines;
+        line-columns: root.line-columns;
+        table: TableKind.playlists;
         rev: root.rev;
         art(a, s, r) => { return root.art(a, s, r); }
         open(c) => { root.open(c); }
@@ -3098,18 +3622,27 @@ component PlaylistSection inherits VerticalLayout {
     }
 }
 
-// An artist's releases, a grid per kind; `titled` heads each, else only the kinds after the first.
+// An artist's releases, a grid per kind; `titled` heads each, else only the kinds after the first. The choice of
+// how they are drawn is at the first one's head.
 component ReleaseShelves inherits VerticalLayout {
     in property <[Shelf]> shelves;
     in property <bool> titled;
     in property <int> rev;
+    in property <Arrangement> arrangement;
+    in property <[TableColumn]> line-columns;
+    callback arranged(Arrangement);
     pure callback art(string, int, int) -> image;
     callback open(Card);
     callback play(Card);
     spacing: 12px;
     for shelf[i] in root.shelves: VerticalLayout {
         spacing: 12px;
-        if root.titled || i > 0: SectionTitle {
+        if i == 0: SectionBar {
+            title: root.titled ? shelf.title : "";
+            arrangement: root.arrangement;
+            arranged(a) => { root.arranged(a); }
+        }
+        if i > 0: SectionTitle {
             text: shelf.title;
         }
         Grid {
@@ -3119,6 +3652,9 @@ component ReleaseShelves inherits VerticalLayout {
             interactive: false;
             remember: false;
             cards: shelf.cards;
+            arrangement: root.arrangement;
+            lines: shelf.lines;
+            line-columns: root.line-columns;
             rev: root.rev;
             art(a, s, r) => { return root.art(a, s, r); }
             open(c) => { root.open(c); }
@@ -3139,6 +3675,10 @@ component ShelfView inherits VerticalLayout {
     // Its title opens the whole row.
     in property <bool> more;
     callback show-all;
+    // The choice of how the list is drawn, at its title's end.
+    in property <bool> arrangeable;
+    in property <Arrangement> arrangement;
+    callback arranged(Arrangement);
     // A right press on its title: its menu.
     callback menu;
     // Until its cards are read, their places ([Waiting]).
@@ -3196,6 +3736,13 @@ component ShelfView inherits VerticalLayout {
             more: root.more && !root.loading && root.count > 0;
             clicked => { root.show-all(); }
             secondary => { root.menu(); }
+        }
+        if root.arrangeable: Rectangle {
+            horizontal-stretch: 1;
+        }
+        if root.arrangeable: ArrangeSwitch {
+            arrangement: root.arrangement;
+            picked(a) => { root.arranged(a); }
         }
     }
     hover := TouchArea {
@@ -3976,98 +4523,6 @@ component ShelfSong inherits Moving {
         play => { root.play(); }
         menu => { return root.menu(); }
         act(kind, id) => { root.act(kind, id); }
-    }
-}
-
-// The columns' checklist, as the song menu's popover: every column, its check where it shows. Title is the
-// one always shown.
-component ColumnsPopup inherits PopupWindow {
-    in-out property <[ColumnChoice]> choices;
-    width: MenuShape.width;
-    close-policy: close-on-click-outside;
-    Popover {
-        width: MenuShape.width;
-        VerticalLayout {
-            padding: MenuShape.inset;
-            for c[i] in root.choices: Rectangle {
-                height: MenuShape.row;
-                border-radius: MenuShape.inner;
-                background: check-touch.has-hover && !c.locked ? Theme.hover : transparent;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    spacing: 10px;
-                    Icon {
-                        y: (parent.height - self.height) / 2;
-                        glyph: Icons.check;
-                        colour: c.on ? Theme.text : transparent;
-                        width: 18px;
-                        height: 18px;
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: c.title;
-                        color: c.locked ? Theme.dim : Theme.text;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-                check-touch := TouchArea {
-                    enabled: !c.locked;
-                    mouse-cursor: self.enabled ? pointer : default;
-                    clicked => {
-                        TableColumns.toggled(c.name, !c.on);
-                        root.choices = TableColumns.menu();
-                    }
-                }
-            }
-        }
-    }
-}
-
-// The column heads over a table of SongLines: the same widths as its columns. A right press opens the
-// columns' checklist.
-component SongHeads inherits Rectangle {
-    in property <[TableColumn]> columns;
-    property <[ColumnChoice]> choices;
-    property <length> menu-x;
-    property <length> menu-y;
-    property <length> menu-at;
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 12px;
-        spacing: 12px;
-        for c[i] in root.columns: Text {
-            preferred-width: c.width > 0 ? c.width * 1px : 0px;
-            horizontal-stretch: c.width > 0 ? 0 : c.share;
-            text: c.title;
-            color: Theme.dim;
-            font-size: 12px;
-            font-weight: 600;
-            vertical-alignment: center;
-            horizontal-alignment: c.role == ColumnRole.numeric ? right : left;
-            overflow: elide;
-        }
-        Rectangle {
-            width: 18px;
-        }
-    }
-    touch := TouchArea {
-        pointer-event(e) => {
-            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                root.menu-x = self.mouse-x + Chrome.menu-flip(self.absolute-position.x + self.mouse-x, MenuShape.width);
-                root.menu-y = self.mouse-y;
-                root.menu-at = self.absolute-position.y + self.mouse-y;
-                root.choices = TableColumns.menu();
-                columns-menu.show();
-            }
-        }
-    }
-    columns-menu := ColumnsPopup {
-        x: root.menu-x;
-        y: root.menu-y - Chrome.menu-lift(root.menu-at, self.height);
-        choices <=> root.choices;
     }
 }
 
@@ -6117,9 +6572,10 @@ component SettingLine inherits VerticalLayout {
             }
         }
     }
-    // A Home section, a song table column, a Library section or a player control shown: dragged to another
-    // place; switched off, it goes under Not shown. A Home section opens its own page when pressed.
-    if root.item.kind >= 28 && root.item.kind <= 31: RankPlate {
+    // A Home section, a song, album or playlist table column, a Library section or a player control shown:
+    // dragged to another place; switched off, it goes under Not shown. A Home section opens its own page
+    // when pressed.
+    if root.item.kind >= 28 && root.item.kind <= 33: RankPlate {
         item: root.item;
         clickable: root.item.kind == 28;
         clicked => { root.action("home-section:" + root.item.chosen); }
@@ -8785,6 +9241,24 @@ export component AppWindow inherits Window {
     in property <int> album-sort;
     in property <bool> albums-in-rows;
     in property <[Shelf]> album-rows;
+    // How album lists are drawn (the album view setting; choosing one is `album-arranged`), their lines where
+    // they are a list or a table, and the columns of the tables (the app's `album_table`); the artist's
+    // releases leave the artist out.
+    in property <Arrangement> album-view;
+    callback album-arranged(Arrangement);
+    in property <[CollectionRow]> albums-lines;
+    in property <[CollectionRow]> favorite-album-lines;
+    in property <[CollectionRow]> downloaded-album-lines;
+    in property <[CollectionRow]> search-album-lines;
+    in property <[TableColumn]> album-columns;
+    in property <[TableColumn]> release-columns;
+    // The same for playlists (the playlist view setting).
+    in property <Arrangement> playlist-view;
+    callback playlist-arranged(Arrangement);
+    in property <[CollectionRow]> playlists-lines;
+    in property <[CollectionRow]> shared-playlist-lines;
+    in property <[CollectionRow]> search-playlist-lines;
+    in property <[TableColumn]> playlist-columns;
     callback album-sort-chosen(int);
     in property <bool> albums-favorites;
     in property <bool> favorites-offered;
@@ -10702,6 +11176,10 @@ callback add-section-went-back();
                                 if root.search-picked == 0: VerticalLayout {
                                     padding-left: root.page-gutter - 8px;
                                     padding-right: root.page-gutter - 8px;
+                                    TableHeads {
+                                        columns: root.songs-columns;
+                                        height: root.search-songs.length > 0 ? 28px : 0;
+                                    }
                                     for s[i] in root.search-songs: SongLine {
                                         song: s;
                                         columns: root.songs-columns;
@@ -10709,6 +11187,24 @@ callback add-section-went-back();
                                         play => { root.song(2, i, s.id, -1); }
                                         menu => { return root.song-menu(2, i, s.id); }
                                         act(kind, id) => { root.song(2, i, s.id, kind); }
+                                    }
+                                }
+                                if root.search-picked == 1 || root.search-picked == 3: HorizontalLayout {
+                                    padding-left: root.page-gutter;
+                                    padding-right: root.page-gutter;
+                                    padding-bottom: 12px;
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                    }
+                                    ArrangeSwitch {
+                                        arrangement: root.search-picked == 1 ? root.album-view : root.playlist-view;
+                                        picked(a) => {
+                                            if root.search-picked == 1 {
+                                                root.album-arranged(a);
+                                            } else {
+                                                root.playlist-arranged(a);
+                                            }
+                                        }
                                     }
                                 }
                                 // Albums, artists or playlists picked: all of them, as a grid.
@@ -10723,6 +11219,10 @@ callback add-section-went-back();
                                         remember: false;
                                         round: root.search-picked == 2;
                                         cards: root.search-picked == 1 ? root.search-albums : root.search-picked == 2 ? root.search-artists : root.search-playlists;
+                                        arrangement: root.search-picked == 1 ? root.album-view : root.search-picked == 3 ? root.playlist-view : Arrangement.grid;
+                                        lines: root.search-picked == 1 ? root.search-album-lines : root.search-playlist-lines;
+                                        line-columns: root.search-picked == 1 ? root.album-columns : root.playlist-columns;
+                                        table: root.search-picked == 3 ? TableKind.playlists : TableKind.albums;
                                         rev: root.covers-rev;
                                         art(a, size, r) => { return root.art(a, size, r); }
                                         open(c) => {
@@ -10790,6 +11290,9 @@ callback add-section-went-back();
                             width: rows-scroll.width - 2 * root.page-gutter;
                             shuffle: root.can-shuffle;
                             shuffled => { root.shuffle-library(true); }
+                            arrangeable: true;
+                            arrangement: root.album-view;
+                            arranged(a) => { root.album-arranged(a); }
                         }
                         for slot in self.slots: artist-row := ShelfView {
                             property <int> index: rows-scroll.first + slot;
@@ -10836,6 +11339,18 @@ callback add-section-went-back();
                         tool: root.view == View.playlists && root.smart-new-offered ? L10n.t("New smart playlist") : "";
                         note: root.view == View.playlists && root.smart-password-note ? L10n.t("Smart playlists need a password sign-in") : "";
                         tooled => { root.smart-new(); }
+                        arrangeable: root.view == View.albums || root.view == View.playlists;
+                        arrangement: root.view == View.albums ? root.album-view : root.view == View.playlists ? root.playlist-view : Arrangement.grid;
+                        arranged(a) => {
+                            if root.view == View.albums {
+                                root.album-arranged(a);
+                            } else {
+                                root.playlist-arranged(a);
+                            }
+                        }
+                        lines: root.view == View.albums ? root.albums-lines : root.playlists-lines;
+                        line-columns: root.view == View.albums ? root.album-columns : root.playlist-columns;
+                        table: root.view == View.playlists ? TableKind.playlists : TableKind.albums;
                         cards: root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
                         sketch-shown: waiting.sketch;
                         answer: waiting.answer;
@@ -10881,18 +11396,24 @@ callback add-section-went-back();
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                             }
-                            if root.smart-new-offered || root.smart-password-note: ListBar {
+                            ListBar {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 tool: root.smart-new-offered ? L10n.t("New smart playlist") : "";
                                 note: root.smart-password-note ? L10n.t("Smart playlists need a password sign-in") : "";
                                 tooled => { root.smart-new(); }
+                                arrangeable: true;
+                                arrangement: root.playlist-view;
+                                arranged(a) => { root.playlist-arranged(a); }
                             }
                             if root.playlists.length > 0: PlaylistSection {
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
                                 title: L10n.t("My playlists");
                                 cards: root.playlists;
+                                arrangement: root.playlist-view;
+                                lines: root.playlists-lines;
+                                line-columns: root.playlist-columns;
                                 rev: root.covers-rev;
                                 art(a, s, r) => { return root.art(a, s, r); }
                                 open(c) => { root.open-playlist(c); }
@@ -10903,6 +11424,9 @@ callback add-section-went-back();
                                 padding-right: root.page-gutter;
                                 title: L10n.t("Shared playlists");
                                 cards: root.shared-playlists;
+                                arrangement: root.playlist-view;
+                                lines: root.shared-playlist-lines;
+                                line-columns: root.playlist-columns;
                                 rev: root.covers-rev;
                                 art(a, s, r) => { return root.art(a, s, r); }
                                 open(c) => { root.open-playlist(c); }
@@ -11101,6 +11625,9 @@ callback add-section-went-back();
                             }
                             if root.artist-chosen != "": ReleaseShelves {
                                 shelves: root.artist-shelves;
+                                arrangement: root.album-view;
+                                line-columns: root.release-columns;
+                                arranged(a) => { root.album-arranged(a); }
                                 rev: root.covers-rev;
                                 art(a, s, r) => { return root.art(a, s, r); }
                                 open(c) => { root.open-album(c); }
@@ -11142,7 +11669,7 @@ callback add-section-went-back();
                         HorizontalLayout {
                             padding-left: root.page-gutter - 8px;
                             padding-right: root.page-gutter - 8px;
-                            SongHeads {
+                            TableHeads {
                                 columns: root.songs-columns;
                                 height: 28px;
                                 opacity: root.songs.length > 0 ? 1 : 0;
@@ -11221,11 +11748,42 @@ callback add-section-went-back();
                                 padding-right: root.page-gutter;
                                 padding-bottom: 22px;
                             }
-                            if root.favorite-albums.length > 0: liked-albums := ShelfView {
+                            if root.favorite-albums.length > 0 && root.album-view != Arrangement.grid: HorizontalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                padding-bottom: 14px;
+                                SectionBar {
+                                    title: L10n.t("Albums");
+                                    arrangement: root.album-view;
+                                    arranged(a) => { root.album-arranged(a); }
+                                }
+                            }
+                            // Only the lines on screen (and a few either side) are made, as the songs' rows.
+                            if root.favorite-albums.length > 0 && root.album-view != Arrangement.grid: liked-lines := HorizontalLayout {
+                                padding-left: root.page-gutter - 8px;
+                                padding-right: root.page-gutter - 8px;
+                                padding-bottom: 52px;
+                                CollectionRows {
+                                    opacity: waiting.answer;
+                                    rows: root.favorite-album-lines;
+                                    columns: root.album-columns;
+                                    arrangement: root.album-view;
+                                    rev: root.covers-rev;
+                                    seen-from: -favorites-flick.content-y - liked-lines.y - 400px;
+                                    seen-to: -favorites-flick.content-y - liked-lines.y + favorites-flick.height + 400px;
+                                    art(a, s, r) => { return root.art(a, s, r); }
+                                    open(c) => { root.open-album(c); }
+                                    play(c) => { root.play-album(c.id, c.source); }
+                                }
+                            }
+                            if root.favorite-albums.length > 0 && root.album-view == Arrangement.grid: liked-albums := ShelfView {
                                 opacity: waiting.answer;
                                 pad: root.page-gutter;
                                 least: Frame.least;
                                 title: L10n.t("Albums");
+                                arrangeable: true;
+                                arrangement: root.album-view;
+                                arranged(a) => { root.album-arranged(a); }
                                 count: root.favorite-albums.length;
                                 for slot in liked-albums.slots: CardView {
                                     property <int> i: liked-albums.first + slot;
@@ -11273,7 +11831,7 @@ callback add-section-went-back();
                                 property <length> seen-from: -favorites-flick.content-y - self.y - self.head - 400px;
                                 property <length> seen-to: -favorites-flick.content-y - self.y - self.head + favorites-flick.height + 400px;
                                 height: self.head + root.songs.length * 56px;
-                                if liked-songs.head > 0: SongHeads {
+                                if liked-songs.head > 0: TableHeads {
                                     x: root.page-gutter - 8px;
                                     width: parent.width - 2 * self.x;
                                     y: 0;
@@ -11367,7 +11925,7 @@ callback add-section-went-back();
                         HorizontalLayout {
                             padding-left: root.page-gutter - 8px;
                             padding-right: root.page-gutter - 8px;
-                            SongHeads {
+                            TableHeads {
                                 columns: root.songs-columns;
                                 height: 28px;
                                 opacity: root.songs.length > 0 ? 1 : 0;
@@ -11487,10 +12045,39 @@ callback add-section-went-back();
                                     }
                                 }
                             }
-                            if root.downloaded-albums.length > 0: kept-albums := ShelfView {
+                            if root.downloaded-albums.length > 0 && root.album-view != Arrangement.grid: HorizontalLayout {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                padding-bottom: 14px;
+                                SectionBar {
+                                    title: L10n.t("Albums");
+                                    arrangement: root.album-view;
+                                    arranged(a) => { root.album-arranged(a); }
+                                }
+                            }
+                            if root.downloaded-albums.length > 0 && root.album-view != Arrangement.grid: kept-lines := HorizontalLayout {
+                                padding-left: root.page-gutter - 8px;
+                                padding-right: root.page-gutter - 8px;
+                                padding-bottom: 52px;
+                                CollectionRows {
+                                    rows: root.downloaded-album-lines;
+                                    columns: root.album-columns;
+                                    arrangement: root.album-view;
+                                    rev: root.covers-rev;
+                                    seen-from: -downloads-flick.content-y - kept-lines.y - 400px;
+                                    seen-to: -downloads-flick.content-y - kept-lines.y + downloads-flick.height + 400px;
+                                    art(a, s, r) => { return root.art(a, s, r); }
+                                    open(c) => { root.open-downloaded-album(c.id, c.source); }
+                                    play(c) => { root.play-album(c.id, c.source); }
+                                }
+                            }
+                            if root.downloaded-albums.length > 0 && root.album-view == Arrangement.grid: kept-albums := ShelfView {
                                 pad: root.page-gutter;
                                 least: Frame.least;
                                 title: L10n.t("Albums");
+                                arrangeable: true;
+                                arrangement: root.album-view;
+                                arranged(a) => { root.album-arranged(a); }
                                 count: root.downloaded-albums.length;
                                 for slot in kept-albums.slots: CardView {
                                     property <int> i: kept-albums.first + slot;
@@ -11517,7 +12104,7 @@ callback add-section-went-back();
                                 property <length> seen-from: -downloads-flick.content-y - self.y - self.head - 400px;
                                 property <length> seen-to: -downloads-flick.content-y - self.y - self.head + downloads-flick.height + 400px;
                                 height: self.head + root.songs.length * 56px;
-                                if kept-songs.head > 0: SongHeads {
+                                if kept-songs.head > 0: TableHeads {
                                     x: root.page-gutter - 8px;
                                     width: parent.width - 2 * self.x;
                                     y: 0;
@@ -11829,6 +12416,9 @@ callback add-section-went-back();
                                     opacity: waiting.answer;
                                     shelves: root.page-shelves;
                                     titled: true;
+                                    arrangement: root.album-view;
+                                    line-columns: root.release-columns;
+                                    arranged(a) => { root.album-arranged(a); }
                                     rev: root.covers-rev;
                                     art(a, s, r) => { return root.art(a, s, r); }
                                     open(c) => { root.open-album(c); }
@@ -11864,11 +12454,11 @@ callback add-section-went-back();
                                     property <bool> mixed: root.page-kind != PageLayout.album;
                                     property <length> row-h: self.mixed ? 56px : 44px;
                                     // Their column heads, right over the rows.
-                                    property <length> head: self.mixed && root.page-songs.length > 0 ? 28px : 0;
+                                    property <length> head: root.page-songs.length > 0 ? 28px : 0;
                                     property <length> seen-from: -page-flick.content-y - self.y - self.head - 400px;
                                     property <length> seen-to: -page-flick.content-y - self.y - self.head + page-flick.height + 400px;
                                     height: self.head + root.page-songs.length * self.row-h;
-                                    if song-rows.head > 0: SongHeads {
+                                    if song-rows.head > 0: TableHeads {
                                         y: 0;
                                         height: song-rows.head;
                                         columns: root.page-columns;

@@ -1,5 +1,7 @@
 ## stored, every setting changed
 activeServerId = text "a1"
+albumColumns = text "TITLE,GENRE,PLAYS"
+albumView = int 1
 autoEqAuto = flag true
 autoEqDownload = flag false
 autoFill = int 2
@@ -55,7 +57,11 @@ offload = flag false
 paxSenixKey = text "pax"
 playOnBluetooth = flag true
 playerControls = text "QUEUE,FAVORITE"
+playlistColumns = text "TITLE,PUBLIC,COMMENT"
 playlistNotes = flag false
+playlistSort = int 3
+playlistSortDescending = flag true
+playlistView = int 2
 pluginsOff = flag true
 profilePerOutput = flag false
 queueOffer = flag false
@@ -84,6 +90,8 @@ wifiFormat = text "mp3"
 
 ## stored, the defaults
 activeServerId = text ""
+albumColumns = text "TITLE,ARTIST,YEAR,SONGS,TIME,FAVORITE"
+albumView = int 0
 autoEqAuto = flag false
 autoEqDownload = flag true
 autoFill = int 1
@@ -138,7 +146,11 @@ offload = flag true
 paxSenixKey = text ""
 playOnBluetooth = flag false
 playerControls = text "NOISE,FAVORITE,MORE,LYRICS,QUEUE,OUTPUT"
+playlistColumns = text "TITLE,OWNER,SONGS,TIME"
 playlistNotes = flag true
+playlistSort = int 0
+playlistSortDescending = flag false
+playlistView = int 0
 pluginsOff = flag false
 profilePerOutput = flag true
 queueOffer = flag true
@@ -166,6 +178,7 @@ wifiBitRate = int 0
 wifiFormat = text ""
 
 ## values by name, every setting changed
+albumView = "LIST"
 altMaxBitRate = "192"
 autoEqAuto = "true"
 autoEqDownload = "false"
@@ -212,6 +225,7 @@ motion = "EINK"
 offload = "false"
 playOnBluetooth = "true"
 playlistNotes = "false"
+playlistView = "TABLE"
 pluginsOff = "true"
 profilePerOutput = "false"
 queueOffer = "false"
@@ -235,6 +249,7 @@ volumeBoostDb = "3.5"
 wifi = "320:mp3"
 
 ## specs
+albumView = Choice ["GRID", "LIST", "TABLE"] 0.0..0.0 default "GRID"
 altMaxBitRate = Choice ["0", "320", "192", "128", "96"] 0.0..0.0 default "0"
 autoEqAuto = Switch ["false", "true"] 0.0..0.0 default "false"
 autoEqDownload = Switch ["false", "true"] 0.0..0.0 default "true"
@@ -281,6 +296,7 @@ motion = Choice ["FULL", "REDUCED", "EINK"] 0.0..0.0 default "FULL"
 offload = Switch ["false", "true"] 0.0..0.0 default "true"
 playOnBluetooth = Switch ["false", "true"] 0.0..0.0 default "false"
 playlistNotes = Switch ["false", "true"] 0.0..0.0 default "true"
+playlistView = Choice ["GRID", "LIST", "TABLE"] 0.0..0.0 default "GRID"
 pluginsOff = Switch ["false", "true"] 0.0..0.0 default "false"
 profilePerOutput = Switch ["false", "true"] 0.0..0.0 default "true"
 queueOffer = Switch ["false", "true"] 0.0..0.0 default "true"

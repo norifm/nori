@@ -979,16 +979,146 @@ pub fn song_columns_moved(columns: Vec<SongColumn>, from: u32, to: u32) -> Vec<S
 /// The columns with `column` switched on (at the end) or off. Title is never hidden.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn song_columns_toggled(columns: Vec<SongColumn>, column: SongColumn, on: bool) -> Vec<SongColumn> {
-    if column == SongColumn::Title && !on {
-        return columns;
-    }
-    toggled(columns, column, on)
+    columns_toggled(columns, SongColumn::Title, column, on)
 }
 
 /// The columns offered that are not shown, in their order. Title is always shown.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn song_columns_hidden(shown: Vec<SongColumn>) -> Vec<SongColumn> {
-    SongColumn::every().iter().copied().filter(|c| *c != SongColumn::Title && !shown.contains(c)).collect()
+    columns_hidden(&shown, SongColumn::Title)
+}
+
+/// `columns` with `column` switched on (at the end) or off; `title` stays.
+fn columns_toggled<T: Choice>(columns: Vec<T>, title: T, column: T, on: bool) -> Vec<T> {
+    if column == title && !on {
+        return columns;
+    }
+    toggled(columns, column, on)
+}
+
+/// Every column but `title` that `shown` lacks, in their order.
+fn columns_hidden<T: Choice>(shown: &[T], title: T) -> Vec<T> {
+    T::ALL.iter().copied().filter(|c| *c != title && !shown.contains(c)).collect()
+}
+
+/// `columns` with `title` first when it was left out.
+fn title_kept<T: PartialEq>(columns: &mut Vec<T>, title: T) {
+    if !columns.contains(&title) {
+        columns.insert(0, title);
+    }
+}
+
+/// How a page of albums or of playlists is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum CollectionView {
+    /// Cards.
+    Grid,
+    /// A row each: a small cover, the title over a line of details.
+    List,
+    /// A line each, the chosen columns under their heads.
+    Table,
+}
+
+/// One column an album table can show, stored by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum AlbumColumn {
+    Title,
+    Artist,
+    Year,
+    Genre,
+    Songs,
+    Time,
+    Added,
+    Plays,
+    Rating,
+    Favorite,
+}
+
+impl AlbumColumn {
+    /// What a new install shows, in order. A row's cover is each client's, not a column.
+    pub const FRESH: &'static [AlbumColumn] = &[
+        AlbumColumn::Title,
+        AlbumColumn::Artist,
+        AlbumColumn::Year,
+        AlbumColumn::Songs,
+        AlbumColumn::Time,
+        AlbumColumn::Favorite,
+    ];
+
+    /// Every column a stored list may name.
+    pub fn every() -> &'static [AlbumColumn] {
+        <AlbumColumn as Choice>::ALL
+    }
+
+    /// Its stored name, which `albumColumn:<name>` and `albumColumnMove` take.
+    pub fn name(self) -> &'static str {
+        <AlbumColumn as Choice>::name(self)
+    }
+}
+
+/// The album columns with the one at `from` moved to `to`; unchanged when either is not a column.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn album_columns_moved(columns: Vec<AlbumColumn>, from: u32, to: u32) -> Vec<AlbumColumn> {
+    moved(columns, from, to)
+}
+
+/// The album columns with `column` switched on (at the end) or off. Title is never hidden.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn album_columns_toggled(columns: Vec<AlbumColumn>, column: AlbumColumn, on: bool) -> Vec<AlbumColumn> {
+    columns_toggled(columns, AlbumColumn::Title, column, on)
+}
+
+/// The album columns offered that are not shown, in their order. Title is always shown.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn album_columns_hidden(shown: Vec<AlbumColumn>) -> Vec<AlbumColumn> {
+    columns_hidden(&shown, AlbumColumn::Title)
+}
+
+/// One column a playlist table can show, stored by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum PlaylistColumn {
+    Title,
+    Owner,
+    Songs,
+    Time,
+    Public,
+    Comment,
+}
+
+impl PlaylistColumn {
+    /// What a new install shows, in order. A row's cover is each client's, not a column.
+    pub const FRESH: &'static [PlaylistColumn] = &[PlaylistColumn::Title, PlaylistColumn::Owner, PlaylistColumn::Songs, PlaylistColumn::Time];
+
+    /// Every column a stored list may name.
+    pub fn every() -> &'static [PlaylistColumn] {
+        <PlaylistColumn as Choice>::ALL
+    }
+
+    /// Its stored name, which `playlistColumn:<name>` and `playlistColumnMove` take.
+    pub fn name(self) -> &'static str {
+        <PlaylistColumn as Choice>::name(self)
+    }
+}
+
+/// The playlist columns with the one at `from` moved to `to`; unchanged when either is not a column.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_columns_moved(columns: Vec<PlaylistColumn>, from: u32, to: u32) -> Vec<PlaylistColumn> {
+    moved(columns, from, to)
+}
+
+/// The playlist columns with `column` switched on (at the end) or off. Title is never hidden.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_columns_toggled(columns: Vec<PlaylistColumn>, column: PlaylistColumn, on: bool) -> Vec<PlaylistColumn> {
+    columns_toggled(columns, PlaylistColumn::Title, column, on)
+}
+
+/// The playlist columns offered that are not shown, in their order. Title is always shown.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_columns_hidden(shown: Vec<PlaylistColumn>) -> Vec<PlaylistColumn> {
+    columns_hidden(&shown, PlaylistColumn::Title)
 }
 
 /// One of the library's sections; the client names it. Stored by name, in the order the Library page lists them.
@@ -1500,6 +1630,23 @@ pub struct StoredPrefs {
     /// The song tables' columns, in order; unlisted columns are hidden. Title is always shown.
     #[setting("songColumns", Picks, default = SongColumn::FRESH.to_vec(), hidden)]
     pub song_columns: Vec<SongColumn>,
+    /// How every page of albums is drawn (the desktop's).
+    #[setting("albumView", PICK, default = CollectionView::Grid, show = K::Choice(CollectionView::NAMES))]
+    pub album_view: CollectionView,
+    /// How every page of playlists is drawn (the desktop's).
+    #[setting("playlistView", PICK, default = CollectionView::Grid, show = K::Choice(CollectionView::NAMES))]
+    pub playlist_view: CollectionView,
+    /// The album tables' columns, in order; unlisted columns are hidden. Title is always shown.
+    #[setting("albumColumns", Picks, default = AlbumColumn::FRESH.to_vec(), hidden)]
+    pub album_columns: Vec<AlbumColumn>,
+    /// The playlist tables' columns, in order; unlisted columns are hidden. Title is always shown.
+    #[setting("playlistColumns", Picks, default = PlaylistColumn::FRESH.to_vec(), hidden)]
+    pub playlist_columns: Vec<PlaylistColumn>,
+    /// The column every playlist grid is ordered by, and whether it runs from the end.
+    #[setting("playlistSort", PICK, default = PlaylistColumn::Title, hidden)]
+    pub playlist_sort: PlaylistColumn,
+    #[setting("playlistSortDescending", FLAG, default = false, hidden)]
+    pub playlist_sort_descending: bool,
     #[setting("listPrefs", LIST_PREFS, default = HashMap::new(), hidden)]
     pub list_prefs: HashMap<String, String>,
     /// What the support service knows this app as, and what it was paid (`nori_core::support`).
@@ -2274,9 +2421,9 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
         (row.load)(&mut p, &r);
     }
     // Title cannot be hidden: a stored list without it gets it back first.
-    if !p.song_columns.contains(&SongColumn::Title) {
-        p.song_columns.insert(0, SongColumn::Title);
-    }
+    title_kept(&mut p.song_columns, SongColumn::Title);
+    title_kept(&mut p.album_columns, AlbumColumn::Title);
+    title_kept(&mut p.playlist_columns, PlaylistColumn::Title);
     // AutoMix, the compressor and autofill were each a switch, the last two with a pick of their own.
     if let Some(PrefValue::Flag { v }) = raw.get("autoMix") {
         p.auto_mix = if *v { AutoMixMode::Smooth } else { AutoMixMode::Off };
@@ -2483,9 +2630,21 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
         "columnMove" => moved_by(&p.song_columns, value).map(|columns| n.song_columns = columns),
         // `column:TITLE`: one song column shown (at the end) or not. Title stays.
         _ if name.starts_with("column:") => SongColumn::named(&name["column:".len()..]).map(|c| n.song_columns = song_columns_toggled(p.song_columns.clone(), c, on(value))),
-        // Test bridge: back to the defaults.
+        "albumColumnMove" => moved_by(&p.album_columns, value).map(|columns| n.album_columns = columns),
+        _ if name.starts_with("albumColumn:") => AlbumColumn::named(&name["albumColumn:".len()..]).map(|c| n.album_columns = album_columns_toggled(p.album_columns.clone(), c, on(value))),
+        "playlistColumnMove" => moved_by(&p.playlist_columns, value).map(|columns| n.playlist_columns = columns),
+        _ if name.starts_with("playlistColumn:") => PlaylistColumn::named(&name["playlistColumn:".len()..]).map(|c| n.playlist_columns = playlist_columns_toggled(p.playlist_columns.clone(), c, on(value))),
+        // The song, album or playlist columns back to what a new install shows.
         "columnReset" => {
             n.song_columns = SongColumn::FRESH.to_vec();
+            Some(())
+        }
+        "albumColumnReset" => {
+            n.album_columns = AlbumColumn::FRESH.to_vec();
+            Some(())
+        }
+        "playlistColumnReset" => {
+            n.playlist_columns = PlaylistColumn::FRESH.to_vec();
             Some(())
         }
         // A player control shown moved by places, as far as the ends: `QUEUE:-1`.
@@ -3699,6 +3858,66 @@ mod tests {
         assert_eq!(changed("column:TITLE", "false"), Some(vec![Genre, Title, Artist, Album]), "Title stays");
         assert_eq!(changed("columnReset", ""), Some(SongColumn::FRESH.to_vec()));
         assert_eq!(changed("columnMove", "NOPE:1"), None);
+    }
+
+    #[test]
+    fn album_and_playlist_columns_and_views() {
+        use AlbumColumn::{Added, Genre, Plays};
+        use PlaylistColumn::{Comment, Owner, Public};
+        let (album, playlist) = (AlbumColumn::Title, PlaylistColumn::Title);
+        // Stored like the song columns: unknown names dropped, Title kept, a missing key the fresh list.
+        assert_eq!(load(&raw(&[("albumColumns", t("GENRE,NOPE,ADDED"))])).album_columns, [album, Genre, Added]);
+        assert_eq!(load(&raw(&[("playlistColumns", t(""))])).playlist_columns, [playlist], "an empty list keeps Title");
+        let fresh = load(&raw(&[]));
+        assert_eq!((fresh.album_columns, fresh.playlist_columns), (AlbumColumn::FRESH.to_vec(), PlaylistColumn::FRESH.to_vec()));
+        assert_eq!((fresh.album_view, fresh.playlist_view), (CollectionView::Grid, CollectionView::Grid));
+        let p = StoredPrefs {
+            album_columns: vec![Genre, album, Plays],
+            playlist_columns: vec![Public, playlist],
+            album_view: CollectionView::Table,
+            playlist_view: CollectionView::List,
+            playlist_sort: PlaylistColumn::Time,
+            playlist_sort_descending: true,
+            ..StoredPrefs::default()
+        };
+        assert_eq!(load(&save(&p)), p, "round-trips through the store");
+        assert_eq!((fresh.playlist_sort, fresh.playlist_sort_descending), (PlaylistColumn::Title, false), "from A");
+
+        // Moving, showing and hiding, one table each.
+        let albums = vec![album, Genre, Plays];
+        assert_eq!(album_columns_moved(albums.clone(), 0, 2), [Genre, Plays, album]);
+        assert_eq!(album_columns_moved(albums.clone(), 1, 3), albums, "unchanged past the end");
+        assert_eq!(album_columns_toggled(albums.clone(), album, false), albums, "Title stays");
+        assert_eq!(album_columns_toggled(albums.clone(), Genre, false), [album, Plays]);
+        assert_eq!(album_columns_toggled(albums.clone(), Added, true), [album, Genre, Plays, Added]);
+        assert_eq!(album_columns_toggled(albums.clone(), Genre, true), [album, Plays, Genre], "never twice: a shown one moves to the end");
+        assert_eq!(album_columns_hidden(albums), AlbumColumn::every().iter().copied().filter(|c| !matches!(c, AlbumColumn::Title | Genre | Plays)).collect::<Vec<_>>());
+        assert!(!album_columns_hidden(vec![]).contains(&album) && !playlist_columns_hidden(vec![]).contains(&playlist), "Title is never hidden");
+        let playlists = vec![playlist, Owner];
+        assert_eq!(playlist_columns_moved(playlists.clone(), 1, 0), [Owner, playlist]);
+        assert_eq!(playlist_columns_toggled(playlists.clone(), playlist, false), playlists, "Title stays");
+        assert_eq!(playlist_columns_toggled(playlists.clone(), Comment, true), [playlist, Owner, Comment]);
+        assert_eq!(playlist_columns_toggled(playlists.clone(), Owner, false), [playlist]);
+        assert_eq!(playlist_columns_hidden(playlists), PlaylistColumn::every().iter().copied().filter(|c| !matches!(c, PlaylistColumn::Title | Owner)).collect::<Vec<_>>());
+
+        // The test bridge moves, shows and hides by name.
+        let albums_by = |name: &str, value: &str| set_by_name(&p, name, value).map(|c| c.prefs.album_columns);
+        assert_eq!(albums_by("albumColumnMove", "TITLE:-1"), Some(vec![album, Genre, Plays]));
+        assert_eq!(albums_by("albumColumn:ADDED", "true"), Some(vec![Genre, album, Plays, Added]));
+        assert_eq!(albums_by("albumColumn:GENRE", "false"), Some(vec![album, Plays]));
+        assert_eq!(albums_by("albumColumn:TITLE", "false"), Some(vec![Genre, album, Plays]), "Title stays");
+        assert_eq!(albums_by("albumColumnMove", "NOPE:1"), None);
+        let playlists_by = |name: &str, value: &str| set_by_name(&p, name, value).map(|c| c.prefs.playlist_columns);
+        assert_eq!(playlists_by("playlistColumnMove", "PUBLIC:1"), Some(vec![playlist, Public]));
+        assert_eq!(playlists_by("playlistColumn:OWNER", "true"), Some(vec![Public, playlist, Owner]));
+        assert_eq!(playlists_by("playlistColumn:PUBLIC", "false"), Some(vec![playlist]));
+        assert_eq!(albums_by("albumColumnReset", ""), Some(AlbumColumn::FRESH.to_vec()));
+        assert_eq!(playlists_by("playlistColumnReset", ""), Some(PlaylistColumn::FRESH.to_vec()));
+        let all = StoredPrefs { song_columns: vec![SongColumn::Year, SongColumn::Title], ..p.clone() };
+        let reset = set_by_name(&all, "albumColumnReset", "").map(|c| c.prefs);
+        assert_eq!(reset.map(|r| (r.song_columns, r.playlist_columns)), Some((all.song_columns.clone(), all.playlist_columns.clone())), "each group goes back on its own");
+        assert_eq!(set_by_name(&p, "albumView", "list").map(|c| c.prefs.album_view), Some(CollectionView::List));
+        assert_eq!(set_by_name(&p, "playlistView", "TABLE").map(|c| c.prefs.playlist_view), Some(CollectionView::Table));
     }
 
     #[test]

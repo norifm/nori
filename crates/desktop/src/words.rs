@@ -838,6 +838,36 @@ pub fn song_column(column: nori_core::settings::SongColumn) -> &'static str {
     }
 }
 
+/// An album table column's name.
+pub fn album_column(column: nori_core::settings::AlbumColumn) -> &'static str {
+    use nori_core::settings::AlbumColumn;
+    match column {
+        AlbumColumn::Title => tr("Title"),
+        AlbumColumn::Artist => tr("Artist"),
+        AlbumColumn::Year => tr("Year"),
+        AlbumColumn::Genre => tr("Genre"),
+        AlbumColumn::Songs => tr("Songs"),
+        AlbumColumn::Time => tr("Time"),
+        AlbumColumn::Added => tr("Added"),
+        AlbumColumn::Plays => tr("Plays"),
+        AlbumColumn::Rating => tr("Rating"),
+        AlbumColumn::Favorite => tr("Favorite"),
+    }
+}
+
+/// A playlist table column's name.
+pub fn playlist_column(column: nori_core::settings::PlaylistColumn) -> &'static str {
+    use nori_core::settings::PlaylistColumn;
+    match column {
+        PlaylistColumn::Title => tr("Title"),
+        PlaylistColumn::Owner => tr("Owner"),
+        PlaylistColumn::Songs => tr("Songs"),
+        PlaylistColumn::Time => tr("Time"),
+        PlaylistColumn::Public => tr("Public"),
+        PlaylistColumn::Comment => tr("Comment"),
+    }
+}
+
 /// One of the album grid's orders (`browse::album_sorts`).
 /// One of the songs list's orders, by the name the core keeps it under (`browse::song_sorts`).
 pub fn song_sort(name: &str) -> &'static str {

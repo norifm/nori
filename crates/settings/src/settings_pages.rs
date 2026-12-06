@@ -2,7 +2,7 @@
 //! live, and how deep each sits under the one above. Every client draws these and words them; which
 //! settings a client offers and when a row applies are decided here once.
 
-use crate::settings::{GainMode, HomeKind, HomeSection, LibrarySection, PlayerControl, SongColumn, StoredPrefs};
+use crate::settings::{AlbumColumn, GainMode, HomeKind, HomeSection, LibrarySection, PlayerControl, PlaylistColumn, SongColumn, StoredPrefs};
 use crate::settings_model::{value_of, SettingSpec, SettingsState};
 
 /// Which client the settings are drawn by: each offers what its platform has.
@@ -98,6 +98,14 @@ pub enum SectionId {
     Columns,
     /// The song tables' columns not shown.
     ColumnsHidden,
+    /// The album tables' columns shown, in order (the desktop's).
+    AlbumColumns,
+    /// The album tables' columns not shown.
+    AlbumColumnsHidden,
+    /// The playlist tables' columns shown, in order (the desktop's).
+    PlaylistColumns,
+    /// The playlist tables' columns not shown.
+    PlaylistColumnsHidden,
     /// The full player.
     Player,
     /// The full player's controls shown, in order.
@@ -153,6 +161,10 @@ pub enum SettingsAction {
     RestoreBackup,
     /// Puts the song tables' columns back to what a new install shows.
     ResetColumns,
+    /// The same for the album tables' columns (the desktop's), `albumColumnReset`.
+    ResetAlbumColumns,
+    /// The same for the playlist tables' columns (the desktop's), `playlistColumnReset`.
+    ResetPlaylistColumns,
     /// Asks which section to add to Home (`HomeEdit::Add`).
     AddHomeSection,
 }
@@ -197,6 +209,12 @@ pub enum RowItem {
     /// A song table column and whether the tables show it, switched by `column:<name>` and moved by
     /// `columnMove`.
     SongColumn { column: SongColumn, on: bool },
+    /// An album table column and whether the tables show it, switched by `albumColumn:<name>` and moved
+    /// by `albumColumnMove`.
+    AlbumColumn { column: AlbumColumn, on: bool },
+    /// A playlist table column and whether the tables show it, switched by `playlistColumn:<name>` and
+    /// moved by `playlistColumnMove`.
+    PlaylistColumn { column: PlaylistColumn, on: bool },
     /// A full player control and whether the player shows it, switched by `playerControl:<name>` and moved
     /// by `playerControlMove`.
     PlayerControl { control: PlayerControl, on: bool },
@@ -428,7 +446,7 @@ impl Page<'_> {
             theme.push(self.chips("theme"));
         }
         theme.push(self.setting("language"));
-        let home = vec![
+        let mut home = vec![
             self.chips("startPage"),
             self.chips("density"),
             self.chips("gridSize"),
@@ -436,6 +454,11 @@ impl Page<'_> {
             row(RowItem::Link { to: SettingsLink::LibrarySections }),
             row(RowItem::Link { to: SettingsLink::Columns }),
         ];
+        // Only the desktop draws albums and playlists as lists and tables.
+        if self.client == SettingsClient::Desktop {
+            home.insert(3, self.chips("albumView"));
+            home.insert(4, self.chips("playlistView"));
+        }
         let player = vec![self.setting("formatLine"), row(RowItem::Link { to: SettingsLink::PlayerControls })];
         let mut out = vec![(SectionId::Theme, theme), (SectionId::Home, home), (SectionId::Player, player)];
         if self.phone() {
@@ -501,15 +524,34 @@ impl Page<'_> {
     }
 
     /// The song tables' columns shown, in their order, then those not shown, and going back to the
-    /// defaults.
+    /// defaults; on the desktop the same for the album and the playlist tables.
     fn columns_page(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        let rows = |shown: Vec<SongColumn>, on| shown.into_iter().map(|c| row(RowItem::SongColumn { column: c, on })).collect::<Vec<_>>();
-        let mut shown = rows(self.p.song_columns.clone(), true);
+        let p = self.p;
+        let songs = |shown: Vec<SongColumn>, on| shown.into_iter().map(|c| row(RowItem::SongColumn { column: c, on })).collect::<Vec<_>>();
+        let mut shown = songs(p.song_columns.clone(), true);
         shown.push(row(RowItem::Action { action: SettingsAction::ResetColumns }));
         let mut out = vec![(SectionId::Columns, shown)];
-        let hidden = crate::settings::song_columns_hidden(self.p.song_columns.clone());
+        let hidden = crate::settings::song_columns_hidden(p.song_columns.clone());
         if !hidden.is_empty() {
-            out.push((SectionId::ColumnsHidden, rows(hidden, false)));
+            out.push((SectionId::ColumnsHidden, songs(hidden, false)));
+        }
+        if self.client == SettingsClient::Desktop {
+            let albums = |shown: Vec<AlbumColumn>, on| shown.into_iter().map(|column| row(RowItem::AlbumColumn { column, on })).collect::<Vec<_>>();
+            let mut shown = albums(p.album_columns.clone(), true);
+            shown.push(row(RowItem::Action { action: SettingsAction::ResetAlbumColumns }));
+            out.push((SectionId::AlbumColumns, shown));
+            let hidden = crate::settings::album_columns_hidden(p.album_columns.clone());
+            if !hidden.is_empty() {
+                out.push((SectionId::AlbumColumnsHidden, albums(hidden, false)));
+            }
+            let playlists = |shown: Vec<PlaylistColumn>, on| shown.into_iter().map(|column| row(RowItem::PlaylistColumn { column, on })).collect::<Vec<_>>();
+            let mut shown = playlists(p.playlist_columns.clone(), true);
+            shown.push(row(RowItem::Action { action: SettingsAction::ResetPlaylistColumns }));
+            out.push((SectionId::PlaylistColumns, shown));
+            let hidden = crate::settings::playlist_columns_hidden(p.playlist_columns.clone());
+            if !hidden.is_empty() {
+                out.push((SectionId::PlaylistColumnsHidden, playlists(hidden, false)));
+            }
         }
         out
     }
@@ -678,8 +720,8 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), on_pages.len(), "each once");
-        // The equalizer's own screen has these, and the Plugins page its switch.
-        let elsewhere = ["eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff"];
+        // The equalizer's own screen has these, the Plugins page its switch and the desktop's Look the views.
+        let elsewhere = ["eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "albumView", "playlistView"];
         for s in crate::settings_model::specs() {
             if elsewhere.contains(&s.name.as_str()) {
                 continue;
@@ -811,8 +853,42 @@ mod tests {
         assert!(items[3..].iter().all(|(c, on)| !on && *c != Title));
         assert!(rows.iter().flat_map(|s| &s.rows).any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::ResetColumns })));
         let all = StoredPrefs { song_columns: SongColumn::every().to_vec(), ..p.clone() };
-        let hidden: Vec<_> = page(SettingsPage::Columns, SettingsClient::Desktop, &all, &s, &facts()).iter().map(|s| s.id).collect();
+        let hidden: Vec<_> = page(SettingsPage::Columns, SettingsClient::Desktop, &all, &s, &facts()).iter().map(|s| s.id).filter(|id| matches!(id, SectionId::Columns | SectionId::ColumnsHidden)).collect();
         assert_eq!(hidden, [SectionId::Columns], "nothing left to show");
+    }
+
+    #[test]
+    fn album_and_playlist_columns_and_views_are_the_desktops() {
+        use crate::settings::{AlbumColumn::{Genre as AlbumGenre, Year as AlbumYear}, PlaylistColumn::{Comment, Owner}};
+        let p = StoredPrefs { album_columns: vec![AlbumYear, AlbumColumn::Title, AlbumGenre], playlist_columns: vec![Owner, PlaylistColumn::Title], ..StoredPrefs::default() };
+        let s = state(&p, Output::default(), &model());
+        let of = |client, id| names(&page(SettingsPage::Look, client, &p, &s, &facts()).iter().filter(|s| s.id == id).flat_map(|s| s.rows.clone()).collect::<Vec<_>>(), true);
+        for client in [SettingsClient::Phone, SettingsClient::Terminal] {
+            assert!(!of(client, SectionId::Home).iter().any(|n| n.ends_with("View")), "{client:?}: no views");
+            let ids: Vec<_> = page(SettingsPage::Columns, client, &p, &s, &facts()).iter().map(|s| s.id).collect();
+            assert!(!ids.iter().any(|id| matches!(id, SectionId::AlbumColumns | SectionId::AlbumColumnsHidden | SectionId::PlaylistColumns | SectionId::PlaylistColumnsHidden)), "{client:?}: no album or playlist columns");
+        }
+        assert_eq!(of(SettingsClient::Desktop, SectionId::Home)[3..], ["albumView", "playlistView"]);
+        let sections = page(SettingsPage::Columns, SettingsClient::Desktop, &p, &s, &facts());
+        let ids: Vec<_> = sections.iter().map(|s| s.id).collect();
+        assert_eq!(ids, [SectionId::Columns, SectionId::ColumnsHidden, SectionId::AlbumColumns, SectionId::AlbumColumnsHidden, SectionId::PlaylistColumns, SectionId::PlaylistColumnsHidden]);
+        let albums: Vec<_> = sections.iter().flat_map(|s| &s.rows).filter_map(|r| match r.item {
+            RowItem::AlbumColumn { column, on } => Some((column, on)),
+            _ => None,
+        }).collect();
+        assert_eq!(albums[..3], [(AlbumYear, true), (AlbumColumn::Title, true), (AlbumGenre, true)], "shown in order, then the rest");
+        assert!(albums[3..].iter().all(|(c, on)| !on && *c != AlbumColumn::Title) && albums.len() == AlbumColumn::every().len());
+        let playlists: Vec<_> = sections.iter().flat_map(|s| &s.rows).filter_map(|r| match r.item {
+            RowItem::PlaylistColumn { column, on } => Some((column, on)),
+            _ => None,
+        }).collect();
+        let resets: Vec<_> = sections.iter().flat_map(|s| s.rows.iter().map(move |r| (s.id, r.item.clone()))).filter_map(|(id, item)| match item {
+            RowItem::Action { action } => Some((id, action)),
+            _ => None,
+        }).collect();
+        assert_eq!(resets, [(SectionId::Columns, SettingsAction::ResetColumns), (SectionId::AlbumColumns, SettingsAction::ResetAlbumColumns), (SectionId::PlaylistColumns, SettingsAction::ResetPlaylistColumns)], "one way back to the defaults per group");
+        assert_eq!(playlists[..2], [(Owner, true), (PlaylistColumn::Title, true)]);
+        assert!(playlists[2..].iter().all(|(c, on)| !on && *c != PlaylistColumn::Title) && playlists.contains(&(Comment, false)) && playlists.len() == PlaylistColumn::every().len());
     }
 
     #[test]
@@ -822,7 +898,8 @@ mod tests {
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
             let look = page(SettingsPage::Look, client, &p, &s, &facts());
             let of = |id| names(&look.iter().filter(|s| s.id == id).flat_map(|s| s.rows.clone()).collect::<Vec<_>>(), true);
-            assert_eq!(of(SectionId::Home), ["startPage", "density", "gridSize"], "{client:?}");
+            let views: &[&str] = if client == SettingsClient::Desktop { &["albumView", "playlistView"] } else { &[] };
+            assert_eq!(of(SectionId::Home), ["startPage", "density", "gridSize"].iter().chain(views).copied().collect::<Vec<_>>(), "{client:?}");
             assert_eq!(of(SectionId::Player), ["formatLine"], "{client:?}");
         }
     }
