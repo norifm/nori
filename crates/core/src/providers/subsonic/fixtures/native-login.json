@@ -1,0 +1,29 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/auth/login",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "username": "nori-fixture",
+      "password": "nori-fixture"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-ratelimit-limit": "5"
+    },
+    "body": {
+      "id": "user-listener",
+      "isAdmin": false,
+      "name": "Nori Fixture",
+      "subsonicSalt": "salt-listener",
+      "subsonicToken": "subsonic-token-listener",
+      "token": "token-login",
+      "username": "nori-fixture"
+    }
+  }
+}

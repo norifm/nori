@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/api/playlist/pl-own-smart",
+    "headers": {
+      "x-nd-authorization": "Bearer token-after-invalid-expression"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-nd-authorization": "token-after-delete"
+    },
+    "body": {}
+  }
+}

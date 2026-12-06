@@ -1,0 +1,169 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/playlist",
+    "headers": {
+      "x-nd-authorization": "Bearer token-admin"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-nd-authorization": "token-after-list-admin",
+      "x-total-count": "5"
+    },
+    "body": [
+      {
+        "id": "pl-public-smart",
+        "name": "Fixture public smart",
+        "comment": "",
+        "duration": 510.07,
+        "size": 31822508,
+        "songCount": 3,
+        "ownerName": "admin",
+        "ownerId": "user-admin",
+        "public": true,
+        "path": "",
+        "sync": false,
+        "uploadedImage": "",
+        "createdAt": "2026-01-01T00:00:00.123456789Z",
+        "updatedAt": "2026-01-01T00:00:03.123456789Z",
+        "rules": {
+          "all": [
+            {
+              "is": {
+                "genre": "Test"
+              }
+            }
+          ],
+          "sort": "title",
+          "limit": 3
+        },
+        "evaluatedAt": "2026-01-01T00:00:03.123456789Z"
+      },
+      {
+        "id": "pl-private-smart",
+        "name": "Fixture private smart",
+        "comment": "",
+        "duration": 510.07,
+        "size": 31822508,
+        "songCount": 3,
+        "ownerName": "admin",
+        "ownerId": "user-admin",
+        "public": false,
+        "path": "",
+        "sync": false,
+        "uploadedImage": "",
+        "createdAt": "2026-01-01T00:00:00.123456789Z",
+        "updatedAt": "2026-01-01T00:00:03.123456789Z",
+        "rules": {
+          "all": [
+            {
+              "is": {
+                "genre": "Test"
+              }
+            }
+          ],
+          "sort": "title",
+          "limit": 3
+        },
+        "evaluatedAt": "2026-01-01T00:00:03.123456789Z"
+      },
+      {
+        "imageHash": "imagehash",
+        "thumbHash": "thumbhash",
+        "dominantColor": "#000000",
+        "imageWidth": 300,
+        "imageHeight": 300,
+        "id": "pl-public-list",
+        "name": "Fixture public list",
+        "comment": "",
+        "duration": 190.04,
+        "size": 3041043,
+        "songCount": 1,
+        "ownerName": "admin",
+        "ownerId": "user-admin",
+        "public": true,
+        "path": "",
+        "sync": false,
+        "uploadedImage": "",
+        "createdAt": "2026-01-01T00:00:00.123456789Z",
+        "updatedAt": "2026-01-01T00:00:00.123456789Z",
+        "rules": null,
+        "evaluatedAt": null
+      },
+      {
+        "imageHash": "imagehash",
+        "thumbHash": "thumbhash",
+        "dominantColor": "#000000",
+        "imageWidth": 300,
+        "imageHeight": 300,
+        "id": "pl-own-list",
+        "name": "Fixture own list",
+        "comment": "",
+        "duration": 190.04,
+        "size": 3041043,
+        "songCount": 1,
+        "ownerName": "nori-fixture",
+        "ownerId": "user-listener",
+        "public": false,
+        "path": "",
+        "sync": false,
+        "uploadedImage": "",
+        "createdAt": "2026-01-01T00:00:02.123456789Z",
+        "updatedAt": "2026-01-01T00:00:02.123456789Z",
+        "rules": null,
+        "evaluatedAt": null
+      },
+      {
+        "id": "pl-own-smart",
+        "name": "Fixture own smart",
+        "comment": "recorded",
+        "duration": 775.11,
+        "size": 57326432,
+        "songCount": 5,
+        "ownerName": "nori-fixture",
+        "ownerId": "user-listener",
+        "public": false,
+        "path": "",
+        "sync": false,
+        "uploadedImage": "",
+        "createdAt": "2026-01-01T00:00:03.123456789Z",
+        "updatedAt": "2026-01-01T00:00:03.123456789Z",
+        "rules": {
+          "all": [
+            {
+              "is": {
+                "genre": "Test"
+              }
+            },
+            {
+              "any": [
+                {
+                  "is": {
+                    "loved": false
+                  }
+                },
+                {
+                  "gt": {
+                    "rating": 3
+                  }
+                }
+              ]
+            },
+            {
+              "before": {
+                "dateadded": "2100-01-01"
+              }
+            }
+          ],
+          "sort": "-duration,title",
+          "limit": 5,
+          "refreshDelay": "1d12h"
+        },
+        "evaluatedAt": "2026-01-01T00:00:03.123456789Z"
+      }
+    ]
+  }
+}

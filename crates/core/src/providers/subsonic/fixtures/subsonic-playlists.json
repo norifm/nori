@@ -1,0 +1,75 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/rest/getPlaylists?v=1.16.1&c=nori&f=json",
+    "headers": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "subsonic-response": {
+        "status": "ok",
+        "version": "1.16.1",
+        "type": "navidrome",
+        "serverVersion": "0.65.0 (b2debbb3)",
+        "openSubsonic": true,
+        "playlists": {
+          "playlist": [
+            {
+              "id": "pl-own-list",
+              "name": "Fixture own list",
+              "songCount": 1,
+              "duration": 190,
+              "owner": "nori-fixture",
+              "created": "2026-01-01T00:00:02.123456789Z",
+              "changed": "2026-01-01T00:00:02.123456789Z",
+              "coverArt": "pl-pl-own-list_imagehash",
+              "readonly": false
+            },
+            {
+              "id": "pl-own-smart",
+              "name": "Fixture own smart",
+              "comment": "recorded",
+              "songCount": 5,
+              "duration": 775,
+              "owner": "nori-fixture",
+              "created": "2026-01-01T00:00:03.123456789Z",
+              "changed": "2026-01-01T00:00:03.123456789Z",
+              "coverArt": "pl-pl-own-smart",
+              "readonly": true,
+              "validUntil": "2026-01-02T12:00:03.123456789Z"
+            },
+            {
+              "id": "pl-public-list",
+              "name": "Fixture public list",
+              "songCount": 1,
+              "duration": 190,
+              "public": true,
+              "owner": "admin",
+              "created": "2026-01-01T00:00:00.123456789Z",
+              "changed": "2026-01-01T00:00:00.123456789Z",
+              "coverArt": "pl-pl-public-list_imagehash",
+              "readonly": true
+            },
+            {
+              "id": "pl-public-smart",
+              "name": "Fixture public smart",
+              "songCount": 3,
+              "duration": 510,
+              "public": true,
+              "owner": "admin",
+              "created": "2026-01-01T00:00:00.123456789Z",
+              "changed": "2026-01-01T00:00:03.123456789Z",
+              "coverArt": "pl-pl-public-smart",
+              "readonly": true,
+              "validUntil": "2026-01-01T00:00:08.123456789Z"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

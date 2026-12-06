@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/playlist/pl-private-smart",
+    "headers": {
+      "x-nd-authorization": "Bearer token-after-list"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json",
+      "x-nd-authorization": "token-after-get-hidden"
+    },
+    "body": {
+      "error": "Playlist(id:pl-private-smart) not found"
+    }
+  }
+}

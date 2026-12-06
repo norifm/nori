@@ -148,8 +148,8 @@ more. A playlist is smart when `rules` holds an expression.
 
 - The top-level keys are `all` or `any` (never both), `sort`, `order`, `limit`, `limitPercent`,
   `offset` and `refreshDelay`. A client's rules take every one of them, `refreshDelay` included.
-- Operator and field names are case-insensitive: the server lowercases them. An unknown operator is
-  an error, `invalid expression key`.
+- Operator and field names are case-insensitive. An unknown operator is an error, `invalid
+  expression key` in the source.
 - Flag values may be `true`, `"true"`, `1` or `0`; the server reads them as booleans.
 - The fixed field table (`fields.go`) matches the docs. `genre`, `artist`, `albumartist`, `composer`
   and the other tags and roles aren't in it: the server adds them from its tag mappings and the
@@ -162,7 +162,35 @@ more. A playlist is smart when `rules` holds an expression.
 can't edit is `readonly` too, so `readonly` alone doesn't mark a smart playlist; `rules` in the native
 list does.
 
-Left for step 0: the time `random` sort takes on a large library, and recorded answers as test fixtures.
+### What step 0 recorded
+
+Recorded from Navidrome 0.65.0 on 2026-12-05. The requests and answers are in
+`crates/core/src/providers/subsonic/fixtures/`.
+
+- The request's header is `Bearer <token>`. The answer's `X-ND-Authorization` is the bare token. A
+  403, 404 or 422 carries one too; a 401 and the login answer don't. A token's times are whole seconds,
+  so a renewed one can equal the one sent.
+- A password change or a deleted user ends the token with the same 401, `Not authenticated`.
+- `/auth/login` is rate limited (`x-ratelimit-limit: 5`).
+- An unknown operator, both `all` and `any`, empty rules, a bad `refreshDelay` and a body that isn't
+  JSON all answer 422 `{"error":"Invalid request payload"}`. Nothing names the cause.
+- An unknown field or sort field is accepted: the condition matches nothing, and the sort falls back
+  to the title. `limitPercent` over 100 is kept as 100. `rules: null` makes an ordinary playlist.
+- Stored rules come back with operators lowercased, field names as sent, and `"false"` as `false`.
+  `refreshDelay` is rewritten: `36h` as `1d12h`, `90m` as `1h30m0s`.
+- Create answers the `id` alone. Update answers the whole record. `duration` has a fraction.
+- `evaluatedAt` is null until the playlist's songs are first read (Subsonic `getPlaylist`, or the
+  native `/tracks`), and again after a PUT with changed rules, while `songCount` keeps its old value.
+  A PUT with the same rules keeps it. Listing playlists and reading the native record don't evaluate.
+- Only the owner's read evaluates. Anyone else's, an admin's too, shows a public one its owner never
+  read with no songs and no `validUntil`.
+- Another user's private playlist answers 404. Updating or deleting a public one without the right
+  answers 403.
+- Subsonic leaves out `public` when false and `validUntil` before the first evaluation.
+
+**`random` sort.** "Never played" on the dev library (42 songs, all matched): `getPlaylist` that
+evaluates takes 18.0 ms median over 30 runs, sorted by title 17.5 ms, and one that doesn't evaluate
+16 to 17 ms. The library is too small to say what `random` costs on a large one.
 
 ### Step 0: record the native API
 
@@ -522,4 +550,5 @@ profile's Home, at the end, and **Unpin** removes it. `pinnedPlaylists`, `pins_t
 
 Step 0 of part 1 answers this; none needs the owner:
 
-- How long the "Never played" template's `random` sort takes on a large library.
+- How long the "Never played" template's `random` sort takes on a large library (the dev library's 42
+  songs show no cost).

@@ -1,0 +1,58 @@
+{
+  "request": {
+    "method": "PUT",
+    "path": "/api/playlist/pl-own-smart",
+    "headers": {
+      "x-nd-authorization": "Bearer token-after-update-partial",
+      "content-type": "application/json"
+    },
+    "body": {
+      "rules": {
+        "any": [
+          {
+            "contains": {
+              "title": "Song"
+            }
+          }
+        ],
+        "sort": "random",
+        "limitPercent": 50
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-nd-authorization": "token-after-update-rules"
+    },
+    "body": {
+      "id": "pl-own-smart",
+      "name": "Fixture renamed smart",
+      "comment": "recorded",
+      "duration": 775.11,
+      "size": 57326432,
+      "songCount": 5,
+      "ownerName": "nori-fixture",
+      "ownerId": "user-listener",
+      "public": true,
+      "path": "",
+      "sync": false,
+      "uploadedImage": "",
+      "createdAt": "2026-01-01T00:00:03.123456789Z",
+      "updatedAt": "2026-01-01T00:00:11.123456789Z",
+      "rules": {
+        "any": [
+          {
+            "contains": {
+              "title": "Song"
+            }
+          }
+        ],
+        "sort": "random",
+        "limitPercent": 50
+      },
+      "evaluatedAt": null
+    }
+  }
+}

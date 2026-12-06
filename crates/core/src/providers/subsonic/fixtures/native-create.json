@@ -1,0 +1,56 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/playlist",
+    "headers": {
+      "x-nd-authorization": "Bearer token-login",
+      "content-type": "application/json"
+    },
+    "body": {
+      "name": "Fixture own smart",
+      "comment": "recorded",
+      "public": false,
+      "rules": {
+        "all": [
+          {
+            "is": {
+              "genre": "Test"
+            }
+          },
+          {
+            "any": [
+              {
+                "is": {
+                  "loved": false
+                }
+              },
+              {
+                "gt": {
+                  "rating": 3
+                }
+              }
+            ]
+          },
+          {
+            "before": {
+              "dateadded": "2100-01-01"
+            }
+          }
+        ],
+        "sort": "-duration,title",
+        "limit": 5,
+        "refreshDelay": "1d12h"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-nd-authorization": "token-after-create"
+    },
+    "body": {
+      "id": "pl-own-smart"
+    }
+  }
+}

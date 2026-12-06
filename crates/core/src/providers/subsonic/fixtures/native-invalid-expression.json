@@ -1,0 +1,32 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/playlist",
+    "headers": {
+      "x-nd-authorization": "Bearer token-after-update-rules",
+      "content-type": "application/json"
+    },
+    "body": {
+      "name": "Fixture invalid",
+      "rules": {
+        "all": [
+          {
+            "sounds": {
+              "title": "Song"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json",
+      "x-nd-authorization": "token-after-invalid-expression"
+    },
+    "body": {
+      "error": "Invalid request payload"
+    }
+  }
+}
