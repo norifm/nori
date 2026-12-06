@@ -420,7 +420,8 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
             LibrarySection.ARTISTS -> Artists()
             LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
             LibrarySection.PLAYLISTS -> Playlists(actions)
-            LibrarySection.SMART -> SmartList()
+            // Smart playlists are listed under Playlists; the section goes with the core's.
+            LibrarySection.SMART -> Unit
             LibrarySection.HISTORY -> HistoryList(actions)
             LibrarySection.FAVOURITES -> Favourites(actions)
             LibrarySection.GENRES -> Genres()
@@ -659,16 +660,20 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             dismissButton = { TextAction(say.cancel, { creating = false }) },
         )
     }
-    val smart = LibrarySection.SMART in LocalRules.current.sections
-    // Smart playlists are playlists: theirs is a row here, as Apple keeps them among the others.
+    val rules = LocalRules.current
     val tools: @Composable () -> Unit = {
         GroupCard(Modifier.padding(bottom = LIST_GAP)) {
-            if (smart) GroupRow(say.smartPlaylists, { nav.librarySection(LibrarySection.SMART) }, icon = Iconoir.MagicWand, chevron = true)
+            // Navidrome's smart playlists are made with the account's password; an API key lists and plays them.
+            if (rules.editsRules) GroupRow(say.newSmartPlaylist, { nav.smartEdit("") }, icon = Iconoir.MagicWand)
             // A playlist file's songs are looked up in the index, which only a server's library has.
             val imports = LocalRules.current.indexed
             GroupRow(say.newPlaylist, { name = ""; creating = true }, icon = Iconoir.Plus, divider = imports)
             if (imports) GroupRow(say.importPlaylistFile, { pickM3u.launchPicker(arrayOf("*/*")) }, icon = Iconoir.Download, divider = false)
         }
+        if (rules.smartPlaylists && !rules.editsRules) Text(
+            say.smartNeedsPassword, Modifier.padding(start = 32.dp, end = 32.dp, bottom = LIST_GAP),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLISTS) { tools() } }) { split ->
         val scroll = rememberLazyListState()
@@ -676,10 +681,11 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         @Composable
         fun PlaylistRow(p: dev.nori.music.ffi.model.Playlist, showOwner: Boolean) {
             val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }
-            val subtitle = remember(p.owner, p.songCount, p.duration, showOwner) {
+            val subtitle = remember(p.owner, p.songCount, p.duration, p.smart, showOwner) {
                 val caption = say.listCaption(p.songCount.toInt(), p.duration.toLong())
                 val owner = p.owner?.trim().orEmpty().takeIf { showOwner && it.isNotEmpty() }
-                listOfNotNull(owner, caption.ifEmpty { null }).joinToString(" · ").ifEmpty { null }
+                // A smart playlist says so first; one its owner hasn't opened has no songs to count yet.
+                listOfNotNull(say.smart.takeIf { p.smart != null }, owner, caption.ifEmpty { null }).joinToString(" · ").ifEmpty { null }
             }
             NavRow(
                 p.name, { nav.playlist(p.id, p) }, onLongClick = menu,

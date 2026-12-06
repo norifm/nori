@@ -156,7 +156,6 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
     }
     fun genre(name: String) = go("genre/${Uri.encode(name)}")
     fun decade(year: Int) = go("decade/$year")
-    fun smart(id: String) = go("smart/${Uri.encode(id)}")
     fun mix(id: String) = go("mix/${Uri.encode(id)}")
     /** The bigger view of a home row: a [HomeRow] name, `feed-<place>-<kind>` or the mixes. */
     fun homeRow(key: String) = go("home/${Uri.encode(key)}")
@@ -639,7 +638,6 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("playlist/{id}", inset = false) { PlaylistScreen(it.arguments!!.getString("id")!!, actions) }
                     page("mix/{id}", inset = false) { MixScreen(it.arguments!!.getString("id")!!, actions) }
                     page("genre/{id}", inset = false) { GenreScreen(it.arguments!!.getString("id")!!, actions) }
-                    page("smart/{id}", inset = false) { SmartScreen(it.arguments!!.getString("id")!!, actions) }
                     page("smartEdit/{id}") { SmartEditScreen(it.arguments!!.getString("id")!!.let { i -> if (i == "new") "" else i }) }
                     page("stats") { StatsScreen() }
                     page("support") { SupportScreen(viewModel()) }

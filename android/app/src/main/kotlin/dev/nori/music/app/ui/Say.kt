@@ -235,7 +235,6 @@ class Say(private val r: Resources) {
     val yourPlaylists: String = r.getString(R.string.library_your_playlists)
     val myPlaylists: String = r.getString(R.string.my_playlists)
     val sharedPlaylists: String = r.getString(R.string.shared_playlists)
-    val smartPlaylists: String = r.getString(R.string.smart_playlists)
     val forYou: String = r.getString(R.string.for_you)
     val holdARowToMoveIt: String = r.getString(R.string.hold_a_row_to_move_it)
     val notShown: String = r.getString(R.string.not_shown)
@@ -294,7 +293,6 @@ class Say(private val r: Resources) {
     val newMix: String = r.getString(R.string.new_mix)
     val saveAsPlaylist: String = r.getString(R.string.save_as_playlist)
     val newSmartPlaylist: String = r.getString(R.string.new_smart_playlist)
-    val readyMade: String = r.getString(R.string.ready_made)
     val smartPlaylist: String = r.getString(R.string.smart_playlist)
     val matchAll: String = r.getString(R.string.match_all)
     val matchAny: String = r.getString(R.string.match_any)
@@ -307,57 +305,169 @@ class Say(private val r: Resources) {
     val descending: String = r.getString(R.string.descending)
     val limit: String = r.getString(R.string.limit)
     val noLimit: String = r.getString(R.string.no_limit)
-    /** A smart rule's field, or a sort, as the core names it (`smart.rs`); one it adds later shows its name. */
+    /** A rule's field, or a sort, as Navidrome names it (`smart/rules.rs`); a tag the server adds shows its name. */
     fun smartField(name: String): String = when (name) {
         "random" -> R.string.smart_random
         "title" -> R.string.smart_field_title
         "album" -> R.string.smart_field_album
         "artist" -> R.string.smart_field_artist
+        "albumartist" -> R.string.smart_field_albumartist
         "genre" -> R.string.smart_field_genre
-        "suffix" -> R.string.smart_field_suffix
         "year" -> R.string.smart_field_year
+        "tracknumber" -> R.string.smart_field_tracknumber
+        "discnumber" -> R.string.smart_field_discnumber
         "duration" -> R.string.smart_field_duration
-        "track" -> R.string.smart_field_track
-        "discNumber" -> R.string.smart_field_disc_number
-        "bitRate" -> R.string.smart_field_bit_rate
-        "sampleRate" -> R.string.smart_field_sample_rate
-        "bitDepth" -> R.string.smart_field_bit_depth
+        "loved" -> R.string.smart_field_loved
+        "rating" -> R.string.smart_field_rating
+        "averagerating" -> R.string.smart_field_averagerating
+        "playcount" -> R.string.smart_field_playcount
+        "lastplayed" -> R.string.smart_field_lastplayed
+        "dateloved" -> R.string.smart_field_dateloved
+        "daterated" -> R.string.smart_field_daterated
+        "dateadded" -> R.string.smart_field_dateadded
+        "datemodified" -> R.string.smart_field_datemodified
+        "date" -> R.string.smart_field_date
+        "originaldate" -> R.string.smart_field_originaldate
+        "releasedate" -> R.string.smart_field_releasedate
+        "originalyear" -> R.string.smart_field_originalyear
+        "releaseyear" -> R.string.smart_field_releaseyear
+        "composer" -> R.string.smart_field_composer
+        "conductor" -> R.string.smart_field_conductor
+        "lyricist" -> R.string.smart_field_lyricist
+        "arranger" -> R.string.smart_field_arranger
+        "producer" -> R.string.smart_field_producer
+        "director" -> R.string.smart_field_director
+        "engineer" -> R.string.smart_field_engineer
+        "mixer" -> R.string.smart_field_mixer
+        "remixer" -> R.string.smart_field_remixer
+        "djmixer" -> R.string.smart_field_djmixer
+        "performer" -> R.string.smart_field_performer
+        "maincredit" -> R.string.smart_field_maincredit
+        "mood" -> R.string.smart_field_mood
+        "grouping" -> R.string.smart_field_grouping
+        "releasetype" -> R.string.smart_field_releasetype
+        "recordlabel" -> R.string.smart_field_recordlabel
+        "releasecountry" -> R.string.smart_field_releasecountry
+        "releasestatus" -> R.string.smart_field_releasestatus
+        "albumversion" -> R.string.smart_field_albumversion
+        "media" -> R.string.smart_field_media
+        "key" -> R.string.smart_field_key
+        "language" -> R.string.smart_field_language
+        "script" -> R.string.smart_field_script
+        "subtitle" -> R.string.smart_field_subtitle
+        "work" -> R.string.smart_field_work
+        "movement" -> R.string.smart_field_movement
+        "movementname" -> R.string.smart_field_movementname
+        "movementtotal" -> R.string.smart_field_movementtotal
+        "tracktotal" -> R.string.smart_field_tracktotal
+        "disctotal" -> R.string.smart_field_disctotal
+        "isrc" -> R.string.smart_field_isrc
+        "barcode" -> R.string.smart_field_barcode
+        "asin" -> R.string.smart_field_asin
+        "copyright" -> R.string.smart_field_copyright
+        "license" -> R.string.smart_field_license
+        "website" -> R.string.smart_field_website
+        "encodedby" -> R.string.smart_field_encodedby
+        "encodersettings" -> R.string.smart_field_encodersettings
+        "comment" -> R.string.smart_field_comment
+        "lyrics" -> R.string.smart_field_lyrics
+        "discsubtitle" -> R.string.smart_field_discsubtitle
+        "albumcomment" -> R.string.smart_field_albumcomment
+        "catalognumber" -> R.string.smart_field_catalognumber
+        "explicitstatus" -> R.string.smart_field_explicitstatus
+        "sorttitle" -> R.string.smart_field_sorttitle
+        "sortalbum" -> R.string.smart_field_sortalbum
+        "sortartist" -> R.string.smart_field_sortartist
+        "sortalbumartist" -> R.string.smart_field_sortalbumartist
+        "compilation" -> R.string.smart_field_compilation
+        "hascoverart" -> R.string.smart_field_hascoverart
+        "missing" -> R.string.smart_field_missing
+        "bpm" -> R.string.smart_field_bpm
+        "channels" -> R.string.smart_field_channels
+        "bitrate" -> R.string.smart_field_bitrate
+        "bitdepth" -> R.string.smart_field_bitdepth
+        "samplerate" -> R.string.smart_field_samplerate
         "size" -> R.string.smart_field_size
-        "userRating" -> R.string.smart_field_user_rating
-        "playCount" -> R.string.smart_field_play_count
-        "skipCount" -> R.string.smart_field_skip_count
-        "serverPlayCount" -> R.string.smart_field_server_play_count
-        "lastPlayed" -> R.string.smart_field_last_played
-        "added" -> R.string.smart_field_added
-        "starred" -> R.string.smart_field_starred
-        "isDownloaded" -> R.string.smart_field_is_downloaded
-        "excludedFromMixes" -> R.string.smart_field_excluded_from_mixes
+        "filepath" -> R.string.smart_field_filepath
+        "filetype" -> R.string.smart_field_filetype
+        "codec" -> R.string.smart_field_codec
+        "library_id" -> R.string.smart_field_library_id
+        "rgtrackgain" -> R.string.smart_field_rgtrackgain
+        "rgtrackpeak" -> R.string.smart_field_rgtrackpeak
+        "rgalbumgain" -> R.string.smart_field_rgalbumgain
+        "rgalbumpeak" -> R.string.smart_field_rgalbumpeak
+        "albumrating" -> R.string.smart_field_albumrating
+        "albumloved" -> R.string.smart_field_albumloved
+        "albumplaycount" -> R.string.smart_field_albumplaycount
+        "albumlastplayed" -> R.string.smart_field_albumlastplayed
+        "albumdateloved" -> R.string.smart_field_albumdateloved
+        "albumdaterated" -> R.string.smart_field_albumdaterated
+        "albumdateadded" -> R.string.smart_field_albumdateadded
+        "albumdatemodified" -> R.string.smart_field_albumdatemodified
+        "albumduration" -> R.string.smart_field_albumduration
+        "albumsongcount" -> R.string.smart_field_albumsongcount
+        "albumsize" -> R.string.smart_field_albumsize
+        "artistrating" -> R.string.smart_field_artistrating
+        "artistloved" -> R.string.smart_field_artistloved
+        "artistplaycount" -> R.string.smart_field_artistplaycount
+        "artistlastplayed" -> R.string.smart_field_artistlastplayed
+        "artistdateloved" -> R.string.smart_field_artistdateloved
+        "artistdaterated" -> R.string.smart_field_artistdaterated
+        "mbz_recording_id" -> R.string.smart_field_mbz_recording_id
+        "mbz_release_track_id" -> R.string.smart_field_mbz_release_track_id
+        "mbz_album_id" -> R.string.smart_field_mbz_album_id
+        "mbz_release_group_id" -> R.string.smart_field_mbz_release_group_id
+        "mbz_artist_id" -> R.string.smart_field_mbz_artist_id
+        "mbz_album_artist_id" -> R.string.smart_field_mbz_album_artist_id
+        "playlist" -> R.string.smart_field_playlist
         else -> null
     }?.let(r::getString) ?: name
-    /** A rule's comparison; over and under read as after and before on a date. */
-    fun smartOp(op: String, date: Boolean): String = when (op) {
+    /** A rule's operator, as Navidrome names it. */
+    fun smartOp(op: String): String = when (op) {
         "is" -> R.string.smart_op_is
         "isNot" -> R.string.smart_op_is_not
+        "gt" -> R.string.smart_op_greater
+        "lt" -> R.string.smart_op_less
         "contains" -> R.string.smart_op_contains
         "notContains" -> R.string.smart_op_not_contains
         "startsWith" -> R.string.smart_op_starts_with
         "endsWith" -> R.string.smart_op_ends_with
-        "greater" -> if (date) R.string.smart_op_after else R.string.smart_op_greater
-        "less" -> if (date) R.string.smart_op_before else R.string.smart_op_less
-        "between" -> R.string.smart_op_between
-        "withinDays" -> R.string.smart_op_within_days
-        "notWithinDays" -> R.string.smart_op_not_within_days
-        "isTrue" -> R.string.smart_op_is_true
-        "isFalse" -> R.string.smart_op_is_false
+        "inTheRange" -> R.string.smart_op_between
+        "before" -> R.string.smart_op_before
+        "after" -> R.string.smart_op_after
+        "inTheLast" -> R.string.smart_op_within_days
+        "notInTheLast" -> R.string.smart_op_not_within_days
+        "inPlaylist" -> R.string.smart_op_in_playlist
+        "notInPlaylist" -> R.string.smart_op_not_in_playlist
+        "isMissing" -> R.string.smart_op_is_missing
+        "isPresent" -> R.string.smart_op_is_present
         else -> null
     }?.let(r::getString) ?: op
-    fun smartValue(kind: dev.nori.music.ffi.library.SmartValue): String = r.getString(
-        when (kind) {
-            dev.nori.music.ffi.library.SmartValue.ONE -> R.string.smart_value_one
-            dev.nori.music.ffi.library.SmartValue.RANGE -> R.string.smart_value_range
-            dev.nori.music.ffi.library.SmartValue.DAYS -> R.string.smart_value_days
+    fun smartFlag(on: Boolean): String = r.getString(if (on) R.string.smart_op_is_true else R.string.smart_op_is_false)
+    fun smartValue(input: dev.nori.music.ffi.library.Input): String = r.getString(
+        when (input) {
+            dev.nori.music.ffi.library.Input.DAYS -> R.string.smart_value_days
+            dev.nori.music.ffi.library.Input.DATE -> R.string.smart_value_date
+            dev.nori.music.ffi.library.Input.TEXT, dev.nori.music.ffi.library.Input.NUMBER, dev.nori.music.ffi.library.Input.FLAG, dev.nori.music.ffi.library.Input.PLAYLIST -> R.string.smart_value_one
         },
     )
+    val addGroup: String = r.getString(R.string.add_group)
+    val addSort: String = r.getString(R.string.add_sort)
+    val publicPlaylist: String = r.getString(R.string.public_playlist)
+    val startFrom: String = r.getString(R.string.start_from)
+    val owner: String = r.getString(R.string.smart_owner)
+    val percent: String = r.getString(R.string.limit_percent)
+    val refreshDelay: String = r.getString(R.string.refresh_delay)
+    val refreshHint: String = r.getString(R.string.refresh_hint)
+    val otherTag: String = r.getString(R.string.other_tag)
+    val tagName: String = r.getString(R.string.tag_name)
+    val pickPlaylist: String = r.getString(R.string.pick_playlist)
+    val from: String = r.getString(R.string.range_from)
+    val to: String = r.getString(R.string.range_to)
+    val smartUnread: String = r.getString(R.string.smart_unread)
+    val smartNeedsPassword: String = r.getString(R.string.smart_needs_password)
+    /** Why the rules show and don't edit: [mine], the account made them but has no password to change them with. */
+    fun smartNote(mine: Boolean): String = if (mine) smartNeedsPassword else r.getString(R.string.smart_read_only)
     val listeningStats: String = r.getString(R.string.listening_stats)
     val clearHistory: String = r.getString(R.string.clear_history)
     val listening: String = r.getString(R.string.listening)
@@ -1165,8 +1275,6 @@ class Say(private val r: Resources) {
 
     fun pageFailure(e: Throwable): String = Failures.known(e) ?: r.getString(R.string.note_load_try_again)
 
-    fun smartName(p: dev.nori.music.ffi.model.SmartPlaylist): String = p.builtin?.let(::smartBuiltin) ?: p.name.ifEmpty { smartPlaylist }
-
     /** An artist's shelf heading: "Albums", "EPs", or a type the app does not know by its tag ("Mixtapes"). */
     fun releaseShelf(g: ReleaseGroup): String = when (g.kind) {
         ReleaseKind.ALBUM -> albums
@@ -1722,7 +1830,6 @@ enum class Note(val id: Int) {
     NO_FAVOURITE_SONGS(R.string.note_no_favourite_songs),
     NO_FAVOURITE_ALBUMS(R.string.note_no_favourite_albums),
     NOTHING_TO_MIX(R.string.note_nothing_to_mix),
-    SMART_HELP(R.string.note_smart_help),
     NO_HISTORY(R.string.note_no_history),
     NOTHING_FOUND(R.string.note_nothing_found),
     /** Over the reason, where a page could not be read. */

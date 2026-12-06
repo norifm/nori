@@ -507,6 +507,8 @@ private fun PlaylistPage(
     val keys = rememberRowKeys(detail?.songs.orEmpty())
     val sealed = rememberSealed(detail?.songs.orEmpty(), actions)
     val cardMenu = LocalCardMenu.current
+    val nav = LocalNav.current
+    val kind = remember(playlist) { dev.nori.music.ffi.library.playlistPageKind(playlist) }
     HeroPage(
         coverUrl = vm.cover(playlist.coverArt, CoverSize.FULL),
         coverStandIns = vm.coverStandIns(playlist.coverArt, CoverSize.FULL),
@@ -527,7 +529,12 @@ private fun PlaylistPage(
         headLabel = head,
         headActions = {
             // Kept downloaded as it changes where a source of the profile keeps it, as the core keeps playlists (`download_playlist`).
-            PageActionGlyphs(PageKind.Playlist, detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed })
+            PageActionGlyphs(
+                kind, detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed },
+                own = { if (it == PageAction.Edit) ({ nav.smartEdit(id) }) else null },
+            )
+            // Another user's rules open to read.
+            if (playlist.smart?.editable == false) GlyphButton(Iconoir.MagicWand, say.rules, quiet = true) { nav.smartEdit(id) }
         },
     ) {
         when {
@@ -539,6 +546,8 @@ private fun PlaylistPage(
                     cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = shown, arrival = arrival, from = from,
                     pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, at) }, keys = keys, table = true,
                 )
+                // Navidrome evaluates a smart playlist when its owner reads it, nobody else.
+                if (detail.songs.isEmpty() && playlist.smart?.unread == true) item(key = "unread") { EmptyNote(say.smartUnread) }
                 if (detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
             }
             failed != null -> item(key = "fail") { LoadFailed(failed) }

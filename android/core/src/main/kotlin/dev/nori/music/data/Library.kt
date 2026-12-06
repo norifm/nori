@@ -253,7 +253,7 @@ class Library(
         core.lyricsNudge(song, LyricsPick(found.lyrics, found.source), dir).let { FoundLyrics(it.lyrics, it.origin) }
     }
 
-    // ---- local only: history, mixes, smart playlists (all computed in the Rust core from the index) ----
+    // ---- local only: history and mixes (computed in the Rust core from the index) ----
 
     suspend fun clearHistory() = withContext(Dispatchers.IO) { core.historyClear() }
 
@@ -275,13 +275,28 @@ class Library(
     suspend fun shuffleAll(): List<Song> = withContext(Dispatchers.IO) { lifted { client.shuffleAll() } }
     suspend fun shuffleAlbums(): List<Song> = withContext(Dispatchers.IO) { lifted { client.shuffleAlbums() } }
 
-    suspend fun smartPlaylists() = withContext(Dispatchers.IO) { core.smartList() }
-    fun smartDefaults() = dev.nori.music.ffi.library.smartDefaults()
-    suspend fun smartSave(id: String, name: String, json: String): String = withContext(Dispatchers.IO) { core.smartSave(id, name, json) }
-    suspend fun smartDelete(id: String) = withContext(Dispatchers.IO) { core.smartDelete(id) }
-    suspend fun smartPage(json: String): dev.nori.music.ffi.library.SmartPage =
-        withContext(Dispatchers.IO) { core.smartPage(json, sizes.smartSongs) }
+    // ---- smart playlists are Navidrome's, kept on the server (the core's `Client::smart_*`) ----
 
+    /** Smart playlist [id] with its rules, for the editor and the read-only view. */
+    suspend fun smartOpen(id: String): dev.nori.music.ffi.SmartRecord = withContext(Dispatchers.IO) { lifted { client.smartOpen(id) } }
+
+    /** A smart playlist of the account's own, made from [rulesJson]; its id. */
+    suspend fun smartCreate(name: String, public: Boolean, rulesJson: String): String {
+        val id = withContext(Dispatchers.IO) { lifted { client.smartCreate(name, "", public, rulesJson) } }
+        _playlistsVersion.update { it + 1 }
+        return id
+    }
+
+    suspend fun smartUpdate(id: String, change: dev.nori.music.ffi.SmartChange): dev.nori.music.ffi.SmartRecord {
+        val record = withContext(Dispatchers.IO) { lifted { client.smartUpdate(id, change) } }
+        _playlistsVersion.update { it + 1 }
+        return record
+    }
+
+    suspend fun smartDelete(id: String) {
+        withContext(Dispatchers.IO) { lifted { client.smartDelete(id) } }
+        _playlistsVersion.update { it + 1 }
+    }
 
     /** Sorted pages of the offline index: the "all songs" and "by decade" lists. */
     suspend fun browseSongs(sort: String, descending: Boolean, starredOnly: Boolean, years: IntRange?, offset: Int, limit: Int): List<Song> = withContext(Dispatchers.IO) {

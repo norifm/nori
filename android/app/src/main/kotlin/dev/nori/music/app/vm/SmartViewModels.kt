@@ -4,67 +4,105 @@ import android.app.Application
 import androidx.lifecycle.viewModelScope
 import dev.nori.music.ffi.model.HistoryEntry
 import dev.nori.music.ffi.library.HistoryAfter
-import dev.nori.music.ffi.library.SmartPage
 import dev.nori.music.ffi.library.ServerHistory
 import dev.nori.music.ffi.library.StatsPage
 import dev.nori.music.ffi.library.StatsPeriod
 import dev.nori.music.ffi.library.StatsSource
-import dev.nori.music.ffi.library.SmartEdit
-import dev.nori.music.ffi.model.SmartPlaylist
-import dev.nori.music.ffi.library.smartEditPrepare
+import dev.nori.music.ffi.SmartChange
+import dev.nori.music.ffi.SmartRecord
+import dev.nori.music.ffi.library.RuleTemplate
+import dev.nori.music.ffi.library.RulesDraft
+import dev.nori.music.ffi.library.rulesDraftJson
+import dev.nori.music.ffi.library.rulesDraftNew
+import dev.nori.music.ffi.library.rulesDraftOpen
+import dev.nori.music.ffi.library.rulesTemplates
+import dev.nori.music.ffi.model.CoreException
 import dev.nori.music.app.ui.say
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import dev.nori.music.logged
 import kotlinx.coroutines.withContext
 
-// The editor's form is the core's `SmartEdit`: what a new one holds, how a rule changes and how it is
-// written and read back are all smart/draft.rs.
+/** A smart playlist's rules and settings as the editor holds them. */
+class SmartForm(val name: String, val public: Boolean, val draft: RulesDraft)
 
+// The editor's form is the core's `RulesDraft`: what a new one holds, how a rule changes and how it is
+// written and read back are all smart/rules/draft.rs. The rules are Navidrome's, kept on the server.
 class SmartViewModel(app: Application) : NoriViewModel(app) {
-    private val _saved = MutableStateFlow<List<SmartPlaylist>>(emptyList())
-    val saved: StateFlow<List<SmartPlaylist>> = _saved
-    val defaults: List<SmartPlaylist> = nori.library.smartDefaults()
-    private val _songs = MutableStateFlow<Load<SmartPage>>(Load.Loading)
-    /** The playlist's songs and their caption, both the core's. */
-    val songs: StateFlow<Load<SmartPage>> = _songs
+    /** The starting points for a new playlist. */
+    val templates: List<RuleTemplate> = rulesTemplates()
+    private val _playlists = MutableStateFlow<List<dev.nori.music.ffi.model.Playlist>>(emptyList())
+    /** The playlists a rule can ask about. */
+    val playlists: StateFlow<List<dev.nori.music.ffi.model.Playlist>> = _playlists
+    private val _record = MutableStateFlow<Load<SmartRecord>>(Load.Loading)
+    /** The playlist being opened, as Navidrome has it. */
+    val record: StateFlow<Load<SmartRecord>> = _record
 
-    init { refresh() }
-    private fun refresh() = viewModelScope.launch { _saved.value = runCatching { nori.library.smartPlaylists() }.getOrDefault(emptyList()) }
+    init {
+        viewModelScope.launch { _playlists.value = runCatching { nori.library.playlists().first() }.getOrDefault(emptyList()) }
+    }
 
-    fun find(id: String): SmartPlaylist? = (_saved.value + defaults).firstOrNull { it.id == id }
-
-    fun open(json: String) = viewModelScope.launch {
-        _songs.value = Load.Loading
-        _songs.value = try {
-            Load.Ready(nori.library.smartPage(json))
+    fun open(id: String) = viewModelScope.launch {
+        _record.value = Load.Loading
+        _record.value = try {
+            Load.Ready(nori.library.smartOpen(id))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            dev.nori.music.NoriLog.w("smart playlist could not be evaluated", e)
+            dev.nori.music.NoriLog.w("smart playlist could not be opened", e)
             Load.Failed(say.smartFailure(e))
         }
     }
 
-    /** Null when saved; otherwise what is wrong with the definition. */
-    fun save(draft: SmartEdit, onSaved: (String) -> Unit): String? {
-        val ready = smartEditPrepare(draft)
-        ready.error?.let { return say.smartProblem(it) }
+    /** What the form opens with: [record]'s rules, or a new draft. */
+    fun formOf(record: SmartRecord?): SmartForm =
+        if (record == null) SmartForm("", false, rulesDraftNew()) else SmartForm(record.name, record.public, rulesDraftOpen(record.rulesJson))
+
+    /**
+     * Saves [form]: a new playlist when [id] is blank, else what changed of [opened]. Null when saved;
+     * otherwise what is wrong with the rules or why the server did not take them.
+     */
+    fun save(id: String, opened: SmartForm, form: SmartForm, onSaved: () -> Unit, onFailed: (String) -> Unit): String? {
+        val rulesJson = try { rulesDraftJson(form.draft) } catch (e: CoreException.Smart) { return say.smartProblem(e.problem) }
+        val name = form.name.trim().ifEmpty { say.smartPlaylist }
         viewModelScope.launch {
-            runCatching { nori.library.smartSave(ready.id, ready.name.ifEmpty { say.smartPlaylist }, ready.json) }
-                .onSuccess { id -> refresh(); onSaved(id) }
-                .onFailure { dev.nori.music.NoriLog.w("smart playlist could not be saved", it) }
+            try {
+                if (id.isEmpty()) nori.library.smartCreate(name, form.public, rulesJson)
+                else nori.library.smartUpdate(
+                    id,
+                    SmartChange(
+                        name = name.takeIf { it != opened.name },
+                        comment = null,
+                        public = form.public.takeIf { it != opened.public },
+                        rulesJson = rulesJson.takeIf { form.draft != opened.draft },
+                    ),
+                )
+                onSaved()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                dev.nori.music.NoriLog.w("smart playlist could not be saved", e)
+                onFailed(say.smartFailure(e))
+            }
         }
         return null
     }
 
-    fun delete(id: String) = viewModelScope.launch {
-        runCatching { nori.library.smartDelete(id) }.onSuccess { refresh() }.onFailure { dev.nori.music.NoriLog.w("smart playlist could not be deleted", it) }
+    fun delete(id: String, onDeleted: () -> Unit, onFailed: (String) -> Unit) = viewModelScope.launch {
+        try {
+            nori.library.smartDelete(id)
+            onDeleted()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dev.nori.music.NoriLog.w("smart playlist could not be deleted", e)
+            onFailed(say.smartFailure(e))
+        }
     }
-
 }
 
 class HistoryViewModel(app: Application) : NoriViewModel(app) {
