@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -106,9 +107,9 @@ private fun faceGlyph(icon: ProfileIcon) = when (icon) {
 }
 
 /**
- * The icons [profile]'s circle can show, in a sheet: the one shown ringed in the accent, then its own picture
- * where it has one. Choose picture takes one from the photo picker, the sheet open until it is kept (or says
- * why not); Remove picture goes back to the letter.
+ * The icons [profile]'s circle can show, in a sheet, five to a line: the one shown ringed in the accent, then
+ * its own picture where it has one, with an × that takes it away (back to the letter), then a tile choosing a
+ * picture from the photo picker, the sheet open until it is kept (or says why not).
  */
 @Composable
 fun ProfileIconPicker(vm: SettingsViewModel, profile: SavedServer?, onDismiss: () -> Unit) {
@@ -125,35 +126,70 @@ fun ProfileIconPicker(vm: SettingsViewModel, profile: SavedServer?, onDismiss: (
         val own = shown.ownPicture != null
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
             SheetTitle(say.profileIcon)
-            androidx.compose.foundation.layout.FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(14.dp), maxItemsInEachRow = 4,
+            // The icons and, last, the tile choosing a picture (null).
+            val tiles = remember(own) { profileIcons() + listOfNotNull(ProfileIcon.PICTURE.takeIf { own }) + listOf(null) }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 8.dp).padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                remember(own) { profileIcons() + listOfNotNull(ProfileIcon.PICTURE.takeIf { own }) }.forEach { icon ->
-                    val chosen = icon == shown.icon
-                    val ring = if (chosen) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else hairlineBorder()
-                    Box(
-                        Modifier.size(PICKED).clip(CircleShape).border(ring, CircleShape)
-                            .clickable { if (!chosen) vm.setProfileIcon(shown, icon); close() }.testTag("profile-icon-${icon.name.lowercase()}")
-                            .clearAndSetSemantics { contentDescription = say.profileIconName(icon, provider, shown.picture != null); selected = chosen; role = androidx.compose.ui.semantics.Role.RadioButton },
-                        Alignment.Center,
-                    ) { ProfileMark(shown, label, PICKED - 10.dp, icon = icon) }
+                tiles.chunked(PER_LINE).forEach { line ->
+                    Row(Modifier.fillMaxWidth()) {
+                        line.forEach { icon ->
+                            Box(Modifier.weight(1f), Alignment.Center) {
+                                if (icon == null) {
+                                    Box(
+                                        Modifier.size(PICKED).clip(CircleShape).border(hairlineBorder(), CircleShape)
+                                            .clickable {
+                                                vm.pictureFailedShown()
+                                                choose.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                            }.testTag("choose-picture")
+                                            .clearAndSetSemantics { contentDescription = say.choosePicture; role = androidx.compose.ui.semantics.Role.Button },
+                                        Alignment.Center,
+                                    ) { Icon(Iconoir.MediaImagePlus, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                } else {
+                                    val chosen = icon == shown.icon
+                                    val ring = if (chosen) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else hairlineBorder()
+                                    Box(Modifier.size(PICKED)) {
+                                        Box(
+                                            Modifier.matchParentSize().clip(CircleShape).border(ring, CircleShape)
+                                                .clickable { if (!chosen) vm.setProfileIcon(shown, icon); close() }.testTag("profile-icon-${icon.name.lowercase()}")
+                                                .clearAndSetSemantics { contentDescription = say.profileIconName(icon, provider, shown.picture != null); selected = chosen; role = androidx.compose.ui.semantics.Role.RadioButton },
+                                            Alignment.Center,
+                                        ) { ProfileMark(shown, label, PICKED - 10.dp, icon = icon) }
+                                        if (icon == ProfileIcon.PICTURE) RemovePicture(Modifier.align(Alignment.TopEnd).offset(10.dp, (-10).dp)) {
+                                            vm.setProfileIcon(shown, ProfileIcon.LETTER)
+                                            close()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        repeat(PER_LINE - line.size) { Spacer(Modifier.weight(1f)) }
+                    }
                 }
-            }
-            failed?.let { e ->
-                Text(say.pictureError(e), Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            GroupCard(Modifier.padding(top = 8.dp, bottom = 16.dp)) {
-                GroupRow(say.choosePicture, {
-                    vm.pictureFailedShown()
-                    choose.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }, Modifier.testTag("choose-picture"), icon = Iconoir.MediaImage, divider = own)
-                if (own) GroupRow(say.removePicture, { vm.setProfileIcon(shown, ProfileIcon.LETTER); close() }, Modifier.testTag("remove-picture"), icon = Iconoir.Trash, divider = false)
+                failed?.let { e ->
+                    Text(say.pictureError(e), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }
 }
 
+/** The × on the picture's corner: a small raised disc, its touch target the size of a finger. */
+@Composable
+private fun RemovePicture(modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick).testTag("remove-picture")
+            .clearAndSetSemantics { contentDescription = say.removePicture; role = androidx.compose.ui.semantics.Role.Button },
+        Alignment.Center,
+    ) {
+        Box(Modifier.size(22.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface).border(hairlineBorder(), CircleShape), Alignment.Center) {
+            Icon(Iconoir.Xmark, null, Modifier.size(14.dp))
+        }
+    }
+}
+
+private const val PER_LINE = 5
 private val PICKED = 56.dp
 
 /** Home's corner: the profile in use's mark, opening the switcher. */

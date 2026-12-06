@@ -942,8 +942,8 @@ component ArtistLine inherits HorizontalLayout {
                             }
                             pointer-event(e) => {
                                 if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                                    list.close();
                                     Go.card-menu({ kind: 1, id: c.id, source: root.source, title: c.text }, @image-url(""), self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    list.close();
                                 }
                             }
                         }
@@ -6149,21 +6149,34 @@ component WidePill inherits HorizontalLayout {
     }
 }
 
-// A profile row's circle. Where `pickable`, a click opens a popover of the icons it can show, each as the
-// circle would show it, the one shown ringed in the accent, and picking one keeps it.
+// A profile row's circle. Where `pickable`, a click opens a popover of the icons it can show, five to a line,
+// each as the circle would show it, the one shown ringed in the accent, and picking one keeps it. Its own
+// picture, last of them where it has one, carries an × that takes it away; a tile after them chooses one.
 component ProfileCircle inherits Rectangle {
     in property <string> profile;
     in property <Mark> mark;
     in property <bool> pickable;
     property <IconPicker> picker;
-    // The choice under the pointer, whose name the popover's head shows instead of the one shown's; -1 for none.
+    // The choice under the pointer, whose name the popover's head shows instead of the one shown's: -1 for none,
+    // -2 the ×, -3 the tile choosing a picture.
     property <int> hovered: -1;
     property <length> cell: 44px;
-    property <length> gap: 8px;
-    property <int> columns: 4;
+    property <length> gap: 10px;
+    property <int> columns: 5;
+    // The icons and the tile choosing a picture.
+    property <int> tiles: root.picker.choices.length + 1;
+    // Each acts before the popover closes: closing it ends the element whose handler is running.
     function pick(at: int) {
-        pop.close();
         ProfileIcons.picked(root.profile, at);
+        pop.close();
+    }
+    function remove-picture() {
+        ProfileIcons.remove-picture(root.profile);
+        pop.close();
+    }
+    function choose-picture() {
+        ProfileIcons.choose-picture(root.profile);
+        pop.close();
     }
     width: 36px;
     height: 36px;
@@ -6208,8 +6221,8 @@ component ProfileCircle inherits Rectangle {
                     }
                     Text {
                         horizontal-stretch: 1;
-                        property <int> named: root.hovered >= 0 ? root.hovered : root.picker.chosen;
-                        text: self.named >= 0 && self.named < root.picker.choices.length ? root.picker.choices[self.named].name : "";
+                        property <int> named: root.hovered != -1 ? root.hovered : root.picker.chosen;
+                        text: self.named == -2 ? L10n.t("Remove picture") : self.named == -3 ? L10n.t("Choose picture") : self.named >= 0 && self.named < root.picker.choices.length ? root.picker.choices[self.named].name : "";
                         color: Theme.dim;
                         font-size: 12px;
                         horizontal-alignment: right;
@@ -6217,7 +6230,7 @@ component ProfileCircle inherits Rectangle {
                     }
                 }
                 Rectangle {
-                    height: ceil(root.picker.choices.length / root.columns) * (root.cell + root.gap) - root.gap;
+                    height: ceil(root.tiles / root.columns) * (root.cell + root.gap) - root.gap;
                     for c[i] in root.picker.choices: Rectangle {
                         x: mod(i, root.columns) * (root.cell + root.gap);
                         y: floor(i / root.columns) * (root.cell + root.gap);
@@ -6250,22 +6263,59 @@ component ProfileCircle inherits Rectangle {
                             }
                             clicked => { root.pick(i); }
                         }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    SmallButton {
-                        text: L10n.t("Choose picture");
-                        clicked => {
-                            pop.close();
-                            ProfileIcons.choose-picture(root.profile);
+                        // The × on its own picture's corner.
+                        if root.picker.picture && i == root.picker.choices.length - 1: Rectangle {
+                            x: parent.width - self.width;
+                            y: 0;
+                            width: 18px;
+                            height: 18px;
+                            border-radius: self.width / 2;
+                            background: xa.has-hover ? Theme.raised.mix(Theme.text, 0.9) : Theme.raised;
+                            border-width: 1px;
+                            border-color: Theme.hairline;
+                            accessible-role: button;
+                            accessible-label: L10n.t("Remove picture");
+                            accessible-action-default => { root.remove-picture(); }
+                            Icon {
+                                glyph: Icons.xmark;
+                                colour: Theme.text;
+                                width: 12px;
+                                height: 12px;
+                            }
+                            xa := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    root.hovered = self.has-hover ? -2 : ca.has-hover ? i : -1;
+                                }
+                                clicked => { root.remove-picture(); }
+                            }
                         }
                     }
-                    if root.picker.picture: SmallButton {
-                        text: L10n.t("Remove picture");
-                        clicked => {
-                            pop.close();
-                            ProfileIcons.remove-picture(root.profile);
+                    // Choosing a picture from the computer's files.
+                    Rectangle {
+                        x: mod(root.tiles - 1, root.columns) * (root.cell + root.gap);
+                        y: floor((root.tiles - 1) / root.columns) * (root.cell + root.gap);
+                        width: root.cell;
+                        height: root.cell;
+                        border-radius: root.cell / 2;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: pa.has-hover ? Theme.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: L10n.t("Choose picture");
+                        accessible-action-default => { root.choose-picture(); }
+                        Icon {
+                            glyph: Icons.media-image-plus;
+                            colour: Theme.dim;
+                            width: 22px;
+                            height: 22px;
+                        }
+                        pa := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                root.hovered = self.has-hover ? -3 : -1;
+                            }
+                            clicked => { root.choose-picture(); }
                         }
                     }
                 }

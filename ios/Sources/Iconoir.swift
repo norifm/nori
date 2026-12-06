@@ -84,6 +84,13 @@ enum Iconoir {
         GlyphPart("M6.758 17.243 L12.001 12 M17.244 6.757 L12.001 12 M12.001 12 L6.758 6.757 M12.001 12 L17.244 17.243"),
     ]
 
+    /// filter-list
+    static let filterList = [
+        GlyphPart("M3 6 L21 6"),
+        GlyphPart("M7 12 L17 12"),
+        GlyphPart("M11 18 L13 18"),
+    ]
+
     /// scan-qr-code
     static let scanQrCode = [
         GlyphPart("M9 6.6 L9 8.4 C9 8.731 8.731 9 8.4 9 L6.6 9 C6.269 9 6 8.731 6 8.4 L6 6.6 C6 6.269 6.269 6 6.6 6 L8.4 6 C8.731 6 9 6.269 9 6.6 Z"),
@@ -461,11 +468,12 @@ enum Iconoir {
         GlyphPart("M12 23 C13.657 23 15 21.657 15 20 C15 18.343 13.657 17 12 17 C10.343 17 9 18.343 9 20 C9 21.657 10.343 23 12 23 Z"),
     ]
 
-    /// media-image
-    static let mediaImage = [
-        GlyphPart("M21 3.6 L21 20.4 C21 20.731 20.731 21 20.4 21 L3.6 21 C3.269 21 3 20.731 3 20.4 L3 3.6 C3 3.269 3.269 3 3.6 3 L20.4 3 C20.731 3 21 3.269 21 3.6 Z"),
-        GlyphPart("M3 16 L10 13 L21 18"),
+    /// media-image-plus
+    static let mediaImagePlus = [
+        GlyphPart("M13 21 L3.6 21 C3.269 21 3 20.731 3 20.4 L3 3.6 C3 3.269 3.269 3 3.6 3 L20.4 3 C20.731 3 21 3.269 21 3.6 L21 13"),
+        GlyphPart("M3 16 L10 13 L15.5 15.5"),
         GlyphPart("M16 10 C14.895 10 14 9.105 14 8 C14 6.895 14.895 6 16 6 C17.105 6 18 6.895 18 8 C18 9.105 17.105 10 16 10 Z"),
+        GlyphPart("M16 19 L19 19 M22 19 L19 19 M19 19 L19 16 M19 19 L19 22"),
     ]
 
     /// smartphone-device

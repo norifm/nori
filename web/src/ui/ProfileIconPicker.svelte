@@ -1,10 +1,11 @@
 <script lang="ts">
-  // A profile's icon picked: every icon its circle can show, as the circle would draw it, four to a line in
+  // A profile's icon picked: every icon its circle can show, as the circle would draw it, five to a line in
   // the core's order, then the picture picked for it where it has one, the one shown ringed in the accent.
-  // A click picks one and closes the card. Choose picture takes a picture file; Remove picture goes back
-  // to the letter.
+  // A click picks one and closes the card. The picture carries an × that takes it away (back to the letter);
+  // the tile after them takes a picture file.
   import type { Profile, ProfileIcon } from "../state/types";
   import { W } from "../words";
+  import Icon from "./Icon.svelte";
   import ProfileMark from "./ProfileMark.svelte";
 
   let { profile, icons, pick, picked, close }: { profile: Profile; icons: ProfileIcon[]; pick: (icon: ProfileIcon) => void; picked: (file: File) => void; close: () => void } = $props();
@@ -16,23 +17,39 @@
 
 <dialog class="card" id="profile-icons" bind:this={dialog} onclose={close}>
   <h2>{W.profileIcon}</h2>
-  <div class="icons" role="radiogroup" aria-label={W.profileIcon}>
-    {#each shown as icon (icon)}
-      {@const on = icon === profile.icon}
-      <button
-        class="pick"
-        class:on
-        role="radio"
-        aria-checked={on}
-        aria-label={W.profileIcons[icon] ?? icon}
-        title={W.profileIcons[icon] ?? icon}
-        data-icon={icon}
-        onclick={() => {
-          if (!on) pick(icon);
-          close();
-        }}><ProfileMark {icon} letter={profile.letter} kind={profile.kind} picture={profile.own} side={46} /></button
-      >
-    {/each}
+  <div class="icons">
+    <div class="radios" role="radiogroup" aria-label={W.profileIcon}>
+      {#each shown as icon (icon)}
+        {@const on = icon === profile.icon}
+        <div class="tile">
+          <button
+            class="pick"
+            class:on
+            role="radio"
+            aria-checked={on}
+            aria-label={W.profileIcons[icon] ?? icon}
+            title={W.profileIcons[icon] ?? icon}
+            data-icon={icon}
+            onclick={() => {
+              if (!on) pick(icon);
+              close();
+            }}><ProfileMark {icon} letter={profile.letter} kind={profile.kind} picture={profile.own} side={46} /></button
+          >
+          {#if icon === "Picture"}<button
+              type="button"
+              class="remove"
+              id="remove-picture"
+              aria-label={W.removePicture}
+              title={W.removePicture}
+              onclick={() => {
+                pick("Letter");
+                close();
+              }}><Icon name="xmark" /></button
+            >{/if}
+        </div>
+      {/each}
+    </div>
+    <button type="button" class="pick add" id="choose-picture" aria-label={W.choosePicture} title={W.choosePicture} onclick={() => file?.click()}><Icon name="media-image-plus" /></button>
   </div>
   <input
     type="file"
@@ -46,27 +63,24 @@
     }}
   />
   <div class="end">
-    <button type="button" class="text-action" id="choose-picture" onclick={() => file?.click()}>{W.choosePicture}</button>
-    {#if profile.own}<button
-        type="button"
-        class="text-action"
-        id="remove-picture"
-        onclick={() => {
-          pick("Letter");
-          close();
-        }}>{W.removePicture}</button
-      >{/if}
     <button type="button" class="text-action" onclick={close}>{W.cancel}</button>
   </div>
 </dialog>
 
 <style>
+  /* Five to a line in columns; the radios' cells take part in the same grid as the tile choosing a picture. */
   .icons {
     display: grid;
-    grid-template-columns: repeat(4, 56px);
+    grid-template-columns: repeat(5, 56px);
     justify-content: space-between;
     row-gap: 14px;
     padding: 6px 0;
+  }
+  .radios {
+    display: contents;
+  }
+  .tile {
+    position: relative;
   }
   /* The ring round the mark: a hairline, or the accent on the one shown. */
   .pick {
@@ -82,5 +96,33 @@
   }
   .pick.on {
     box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .add {
+    color: color-mix(in srgb, var(--ink) 65%, transparent);
+  }
+  .add :global(.icon) {
+    width: 24px;
+    height: 24px;
+  }
+  /* The × sitting on the picture's ring. */
+  .remove {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--hair);
+    color: var(--ink);
+  }
+  .remove:hover {
+    background: color-mix(in srgb, var(--ink) 8%, var(--surface));
+  }
+  .remove :global(.icon) {
+    width: 14px;
+    height: 14px;
   }
 </style>

@@ -9220,6 +9220,24 @@ pub(crate) mod tests {
             }
             assert_eq!(*did.borrow(), want, "with {options:?}");
         }
+        // With a picture of its own: a press on its × takes the picture away, one on the last tile chooses another.
+        let sv = nori_core::settings::SavedServer { icon: nori_core::settings::ProfileIcon::Picture, own_picture: Some("a.png".into()), ..sv };
+        let picker = crate::settings::icon_picker(&crate::settings::Plugged::default(), &sv, "Home", "OpenSubsonic");
+        icons.on_picker(move |_| picker.clone());
+        let seen = did.clone();
+        icons.on_remove_picture(move |id| seen.borrow_mut().push(format!("removed {id}")));
+        let seen = did.clone();
+        icons.on_choose_picture(move |id| seen.borrow_mut().push(format!("choose {id}")));
+        for (label, want) in [("Remove picture", "removed a"), ("Choose picture", "choose a")] {
+            did.borrow_mut().clear();
+            click(middle(&circle()));
+            // The popup opens under the circle; its elements give where they are in it.
+            let under = circle().absolute_position().y + circle().size().height + 6.0;
+            let target = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label).next().expect(label);
+            let inside = middle(&target);
+            click(slint::LogicalPosition::new(circle().absolute_position().x + inside.x, under + inside.y));
+            assert_eq!(*did.borrow(), vec![want.to_string()], "a press on {label}");
+        }
     }
 
     /// The headphones a plugin controls head the devices panel as one card, as Android's: their noise modes
