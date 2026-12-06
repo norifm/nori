@@ -397,10 +397,11 @@ pub fn playlist_page_kind(playlist: Playlist) -> PageKind {
 
 /// Whether the profile, signed in as `user`, may change `playlist`: add songs to it, remove them, rename
 /// and delete it. Only where its `playlists` can be changed ([`crate::browse::ProfileRules::playlists`]),
-/// and only for writable playlists that belong to the account or have no owner listed.
+/// and only for writable playlists that belong to the account or have no owner listed. A smart playlist's
+/// songs come from its rules, which change on their own.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn playlist_editable(playlist: &Playlist, user: &str, playlists: bool) -> bool {
-    playlists && !playlist.read_only && !is_provider_id(&playlist.id) && playlist.owner.as_deref().is_none_or(|o| o.eq_ignore_ascii_case(user))
+    playlists && !playlist.read_only && playlist.smart.is_none() && !is_provider_id(&playlist.id) && playlist.owner.as_deref().is_none_or(|o| o.eq_ignore_ascii_case(user))
 }
 
 /// A change a song row of the account's own playlist offers.
@@ -658,6 +659,8 @@ mod tests {
         for (p, user, account, want) in cases {
             assert_eq!(playlist_editable(&p, user, account), want, "{p:?} as {user}, account {account}");
         }
+        let smart = Playlist { smart: Some(nori_model::Smart { editable: true, unread: false }), ..list("1", Some("ana")) };
+        assert!(!playlist_editable(&smart, "ana", true), "its songs come from its rules");
     }
 
     #[test]

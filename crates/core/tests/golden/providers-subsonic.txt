@@ -461,7 +461,7 @@ read_now FolderById { id: "d1" }
 page folder d1 [d2] [s1/200] #5e461dbf7d2c2619
 read_now HomeFeed
 page feed  #ef0697f9bdeeb4b1
-kept ssssssssssssssssssF
+kept ssssssssssFsssssssF
 asked getAlbumList2&type=newest&size=20&offset=0&musicFolderId=7
 asked getAlbumList2&type=starred&size=20&offset=0&musicFolderId=7
 asked getAlbumList2&type=byGenre&size=20&offset=0&genre=Rock&musicFolderId=7
@@ -475,6 +475,8 @@ asked getTopSongs&artist=A&count=20
 asked getPlaylists
 asked http://h/auth/login
 asked getPlaylist&id=p1
+asked getPlaylists
+asked http://h/auth/login
 asked getStarred2&musicFolderId=7
 asked getGenres
 asked getInternetRadioStations

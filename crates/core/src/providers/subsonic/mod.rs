@@ -88,6 +88,7 @@ impl Provider for Subsonic {
         let Some((endpoint, params, _)) = reads::request(&read) else { return Ok(None) };
         let body = match read {
             Read::PlaylistList => client.subsonic_playlists().await?,
+            Read::PlaylistById { id } => client.subsonic_playlist(&id, client.fetch(endpoint, params).await?).await?,
             _ => client.fetch(endpoint, params).await?,
         };
         Ok(Some(Answer::Raw(body)))

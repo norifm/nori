@@ -799,6 +799,43 @@ mod native {
         }
     }
 
+    /// `getPlaylist`'s answer for playlist `id` of the fixtures, as Navidrome sends it: the playlist, no songs.
+    fn playlist_answer(id: &str) -> Fixture {
+        let mut f = fixtures::subsonic_playlists();
+        let answer = &mut f.response.body["subsonic-response"];
+        let mut playlist = answer["playlists"]["playlist"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("no {id}")).clone();
+        playlist["entry"] = Value::Array(Vec::new());
+        answer.as_object_mut().unwrap().remove("playlists");
+        answer["playlist"] = playlist;
+        f
+    }
+
+    #[test]
+    fn a_playlist_opened_by_its_id_alone_has_its_mark() {
+        let (c, server) = recorded();
+        let page = |id: &str| match block(c.read_now(Read::PlaylistById { id: id.into() })).unwrap() {
+            Page::PlaylistPage { v } => v.playlist,
+            _ => panic!("not a playlist"),
+        };
+        // The list is read once, for the first: the second finds it kept.
+        [playlist_answer("pl-own-smart"), fixtures::subsonic_playlists(), fixtures::login(), fixtures::list()].iter().for_each(|f| server.answer(f));
+        let smart = page("pl-own-smart");
+        assert_eq!(smart.smart, Some(Smart { editable: true, unread: false }));
+        let sent: Vec<String> = server.taken().iter().map(|s| s.split('?').next().unwrap().to_string()).collect();
+        assert_eq!(sent, ["GET /rest/getPlaylist", "GET /rest/getPlaylists", "POST /auth/login -", "GET /api/playlist Bearer token-login"]);
+        server.answer(&playlist_answer("pl-public-smart"));
+        assert_eq!(page("pl-public-smart").smart, Some(Smart { editable: false, unread: false }), "another user's");
+        server.answer(&playlist_answer("pl-own-list"));
+        assert_eq!(page("pl-own-list").smart, None, "a plain playlist");
+        assert_eq!(server.taken().len(), 2, "the list kept, not asked again");
+        // The page kept has it, for a read with no server.
+        let read = Read::PlaylistById { id: "pl-own-smart".into() };
+        server.answer(&playlist_answer("pl-own-smart"));
+        block(c.read_fetch(read.clone(), None, None)).unwrap();
+        let kept = c.read_stored(read).unwrap();
+        assert!(matches!(kept.page, Some(Page::PlaylistPage { v }) if v.playlist.smart.is_some()));
+    }
+
     #[test]
     fn a_public_playlist_its_owner_never_read_has_no_songs_to_show_yet() {
         let mut list = fixtures::list();

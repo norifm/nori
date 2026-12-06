@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::native::User;
+use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
 use crate::transport::{HttpMethod, NetError, SmartRefusal};
 
@@ -143,6 +144,21 @@ impl Client {
         match self.smart_marks().await {
             Ok(marks) => with_marks(&body, marks),
             Err(_) => Ok(body),
+        }
+    }
+
+    /// `body`, a `getPlaylist` answer for playlist `id`, with its mark beside it when it is a smart one, from
+    /// the kept list of playlists (asked when none is kept). Without the mark, or without the API, the
+    /// playlist is read all the same.
+    pub(super) async fn subsonic_playlist(&self, id: &str, body: Vec<u8>) -> NetResult<Vec<u8>> {
+        self.core.heard_from_server(super::wire::parse(&body)?.kind());
+        if !self.core.rules().edits_rules {
+            return Ok(body);
+        }
+        let Ok(Some(Page::Playlists { v })) = self.cached_or_fetched(Read::PlaylistList).await else { return Ok(body) };
+        match v.iter().find(|p| p.id == id).and_then(|p| p.smart) {
+            Some(mark) => with_marks(&body, BTreeMap::from([(id.to_string(), mark)])),
+            None => Ok(body),
         }
     }
 

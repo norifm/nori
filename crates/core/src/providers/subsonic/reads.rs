@@ -76,8 +76,10 @@ pub(super) fn page(client: &Client, read: &Read, body: &[u8]) -> NetResult<Page>
     client.core.heard_from_server(r.kind());
     let (_, _, parser) = request(read).ok_or_else(|| crate::transport::NetError::Parse { reason: "This page has no Subsonic endpoint".into() })?;
     let mut page = wire::page(parser, r)?;
-    if let Page::Playlists { v } = &mut page {
-        super::playlists::marked(v, body)?;
+    match &mut page {
+        Page::Playlists { v } => super::playlists::marked(v, body)?,
+        Page::PlaylistPage { v } => super::playlists::marked(std::slice::from_mut(&mut v.playlist), body)?,
+        _ => {}
     }
     Ok(page)
 }

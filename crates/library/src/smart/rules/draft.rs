@@ -7,8 +7,12 @@ use serde_json::{json, Map, Value};
 
 use super::{bad, Condition, Field, Group, Kind, Limit, Node, Op, Operand, Order, PlaylistRef, Rules, SortBy, SortKey};
 
+/// [`Draft`] as records and calls for Kotlin.
+pub mod ffi;
+
 /// What a rule's row asks to be typed or picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Input {
     Text,
     Number,
@@ -223,6 +227,19 @@ impl Draft {
             rows.push(Row::blank());
         }
         Draft { all: rules.group.all, rows, sort, limit: rules.limit, refresh: rules.refresh.clone().unwrap_or_default(), other: rules.other.clone() }
+    }
+
+    /// The rule at row `row`, or at `leaf` of the group at row `row`.
+    pub fn rule(&mut self, row: usize, leaf: Option<usize>) -> Option<&mut RuleRow> {
+        let leaf = match (self.rows.get_mut(row)?, leaf) {
+            (Row::Leaf(leaf), None) => leaf,
+            (Row::Group { leaves, .. }, Some(at)) => leaves.get_mut(at)?,
+            _ => return None,
+        };
+        match leaf {
+            Leaf::Rule(rule) => Some(rule),
+            Leaf::Kept(_) => None,
+        }
     }
 
     /// A blank rule at the end of the top-level group, or of the group at row `group`.
