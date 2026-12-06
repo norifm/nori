@@ -109,6 +109,8 @@ struct Server {
     outage: Mutex<Option<(String, u64, u16, Duration)>>,
     /// Requests answered with an error status, and when, ms on the rig's clock.
     refused: Mutex<Vec<(String, i64)>>,
+    /// Songs streamed from another address now (another quality chosen): id, address.
+    moved: Mutex<Vec<(String, String)>>,
 }
 
 impl Server {
@@ -307,7 +309,7 @@ impl Library for Songs {
         }
         let duration_ms = self.lengths.iter().find(|(i, _)| i == id).map(|s| s.1);
         let bytes: Arc<dyn ByteSource> = self.server.clone();
-        let url = id.to_string();
+        let url = self.server.moved.lock().iter().find(|(i, _)| i == id).map_or(id.to_string(), |m| m.1.clone());
         let source = match (&self.store, &self.pieces) {
             (_, Some(dir)) => Source::File((0..PIECES).map(|k| dir.join(format!("{id}.{k}"))).collect()),
             (Some(store), None) => Source::Cached { url, bytes, store: store.clone(), key: format!("{id}:0") },
@@ -1144,6 +1146,21 @@ fn seeks_land() {
         assert!((ms + 1_000..ms + 4_000).contains(&at), "{name}: {id} plays at {at} ms, the seek asked for {ms}");
         assert_eq!(place(&rig).0, Some(index), "{name}: shown on its song");
     }
+}
+
+/// A song streamed from another address while its bytes are kept (another quality chosen): a seek in it
+/// reads the new stream.
+#[test]
+fn a_seek_after_the_stream_moved_reads_the_new_one() {
+    let (a, low) = (music(20.0, 91), music(20.0, 92));
+    let rig = Rig::new(&[("a", &a), ("a-low", &low)], prefs_off(), Settings::default());
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2));
+    rig.server.moved.lock().push(("a".into(), "a-low".into()));
+    rig.engine.seek(8_000);
+    let heard = rig.heard.lock().len();
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > heard + 3 * RATE as usize * 2));
+    assert!(heard_in(&rig, &Placed::new(&low)).is_some(), "the new stream plays: {:?}", rig.server.requests.lock());
 }
 
 /// A seek's place is the status's at once, and through the switch's dip.

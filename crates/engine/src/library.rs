@@ -90,6 +90,8 @@ const KEPT: usize = 2;
 struct Held {
     song: ItemKey,
     from_second: Option<i64>,
+    /// Which stream of the song: its cache key, else its address. Another quality chosen is another.
+    stream: String,
 }
 
 impl Held {
@@ -133,8 +135,9 @@ impl<L: Library> Sources<L> {
     /// kept loader was, a new one in full).
     #[allow(clippy::too_many_arguments)]
     fn loader(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>, duration_ms: Option<i64>, keep: Option<(&Arc<Store>, &str)>, budget: Option<u64>, patience: Option<Patience>, taker: impl FnOnce() -> Option<Listening>) -> Arc<Loader> {
-        // A failed loader is replaced: the network may be back.
-        self.loaders.retain(|(i, l)| !i.is(id) || l.error().is_none());
+        let stream = keep.map_or(url, |(_, key)| key);
+        // A failed loader is replaced (the network may be back), as is one of another stream of the song.
+        self.loaders.retain(|(i, l)| !i.is(id) || (l.error().is_none() && i.stream == stream));
         if let Some(k) = self.loaders.iter().position(|(i, _)| i.is(id)) {
             let l = self.loaders.remove(k);
             let loader = l.1.clone();
@@ -150,15 +153,16 @@ impl<L: Library> Sources<L> {
             let (store, key) = (store.clone(), key.to_string());
             Box::new(move || store.writer_for_player(&key)) as Keep
         });
+        let stream = stream.to_string();
         let loader = Loader::start_within(&self.fetching, bytes.clone(), url.to_string(), self.load, duration_ms, keep, budget, taker(), self.waits, patience.unwrap_or_default());
-        self.keep(Held { song: id.clone(), from_second: None }, loader)
+        self.keep(Held { song: id.clone(), from_second: None, stream }, loader)
     }
 
     /// A live stream's loader, new on each open: what an earlier connection held is past.
     fn live(&mut self, id: &ItemKey, url: &str, bytes: &Arc<dyn ByteSource>) -> Arc<Loader> {
         self.loaders.retain(|(i, _)| !i.is(id));
         let loader = Loader::live(&self.fetching, bytes.clone(), url.to_string(), self.waits);
-        self.keep(Held { song: id.clone(), from_second: None }, loader)
+        self.keep(Held { song: id.clone(), from_second: None, stream: url.to_string() }, loader)
     }
 
     /// Keeps `loader` as the most recent, dropping the oldest past [`KEPT`].
@@ -216,8 +220,9 @@ impl<L: Library> Sources<L> {
             let secs = from_ms / 1000;
             if secs > 0 {
                 let duration_ms = at.duration_ms.map(|d| d - secs * 1000);
-                let loader = Loader::start_within(&self.fetching, f.bytes.clone(), format!("{}&timeOffset={secs}", f.url), self.load, duration_ms, None, None, None, self.waits, patience);
-                let loader = self.keep(Held { song: id.clone(), from_second: Some(secs) }, loader);
+                let url = format!("{}&timeOffset={secs}", f.url);
+                let loader = Loader::start_within(&self.fetching, f.bytes.clone(), url.clone(), self.load, duration_ms, None, None, None, self.waits, patience);
+                let loader = self.keep(Held { song: id.clone(), from_second: Some(secs), stream: url }, loader);
                 return Ok(Demuxed::load_from(loader, engine, at.hint.as_deref(), from_ms, secs * 1000, at.duration_ms, at.estimated, encoding, platform));
             }
         }
