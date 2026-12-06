@@ -425,6 +425,10 @@ struct Run {
     end_noted: bool,
     /// Paused and played since the count last moved: the platform may restart its count after standby.
     resumed: bool,
+    /// Played again on a track that holds music: the next turn writes once, whatever the track seems to
+    /// hold. A track the platform let go of while paused says so only to a write, and a full one would wait
+    /// for an ask that never comes.
+    probe: bool,
     /// Jitter readings, and the largest step back, noted once at the end.
     jitter: (u32, u64),
 }
@@ -653,6 +657,7 @@ impl Offload {
         self.t.play_clock = None;
         if self.open.is_some() && !self.t.placed.is_empty() {
             self.t.resumed = true;
+            self.t.probe = true;
             self.start_track();
             if self.t.eos == Eos::Due {
                 self.end_stream();
@@ -662,6 +667,7 @@ impl Offload {
 
     pub(crate) fn pause(&mut self) {
         self.playing = false;
+        self.t.probe = false;
         self.t.moved_ms = None;
         self.t.last_ask_ms = None;
         if let Some(f) = self.fade.take() {
@@ -1029,10 +1035,12 @@ impl Offload {
             return step;
         }
         // Also runs when awaited bytes arrived (the loader woke the thread).
-        if self.t.placed.is_empty() || (!asked && !self.t.waiting && !self.top_up_due()) {
+        if self.t.placed.is_empty() || (!asked && !self.t.waiting && !self.t.probe && !self.top_up_due()) {
             return Step::Fine;
         }
-        match self.fill(asked, tracks, queue, gain) {
+        let filled = self.fill(asked, tracks, queue, gain);
+        self.t.probe = false;
+        match filled {
             Ok(()) => Step::Fine,
             Err(_) => self.fallback(),
         }
@@ -1206,10 +1214,11 @@ impl Offload {
     fn fill<L: Library, Q: Queue>(&mut self, asked: bool, tracks: &mut Sources<L>, queue: &Known<Q>, gain: &mut dyn FnMut(&Playlist, usize) -> f32) -> Result<(), i32> {
         self.t.waiting = false;
         loop {
-            if self.in_track_us() >= TRACK_US {
+            if self.in_track_us() >= TRACK_US && !self.t.probe {
                 return Ok(());
             }
             if self.t.staged < self.stage.len() {
+                self.t.probe = false;
                 if !self.write_staged()? {
                     return Ok(());
                 }

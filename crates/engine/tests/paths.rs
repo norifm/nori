@@ -353,6 +353,8 @@ struct Chip {
     requests: u64,
     /// Stalled: plays and asks for nothing.
     stalled: bool,
+    /// Invalidated without a word: writes fail as a dead track's do, and it never says it was torn down.
+    dead: bool,
     /// Final frames held back until more is written or an end of stream is said.
     holds_back: u64,
     /// The play head frozen at this value.
@@ -611,7 +613,7 @@ impl OffloadOutput for Fake {
     fn write(&mut self, data: &[u8], frames: u64) -> Result<usize, i32> {
         let mut c = self.0.lock();
         c.sync_now();
-        if c.torn {
+        if c.torn || c.dead {
             return Err(-6);
         }
         let held: usize = c.held.iter().map(|h| h.0).sum();
@@ -3767,6 +3769,30 @@ fn torn_down_while_paused_plays_again() {
     assert!(rig.wait(10, |r| r.card.heard.lock().len() > 44_100 * 2), "heard again: {:?} {:?}", rig.engine.status(), fake.calls());
     let s = rig.engine.status();
     assert!(s.index == Some(0) && s.position_ms >= 2_900, "a from where it was paused: {s:?}");
+    rig.engine.stop();
+}
+
+/// A track the platform let go of while paused without saying so (it never asks or tears down; only a write
+/// finds it dead), and full before the pause: play brings the song back at once, on the CPU from where it
+/// was paused, not silence until a seek.
+#[test]
+fn dead_while_paused_without_a_word_plays_again() {
+    let d = dir();
+    let Some((rig, fake)) = two_on_a_small_grant(&d, 30, KB64, 0) else { return };
+    assert!(rig.time.until(Duration::from_secs(20), || fake.0.lock().requests >= 2 && fake.0.lock().head >= 3 * 44_100), "asked on the chip: {:?}", fake.notes());
+    rig.engine.pause();
+    assert!(rig.wait(5, |r| r.engine.status().state == State::Paused));
+    let paused_ms = rig.engine.status().position_ms;
+    {
+        let mut c = fake.0.lock();
+        c.dead = true;
+        c.stalled = true;
+    }
+    rig.run(2_000);
+    rig.engine.play();
+    assert!(rig.time.until(Duration::from_secs(2), || rig.card.heard.lock().len() > 44_100), "heard again within 2 s: {:?} {:?}", rig.engine.status(), fake.notes());
+    let s = rig.engine.status();
+    assert!(s.index == Some(0) && (paused_ms - 500..paused_ms + 2_500).contains(&s.position_ms), "a from where it was paused ({paused_ms} ms): {s:?}");
     rig.engine.stop();
 }
 

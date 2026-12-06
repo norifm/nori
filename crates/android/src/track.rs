@@ -861,7 +861,9 @@ impl<R: Ring> Writer<R> {
                     return ended;
                 }
             }
-            let room = self.capacity.saturating_sub(self.clock.latency_frames(now_ns));
+            // A starts-when-full track filling plays only once full, and the clock counts what the output
+            // past it took as still in it: written until it refuses.
+            let room = if self.starts_full && self.fill == Fill::Filling { self.capacity } else { self.capacity.saturating_sub(self.clock.latency_frames(now_ns)) };
             if room == 0 {
                 return TopUp::Full;
             }
@@ -2404,6 +2406,28 @@ mod tests {
             let t = s.track.lock();
             assert_eq!(t.jumps, 0, "starts full {starts_full}: every frame once, in order, none of what it held lost");
             assert!(t.longest_silence * 1000 / RATE as u64 <= 60, "starts full {starts_full}: {} ms of silence as it starts again", t.longest_silence * 1000 / RATE as u64);
+        }
+    }
+
+    /// A track that starts only full needs to be full again to play after a pause, and frames the output
+    /// past it took are no longer in it (Android 11 on a MediaTek phone, #219).
+    #[test]
+    fn starts_full_plays_again_after_pause() {
+        for latency_ms in [0, 40, 250] {
+            let mut s = Sim::new(600, false, true);
+            s.mixed(20, 4);
+            s.track.lock().latency = (RATE as i64 * latency_ms / 1000) as u64;
+            s.play();
+            s.run(15_000);
+            s.control.playing = false;
+            s.wake();
+            s.run(3_000);
+            let before = s.track.lock().played;
+            s.control.playing = true;
+            s.wake();
+            s.run(2_000);
+            let heard = (s.track.lock().played - before) * 1000 / RATE as u64;
+            assert!(heard >= 1_500, "{latency_ms} ms of output latency: {heard} ms heard in the two seconds after play");
         }
     }
 
