@@ -153,7 +153,7 @@ The options act in these places:
 
 | Option | Where it acts |
 | --- | --- |
-| Second address | The core: `Client::choose_address` after a failed request, `login_check` when signing in |
+| Second address | The core: `Client::choose_address` after a failed request, on the second address once the device's networks change, and `login_check` when signing in |
 | API key, legacy authentication | The core's request signing (`ServerConfig`) |
 | Extra headers | The transport, on requests that `ServerHosts::policy` calls the server's |
 | Self-signed certificate | The transport: no certificate check on the server's requests |
