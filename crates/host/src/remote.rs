@@ -245,6 +245,11 @@ impl Elsewhere {
         self.remote.clone().put_back_cleared(self.mirror.id.clone())
     }
 
+    /// This jam guest's `press` as a control ([`Remote::jam_op`]).
+    pub(crate) fn jam_op(&self, press: Press) -> Option<Op> {
+        self.remote.jam_op(press)
+    }
+
     /// This jam guest's control `op`, by its role ([`Remote::jam_press`]).
     pub(crate) fn jam_press(&self, op: Op) -> Reach {
         self.remote.clone().jam_press(op)

@@ -970,7 +970,7 @@ impl Handle {
     fn there(&self, press: Press) -> bool {
         if self.guest {
             let jam = self.jam_playing();
-            return match jam.as_ref().and_then(|j| Some((j, j.op(press)?))) {
+            return match jam.as_ref().and_then(|j| Some((j, j.jam_op(press)?))) {
                 Some((j, op)) => j.jam_press(op) != Reach::Here,
                 None => !matches!(press, Press::Volume { .. }),
             };

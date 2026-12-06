@@ -3486,6 +3486,13 @@ fn jam_controls_reach_by_role() {
     gus.remote.clone().jam_act(Op::Next);
     assert_eq!(gus.until("the refusal", |r| r.jam_view().and_then(|v| v.refused)), Refusal::NotAllowed);
     assert!(host.ops.try_recv().is_err(), "nothing from the plain guest");
+    // Promoted while paused here, the toggle joins the jam again here.
+    let gus_id = gus.remote.jam_view().unwrap().you;
+    host.remote.clone().jam_act(Op::Promote { member: gus_id, admin: true });
+    gus.until("Gus promoted", |r| r.jam_controls().filter(|c| c.controls.skip == Reach::Jam && c.paused_here));
+    assert_eq!(gus.remote.jam_op(Press::Toggle), Some(Op::Play));
+    assert_eq!(gus.remote.clone().jam_press(Op::Play), Reach::Here);
+    assert!(host.ops.try_recv().is_err(), "nothing for the host");
 
     // The admin's pause and skip are the host's.
     assert_eq!(dee.remote.clone().jam_press(Op::Pause), Reach::Jam);

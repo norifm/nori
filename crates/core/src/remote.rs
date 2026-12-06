@@ -1711,6 +1711,16 @@ fn kept_device_id(c: &rusqlite::Connection, key: &str, shared: bool) -> rusqlite
 }
 
 impl Remote {
+    /// This jam guest's `press` as the control [`Remote::jam_press`] carries out. A toggle goes by what its
+    /// play button shows, not by the host's playback: paused here while the jam plays on, it plays.
+    pub fn jam_op(&self, press: Press) -> Option<Op> {
+        let mirror = self.jam_playing()?;
+        match press {
+            Press::Toggle => Some(if self.jam_controls()?.playing { Op::Pause } else { Op::Play }),
+            press => mirror.op(press),
+        }
+    }
+
     /// What [`crate::destination`] needs of the remote control, without building the mirror: whether this
     /// is a jam guest's profile, the mirrored device's name, and whether this device hosts a jam.
     pub(crate) fn whereabouts(&self) -> (bool, Option<String>, bool) {
