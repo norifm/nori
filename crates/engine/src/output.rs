@@ -1004,7 +1004,7 @@ impl RingTrack {
     }
 
     /// Marks the music over (no underruns counted past it).
-    pub(crate) fn set_ended(&self, ended: bool) {
+    fn set_ended(&self, ended: bool) {
         if let Some(o) = self.open_card() {
             o.ring.ended.store(ended, Ordering::Release);
         }
@@ -1327,7 +1327,6 @@ impl Track for RingTrack {
             r.discard.store(w.min(self.base + heard.saturating_sub(early)), Ordering::Release);
             r.cut_from.fetch_min(w, Ordering::AcqRel);
             r.flushes.fetch_add(1, Ordering::AcqRel);
-            r.ended.store(false, Ordering::Release);
             r.quiet();
             if let Some(o) = self.open_card_mut() {
                 o.flushed();
@@ -1367,6 +1366,10 @@ impl Track for RingTrack {
 
     fn source_bits(&mut self, bits: u32) {
         self.bits = bits;
+    }
+
+    fn ends(&mut self, ended: bool) {
+        self.set_ended(ended);
     }
 
     /// A stream needing a reopen waits for the device to play out: marked as the end, so it is played

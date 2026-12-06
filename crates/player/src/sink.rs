@@ -162,6 +162,9 @@ pub trait Track {
     fn pause(&mut self);
     /// Bits per sample of the next configured stream's file (0 unknown).
     fn source_bits(&mut self, _bits: u32) {}
+    /// What is written is the last of the music (the queue's end), or no longer: running dry then is
+    /// the end, not a gap.
+    fn ends(&mut self, _ended: bool) {}
     /// Whether the track must reopen for `format` (and the last bits), after everything written has
     /// played: for tracks that play each song in its own format (bit-perfect).
     fn must_reopen(&mut self, _format: Format) -> bool {
@@ -623,7 +626,7 @@ impl<T: Track> Sink<T> {
         // stamped there (a mix dropped here had moved it to the next song's time).
         self.owed = None;
         self.start = Start::At(pts - (self.submitted_frames * 1_000_000.0 / f.rate as f64) as i64);
-        self.end = End::Open;
+        self.open_end();
         true
     }
 
@@ -868,13 +871,22 @@ impl<T: Track> Sink<T> {
         self.run = 0;
         self.run_media = 0.0;
         self.made = 0;
-        self.end = End::Open;
+        self.open_end();
     }
 
     /// End of the queue: drains the chain once the kept input has all been run.
     pub fn end_of_stream(&mut self) {
         self.end = End::Due;
+        self.track.ends(true);
         self.fill();
+    }
+
+    /// The music goes on past the end it was told.
+    fn open_end(&mut self) {
+        if self.end != End::Open {
+            self.end = End::Open;
+            self.track.ends(false);
+        }
     }
 
     /// The limiter's look-ahead pushed out with silence, then what silence skipping and speed hold.
@@ -956,6 +968,8 @@ impl<T: Track> Downstream for Sink<T> {
         if !self.reopened() {
             return (false, 0);
         }
+        // A song added after the queue's end was read.
+        self.open_end();
         let f = self.format.expect("configured before the first buffer");
         let fb = f.frame_bytes();
         let key = data.len() - from;

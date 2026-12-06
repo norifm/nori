@@ -1896,6 +1896,23 @@ fn music_goes_on_where_the_next_rate_no_longer_follows() {
     assert!((ups as i64 - 550).abs() <= 2, "x at its pitch: {ups} Hz");
 }
 
+/// A song added after the last one was read to its end follows it, and the device is no longer told
+/// the music ends (the web's worklet would play it unbuffered).
+#[test]
+fn a_song_added_after_the_last_was_read_ends_the_end() {
+    let (a, b) = (common::sine(RATE, 440.0, 30.0, 8_000.0), common::sine(RATE, 660.0, 30.0, 8_000.0));
+    let files = vec![("a".to_string(), wav(&a), 30_000), ("b".to_string(), wav(&b), 30_000)];
+    let rig = Rig::build(files, sim::App::new(), Settings::default(), Extra::default());
+    rig.queue.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
+    rig.engine.queue_changed();
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(60, |r| r.card.lock().feed.as_ref().is_some_and(|f| f.ending())), "a is read to its end");
+    rig.queue.lock().insert(1, vec![ItemKey::own("b")], nori_player::playlist::Hand::No);
+    rig.engine.queue_changed();
+    assert!(rig.wait_for(60, |r| r.engine.status().index == Some(1) && r.engine.status().position_ms > 2_000), "{:?}", rig.engine.status());
+    assert!(!rig.card.lock().feed.as_ref().is_some_and(|f| f.ending()), "b plays with the end no longer told");
+}
+
 /// A 16-bit mono WAV file of `samples` at [`RATE`].
 fn wav_mono(samples: &[i16]) -> Vec<u8> {
     let mut w = wav(samples);

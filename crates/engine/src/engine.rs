@@ -2880,9 +2880,6 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             (self.events)(Event::Error { id: Some(id), kind, message });
         }
         self.p.changes.clear();
-        if self.p.source_ended() {
-            self.p.sink.track.set_ended(true);
-        }
         let ended = self.p.playing() && self.p.ended();
         if ended && self.h.at_end.is_some() && self.p.stopping_after() == self.h.at_end {
             // The output's decoder takes the next song from its start.
