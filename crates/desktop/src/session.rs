@@ -54,6 +54,10 @@ pub enum Msg {
     Search(SearchView),
     Lyrics(LyricsNow),
     Facts(Box<crate::settings::Facts>),
+    /// What the Home sections called by their playlists are called.
+    HomeNames(Vec<(nori_core::settings::HomeKind, String)>),
+    /// What Home can add, for the dialog asking which section.
+    HomeAdditions(Box<nori_core::home::HomeAdditions>),
     Note { text: String, error: bool },
     /// The offline index was filled (said in these words): the page on screen read from it is read again.
     Indexed(String),
@@ -324,6 +328,27 @@ impl Session {
         self.host.search_server(query, net_error);
     }
 
+    /// Reads what the open profile's Home sections of playlists are called, on a worker.
+    pub fn home_names(&self) {
+        let (client, send) = (self.client.clone(), self.sender());
+        nori_host::spawn("nori-home-names", move || {
+            let sections = client.home_sections();
+            if let Ok(names) = client.home_section_names(sections.clone()) {
+                send(Msg::HomeNames(sections.into_iter().zip(names).filter_map(|(s, name)| Some((s.kind, name?))).collect()));
+            }
+        });
+    }
+
+    /// Reads what Home can add, on a worker.
+    pub fn home_additions(&self) {
+        let (client, send) = (self.client.clone(), self.sender());
+        nori_host::spawn("nori-home-additions", move || {
+            if let Ok(found) = client.home_additions() {
+                send(Msg::HomeAdditions(Box::new(found)));
+            }
+        });
+    }
+
     /// Gathers [`Facts`](crate::settings::Facts) on a worker (asks the server for music folders).
     pub fn facts(&self) {
         let (core, client, store, db, send) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.sender());
@@ -354,6 +379,7 @@ impl Session {
                 syncing: false,
                 unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
                 rules: core.rules(),
+                home_names: Vec::new(),
                 folded: Vec::new(),
             })));
         });

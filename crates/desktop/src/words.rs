@@ -776,6 +776,47 @@ pub fn home_section(kind: &nori_core::settings::HomeKind, name: Option<&str>) ->
     }
 }
 
+/// A section of the Library: its pill's name.
+pub fn library_section(section: nori_core::settings::LibrarySection) -> &'static str {
+    use nori_core::settings::LibrarySection::*;
+    match section {
+        Albums => tr("Albums"),
+        Favourites => tr("Favorites"),
+        Artists => tr("Artists"),
+        Songs => tr("Songs"),
+        Playlists => tr("Playlists"),
+        History => tr("History"),
+        Genres => tr("Genres"),
+        Decades => tr("Decades"),
+        Folders => tr("Folders"),
+        Radio => tr("Radio"),
+        Downloads => tr("Downloads"),
+    }
+}
+
+/// One of the full player's controls.
+pub fn player_control(control: nori_core::settings::PlayerControl) -> &'static str {
+    use nori_core::settings::PlayerControl::*;
+    match control {
+        Noise => tr("Noise control"),
+        Favorite => tr("Favorite"),
+        More => tr("More"),
+        Lyrics => tr("Lyrics"),
+        Queue => tr("Queue"),
+        Output => tr("Output"),
+    }
+}
+
+/// A Home section's layout.
+pub fn home_layout(layout: nori_core::settings::HomeLayout) -> &'static str {
+    use nori_core::settings::HomeLayout::*;
+    match layout {
+        Shelf => tr("Shelf"),
+        Grid => tr("Grid"),
+        Rows => tr("Rows"),
+    }
+}
+
 /// A song table column's name.
 pub fn song_column(column: nori_core::settings::SongColumn) -> &'static str {
     use nori_core::settings::SongColumn;

@@ -57,6 +57,9 @@ const FACT: i32 = 26;
 pub(crate) const HOME_ROW: i32 = 28;
 /// A song table column shown: its switch, dragged to another place.
 pub(crate) const SONG_COLUMN: i32 = 29;
+/// A Library section shown, and a full player control shown: each its switch, dragged to another place.
+pub(crate) const LIBRARY_SECTION: i32 = 30;
+pub(crate) const PLAYER_CONTROL: i32 = 31;
 
 /// The appearance row's name: the theme setting, offered as segments.
 pub const APPEARANCE: &str = "appearance";
@@ -136,6 +139,8 @@ pub struct Facts {
     pub unsent: (u32, u32),
     /// What the open profile offers.
     pub rules: nori_core::browse::ProfileRules,
+    /// What the sections of the open profile's Home are called where their kind has no fixed name (a playlist's).
+    pub home_names: Vec<(nori_core::settings::HomeKind, String)>,
     /// The groups whose folders the viewer shut on the profiles page, by id.
     pub folded: Vec<String>,
 }
@@ -161,6 +166,16 @@ const HOME_ROWS: &str = "home-rows";
 /// The row opening the song tables' columns' page.
 const COLUMNS: &str = "columns";
 const COLUMN_RESET: &str = "column-reset";
+/// The rows opening the Library sections' page and the player controls'.
+const LIBRARY_SECTIONS: &str = "library-sections";
+const PLAYER_CONTROLS: &str = "player-controls";
+/// The button asking which section to add to Home.
+const HOME_ADD: &str = "home-add";
+/// A Home section's page, and what its rows set or do, each by the section's place among those shown.
+const HOME_SECTION: &str = "home-section:";
+const HOME_LAYOUT: &str = "home-layout:";
+const HOME_SIZE: &str = "home-size:";
+const HOME_REMOVE: &str = "home-remove:";
 const COPY_REPORT: &str = "copy-report";
 const LICENCES: &str = "licences";
 /// A credit's row on the licenses page is `licence:<its place in the page>`.
@@ -205,6 +220,16 @@ pub enum Act {
     Columns,
     /// Puts the song tables' columns back to what a new install shows.
     ResetColumns,
+    /// The Library sections' page: which the Library shows, in what order.
+    LibrarySections,
+    /// The full player's controls' page: which it shows, in what order.
+    PlayerControls,
+    /// Asks which section to add to Home.
+    AddHomeSection,
+    /// The page of the Home section at this place among those shown.
+    HomeSection(usize),
+    /// A Home section's removal, from its page.
+    HomeRemove(usize),
     /// About's facts copied, for a bug report.
     CopyReport,
     /// The licenses page.
@@ -260,6 +285,11 @@ impl Act {
         if let Some(id) = name.strip_prefix(FOLD) {
             return Some(Act::Fold(id.to_string()));
         }
+        for (prefix, make) in [(HOME_SECTION, Act::HomeSection as fn(usize) -> Act), (HOME_REMOVE, Act::HomeRemove)] {
+            if let Some(at) = name.strip_prefix(prefix) {
+                return at.parse().ok().map(make);
+            }
+        }
         if let Some(at) = name.strip_prefix(LICENCE) {
             return at.parse().ok().map(Act::Licence);
         }
@@ -271,6 +301,9 @@ impl Act {
             HOME_ROWS => Some(Act::HomeRows),
             COLUMNS => Some(Act::Columns),
             COLUMN_RESET => Some(Act::ResetColumns),
+            LIBRARY_SECTIONS => Some(Act::LibrarySections),
+            PLAYER_CONTROLS => Some(Act::PlayerControls),
+            HOME_ADD => Some(Act::AddHomeSection),
             COPY_REPORT => Some(Act::CopyReport),
             LICENCES => Some(Act::Licences),
             ADD_SERVER => Some(Act::AddServer),
@@ -280,6 +313,22 @@ impl Act {
             CHECK_UPDATE => Some(Act::CheckUpdate),
             _ => CHORES.into_iter().find(|c| chore_name(*c) == name).map(Act::Chore),
         }
+    }
+}
+
+/// What a chip row of a Home section's page sets, and the section's place among those shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeChoice {
+    Layout(usize),
+    Size(usize),
+}
+
+impl HomeChoice {
+    pub fn of(name: &str) -> Option<HomeChoice> {
+        if let Some(at) = name.strip_prefix(HOME_LAYOUT) {
+            return at.parse().ok().map(HomeChoice::Layout);
+        }
+        name.strip_prefix(HOME_SIZE)?.parse().ok().map(HomeChoice::Size)
     }
 }
 
@@ -662,8 +711,20 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
         }
         RowItem::Link { to: SettingsLink::HomeSections } => Row { kind: LINK, name: HOME_ROWS.into(), title: tr("Home sections").into(), enabled: r.enabled, ..Default::default() },
         RowItem::Link { to: SettingsLink::Columns } => Row { kind: LINK, name: COLUMNS.into(), title: tr("Columns").into(), enabled: r.enabled, ..Default::default() },
-        // The desktop has no page for the player's controls or the Library's sections yet.
-        RowItem::Link { .. } | RowItem::CompressionMeter | RowItem::PlayerControl { .. } | RowItem::LibrarySection { .. } => return None,
+        RowItem::Link { to: SettingsLink::LibrarySections } => Row { kind: LINK, name: LIBRARY_SECTIONS.into(), title: tr("Library sections").into(), enabled: r.enabled, ..Default::default() },
+        RowItem::Link { to: SettingsLink::PlayerControls } => Row { kind: LINK, name: PLAYER_CONTROLS.into(), title: tr("Player controls").into(), enabled: r.enabled, ..Default::default() },
+        RowItem::Link { .. } | RowItem::CompressionMeter => return None,
+        RowItem::LibrarySection { section, on: true } => {
+            let shown = nori_core::settings::library_sections_shown(f.rules.sections.clone(), p.active_server().and_then(|s| s.library_sections.clone()));
+            let rank = shown.iter().position(|s| *s == section)? as i32;
+            Row { kind: LIBRARY_SECTION, name: section.name().into(), control: format!("librarySection:{}", section.name()), title: words::library_section(section).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
+        }
+        RowItem::LibrarySection { section, on: false } => Row { kind: TOGGLE, name: format!("librarySection:{}", section.name()), title: words::library_section(section).into(), on: false, enabled: r.enabled, ..Default::default() },
+        RowItem::PlayerControl { control, on: true } => {
+            let rank = p.player_controls.iter().position(|c| *c == control)? as i32;
+            Row { kind: PLAYER_CONTROL, name: control.name().into(), control: format!("playerControl:{}", control.name()), title: words::player_control(control).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
+        }
+        RowItem::PlayerControl { control, on: false } => Row { kind: TOGGLE, name: format!("playerControl:{}", control.name()), title: words::player_control(control).into(), on: false, enabled: r.enabled, ..Default::default() },
         RowItem::Action { action: a } => {
             let (songs, albums, artists) = f.indexed;
             let bytes = |b: u64| numbers::bytes(b as i64, POINT);
@@ -681,8 +742,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, ..Default::default() },
                 SettingsAction::CheckUpdate => Row { kind: ACTION, name: CHECK_UPDATE.into(), title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, ..Default::default() },
                 SettingsAction::ResetColumns => Row { kind: BUTTON, name: COLUMN_RESET.into(), title: tr("Use the default columns").into(), enabled: true, ..Default::default() },
-                // The desktop has no picker for the playlists, genres and decades to add yet.
-                SettingsAction::AddHomeSection => return None,
+                SettingsAction::AddHomeSection => Row { kind: BUTTON, name: HOME_ADD.into(), title: tr("Add section").into(), detail: if enabled { String::new() } else { tr("Home has no room for more sections").into() }, enabled, glyph: MarkGlyph::Plus, ..Default::default() },
             }
         }
         RowItem::Note { note: n } => note(match n {
@@ -761,7 +821,8 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
         }
         RowItem::HomeSection { section } => {
             let rank = nori_core::settings::home_sections_in(p, &p.active_server_id).iter().position(|s| s.kind == section.kind)? as i32;
-            Row { kind: HOME_ROW, name: HomeRowAt::Shown(rank as usize).name(), title: words::home_section(&section.kind, None), on: true, enabled: r.enabled, rank, ..Default::default() }
+            let name = f.home_names.iter().find(|(kind, _)| *kind == section.kind).map(|(_, name)| name.as_str());
+            Row { kind: HOME_ROW, name: HomeRowAt::Shown(rank as usize).name(), control: HomeRowAt::Shown(rank as usize).name(), title: words::home_section(&section.kind, name), on: true, enabled: r.enabled, rank, ..Default::default() }
         }
         RowItem::HomeHidden { kind } => {
             let at = nori_core::settings::home_sections_hidden(nori_core::settings::home_sections_in(p, &p.active_server_id)).iter().position(|k| *k == kind)?;
@@ -769,7 +830,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
         }
         RowItem::SongColumn { column, on: true } => {
             let rank = p.song_columns.iter().position(|c| *c == column)? as i32;
-            Row { kind: SONG_COLUMN, name: column.name().into(), title: words::song_column(column).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
+            Row { kind: SONG_COLUMN, name: column.name().into(), control: format!("column:{}", column.name()), title: words::song_column(column).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
         }
         RowItem::SongColumn { column, on: false } => Row { kind: TOGGLE, name: format!("column:{}", column.name()), title: words::song_column(column).into(), on: false, enabled: r.enabled, ..Default::default() },
         RowItem::LyricsSource { index } => {
@@ -923,6 +984,7 @@ fn groups(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, 
     let s = settings_model::state(p, settings_model::Output::default(), model);
     let facts = PageFacts {
         parts: f.rules.settings.clone(),
+        library_sections: f.rules.sections.clone(),
         folders: f.folders.iter().map(|(_, id)| id.clone()).collect(),
         indexed_songs: f.indexed.0,
         syncing: f.syncing,
@@ -1078,6 +1140,30 @@ pub fn columns(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Fa
     self::model(groups(model, p, f, kinds, plugged, SettingsPage::Columns, today), p, f, today)
 }
 
+/// The Library sections' page, opened from Look.
+pub fn library_sections(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
+    self::model(groups(model, p, f, kinds, plugged, SettingsPage::LibrarySections, today), p, f, today)
+}
+
+/// The full player's controls' page, opened from Look.
+pub fn player_controls(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
+    self::model(groups(model, p, f, kinds, plugged, SettingsPage::PlayerControls, today), p, f, today)
+}
+
+/// The page of the Home section at `at` among those the open profile shows: its layout and size as chips, and
+/// taking it off.
+pub fn home_section_rows(p: &StoredPrefs, f: &Facts, today: Today, at: usize) -> ModelRc<SettingRow> {
+    use nori_core::settings::HomeSize;
+    let sections = nori_core::settings::home_sections_in(p, &p.active_server_id);
+    let Some(section) = sections.get(at) else { return ModelRc::default() };
+    let chips = |name: String, options: Vec<String>, chosen: Option<usize>| Row { kind: SEGMENTS, name, options: options.into_iter().map(|o| (o, String::new())).collect(), chosen: chosen.map(|c| c as i32), enabled: true, ..Default::default() };
+    let layouts = nori_core::settings::home_layouts(section.kind.clone());
+    let layout = chips(format!("{HOME_LAYOUT}{at}"), layouts.iter().map(|l| words::home_layout(*l).to_string()).collect(), layouts.iter().position(|l| *l == section.layout));
+    let size = chips(format!("{HOME_SIZE}{at}"), HomeSize::ALL.iter().map(|s| nori_core::settings::home_size_count(*s).to_string()).collect(), HomeSize::ALL.iter().position(|s| *s == section.size));
+    let remove = Row { kind: BUTTON, name: format!("{HOME_REMOVE}{at}"), title: tr("Remove section").into(), enabled: true, ..Default::default() };
+    model(vec![(tr("Layout").into(), vec![layout]), (tr("Size").into(), vec![size]), (String::new(), vec![remove])], p, f, today)
+}
+
 /// The first run's last page: Settings' own season group and its appearance row, as Settings draws them.
 pub fn setup_look_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
     let look = groups(model, p, f, kinds, plugged, SettingsPage::Look, today)
@@ -1115,7 +1201,7 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
                 appearance_pick(p)
             } else if r.kind == SEASONS {
                 seasons(p, today).worn
-            } else if r.kind == RANKED || r.kind == SERVER || r.kind == HOME_ROW || r.kind == SONG_COLUMN {
+            } else if matches!(r.kind, RANKED | SERVER | HOME_ROW | SONG_COLUMN | LIBRARY_SECTION | PLAYER_CONTROL) {
                 r.rank
             } else { r.options.iter().position(|o| o.1 == v).map_or(-1, |i| i as i32) };
             let labels: Vec<SharedString> = r.options.iter().map(|o| o.0.as_str().into()).collect();
@@ -2342,6 +2428,57 @@ mod tests {
         assert_eq!(shown, [("YEAR".to_string(), 0, true), ("TITLE".to_string(), 1, true), ("GENRE".to_string(), 2, true)]);
         assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "column:ARTIST" && !r.on), "a column not shown");
         assert!(slint::Model::iter(&rows).any(|r| r.kind == BUTTON && Act::of(&r.name) == Some(Act::ResetColumns)), "the way back to the defaults");
+    }
+
+    #[test]
+    fn library_sections_and_player_controls_are_pages_look_opens() {
+        use nori_core::settings::{LibrarySection, PlayerControl, SavedServer};
+        let facts = Facts { rules: nori_core::browse::profile_rules(), ..Default::default() };
+        let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).unwrap() as i32;
+        let sv = SavedServer { id: "a".into(), library_sections: Some(vec![LibrarySection::Songs, LibrarySection::Albums]), ..Default::default() };
+        let p = StoredPrefs { servers: vec![sv], active_server_id: "a".into(), player_controls: vec![PlayerControl::Queue, PlayerControl::Favorite], ..StoredPrefs::default() };
+        let today = Today { month: 10, day: 19, southern: false };
+        let look = rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
+        let links: Vec<_> = slint::Model::iter(&look).filter(|r| r.kind == LINK).map(|r| Act::of(&r.name)).collect();
+        assert!(links.contains(&Some(Act::LibrarySections)) && links.contains(&Some(Act::PlayerControls)), "{links:?}");
+        let sections = library_sections(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), today);
+        let shown: Vec<_> = slint::Model::iter(&sections).filter(|r| r.kind == LIBRARY_SECTION).map(|r| (r.name.to_string(), r.control.to_string(), r.chosen)).collect();
+        assert_eq!(shown, [("SONGS".to_string(), "librarySection:SONGS".to_string(), 0), ("ALBUMS".to_string(), "librarySection:ALBUMS".to_string(), 1)], "in the profile's order");
+        assert!(slint::Model::iter(&sections).any(|r| r.kind == TOGGLE && r.name == "librarySection:RADIO" && !r.on), "a section left out");
+        let controls = player_controls(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), today);
+        let shown: Vec<_> = slint::Model::iter(&controls).filter(|r| r.kind == PLAYER_CONTROL).map(|r| (r.title.to_string(), r.control.to_string(), r.chosen)).collect();
+        assert_eq!(shown, [("Queue".to_string(), "playerControl:QUEUE".to_string(), 0), ("Favorite".to_string(), "playerControl:FAVORITE".to_string(), 1)]);
+        assert!(slint::Model::iter(&controls).any(|r| r.kind == TOGGLE && r.name == "playerControl:LYRICS" && !r.on), "a control left out");
+    }
+
+    #[test]
+    fn a_home_section_has_its_own_page_and_adding_one_a_button() {
+        use nori_core::settings::{HomeKind, HomeLayout, HomeSection, HomeSize, SavedServer};
+        let facts = Facts {
+            rules: nori_core::browse::profile_rules(),
+            home_names: vec![(HomeKind::Playlist { key: nori_core::ItemKey { source: None, id: "p".into() } }, "Road".into())],
+            ..Default::default()
+        };
+        let sections = vec![
+            HomeSection { kind: HomeKind::Newest, layout: HomeLayout::Grid, size: HomeSize::Forty },
+            HomeSection { kind: HomeKind::Playlist { key: nori_core::ItemKey { source: None, id: "p".into() } }, layout: HomeLayout::Shelf, size: HomeSize::Ten },
+        ];
+        let sv = SavedServer { id: "a".into(), home_sections: Some(sections), ..Default::default() };
+        let p = StoredPrefs { servers: vec![sv], active_server_id: "a".into(), ..StoredPrefs::default() };
+        let today = Today { month: 10, day: 19, southern: false };
+        let page = home_rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), today);
+        let shown: Vec<_> = slint::Model::iter(&page).filter(|r| r.kind == HOME_ROW).map(|r| (r.title.to_string(), r.chosen)).collect();
+        assert_eq!(shown, [("Recently added".to_string(), 0), ("Road".to_string(), 1)], "a playlist's section is its playlist's name");
+        let add = slint::Model::iter(&page).find(|r| r.kind == BUTTON).unwrap();
+        assert_eq!((Act::of(&add.name), add.enabled), (Some(Act::AddHomeSection), true));
+        let first = home_section_rows(&p, &facts, today, 0);
+        let chips: Vec<_> = slint::Model::iter(&first).filter(|r| r.kind == SEGMENTS).map(|r| (HomeChoice::of(&r.name), r.options.iter().map(|o| o.to_string()).collect::<Vec<_>>(), r.chosen)).collect();
+        assert_eq!(chips, [
+            (Some(HomeChoice::Layout(0)), vec!["Shelf".to_string(), "Grid".to_string()], 1),
+            (Some(HomeChoice::Size(0)), vec!["10".to_string(), "20".to_string(), "40".to_string()], 2),
+        ], "the layouts its kind can have, and the size, each lit where it is the section's");
+        assert!(slint::Model::iter(&first).any(|r| r.kind == BUTTON && Act::of(&r.name) == Some(Act::HomeRemove(0))));
+        assert_eq!(slint::Model::row_count(&home_section_rows(&p, &facts, today, 9)), 0, "a section that is gone has no page");
     }
 
     #[test]

@@ -854,6 +854,79 @@ pub fn home_section(kind: &nori_core::settings::HomeKind, name: Option<&str>) ->
     }
 }
 
+/// A Home section's layout.
+pub fn home_layout(layout: nori_core::settings::HomeLayout) -> &'static str {
+    use nori_core::settings::HomeLayout;
+    match layout {
+        HomeLayout::Shelf => tr("Shelf"),
+        HomeLayout::Grid => tr("Grid"),
+        HomeLayout::Rows => tr("Rows"),
+    }
+}
+
+/// A Library section's name.
+pub fn library_section(section: nori_core::settings::LibrarySection) -> &'static str {
+    use nori_core::settings::LibrarySection;
+    match section {
+        LibrarySection::Albums => tr("Albums"),
+        LibrarySection::Favourites => tr("Favorites"),
+        LibrarySection::Artists => tr("Artists"),
+        LibrarySection::Songs => tr("Songs"),
+        LibrarySection::Playlists => tr("Playlists"),
+        LibrarySection::History => tr("History"),
+        LibrarySection::Genres => tr("Genres"),
+        LibrarySection::Decades => tr("Decades"),
+        LibrarySection::Folders => tr("Folders"),
+        LibrarySection::Radio => tr("Radio"),
+        LibrarySection::Downloads => tr("Downloads"),
+    }
+}
+
+/// One of the full player's controls.
+pub fn player_control(control: nori_core::settings::PlayerControl) -> &'static str {
+    use nori_core::settings::PlayerControl;
+    match control {
+        PlayerControl::Noise => tr("Noise control"),
+        PlayerControl::Favorite => tr("Favorite"),
+        PlayerControl::More => tr("More"),
+        PlayerControl::Lyrics => tr("Lyrics"),
+        PlayerControl::Queue => tr("Queue"),
+        PlayerControl::Output => tr("Output"),
+    }
+}
+
+/// The menu of Home's section `section`, shown as `title`: moving it (not `first` up, not `last` down), the
+/// layouts and sizes it is not, hiding it.
+pub fn home_menu(title: String, section: &nori_core::settings::HomeSection, first: bool, last: bool) -> crate::app::Overlay {
+    use nori_core::settings::{home_layouts, home_size_count, HomeSize};
+    let layouts = home_layouts(section.kind.clone()).into_iter().enumerate().filter(|(_, l)| *l != section.layout).map(|(i, l)| (tr("Layout: {value}").replace("{value}", home_layout(l)), format!("layout:{i}")));
+    let sizes = HomeSize::ALL.into_iter().enumerate().filter(|(_, s)| *s != section.size).map(|(i, s)| (tr("Size: {value}").replace("{value}", &home_size_count(s).to_string()), format!("size:{i}")));
+    let options = [(!first).then(|| (tr("Move up").to_string(), "up".to_string())), (!last).then(|| (tr("Move down").to_string(), "down".to_string()))]
+        .into_iter()
+        .flatten()
+        .chain(layouts)
+        .chain(sizes)
+        .chain([(tr("Hide").to_string(), "hide".to_string())])
+        .collect();
+    crate::app::Overlay::Picker { title, options, sel: Default::default(), target: crate::app::Target::HomeMenu(section.kind.clone()) }
+}
+
+/// What Home can add, to pick from: its kinds, then the lists to choose a playlist, genre or decade from;
+/// `list` is the one chosen, none for the first step.
+pub fn home_additions(a: nori_core::home::HomeAdditions, list: Option<&str>) -> crate::app::Overlay {
+    let (title, options): (&str, Vec<(String, String)>) = match list {
+        Some("playlist") => (tr("Playlist"), a.playlists.iter().enumerate().map(|(i, p)| (p.name.clone(), format!("playlist:{i}"))).collect()),
+        Some("genre") => (tr("Genre"), a.genres.iter().enumerate().map(|(i, g)| (g.clone(), format!("genre:{i}"))).collect()),
+        Some("decade") => (tr("Decade"), a.decades.iter().enumerate().map(|(i, d)| (decade(*d), format!("decade:{i}"))).collect()),
+        _ => {
+            let lists = [(!a.playlists.is_empty(), tr("Playlist"), "playlist"), (!a.genres.is_empty(), tr("Genre"), "genre"), (!a.decades.is_empty(), tr("Decade"), "decade")];
+            let kinds = a.kinds.iter().enumerate().map(|(i, k)| (home_section(k, None), format!("kind:{i}")));
+            (tr("Add a section"), kinds.chain(lists.into_iter().filter(|l| l.0).map(|(_, name, value)| (format!("{name} ›"), value.to_string()))).collect())
+        }
+    };
+    crate::app::Overlay::Picker { title: title.into(), options, sel: Default::default(), target: crate::app::Target::HomeAdd(Box::new(a)) }
+}
+
 /// A liked song's mark, beside its title or in the favorite column.
 pub const SEAL: &str = "好";
 
@@ -1536,6 +1609,8 @@ pub mod hints {
     pub const PLUGIN_REPOS: Hints = &[("enter", "add"), ("e", "rename"), ("d", "remove"), ("esc", "back"), ("?", "keys")];
     pub const SETTINGS: Hints = &[("enter", "switch"), ("← →", "change"), ("[ ]", "group"), ("?", "keys")];
     /// A page of rows shown or hidden and put in order, as the Home rows and the columns.
+    /// A shown row of Home's sections: its page opens, d hides it.
+    pub const HOME_SECTION_ROW: Hints = &[("enter", "open"), ("← →", "move"), ("d", "hide"), ("esc", "back"), ("?", "keys")];
     pub const ORDERED: Hints = &[("enter", "switch"), ("← →", "move"), ("esc", "back"), ("?", "keys")];
     pub const PROFILE_ROW: Hints = &[("enter", "switch"), ("e", "rename"), ("i", "icon"), ("a", "to a group"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];
     pub const GROUP_ROW: Hints = &[("enter", "switch"), ("← →", "shut, open"), ("e", "rename"), ("i", "icon"), ("m", "menu"), ("d", "remove"), ("K J", "move"), ("[ ]", "group"), ("?", "keys")];

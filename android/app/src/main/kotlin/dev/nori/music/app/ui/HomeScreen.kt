@@ -75,6 +75,8 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
     val nav = LocalNav.current
     // "For you" is the profile's where it has one (`ProfileRules.mixes`).
     val mixes = LocalRules.current.mixes
+    // The section whose title was held, for its menu.
+    var menu by remember { mutableStateOf<dev.nori.music.app.vm.Shelf?>(null) }
     val noLibrary = LocalRules.current.sections.isEmpty()
     val offer by vm.offer.collectAsStateWithLifecycle()
     // The last offer shown, drawn while its card leaves after the offer itself is gone.
@@ -133,8 +135,6 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             if (noLibrary && ui.feed.isEmpty()) item(key = "search") {
                 Text(say.searchIsTheWayIn, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            // Favourites are always here; the mixes join them when the taste model is on (MixesViewModel).
-            if (mixes) item(key = "mixes") { Column(itemMotion()) { SectionTitle(say.forYou, onMore = { nav.homeRow(MIXES_ROW) }); MixTiles() } }
             // A source's own shelves (`ProfileRules.feed`), titled as it titles them; each kind drawn as the
             // library's shelves of that kind are.
             // Kept apart by title, not place, so a newer feed moves each shelf to its own place.
@@ -150,26 +150,37 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                         val route = "feed-$i"
                         val key = "feed:${f.title}#${titled.merge(f.title, 1, Int::plus)}"
                         // Its songs as rows, the rest under them as cards.
-                        if (f.songs.isNotEmpty()) songColumns(f.title, f.songs, vm, actions, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, f.title), "$route-songs", "$key-songs")
-                        if (f.albums.isNotEmpty()) shelf(f.title, f.albums, vm, "$route-albums", "$key-albums")
-                        if (f.playlists.isNotEmpty()) playlistShelf(f.title, f.playlists, vm, "$route-playlists", "$key-playlists")
+                        if (f.songs.isNotEmpty()) songColumns(f.title, f.songs, vm, actions, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, f.title), "$route-songs", key = "$key-songs")
+                        if (f.albums.isNotEmpty()) shelf(f.title, f.albums, vm, "$route-albums", key = "$key-albums")
+                        if (f.playlists.isNotEmpty()) playlistShelf(f.title, f.playlists, vm, "$route-playlists", key = "$key-playlists")
                     }
                     is dev.nori.music.ffi.HomePlace.Row -> {
                         val home = ui.rows.getOrNull(place.at.toInt()) ?: return@forEach
+                        val held = { menu = home }
+                        // "For you" is a section like the others: the favorites tile and the mixes, where the profile has them.
+                        if (home.section.kind == HomeKind.ForYou) {
+                            if (mixes) forYou(held)
+                            return@forEach
+                        }
                         if (home.isEmpty) return@forEach
                         // The section's own place on the page is its route: sections are told apart by their place among those shown.
                         val route = "$SECTION_KEY${place.at}"
                         val layout = home.section.layout
-                        // Songs as rows in columns and the albums played lately as tiles, where the section's layout says so.
+                        // Songs as rows in columns and the rest as two rows of tiles, where the section's layout says so.
                         when (home) {
                             is dev.nori.music.app.vm.Shelf.Albums ->
-                                if (layout == HomeLayout.GRID) tileShelf(say.homeKind(home.section.kind), home.albums, vm, route)
-                                else shelf(say.homeKind(home.section.kind), home.albums, vm, route)
-                            is dev.nori.music.app.vm.Shelf.Playlists -> playlistShelf(say.homeKind(home.section.kind), home.playlists, vm, route)
+                                if (layout == HomeLayout.GRID) tileShelf(say.homeKind(home.section.kind), home.albums.map { albumTile(it, vm) }, route, held)
+                                else shelf(say.homeKind(home.section.kind), home.albums, vm, route, held)
+                            is dev.nori.music.app.vm.Shelf.Playlists ->
+                                if (layout == HomeLayout.GRID) tileShelf(say.homeKind(home.section.kind), home.playlists.map { playlistTile(it, vm) }, route, held)
+                                else playlistShelf(say.homeKind(home.section.kind), home.playlists, vm, route, held)
                             is dev.nori.music.app.vm.Shelf.Songs -> {
                                 val title = say.homeKind(home.section.kind, home.playlist?.name)
-                                if (layout == HomeLayout.ROWS) songColumns(title, home.songs, vm, actions, home.origin, route)
-                                else songShelf(title, home.songs, vm, actions, home.origin, route)
+                                when (layout) {
+                                    HomeLayout.ROWS -> songColumns(title, home.songs, vm, actions, home.origin, route, held)
+                                    HomeLayout.GRID -> tileShelf(title, home.songs.mapIndexed { i, s -> songTile(s, i, home.songs, vm, actions, home.origin) }, route, held)
+                                    HomeLayout.SHELF -> songShelf(title, home.songs, vm, actions, home.origin, route, held)
+                                }
                             }
                         }
                     }
@@ -177,6 +188,22 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             }
         }
         }
+        val held = menu
+        val kinds = ui.rows.map { it.section.kind }
+        val at = kinds.indexOf(held?.section?.kind)
+        SectionMenu(
+            held?.section, held?.let { say.homeKind(it.section.kind, (it as? dev.nori.music.app.vm.Shelf.Songs)?.playlist?.name) }.orEmpty(),
+            first = at <= 0, last = at < 0 || at == kinds.lastIndex, settings = settings,
+            onMove = { up -> kinds.getOrNull(if (up) at - 1 else at + 1)?.let { over -> settings.editHome(dev.nori.music.ffi.settings.HomeEdit.Place(kinds[at], over)) } },
+        ) { menu = null }
+    }
+}
+
+/** The favorites' tile and the mixes: Home's "For you" section. */
+private fun androidx.compose.foundation.lazy.LazyListScope.forYou(menu: () -> Unit) {
+    item(key = "mixes") {
+        val nav = LocalNav.current
+        Column(itemMotion()) { SectionTitle(say.forYou, onMore = { nav.homeRow(MIXES_ROW) }, onLongClick = menu); MixTiles() }
     }
 }
 
@@ -223,13 +250,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.shelf(
     albums: List<Album>,
     vm: HomeViewModel,
     route: String,
+    menu: (() -> Unit)? = null,
     key: String = route,
 ) {
     item(key = key, contentType = "shelf") {
         val nav = LocalNav.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) })
-            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(albums.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionTitle(title, onMore = { nav.homeRow(route) }, onLongClick = menu)
+            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(albums.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(LocalSizing.current.gap)) {
                 items(albums, key = { it.rowKey }, contentType = { "album" }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, itemMotion()) }
             }
         }
@@ -242,13 +270,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
     playlists: List<dev.nori.music.ffi.model.Playlist>,
     vm: HomeViewModel,
     route: String,
+    menu: (() -> Unit)? = null,
     key: String = route,
 ) {
     item(key = key, contentType = "shelf") {
         val nav = LocalNav.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) })
-            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(playlists.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionTitle(title, onMore = { nav.homeRow(route) }, onLongClick = menu)
+            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(playlists.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(LocalSizing.current.gap)) {
                 items(playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
                     val line = remember(p.songCount, p.comment) { playlistLine(p) }
                     val cardMenu = LocalCardMenu.current
@@ -284,17 +313,18 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songShelf(
     /** The shelf: the songs played from it are its queue. */
     from: dev.nori.music.ffi.model.PageOrigin,
     route: String,
+    menu: (() -> Unit)? = null,
     key: String = route,
 ) {
     item(key = key, contentType = "shelf") {
         // A long press opens the song's menu, as it does on a row of a list.
-        val menu = LocalSongMenu.current
+        val songMenu = LocalSongMenu.current
         val nav = LocalNav.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) })
-            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionTitle(title, onMore = { nav.homeRow(route) }, onLongClick = menu)
+            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(LocalSizing.current.gap)) {
                 itemsIndexed(songs, key = { _, s -> s.rowKey }, contentType = { _, _ -> "song" }) { i, s ->
-                    CoverCard(s.title, s.artist, vm.cover(s.coverArt, CoverSize.CARD), PRINT, { actions.play(songs, i, from) }, itemMotion(), onLongClick = { menu(s) }, mark = s.source)
+                    CoverCard(s.title, s.artist, vm.cover(s.coverArt, CoverSize.CARD), PRINT, { actions.play(songs, i, from) }, itemMotion(), onLongClick = { songMenu(s) }, mark = s.source)
                 }
             }
         }
@@ -310,22 +340,24 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songColumns(
     /** The shelf: the songs played from it are its queue. */
     from: dev.nori.music.ffi.model.PageOrigin,
     route: String,
+    menu: (() -> Unit)? = null,
     key: String = route,
 ) {
     item(key = key, contentType = "song-columns") {
-        val menu = LocalSongMenu.current
+        val songMenu = LocalSongMenu.current
         val nav = LocalNav.current
+        val sizing = LocalSizing.current
         val width = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - Space.gutter * 2 - COLUMN_PEEK).coerceAtMost(COLUMN_MAX)
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) })
-            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            SectionTitle(title, onMore = { nav.homeRow(route) }, onLongClick = menu)
+            LazyRow(Modifier.bleedsToEdges(), rememberShelfState(songs.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(sizing.gap + 4.dp)) {
                 itemsIndexed(songs.chunked(SONGS_PER_COLUMN), contentType = { _, _ -> "song-column" }) { c, column ->
                     Column(Modifier.width(width)) {
                         column.forEachIndexed { r, s ->
                             val i = c * SONGS_PER_COLUMN + r
                             // A long press opens the song's menu, as it does on a row of a list.
                             Row(
-                                Modifier.fillMaxWidth().height(56.dp).combinedClickable(onClick = { actions.play(songs, i, from) }, onLongClick = { menu(s) }),
+                                Modifier.fillMaxWidth().height(sizing.row(56.dp)).combinedClickable(onClick = { actions.play(songs, i, from) }, onLongClick = { songMenu(s) }),
                                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                             ) {
                                 Cover(vm.cover(s.coverArt, CoverSize.CARD), 44.dp, radius = 4.dp, mark = s.source)
@@ -342,34 +374,67 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songColumns(
     }
 }
 
-/** Albums as two rows of small tiles to go back to: the cover on the tile's plate, its name and line beside it. */
-private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: String, albums: List<Album>, vm: HomeViewModel, route: String) {
+/** What a section laid out as a grid draws for one item: a tile of two rows, the cover on the tile's plate, its name and line beside it. */
+private class Tile(val key: Any, val content: @Composable () -> Unit)
+
+@Composable
+private fun TileCard(cover: String?, name: String, mark: String?, onClick: () -> Unit, onLongClick: () -> Unit, line: @Composable () -> Unit) {
+    val sizing = LocalSizing.current
+    val height = sizing.row(TILE)
+    Row(
+        Modifier.width(220.dp).height(height).clip(TILE_SHAPE).background(MaterialTheme.colorScheme.surfaceContainer).combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        // The tile's corners are its cover's and the inset round it.
+        Cover(cover, height - 12.dp, Modifier.padding(start = 6.dp), radius = 4.dp, mark = mark)
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+            line()
+        }
+    }
+}
+
+private fun albumTile(a: Album, vm: HomeViewModel) = Tile(a.rowKey) {
+    val nav = LocalNav.current
+    val open = LocalCardMenu.current
+    TileCard(vm.cover(a.coverArt, CoverSize.CARD), a.name, a.source, { nav.album(a.id, a) }, { open(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }) {
+        RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp))
+    }
+}
+
+private fun playlistTile(p: dev.nori.music.ffi.model.Playlist, vm: HomeViewModel) = Tile(p.rowKey) {
+    val nav = LocalNav.current
+    val open = LocalCardMenu.current
+    TileCard(vm.cover(p.coverArt, CoverSize.CARD), p.name, p.source, { nav.playlist(p.id, p) }, { open(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }) {
+        Text(remember(p.songCount, p.comment) { playlistLine(p) }, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun songTile(
+    s: dev.nori.music.ffi.model.Song, at: Int, songs: List<dev.nori.music.ffi.model.Song>, vm: HomeViewModel,
+    actions: dev.nori.music.app.vm.ActionsViewModel, from: dev.nori.music.ffi.model.PageOrigin,
+) = Tile(s.rowKey) {
+    val menu = LocalSongMenu.current
+    TileCard(vm.cover(s.coverArt, CoverSize.CARD), say.title(s.title), s.source, { actions.play(songs, at, from) }, { menu(s) }) {
+        Text(s.artist, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** A section as a grid: two rows of tiles, scrolled sideways. */
+private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: String, tiles: List<Tile>, route: String, menu: () -> Unit) {
     item(key = route, contentType = "tiles") {
         val nav = LocalNav.current
-        val open = LocalCardMenu.current
+        val sizing = LocalSizing.current
         Column(itemMotion()) {
-            SectionTitle(title, onMore = { nav.homeRow(route) })
+            SectionTitle(title, onMore = { nav.homeRow(route) }, onLongClick = menu)
             androidx.compose.foundation.lazy.grid.LazyHorizontalGrid(
                 androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
-                Modifier.bleedsToEdges().height(TILE * 2 + 8.dp),
+                Modifier.bleedsToEdges().height(sizing.row(TILE) * 2 + sizing.gap - 4.dp),
                 contentPadding = edgePadding(horizontal = Space.gutter),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(sizing.gap - 4.dp),
+                verticalArrangement = Arrangement.spacedBy(sizing.gap - 4.dp),
             ) {
-                gridItems(albums, key = { it.rowKey }, contentType = { "album-tile" }) { a ->
-                    Row(
-                        Modifier.width(220.dp).height(TILE).clip(TILE_SHAPE).background(MaterialTheme.colorScheme.surfaceContainer)
-                            .combinedClickable(onClick = { nav.album(a.id, a) }, onLongClick = { open(dev.nori.music.app.vm.CardItem.OfAlbum(a)) }),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        // The tile's corners are its cover's and the inset round it.
-                        Cover(vm.cover(a.coverArt, CoverSize.CARD), TILE - 12.dp, Modifier.padding(start = 6.dp), radius = 4.dp, mark = a.source)
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(a.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-                            RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp))
-                        }
-                    }
-                }
+                gridItems(tiles, key = { it.key }, contentType = { "tile" }) { it.content() }
             }
         }
     }
@@ -461,12 +526,13 @@ internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.l
     LaunchedEffect(list) {
         androidx.compose.runtime.snapshotFlow { list.layoutInfo.let { it.totalItemsCount - (it.visibleItemsInfo.lastOrNull()?.index ?: 0) <= 12 } }.collect { if (it) onEnd() }
     }
+    val sizing = LocalSizing.current
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-        if (LocalWide.current) androidx.compose.foundation.lazy.grid.GridCells.Adaptive(GRID_MIN) else androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
+        sizing.columns(LocalWide.current),
         Modifier.fadesUnderTitle(list),
         state = list,
         contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.gutter, bottom = Space.gutter + LocalChromeInset.current),
-        horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP),
+        horizontalArrangement = Arrangement.spacedBy(sizing.gap), verticalArrangement = Arrangement.spacedBy(sizing.gap),
         content = content,
     )
 }

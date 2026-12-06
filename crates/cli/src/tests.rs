@@ -33,6 +33,11 @@ fn app() -> App {
     a
 }
 
+/// For you's place among Home's shelves, as the backend lays it: its picks are the mixes.
+fn for_you_place() -> Option<Shelf> {
+    Some(Shelf { section: Some(nori_core::settings::HomeSection::new(nori_core::settings::HomeKind::ForYou)), title: "For you".into(), items: Vec::new() })
+}
+
 /// A profile on the server at `host` saved and in use.
 fn in_use(a: &mut App, host: &str) {
     a.prefs.servers = vec![nori_core::settings::SavedServer { id: "in-use".into(), url: format!("http://{host}"), ..Default::default() }];
@@ -404,9 +409,9 @@ fn keys_and_focus() {
     key(&mut a, KeyCode::Char('F'));
     assert_eq!((a.full, a.panel, a.focus), (true, Panel::Lyrics, Focus::Panel));
     key(&mut a, KeyCode::Tab);
-    assert_eq!(a.panel, Panel::Playing, "the devices come only with remote control on");
+    assert_eq!(a.panel, Panel::Queue, "the devices come only with remote control on");
     key(&mut a, KeyCode::Tab);
-    assert_eq!(a.panel, Panel::Queue);
+    assert_eq!(a.panel, Panel::Playing);
     key(&mut a, KeyCode::Tab);
     assert_eq!(a.panel, Panel::Lyrics);
     key(&mut a, KeyCode::Esc);
@@ -702,6 +707,178 @@ fn a_feed_shelf_shows_songs_and_playlists_too() {
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.contains(&Cmd::Load(Req::Playlist("p1".into(), nori_core::sources::PlaylistAt::Source { source: None }))), "{:?}", a.cmds);
+}
+
+/// Home's shelves as the backend lays them: each of `kinds` with `n` albums, in the order given.
+fn home_of(a: &mut App, shelves: Vec<(nori_core::settings::HomeSection, &str, usize)>) {
+    use nori_core::settings::HomeKind;
+    let rows = shelves
+        .into_iter()
+        .map(|(section, title, n)| {
+            if section.kind == HomeKind::ForYou {
+                return for_you_place();
+            }
+            Some(Shelf { section: Some(section), title: title.into(), items: (0..n).map(|i| Item::Album(album(&format!("{title}-{i}"), &format!("{title} {i}")))).collect() })
+        })
+        .collect();
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(rows))));
+}
+
+#[test]
+fn home_shows_its_sections_in_their_order_and_by_the_look() {
+    use crate::app::{HomeLine, ShelfAt};
+    use nori_core::settings::{Density, GridSize, HomeKind, HomeLayout, HomeSection};
+    use nori_core::mixes::board::{MixName, MixTile};
+    let mut a = app();
+    a.go(View::Home);
+    a.handle(Msg::Data(Req::Home, Ok(Data::Mixes(vec![MixTile { id: "quick".into(), name: MixName::QuickPicks, covers: vec![], favourites: false }]))));
+    let grid = HomeSection { layout: HomeLayout::Grid, ..HomeSection::new(HomeKind::Frequent) };
+    home_of(&mut a, vec![(HomeSection::new(HomeKind::Newest), "Added", 12), (HomeSection::new(HomeKind::ForYou), "", 0), (grid, "Played", 30)]);
+    let s = draw(&mut a, 120, 50);
+    let at = |w: &str| s.find(w).unwrap_or_else(|| panic!("{w}:\n{s}"));
+    assert!(at("Added") < at("For you") && at("For you") < at("Played"), "For you stands where its section does:\n{s}");
+    let entries = |a: &App, shelf| a.home.lines().iter().filter(|l| matches!(l, HomeLine::Entry(at, _) if *at == shelf)).count();
+    let gaps = |a: &App| a.home.lines().iter().filter(|l| **l == HomeLine::Gap).count();
+    assert_eq!((entries(&a, ShelfAt::Row(0)), entries(&a, ShelfAt::Row(2)), gaps(&a)), (5, 10, 2), "five a shelf, a grid's two rows, a gap between shelves");
+    // The grid size: more entries when small, fewer when large; compact leaves out the gaps.
+    for (size, density, plain, wide, gap) in [(GridSize::Small, Density::Comfortable, 8, 16, 2), (GridSize::Large, Density::Compact, 3, 6, 0)] {
+        let p = StoredPrefs { grid_size: size, density, ..StoredPrefs::default() };
+        a.prefs_changed(p.clone(), p);
+        assert_eq!((entries(&a, ShelfAt::Row(0)), entries(&a, ShelfAt::Row(2)), gaps(&a)), (plain, wide, gap), "{size:?} {density:?}");
+    }
+    assert!(draw(&mut a, 120, 50).contains("Played 5"), "a grid lists its six");
+}
+
+#[test]
+fn a_home_titles_menu_moves_sizes_and_hides_its_section() {
+    use nori_core::settings::{HomeEdit, HomeKind, HomeSection};
+    let mut a = app();
+    a.go(View::Home);
+    home_of(&mut a, vec![(HomeSection::new(HomeKind::Newest), "Added", 3), (HomeSection::new(HomeKind::Frequent), "Played", 3)]);
+    while a.home.line() != Some(crate::app::HomeLine::Shelf(crate::app::ShelfAt::Row(1))) {
+        key(&mut a, KeyCode::Down);
+    }
+    key(&mut a, KeyCode::Char('m'));
+    let Some(Overlay::Picker { title, options, .. }) = &a.overlay else { panic!("no menu:\n{}", draw(&mut a, 120, 30)) };
+    let labels: Vec<&str> = options.iter().map(|o| o.0.as_str()).collect();
+    assert_eq!(title, "Played");
+    assert!(labels.contains(&"Move up") && !labels.contains(&"Move down") && labels.contains(&"Hide"), "the last has nothing below it: {labels:?}");
+    assert!(labels.iter().any(|l| l.starts_with("Layout: ")) && labels.iter().any(|l| l.starts_with("Size: ")), "{labels:?}");
+    let pick = |a: &mut App, label: &str| {
+        key(a, KeyCode::Char('m'));
+        let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("no menu") };
+        let at = options.iter().position(|o| o.0.starts_with(label)).unwrap_or_else(|| panic!("{label}"));
+        for _ in 0..at {
+            key(a, KeyCode::Down);
+        }
+        a.cmds.clear();
+        key(a, KeyCode::Enter);
+        a.cmds.clone()
+    };
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(pick(&mut a, "Move up"), [Cmd::Home(HomeEdit::Place { kind: HomeKind::Frequent, over: HomeKind::Newest })]);
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(pick(&mut a, "Hide"), [Cmd::Home(HomeEdit::Remove { kind: HomeKind::Frequent })]);
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(pick(&mut a, "Layout: ")[..], [Cmd::Home(HomeEdit::Layout { kind: HomeKind::Frequent, .. })]));
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(pick(&mut a, "Size: ")[..], [Cmd::Home(HomeEdit::Size { kind: HomeKind::Frequent, .. })]));
+}
+
+#[test]
+fn home_adds_a_kind_a_genre_or_a_playlist() {
+    use nori_core::home::HomeAdditions;
+    use nori_core::settings::{HomeEdit, HomeKind};
+    let mut a = app();
+    let p1 = nori_core::Playlist { id: "p1".into(), name: "Road trip".into(), ..Default::default() };
+    let found = HomeAdditions { kinds: vec![HomeKind::Random], playlists: vec![p1.clone()], genres: vec!["Jazz".into()], decades: Vec::new() };
+    let ask = |a: &mut App| a.handle(Msg::Data(Req::HomeAdditions, Ok(Data::HomeAdditions(Box::new(found.clone())))));
+    let pick = |a: &mut App, downs: usize| {
+        for _ in 0..downs {
+            key(a, KeyCode::Down);
+        }
+        a.cmds.clear();
+        key(a, KeyCode::Enter);
+    };
+    ask(&mut a);
+    let Some(Overlay::Picker { options, .. }) = &a.overlay else { panic!("no picker") };
+    assert_eq!(options.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Random", "Playlist ›", "Genre ›"], "the kinds, then where to choose one: none for decades, there are none");
+    pick(&mut a, 0);
+    assert_eq!(a.cmds, [Cmd::Home(HomeEdit::Add { kind: HomeKind::Random })]);
+    ask(&mut a);
+    pick(&mut a, 2);
+    assert!(a.cmds.is_empty() && matches!(&a.overlay, Some(Overlay::Picker { options, .. }) if options.iter().map(|o| o.0.as_str()).eq(["Jazz"])), "the genres");
+    pick(&mut a, 0);
+    assert_eq!(a.cmds, [Cmd::Home(HomeEdit::Add { kind: HomeKind::Genre { name: "Jazz".into() } })]);
+    ask(&mut a);
+    pick(&mut a, 1);
+    pick(&mut a, 0);
+    assert_eq!(a.cmds, [Cmd::Pin("p1".into(), nori_core::sources::playlist_at(&p1), true)], "a playlist's section is its pin");
+}
+
+#[test]
+fn home_is_read_again_when_its_sections_change() {
+    use nori_core::settings::{HomeKind, HomeSection, SavedServer};
+    let mut a = app();
+    a.home.asked = true;
+    let with = |kinds: &[HomeKind]| StoredPrefs { servers: vec![SavedServer { id: "s".into(), home_sections: Some(kinds.iter().cloned().map(HomeSection::new).collect()), ..SavedServer::default() }], active_server_id: "s".into(), ..StoredPrefs::default() };
+    let (before, after) = (with(&[HomeKind::Recent]), with(&[HomeKind::Recent, HomeKind::Newest]));
+    a.prefs_changed(before.clone(), before.clone());
+    a.cmds.clear();
+    a.prefs_changed(before.clone(), before);
+    assert!(a.cmds.is_empty(), "nothing changed: {:?}", a.cmds);
+    a.prefs_changed(after.clone(), after);
+    assert_eq!(a.cmds, [Cmd::Load(Req::Home)]);
+}
+
+#[test]
+fn the_app_opens_on_the_start_page_and_keeps_the_last() {
+    use nori_core::settings::{LibrarySection, SavedServer, StartPage, TopPage};
+    let mut a = app();
+    a.prefs.servers = vec![SavedServer { id: "s".into(), library_sections: Some(vec![LibrarySection::Artists, LibrarySection::Albums]), ..SavedServer::default() }];
+    a.prefs.active_server_id = "s".into();
+    a.rules.sections = vec![LibrarySection::Albums, LibrarySection::Artists];
+    assert_eq!([TopPage::Home, TopPage::Library, TopPage::Search, TopPage::Settings].map(|p| a.top_view(p)), [View::Home, View::Artists, View::Search, View::Settings], "the Library opens on the profile's first section");
+    let mut a = app_over(StoredPrefs { start_page: StartPage::LastPage, ..StoredPrefs::default() });
+    assert_eq!(a.shared.settings.opening_page(), TopPage::Home, "nothing left yet");
+    for (view, left) in [(View::Search, TopPage::Search), (View::Albums, TopPage::Library), (View::Equalizer, TopPage::Settings)] {
+        a.go(view);
+        // Written on the settings' own thread.
+        let by = Instant::now() + Duration::from_secs(10);
+        while a.shared.settings.opening_page() != left && Instant::now() < by {
+            std::thread::yield_now();
+        }
+        assert_eq!(a.shared.settings.opening_page(), left, "{view:?}");
+    }
+}
+
+#[test]
+fn the_full_player_follows_its_controls_and_the_format_line() {
+    use nori_core::settings::PlayerControl::{Favorite, Lyrics, Queue};
+    let mut a = app();
+    a.rules.stars = true;
+    a.heard(Some(Song { suffix: "flac".into(), ..song("s1", "First", 200) }));
+    key(&mut a, KeyCode::Char('P'));
+    let head = |a: &mut App| {
+        let s = draw(a, 170, 40);
+        (s.lines().next().unwrap().trim().to_string(), s)
+    };
+    let set = |a: &mut App, controls: &[nori_core::settings::PlayerControl], line: bool| {
+        a.effective.player_controls = controls.to_vec();
+        a.effective.format_line = line;
+    };
+    set(&mut a, &[Queue, Lyrics, Favorite], true);
+    let (first, s) = head(&mut a);
+    assert!(first.starts_with("Playing  Queue  Lyrics") && s.contains("FLAC") && s.contains('好'), "{s}");
+    set(&mut a, &[Lyrics], false);
+    let (first, s) = head(&mut a);
+    assert!(first.starts_with("Playing  Lyrics") && !first.contains("Queue") && !s.contains("FLAC") && !s.contains('好'), "a control left out, the format line off, the seal with it:\n{s}");
+    let tab = |a: &mut App| {
+        key(a, KeyCode::Tab);
+        a.panel
+    };
+    a.panel = Panel::Playing;
+    assert_eq!([tab(&mut a), tab(&mut a)], [Panel::Lyrics, Panel::Playing], "Tab goes through the panels shown");
 }
 
 #[test]
@@ -1128,6 +1305,7 @@ fn full_player_shows_the_song_and_the_mix() {
     let next = song("s2", "Second", 180);
     a.shared.register(vec![next.clone()]);
     a.heard(Some(Song { year: 2020, suffix: "flac".into(), ..song("s1", "First", 200) }));
+    a.effective.format_line = true;
     a.now.state = State::Playing;
     a.now.mixing = true;
     a.transition = Some(nori_core::automix::planner::TransitionNote {
@@ -1154,7 +1332,7 @@ fn full_player_shows_the_song_and_the_mix() {
     key(&mut a, KeyCode::Char('P'));
     assert_eq!((a.full, a.panel), (true, Panel::Playing));
     let s = draw(&mut a, 170, 40);
-    assert!(s.contains("First") && s.contains("Mixing into the next") && s.lines().next().unwrap().starts_with(" Playing  Queue  Lyrics") && !s.contains("Looking for lyrics"), "the song alone:\n{s}");
+    assert!(s.contains("First") && s.contains("Mixing into the next") && s.lines().next().unwrap().starts_with(" Playing  Lyrics  Queue") && !s.contains("Looking for lyrics"), "the song alone:\n{s}");
     dump("full-playing", &s);
     let queue = hit_rect(&a, Hit::Button(Button::Panel(Panel::Queue)));
     click(&mut a, queue.x + 1, queue.y);
@@ -2198,7 +2376,8 @@ fn home_offers_the_queue_left_and_the_mixes() {
     a.handle(Msg::Offer(Some(offer.clone())));
     let tiles = vec![MixTile { id: "favourites".into(), name: MixName::Favourites, covers: vec![], favourites: true }, MixTile { id: "quick".into(), name: MixName::QuickPicks, covers: vec![], favourites: false }];
     a.handle(Msg::Data(Req::Home, Ok(Data::Mixes(tiles))));
-    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![Some(Shelf { section: Some(nori_core::settings::HomeSection::new(nori_core::settings::HomeKind::Newest)), title: "Recently added".into(), items: vec![Item::Album(album("al-1", "One"))] })]))));
+    let newest = Some(Shelf { section: Some(nori_core::settings::HomeSection::new(nori_core::settings::HomeKind::Newest)), title: "Recently added".into(), items: vec![Item::Album(album("al-1", "One"))] });
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![for_you_place(), newest]))));
     let s = draw(&mut a, 120, 30);
     dump("home-offer", &s);
     let lines: Vec<&str> = s.lines().map(str::trim).collect();
@@ -2227,7 +2406,7 @@ fn home_offers_the_queue_left_and_the_mixes() {
     assert_eq!(a.cmds, [Cmd::Load(Req::Mix("quick".into()))]);
     key(&mut a, KeyCode::Esc);
     // The library row's heading: its full view, read from the start and a page on near its end.
-    while a.home.line() != Some(crate::app::HomeLine::Shelf(crate::app::ShelfAt::Row(0))) {
+    while a.home.line() != Some(crate::app::HomeLine::Shelf(crate::app::ShelfAt::Row(1))) {
         key(&mut a, KeyCode::Down);
     }
     a.cmds.clear();
@@ -2356,6 +2535,7 @@ fn a_mixs_menu_plays_it_next() {
     a.rules = nori_core::browse::profile_rules();
     a.go(View::Home);
     a.handle(Msg::Data(Req::Home, Ok(Data::Mixes(vec![MixTile { id: "quick".into(), name: MixName::QuickPicks, covers: vec![], favourites: false }]))));
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![for_you_place()]))));
     while a.home.line() != Some(crate::app::HomeLine::Shelf(crate::app::ShelfAt::ForYou)) {
         key(&mut a, KeyCode::Down);
     }

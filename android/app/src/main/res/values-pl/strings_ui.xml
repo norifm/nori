@@ -113,6 +113,17 @@
     <string name="for_you">Dla Ciebie</string>
     <string name="hold_a_row_to_move_it">Przytrzymaj wiersz, aby go przesunąć</string>
     <string name="not_shown">Ukryte</string>
+    <string name="home_add_section">Dodaj sekcję</string>
+    <string name="home_section_layout">Układ</string>
+    <string name="home_section_size">Rozmiar</string>
+    <string name="home_section_hide">Ukryj</string>
+    <string name="home_section_remove">Usuń sekcję</string>
+    <string name="home_section_decade">Dekada</string>
+    <string name="home_layout_shelf">Półka</string>
+    <string name="home_layout_grid">Siatka</string>
+    <string name="home_layout_rows">Wiersze</string>
+    <string name="player_control_noise">Redukcja hałasu</string>
+    <string name="home_section_full">Strona główna nie pomieści więcej sekcji</string>
     <string name="search_hint">Utwory, albumy, wykonawcy</string>
     <string name="recent_searches">Ostatnie wyszukiwania</string>
     <string name="albums">Albumy</string>

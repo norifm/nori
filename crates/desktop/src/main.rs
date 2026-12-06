@@ -8,6 +8,7 @@ mod compositor;
 mod control;
 mod eq;
 mod form;
+mod home_add;
 mod i18n_gen;
 mod icon;
 mod look;

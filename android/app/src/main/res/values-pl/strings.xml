@@ -125,7 +125,9 @@
     <string name="settings_section_player">Odtwarzacz</string>
     <string name="settings_format_line">Pokazuj format dźwięku</string>
     <string name="settings_hint_format_line">Kodek, przepływność, częstotliwość próbkowania, FLAC, pod tytułem</string>
-    <string name="settings_home_rows">Sekcje strony głównej</string>
+    <string name="settings_home_sections">Sekcje strony głównej</string>
+    <string name="settings_library_sections">Sekcje biblioteki</string>
+    <string name="settings_player_controls">Przyciski odtwarzacza</string>
     <string name="settings_columns">Szczegóły utworu</string>
     <string name="settings_use_default_columns">Użyj domyślnych szczegółów</string>
     <string name="settings_song_column_title">Tytuł</string>

@@ -204,6 +204,21 @@ impl Client {
         Ok(HomeAdditions { kinds, playlists, genres, decades })
     }
 
+    /// What each of `sections` is called where its kind has no fixed name: a playlist's, as this device keeps
+    /// it. None for any other kind, and for a playlist not kept yet.
+    pub fn home_section_names(&self, sections: Vec<HomeSection>) -> NetResult<Vec<Option<String>>> {
+        sections
+            .into_iter()
+            .map(|section| match section.kind {
+                HomeKind::Playlist { key } => Ok(match self.shelf_kept(&HomeShelf::Playlist { key, limit: 0 })? {
+                    Some(ShelfItems::Playlist { playlist, .. }) => Some(playlist.name),
+                    _ => None,
+                }),
+                _ => Ok(None),
+            })
+            .collect()
+    }
+
     /// What the server answers for `shelf` when it differs from what is kept; None when it is the same, the
     /// kept one is fresh, the server can't be reached while one is kept, or the shelf is read from this
     /// device alone ("For you", the indexed songs, nori's own playlists).
@@ -383,6 +398,19 @@ mod tests {
         let Some(ShelfItems::Playlist { playlist, v }) = &kept[0] else { panic!("{:?}", kept[0]) };
         assert_eq!((playlist.name.as_str(), v.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()), ("Road", ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10"].to_vec()), "the first ten");
         assert_eq!((albums(&kept[1]), albums(&kept[2])), (vec!["j1".to_string()], vec!["n1".to_string()]));
+    }
+
+    /// A playlist section is called what its playlist is, once the playlist is kept; the other kinds have no
+    /// name of their own to give.
+    #[test]
+    fn a_playlist_section_is_named_by_its_playlist() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let key = ItemKey { source: Some("t".into()), id: "p1".into() };
+        let sections = vec![HomeSection::new(HomeKind::Recent), HomeSection::new(HomeKind::Playlist { key })];
+        assert_eq!(c.home_section_names(sections.clone()).unwrap(), [None, None], "not kept yet");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"Road","entry":[]}}}"#);
+        block(c.read_each(Read::PlaylistById { id: "p1".into() }, |_| {})).unwrap();
+        assert_eq!(c.home_section_names(sections).unwrap(), [None, Some("Road".to_string())]);
     }
 
     /// nori's own playlist a section names is read from this device, with no read of the server.

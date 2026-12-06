@@ -258,7 +258,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
         app.say(crate::text::plugins_safe(&safe, &names), true);
     }
     match prefs.active_server().cloned() {
-        Some(p) => r.open(&mut app, p, None, View::Home),
+        Some(p) => r.open(&mut app, p, None, None),
         None => {
             app.choose_provider();
             r.update_plugins();
@@ -276,8 +276,8 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
 }
 
 impl Runner {
-    /// Opens `profile` on fresh screens showing `view`; `added` says what follows when it was just added.
-    fn open(&mut self, app: &mut App, profile: SavedServer, added: Option<AfterAdding>, view: View) {
+    /// Opens `profile` on fresh screens showing `view`, or the page the app opens on; `added` says what follows when it was just added.
+    fn open(&mut self, app: &mut App, profile: SavedServer, added: Option<AfterAdding>, view: Option<View>) {
         if let Some(s) = self.session.take() {
             s.end();
         }
@@ -345,6 +345,7 @@ impl Runner {
                 self.follow(app);
                 self.update_plugins();
                 self.plugin(app, crate::app::PluginCmd::Read);
+                let view = view.unwrap_or_else(|| app.top_view(self.root.app.settings.opening_page()));
                 app.go(view);
             }
             Err(said) => {
@@ -607,7 +608,7 @@ impl Runner {
         let Some(profile) = self.waiting.clone() else { return };
         let nori_core::settings::ServerKind::Plugin { id } = &profile.kind else { return };
         match self.root.plugins().kinds.waits(profile.clone()) {
-            None => self.open(app, profile, None, View::Home),
+            None => self.open(app, profile, None, Some(View::Home)),
             Some(wait) => {
                 let own = &app.settings.own;
                 let name = nori_plugins::plugin_display_name(id.clone(), own.plugins.clone(), own.offers().to_vec());
@@ -641,7 +642,7 @@ impl Runner {
     fn reopen_here(&mut self, app: &mut App) {
         let Some(active) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
         let (here, row, facts) = (app.view, app.settings.row, std::mem::take(&mut app.settings.facts));
-        self.open(app, active, None, here);
+        self.open(app, active, None, Some(here));
         app.settings.row = row;
         app.settings.set_facts(facts);
     }
@@ -649,7 +650,7 @@ impl Runner {
     /// The profile in use opened again, as signing in or out left it.
     fn reopen(&mut self, app: &mut App) {
         let Some(profile) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
-        self.open(app, profile, None, View::Home);
+        self.open(app, profile, None, Some(View::Home));
     }
 
     fn take(&mut self, app: &mut App, m: Msg) {
@@ -689,7 +690,7 @@ impl Runner {
                 match (&self.session, r.settings.prefs.active_server()) {
                     (Some(s), _) => s.backup_restored(&r.settings),
                     // Restored on the welcome: its profiles open the app.
-                    (None, Some(profile)) => self.open(app, profile.clone(), None, View::Home),
+                    (None, Some(profile)) => self.open(app, profile.clone(), None, Some(View::Home)),
                     (None, None) => {}
                 }
                 prefs_changed(app);
@@ -768,7 +769,7 @@ impl Runner {
                     return;
                 }
                 prefs_changed(app);
-                self.open(app, p.clone(), added, View::Home);
+                self.open(app, p.clone(), added, Some(View::Home));
                 if self.session.is_some() {
                     app.welcome_added(p.kind.clone());
                 }
@@ -1146,7 +1147,7 @@ impl Runner {
                     }
                     InUseAfter::Reopens => self.reopen_here(app),
                     InUseAfter::Went => match self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
-                        Some(next) => self.open(app, next, None, View::Settings),
+                        Some(next) => self.open(app, next, None, Some(View::Settings)),
                         None => app.session_ended(),
                     },
                 }
@@ -1162,13 +1163,13 @@ impl Runner {
                 }
                 match self.root.remove_profile(&id) {
                     Ok(ProfileRemoved::Elsewhere) => prefs_changed(app),
-                    Ok(ProfileRemoved::Opens(next)) => self.open(app, *next, None, View::Settings),
+                    Ok(ProfileRemoved::Opens(next)) => self.open(app, *next, None, Some(View::Settings)),
                     Err(e) => {
                         nori_core::alog::info(&format!("removing a profile: {e}"));
                         app.say(crate::text::profiles_unsaved(), true);
                         // Still saved: it opens again.
                         if let Some(p) = active {
-                            self.open(app, p, None, View::Settings);
+                            self.open(app, p, None, Some(View::Settings));
                         }
                     }
                     Ok(ProfileRemoved::Last) => {
@@ -1189,7 +1190,7 @@ impl Runner {
                 let settings = &self.root.app.settings;
                 let Some(p) = nori_host::profile_picked(settings, &id) else { return };
                 prefs_changed(app);
-                return self.open(app, p, None, View::Home);
+                return self.open(app, p, None, Some(View::Home));
             }
             _ => {}
         }
@@ -1301,6 +1302,7 @@ impl Runner {
             Cmd::Star(kind, key, on) => s.star(key.source, kind, key.id, on),
             Cmd::Pin(id, at, on) => {
                 s.core.pin_playlist(id, at, on);
+                prefs_changed(app);
             }
             Cmd::Pick(device) => {
                 if let Some(r) = s.remote() {
@@ -1549,7 +1551,7 @@ mod tests {
         let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
-        r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);
+        r.open(&mut app, prefs.active_server().cloned().unwrap(), None, Some(View::Home));
         (r, app, rx)
     }
 

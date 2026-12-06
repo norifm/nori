@@ -43,6 +43,8 @@ import dev.nori.music.ffi.settings.LyricsOrigin
 import dev.nori.music.ffi.settings.BandChannel
 import dev.nori.music.ffi.model.EqKind
 import dev.nori.music.ffi.settings.HomeKind
+import dev.nori.music.ffi.settings.HomeLayout
+import dev.nori.music.ffi.settings.PlayerControl
 import dev.nori.music.ffi.settings.SongColumn
 import dev.nori.music.ffi.settings.ServerKind
 import dev.nori.music.text.Fmt
@@ -217,7 +219,35 @@ class Say(private val r: Resources) {
         is dev.nori.music.ffi.library.QueueBy.Nori -> r.getString(R.string.continue_from_nori)
         is dev.nori.music.ffi.library.QueueBy.App -> r.getString(R.string.continue_from_app, by.name)
     }
-    val homeRowsTitle: String = r.getString(R.string.settings_home_rows)
+    val homeSectionsTitle: String = r.getString(R.string.settings_home_sections)
+    val librarySectionsTitle: String = r.getString(R.string.settings_library_sections)
+    val playerControlsTitle: String = r.getString(R.string.settings_player_controls)
+    val addSection: String = r.getString(R.string.home_add_section)
+    val sectionLayout: String = r.getString(R.string.home_section_layout)
+    val sectionSize: String = r.getString(R.string.home_section_size)
+    val hideSection: String = r.getString(R.string.home_section_hide)
+    val removeSection: String = r.getString(R.string.home_section_remove)
+    val sectionDecade: String = r.getString(R.string.home_section_decade)
+    val sectionsFull: String = r.getString(R.string.home_section_full)
+
+    /** A Home section's layout. */
+    fun homeLayout(layout: HomeLayout): String = r.getString(
+        when (layout) {
+            HomeLayout.SHELF -> R.string.home_layout_shelf
+            HomeLayout.GRID -> R.string.home_layout_grid
+            HomeLayout.ROWS -> R.string.home_layout_rows
+        },
+    )
+
+    /** One of the full player's controls beside the transport. */
+    fun playerControl(control: PlayerControl): String = when (control) {
+        PlayerControl.NOISE -> r.getString(R.string.player_control_noise)
+        PlayerControl.FAVORITE -> favourite
+        PlayerControl.MORE -> more
+        PlayerControl.LYRICS -> lyrics
+        PlayerControl.QUEUE -> queue
+        PlayerControl.OUTPUT -> output
+    }
     val columnsTitle: String = r.getString(R.string.settings_columns)
     val useDefaultColumns: String = r.getString(R.string.settings_use_default_columns)
     val recentlyAdded: String = r.getString(R.string.library_recently_added)

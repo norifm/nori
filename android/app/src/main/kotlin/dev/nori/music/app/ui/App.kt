@@ -173,7 +173,10 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
     fun plugin(id: String) = go("plugins/${Uri.encode(id)}")
     fun pluginBrowser() = go("plugin-browser")
     fun pluginRepos() = go("plugin-repos")
-    fun homeRows() = go("home-rows")
+    fun homeSections() = go("home-sections")
+    fun homeSection(index: Int) = go("home-section/$index")
+    fun librarySections() = go("library-sections")
+    fun playerControls() = go("player-controls")
     fun columns() = go("columns")
     /** A section the Library page has a chip for is chosen there; the others are pages of their own. */
     fun librarySection(s: dev.nori.music.ffi.settings.LibrarySection) {
@@ -314,7 +317,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         val account = prefs.server?.user.orEmpty()
         val reported by settings.reportedRules.collectAsStateWithLifecycle()
         val rules = remember(kind, account, reported) { settings.rules() }
-        val home = "home"
+        // The page the app opens on (the core's `opening_page`): the start page's, or the one left last.
+        val home = remember { settings.openingRoute() }
 
         val pageNavigator = remember { PageNavigator() }
         val controller = rememberNavController(pageNavigator)
@@ -462,7 +466,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             // and a tab tap rebuilds it from the start, so the page's tab is the last root shown.
             var lastTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(home) }
             val onTab = route?.takeIf { r -> tabs.any { it.route == r } }
-            LaunchedEffect(onTab) { if (onTab != null) lastTab = onTab }
+            LaunchedEffect(onTab) { if (onTab != null) { lastTab = onTab; settings.keepLastPage(onTab) } }
             val tabRoute = onTab ?: lastTab
             // The chrome floats over the page rather than ending it: the page fills the window, its colour
             // reaches the bottom edge, and the list scrolls under the mini player the way Apple's does.
@@ -546,6 +550,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 if (AppMotion.reduce) turn.snapTo(0f) else turn.animateTo(0f, androidx.compose.animation.core.tween(TURN_MS, easing = androidx.compose.animation.core.FastOutSlowInEasing))
             }
             val density = androidx.compose.ui.platform.LocalDensity.current
+            val sizing = remember(prefs.density, prefs.gridSize) { Sizing(prefs.density, prefs.gridSize) }
             // One look for the chrome, cross-fading once when the page under it changes.
             val chromeLook = rememberChromeLook()
             val backdrop = rememberBackdrop()
@@ -557,7 +562,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             Box(Modifier.fillMaxSize().onGloballyPositioned { sheet.rootSize = it.size }.then(if (protecting) Modifier.burnInProtection(touches, { drift }, { dim }) else Modifier)) {
               // Everything under the player. Once the player covers it completely it is not drawn at all (a
               // layer at zero alpha is skipped), and what ticks on the page stops (LocalPageCovered).
-              CompositionLocalProvider(LocalWide provides wide, LocalCoverAtEnd provides coverAtEnd, LocalPageStart provides pageStart, LocalPageEnd provides pageEnd) {
+              CompositionLocalProvider(LocalSizing provides sizing, LocalWide provides wide, LocalCoverAtEnd provides coverAtEnd, LocalPageStart provides pageStart, LocalPageEnd provides pageEnd) {
               CoveredByPlayer(sheet) {
               Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (sheet.progress.value >= 1f) 0f else 1f }.fenced { !sheet.isOpen }) {
               // The strips the camera and the chrome stand in are the app's own page; a tinted page paints them over
@@ -594,7 +599,10 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("plugin-browser") { PluginBrowser(plugins, LocalNav.current.pluginPages()) }
                     page("plugin-repos") { PluginRepos(plugins) }
                     page("plugins/{id}") { PluginPage(plugins, settings, it.arguments!!.getString("id")!!, LocalNav.current::back) }
-                    page("home-rows") { HomeRows(settings) }
+                    page("home-sections") { HomeSections(settings) }
+                    page("home-section/{index}") { HomeSectionPage(settings, it.arguments!!.getString("index")!!.toInt()) }
+                    page("library-sections") { LibrarySections(settings) }
+                    page("player-controls") { PlayerControls(settings) }
                     page("columns") { Columns(settings) }
                     // The places and smart playlists; a section with a chip is shown on the Library page.
                     page("library/{section}") { LibrarySectionScreen(dev.nori.music.ffi.settings.LibrarySection.valueOf(it.arguments!!.getString("section")!!), actions) }

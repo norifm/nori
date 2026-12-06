@@ -350,6 +350,13 @@ class Library(
     suspend fun homeKept(sections: List<dev.nori.music.ffi.settings.HomeSection>): dev.nori.music.ffi.HomeKept =
         withContext(Dispatchers.IO) { lifted { client.homeKept(sections) } }
 
+    /** What each of [sections] is called where its kind has no fixed name: a playlist's (the core's `home_section_names`). */
+    suspend fun homeSectionNames(sections: List<dev.nori.music.ffi.settings.HomeSection>): List<String?> =
+        withContext(Dispatchers.IO) { lifted { client.homeSectionNames(sections) } }
+
+    /** What Home can still add: the hidden kinds, and the playlists, genres and decades with no section (the core's `home_additions`). */
+    suspend fun homeAdditions(): dev.nori.music.ffi.HomeAdditions = withContext(Dispatchers.IO) { lifted { client.homeAdditions() } }
+
     /** [offer] was taken or turned down: the same queue is not offered again. Main thread: nothing while the profile is not open. */
     fun queueOfferDone(offer: dev.nori.music.ffi.library.QueueOffer) {
         clientNow()?.let { c -> dev.nori.music.logged("queue offer done") { c.queueOfferDone(offer) } }

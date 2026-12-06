@@ -16,13 +16,13 @@ use nori_core::providers::{AfterAdding, FirstStep};
 use nori_core::menus::{DownloadAct, PageAction, PageKind, SongDownload};
 use nori_core::mixes::board::{MixSheet, MixTile};
 use nori_core::model::HistoryEntry;
-use nori_core::settings::{HomeKind, HomeSection};
+use nori_core::settings::{HomeKind, HomeLayout, HomeSection};
 use nori_core::setup::{SetupAnswer, SetupStep};
 use nori_core::client::Starrable;
 use nori_core::playlist::PlaylistView;
 use nori_core::remote::RemoteDevice;
 use nori_core::search::SearchView;
-use nori_core::settings::{EqLevel, SavedServer, ServerKind, SoundBand, StoredPrefs, TapAction};
+use nori_core::settings::{EqLevel, PlayerControl, SavedServer, ServerKind, SoundBand, StoredPrefs, TapAction, TopPage};
 use nori_core::settings_store::SoundTool;
 use nori_core::{Album, AlbumDetail, Artist, ArtistDetail, OriginKind, PageOrigin, Playlist, PlaylistDetail, Song};
 use nori_core::sources::PlaylistAt;
@@ -107,7 +107,17 @@ pub enum Panel {
     Devices,
 }
 
-pub const PANELS: [(Panel, &str); 4] = [(Panel::Playing, "Playing"), (Panel::Queue, "Queue"), (Panel::Lyrics, "Lyrics"), (Panel::Devices, "Devices")];
+impl Panel {
+    /// What the panel's tab says.
+    pub fn name(self) -> &'static str {
+        match self {
+            Panel::Playing => tr("Playing"),
+            Panel::Queue => tr("Queue"),
+            Panel::Lyrics => tr("Lyrics"),
+            Panel::Devices => tr("Devices"),
+        }
+    }
+}
 
 /// Work for the runner.
 #[derive(Debug, Clone, PartialEq)]
@@ -673,10 +683,36 @@ pub struct Home {
     pub asked: bool,
     /// Selection over [`Home::lines`].
     pub sel: Sel,
+    pub look: HomeLook,
 }
 
-/// How many of a shelf's entries Home lists; its heading opens all of them.
+/// How many of a shelf's entries Home lists (a medium grid); its heading opens all of them.
 pub const HOME_ENTRIES: usize = 5;
+
+/// What the Look settings make of Home: the gap between shelves and how many entries a shelf lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HomeLook {
+    pub compact: bool,
+    pub entries: usize,
+}
+
+impl Default for HomeLook {
+    fn default() -> Self {
+        HomeLook { compact: false, entries: HOME_ENTRIES }
+    }
+}
+
+impl HomeLook {
+    pub fn of(p: &StoredPrefs) -> HomeLook {
+        use nori_core::settings::{Density, GridSize};
+        let entries = match p.grid_size {
+            GridSize::Small => 8,
+            GridSize::Medium => HOME_ENTRIES,
+            GridSize::Large => 3,
+        };
+        HomeLook { compact: p.density == Density::Compact, entries }
+    }
+}
 
 /// Which of Home's shelves: For you, or a row by index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -711,20 +747,46 @@ impl Home {
         }
     }
 
+    /// The section a shelf is, None for a source's own.
+    pub fn section(&self, at: ShelfAt) -> Option<&HomeSection> {
+        match at {
+            ShelfAt::ForYou => self.rows.iter().flatten().filter_map(|s| s.section.as_ref()).find(|s| s.kind == HomeKind::ForYou),
+            ShelfAt::Row(i) => self.rows.get(i)?.as_ref()?.section.as_ref(),
+        }
+    }
+
+    /// How many entries a shelf lists under its heading: the grid size's, twice that for a grid.
+    pub fn shown(&self, at: ShelfAt) -> usize {
+        let grid = self.section(at).is_some_and(|s| s.layout == HomeLayout::Grid);
+        self.count(at).min(self.look.entries * if grid { 2 } else { 1 })
+    }
+
+    /// Where row `i` shows: For you's place is the row of its section.
+    fn at(&self, i: usize) -> ShelfAt {
+        match self.rows.get(i).and_then(|r| r.as_ref()).and_then(|s| s.section.as_ref()) {
+            Some(s) if s.kind == HomeKind::ForYou => ShelfAt::ForYou,
+            _ => ShelfAt::Row(i),
+        }
+    }
+
     pub fn lines(&self) -> Vec<HomeLine> {
         let mut out = Vec::new();
         if self.offer.shown().is_some() {
             out.push(HomeLine::Offer);
         }
-        let shelves = std::iter::once(ShelfAt::ForYou).chain((0..self.rows.len()).map(ShelfAt::Row));
-        for at in shelves.filter(|at| self.count(*at) > 0) {
-            if !out.is_empty() {
+        for at in (0..self.rows.len()).map(|i| self.at(i)).filter(|at| self.count(*at) > 0) {
+            if !out.is_empty() && !self.look.compact {
                 out.push(HomeLine::Gap);
             }
             out.push(HomeLine::Shelf(at));
-            out.extend((0..self.count(at).min(HOME_ENTRIES)).map(|n| HomeLine::Entry(at, n)));
+            out.extend((0..self.shown(at)).map(|n| HomeLine::Entry(at, n)));
         }
         out
+    }
+
+    /// The sections Home's shelves are, in order.
+    pub fn sections(&self) -> Vec<HomeKind> {
+        self.rows.iter().flatten().filter_map(|s| s.section.as_ref()).map(|s| s.kind.clone()).collect()
     }
 
     /// The selected line.
@@ -1479,6 +1541,15 @@ pub enum Target {
     PluginCategory,
     /// A line of a plugin's menu.
     PluginMenu,
+    /// Home section `0`'s layout, by its place among those its kind has.
+    HomeLayout(HomeKind),
+    /// Home section `0`'s size, by its place among [`nori_core::settings::HomeSize::ALL`].
+    HomeSize(HomeKind),
+    /// A line of the menu of Home's section `0`: `up`, `down`, `hide`, `layout:N` or `size:N`.
+    HomeMenu(HomeKind),
+    /// What Home adds, as offered: a kind (`kind:N`), a playlist, genre or decade (`playlist:N`, `genre:N`,
+    /// `decade:N`), or the word of the list to choose from.
+    HomeAdd(Box<nori_core::home::HomeAdditions>),
     /// A controlled device's noise control: an index into its `modes`.
     Noise { device: String, modes: Vec<nori_plugins::Noise> },
     /// The file to save a backup to or restore one from; its password is asked next.
@@ -1614,7 +1685,15 @@ impl Target {
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
             Target::PluginRepo => Some(Cmd::Plugin(PluginCmd::ShowRepo(Some(value).filter(|u| !u.is_empty())))),
             Target::PluginCategory => Some(Cmd::Plugin(PluginCmd::ShowCategory(nori_plugins::Category::named(Some(&value))))),
-            Target::PluginMenu => None,
+            Target::PluginMenu | Target::HomeMenu(_) | Target::HomeAdd(_) => None,
+            Target::HomeLayout(kind) => {
+                let layout = nori_core::settings::home_layouts(kind.clone()).into_iter().nth(value.parse().ok()?)?;
+                Some(Cmd::Home(nori_core::settings::HomeEdit::Layout { kind, layout }))
+            }
+            Target::HomeSize(kind) => {
+                let size = nori_core::settings::HomeSize::ALL.into_iter().nth(value.parse().ok()?)?;
+                Some(Cmd::Home(nori_core::settings::HomeEdit::Size { kind, size }))
+            }
             Target::Noise { device, modes } => value.parse::<usize>().ok().and_then(|i| modes.get(i).copied()).map(|n| Cmd::Plugin(PluginCmd::Noise(device, n))),
             Target::BackupFile { .. } => None,
             Target::BackupPassword { restore, path } => Some(Cmd::Backup { restore, path, password: value }),
@@ -1909,6 +1988,7 @@ impl App {
         let effective = shared.settings.effective().unwrap_or_else(|| prefs.clone());
         let mut app = App { paint: true, effective, prefs, volume: 1.0, mouse: true, images: true, section: View::Albums, protocol: "none", dirty: true, in_sight: true, shared: shared.clone(), ..App::default() };
         app.settings.own.shared = shared;
+        app.home.look = HomeLook::of(&app.effective);
         app.themed()
     }
 
@@ -1941,10 +2021,28 @@ impl App {
 
     /// Takes the stored settings and those in effect, and updates what depends on them.
     pub fn prefs_changed(&mut self, prefs: StoredPrefs, effective: StoredPrefs) {
+        let sections = |p: &StoredPrefs| nori_core::settings::home_sections_in(p, &p.active_server_id);
+        let home_changed = sections(&prefs) != sections(&self.prefs);
         (self.prefs, self.effective) = (prefs, effective);
+        self.home.look = HomeLook::of(&self.effective);
+        if home_changed {
+            self.home_sections_changed();
+        }
+        self.settings.home_section_gone(&self.prefs);
         self.retheme();
         self.settings.invalidate();
         self.dirty = true;
+    }
+
+    /// Home's sections changed: Home is read again over what it shows, and the playlists' names with the
+    /// facts.
+    fn home_sections_changed(&mut self) {
+        if self.home.asked {
+            self.read_list(View::Home);
+        }
+        if self.settings.facts_asked {
+            self.cmds.push(Cmd::Load(Req::Facts));
+        }
     }
 
     pub fn retheme(&mut self) {
@@ -2098,6 +2196,16 @@ impl App {
         }
     }
 
+    /// The view a top page opens on.
+    pub fn top_view(&self, page: TopPage) -> View {
+        match page {
+            TopPage::Home => View::Home,
+            TopPage::Library => self.sections().first().copied().unwrap_or_else(|| self.library()),
+            TopPage::Search => View::Search,
+            TopPage::Settings => View::Settings,
+        }
+    }
+
     /// The library's tab: the section last open, or the first the profile has.
     pub fn library(&self) -> View {
         if self.reaches(self.section) { self.section } else { self.sections().first().copied().unwrap_or(View::Favorites) }
@@ -2106,6 +2214,9 @@ impl App {
     /// Opens a root view, closing any opened pages, and requests its data if needed.
     pub fn go(&mut self, view: View) {
         self.view = view;
+        if let Some(page) = crate::chrome::top_page(view) {
+            self.shared.settings.keep_last_page(page);
+        }
         self.device_under = None;
         if crate::chrome::tab_name(view) == crate::chrome::tab_name(View::Albums) {
             self.section = view;
@@ -2333,12 +2444,70 @@ impl App {
         }
     }
 
+    /// The full player's panels in the order of its controls (`player_controls`): the song alone, then the
+    /// panels the controls open; the devices only while other devices can play. The noise control and the
+    /// song's menu have no panel here.
+    pub fn panels(&self) -> Vec<Panel> {
+        let shown = self.effective.player_controls.iter().filter_map(|c| match c {
+            PlayerControl::Lyrics => Some(Panel::Lyrics),
+            PlayerControl::Queue => Some(Panel::Queue),
+            PlayerControl::Output => self.devices.shown().then_some(Panel::Devices),
+            PlayerControl::Noise | PlayerControl::Favorite | PlayerControl::More => None,
+        });
+        std::iter::once(Panel::Playing).chain(shown).collect()
+    }
+
+    /// The menu of the section Home's shelf `at` is: moving it, its layout and size, hiding it.
+    fn home_menu(&mut self, at: ShelfAt) {
+        let (Some(section), Some((title, _))) = (self.home.section(at).cloned(), self.home.shelf(at)) else { return self.dirty = false };
+        let kinds = self.home.sections();
+        let place = kinds.iter().position(|k| *k == section.kind).unwrap_or(0);
+        self.overlay = Some(crate::text::home_menu(title, &section, place == 0, place + 1 >= kinds.len()));
+    }
+
+    /// A line of the menu of Home's section `kind` picked.
+    fn home_menu_picked(&mut self, kind: HomeKind, value: &str) {
+        let kinds = self.home.sections();
+        let at = kinds.iter().position(|k| *k == kind);
+        let cmd = match value.split_once(':') {
+            Some(("layout", n)) => Target::HomeLayout(kind).cmd(n.to_string()),
+            Some(("size", n)) => Target::HomeSize(kind).cmd(n.to_string()),
+            _ => match value {
+                "hide" => Some(Cmd::Home(nori_core::settings::HomeEdit::Remove { kind })),
+                "up" | "down" => at
+                    .and_then(|at| if value == "up" { at.checked_sub(1) } else { Some(at + 1) })
+                    .and_then(|over| kinds.get(over).cloned())
+                    .map(|over| Cmd::Home(nori_core::settings::HomeEdit::Place { kind, over })),
+                _ => None,
+            },
+        };
+        self.cmds.extend(cmd);
+    }
+
+    /// A line of what Home adds picked: the command it is, or the list it opens.
+    fn home_add_picked(&mut self, additions: nori_core::home::HomeAdditions, value: &str) -> Option<Overlay> {
+        let Some((what, n)) = value.split_once(':') else { return Some(crate::text::home_additions(additions, Some(value))) };
+        let n = n.parse::<usize>().ok()?;
+        let kind = match what {
+            "kind" => additions.kinds.get(n).cloned(),
+            "genre" => additions.genres.get(n).map(|name| HomeKind::Genre { name: name.clone() }),
+            "decade" => additions.decades.get(n).map(|start| HomeKind::Decade { start: *start }),
+            _ => None,
+        };
+        match (kind, additions.playlists.get(n).filter(|_| what == "playlist")) {
+            (Some(kind), _) => self.cmds.push(Cmd::Home(nori_core::settings::HomeEdit::Add { kind })),
+            (None, Some(p)) => self.cmds.push(Cmd::Pin(p.id.clone(), nori_core::sources::playlist_at(p), true)),
+            (None, None) => {}
+        }
+        None
+    }
+
     /// The next (or previous) panel of the full player.
     fn cycle(&mut self, forward: bool) {
         if !self.full {
             return self.dirty = false;
         }
-        let shown: Vec<Panel> = PANELS.iter().map(|p| p.0).filter(|p| *p != Panel::Devices || self.devices.shown()).collect();
+        let shown = self.panels();
         let at = shown.iter().position(|p| *p == self.panel).unwrap_or(0);
         let n = shown.len();
         let to = shown[if forward { (at + 1) % n } else { (at + n - 1) % n }];
@@ -2793,6 +2962,8 @@ impl App {
             }
             (Req::Facts, Ok(Data::Facts(f))) => self.settings.set_facts(*f),
             (Req::Facts, Err(_)) => {}
+            (Req::HomeAdditions, Ok(Data::HomeAdditions(a))) => self.overlay = Some(crate::text::home_additions(*a, None)),
+            (Req::HomeAdditions, Err(e)) => self.say(e, true),
             (Req::Row { section, offset }, r) => {
                 let Some(Page::Row { items, pages, .. }) = self.pages.iter_mut().rev().find(|p| matches!(p, Page::Row { section: Some(at), .. } if *at == section)) else { return self.dirty = false };
                 match r {
@@ -3800,6 +3971,11 @@ impl App {
                                     self.cmds.extend(cmd);
                                     sheet
                                 }
+                                Target::HomeMenu(kind) => {
+                                    self.home_menu_picked(kind, &value);
+                                    None
+                                }
+                                Target::HomeAdd(additions) => self.home_add_picked(*additions, &value),
                                 Target::SupportCurrency => {
                                     self.support.currency(value);
                                     None
@@ -4182,9 +4358,10 @@ impl App {
                     None => self.dirty = false,
                 }
             }
-            Action::Remove if self.focus == Focus::Main && self.view == View::Settings => match self.settings.remove_key() {
-                Some(o) => self.overlay = Some(o),
-                None => self.dirty = false,
+            Action::Remove if self.focus == Focus::Main && self.view == View::Settings => match (self.settings.hide_here(), self.settings.remove_key()) {
+                (Some(cmd), _) => self.cmds.push(cmd),
+                (None, Some(o)) => self.overlay = Some(o),
+                (None, None) => self.dirty = false,
             },
             Action::Remove if self.focus == Focus::Main && self.view == View::Downloads => {
                 if let Some(Item::Song(songs, i)) = self.selected() {
@@ -4218,7 +4395,10 @@ impl App {
                 Some(o) => self.overlay = Some(o),
                 None => self.dirty = false,
             },
-            Action::Menu => self.open_menu(),
+            Action::Menu => match self.home_line() {
+                Some(HomeLine::Shelf(at)) => self.home_menu(at),
+                _ => self.open_menu(),
+            },
             Action::Undo if self.queue_in_focus() => self.cmds.push(Cmd::Undo),
             Action::Undo => self.dirty = false,
             Action::Clear if self.queue_in_focus() => self.clear_queue(),
@@ -5252,6 +5432,7 @@ impl App {
                 if let Some(prefs) = nori_core::browse::playlist_pin_set(&self.prefs, &playlist, &profile, on) {
                     self.prefs = prefs;
                     self.cmds.push(Cmd::Pin(playlist.id.clone(), nori_core::sources::playlist_at(&playlist), on));
+                    self.home_sections_changed();
                 }
                 return;
             }
@@ -5493,7 +5674,8 @@ impl App {
     }
 
     fn plugin_page(&mut self, page: crate::settings_view::PluginPage) {
-        let plugins = page != crate::settings_view::PluginPage::HomeSections;
+        use crate::settings_view::PluginPage;
+        let plugins = !matches!(page, PluginPage::HomeSections | PluginPage::HomeSection(_) | PluginPage::LibrarySections | PluginPage::PlayerControls | PluginPage::Columns);
         self.settings.enter(page, &self.prefs);
         if plugins && matches!(self.settings.own.shelf, crate::settings_view::Shelf::Unasked) {
             self.cmds.push(Cmd::Plugin(PluginCmd::Look));

@@ -482,7 +482,7 @@ impl Page<'_> {
     fn home_sections(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
         let sections = self.p.active_server().map(crate::settings::home_sections_of).unwrap_or_else(crate::settings::home_sections_fresh);
         let mut shown: Vec<SettingsRow> = sections.iter().map(|section| row(RowItem::HomeSection { section: section.clone() })).collect();
-        shown.push(row(RowItem::Action { action: SettingsAction::AddHomeSection }).enabled(sections.len() < crate::settings::HOME_SECTIONS_MAX));
+        shown.push(row(RowItem::Action { action: SettingsAction::AddHomeSection }).enabled(crate::settings::home_has_room(sections.clone())));
         let hidden: Vec<SettingsRow> = crate::settings::home_sections_hidden(sections).into_iter().map(|kind| row(RowItem::HomeHidden { kind })).collect();
         let mut out = vec![(SectionId::HomeSections, shown)];
         if !hidden.is_empty() {
@@ -497,7 +497,7 @@ impl Page<'_> {
         let chosen = self.p.active_server().and_then(|s| s.library_sections.as_deref());
         let rows = |list: Vec<LibrarySection>, on| list.into_iter().map(|s| row(RowItem::LibrarySection { section: s, on })).collect();
         let shown = crate::settings::library_sections_shown(offered.clone(), chosen.map(<[_]>::to_vec));
-        vec![(SectionId::LibrarySections, rows(shown, true)), (SectionId::LibrarySectionsHidden, rows(crate::settings::library_sections_hidden(offered, chosen), false))]
+        vec![(SectionId::LibrarySections, rows(shown, true)), (SectionId::LibrarySectionsHidden, rows(crate::settings::library_sections_hidden(offered.clone(), chosen.map(<[_]>::to_vec)), false))]
     }
 
     /// The song tables' columns shown, in their order, then those not shown, and going back to the

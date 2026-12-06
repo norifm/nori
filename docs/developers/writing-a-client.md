@@ -376,6 +376,16 @@ wholly in its client. What it shows still comes from the core.
   ones to show and `home_kept` what the device keeps for them; a section's own read is `shelf_read_at`,
   its full view `home_section_page`, and its newer answer `shelf_refreshed`. Pinning a playlist adds its
   section (`Core::pin_playlist`).
+  A client lists what it can add with `Client::home_additions`, offers a kind's layouts (`home_layouts`) and
+  sizes (`HomeSize::ALL`, `home_size_count`), and stops adding at `home_has_room`. A playlist's section is
+  called what `Client::home_section_names` says.
+- **Look.** `startPage` (`Settings::opening_page`, kept by `keep_last_page`), `density` and `gridSize` are
+  the client's to size in its own units. `formatLine` shows `quality(...)` under the title in the full
+  player, whose controls and their order are `playerControls`. The Library's sections and their order are
+  the profile's `library_sections` (`library_sections_shown`); each is edited with the setting names
+  `librarySection:<name>` and `librarySectionPlace`, a control with `playerControl:<name>` and
+  `playerControlMove`. The terminal draws `gridSize` as how many entries a shelf lists and `density` as
+  the blank line between shelves.
 - **Backup.** The client picks the file and asks for the password. `backup_make` gives the sealed bytes,
   and `backup_restore` answers a `SettingChange` to apply, as a setting does. Backups need the `plugins`
   feature of `nori-core`.

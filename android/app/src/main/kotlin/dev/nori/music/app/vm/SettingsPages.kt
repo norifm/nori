@@ -299,9 +299,10 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
     is RowItem.Link -> when (item.to) {
         SettingsLink.EQUALIZER -> R.string.settings_equalizer to 0
         SettingsLink.SYSTEM_EFFECTS -> R.string.settings_system_effects to 0
-        SettingsLink.HOME_SECTIONS -> R.string.settings_home_rows to 0
+        SettingsLink.HOME_SECTIONS -> R.string.settings_home_sections to 0
+        SettingsLink.LIBRARY_SECTIONS -> R.string.settings_library_sections to 0
         SettingsLink.COLUMNS -> R.string.settings_columns to 0
-        SettingsLink.PLAYER_CONTROLS, SettingsLink.LIBRARY_SECTIONS -> null
+        SettingsLink.PLAYER_CONTROLS -> R.string.settings_player_controls to 0
         SettingsLink.LYRICS_SOURCES -> R.string.settings_lyrics_sources to R.string.settings_hint_lyrics_sources
         SettingsLink.DOWNLOADS -> R.string.settings_downloads to 0
     }
@@ -478,7 +479,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.OUTPUT -> R.string.settings_section_output
         SectionId.THEME -> R.string.settings_section_theme
         SectionId.HOME -> R.string.settings_section_home
-        SectionId.HOME_SECTIONS -> R.string.settings_home_rows
+        SectionId.HOME_SECTIONS -> R.string.settings_home_sections
         SectionId.HOME_HIDDEN -> R.string.not_shown
         SectionId.COLUMNS -> R.string.settings_columns
         SectionId.COLUMNS_HIDDEN -> R.string.not_shown
@@ -676,10 +677,10 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             linkRow(R.string.settings_equalizer, status, s.untouched, "equalizer")
         }
         SettingsLink.SYSTEM_EFFECTS -> linkRow(R.string.settings_system_effects, "", false, "system-effects")
-        SettingsLink.HOME_SECTIONS -> linkRow(R.string.settings_home_rows, "", false, "home-rows")
+        SettingsLink.HOME_SECTIONS -> linkRow(R.string.settings_home_sections, "", false, "home-sections")
+        SettingsLink.LIBRARY_SECTIONS -> linkRow(R.string.settings_library_sections, "", false, "library-sections")
         SettingsLink.COLUMNS -> linkRow(R.string.settings_columns, "", false, "columns")
-        // The phone has no page for the player's controls or the Library's sections yet.
-        SettingsLink.PLAYER_CONTROLS, SettingsLink.LIBRARY_SECTIONS -> null
+        SettingsLink.PLAYER_CONTROLS -> linkRow(R.string.settings_player_controls, "", false, "player-controls")
         SettingsLink.LYRICS_SOURCES -> {
             val n = s.lyricsSources.count { it.on }
             val status = if (n == 0) str(R.string.settings_lyrics_sources_none) else res.getQuantityString(R.plurals.settings_lyrics_sources_on, n, n)

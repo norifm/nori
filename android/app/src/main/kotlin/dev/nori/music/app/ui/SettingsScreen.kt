@@ -476,7 +476,9 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     val act: (String) -> Unit = { action ->
         when (action) {
             "equalizer" -> nav.equalizer()
-            "home-rows" -> nav.homeRows()
+            "home-sections" -> nav.homeSections()
+            "library-sections" -> nav.librarySections()
+            "player-controls" -> nav.playerControls()
             "columns" -> nav.columns()
             "columnReset" -> { vm.set("columnReset", "") }
             "system-effects" -> runCatching {

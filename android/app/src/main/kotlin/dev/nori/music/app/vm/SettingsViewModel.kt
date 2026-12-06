@@ -982,6 +982,37 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         dev.nori.music.ffi.settings.homeChanged(p, p.activeServerId, edit) ?: p
     }
 
+    /** The route of the page the app opens on: the start page's, or the top page left last (the core's `opening_page`). */
+    fun openingRoute(): String = logged("opening page") { nori.settings.core.openingPage().name.lowercase() } ?: "home"
+
+    /** Keeps the top page [route] the app is on, for a start on the last one (the core's `keep_last_page`). */
+    fun keepLastPage(route: String) {
+        logged("last page") { nori.settings.core.keepLastPage(dev.nori.music.ffi.settings.TopPage.valueOf(route.uppercase())) }
+    }
+
+    /** What each of [sections] is called where its kind has no name of its own: a playlist's (the core's `home_section_names`). */
+    suspend fun homeSectionNames(sections: List<dev.nori.music.ffi.settings.HomeSection>): List<String?> =
+        logged("home section names") { nori.library.homeSectionNames(sections) } ?: sections.map { null }
+
+    /** What Home can still add (the core's `home_additions`); null when it can't be read. */
+    suspend fun homeAdditions(): dev.nori.music.ffi.HomeAdditions? = logged("home additions") { nori.library.homeAdditions() }
+
+    /** Moves one of the full player's controls (the core's `player_controls_moved`). */
+    fun movePlayerControl(from: Int, to: Int) = update { p ->
+        p.copy(playerControls = dev.nori.music.ffi.settings.playerControlsMoved(p.playerControls, from.toUInt(), to.toUInt()))
+    }
+
+    /** Shows or hides one of the full player's controls (the core's `player_controls_toggled`). */
+    fun showPlayerControl(control: dev.nori.music.ffi.settings.PlayerControl, on: Boolean) = update { p ->
+        p.copy(playerControls = dev.nori.music.ffi.settings.playerControlsToggled(p.playerControls, control, on))
+    }
+
+    /** Moves the open profile's Library [section] to where [over] stands. */
+    fun placeLibrarySection(section: dev.nori.music.ffi.settings.LibrarySection, over: dev.nori.music.ffi.settings.LibrarySection) = set("librarySectionPlace", "${section.name}:${over.name}")
+
+    /** Shows or hides the open profile's Library [section]. */
+    fun showLibrarySection(section: dev.nori.music.ffi.settings.LibrarySection, on: Boolean) = set("librarySection:${section.name}", on.toString())
+
     /** Moves one song table column left or right (the core's `song_columns_moved`). */
     fun moveColumn(from: Int, to: Int) = update { p ->
         p.copy(songColumns = dev.nori.music.ffi.settings.songColumnsMoved(p.songColumns, from.toUInt(), to.toUInt()))

@@ -117,6 +117,7 @@ import androidx.compose.ui.draw.drawWithCache
 import dev.nori.music.app.vm.PlayerViewModel
 import dev.nori.music.app.vm.of
 import dev.nori.music.app.vm.SettingsViewModel
+import dev.nori.music.ffi.settings.PlayerControl
 import dev.nori.music.playback.Repeat
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -699,6 +700,14 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                                 )
                             }
                         }
+                        // The record's format (the core's `quality`), where the Look settings ask for it.
+                        if (prefs.formatLine) state.current?.let { say.quality(it) }?.let { format ->
+                            LookText(
+                                format, { live.color(CoverLook.ON_45) }, Modifier.padding(top = 2.dp),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     state.current?.let { s ->
                         val starred = seal.of(s)
@@ -707,12 +716,15 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                             // The seal, as on an album, an artist and a playlist. A song being "starred" while
                             // everything else is "favourited" is a distinction the server makes and nobody else does.
                             val tap = LocalSealTap.current
-                            NoiseTitleButton(vm)
-                            if (LocalRules.current.stars) TitleButton(
-                                if (starred) Kanji.Sealed else Kanji.Seal,
-                                say.favourite, starred, rememberStamp(),
-                            ) { tap(s, !starred) }
-                            TitleButton(Iconoir.MoreHoriz, say.more, false) { playerMenu(s) }
+                            for (control in prefs.playerControls) when (control) {
+                                PlayerControl.NOISE -> NoiseTitleButton(vm)
+                                PlayerControl.FAVORITE -> if (LocalRules.current.stars) TitleButton(
+                                    if (starred) Kanji.Sealed else Kanji.Seal,
+                                    say.favourite, starred, rememberStamp(),
+                                ) { tap(s, !starred) }
+                                PlayerControl.MORE -> TitleButton(Iconoir.MoreHoriz, say.more, false) { playerMenu(s) }
+                                PlayerControl.LYRICS, PlayerControl.QUEUE, PlayerControl.OUTPUT -> {}
+                            }
                         }
                     }
                 }
@@ -734,7 +746,18 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                 // One row of bare glyphs: Lyrics, rewind, play, fast-forward, Up next. Shuffle and repeat live in
                 // the queue header. The panels' glyphs are quiet and lit only while their panel is open.
                 Row(kept("transport").fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    PanelButton(Iconoir.QuoteMessage, say.lyrics, page == Panel.LYRICS, enabled = !radio, lower = 2.dp) { choose(Panel.LYRICS) }
+                    // The panels' buttons stand at the transport's sides in the order the Look settings give them; one alone keeps its own side.
+                    val panels = prefs.playerControls.filter { it == PlayerControl.LYRICS || it == PlayerControl.QUEUE }
+                    val leading = if (panels.size == 2) panels[0] else PlayerControl.LYRICS.takeIf { panels.singleOrNull() == it }
+                    val trailing = if (panels.size == 2) panels[1] else PlayerControl.QUEUE.takeIf { panels.singleOrNull() == it }
+                    val panelButton: @Composable (PlayerControl?) -> Unit = { control ->
+                        when (control) {
+                            PlayerControl.LYRICS -> PanelButton(Iconoir.QuoteMessage, say.lyrics, page == Panel.LYRICS, enabled = !radio, lower = 2.dp) { choose(Panel.LYRICS) }
+                            PlayerControl.QUEUE -> PanelButton(Iconoir.Playlist, say.queue, page == Panel.QUEUE) { choose(Panel.QUEUE) }
+                            else -> androidx.compose.foundation.layout.Spacer(Modifier.size(48.dp))
+                        }
+                    }
+                    panelButton(leading)
                     // The buttons send the record across exactly as a swipe does, so the two ways of
                     // changing song look like the same thing happening. A previous that only rewinds
                     // this song is not a record change and gets no slide - there is nothing to slide
@@ -752,10 +775,10 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         PlayPauseGlyph(state.playing, state.buffering, 60.dp, 26.dp, ink)
                     }
                     IconButton({ if (!slide.ask(-1)) vm.next() }, Modifier.size(56.dp)) { LookIcon(Iconoir.ForwardSolid, say.next, Modifier.size(38.dp), ink) }
-                    PanelButton(Iconoir.Playlist, say.queue, page == Panel.QUEUE) { choose(Panel.QUEUE) }
+                    panelButton(trailing)
                 }
                 if (page == Panel.ART && !across) Spacer(Modifier.weight(0.1f))
-                Box(kept("output")) { OutputRow(vm) }
+                if (PlayerControl.OUTPUT in prefs.playerControls) Box(kept("output")) { OutputRow(vm) }
                 if (page == Panel.ART && !across) Spacer(Modifier.weight(0.25f))
             })
             }

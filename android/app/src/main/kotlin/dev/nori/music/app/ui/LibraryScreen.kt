@@ -389,10 +389,6 @@ private fun Places(favorites: Boolean) {
     }
 }
 
-/** The narrowest a card is on a wide screen, and the gap between cards: the grid of the Albums page and of a home row's full view. */
-internal val GRID_MIN = 170.dp
-internal val GRID_GAP = 12.dp
-
 /** What each section is drawn with. */
 @Composable
 private fun sectionIcon(s: LibrarySection): androidx.compose.ui.graphics.vector.ImageVector = when (s) {
@@ -477,7 +473,8 @@ private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model
         // On its side the cards keep about the size they have upright (a little larger than Home's shelves,
         // which is the point of a grid of covers) and the row takes as many as fit.
         val wide = LocalWide.current
-        LazyVerticalGrid(if (wide) GridCells.Adaptive(GRID_MIN) else GridCells.Fixed(2), Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.gutter + LocalChromeInset.current), horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP)) {
+        val sizing = LocalSizing.current
+        LazyVerticalGrid(sizing.columns(wide), Modifier.fadesUnderTitle(list), state = list, contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.gutter + LocalChromeInset.current), horizontalArrangement = Arrangement.spacedBy(sizing.gap), verticalArrangement = Arrangement.spacedBy(sizing.gap)) {
             items(albums, key = { it.rowKey }, contentType = { "album" }) { a ->
                 AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), 132.dp, { nav.album(a.id, a) }, Modifier.fillMaxWidth(), fill = true)
             }

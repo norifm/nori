@@ -704,6 +704,9 @@ pub enum HomeSize {
 }
 
 impl HomeSize {
+    /// Every size, smallest first.
+    pub const ALL: [HomeSize; 3] = [HomeSize::Ten, HomeSize::Twenty, HomeSize::Forty];
+
     pub fn count(self) -> u32 {
         match self {
             HomeSize::Ten => 10,
@@ -881,6 +884,24 @@ pub fn home_sections_in(p: &StoredPrefs, profile: &str) -> Vec<HomeSection> {
     p.servers.iter().find(|s| s.id == profile).map(home_sections_of).unwrap_or_else(home_sections_fresh)
 }
 
+/// The layouts a section of `kind` can have, for the choice a client offers.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_layouts(kind: HomeKind) -> Vec<HomeLayout> {
+    kind.layouts().to_vec()
+}
+
+/// Whether a Home of `sections` has room for another.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_has_room(sections: Vec<HomeSection>) -> bool {
+    sections.len() < HOME_SECTIONS_MAX
+}
+
+/// How many items a section of `size` asks for.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_size_count(size: HomeSize) -> u32 {
+    size.count()
+}
+
 /// The kinds a Home doesn't show that need no choice, in the order a new Home shows them.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_sections_hidden(shown: Vec<HomeSection>) -> Vec<HomeKind> {
@@ -995,6 +1016,11 @@ impl LibrarySection {
         use LibrarySection::*;
         [Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio]
     };
+
+    /// Its stored name, which `librarySection:<name>` and `librarySectionPlace` take.
+    pub fn name(self) -> &'static str {
+        <LibrarySection as Choice>::name(self)
+    }
 }
 
 /// A profile's Library list: the one it keeps, [`LibrarySection::LISTED`] while it keeps none.
@@ -1010,8 +1036,9 @@ pub fn library_sections_shown(offered: Vec<LibrarySection>, chosen: Option<Vec<L
 }
 
 /// The sections the page lists and the profile `offered` that its list leaves out, in their usual order.
-pub(crate) fn library_sections_hidden(offered: &[LibrarySection], chosen: Option<&[LibrarySection]>) -> Vec<LibrarySection> {
-    let list = library_list(chosen);
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sections_hidden(offered: Vec<LibrarySection>, chosen: Option<Vec<LibrarySection>>) -> Vec<LibrarySection> {
+    let list = library_list(chosen.as_deref());
     LibrarySection::LISTED.into_iter().filter(|s| offered.contains(s) && !list.contains(s)).collect()
 }
 

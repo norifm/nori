@@ -125,7 +125,9 @@
     <string name="settings_section_player">Reproductor</string>
     <string name="settings_format_line">Mostrar el formato de audio</string>
     <string name="settings_hint_format_line">Códec, tasa de bits, frecuencia de muestreo, FLAC, bajo el título</string>
-    <string name="settings_home_rows">Filas de inicio</string>
+    <string name="settings_home_sections">Secciones de inicio</string>
+    <string name="settings_library_sections">Secciones de la biblioteca</string>
+    <string name="settings_player_controls">Controles del reproductor</string>
     <string name="settings_columns">Detalles de la canción</string>
     <string name="settings_use_default_columns">Usar los detalles predeterminados</string>
     <string name="settings_song_column_title">Título</string>

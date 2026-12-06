@@ -234,11 +234,14 @@ pub enum Req {
     /// What the downloads are doing, for the line along the bottom.
     Work,
     Facts,
+    /// What Home can add: kinds, playlists, genres and decades.
+    HomeAdditions,
     /// The playlists these songs may go into (the core's `playlist_choices`).
     PlaylistChoices(Vec<Song>),
 }
 
 pub enum Data {
+    HomeAdditions(Box<nori_core::home::HomeAdditions>),
     /// Home's shelves in the order they show; None for one not read yet.
     HomeShelves(Vec<Option<crate::app::Shelf>>),
     /// For you's tiles.
@@ -385,7 +388,7 @@ impl Session {
             Req::Genres => Some(PageAsk::Genres),
             Req::Genre(name) => Some(PageAsk::Genre(name)),
             Req::Decade(start) => Some(PageAsk::Decade(start)),
-            Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::Work | Req::Facts | Req::PlaylistChoices(_) => None,
+            Req::Row { .. } | Req::Home | Req::Browse | Req::DownloadsSize | Req::Work | Req::Facts | Req::HomeAdditions | Req::PlaylistChoices(_) => None,
         };
         if let Some(ask) = ask {
             let (client, prefs) = (self.client.clone(), self.core.session.settings.current().unwrap_or_default());
@@ -430,6 +433,11 @@ impl Session {
                         Err(e) => return send(Err(unreachable(&e))),
                     };
                     let shown = home.places.iter().map(|p| match *p {
+                        // For you has no shelf of its own: its place in the order, its picks the mixes.
+                        HomePlace::Row { at } if sections.get(at as usize).is_some_and(|s| s.kind == nori_core::settings::HomeKind::ForYou) => {
+                            let section = sections[at as usize].clone();
+                            Some(crate::app::Shelf { title: crate::text::for_you().to_string(), items: Vec::new(), section: Some(section) })
+                        }
                         HomePlace::Row { at } => sections.get(at as usize).zip(home.rows.get(at as usize).cloned().flatten()).map(|(section, items)| {
                             let (name, items) = match items {
                                 ShelfItems::Albums { v } => (None, v.into_iter().map(Item::Album).collect()),
@@ -467,6 +475,10 @@ impl Session {
                 nori_host::spawn("nori-read", move || send(core.downloads(true).map(|v| Data::DownloadsSize(v.iter().map(|s| s.size as i64).sum())).map_err(|e| e.to_string())));
             }
             Req::Work => send(Ok(Data::Work(self.host.progress().map(Box::new)))),
+            Req::HomeAdditions => {
+                let client = self.client.clone();
+                nori_host::spawn("nori-read", move || send(client.home_additions().map(|a| Data::HomeAdditions(Box::new(a))).map_err(|e| unreachable(&e))));
+            }
             Req::Facts => {
                 let (core, client, store, db, offline) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.offline);
                 let covers_bytes = self.covers.as_ref().and_then(|l| l.disk().map(|d| d.bytes())).unwrap_or(0);
@@ -631,6 +643,13 @@ fn unreachable(e: &NetError) -> String {
     }
 }
 
+/// What the Home sections that are a playlist are called.
+fn home_names(client: &nori_core::client::Client) -> Vec<(nori_core::settings::HomeKind, String)> {
+    let sections = client.home_sections();
+    let names = client.home_section_names(sections.clone()).unwrap_or_default();
+    sections.into_iter().zip(names).filter_map(|(s, name)| name.map(|n| (s.kind, n))).collect()
+}
+
 /// Library, storage and device facts for the settings page.
 fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Option<&nori_engine::Store>, db: &PathBuf, cover_bytes: u64, offline: bool) -> Facts {
     let index = core.index_size().unwrap_or_default();
@@ -660,5 +679,6 @@ fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Opti
         identities: if offline { Vec::new() } else { block_on(client.identities()).unwrap_or_default() },
         // The view's own, kept as the facts come (`SettingsView::set_facts`).
         folded: Vec::new(),
+        home_names: home_names(client),
     }
 }

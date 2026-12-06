@@ -1,6 +1,7 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
@@ -106,6 +107,47 @@ object Radius {
     val sheet = 26.dp
     val pill = 100.dp
 }
+
+/**
+ * What the Look settings `density` and `gridSize` size, in this client's own units: row heights and the gaps
+ * between cards, and the narrowest card a grid lays out. Set once at the root of the app ([LocalSizing]).
+ */
+class Sizing(private val density: dev.nori.music.ffi.settings.Density, private val grid: dev.nori.music.ffi.settings.GridSize) {
+    private val compact get() = density == dev.nori.music.ffi.settings.Density.COMPACT
+
+    /** A row [base] tall at the usual density. */
+    fun row(base: Dp): Dp = if (compact) base - 8.dp else base
+
+    /** The padding above or below a row's words, [base] at the usual density. */
+    fun pad(base: Dp): Dp = if (compact) (base - 3.dp).coerceAtLeast(2.dp) else base
+
+    /** The gap between cards. */
+    val gap: Dp get() = if (compact) 8.dp else 12.dp
+
+    /** The room above a section's title. */
+    val section: Dp get() = if (compact) 18.dp else Space.section
+
+    /** The columns a phone's grid has: counted, as an adaptive grid gave a wide phone a third column. */
+    private val across: Int get() = when (grid) {
+        dev.nori.music.ffi.settings.GridSize.SMALL -> 3
+        dev.nori.music.ffi.settings.GridSize.MEDIUM -> 2
+        dev.nori.music.ffi.settings.GridSize.LARGE -> 1
+    }
+
+    /** The narrowest card a grid lays out on a wide window, which has as many columns as fit. */
+    private val narrowest: Dp get() = when (grid) {
+        dev.nori.music.ffi.settings.GridSize.SMALL -> 130.dp
+        dev.nori.music.ffi.settings.GridSize.MEDIUM -> 170.dp
+        dev.nori.music.ffi.settings.GridSize.LARGE -> 230.dp
+    }
+
+    fun columns(wide: Boolean): GridCells = if (wide) GridCells.Adaptive(narrowest) else GridCells.Fixed(across)
+
+    /** How many cards a row of placeholders holds where a grid is coming: [columns] counted in [width]. */
+    fun sketchColumns(wide: Boolean, width: Dp): Int = if (wide) ((width + gap) / (narrowest + gap)).toInt().coerceAtLeast(1) else across
+}
+
+val LocalSizing = staticCompositionLocalOf { Sizing(dev.nori.music.ffi.settings.Density.COMFORTABLE, dev.nori.music.ffi.settings.GridSize.MEDIUM) }
 
 object Space {
     /** The side margin every screen shares. Text, rows and section titles all start here. */
@@ -477,13 +519,15 @@ fun Hairline(startIndent: Dp = Space.gutter, endIndent: Dp = GROUP_INSET) {
 fun SectionHeader(
     title: String, modifier: Modifier = Modifier, onMore: (() -> Unit)? = null,
     action: @Composable (RowScope.() -> Unit)? = null,
+    /** A long press, for a menu of the section. */
+    onLongClick: (() -> Unit)? = null,
     /** Closer to the rows it heads: a disc's name inside one list. */
     compact: Boolean = false,
 ) {
     Row(
         modifier.fillMaxWidth()
-            .then(if (onMore != null) Modifier.clickable(onClick = onMore) else Modifier)
-            .padding(start = Space.gutter, end = if (action != null) Space.tight else Space.gutter, top = if (compact) 12.dp else Space.section, bottom = if (compact) 2.dp else 12.dp),
+            .then(if (onMore != null || onLongClick != null) Modifier.combinedClickable(onClick = { onMore?.invoke() }, onLongClick = onLongClick) else Modifier)
+            .padding(start = Space.gutter, end = if (action != null) Space.tight else Space.gutter, top = if (compact) 12.dp else LocalSizing.current.section, bottom = if (compact) 2.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -561,7 +605,7 @@ fun GroupRow(
     val scheme = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = minHeight)
+            Modifier.fillMaxWidth().heightIn(min = LocalSizing.current.row(minHeight))
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(horizontal = GROUP_INSET, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

@@ -513,6 +513,7 @@ fun SongRow(
     table: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val sizing = LocalSizing.current
     val swipe = if (swipeRight != null || swipeLeft != null) remember { SwipeState() } else null
     val place = remember { RowPlace() }
     val head = LocalPinnedHead.current
@@ -530,8 +531,8 @@ fun SongRow(
             Modifier.fillMaxWidth()
                 .then(if (swipe != null) Modifier.swipeable(swipe, swipeRight, swipeLeft, if (selected) scheme.secondaryContainer else scheme.background, shown = { place.inSight(head) }) else Modifier)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .then(if (inTable) Modifier.heightIn(min = 46.dp) else Modifier)
-                .padding(start = Space.gutter, end = MENU_INSET, top = if (inTable) 5.dp else 9.dp, bottom = if (inTable) 5.dp else 9.dp),
+                .then(if (inTable) Modifier.heightIn(min = sizing.row(46.dp)) else Modifier)
+                .padding(start = Space.gutter, end = MENU_INSET, top = sizing.pad(if (inTable) 5.dp else 9.dp), bottom = sizing.pad(if (inTable) 5.dp else 9.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (inTable) {
@@ -1012,7 +1013,7 @@ fun AlbumCard(album: Album, coverUrl: String?, size: Dp, onClick: () -> Unit, mo
 }
 
 @Composable
-fun SectionTitle(text: String, modifier: Modifier = Modifier, onMore: (() -> Unit)? = null, compact: Boolean = false) = SectionHeader(text, modifier, onMore, compact = compact)
+fun SectionTitle(text: String, modifier: Modifier = Modifier, onMore: (() -> Unit)? = null, compact: Boolean = false, onLongClick: (() -> Unit)? = null) = SectionHeader(text, modifier, onMore, compact = compact, onLongClick = onLongClick)
 
 /**
  * Content that was not on the page at first (the songs under a hero hint) fades in once, as one block, where

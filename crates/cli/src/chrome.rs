@@ -61,6 +61,18 @@ pub fn tab_name(v: View) -> &'static str {
     })
 }
 
+/// The top page `v` belongs to, kept for a start on the last page; none for the login.
+pub fn top_page(v: View) -> Option<nori_core::settings::TopPage> {
+    use nori_core::settings::TopPage;
+    match v {
+        View::Login => None,
+        View::Home => Some(TopPage::Home),
+        View::Settings | View::Equalizer | View::Support => Some(TopPage::Settings),
+        View::Search => Some(TopPage::Search),
+        _ => Some(TopPage::Library),
+    }
+}
+
 /// The two lines of the song playing, their pieces by how wide they are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Now {

@@ -706,7 +706,7 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         HomeLine::Offer => offer_line(h.offer.shown(), w, t),
         HomeLine::Shelf(at) => {
             let (title, _) = h.shelf(at).unwrap_or_default();
-            let more = if h.count(at) > crate::app::HOME_ENTRIES { crate::text::show_all() } else { "" };
+            let more = if h.count(at) > h.shown(at) { crate::text::show_all() } else { "" };
             spread(vec![Span::styled(title, bold().fg(t.ink))], Span::styled(format!("{more} "), t.dim()), w)
         }
         HomeLine::Entry(at, n) => {
@@ -1768,14 +1768,14 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
         return Line::from(Span::styled(fit(&format!("    {detail}"), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC)));
     }
     let value = match row {
-        settings_view::Row::Toggle { on, .. } | settings_view::Row::Ranked { on, .. } | settings_view::Row::HomeSection { on, .. } => crate::text::on_off(*on).to_string(),
+        settings_view::Row::Toggle { on, .. } | settings_view::Row::Ranked { on, .. } | settings_view::Row::Placed { on, .. } => crate::text::on_off(*on).to_string(),
         _ => settings_view::row_value(row),
     };
     let mut left = vec![Span::styled(format!("    {title}"), text_style)];
     if !detail.is_empty() {
         left.push(Span::styled(format!("  {detail}"), t.dim()));
     }
-    let switched = matches!(row, settings_view::Row::Toggle { on: true, .. } | settings_view::Row::Ranked { on: true, .. } | settings_view::Row::HomeSection { on: true, .. } | settings_view::Row::Plugin { on: true, .. });
+    let switched = matches!(row, settings_view::Row::Toggle { on: true, .. } | settings_view::Row::Ranked { on: true, .. } | settings_view::Row::Placed { on: true, .. } | settings_view::Row::Plugin { on: true, .. });
     let value_style = if !live { t.dim() } else if switched { Style::default().fg(t.on) } else { Style::default().fg(t.ink) };
     spread(left, Span::styled(value + " ", value_style), w)
 }
@@ -2107,7 +2107,7 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
     let w = area.width;
     let row = |y: u16| Rect { y, height: 1, ..area };
     // The title with the seal at the right end.
-    let sealed = app.rules.stars;
+    let sealed = app.rules.stars && app.effective.player_controls.contains(&nori_core::settings::PlayerControl::Favorite);
     text(f, Rect { width: w.saturating_sub(if sealed { 4 } else { 0 }), ..row(y) }, &song.title, bold().fg(t.ink));
     if sealed {
         let liked = app.starred(Starrable::Song, &song.key(), song.starred);
@@ -2120,7 +2120,7 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
     let by = [song.artist.as_str(), crate::text::album(&song.album, song.album_id.as_deref())].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     text(f, row(y), &by, Style::default().fg(t.ink));
     y += 1;
-    if let Some(q) = crate::text::quality(&song) {
+    if let Some(q) = crate::text::quality(&song).filter(|_| app.effective.format_line) {
         text(f, row(y), &q, t.dim());
         y += 1;
     }
@@ -2165,8 +2165,8 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
 /// play; on the right, the way back.
 fn panel_tabs(f: &mut Frame, app: &mut App, t: &Theme, r: Rect) {
     let mut x = r.x;
-    for (which, name) in PANELS.iter().filter(|(p, _)| *p != Panel::Devices || app.devices.shown()) {
-        let name = tr(name);
+    for which in &app.panels() {
+        let name = which.name();
         let w = name.width() as u16;
         if x + w > r.x + r.width {
             break;

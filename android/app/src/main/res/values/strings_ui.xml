@@ -114,6 +114,17 @@
     <string name="for_you">For you</string>
     <string name="hold_a_row_to_move_it">Hold a row to move it</string>
     <string name="not_shown">Not shown</string>
+    <string name="home_add_section">Add section</string>
+    <string name="home_section_layout">Layout</string>
+    <string name="home_section_size">Size</string>
+    <string name="home_section_hide">Hide</string>
+    <string name="home_section_remove">Remove section</string>
+    <string name="home_section_decade">Decade</string>
+    <string name="home_layout_shelf">Shelf</string>
+    <string name="home_layout_grid">Grid</string>
+    <string name="home_layout_rows">Rows</string>
+    <string name="player_control_noise">Noise control</string>
+    <string name="home_section_full">Home has no room for more sections</string>
     <string name="search_hint">Songs, albums, artists</string>
     <string name="recent_searches">Recent searches</string>
     <string name="albums">Albums</string>

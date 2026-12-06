@@ -149,7 +149,9 @@
     <string name="settings_section_player">Player</string>
     <string name="settings_format_line">Show audio format</string>
     <string name="settings_hint_format_line">Codec, bit rate, sample rate, FLAC, under the title</string>
-    <string name="settings_home_rows">Home rows</string>
+    <string name="settings_home_sections">Home sections</string>
+    <string name="settings_library_sections">Library sections</string>
+    <string name="settings_player_controls">Player controls</string>
     <string name="settings_columns">Song details</string>
     <string name="settings_use_default_columns">Use the default details</string>
     <string name="settings_song_column_title">Title</string>

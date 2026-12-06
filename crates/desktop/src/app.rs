@@ -213,12 +213,43 @@ enum BackTo {
 fn back_from(view: View, plugin_page: bool, place_from: View) -> BackTo {
     match view {
         View::Settings if plugin_page => BackTo::PluginPage,
-        View::Equalizer | View::Support | View::Licences | View::HomeRows | View::Columns => BackTo::View(View::Settings),
+        View::Equalizer | View::Support | View::Licences | View::HomeRows | View::Columns | View::LibrarySections | View::PlayerControls => BackTo::View(View::Settings),
+        View::HomeSection => BackTo::View(View::HomeRows),
         View::Downloads | View::History => BackTo::View(place_from),
         View::Stats => BackTo::View(View::History),
         View::Genres | View::Decades => BackTo::View(View::Search),
         View::Page => BackTo::Trail,
         _ => BackTo::View(View::Home),
+    }
+}
+
+/// The player's controls as app.slint draws them.
+fn control_kinds(controls: &[nori_core::settings::PlayerControl]) -> ModelRc<crate::PlayerControlKind> {
+    use nori_core::settings::PlayerControl;
+    ModelRc::new(VecModel::from(
+        controls
+            .iter()
+            .map(|c| match c {
+                PlayerControl::Noise => crate::PlayerControlKind::Noise,
+                PlayerControl::Favorite => crate::PlayerControlKind::Favorite,
+                PlayerControl::More => crate::PlayerControlKind::More,
+                PlayerControl::Lyrics => crate::PlayerControlKind::Lyrics,
+                PlayerControl::Queue => crate::PlayerControlKind::Queue,
+                PlayerControl::Output => crate::PlayerControlKind::Output,
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// The top page `view` is on, kept for a start on the last page; none for the sign-in and the pages opened from others.
+fn top_page(view: View) -> Option<nori_core::settings::TopPage> {
+    use nori_core::settings::TopPage;
+    match view {
+        View::Home | View::Shelf | View::ForYou => Some(TopPage::Home),
+        View::Albums | View::Artists | View::Playlists | View::Songs | View::Favorites | View::Genres | View::Decades | View::History | View::Downloads | View::Stats => Some(TopPage::Library),
+        View::Search => Some(TopPage::Search),
+        View::Settings | View::Equalizer | View::Support | View::Licences | View::HomeRows | View::Columns | View::HomeSection | View::LibrarySections | View::PlayerControls => Some(TopPage::Settings),
+        View::Page | View::Login => None,
     }
 }
 
@@ -767,6 +798,11 @@ pub struct App {
     picking: Vec<Song>,
     /// The profile whose Move to group dialog is open.
     placing: Option<String>,
+    /// The Home section whose page is open (its place among those shown), and the one whose menu is open.
+    home_section: usize,
+    home_menu: Option<nori_core::settings::HomeKind>,
+    /// What Home can add and the step the dialog asking is on, while it is open.
+    home_offer: Option<crate::home_add::Offer>,
     /// Two profiles in no group dropped on each other, waiting for their new group's name: the one dropped
     /// on, then the one dropped.
     grouping: Option<(String, String)>,
@@ -877,10 +913,22 @@ fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) ->
 
 /// The top pill's window; its tabs and search field forward to the main window.
 /// The top pill's library tabs: the sections `rules` has.
-fn library_tabs(rules: &nori_core::browse::ProfileRules) -> LibraryTabs {
+fn library_tabs(rules: &nori_core::browse::ProfileRules, chosen: Option<Vec<nori_core::settings::LibrarySection>>) -> LibraryTabs {
     use nori_core::settings::LibrarySection::*;
     let has = |s| rules.sections.contains(&s);
-    LibraryTabs { albums: has(Albums), artists: has(Artists), songs: has(Songs), playlists: has(Playlists), favorites: has(Favourites), downloads: has(Downloads), history: has(History) }
+    // The sections the profile shows, in its order; genres and decades are browsed from Search.
+    let order: Vec<View> = nori_core::settings::library_sections_shown(rules.sections.clone(), chosen)
+        .into_iter()
+        .filter_map(|s| match s {
+            Albums => Some(View::Albums),
+            Artists => Some(View::Artists),
+            Songs => Some(View::Songs),
+            Playlists => Some(View::Playlists),
+            Favourites => Some(View::Favorites),
+            _ => None,
+        })
+        .collect();
+    LibraryTabs { order: ModelRc::new(VecModel::from(order)), downloads: has(Downloads), history: has(History) }
 }
 
 fn top(ui: &AppWindow) -> Option<TopBar> {
@@ -959,7 +1007,7 @@ fn filter_chips(f: &LibraryFilter) -> ModelRc<FilterChip> {
 
 /// The library's Home shelves of `sections`, empty until read.
 fn home_shelves(sections: &[nori_core::settings::HomeSection]) -> Vec<Shelf> {
-    sections.iter().map(|s| Shelf { title: words::home_section(&s.kind, None).into(), cards: ModelRc::default(), loaded: false, shape: shelf_shape(s.layout) }).collect()
+    sections.iter().map(|s| Shelf { title: words::home_section(&s.kind, None).into(), cards: ModelRc::default(), loaded: false, shape: shelf_shape(s.layout), for_you: s.kind == nori_core::settings::HomeKind::ForYou }).collect()
 }
 
 /// Home's shelves as shown: each shelf, its songs (a song card plays the shelf's songs from it), and
@@ -971,7 +1019,7 @@ struct HomeShown {
 }
 
 /// Home's shelves in the order woven (`HomeShelves::places`) from `parts`, whose sections are `sections`: a
-/// section's shelf ("For you" is drawn apart, above them), or a source's own Home shelf as it lists it, its
+/// section's shelf ("For you" is its place, which draws the picks), or a source's own Home shelf as it lists it, its
 /// songs first, then its albums, playlists and artists. An empty shelf of a source's own is left out.
 /// `shown(at)` is the shelf shown at `at` now, whose cards stay in place.
 fn home_shown(parts: &HomeParts, sections: &[nori_core::settings::HomeSection], shown: impl Fn(usize) -> Option<Shelf>) -> HomeShown {
@@ -981,9 +1029,6 @@ fn home_shown(parts: &HomeParts, sections: &[nori_core::settings::HomeSection], 
         match *place {
             HomePlace::Row { at } => {
                 let (Some((shelf, songs)), Some(section)) = (row_shelves.get(at as usize), sections.get(at as usize)) else { continue };
-                if section.kind == nori_core::settings::HomeKind::ForYou {
-                    continue;
-                }
                 out.shelves.push(shelf.clone());
                 out.songs.push(songs.clone());
                 out.sections.push(Some(section.clone()));
@@ -994,7 +1039,7 @@ fn home_shown(parts: &HomeParts, sections: &[nori_core::settings::HomeSection], 
                 for (title, songs, fresh) in feed_sections(vec![f.clone()]) {
                     let shape = if songs.is_empty() { ShelfShape::Cards } else { ShelfShape::Songs };
                     let old = shown(out.shelves.len()).filter(|o| o.title == title.as_str());
-                    out.shelves.push(Shelf { title: title.into(), cards: cards(moved(old.as_ref(), fresh).into_iter()), loaded: true, shape });
+                    out.shelves.push(Shelf { title: title.into(), cards: cards(moved(old.as_ref(), fresh).into_iter()), loaded: true, shape, for_you: false });
                     out.songs.push(songs);
                     out.sections.push(None);
                 }
@@ -1229,6 +1274,9 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             search: Timer::default(),
             picking: Vec::new(),
             placing: None,
+            home_section: 0,
+            home_menu: None,
+            home_offer: None,
             grouping: None,
             emptying: None,
             removing: Vec::new(),
@@ -1862,6 +1910,25 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         (None, None) => a.setting(&name, &text),
     });
     on!(ui.on_row_placed, h, |a, kind, id, by| a.row_placed(kind, &id, by));
+    on!(ui.on_home_menu, h, |a, at| a.home_menu_open(at.max(0) as usize));
+    on!(ui.on_home_menu_move, h, |a, up| a.home_menu_edit(|kind, sections| {
+        let at = sections.iter().position(|s| s.kind == kind)?;
+        let over = sections.get(if up { at.checked_sub(1)? } else { at + 1 })?.kind.clone();
+        Some(nori_core::settings::HomeEdit::Place { kind, over })
+    }));
+    on!(ui.on_home_menu_layout_picked, h, |a, i| a.home_menu_edit(|kind, _| Some(nori_core::settings::HomeEdit::Layout { layout: nori_core::settings::home_layouts(kind.clone()).get(i.max(0) as usize).copied()?, kind })));
+    on!(ui.on_home_menu_size_picked, h, |a, i| a.home_menu_edit(|kind, _| Some(nori_core::settings::HomeEdit::Size { size: nori_core::settings::HomeSize::ALL.get(i.max(0) as usize).copied()?, kind })));
+    on!(ui.on_home_menu_hide, h, |a| {
+        a.home_menu_edit(|kind, _| Some(nori_core::settings::HomeEdit::Remove { kind }));
+        a.ui().set_home_menu_open(false);
+    });
+    on!(ui.on_add_section_picked, h, |a, i| a.home_offer_picked(i.max(0) as usize));
+    on!(ui.on_add_section_went_back, h, |a| {
+        if let Some(offer) = &mut a.home_offer {
+            offer.step = crate::home_add::Step::Kinds;
+        }
+        a.home_offer_shown();
+    });
     on!(ui.on_eq_set, h, |a, name, value| {
         a.setting(&name, &value);
     });
@@ -1919,6 +1986,24 @@ impl App {
     }
 
     fn setting_chosen(&mut self, name: &str, i: usize) {
+        use nori_core::settings::{home_layouts, HomeEdit, HomeSize};
+        match crate::settings::HomeChoice::of(name) {
+            Some(crate::settings::HomeChoice::Layout(at)) => {
+                let Some(kind) = self.home_kind_at(at) else { return };
+                if let Some(layout) = home_layouts(kind.clone()).get(i).copied() {
+                    self.home_edit(HomeEdit::Layout { kind, layout });
+                }
+                return;
+            }
+            Some(crate::settings::HomeChoice::Size(at)) => {
+                let Some(kind) = self.home_kind_at(at) else { return };
+                if let Some(size) = HomeSize::ALL.get(i).copied() {
+                    self.home_edit(HomeEdit::Size { kind, size });
+                }
+                return;
+            }
+            _ => {}
+        }
         if name == crate::settings::APPEARANCE {
             self.setting("theme", crate::settings::appearance_theme(i));
             return;
@@ -2022,7 +2107,11 @@ impl App {
                 // Albums and artists carry seals where songs do, as on Android.
                 ui.set_page_can_star(s.rules().stars);
                 ui.set_favorites_offered(s.rules().stars);
-                ui.set_library_tabs(library_tabs(&s.rules()));
+                let chosen = self.root.app.settings.current().and_then(|p| p.servers.into_iter().find(|sv| sv.id == id).and_then(|sv| sv.library_sections));
+                ui.set_library_tabs(library_tabs(&s.rules(), chosen));
+                let prefs = self.root.app.settings.current().unwrap_or_default();
+                self.controls_shown(&prefs);
+                self.look_sized(&prefs);
                 ui.set_can_shuffle(s.rules().account);
                 self.albums_filter = LibraryFilter::default();
                 self.albums_facets = None;
@@ -2033,6 +2122,7 @@ impl App {
                 ui.set_meta_filter_open(false);
                 // The last profile's pages are not this one's: Back and Forward start again.
                 self.trail = PageTrail { tab: View::Home, ..Default::default() };
+                let first = self.session.is_none();
                 self.session = Some(s);
                 self.update_plugins();
                 // The last profile's song leaves the screen; the new one's, if it has one, comes with follow.
@@ -2048,7 +2138,9 @@ impl App {
                 self.playback = Playback::Here;
                 self.follow();
                 self.pairing_shown();
-                self.go(View::Home);
+                // The app opens on the start page; a profile opened later starts on Home.
+                let opening = if first { self.opening_view() } else { View::Home };
+                self.go(opening);
                 match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(offer),
                     Some(SignInEvent::Code) => {
@@ -2196,6 +2288,17 @@ impl App {
         self.go_at(view, 0.0);
     }
 
+    /// The view the app opens on: the start page's, or the one left last. The Library is its first section.
+    fn opening_view(&self) -> View {
+        use nori_core::settings::TopPage;
+        match self.root.app.settings.opening_page() {
+            TopPage::Home => View::Home,
+            TopPage::Library => self.ui().get_library_tabs().order.row_data(0).unwrap_or(View::Albums),
+            TopPage::Search => View::Search,
+            TopPage::Settings => View::Settings,
+        }
+    }
+
     /// Shows tab `view` scrolled to `at`.
     fn go_at(&mut self, view: View, at: f32) {
         if view != self.ui().get_view() {
@@ -2228,6 +2331,9 @@ impl App {
             };
         }
         ui.set_view(view);
+        if let Some(page) = top_page(view) {
+            self.root.app.settings.keep_last_page(page);
+        }
         // The search page's field is the top pill's.
         if let Some(top) = &self.top {
             if view == View::Search { top.invoke_focus_search() } else { top.invoke_end_search() }
@@ -2311,11 +2417,21 @@ impl App {
             }
             View::HomeRows => {
                 ui.set_sub_title(crate::settings::tab_name(crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::HomeSections)).into());
+                self.on_session(|s| s.home_names());
                 self.settings_shown();
                 None
             }
-            View::Columns => {
-                ui.set_sub_title(crate::settings::tab_name(crate::settings::Tab::Page(nori_core::settings_pages::SettingsPage::Columns)).into());
+            View::Columns | View::LibrarySections | View::PlayerControls => {
+                let page = match view {
+                    View::Columns => nori_core::settings_pages::SettingsPage::Columns,
+                    View::LibrarySections => nori_core::settings_pages::SettingsPage::LibrarySections,
+                    _ => nori_core::settings_pages::SettingsPage::PlayerControls,
+                };
+                ui.set_sub_title(crate::settings::tab_name(crate::settings::Tab::Page(page)).into());
+                self.settings_shown();
+                None
+            }
+            View::HomeSection => {
                 self.settings_shown();
                 None
             }
@@ -4588,7 +4704,7 @@ impl App {
         ui.set_downloads(rules.downloads);
         ui.set_page_can_star(rules.stars);
         ui.set_favorites_offered(rules.stars);
-        ui.set_library_tabs(library_tabs(&rules));
+        ui.set_library_tabs(library_tabs(&rules, self.root.app.settings.current().and_then(|p| p.active_server().and_then(|sv| sv.library_sections.clone()))));
         ui.set_can_shuffle(rules.account);
         self.mirror();
         match offer {
@@ -5563,9 +5679,17 @@ impl App {
             Msg::Search(v) => self.show_search(v),
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
-                // The folders shut are the view's own.
-                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), ..*f };
+                // The folders shut are the view's own, and what the sections are called was read apart.
+                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), home_names: std::mem::take(&mut self.facts.home_names), ..*f };
                 self.settings_shown();
+            }
+            Msg::HomeNames(names) => {
+                self.facts.home_names = names;
+                self.settings_shown();
+            }
+            Msg::HomeAdditions(found) => {
+                self.home_offer = Some(crate::home_add::Offer::new(*found));
+                self.home_offer_shown();
             }
             Msg::Note { text, error } => self.say(&text, error),
             Msg::Indexed(text) => {
@@ -6037,6 +6161,7 @@ impl App {
             p.set_now_source(ui.get_now_source());
             p.set_now_credits(ui.get_now_credits());
             p.set_now_starred(ui.get_now_starred());
+            p.set_controls(ui.get_controls());
             p.set_noise_on(ui.get_noise_on());
             p.set_noise_mode(ui.get_noise_mode());
             p.set_noise_label(ui.get_noise_label());
@@ -6436,7 +6561,67 @@ impl App {
         if view == View::Columns {
             ui.set_sub_rows(crate::settings::columns(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
         }
+        if view == View::LibrarySections {
+            ui.set_sub_rows(crate::settings::library_sections(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
+        }
+        if view == View::PlayerControls {
+            ui.set_sub_rows(crate::settings::player_controls(&self.root.app.settings.model, &prefs, &self.facts, self.kinds(), &self.plugged, today));
+        }
+        if view == View::HomeSection {
+            ui.set_sub_title(self.home_section_title(&prefs).into());
+            ui.set_sub_rows(crate::settings::home_section_rows(&prefs, &self.facts, today, self.home_section));
+        }
+        self.library_tabs_shown(&prefs);
+        self.look_sized(&prefs);
+        self.controls_shown(&prefs);
         self.setup_look_shown(&prefs, today);
+    }
+
+    /// The title of the open Home section's page: what the section is called.
+    fn home_section_title(&self, prefs: &nori_core::settings::StoredPrefs) -> String {
+        let sections = nori_core::settings::home_sections_in(prefs, &prefs.active_server_id);
+        let Some(section) = sections.get(self.home_section) else { return String::new() };
+        let name = self.facts.home_names.iter().find(|(kind, _)| *kind == section.kind).map(|(_, name)| name.as_str());
+        words::home_section(&section.kind, name)
+    }
+
+    /// The top pill's library tabs: the sections the profile has and shows, in its order.
+    fn library_tabs_shown(&self, prefs: &nori_core::settings::StoredPrefs) {
+        if let Some(s) = &self.session {
+            let chosen = prefs.active_server().and_then(|sv| sv.library_sections.clone());
+            self.ui().set_library_tabs(library_tabs(&s.rules(), chosen));
+        }
+    }
+
+    /// The full player's controls the profile shows, in its order, and the song's format line.
+    fn controls_shown(&self, prefs: &nori_core::settings::StoredPrefs) {
+        let ui = self.ui();
+        ui.set_controls(control_kinds(&prefs.player_controls));
+        ui.set_now_format(self.format_line().into());
+        if let Some(p) = &self.player {
+            p.set_controls(ui.get_controls());
+        }
+    }
+
+    /// The song's format under its title in the full player, while the setting shows it.
+    fn format_line(&self) -> String {
+        let Some(song) = self.song.as_ref().filter(|_| self.root.app.settings.prefs(|p| p.format_line)) else { return String::new() };
+        nori_core::numbers::quality(&song.suffix, song.bit_depth, song.sampling_rate, song.bit_rate).unwrap_or_default()
+    }
+
+    /// The Look settings' sizes: the gap between cards, the narrowest card and the rows' height.
+    fn look_sized(&self, prefs: &nori_core::settings::StoredPrefs) {
+        use nori_core::settings::{Density, GridSize};
+        let ui = self.ui();
+        let frame = ui.global::<crate::Frame>();
+        let compact = prefs.density == Density::Compact;
+        frame.set_gap(if compact { 14.0 } else { 22.0 });
+        frame.set_trim(if compact { 8.0 } else { 0.0 });
+        frame.set_least(match prefs.grid_size {
+            GridSize::Small => 120.0,
+            GridSize::Medium => 150.0,
+            GridSize::Large => 200.0,
+        });
     }
 
     fn setting(&mut self, name: &str, value: &str) {
@@ -6494,6 +6679,91 @@ impl App {
         if let Some(edit) = edit {
             self.home_edit(edit);
         }
+    }
+
+    /// Home reads its sections again, as its shelves stand now.
+    fn home_changed(&mut self) {
+        if let Some(r) = self.home_req() {
+            self.load(r);
+        }
+    }
+
+    /// Opens the menu of the Home shelf at `at`, if it is a section's.
+    fn home_menu_open(&mut self, at: usize) {
+        let Some(Some(section)) = self.shelf_sections.get(at) else { return };
+        self.home_menu = Some(section.kind.clone());
+        self.home_menu_shown();
+        self.ui().set_home_menu_open(true);
+    }
+
+    /// The open Home section menu as the section stands now.
+    fn home_menu_shown(&self) {
+        use nori_core::settings::{home_layouts, home_size_count, HomeSize};
+        let (Some(kind), Some(s)) = (&self.home_menu, &self.session) else { return };
+        let sections = s.home_sections();
+        let Some(at) = sections.iter().position(|x| x.kind == *kind) else { return };
+        let section = &sections[at];
+        let shelf = self.shelf_sections.iter().position(|x| x.as_ref().is_some_and(|x| x.kind == *kind)).and_then(|i| self.shelves.row_data(i));
+        let ui = self.ui();
+        ui.set_home_menu_title(shelf.map_or_else(|| words::home_section(kind, None).into(), |shelf| shelf.title));
+        ui.set_home_menu_first(at == 0);
+        ui.set_home_menu_last(at + 1 == sections.len());
+        let layouts = home_layouts(kind.clone());
+        ui.set_home_menu_layouts(ModelRc::new(VecModel::from(layouts.iter().map(|l| SharedString::from(words::home_layout(*l))).collect::<Vec<_>>())));
+        ui.set_home_menu_layout(layouts.iter().position(|l| *l == section.layout).map_or(-1, |i| i as i32));
+        ui.set_home_menu_sizes(ModelRc::new(VecModel::from(HomeSize::ALL.iter().map(|s| SharedString::from(home_size_count(*s).to_string())).collect::<Vec<_>>())));
+        ui.set_home_menu_size(HomeSize::ALL.iter().position(|s| *s == section.size).map_or(-1, |i| i as i32));
+    }
+
+    /// The open Home section menu's choice: the section moved one place, given a layout or a size, or hidden.
+    fn home_menu_edit(&mut self, edit: impl FnOnce(nori_core::settings::HomeKind, &[nori_core::settings::HomeSection]) -> Option<nori_core::settings::HomeEdit>) {
+        let Some(kind) = self.home_menu.clone() else { return };
+        let Some(sections) = self.session.as_ref().map(|s| s.home_sections()) else { return };
+        if let Some(edit) = edit(kind, &sections) {
+            self.home_edit(edit);
+            self.home_changed();
+            self.home_menu_shown();
+        }
+    }
+
+    /// The dialog asking which section to add, on its step.
+    fn home_offer_shown(&self) {
+        use crate::home_add::Step;
+        let Some(offer) = &self.home_offer else { return };
+        let ui = self.ui();
+        ui.set_add_section_title(offer.step.title().into());
+        ui.set_add_section_back(offer.step != Step::Kinds);
+        ui.set_add_section_lines(ModelRc::new(VecModel::from(offer.lines().into_iter().map(|(title, _, more)| crate::SectionLine { title: title.into(), more }).collect::<Vec<_>>())));
+        ui.set_add_section_open(true);
+    }
+
+    /// Line `i` of the dialog asking which section to add: a list opened, or a section added and the dialog shut.
+    fn home_offer_picked(&mut self, i: usize) {
+        use crate::home_add::Pick;
+        let Some(offer) = &mut self.home_offer else { return };
+        let Some((_, pick, _)) = offer.lines().into_iter().nth(i) else { return };
+        match pick {
+            Pick::Open(step) => {
+                offer.step = step;
+                return self.home_offer_shown();
+            }
+            Pick::Add(kind) => self.home_edit(nori_core::settings::HomeEdit::Add { kind }),
+            Pick::Pin(at) => {
+                let Some(playlist) = offer.found.playlists.get(at).cloned() else { return };
+                self.on_session(|s| {
+                    let _ = s.core.pin_playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist), true);
+                });
+                self.settings_shown();
+            }
+        }
+        self.home_offer = None;
+        self.ui().set_add_section_open(false);
+    }
+
+    /// The kind of the Home section at `at` among those the open profile shows.
+    fn home_kind_at(&self, at: usize) -> Option<nori_core::settings::HomeKind> {
+        let p = self.root.app.settings.current()?;
+        nori_core::settings::home_sections_in(&p, &p.active_server_id).into_iter().nth(at).map(|s| s.kind)
     }
 
     /// The profile's Home after `edit`, kept; Home reads its sections again when shown.
@@ -6964,6 +7234,18 @@ impl App {
         if kind == crate::settings::SONG_COLUMN {
             return self.setting("columnMove", &format!("{id}:{by}"));
         }
+        if kind == crate::settings::PLAYER_CONTROL {
+            return self.setting("playerControlMove", &format!("{id}:{by}"));
+        }
+        if kind == crate::settings::LIBRARY_SECTION {
+            let shown = nori_core::settings::library_sections_shown(self.facts.rules.sections.clone(), p.active_server().and_then(|s| s.library_sections.clone()));
+            let Some(at) = shown.iter().position(|s| s.name() == id) else { return };
+            let over = (at as i32 + by).clamp(0, shown.len() as i32 - 1) as usize;
+            if over != at {
+                self.setting("librarySectionPlace", &format!("{}:{}", shown[at].name(), shown[over].name()));
+            }
+            return;
+        }
         let s = nori_core::settings_model::state(&p, nori_core::settings_model::Output::default(), &self.root.app.settings.model);
         let order: Vec<String> = s.lyrics_sources.into_iter().map(|x| x.id).collect();
         let Some(at) = order.iter().position(|x| x == id) else { return };
@@ -7120,7 +7402,19 @@ impl App {
             Some(Act::Licences) => self.go(View::Licences),
             Some(Act::HomeRows) => self.go(View::HomeRows),
             Some(Act::Columns) => self.go(View::Columns),
+            Some(Act::LibrarySections) => self.go(View::LibrarySections),
+            Some(Act::PlayerControls) => self.go(View::PlayerControls),
             Some(Act::ResetColumns) => self.setting("columnReset", ""),
+            Some(Act::AddHomeSection) => self.on_session(|s| s.home_additions()),
+            Some(Act::HomeSection(at)) => {
+                self.home_section = at;
+                self.go(View::HomeSection);
+            }
+            Some(Act::HomeRemove(at)) => {
+                let Some(kind) = self.home_kind_at(at) else { return };
+                self.home_edit(nori_core::settings::HomeEdit::Remove { kind });
+                self.back();
+            }
             Some(Act::Licence(at)) => {
                 let Some((name, owner, terms, text)) = crate::settings::licence(at) else { return };
                 let ui = self.ui();
@@ -7312,6 +7606,7 @@ impl App {
             self.offer_shown();
         }
         ui.set_now_starred(self.song.as_ref().is_some_and(|s| self.starred(s)));
+        ui.set_now_format(self.format_line().into());
         if !matches!(self.playback, Playback::Here) {
             ui.set_buffering(now.buffering);
             if let Some(v) = now.volume {
@@ -7975,10 +8270,25 @@ pub(crate) mod tests {
         crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs::default(), true, crate::look::Today { month: 10, day: 19, southern: false })
     }
 
+    /// Home's shelves with the picks (the "For you" section) first, as the profile's sections order them.
+    fn picks_first(rest: Vec<Shelf>) -> ModelRc<Shelf> {
+        ModelRc::new(VecModel::from(std::iter::once(Shelf { for_you: true, ..Default::default() }).chain(rest).collect::<Vec<_>>()))
+    }
+
+    /// The library tabs after Home, in this order, and whether Downloads and History are kept.
+    fn tabs_of(order: &[View], downloads: bool, history: bool) -> LibraryTabs {
+        LibraryTabs { order: ModelRc::new(VecModel::from(order.to_vec())), downloads, history }
+    }
+
+    fn all_tabs() -> LibraryTabs {
+        tabs_of(&[View::Albums, View::Artists, View::Songs, View::Playlists, View::Favorites], true, true)
+    }
+
     /// A window in the theme's colors, as the app paints it, its items' menus wired as the app's.
     pub(crate) fn window() -> AppWindow {
         let ui = AppWindow::new().unwrap();
         dressed().paint(&ui);
+        ui.set_controls(control_kinds(nori_core::settings::PlayerControl::every()));
         card_menus(&ui, &AppHandle(Weak::new()));
         wear_stage(&ui);
         // A page stands at once: Slint builds a page on its first draw or look, and a test reading it then would
@@ -8106,6 +8416,7 @@ pub(crate) mod tests {
                 ui.set_view(View::Home);
                 ui.set_picks_loaded(true);
                 ui.set_picks(ModelRc::new(VecModel::from(vec![crate::Pick { id: "m1".into(), title: "Mix".into(), ..Default::default() }])));
+                ui.set_shelves(picks_first(Vec::new()));
             }), |ui| ElementHandle::find_by_element_type_name(ui, "PickCard").collect(), (4, "m1")),
             ("the albums' grid", Box::new(move |ui| {
                 ui.set_view(View::Albums);
@@ -8906,7 +9217,7 @@ pub(crate) mod tests {
                 id: i.to_string().into(), art: "cover".into(), title: format!("Album {i}").into(), ..Default::default()
             }).collect::<Vec<_>>()));
             ui.set_albums(cards.clone());
-            ui.set_shelves(ModelRc::new(VecModel::from(vec![crate::Shelf { loaded: true, cards, title: "Recently played".into(), ..Default::default() }])));
+            ui.set_shelves(picks_first(vec![crate::Shelf { loaded: true, cards, title: "Recently played".into(), ..Default::default() }]));
             ui.set_picks(ModelRc::new(VecModel::from(vec![crate::Pick { title: "Favorites".into(), covers: ModelRc::new(VecModel::from(vec!["cover".into(); 4])), ..Default::default() }; 8])));
             ui.set_now_art("cover".into());
             ui.set_now_title("Playing track".into());
@@ -10298,6 +10609,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// The player shows the controls the profile chose, in its order, and the format line under the title.
+    #[test]
+    fn the_player_shows_the_controls_chosen_and_the_format() {
+        use i_slint_backend_testing::ElementHandle;
+        use nori_core::settings::PlayerControl::*;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let bar = crate::PlayerBar::new().unwrap();
+        bar.window().set_size(slint::PhysicalSize::new(1200, 64));
+        bar.set_room(1200.0);
+        bar.set_has_song(true);
+        bar.show().unwrap();
+        let drawn = |bar: &crate::PlayerBar, controls: &[nori_core::settings::PlayerControl], name: &str| {
+            bar.set_controls(control_kinds(controls));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            bar.window().take_snapshot().unwrap();
+            ElementHandle::find_by_element_type_name(bar, name).count()
+        };
+        assert_eq!((drawn(&bar, &[Favorite, Queue], "Seal"), drawn(&bar, &[Queue], "Seal"), drawn(&bar, &[], "Seal")), (1, 0, 0), "a control left out is not drawn");
+        // The buttons right of the seal: the queue's and the volume's, or only the volume's.
+        let after_the_seal = |bar: &crate::PlayerBar, controls: &[nori_core::settings::PlayerControl]| {
+            drawn(bar, controls, "Seal");
+            let seal = ElementHandle::find_by_element_type_name(bar, "Seal").next().unwrap().absolute_position().x;
+            ElementHandle::find_by_element_type_name(bar, "IconButton").filter(|e| e.absolute_position().x > seal).count()
+        };
+        assert_eq!((after_the_seal(&bar, &[Favorite, Queue]), after_the_seal(&bar, &[Queue, Favorite])), (2, 1), "in the order given");
+
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_has_song(true);
+        ui.set_full_player(true);
+        ui.set_now_title("Song".into());
+        ui.show().unwrap();
+        ui.set_now_format("FLAC 24/96.0".into());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        ui.window().take_snapshot().unwrap();
+        assert_eq!(ElementHandle::find_by_accessible_label(&ui, "FLAC 24/96.0").count(), 1, "the format stands under the title");
+    }
+
     #[test]
     fn the_pills_seal_matches_the_output_beside_it() {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
@@ -10310,6 +10663,7 @@ pub(crate) mod tests {
             bar.set_room(1200.0);
             bar.set_has_song(true);
             bar.set_devices_on(true);
+            bar.set_controls(control_kinds(&[nori_core::settings::PlayerControl::Output, nori_core::settings::PlayerControl::Favorite]));
             bar.show().unwrap();
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
@@ -10438,7 +10792,7 @@ pub(crate) mod tests {
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
         ))).unwrap();
-        let all = LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
+        let all = all_tabs();
         let mut off = Vec::new();
         // An 800 px window's pill on macOS, up to the widest pill; the current tab is named even while the
         // others are not.
@@ -10523,11 +10877,17 @@ pub(crate) mod tests {
         bar.show().unwrap();
         let tabs = |bar: &TopBar| i_slint_backend_testing::ElementHandle::find_by_element_type_name(bar, "TabButton").count();
         let server = nori_core::browse::profile_rules();
-        bar.set_tabs(library_tabs(&server));
+        bar.set_tabs(library_tabs(&server, None));
         assert_eq!(tabs(&bar), 6, "Home, Albums, Artists, Songs, Playlists and Favorites; genres are browsed from Search");
-        let provider = nori_core::browse::ProfileRules { sections: vec![Favourites, Playlists, History], ..server };
-        bar.set_tabs(library_tabs(&provider));
+        let provider = nori_core::browse::ProfileRules { sections: vec![Favourites, Playlists, History], ..server.clone() };
+        bar.set_tabs(library_tabs(&provider, None));
         assert_eq!(tabs(&bar), 3, "Home, Playlists and Favorites: no empty Albums, Artists or Songs");
+        // The profile's own order and what it left out.
+        let chosen = library_tabs(&server, Some(vec![Songs, Albums, Radio]));
+        assert_eq!(chosen.order.iter().collect::<Vec<_>>(), [View::Songs, View::Albums]);
+        bar.set_tabs(chosen);
+        let names: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_element_type_name(&bar, "TabButton").filter_map(|t| t.accessible_label()).collect();
+        assert_eq!(names, ["Home", "Songs", "Albums"], "the tabs follow the order");
     }
 
     #[test]
@@ -10971,6 +11331,38 @@ pub(crate) mod tests {
         assert_eq!(shown.shelves.len(), shown.songs.len());
     }
 
+    /// "For you" is a section like the others: it stands where the profile's sections put it, on Home as drawn.
+    #[test]
+    fn for_you_stands_where_its_section_does() {
+        use i_slint_backend_testing::ElementHandle;
+        use nori_core::settings::{HomeKind, HomeSection};
+        let sections = [HomeKind::Newest, HomeKind::ForYou, HomeKind::Recent].map(HomeSection::new);
+        let parts: HomeParts = (home_shelves(&sections).into_iter().map(|s| (s, Vec::new())).collect(), Vec::new(), (0..3).map(|at| HomePlace::Row { at }).collect());
+        let shown = home_shown(&parts, &sections, |_| None);
+        assert_eq!(shown.shelves.iter().map(|s| s.for_you).collect::<Vec<_>>(), [false, true, false], "the picks keep their place among the shelves");
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 1600));
+        ui.set_view(View::Home);
+        ui.set_picks_loaded(true);
+        ui.set_picks(ModelRc::new(VecModel::from(vec![crate::Pick { id: "m1".into(), ..Default::default() }])));
+        let section = || Shelf { title: "Newest".into(), loaded: true, cards: cards([Card { id: "a".into(), ..Default::default() }].into_iter()), ..Default::default() };
+        ui.show().unwrap();
+        let pick_below_the_card = |shelves: Vec<Shelf>| {
+            ui.set_shelves(ModelRc::new(VecModel::from(shelves)));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap();
+            let pick = ElementHandle::find_by_element_type_name(&ui, "PickCard").next().expect("the picks are drawn").absolute_position().y;
+            let card = ElementHandle::find_by_element_type_name(&ui, "CardView").next().expect("the section's card is drawn").absolute_position().y;
+            pick > card
+        };
+        assert!(pick_below_the_card(vec![section(), Shelf { for_you: true, ..Default::default() }]), "after the section above it");
+        assert!(!pick_below_the_card(vec![Shelf { for_you: true, ..Default::default() }, section()]), "first when it is the first section");
+    }
+
     /// A row shown whole asks for its next page once its end comes within a screen, and only while more
     /// may follow.
     #[test]
@@ -11020,7 +11412,8 @@ pub(crate) mod tests {
     ui.set_mixing_label(words::mixing().into());
             let shelf = cards((0..100).map(|i| Card { id: i.to_string().into(), art: i.to_string().into(), ..Default::default() }));
             ui.set_shelf_cards(shelf.clone());
-            ui.set_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Recently played".into(), loaded: true, cards: shelf, ..Default::default() }])));
+            let section = Shelf { title: "Recently played".into(), loaded: true, cards: shelf, ..Default::default() };
+            ui.set_shelves(if view == View::ForYou { picks_first(vec![section]) } else { ModelRc::new(VecModel::from(vec![section])) });
             if view == View::ForYou {
                 ui.set_picks(ModelRc::new(VecModel::from((0..100).map(|i| crate::Pick {
                     id: i.to_string().into(), covers: ModelRc::new(VecModel::from(vec![i.to_string().into()])), ..Default::default()
@@ -11460,6 +11853,7 @@ pub(crate) mod tests {
             loaded: count.is_some(),
             cards: cards((0..count.unwrap_or(0)).map(|i| Card { id: i.to_string().into(), title: format!("Item {i}").into(), sub: "Artist".into(), kind, ..Default::default() })),
             shape,
+            for_you: false,
         };
         let shelves = Rc::new(VecModel::from(vec![shelf]));
         ui.set_shelves(ModelRc::from(shelves.clone()));
@@ -11646,10 +12040,10 @@ pub(crate) mod tests {
             covers: ModelRc::new(VecModel::from((0..4).map(|j| format!("pick-{i}-{j}").into()).collect::<Vec<_>>())),
             ..Default::default()
         }).collect::<Vec<_>>())));
-        ui.set_shelves(ModelRc::new(VecModel::from((0..20).map(|i| Shelf {
+        ui.set_shelves(picks_first((0..20).map(|i| Shelf {
             loaded: true, cards: cards((0..20).map(|j| Card { art: format!("album-{i}-{j}").into(), ..Default::default() })),
             ..Default::default()
-        }).collect::<Vec<_>>())));
+        }).collect::<Vec<_>>()));
         ui.set_has_song(true);
         ui.set_now_art("playing-cover".into());
         // More queue covers than the cache holds: drawn all at once, they would evict Home's.
@@ -11860,6 +12254,7 @@ pub(crate) mod tests {
         ui.on_art(move |_, _, _| image.clone());
         let pick = crate::Pick { seed: Color::from_rgb_u8(255, 0, 0), page: Color::from_rgb_u8(0, 0, 255), covers: ModelRc::new(VecModel::from(vec!["cover".into(); 4])), ..Default::default() };
         ui.set_picks(ModelRc::new(VecModel::from(vec![pick; 2])));
+        ui.set_shelves(picks_first(Vec::new()));
         ui.show().unwrap();
         for (logical_width, scale) in [(1280, 1.0), (1261, 1.0), (1258, 1.0), (1280, 1.25), (1261, 1.5), (1280, 2.0)] {
             ui.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
@@ -11905,7 +12300,7 @@ pub(crate) mod tests {
         let pick = crate::Pick { title: "Mix".into(), covers: ModelRc::new(VecModel::from(vec!["0".into(), "1".into(), "2".into(), "3".into()])), ..Default::default() };
         ui.set_picks(ModelRc::new(VecModel::from(vec![pick; 6])));
         let card = crate::Card { art: "0".into(), ..Default::default() };
-        ui.set_shelves(ModelRc::new(VecModel::from((0..3).map(|_| crate::Shelf { loaded: true, cards: ModelRc::new(VecModel::from(vec![card.clone()])), ..Default::default() }).collect::<Vec<_>>())));
+        ui.set_shelves(picks_first((0..3).map(|_| crate::Shelf { loaded: true, cards: ModelRc::new(VecModel::from(vec![card.clone()])), ..Default::default() }).collect::<Vec<_>>()));
         ui.show().unwrap();
         i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
         slint::platform::update_timers_and_animations();
@@ -12560,7 +12955,7 @@ pub(crate) mod tests {
         let opened = Rc::new(RefCell::new(Vec::new()));
         let seen = opened.clone();
         ui.on_open_place(move |v| seen.borrow_mut().push(v));
-        ui.set_library_tabs(LibraryTabs { albums: true, songs: true, downloads: true, history: true, ..Default::default() });
+        ui.set_library_tabs(tabs_of(&[View::Albums, View::Songs], true, true));
         ui.show().unwrap();
         for view in [View::Albums, View::Songs, View::Favorites] {
             ui.set_view(view);
@@ -12570,7 +12965,7 @@ pub(crate) mod tests {
         }
         assert_eq!(opened.borrow().len(), 6);
         assert!(opened.borrow().chunks(2).all(|p| p == [View::Downloads, View::History]));
-        ui.set_library_tabs(LibraryTabs { albums: true, ..Default::default() });
+        ui.set_library_tabs(tabs_of(&[View::Albums], false, false));
         ui.set_view(View::Albums);
         settled(&ui);
         assert_eq!((middle(&ui, "Downloads"), middle(&ui, "History")), (None, None), "a profile that keeps neither");
@@ -12673,7 +13068,7 @@ pub(crate) mod tests {
     #[test]
     fn artist_header_clears_the_band_and_playlists_split_when_shared() {
         let ui = shown_window(1280.0, 820.0);
-        let all = LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true };
+        let all = all_tabs();
         ui.set_library_tabs(all);
         ui.set_now_title("Light Which Shakes Quietly".into());
         ui.set_now_artist("Yutaka Hirose".into());
@@ -12762,7 +13157,7 @@ pub(crate) mod tests {
         let card = |id: &str, kind: i32| Card { id: id.into(), title: format!("Title {id}").into(), sub: "2024".into(), kind, ..Default::default() };
         // The window's least width (AppWindow's min-width), then a wide one.
         let ui = shown_window(860.0, 820.0);
-        ui.set_library_tabs(LibraryTabs { albums: true, artists: true, songs: true, playlists: true, favorites: true, downloads: true, history: true });
+        ui.set_library_tabs(all_tabs());
         ui.set_can_shuffle(true);
         ui.set_album_sorts(strings(&["Recently added", "Name"]));
         ui.set_album_sort_ways(ModelRc::new(VecModel::from(vec![-1, 1])));

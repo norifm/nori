@@ -109,7 +109,8 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                 if (browse.genres.isNotEmpty()) {
                     item(key = "genres") { SectionTitle(say.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES), onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.GENRES) }) }
                     items(browse.genres.chunked(2), key = { "g-" + it.first().name }) { pair ->
-                        Row(Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = GRID_GAP), horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
+                        val gap = LocalSizing.current.gap
+                        Row(Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = gap), horizontalArrangement = Arrangement.spacedBy(gap)) {
                             pair.forEach { g -> GenreCard(g, vm.cover(g.coverArt, CoverSize.ROW), { nav.genre(g.name) }, Modifier.weight(1f)) }
                             if (pair.size == 1) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
                         }
@@ -189,10 +190,11 @@ private fun WholeKind(kind: dev.nori.music.ffi.library.SearchKind, r: dev.nori.m
     val nav = LocalNav.current
     val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val artists = kind == dev.nori.music.ffi.library.SearchKind.ARTISTS
+    val gap = LocalSizing.current.gap
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
         androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (artists) 3 else 2), Modifier.fadesUnderTitle(grid), grid,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = Space.gutter, end = Space.gutter, top = 12.dp, bottom = Space.gutter + LocalChromeInset.current),
-        horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP),
+        horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         when (kind) {
             dev.nori.music.ffi.library.SearchKind.ARTISTS -> items(r.artists.size, key = { r.artists[it].rowKey }) { i ->

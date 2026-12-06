@@ -109,6 +109,17 @@
     <string name="for_you">Para ti</string>
     <string name="hold_a_row_to_move_it">Mantén una fila para moverla</string>
     <string name="not_shown">No se muestra</string>
+    <string name="home_add_section">Añadir sección</string>
+    <string name="home_section_layout">Diseño</string>
+    <string name="home_section_size">Tamaño</string>
+    <string name="home_section_hide">Ocultar</string>
+    <string name="home_section_remove">Quitar sección</string>
+    <string name="home_section_decade">Década</string>
+    <string name="home_layout_shelf">Estante</string>
+    <string name="home_layout_grid">Cuadrícula</string>
+    <string name="home_layout_rows">Filas</string>
+    <string name="player_control_noise">Control de ruido</string>
+    <string name="home_section_full">Inicio no admite más secciones</string>
     <string name="search_hint">Canciones, álbumes, artistas</string>
     <string name="recent_searches">Búsquedas recientes</string>
     <string name="albums">Álbumes</string>

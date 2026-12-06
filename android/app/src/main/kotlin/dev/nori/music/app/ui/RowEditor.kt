@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -22,19 +23,34 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.SettingsViewModel
-import dev.nori.music.ffi.settings.HomeEdit
+import dev.nori.music.settings.server
 
-/** Which sections Home has, and in what order (Settings, Appearance). */
+/** Which sections the open profile's Library page has, and in what order (Settings, Appearance). */
 @Composable
-fun HomeRows(settings: SettingsViewModel) {
+fun LibrarySections(settings: SettingsViewModel) {
     val prefs by settings.prefs.collectAsStateWithLifecycle()
-    val shown = remember(prefs) { dev.nori.music.ffi.settings.homeSectionsIn(prefs, prefs.activeServerId).map { it.kind } }
-    // Which sections are left out, and where one switched on or off goes, are the core's (`home_edited`).
+    val offered = LocalRules.current.sections
+    val chosen = prefs.server?.librarySections
+    // Which are left out, and where one switched on goes, are the core's.
+    val shown = remember(offered, chosen) { dev.nori.music.ffi.settings.librarySectionsShown(offered, chosen) }
+    val hidden = remember(offered, chosen) { dev.nori.music.ffi.settings.librarySectionsHidden(offered, chosen) }
     RowEditor(
-        say.homeRowsTitle, shown, remember(shown) { dev.nori.music.ffi.settings.homeSectionsHidden(dev.nori.music.ffi.settings.homeSectionsIn(prefs, prefs.activeServerId)) },
-        key = { it.toString() }, label = { say.homeKind(it) },
-        onToggle = { kind, on -> settings.editHome(if (on) HomeEdit.Add(kind) else HomeEdit.Remove(kind)) },
-        onMove = { from, to -> settings.editHome(HomeEdit.Place(shown[from], shown[to])) },
+        say.librarySectionsTitle, shown, hidden,
+        key = { it.name }, label = say::librarySection,
+        onToggle = settings::showLibrarySection,
+        onMove = { from, to -> settings.placeLibrarySection(shown[from], shown[to]) },
+    )
+}
+
+/** Which of the full player's controls show, and in what order (Settings, Appearance). */
+@Composable
+fun PlayerControls(settings: SettingsViewModel) {
+    val prefs by settings.prefs.collectAsStateWithLifecycle()
+    RowEditor(
+        say.playerControlsTitle, prefs.playerControls, remember(prefs.playerControls) { dev.nori.music.ffi.settings.playerControlsHidden(prefs.playerControls) },
+        key = { it.name }, label = say::playerControl,
+        onToggle = settings::showPlayerControl,
+        onMove = settings::movePlayerControl,
     )
 }
 
@@ -59,9 +75,13 @@ fun Columns(settings: SettingsViewModel) {
  * the list itself scrolls and a plain drag could not mean both.
  */
 @Composable
-private fun <T> RowEditor(
+internal fun <T> RowEditor(
     title: String, shown: List<T>, hidden: List<T>, key: (T) -> String, label: (T) -> String,
     onToggle: (T, Boolean) -> Unit, onMove: (Int, Int) -> Unit, onReset: (() -> Unit)? = null,
+    /** A shown row's own page, opened by a tap. */
+    onOpen: ((Int) -> Unit)? = null,
+    /** Under the shown rows: adding one. */
+    footer: (@Composable () -> Unit)? = null,
 ) {
     // Tracked by which row is being held, never by its position: the position changes the instant the
     // list reorders, and a gesture keyed on that is cancelled mid-drag - which is why a row could only
@@ -86,6 +106,8 @@ private fun <T> RowEditor(
                         val dragged = held == row
                         GroupRow(
                             label(row),
+                            onClick = onOpen?.let { open -> { open(i) } },
+                            chevron = onOpen != null,
                             modifier = Modifier
                                 .zIndex(if (dragged) 1f else 0f)
                                 .graphicsLayer { if (dragged) { translationY = dragOffset; scaleX = 1.02f; scaleY = 1.02f } }
@@ -124,6 +146,7 @@ private fun <T> RowEditor(
                     }
                 }
             }
+            footer?.let { GroupCard(Modifier.padding(top = 12.dp)) { it() } }
             if (hidden.isNotEmpty()) {
                 GroupLabel(say.notShown)
                 GroupCard {
