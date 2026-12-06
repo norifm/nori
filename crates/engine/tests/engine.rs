@@ -4580,6 +4580,25 @@ fn next_while_waiting_for_the_network_waits_for_the_next_songs_server() {
     assert!(heard.len() >= b.len() && heard[heard.len() - b.len()..] == b[..], "b whole, last");
 }
 
+/// Play/pause pressed while a song waits for the network (shown as playing): it pauses, and stays paused
+/// once the network is back.
+#[test]
+fn toggle_while_waiting_for_the_network_pauses() {
+    let a = music(10.0, 74);
+    let extra = Extra::default();
+    extra.server.cut.lock().push(("a".into(), 44 + RATE as u64 * 4 * 4));
+    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(40, |r| r.engine.status().waiting), "{:?}", rig.events.lock());
+    rig.server.cut.lock().clear();
+    rig.engine.toggle();
+    assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused), "{:?}", rig.engine.status());
+    let heard = rig.heard.lock().len();
+    rig.run(5_000);
+    assert_eq!(rig.heard.lock().len(), heard, "nothing more heard: {:?}", rig.events.lock());
+    assert_eq!(rig.engine.status().state, State::Paused);
+}
+
 /// Next on the last song, stopped at for failing: there is no song after it, so nothing is asked for and
 /// playback stays stopped.
 #[test]

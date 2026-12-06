@@ -1844,6 +1844,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // A press ends a wait as if paused there: play tries the song now, a seek or a jump plays on.
         let pressed = matches!(c, Command::PlayAt(..) | Command::GoTo(..) | Command::Next | Command::Previous | Command::Seek(_) | Command::Play | Command::Pause(_) | Command::Toggle | Command::Release);
         if pressed && self.end_wait() {
+            // Waiting shows as playing: a toggle was the pause ending the wait made.
+            if matches!(c, Command::Toggle) {
+                return;
+            }
             let goes_on = matches!(c, Command::GoTo(..) | Command::Seek(_));
             self.obey(c, now);
             if goes_on {
