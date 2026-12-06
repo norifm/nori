@@ -272,7 +272,8 @@ Run `tools/check.sh` with each commit. It runs these:
    every dependent without linking it.
 2. The tests of the touched crates.
 3. `./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a`, when the change is in `android/`,
-   `crates/android/`, `crates/uniffi-bindgen/`, a Kotlin file or the Gradle build.
+   `crates/android/`, `crates/uniffi-bindgen/`, a Kotlin file, the Gradle build, or a Rust file with
+   uniffi exports, before or after the change, since the Kotlin bindings are made from those.
 
 Run `tools/check.sh land` once per batch: on master, after the finished branches are rebased onto it,
 before you push. It runs these:

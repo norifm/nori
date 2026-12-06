@@ -19,10 +19,19 @@ nextest() {
 android_files='^(android/|crates/uniffi-bindgen/|gradle)|\.kts?$'
 # Sets `changes`, one path per line, a moved file at both paths; exits when there are none.
 read_changes() {
-  local base
   base=$(git merge-base origin/master HEAD)
   changes=$(git diff --name-only --no-renames "$base" && git ls-files --others --exclude-standard)
   [ -n "$changes" ] || { echo "nothing differs from origin/master: nothing to check"; exit 0; }
+}
+# Whether the change touches Rust that Kotlin's bindings are made from: a file with uniffi exports, now or
+# before the change.
+ffi_changed() {
+  local path
+  while IFS= read -r path; do
+    [[ $path == crates/*.rs ]] || continue
+    { [ -f "$path" ] && grep -q uniffi "$path"; } || git show "$base:$path" 2>/dev/null | grep -q uniffi && return 0
+  done <<< "$changes"
+  return 1
 }
 tool_tests() {
   grep -qE '^tools/[^/]+\.py$' <<< "$changes" || return 0
@@ -54,7 +63,7 @@ case "${1:-}" in
     queue build cargo clippy -j4 --all-targets ${reached:---workspace} -- -D warnings
     # shellcheck disable=SC2086
     nextest --no-tests=pass ${touched:---workspace}
-    if grep -qE "$android_files|^crates/android/" <<< "$changes"; then
+    if grep -qE "$android_files|^crates/android/" <<< "$changes" || ffi_changed; then
       queue build ./gradlew :app:compileDebugKotlin -PrustTargets=arm64-v8a
     fi ;;
   land)
