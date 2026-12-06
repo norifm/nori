@@ -23,9 +23,7 @@ use nori_remote::clock::{self, ClockSync};
 use nori_remote::device::{admit, is_jam, Sender};
 pub use nori_remote::device::{Controls, Reach};
 use nori_remote::jam::{By, Jam};
-use nori_remote::lan;
-#[cfg(not(target_arch = "wasm32"))]
-use nori_remote::lan::Door;
+use nori_remote::lan::{self, Door};
 use nori_player::engine::Plan;
 use nori_player::transitions::engine_plan;
 use nori_player::transport::IDLE_RELEASE_MS;
@@ -41,17 +39,14 @@ use crate::{api, db, Param, Song};
 use nori_settings::settings_store::Settings;
 
 mod pairing;
-#[cfg(not(target_arch = "wasm32"))]
 pub use pairing::{pairing_name, pairing_valid, PairedDevice, PairedReach};
-#[cfg(not(target_arch = "wasm32"))]
 pub use nori_remote::lan::PairError;
 
 /// The frames, for clients that speak them (the terminal and desktop host).
 pub use nori_remote::wire;
 /// The invite's QR code, for clients that draw it themselves.
 pub use nori_remote::{is_guest_key, is_home_only, is_invite, parse_invite, position_now, qr_code, QrCode};
-/// Android's pairing scanner reads camera frames with it; a browser has no scanner.
-#[cfg(not(target_arch = "wasm32"))]
+/// Android's pairing scanner reads camera frames with it.
 pub use nori_remote::qr_read;
 
 /// Songs before and after the current one a published state lists.
@@ -72,7 +67,6 @@ const RETRY_MS: u64 = 30_000;
 const RETRY_MAX_MS: u64 = 300_000;
 
 /// The longest [`Remote::sent`] waits for the sends queued before stopping (leaving the relay among them).
-#[cfg(not(target_arch = "wasm32"))]
 const SENT_WAIT_MS: u64 = 3_000;
 
 /// How long a send waits for its answer.
@@ -591,10 +585,8 @@ enum Via {
     /// The relay; the room is a jam's (None: the account's).
     Relay(Option<String>),
     /// This device's door.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "a browser opens no door"))]
     Door,
     /// A member authenticated with this door’s scoped jam credential.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "a browser opens no door"))]
     LanJam,
     /// The door of a nearby device this one watches.
     Peer(String),
@@ -1010,17 +1002,6 @@ impl Mirrored {
         all
     }
 
-    /// Song `key`'s star as [`Mirrored::rows`] has it, without copying them; None when it is not there.
-    fn starred(&self, key: &crate::ItemKey) -> Option<bool> {
-        let st = self.shown.as_ref()?;
-        let is = |e: &&Entry| e.id == key.id && e.source == key.source;
-        if self.pages.is_empty() || self.pages.iter().any(Option::is_none) {
-            return st.entries.iter().find(is).map(|e| e.starred);
-        }
-        let newer = |turn: usize, page: &Entry| st.entries.iter().find(|e| e.turn as usize == turn && e.index == page.index);
-        self.pages.iter().flatten().enumerate().map(|(turn, e)| newer(turn, e).unwrap_or(e)).find(is).map(|e| e.starred)
-    }
-
     /// Command `id`, `op`, as expected: until the player reports it, it is refused, or an unanswered
     /// command expires.
     fn foresee(&mut self, id: u64, op: &Op, here: i64) {
@@ -1256,7 +1237,6 @@ struct Inner {
     seq: u64,
     next_id: u64,
     refused: HashMap<String, Refusal>,
-    #[cfg(not(target_arch = "wasm32"))]
     door: Option<Door>,
     /// What shows the mirrored device here ([`Remote::sight`]).
     sight: Sight,
@@ -1621,7 +1601,6 @@ pub struct Remote {
     /// None once stopped: the sender ends with what was queued.
     out: Mutex<Option<Outbox>>,
     /// What `out` queues, kept to wait for the sender to end ([`Remote::sent`]).
-    #[cfg(not(target_arch = "wasm32"))]
     sends: Arc<Sends>,
     /// The tasks [`Remote::stop`] ends; `out` closes once they have.
     running: Arc<Running>,
@@ -1633,11 +1612,8 @@ pub struct Remote {
 /// its own: the first account client to claim an id takes it over.
 const SHARED_DEVICE_ID: &str = "remoteDeviceId";
 
-/// The lock file a remote holds for its device id while it runs (none in a browser).
-#[cfg(not(target_arch = "wasm32"))]
+/// The lock file a remote holds for its device id while it runs.
 type IdLock = Option<nori_model::locked::Locked>;
-#[cfg(target_arch = "wasm32")]
-type IdLock = Option<()>;
 
 /// `kind` as the wire names it ("desktop").
 fn kind_name(kind: DeviceKind) -> String {
@@ -1664,7 +1640,6 @@ fn claim_device_id(settings: &Settings, kind: DeviceKind) -> (String, IdLock) {
 }
 
 /// The lock of id `key` next to the app database at `db`; None while another remote holds it.
-#[cfg(not(target_arch = "wasm32"))]
 fn id_lock(db: Option<&str>, key: &str) -> Option<IdLock> {
     let Some(db) = db else { return Some(None) };
     let opened = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(format!("{db}.{key}.lock"));
@@ -1681,12 +1656,6 @@ fn id_lock(db: Option<&str>, key: &str) -> Option<IdLock> {
             Some(None)
         }
     }
-}
-
-/// A browser runs one copy of a client over its database.
-#[cfg(target_arch = "wasm32")]
-fn id_lock(_: Option<&str>, _: &str) -> Option<IdLock> {
-    Some(None)
 }
 
 /// The id kept at `key`: made the first time, or the shared one taken over when `shared` allows.
@@ -1808,13 +1777,10 @@ impl Remote {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Remote {
-    /// A remote whose work runs on a thread of its own (in a browser, on the page's event loop).
+    /// A remote whose work runs on a thread of its own.
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(client: Arc<Client>, me: RemoteMe, player: Arc<dyn RemotePlayer>, shown: Arc<dyn RemoteShown>, discovery: Option<Arc<dyn Discovery>>) -> Arc<Remote> {
-        #[cfg(not(target_arch = "wasm32"))]
         let tasks = Arc::new(nori_tasks::Native::new("nori-remote").expect("a thread for the remote"));
-        #[cfg(target_arch = "wasm32")]
-        let tasks = Arc::new(nori_tasks::Local);
         Remote::with_tasks(client, me, player, shown, discovery, tasks)
     }
 
@@ -2185,10 +2151,7 @@ impl Remote {
             room: String,
             invite: String,
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if self.client.core.lan_only() { return self.open_lan_jam(); }
-        #[cfg(target_arch = "wasm32")]
-        if self.client.core.lan_only() { return Err(JamError::BrowserLan); }
         if self.relay() == RelaySupport::Unsupported {
             return Err(JamError::UnsupportedRelay);
         }
@@ -2304,7 +2267,6 @@ impl Remote {
         };
         self.retime();
         self.hear_plans();
-        #[cfg(not(target_arch = "wasm32"))]
         if room == "lan-jam" {
             let mut i = self.inner.lock();
             if let Some(door) = &i.door { door.close_jam(); }
@@ -2453,18 +2415,15 @@ impl Remote {
     }
 
     /// Waits, up to [`SENT_WAIT_MS`], for what a stopped remote still had to send: a client quitting
-    /// next leaves the device lists at once. A browser cannot wait; its sends go on their own.
+    /// next leaves the device lists at once.
     pub fn sent(&self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let sent = async {
-                self.running.ended().await;
-                self.sends.ended().await;
-            };
-            self.tasks.block_on(std::pin::pin!(async {
-                select(std::pin::pin!(sent), self.tasks.sleep(Duration::from_millis(SENT_WAIT_MS))).await;
-            }));
-        }
+        let sent = async {
+            self.running.ended().await;
+            self.sends.ended().await;
+        };
+        self.tasks.block_on(std::pin::pin!(async {
+            select(std::pin::pin!(sent), self.tasks.sleep(Duration::from_millis(SENT_WAIT_MS))).await;
+        }));
     }
 
     /// Who asked for each song that came in through the jam, by song id, for "added by" on the queue: the
@@ -2579,7 +2538,6 @@ pub fn own_invite(settings: Arc<Settings>, remote: Option<Arc<Remote>>, link: St
 pub enum JamError {
     UnsupportedRelay,
     InvalidInvite,
-    BrowserLan,
     InvalidReply,
     Local { reason: String },
     Request { error: NetError },
@@ -2590,7 +2548,6 @@ impl std::fmt::Display for JamError {
         match self {
             Self::UnsupportedRelay => f.write_str("The server does not provide the nori jam relay"),
             Self::InvalidInvite => f.write_str("Invalid jam invitation link"),
-            Self::BrowserLan => f.write_str("Local network jams require a native client"),
             Self::InvalidReply => f.write_str("The jam relay returned an invalid reply"),
             Self::Local { reason } => f.write_str(reason),
             Self::Request { error } => write!(f, "{error}"),
@@ -2621,10 +2578,7 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     let (servers, invite) = nori_remote::parse_invite(&link).ok_or(JamError::InvalidInvite)?;
     let local = invite.strip_prefix("lan-");
     if local.is_some() && !servers.iter().all(|s| nori_remote::is_home_only(s)) { return Err(JamError::InvalidInvite); }
-    #[cfg(not(target_arch = "wasm32"))]
     let nonce = if local.is_some() { lan::new_secret().map_err(|e| JamError::Local { reason: format!("Could not create the jam secret: {e}") })? } else { String::new() };
-    #[cfg(target_arch = "wasm32")]
-    let nonce = if local.is_some() { return Err(JamError::BrowserLan); } else { String::new() };
     if let Some(local) = local {
         // The host's kind rides after the secret ([`Remote::open_lan_jam`]); the door knows the secret alone.
         let (secret, kind) = local.split_once('~').map_or((local, None), |(s, k)| (s, crate::settings::ServerKind::from_id(k)));
@@ -2765,7 +2719,6 @@ impl Sends {
     }
 
     /// Until the sender ended.
-    #[cfg(not(target_arch = "wasm32"))]
     async fn ended(&self) {
         self.changed.until(|| self.queue.lock().sender == Sending::Ended).await;
     }
@@ -2834,7 +2787,6 @@ impl Running {
 }
 
 /// The address a packet to the internet would leave this device from (nothing is sent).
-#[cfg(not(target_arch = "wasm32"))]
 fn route_ip() -> Option<std::net::IpAddr> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:9").ok()?;
@@ -2842,7 +2794,6 @@ fn route_ip() -> Option<std::net::IpAddr> {
 }
 
 /// This device's IPv4 networks, from its interfaces that are up.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn own_nets() -> Vec<lan::Net> {
     let interfaces = if_addrs::get_if_addrs().unwrap_or_default();
     interfaces.into_iter().filter(|i| i.is_oper_up()).filter_map(|i| match i.addr {
@@ -2851,14 +2802,7 @@ pub(crate) fn own_nets() -> Vec<lan::Net> {
     }).collect()
 }
 
-/// A browser sees no interfaces.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn own_nets() -> Vec<lan::Net> {
-    Vec::new()
-}
-
 /// Each address another device may reach this one's door at ([`lan::door_addresses`]).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn door_ips() -> Vec<std::net::IpAddr> {
     lan::door_addresses(&own_nets(), route_ip())
 }
@@ -2921,15 +2865,6 @@ async fn deliver(client: &Client, who: &[(String, String)], o: Out) {
 }
 
 impl Remote {
-    /// Song `key`'s star in the queue of the device [`Remote::active`] shows, without copying that queue;
-    /// None while nothing is mirrored or the song is not in it.
-    pub fn mirrored_starred(&self, key: &crate::ItemKey) -> Option<bool> {
-        let i = self.inner.lock();
-        let m = i.active.mirror()?;
-        i.who(&m.id)?;
-        m.starred(key)
-    }
-
     /// Hands this device's queue and position to device `to`, which plays on; this one pauses.
     pub fn hand_over(self: Arc<Self>, to: String) {
         let me = self.id.clone();
@@ -2948,7 +2883,7 @@ impl Remote {
             ).map_err(|e| crate::alog::info(&format!("remote: could not keep instance: {e}"))).ok()?.parse().ok()
         });
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, inner: Mutex::default(), tasks, retry: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
+        let remote = Arc::new(Remote { client, id, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, inner: Mutex::default(), tasks, retry: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         remote.tasks.spawn(Box::pin(send_all(sends, remote.client.clone(), remote.who())));
         *remote.client.core.remote.lock() = Arc::downgrade(&remote);
         if remote.client.core.lan_only() && remote.client.core.lan_jam.read().is_none() {
@@ -3253,7 +3188,6 @@ impl Remote {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn announcement(&self, port: u16) -> Announcement {
         let mut txt = self.who();
         txt[0].0 = "id".into();
@@ -3263,7 +3197,6 @@ impl Remote {
     }
 
     /// Closes this device's door, and opens a new one while it serves; what is announced of it.
-    #[cfg(not(target_arch = "wasm32"))]
     fn reopen_door(self: &Arc<Self>, i: &mut Inner, serving: bool) -> Option<Announcement> {
         let hosting = i.hosted().is_some_and(|h| h.jam.room == "lan-jam");
         if !hosting || i.door.is_none() {
@@ -3273,13 +3206,6 @@ impl Remote {
         i.door.as_ref().filter(|_| serving).map(|d| self.announcement(d.port()))
     }
 
-    /// A browser opens no door.
-    #[cfg(target_arch = "wasm32")]
-    fn reopen_door(self: &Arc<Self>, _: &mut Inner, _: bool) -> Option<Announcement> {
-        None
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn open_lan_jam(self: &Arc<Self>) -> Result<Option<String>, JamError> {
         let secret = lan::new_secret().map_err(|e| JamError::Local { reason: format!("Could not create the jam secret: {e}") })?;
         let ips = door_ips();
@@ -3317,7 +3243,6 @@ impl Remote {
 
     /// A LAN jam guest's ask of this host's provider, carried out here (blocking): its reads, and the
     /// sources of the songs its queue holds while guests may listen along.
-    #[cfg(not(target_arch = "wasm32"))]
     fn answer_guest(&self, ask: lan::Ask) -> Result<lan::Told, lan::Unanswered> {
         use crate::providers::hosted;
         let failed = |e: NetError| {
@@ -3344,7 +3269,6 @@ impl Remote {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn open_door(self: &Arc<Self>) -> Option<Door> {
         let access = pairing::door_access(&self.client)?;
         let me = Member { id: self.id.clone(), name: self.me.name.clone(), kind: self.me.kind, state: None };
@@ -4051,14 +3975,11 @@ impl Remote {
     fn answer_to(&self, via: Via, to: String, body: Body) {
         match via {
             Via::Relay(room) => self.out(Out::send(Link::Relay, Outgoing { room, to: Some(to), body: Some(body), state: None })),
-            #[cfg(not(target_arch = "wasm32"))]
             Via::Door | Via::LanJam => {
                 if let Some(d) = &self.inner.lock().door {
                     d.reply(&to, body);
                 }
             }
-            #[cfg(target_arch = "wasm32")]
-            Via::Door | Via::LanJam => {}
             Via::Peer(base) => self.out(Out::send(Link::Lan(base), Outgoing { to: Some(to), body: Some(body), ..Default::default() })),
         }
     }
@@ -4080,7 +4001,6 @@ impl Remote {
                 self.player.apply(Op::Add { songs: vec![song], next: false });
             }
             if let Some(member) = kick {
-                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(door) = &self.inner.lock().door { if room == "lan-jam" { door.kick(&member); } }
                 if room != "lan-jam" { self.out(Out::Get(self.relay_url("noriRemote.kick", &[("room", room), ("member", member)]))); }
             }
@@ -4461,7 +4381,6 @@ impl Remote {
             i.seq += 1;
             state.seq = i.seq;
             i.published = Some((state.clone(), self.now()));
-            #[cfg(not(target_arch = "wasm32"))]
             if let Some(d) = &i.door {
                 d.publish(state.clone());
             }
@@ -4550,7 +4469,6 @@ fn songs_of_guest(a: &mut Answer) {
 }
 
 /// A LAN jam guest's command with the songs it names of their sources here ([`hosted::host_song`]).
-#[cfg(not(target_arch = "wasm32"))]
 fn songs_of_host(op: Op) -> Op {
     let host = |songs: Vec<Song>| songs.into_iter().map(crate::providers::hosted::host_song).collect();
     match op {
@@ -5204,28 +5122,6 @@ mod tests {
         let fast = DeviceState { rate: Some(1.25), ..last.clone() };
         assert!(same_but_time(&fast, &DeviceState { position_ms: 16_250, ..DeviceState { at_us: Some(6_000_000), ..fast.clone() } }));
         assert!(!same_but_time(&fast, &DeviceState { rate: Some(1.0), position_ms: 16_250, at_us: Some(6_000_000), ..fast.clone() }), "the speed changed");
-    }
-
-    #[test]
-    fn a_songs_star_is_read_as_the_mirrored_rows_have_it() {
-        let entry = |index: u32, turn: u32, id: &str, starred: bool| Entry { index, turn, id: id.into(), starred, duration: 300, ..Default::default() };
-        let window = vec![entry(1, 1, "b", true), entry(2, 2, "c", false)];
-        let st = DeviceState { seq: 1, rev: 7, index: Some(1), len: 4, entries: window, ..Default::default() };
-        let mut m = Mirrored::new("desk".into(), clock::now_us());
-        m.heard(&st, 0, "me");
-        let from_rows = |m: &Mirrored, id: &str| m.view("Desk".into(), DeviceKind::Desktop, None).unwrap().rows.iter().find(|r| r.song.id == id).map(|r| r.song.starred);
-        let ids = ["a", "b", "c", "d", "e"];
-        for id in ids {
-            assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&m, id), "{id}, the window only");
-        }
-        m.page(7, 0, vec![entry(0, 0, "a", true), entry(1, 1, "b", false), entry(2, 2, "c", true), entry(3, 3, "d", true)]);
-        m.foresee(1, &Op::Star { id: "c".into(), on: true, source: None }, clock::now_us());
-        for id in ids {
-            assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&m, id), "{id}, every page in, the window over them");
-        }
-        let own = |id: &str| m.starred(&crate::ItemKey::own(id));
-        assert_eq!((own("a"), own("b"), own("c")), (Some(true), Some(true), Some(true)));
-        assert_eq!(m.starred(&crate::ItemKey { source: Some("acct2".into()), id: "a".into() }), None, "another source's song of the same id");
     }
 
     #[test]

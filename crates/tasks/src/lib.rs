@@ -1,10 +1,10 @@
-//! Where the core's async work runs. A [`Tasks`] spawns futures and makes timers: natively [`Native`],
-//! one thread that parks while no task is ready and no timer is due; in a browser `Local`, the page's
-//! event loop and `setTimeout`. Work waits on futures (a request, a [`Tasks::sleep`], a [`Notify`]),
-//! picks the first of two with `futures_util::future::select`, and is cancelled by dropping what it waits on.
+//! Where the core's async work runs. A [`Tasks`] spawns futures and makes timers: in a client [`Native`],
+//! one thread that parks while no task is ready and no timer is due. Work waits on futures (a request, a
+//! [`Tasks::sleep`], a [`Notify`]), picks the first of two with `futures_util::future::select`, and is
+//! cancelled by dropping what it waits on.
 //!
 //! A task's futures must not block the thread they are polled on: a request answers from the
-//! platform's own threads or event loop and wakes its task then.
+//! platform's own threads and wakes its task then.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -13,14 +13,8 @@ use std::task::{Context, Poll, Waker};
 
 use nori_time::Duration;
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod native;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use native::{Busy, Native};
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-mod web;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use web::{Local, OneThread};
 
 /// A spawned piece of work.
 pub type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;

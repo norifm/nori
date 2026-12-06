@@ -3880,7 +3880,7 @@ fn the_forms_advanced_settings_hold_every_option() {
 fn local_files_are_added_with_nothing_to_type() {
     use nori_core::settings::ServerKind;
     let mut a = app();
-    a.settings.own.kinds.set_files(std::sync::Arc::new(nori_core::local::Disk::folders()));
+    a.settings.own.kinds.set_files(std::sync::Arc::new(nori_core::local::Disk));
     a.view = View::Login;
     a.provider_chosen(ServerKind::Local);
     let Some(Cmd::Login(p)) = a.cmds.last() else { panic!("sent: {:?}", a.cmds) };
@@ -5241,7 +5241,7 @@ fn a_double_click_is_timed_by_the_clicks() {
     }
 }
 
-/// Playback waiting for the server says so, as 1.1.1 did and Android and the iPod do; so does the queue
+/// Playback waiting for the server says so, as 1.1.1 did and Android does; so does the queue
 /// going on with the downloads once the server dropped, once, as it starts.
 #[test]
 fn the_player_says_when_it_waits_or_plays_downloads() {

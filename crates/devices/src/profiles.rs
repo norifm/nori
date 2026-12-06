@@ -160,12 +160,6 @@ pub fn device_rows(known: Vec<String>, current: String, profiles: Vec<SoundProfi
     device::rows(&known, &current, &bound, &quiet)
 }
 
-/// An output key's port (`nori_player::outputs::parts`).
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn output_port(output: String) -> OutputPort {
-    nori_player::outputs::parts(&output).0
-}
-
 /// The sound the test bridge sets for a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]

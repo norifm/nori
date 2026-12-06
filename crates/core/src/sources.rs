@@ -2056,7 +2056,7 @@ pub(crate) mod tests {
 
         let db = dir.join("nori.db").to_string_lossy().into_owned();
         let kinds = crate::providers::Kinds::builtin();
-        kinds.set_files(Arc::new(nori_local::Disk::folders()));
+        kinds.set_files(Arc::new(nori_local::Disk));
         let core = Core::new(db.clone(), "home".into(), Arc::default()).unwrap();
         core.use_kinds(kinds);
         let wire = Arc::new(Fake::default());

@@ -15,7 +15,6 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
-use std::task::{Context, Poll, Waker};
 use std::thread::Thread;
 use nori_time::{Duration, Instant};
 
@@ -576,12 +575,6 @@ pub trait ByteSource: Send + Sync {
     fn files(&self, _url: &str) -> Option<Vec<PathBuf>> {
         None
     }
-
-    /// Takes a loader's fetching to run on the platform's own events, where nothing may block (the
-    /// web's fetch). Given back, the loader reads [`ByteSource::open`]'s bodies on a thread of its own.
-    fn push(&self, fill: Filling) -> Option<Filling> {
-        Some(fill)
-    }
 }
 
 /// Fill up to `high` bytes ahead of the reader, start again below `low`, hold at most `cap`
@@ -725,14 +718,10 @@ struct State {
     patience: Patience,
     /// The first answer came, and whether it said the song's length.
     first_sized: Option<bool>,
-    /// Fetched by the platform ([`ByteSource::push`]): readers never block, and it is woken through
-    /// `pusher` when the next step may have changed.
-    pushed: bool,
-    pusher: Option<Waker>,
-    /// A pushed loader's earlier windows, kept while a song opens on it and until the reader reads the
-    /// window again: an opening tried again finds what the last try read, wherever it was.
+    /// Earlier windows, kept while a song opens on the loader and until the reader reads the window
+    /// again: an opening finds what it read, wherever it was.
     pieces: Vec<(u64, VecDeque<u8>)>,
-    /// Openings under way on a pushed loader ([`Loader::opening`]).
+    /// Openings under way ([`Loader::opening`]).
     opening: u32,
     /// Where the reader reads an earlier window; `reader_at` is where it last read the window.
     in_piece: Option<u64>,
@@ -818,11 +807,6 @@ impl State {
     /// right after it).
     fn ahead(&self) -> u64 {
         self.end().saturating_sub(self.reader_at)
-    }
-
-    /// Bytes at hand from `at` on, without a gap.
-    fn held_from(&self, at: u64) -> u64 {
-        self.held_run(at).0 - at
     }
 
     /// Where the bytes at hand from `at` stop, through earlier windows that follow one another, and
@@ -975,9 +959,9 @@ impl State {
     }
 }
 
-/// A loader's next step ([`Filling::poll_next`]).
+/// A loader's next step ([`Filling::next_locked`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Next {
+enum Next {
     /// Ask for the song from this byte.
     Open(u64),
     /// Read the open body: its next bytes are the song's from this byte.
@@ -1019,11 +1003,10 @@ struct Skip {
     len: Option<u64>,
 }
 
-/// A loader's fetching apart from its I/O: what to ask for next ([`Filling::poll_next`]) and what came of
-/// it ([`Filling::opened`], [`Filling::took`]). Natively the loader's own thread runs it over
-/// [`ByteSource::open`]'s blocking bodies; a platform where nothing may block (the web) takes it in
-/// [`ByteSource::push`] and runs it on its own events.
-pub struct Filling {
+/// A loader's fetching apart from its I/O: what to ask for next ([`Filling::next_locked`]) and what came
+/// of it ([`Filling::opened`], [`Filling::took`]). The loader's thread runs it over
+/// [`ByteSource::open`]'s blocking bodies.
+struct Filling {
     loaded: Arc<Loaded>,
     run: Run,
     url: String,
@@ -1033,32 +1016,14 @@ pub struct Filling {
 }
 
 impl Filling {
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-
-    /// The body is still wanted; once not, the platform drops it.
-    pub fn open(&self) -> bool {
+    /// The body is still wanted; once not, it is dropped.
+    fn open(&self) -> bool {
         self.run.open || self.skipping.is_some()
-    }
-
-    /// The next step; pending until it may have changed, when `cx`'s waker is woken.
-    pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Next> {
-        self.begin();
-        let loaded = self.loaded.clone();
-        let mut s = loaded.state.lock();
-        match self.next_locked(&mut s) {
-            Next::Wait => {
-                s.pusher = Some(cx.waker().clone());
-                Poll::Pending
-            }
-            next => Poll::Ready(next),
-        }
     }
 
     /// The answer to [`Next::Open`] from `from`: where its body starts and the song's length, or why there
     /// is none. Rest this long before the next step, if any.
-    pub fn opened(&mut self, from: u64, answer: Result<(u64, Option<u64>), OpenError>) -> Option<Duration> {
+    fn opened(&mut self, from: u64, answer: Result<(u64, Option<u64>), OpenError>) -> Option<Duration> {
         match answer {
             // A rangeless answer: read forward to `from`.
             Ok((start, len)) if start < from => {
@@ -1072,7 +1037,7 @@ impl Filling {
 
     /// What reading the body at [`Next::Read`]'s `from` brought: bytes, nothing at its end, or why it
     /// broke. Rest this long before the next step, if any.
-    pub fn took(&mut self, from: u64, got: Result<&[u8], String>) -> Option<Duration> {
+    fn took(&mut self, from: u64, got: Result<&[u8], String>) -> Option<Duration> {
         let Some(k) = &mut self.skipping else { return self.loaded.took(&mut self.run, from, got) };
         let asked = k.asked;
         match got {
@@ -1102,12 +1067,6 @@ impl Filling {
                 self.loaded.opened(&mut self.run, asked, Err(e))
             }
         }
-    }
-
-    /// The cancellation of the running request: a platform hooks it to abort its request
-    /// ([`Cancel::on_cancel`]).
-    pub fn cancel(&self) -> &Cancel {
-        &self.loaded.cancel
     }
 
     /// Makes the cache entry and the taker; an entry the fetching ahead began is read back from disk.
@@ -1187,25 +1146,22 @@ impl Loader {
     /// drops it), and its server waited for as `patience` says.
     #[allow(clippy::too_many_arguments)]
     pub fn start_within(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, load: [i64; 5], duration_ms: Option<i64>, keep: Option<Keep>, budget: Option<u64>, taker: Option<Listening>, waits: Waits, patience: Patience) -> Arc<Loader> {
-        let loaded = Arc::new(Loaded::new(fetching, State { budget, pushed: true, patience, ..State::default() }, waits));
+        let loaded = Arc::new(Loaded::new(fetching, State { budget, patience, ..State::default() }, waits));
         fetching.alive(&loaded);
         let run = Run { load, duration_ms, open: false, failures: 0, brought: false, go_on: false, keep: None, taker: None };
         let fill = Filling { loaded: loaded.clone(), run, url: url.clone(), start: Some((keep, taker)), skipping: None };
-        if let Some(fill) = source.push(fill) {
-            loaded.state.lock().pushed = false;
-            let (l, from) = (loaded.clone(), source.clone());
-            fetching.loading(true);
-            std::thread::Builder::new()
-                .name("nori-load".into())
-                .spawn(move || {
-                    // A panicking loader fails its song rather than leaving readers waiting.
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.run(fill, &*from))).is_err() {
-                        l.gave_up("the song's loader failed");
-                    }
-                    l.ended();
-                })
-                .expect("a thread for loading");
-        }
+        let (l, from) = (loaded.clone(), source.clone());
+        fetching.loading(true);
+        std::thread::Builder::new()
+            .name("nori-load".into())
+            .spawn(move || {
+                // A panicking loader fails its song rather than leaving readers waiting.
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.run(fill, &*from))).is_err() {
+                    l.gave_up("the song's loader failed");
+                }
+                l.ended();
+            })
+            .expect("a thread for loading");
         Arc::new(Loader(loaded, source, url))
     }
 
@@ -1376,51 +1332,8 @@ impl Loader {
         s.first_sized
     }
 
-    /// [`Loader::wait_whole`] without waiting: None until known, when `engine` is woken.
-    pub(crate) fn whole_or_wake(&self, engine: &Thread) -> Option<bool> {
-        self.0.fetching.look();
-        let mut s = self.0.state.lock();
-        let whole = s.whole();
-        if whole.is_none() {
-            s.waiter = Some(engine.clone());
-        }
-        whole
-    }
-
-    /// Whether a read from `at` would find its bytes; if not, `engine` is woken when the loader is ready.
-    pub(crate) fn ready_from_or_wake(&self, at: u64, engine: &Thread) -> bool {
-        self.0.fetching.look();
-        let mut s = self.0.state.lock();
-        if s.ready_from(at, self.0.now()) {
-            return true;
-        }
-        s.waiter = Some(engine.clone());
-        false
-    }
-
-
-    /// A song opening on a pushed loader waits to read from `at`: the window goes on where the bytes
-    /// held from there stop, whatever its tries read since.
-    pub(crate) fn want_from(&self, at: u64) {
-        let mut s = self.0.state.lock();
-        if s.ready_from(at, self.0.now()) {
-            return;
-        }
-        let gap = at + s.held_from(at);
-        if s.far(gap, self.0.now()) {
-            s.restart = Some(gap);
-        }
-        (s.reader_at, s.in_piece) = (gap, None);
-        self.0.stir(&mut s);
-    }
-
-    /// The platform fetches it ([`ByteSource::push`]): nothing reading it may block.
-    pub(crate) fn pushed(&self) -> bool {
-        self.0.state.lock().pushed
-    }
-
-    /// A song opens on a pushed loader (`on`), or is open or let go: while any opens, what it read is
-    /// kept wherever the window moves.
+    /// A song opens on the loader (`on`), or is open or let go: while any opens, what it read is kept
+    /// wherever the window moves.
     pub(crate) fn opening(&self, on: bool) {
         let mut s = self.0.state.lock();
         if on {
@@ -1485,19 +1398,13 @@ impl Loader {
     }
 
     pub fn reader(self: &Arc<Self>) -> LoadedReader {
-        LoadedReader { loader: self.clone(), pos: 0, stop: None, trying: None }
-    }
-
-    /// A reader for a try at opening a song on a pushed loader: its reads fail from the first that finds
-    /// no bytes, noted in `tried`, until it is [`Tried::Open`].
-    pub(crate) fn trying_reader(self: &Arc<Self>, tried: Arc<Mutex<Tried>>) -> LoadedReader {
-        LoadedReader { loader: self.clone(), pos: 0, stop: None, trying: Some(tried) }
+        LoadedReader { loader: self.clone(), pos: 0, stop: None }
     }
 
     /// An opening's reader ([`Loader::opener`]), which fails once `stop` is set, for an opening nobody
     /// wants any more (it would otherwise keep moving the fetch against the wanted reader).
     pub(crate) fn reader_until(self: &Arc<Self>, stop: Arc<AtomicBool>) -> LoadedReader {
-        LoadedReader { loader: self.clone(), pos: 0, stop: Some(stop), trying: None }
+        LoadedReader { loader: self.clone(), pos: 0, stop: Some(stop) }
     }
 
     /// Wakes blocked readers to check `stop`.
@@ -1552,13 +1459,10 @@ impl Loaded {
         !s.closed
     }
 
-    /// Something that moves the fetching changed: wakes the loader's thread, or the platform pushing.
+    /// Something that moves the fetching changed: wakes the loader's thread.
     fn stir(&self, s: &mut State) {
         self.working(s);
         self.fetch.notify_all();
-        if let Some(w) = s.pusher.take() {
-            w.wake();
-        }
     }
 
     /// The loader's thread takes bytes in again (or looks whether it should): the clock is told before
@@ -1646,7 +1550,7 @@ impl Loaded {
         }
         let low = s.window(run.load, run.duration_ms).low;
         // An opening reading on its own thread asks for what it misses itself, wherever it jumps next.
-        if s.restart.is_none() && (s.pushed || s.opening == 0) {
+        if s.restart.is_none() && s.opening == 0 {
             s.restart = s.piece_running_out(low);
         }
         if let Some(at) = s.restart.take() {
@@ -1655,10 +1559,6 @@ impl Loaded {
                 let data = std::mem::take(&mut s.data);
                 let base = s.base;
                 s.pieces.push((base, data));
-            }
-            // Wanted from there, whatever an opening's try read since.
-            if s.pushed {
-                s.reader_at = at;
             }
             s.base = at;
             s.data.clear();
@@ -2020,24 +1920,10 @@ pub struct LoadedReader {
     pos: u64,
     /// Set once nobody wants this read: an opening's reader ([`Loader::reader_until`]).
     stop: Option<Arc<AtomicBool>>,
-    trying: Option<Arc<Mutex<Tried>>>,
-}
-
-/// A try at opening a song on a pushed loader ([`Loader::trying_reader`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tried {
-    Reading,
-    /// A read found no bytes here: every read after it fails too, so the try ends there.
-    Dry(u64),
-    /// Opened: read as any reader.
-    Open,
 }
 
 impl Read for LoadedReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.trying.as_ref().is_some_and(|t| matches!(*t.lock(), Tried::Dry(_))) {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
         let l = &*self.loader.0;
         let mut s = l.state.lock();
         loop {
@@ -2113,15 +1999,6 @@ impl Read for LoadedReader {
             s.reader_at = self.pos;
             s.in_piece = None;
             l.stir(&mut s);
-            if s.pushed {
-                if let Some(t) = &self.trying {
-                    let mut t = t.lock();
-                    if *t == Tried::Reading {
-                        *t = Tried::Dry(self.pos);
-                    }
-                }
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
             if l.wait_reader(&mut s, l.read_timeout, self.stop.is_some().then_some(Awaits::Bytes)) {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "the song's bytes did not come"));
             }
@@ -2448,8 +2325,7 @@ mod tests {
     #[test]
     fn song_ready_once_its_rate_is_known() {
         let at = Instant::now();
-        let s = |pushed: bool, live: bool, ahead: usize, came_ms: u64| State {
-            pushed,
+        let s = |live: bool, ahead: usize, came_ms: u64| State {
             live,
             len: Some(3_840_000),
             per_ms: Some(16.0),
@@ -2458,17 +2334,15 @@ mod tests {
             ..State::default()
         }
         .ready(at + Duration::from_millis(came_ms));
-        for pushed in [true, false] {
-            assert!(s(pushed, false, 32 * 1024, 600), "28 KB in 600 ms: 47 bytes per ms, ahead of the music");
-            assert!(!s(pushed, false, 32 * 1024, 200), "too soon to know the rate");
-            assert!(!s(pushed, false, 32 * 1024, 5_000), "6 bytes per ms: behind the music");
-            assert!(s(pushed, false, READY as usize, 5_000), "READY is always enough");
-        }
-        assert!(!s(false, true, 30 * 1024, 600), "a live stream waits for its own amount");
-        // A song opening reads from where it ran dry: the same there.
-        let opening = State { pushed: true, len: Some(3_840_000), per_ms: Some(16.0), data: vec![0u8; 32 * 1024].into(), burst_from: Some((at, 4096)), ..State::default() };
+        assert!(s(false, 32 * 1024, 600), "28 KB in 600 ms: 47 bytes per ms, ahead of the music");
+        assert!(!s(false, 32 * 1024, 200), "too soon to know the rate");
+        assert!(!s(false, 32 * 1024, 5_000), "6 bytes per ms: behind the music");
+        assert!(s(false, READY as usize, 5_000), "READY is always enough");
+        assert!(!s(true, 30 * 1024, 600), "a live stream waits for its own amount");
+        // A read further on: the floor counts from there.
+        let reading = State { len: Some(3_840_000), per_ms: Some(16.0), data: vec![0u8; 32 * 1024].into(), burst_from: Some((at, 4096)), ..State::default() };
         let later = at + Duration::from_millis(600);
-        assert!(opening.ready_from(0, later) && !opening.ready_from(20 * 1024, later), "the floor from where the opening reads");
+        assert!(reading.ready_from(0, later) && !reading.ready_from(20 * 1024, later), "the floor from where the reader reads");
     }
 
     #[test]

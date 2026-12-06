@@ -256,17 +256,6 @@ pub fn plural_category(lang: &str, count: u64) -> PluralCategory {
     }
 }
 
-/// Counts in a [`plural_table`]'s cycle: every language here picks a count's category by its last two
-/// digits once it is past the first hundred.
-pub const PLURAL_CYCLE: u64 = 100;
-
-/// [`plural_category`] of `lang` for the counts below twice [`PLURAL_CYCLE`], by count: a larger count `n`
-/// takes the category at `PLURAL_CYCLE + n % PLURAL_CYCLE`. For a client that can't ask the core for each
-/// count (the web's page, whose core is in a worker), read once per language.
-pub fn plural_table(lang: &str) -> Vec<PluralCategory> {
-    (0..2 * PLURAL_CYCLE).map(|n| plural_category(lang, n)).collect()
-}
-
 /// Best-effort OS locale tag from POSIX environment variables (`LC_ALL`, `LC_MESSAGES`, `LANG`).
 pub fn system_locale_from_env() -> String {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
@@ -333,13 +322,6 @@ pub fn season_follow_value(follow: bool, month: u32, day: u32, southern: bool) -
         (false, Season::Winter) => ThemeSeason::Winter,
     };
     ThemeSeason::NAMES[pick.ordinal() as usize]
-}
-
-/// The palette these settings wear on a date, and whether it is a dark one: `system_dark` is the
-/// system's scheme, followed while the theme is System.
-pub fn theme_palette(p: &StoredPrefs, system_dark: bool, month: u32, day: u32, southern: bool) -> (nori_look::theme::Palette, bool) {
-    let dark = p.theme.is_dark(system_dark);
-    (season_palette(p.season, p.theme, dark, month, day, southern), dark)
 }
 
 /// The palette the `season` and `theme` settings wear on a date in the light or the `dark` appearance:
@@ -4201,21 +4183,6 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_follows_the_settings() {
-        use nori_look::theme::{palette, Season};
-        // (settings, system dark) -> the palette and whether it is dark; 10 July is Summer's.
-        let p = StoredPrefs::default();
-        let wear = |p: &StoredPrefs, system_dark| theme_palette(p, system_dark, 7, 10, false);
-        assert_eq!(wear(&p, false), (palette(None, 7, 10, false, false, false), false), "Follow and System: the calendar's, the system's scheme");
-        assert!(wear(&p, true).1);
-        let fixed = StoredPrefs { season: ThemeSeason::Winter, theme: ThemeMode::Dark, ..p.clone() };
-        assert_eq!(wear(&fixed, false), (palette(Some(Season::Winter), 7, 10, false, true, false), true), "a fixed season and theme ignore the system");
-        let midnight = StoredPrefs { theme: ThemeMode::Midnight, ..fixed };
-        assert_eq!(wear(&midnight, false), (palette(Some(Season::Winter), 7, 10, false, true, true), true), "Midnight is dark on black");
-        assert!(!wear(&StoredPrefs { theme: ThemeMode::Light, ..p }, true).1);
-    }
-
-    #[test]
     fn a_cover_is_dyed_between_the_seasons_light_and_dark_paper() {
         use nori_look::theme::{palette, Season};
         // (theme, dark) -> the paper; 10 July is Summer's. Midnight's dark paper is black, its light one the season's.
@@ -4267,17 +4234,6 @@ mod tests {
         let updated = servers_activated(list, SavedServer { url: "https://new.example".into(), ..work });
         assert_eq!(updated.active_server_id, "work", "a group's member stays a profile of its own");
         assert_eq!(updated.servers[1].url, "https://new.example", "updated in place");
-    }
-
-    #[test]
-    fn plural_table_gives_every_count_its_category() {
-        for lang in <Language as crate::codec::Choice>::ALL.iter().filter_map(|l| l.tag()) {
-            let table = plural_table(lang);
-            for n in (0..100_000).chain([u64::MAX - 1, u64::MAX]) {
-                let at = if n < 2 * PLURAL_CYCLE { n } else { PLURAL_CYCLE + n % PLURAL_CYCLE };
-                assert_eq!(table[at as usize], plural_category(lang, n), "{lang} {n}");
-            }
-        }
     }
 
     #[test]

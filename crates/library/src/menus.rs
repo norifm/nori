@@ -327,16 +327,6 @@ pub fn stop_all_asks(unfinished: u32) -> bool {
     unfinished > 1
 }
 
-/// Every download entry a page's menu offers for `songs` songs of which `missing` are not downloaded:
-/// a partly downloaded page can fetch the rest or give back what it holds. [`DownloadAct::Remove`] then
-/// removes only the songs that are downloaded.
-pub fn download_entries(songs: u32, missing: u32) -> Vec<DownloadAct> {
-    match download_entry(songs, missing) {
-        DownloadAct::Missing => vec![DownloadAct::Missing, DownloadAct::Remove],
-        one => vec![one],
-    }
-}
-
 /// A page whose head offers actions on its songs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -602,14 +592,6 @@ mod tests {
     fn adding_to_a_playlist_follows_the_profiles_playlists() {
         let has = |account: bool, playlists: bool| song_menu(Song::default(), false, false, SongDownload::None, false, false, true, account, account, playlists, false, false, false, None).iter().any(|i| i.action == SongAction::AddToPlaylist);
         assert_eq!([has(false, true), has(true, false), has(true, true)], [true, false, true]);
-    }
-
-    #[test]
-    fn a_partly_downloaded_page_offers_the_rest_and_removal() {
-        use DownloadAct::*;
-        for (songs, missing, want) in [(12, 12, vec![All]), (12, 0, vec![Remove]), (12, 5, vec![Missing, Remove]), (0, 0, vec![All])] {
-            assert_eq!(download_entries(songs, missing), want, "{songs} songs, {missing} missing");
-        }
     }
 
     #[test]

@@ -14,30 +14,26 @@ name = "host"
 path = "tests/main.rs"
 
 [features]
-default = ["desktop"]
 # `Session::open_on`: a session whose engine runs on a test's virtual clock, for the clients' tests.
 testing = ["nori-engine/testing"]
-# MPRIS media controls, the cpal sound card and ureq's HTTP: the terminal and desktop clients.
-desktop = ["dep:nori-mpris", "dep:png", "dep:mdns-sd", "dep:nori-output-cpal", "dep:nori-http", "dep:nori-plugins", "nori-core/plugins", "nori-core/cert", "nori-engine/plugins", "dep:zbus", "dep:futures-lite", "dep:async-io", "dep:serde", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-io-bluetooth", "dep:objc2-core-bluetooth", "dep:dispatch2", "dep:windows-sys"]
 
 [dependencies]
-# Time, read the same way natively and in a browser.
 nori-time = { path = "../time" }
-nori-core = { path = "../core", default-features = false }
-# The codecs decoded here are the client's to choose (nori-engine's `rust-codecs`).
-nori-engine = { path = "../engine", default-features = false, features = ["core"] }
+nori-core = { path = "../core", default-features = false, features = ["plugins", "cert"] }
+nori-engine = { path = "../engine", features = ["core", "plugins"] }
 nori-covers = { path = "../covers" }
 nori-look = { path = "../look" }
-nori-mpris = { path = "../mpris", optional = true }
+# MPRIS media controls, the cpal sound card and ureq's HTTP.
+nori-mpris = { path = "../mpris" }
 # A WebP cover handed to media controls that draw no WebP (Windows), as PNG.
-png = { version = "0.18", optional = true }
-nori-output-cpal = { path = "../output-cpal", optional = true }
-nori-http = { path = "../http", optional = true }
+png = { version = "0.18" }
+nori-output-cpal = { path = "../output-cpal" }
+nori-http = { path = "../http" }
 # Nearby devices for remote control (nori-remote lan.rs); started only while it is on.
-mdns-sd = { version = "0.21", optional = true, default-features = false }
+mdns-sd = { version = "0.21", default-features = false }
 nori-remote = { path = "../remote" }
 # Plugins, on the desktop and terminal (desktop.rs).
-nori-plugins = { path = "../plugins", optional = true }
+nori-plugins = { path = "../plugins" }
 # Where work that waits on the network runs.
 nori-tasks = { path = "../tasks" }
 parking_lot = "0.12"
@@ -52,27 +48,25 @@ libc = "0.2"
 # Plugins' Bluetooth on Linux: BlueZ over the system bus, pure Rust D-Bus as the media controls use
 # (bluez.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5.19", default-features = false, features = ["async-io"], optional = true }
-futures-lite = { version = "2.6", optional = true }
-async-io = { version = "2.6", optional = true }
-serde = { version = "1", optional = true }
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+futures-lite = { version = "2.6" }
+async-io = { version = "2.6" }
+serde = { version = "1" }
 
 # Plugins' Bluetooth on macOS: IOBluetooth for classic devices and RFCOMM, CoreBluetooth for GATT
 # (macbt).
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSObject", "NSString", "NSUUID", "NSValue"] }
-objc2-core-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "CFRunLoop"] }
-objc2-io-bluetooth = { version = "0.3", optional = true, default-features = false, features = ["std", "objc2", "objc2-foundation", "Bluetooth", "IOBluetoothDevice", "IOBluetoothObject", "IOBluetoothRFCOMMChannel", "IOBluetoothSDPDataElement", "IOBluetoothSDPServiceRecord", "IOBluetoothSDPUUID", "IOBluetoothUserNotification"] }
-objc2-core-bluetooth = { version = "0.3", optional = true, default-features = false, features = ["std", "dispatch2", "CBAdvertisementData", "CBAttribute", "CBCentralManager", "CBCharacteristic", "CBManager", "CBPeer", "CBPeripheral", "CBService", "CBUUID"] }
-dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["std", "objc2"] }
+objc2 = { version = "0.6" }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSObject", "NSString", "NSUUID", "NSValue"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFRunLoop"] }
+objc2-io-bluetooth = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "Bluetooth", "IOBluetoothDevice", "IOBluetoothObject", "IOBluetoothRFCOMMChannel", "IOBluetoothSDPDataElement", "IOBluetoothSDPServiceRecord", "IOBluetoothSDPUUID", "IOBluetoothUserNotification"] }
+objc2-core-bluetooth = { version = "0.3", default-features = false, features = ["std", "dispatch2", "CBAdvertisementData", "CBAttribute", "CBCentralManager", "CBCharacteristic", "CBManager", "CBPeer", "CBPeripheral", "CBService", "CBUUID"] }
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "objc2"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-# A profile of a provider without remote control, for the session's tests.
-nori-core = { path = "../core", default-features = false, features = ["plugins"] }
 nori-http = { path = "../http", features = ["testing"] }
 # A queue whose undo is timed by the test.
 nori-queue = { path = "../queue", features = ["testing"] }

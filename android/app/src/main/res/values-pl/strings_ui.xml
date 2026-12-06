@@ -943,7 +943,6 @@
     <string name="jam_failed">Nie udało się rozpocząć wspólnego słuchania.</string>
     <string name="jam_relay_missing">Serwer nie obsługuje przekaźnika wspólnego słuchania. Skonfiguruj octo-fiesta przed serwerem, aby korzystać z tej funkcji.</string>
     <string name="jam_invalid_invite">Nieprawidłowy link do wspólnego słuchania.</string>
-    <string name="jam_native_required">Otwórz sesję wspólnego słuchania w sieci lokalnej w aplikacji nori.</string>
     <string name="jam_invalid_reply">Przekaźnik wspólnego słuchania zwrócił nieprawidłową odpowiedź.</string>
     <string name="plugin_menu_unavailable">Wtyczka jest niedostępna.</string>
     <string name="plugin_menu_failed">Wtyczka nie mogła wykonać czynności.</string>

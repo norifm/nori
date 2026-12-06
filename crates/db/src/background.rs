@@ -1,28 +1,22 @@
 //! The thread database writes run on, so callers (often the main or audio thread) never wait on the
 //! database.
 
-use std::sync::mpsc::channel;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
-    mpsc::{Receiver, Sender},
+    mpsc::{channel, Receiver, Sender},
     Arc, Mutex, OnceLock,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
 type Job = Box<dyn FnOnce() + Send>;
 
 /// Runs jobs one after another on its own thread, started at the first job; the thread ends with the
-/// last clone. The web has no threads (and builds without unwinding): there a job runs at once.
+/// last clone.
 #[derive(Clone, Default)]
 pub struct Writer {
-    #[cfg(not(target_arch = "wasm32"))]
     jobs: Arc<OnceLock<Sender<Job>>>,
     /// A held writer's jobs: they run only in [`Writer::flush`].
-    #[cfg(not(target_arch = "wasm32"))]
     held: Option<Arc<Mutex<Receiver<Job>>>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn caught(job: Job) {
     use std::panic::{catch_unwind, AssertUnwindSafe};
     if catch_unwind(AssertUnwindSafe(job)).is_err() {
@@ -33,14 +27,12 @@ fn caught(job: Job) {
 impl Writer {
     /// A writer that has no thread: its jobs wait until [`Writer::flush`] runs them on the caller's
     /// thread. A test's, so a write lands only where something waits for it.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn held() -> Writer {
         let (tx, rx) = channel::<Job>();
         Writer { jobs: Arc::new(OnceLock::from(tx)), held: Some(Arc::new(Mutex::new(rx))) }
     }
 
     /// Runs `job` after earlier jobs. A job that panics is logged; the jobs after it still run.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
         let jobs = self.jobs.get_or_init(|| {
             let (tx, rx) = channel::<Job>();
@@ -53,14 +45,8 @@ impl Writer {
         let _ = jobs.send(Box::new(job));
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn run(&self, job: impl FnOnce() + Send + 'static) {
-        job();
-    }
-
     /// Waits until the jobs sent so far have run: a client quitting, so its last writes are kept.
     pub fn flush(&self) {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(held) = &self.held {
             let jobs = held.lock().unwrap_or_else(|e| e.into_inner());
             jobs.try_iter().for_each(caught);

@@ -133,11 +133,7 @@ pub fn new_id() -> String {
     use sha2::{Digest, Sha256};
     let t = nori_time::since_epoch().as_nanos();
     let here = &t as *const u128 as usize;
-    // A browser has no process id.
-    #[cfg(not(target_arch = "wasm32"))]
     let h = Sha256::digest(format!("{t}:{}:{here}", std::process::id()));
-    #[cfg(target_arch = "wasm32")]
-    let h = Sha256::digest(format!("{t}:{here}"));
     h[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -162,7 +158,7 @@ pub fn qr_code(text: String) -> Option<QrCode> {
 
 /// The text of the first QR code found in a greyscale picture `width` × `height`, its rows `stride` bytes
 /// apart (a camera frame's luma plane); None when there is none, or it cannot be read.
-#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+#[cfg(feature = "std")]
 pub fn qr_read(luma: &[u8], width: usize, height: usize, stride: usize) -> Option<String> {
     if width == 0 || height == 0 || stride < width || luma.len() < stride * (height - 1) + width {
         return None;

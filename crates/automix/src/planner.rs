@@ -74,7 +74,6 @@ pub struct Planner {
     db: Arc<nori_db::Profile>,
     read_settings: ReadSettings,
     /// The thread measurements are finished and stored on, never the audio thread. Started on first use.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     worker: OnceLock<Mutex<Sender<Finished>>>,
     /// Told after each plan made.
     planned: Mutex<Option<Planned>>,
@@ -306,7 +305,6 @@ impl Planner {
 
     /// The engine heard `song_id` from its first sample to its last. Finished on the planner's thread,
     /// which ends with the planner.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn analysed(self: &Arc<Self>, song_id: &ItemKey, analyzer: Analyzer, frames: u64, rate: u32) {
         let worker = self.worker.get_or_init(|| {
             let (tx, rx) = std::sync::mpsc::channel::<Finished>();
@@ -318,12 +316,6 @@ impl Planner {
             Mutex::new(tx)
         });
         let _ = worker.lock().send(Finished { song_id: song_id.clone(), analyzer, frames, rate });
-    }
-
-    /// The web has no threads: there the measurement is finished at once, between the engine's turns.
-    #[cfg(target_arch = "wasm32")]
-    pub fn analysed(self: &Arc<Self>, song_id: &ItemKey, analyzer: Analyzer, frames: u64, rate: u32) {
-        self.finish(Finished { song_id: song_id.clone(), analyzer, frames, rate });
     }
 
     fn finish(&self, mut f: Finished) {

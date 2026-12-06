@@ -972,7 +972,6 @@
     <string name="jam_failed">Could not start the Jam.</string>
     <string name="jam_relay_missing">The server does not support the Jam relay. Set up octo-fiesta in front of the server to use relay Jams.</string>
     <string name="jam_invalid_invite">This Jam invitation link is invalid.</string>
-    <string name="jam_native_required">Open this local network Jam in the nori app.</string>
     <string name="jam_invalid_reply">The Jam relay returned an invalid reply.</string>
     <string name="plugin_menu_unavailable">The plugin is unavailable.</string>
     <string name="plugin_menu_failed">The plugin could not complete the action.</string>

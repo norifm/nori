@@ -101,10 +101,7 @@ impl Client {
     /// Signs the profile's account in with a code ([`super::SignIn::Code`]) on a thread of its own,
     /// which ends with it; `heard` is told the code, then how it went.
     pub fn sign_in_with_code(self: Arc<Self>, heard: Arc<dyn CodeHeard>) -> Arc<CodeSignIn> {
-        #[cfg(not(target_arch = "wasm32"))]
         let tasks: Arc<dyn Tasks> = Arc::new(nori_tasks::Native::new("nori-sign-in").expect("a thread for the sign-in"));
-        #[cfg(target_arch = "wasm32")]
-        let tasks: Arc<dyn Tasks> = Arc::new(nori_tasks::Local);
         CodeSignIn::with_tasks(self, heard, tasks)
     }
 }

@@ -1,5 +1,5 @@
 //! A plugin's `nori:plugin` custom section, as the SDK's `plugin!` writes it: the one reader of those
-//! bytes, in plain fields. The host maps them to its own kinds; the web client reads them as they are.
+//! bytes, in plain fields. The host maps them to its own kinds.
 
 /// The newest plugin API major version this host speaks. A component's types must match exactly, so a
 /// plugin built for another can't run: any change to a type in `wit/` raises it.
@@ -25,14 +25,11 @@ pub fn category_named(name: Option<&str>) -> u8 {
     CATEGORIES.iter().position(|c| Some(*c) == name).unwrap_or(CATEGORIES.len() - 1) as u8
 }
 
-/// A row's kinds, in the order the SDK writes them.
-pub const ROW_KINDS: [&str; 14] = ["Switch", "Choice", "Level", "Secret", "Text", "Action", "Status", "Section", "Note", "Link", "Flags", "Page", "Segments", "Meter"];
-
 /// A row as written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub id: String,
-    /// Into [`ROW_KINDS`].
+    /// The SDK's row kinds, in the order it writes them.
     pub kind: u8,
     pub options: Vec<String>,
     pub min: Option<f64>,
@@ -73,9 +70,6 @@ pub struct Asset {
     pub size: u64,
     pub sha256: String,
 }
-
-/// A plugin's permissions by the byte its section keeps.
-pub const PERMISSIONS: [&str; 6] = ["PlaybackRead", "PlaybackControl", "LibraryRead", "LibraryWrite", "Subsonic", "Schedule"];
 
 /// The part a plugin built before it doesn't have.
 #[derive(Debug, Clone, PartialEq)]

@@ -78,7 +78,6 @@ These files in `crates/engine/tests` cover the engine's harder cases:
 | `replan.rs` | Settings changed while a song plays |
 | `album.rs` | Albums stay gapless |
 | `along.rs` | Jam guests listening along |
-| `pushed.rs`, `driven.rs`, `later.rs` | Pushed and late-decoded songs |
 | `decoders.rs` | FLAC, ALAC and Opus decoding, with a digest to compare a change against |
 | `core.rs` | The core's queue |
 

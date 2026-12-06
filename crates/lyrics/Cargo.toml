@@ -14,7 +14,6 @@ name = "nori_lyrics"
 ffi = ["dep:uniffi", "nori-model/ffi", "nori-settings/ffi", "nori-net/ffi"]
 
 [dependencies]
-# Time, read the same way natively and in a browser.
 nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }

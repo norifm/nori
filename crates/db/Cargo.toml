@@ -19,7 +19,6 @@ path = "tests/main.rs"
 ffi = ["dep:uniffi", "nori-model/ffi"]
 
 [dependencies]
-# Time, read the same way natively and in a browser.
 nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }

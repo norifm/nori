@@ -1,11 +1,10 @@
-//! Whether a fetched package may install, for both plugin hosts (crates/plugins and the web's): it is the
-//! one its repo lists, signed as listed, and by the key its plugin pinned.
+//! Whether a fetched package may install: it is the one its repo lists, signed as listed, and by the key
+//! its plugin pinned.
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// What a repo lists of one version's package, hex as in `index.json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listed {
     pub sha256: String,
     /// Its author's ed25519 public key, and the key's signature over the package's sha256 (its 32 bytes):
@@ -15,7 +14,7 @@ pub struct Listed {
 }
 
 /// Why a fetched package doesn't install.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageRefusal {
     /// Its sha256 isn't the one listed.
     NotListed,

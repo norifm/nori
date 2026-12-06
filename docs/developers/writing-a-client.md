@@ -25,7 +25,7 @@ core directly and is moving onto `nori-host`.
 - The data directory, for `nori.db`, the stream cache, downloads and covers.
 - Its HTTP (`Net`): a `Transport` for the API and covers, and a `ByteSource` for audio.
 - The sound card (an `AudioOutput`) and the volume.
-- Its mDNS and media controls, when it has them, and its own decoders.
+- Its media controls, when it has them, and its own mDNS, where the session's isn't to be used.
 - The profile kinds it opens (`Kinds`, see [Providers](providers.md)).
 
 `memory_mb` bounds the audio held ahead. The engine holds a quarter of it, at least 16 MB and at most
@@ -54,10 +54,9 @@ The session reports through `Said`, from any thread, and the client words each r
 `Said::Working`, the client reads `progress` once a second until it answers `None`. A client that
 replaces its session calls `close_for` with the profile that takes over.
 
-### The desktop feature
+### The desktop parts
 
-The `desktop` feature of `nori-host` is on by default. It
-adds what the terminal app and the desktop app share:
+`nori-host` also holds what the terminal app and the desktop app share:
 
 - the cpal sound card (`nori-output-cpal`) and ureq's HTTP (`nori-http`)
 - MPRIS on Linux and Now Playing on macOS (`nori-mpris`)
@@ -274,8 +273,8 @@ Three more parts are off unless the client gives them:
 - `OffloadOutput` is a device that decodes compressed songs itself. The engine uses it only when nothing
   touches the samples (`nori_player::policy`).
 - Bit-perfect output is `Engine::set_output` with `OutputFacts::bit_perfect`.
-- Platform decoders are `Platform::aac` for HE-AAC (Android lends MediaCodec) and `Platform::later` for
-  a decoder that answers later. Without one, HE-AAC plays its AAC-LC core.
+- A platform decoder for HE-AAC is `Platform::aac` (Android lends MediaCodec). Without one, HE-AAC
+  plays its AAC-LC core.
 
 ### Disk
 
@@ -388,8 +387,8 @@ wholly in its client. What it shows still comes from the core.
   the placeholders stay still and the answer replaces them directly. A page with a saved copy shows that
   copy at once, with no placeholders.
 - **Appearance.** The `theme` setting is a `ThemeMode` and the `season` setting a `ThemeSeason`.
-  `theme_palette` gives the palette for the date, and `covers_tint_pages` is false only for Midnight.
-  The client resolves System from the OS.
+  `season_palette` gives the palette for the date and appearance, `ThemeMode::is_dark` resolves System
+  against the OS, and `covers_tint_pages` is false only for Midnight.
 - **Drawing cost.** Redraw only when something visible changes. A paused player draws nothing.
 - **A perf recorder** is optional. It reads the platform's counters into `nori-perf` (the perf build in
   [Building](building.md)).

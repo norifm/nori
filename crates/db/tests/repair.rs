@@ -105,7 +105,7 @@ fn a_sound_database_opens_as_it_is() {
     assert!(aside(&dir).is_empty());
 }
 
-/// Whatever the page size: the browser's SQLite writes pages of 8192 bytes.
+/// Whatever the page size.
 #[test]
 fn a_garbage_header_loses_nothing() {
     let _alone = alone();
@@ -287,18 +287,16 @@ fn a_repair_that_cannot_be_written_is_kept_in_memory() {
     assert!(aside(&dir).is_empty(), "nothing moved");
 }
 
-/// The disk as a test needs it: counting the bytes read, where the user can't reach the files (as the
-/// browser's private storage keeps them), and failing the renames `fails` names (from, to).
+/// The disk as a test needs it: counting the bytes read, and failing the renames `fails` names (from, to).
 struct Storage {
     disk: Disk,
-    reachable: bool,
     read: AtomicU64,
     fails: fn(&str, &str) -> bool,
 }
 
 impl Storage {
-    fn new(reachable: bool) -> Storage {
-        Storage { disk: Disk::default(), reachable, read: AtomicU64::new(0), fails: |_, _| false }
+    fn new() -> Storage {
+        Storage { disk: Disk::default(), read: AtomicU64::new(0), fails: |_, _| false }
     }
 }
 
@@ -323,28 +321,8 @@ impl Files for Storage {
     fn beside(&self, name: &str) -> std::io::Result<Vec<String>> {
         self.disk.beside(name)
     }
-    fn reachable(&self) -> bool {
-        self.reachable
-    }
     fn release(&self) {
         self.disk.release()
-    }
-}
-
-#[test]
-fn only_the_newest_damaged_copy_stays_where_the_user_cannot_reach_them() {
-    let _alone = alone();
-    for (files, kept) in [(Storage::new(true), 2), (Storage::new(false), 1)] {
-        let dir = nori_testdir::TempDir::new("repair-copies");
-        let path = fixture(&dir);
-        scribble(&path, 0, 100);
-        drop(ready(&path, &files).unwrap());
-        let first = copies(&dir);
-        scribble(&path, 0, 100);
-        drop(ready(&path, &files).unwrap());
-        let left = copies(&dir);
-        assert_eq!(left.len(), kept, "{left:?}");
-        assert!(left.iter().any(|n| !first.contains(n)), "the newest stays: {left:?}");
     }
 }
 
@@ -377,7 +355,7 @@ fn a_file_another_process_holds_is_repaired_once_it_lets_go() {
     other.lock_shared().unwrap();
     scribble(&path, (pages[1] - 1) * 4096, 4096);
     fs::File::create(format!("{path}-check")).unwrap();
-    let files = Storage::new(true);
+    let files = Storage::new();
     let opened = ready(&path, &files).unwrap();
     assert_eq!((opened.path.as_str(), said(&opened.connection)), (path.as_str(), None), "opened as it is");
     assert!(aside(&dir).is_empty(), "nothing moved");
@@ -481,7 +459,7 @@ fn a_repair_the_app_died_in_is_finished_at_the_next_open() {
             assert_eq!(texts(c, "SELECT value FROM kv WHERE key='queue'"), [r#"{"songs":["a","b"]}"#.to_string()].into());
             assert_eq!(downloads(c), all("song-", DOWNLOADS));
         };
-        let dying = Storage { fails, ..Storage::new(true) };
+        let dying = Storage { fails, ..Storage::new() };
         // Twice: where the files still can't move at the next open, what the repair read is held in memory.
         for _ in 0..2 {
             let unsaved = ready(&path, &dying).unwrap();
@@ -489,8 +467,8 @@ fn a_repair_the_app_died_in_is_finished_at_the_next_open() {
             whole(&unsaved.connection);
         }
 
-        // Where the user can't reach the copies, only the newest stays: this repair's, whole.
-        let next = ready(&path, &Storage::new(false)).unwrap();
+        // The repair finished is the one the dying runs began, under one name.
+        let next = ready(&path, &Disk::default()).unwrap();
         assert_eq!((next.path.as_str(), said(&next.connection)), (path.as_str(), Some(Repair { lost: vec![], saved: true })));
         whole(&next.connection);
         let copies = aside(&dir);
@@ -638,7 +616,7 @@ fn a_record_whose_overflow_pages_loop_is_left_out() {
     assert!(says > 20 * length, "the record says {says} bytes in a file of {length}");
     drop(file);
 
-    let files = Storage::new(true);
+    let files = Storage::new();
     let repaired = now(&path, &files).unwrap().unwrap();
     assert_eq!(said(&repaired.connection), Some(Repair { lost: vec![UserData::Unsent], saved: true }));
     assert_eq!(texts(&repaired.connection, "SELECT endpoint FROM pending"), ["after".to_string(), "before".to_string()].into());

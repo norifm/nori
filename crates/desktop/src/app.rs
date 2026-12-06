@@ -8613,7 +8613,6 @@ pub(crate) mod tests {
             discovery: None,
             tasks: nori_host::tasks(),
             keeps_music: false,
-            decoders: nori_engine::Platform::default(),
             out: Arc::new(|_| {}),
         }).unwrap();
         let folders: Vec<(String, String)> = match nori_core::transport::block_on(session.client.read_now(nori_core::cache_policy::Read::MusicFolders)).unwrap() {
@@ -12471,7 +12470,6 @@ pub(crate) mod tests {
             discovery: None,
             tasks: nori_host::tasks(),
             keeps_music: false,
-            decoders: nori_engine::Platform::default(),
             out: Arc::new(|_| {}),
         })
         .unwrap();

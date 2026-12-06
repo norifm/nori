@@ -549,27 +549,6 @@ impl Engine {
         Engine { tx, join: Mutex::new(Some(join)), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake, fetching, now_us: Box::new(move || timer.now_us()) }
     }
 
-    /// The engine on the caller's thread, for a platform without threads (the web): the caller runs
-    /// [`Driven::turn`] whenever `wake` is called and once the time it returns has passed on `clock`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn driven<L, A, Q, E, C>(library: L, app: A, queue: Q, output: Box<dyn AudioOutput>, config: Config, clock: C, wake: impl Fn() + Send + Sync + Clone + 'static, events: E) -> (Engine, Driven<L, A, Q, E, C>)
-    where
-        L: Library,
-        A: App + Send + 'static,
-        Q: Queue + Send + 'static,
-        E: FnMut(Event) + Send + 'static,
-        C: Clock + Sync,
-    {
-        let (tx, rx) = channel();
-        let status = Arc::new(Mutex::new(Status::default()));
-        let pressed = Arc::new(AtomicU32::new(0));
-        let fetching = Arc::new(fetching_on(&clock));
-        let timer = clock.clone();
-        let w = worker(library, app, queue, output, None, config, clock, rx, tx.clone(), Box::new(wake.clone()), events, (status.clone(), pressed.clone()), fetching.clone());
-        let engine = Engine { tx, join: Mutex::new(None), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake: Box::new(wake), fetching, now_us: Box::new(move || timer.now_us()) };
-        (engine, Driven(w))
-    }
-
     fn send(&self, c: Command) {
         if self.tx.send(c).is_ok() {
             (self.wake)();
@@ -690,7 +669,7 @@ impl Engine {
         self.send(Command::NetworkBack);
     }
 
-    /// The system's audio focus changed (a call, another player, an iOS interruption): the engine pauses,
+    /// The system's audio focus changed (a call, another player): the engine pauses,
     /// ducks or plays on as its focus state says.
     pub fn focus(&self, change: nori_player::focus::Focus) {
         self.send(Command::Focus(change));
@@ -1059,17 +1038,6 @@ where
     app.wakes_with(wake_app);
     let player = Player::build(songs, queue, app, track);
     Worker::new(player, offload.map(Offload::new), rx, events, status, config, clock, prepared)
-}
-
-/// An engine its caller runs ([`Engine::driven`]).
-pub struct Driven<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock>(Worker<L, A, Q, E, C>);
-
-impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Driven<L, A, Q, E, C> {
-    /// Takes the commands sent and plays on: ms until the next turn is due (`None`: when woken), or
-    /// `None` once the engine stopped.
-    pub fn turn(&mut self) -> Option<Option<i64>> {
-        self.0.step()
-    }
 }
 
 struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {

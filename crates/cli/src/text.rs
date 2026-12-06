@@ -2220,7 +2220,6 @@ pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     let help = match e {
         JamError::UnsupportedRelay => return tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.").into(),
         JamError::InvalidInvite => return tr("That is not a jam invite. Paste the whole link the host sent you.").into(),
-        JamError::BrowserLan => tr("Use the nori app on the host's local network.").into(),
         JamError::InvalidReply => tr("The relay sent an unexpected reply. Check the relay and try again.").into(),
         JamError::Local { reason } => tr("{value}. Check your local network and try again.").replace("{value}", reason.trim_end_matches('.')),
         JamError::Request { error } => match error {

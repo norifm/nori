@@ -7,7 +7,7 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use sha2::{Digest, Sha256};
 
 /// A 256-bit pairing or invite credential from the operating system.
-#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+#[cfg(feature = "std")]
 pub fn new_secret() -> std::io::Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
@@ -130,10 +130,9 @@ pub enum PairError {
     Incompatible,
 }
 
-/// The door listens on a socket, which a browser cannot.
-#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+#[cfg(feature = "std")]
 mod door;
-#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+#[cfg(feature = "std")]
 pub use door::{Access, Ask, Asker, Door, Handler, PairChange, Pairing, Pairs, Told, Unanswered};
 
 /// The mDNS service type a door is announced as.

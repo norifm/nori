@@ -23,8 +23,8 @@ pub enum Cadence {
     Monthly,
 }
 
-/// How a client takes the payment: Stripe's own sheet or form inside the app (Android, the web), or
-/// Stripe's checkout page in the browser (desktop, terminal, iPod).
+/// How a client takes the payment: Stripe's own sheet inside the app (Android), or Stripe's checkout
+/// page in the browser (desktop, terminal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum PayIn {

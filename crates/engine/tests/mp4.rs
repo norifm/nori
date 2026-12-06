@@ -41,7 +41,7 @@ fn made(dir: &Path, frames: usize) -> (PathBuf, Vec<i16>) {
 fn decode(path: &Path, from_ms: i64, aac: Option<PlatformAac>) -> Vec<i16> {
     let file = std::fs::File::open(path).unwrap();
     let hint = path.extension().unwrap().to_str().unwrap();
-    let mut d = Demuxed::open(Box::new(file), Some(hint), from_ms, None, Encoding::Pcm16, Platform { aac, later: None }).unwrap();
+    let mut d = Demuxed::open(Box::new(file), Some(hint), from_ms, None, Encoding::Pcm16, Platform { aac }).unwrap();
     assert!(d.ready());
     let mut out = Vec::new();
     while d.fill() {

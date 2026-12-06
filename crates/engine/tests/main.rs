@@ -9,8 +9,6 @@ mod along;
 mod perf_alloc;
 #[path = "engine.rs"]
 mod engine;
-#[path = "driven.rs"]
-mod driven;
 #[path = "paths.rs"]
 mod paths;
 #[path = "radio.rs"]
@@ -47,12 +45,8 @@ mod sources;
 #[cfg(feature = "core")]
 #[path = "one_fetch.rs"]
 mod one_fetch;
-#[path = "pushed.rs"]
-mod pushed;
 #[path = "on_disk.rs"]
 mod on_disk;
-#[path = "later.rs"]
-mod later;
 #[path = "cast.rs"]
 mod cast;
 #[path = "decoders.rs"]

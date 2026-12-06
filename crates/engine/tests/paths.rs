@@ -1405,7 +1405,7 @@ fn a_damaged_song_fails_alike_offloaded_or_not() {
         fake.phone(true, false);
         let songs = vec![("a".into(), suffix.into(), 6_000), ("b".into(), "webm".into(), 1_008)];
         let settings = if offloaded { offload() } else { Settings::default() };
-        let config = Config { memory_mb: 256, settings, platform: Platform { aac: Some(breaking), later: None }, ..Config::default() };
+        let config = Config { memory_mb: 256, settings, platform: Platform { aac: Some(breaking) }, ..Config::default() };
         let rig = Rig::on(server, songs, Vec::new(), app(), offloaded.then(|| fake.clone()), config);
         rig.engine.play_at(0, 0);
         assert!(rig.time.until(Duration::from_secs(60), || rig.events.lock().contains(&Event::State(State::Ended))), "{what}: {:?} {:?}", rig.engine.status(), rig.events.lock());

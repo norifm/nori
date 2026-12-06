@@ -27,7 +27,7 @@ use nori_core::{Core, CoreError, IngestStats, ItemKey, Keyed, PageOrigin, Song};
 use nori_covers::loader::{Config as CoverConfig, Loader, Shown, Ticket};
 use nori_covers::memory::Image;
 use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, Measurer};
-use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store};
+use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, State, Store};
 use nori_look::cover::CoverColours;
 
 use nori_core::remote::{Press, Reach};
@@ -127,33 +127,8 @@ pub type Out = Arc<dyn Fn(Said) + Send + Sync>;
 /// The engine's events, as the session hands them on.
 pub type Events = Box<dyn FnMut(Event) + Send>;
 
-/// The engine of [`Session::open_driven`], turned by its caller, and the songs measured as they arrive
-/// on its turns.
-pub struct Driven {
-    engine: nori_engine::Driven<CoreLibrary, CoreApp, CoreQueue, Events, nori_engine::Monotonic>,
-    player: Arc<Engine>,
-    analyses: Arc<Analyses>,
-    /// Songs measured as they arrived, as last seen: a new one replans the transition.
-    measured: u64,
-}
-
-impl Driven {
-    /// [`nori_engine::Driven::turn`], then a slice of measuring if one is due: ms until the next turn is
-    /// due (`None`: when woken), or `None` once the engine stopped.
-    pub fn turn(&mut self) -> Option<Option<i64>> {
-        let next = self.engine.turn()?;
-        let measuring = self.analyses.turn();
-        let measured = self.analyses.measured_as_they_came();
-        if measured != self.measured {
-            self.measured = measured;
-            self.player.replan();
-        }
-        Some([next, measuring].into_iter().flatten().min())
-    }
-}
-
 /// The platform's HTTP: the core's API and covers, and the engine's audio, over one connection pool
-/// (nori-http's ureq agent natively).
+/// (nori-http's ureq agent).
 pub trait Net: Transport + ByteSource {}
 
 impl<T: Transport + ByteSource> Net for T {}
@@ -205,18 +180,6 @@ impl ByteSource for Audio {
             return Err("offline".into());
         }
         self.http.open_live(url)
-    }
-
-    /// The platform's HTTP fetches on its own events where nothing may block (the web).
-    fn push(&self, fill: Filling) -> Option<Filling> {
-        if self.offline {
-            return Some(fill);
-        }
-        let given = self.http.push(fill);
-        if given.is_none() {
-            self.requests.fetch_add(1, Ordering::Relaxed);
-        }
-        given
     }
 }
 
@@ -271,37 +234,28 @@ pub struct Open<'a> {
     pub profile: SavedServer,
     /// The sound card. The client built it and owns its device volume.
     pub output: Box<dyn AudioOutput>,
-    /// The volume, set through [`Handle::set_volume`] (or followed with [`Handle::volume_followed`] where
-    /// the system keeps it).
+    /// The volume, set through [`Handle::set_volume`].
     pub volume: Arc<Level>,
     /// Bytes the engine may hold for songs ahead. 256 on the desktop, less on a phone.
     pub memory_mb: u32,
     pub covers: Option<CoverConfig>,
     pub offline: bool,
-    /// The process's media controls, driven by this session while it is open. Always a field, so a
-    /// client built without `desktop` (where nothing can fill it) compiles either way.
+    /// The process's media controls, driven by this session while it is open.
     pub mpris: Option<MediaControls>,
     /// This device as the account's other devices list it (remote control).
     pub device: nori_core::remote::RemoteMe,
-    /// The platform's mDNS for remote control (Bonjour on iOS). None: with `desktop`, the session's own
-    /// (mdns-sd); without, no nearby devices.
+    /// How remote control finds nearby devices; None: the session's own mDNS (mdns-sd).
     pub discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
-    /// Where work that waits on the network runs ([`crate::tasks`] natively).
+    /// Where work that waits on the network runs ([`crate::tasks`]).
     pub tasks: Arc<dyn Tasks>,
-    /// Songs are kept as files under `data`: the stream cache and downloads. A browser keeps none.
+    /// Songs are kept as files under `data`: the stream cache and downloads.
     pub keeps_music: bool,
-    /// The platform's own decoders, preferred to those here.
-    pub decoders: nori_engine::Platform,
     pub out: Out,
     /// The kinds of profile it opens: nori's own, and its plugins' where the client has them.
     pub kinds: Arc<nori_core::providers::Kinds>,
 }
 
-#[cfg(feature = "desktop")]
 pub type MediaControls = Arc<nori_mpris::Mpris>;
-/// No media controls without `desktop`: only `None` fits.
-#[cfg(not(feature = "desktop"))]
-pub enum MediaControls {}
 
 /// One open server profile. Its controls are [`Handle`]'s; closing it saves the queue and stops the
 /// engine.
@@ -346,7 +300,6 @@ pub struct Parts {
     pub(crate) lyrics: crate::lyrics::Lyrics,
     pub offline: bool,
     /// The process's media controls while this session drives them.
-    #[cfg(feature = "desktop")]
     pub(crate) media: Option<crate::remote::Media>,
     keeper: Arc<Keeper>,
     /// The database file, for its size.
@@ -374,10 +327,8 @@ pub struct Parts {
     pub(crate) tasks: Arc<dyn Tasks>,
     pub(crate) out: Out,
     /// The plugin host the session's kinds come with, told what plays.
-    #[cfg(feature = "desktop")]
     pub(crate) plugins: Option<Arc<nori_plugins::Plugins>>,
     /// The output the engine last said it plays on, for the plugins.
-    #[cfg(feature = "desktop")]
     pub(crate) output: parking_lot::Mutex<String>,
 }
 
@@ -456,32 +407,16 @@ impl Session {
     /// Opens the profile without touching the network, so an unreachable server still opens with what
     /// is stored; [`Handle::check`] reports reachability.
     pub fn open(o: Open) -> Result<Session, OpenError> {
-        Self::open_with(o, false, |library, app, queue, output, config, events| Engine::start(library, app, queue, output, None, config, events))
-    }
-
-    /// [`Session::open`] with the engine on the caller's thread, for a platform without threads (the web):
-    /// the caller turns the [`Driven`] whenever `wake` is called and once the time it asks for has passed.
-    pub fn open_driven(o: Open, wake: impl Fn() + Send + Sync + Clone + 'static) -> Result<(Session, Driven), OpenError> {
-        let mut driven = None;
-        let s = Self::open_with(o, true, |library, app, queue, output, config, events| {
-            let analyses = library.analyses.clone();
-            let (engine, d) = Engine::driven(library, app, queue, output, config, nori_engine::Monotonic::new(), wake, events);
-            driven = Some((d, analyses));
-            engine
-        })?;
-        let (engine, analyses) = driven.expect("the engine was made");
-        let player = s.engine.clone();
-        Ok((s, Driven { engine, player, analyses, measured: 0 }))
+        Self::open_with(o, |library, app, queue, output, config, events| Engine::start(library, app, queue, output, None, config, events))
     }
 
     /// [`Session::open`] with the engine on `clock`: a test's, which moves only when the test moves it.
     #[cfg(any(test, feature = "testing"))]
     pub fn open_on<C: nori_engine::Clock + Sync>(o: Open, clock: C) -> Result<Session, OpenError> {
-        Self::open_with(o, false, |library, app, queue, output, config, events| Engine::start_on(library, app, queue, output, None, config, clock, events))
+        Self::open_with(o, |library, app, queue, output, config, events| Engine::start_on(library, app, queue, output, None, config, clock, events))
     }
 
-    /// `turns`: the caller drives the engine, so songs are measured on its turns, not threads.
-    fn open_with(o: Open, turns: bool, start: impl FnOnce(CoreLibrary, CoreApp, CoreQueue, Box<dyn AudioOutput>, Config, Events) -> Engine) -> Result<Session, OpenError> {
+    fn open_with(o: Open, start: impl FnOnce(CoreLibrary, CoreApp, CoreQueue, Box<dyn AudioOutput>, Config, Events) -> Engine) -> Result<Session, OpenError> {
         let db = db_path(o.data);
         forget_left_guests(&o.queue.settings, &o.profile.id, &db);
         let core = Core::new(db.clone(), nori_core::settings::server_db_id(&o.profile.id), o.queue.clone()).map_err(OpenError::Database)?;
@@ -502,7 +437,6 @@ impl Session {
         client.set_profile(net(&o.profile));
         let reopening = Reopening { member_net: o.member_net, retake: o.retake, transport, cover_net: cover_net.clone() };
         // Plugins reach the open profile: its session, its songs' URLs for a cast.
-        #[cfg(feature = "desktop")]
         o.kinds.open_client(client.clone());
         let prefs = core.session.settings.current().unwrap_or_default();
         // Set by the client before the engine starts, so the first chain has the right compensation.
@@ -514,7 +448,7 @@ impl Session {
         };
         let bytes: Arc<dyn ByteSource> = Arc::new(Audio::new(o.http.clone(), o.offline));
         let audio = resolving(&client, bytes.clone());
-        let analyses = if turns { Analyses::on_turns(client.clone()) } else { Analyses::of(client.clone()) };
+        let analyses = Analyses::of(client.clone());
         let downloader = store.as_ref().map(|store| Downloader::new(client.clone(), audio.clone(), store.clone(), analyses.clone()));
         // `bridging`: a song the network cannot bring raises `Event::Bridge` (see `Handle::bridge`).
         let guest = nori_remote::is_guest_key(&o.profile.api_key);
@@ -526,7 +460,7 @@ impl Session {
             _ => app,
         };
         let library = CoreLibrary { client: client.clone(), bytes: audio, store: store.clone(), analyses };
-        let config = Config { memory_mb: o.memory_mb, settings: settings(&prefs, core.session.settings.layer()), platform: o.decoders, ..Config::default() };
+        let config = Config { memory_mb: o.memory_mb, settings: settings(&prefs, core.session.settings.layer()), ..Config::default() };
         // Each event is the session's first (among its tasks, off the engine's thread), then the client's.
         let heard: Arc<std::sync::OnceLock<std::sync::Weak<Parts>>> = Arc::default();
         let (to, out, tasks) = (heard.clone(), o.out.clone(), o.tasks.clone());
@@ -545,7 +479,6 @@ impl Session {
         let keeper = Keeper::start(move || save(&saved, &playing), o.tasks.clone());
         // A jam guest is no device of the account's: the jam lists it as a guest.
         let device = if guest { nori_core::remote::RemoteMe { kind: nori_remote::wire::DeviceKind::Guest, ..o.device } } else { o.device };
-        #[cfg(feature = "desktop")]
         let media = o.mpris.map(|m| crate::remote::Media::new(m, covers.clone(), core.clone()));
         let pictured = o.out.clone();
         let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(), Box::new(move || pictured(Said::Pictured)));
@@ -562,7 +495,6 @@ impl Session {
             search: SearchSession::new(),
             lyrics: Default::default(),
             offline: o.offline,
-            #[cfg(feature = "desktop")]
             media,
             keeper,
             db: PathBuf::from(db),
@@ -578,22 +510,17 @@ impl Session {
             tuning: Default::default(),
             tasks: o.tasks,
             out: o.out,
-            #[cfg(feature = "desktop")]
             plugins: o.kinds.plugins().cloned(),
-            #[cfg(feature = "desktop")]
             output: Default::default(),
         };
         let h = Handle(Arc::new(parts));
         let _ = heard.set(Arc::downgrade(&h.0));
-        #[cfg(feature = "desktop")]
         if let Some(m) = &h.media {
             m.mpris.serve(Some(Arc::new(h.clone())));
         }
         h.restore();
-        #[cfg(feature = "desktop")]
         h.player_shown(true);
         h.follow_remote();
-        #[cfg(feature = "desktop")]
         h.follow_bluetooth();
         h.account.keep_picture();
         if !h.offline && h.rules().downloads && h.core.download_counts().pending > 0 {
@@ -615,7 +542,6 @@ impl Session {
 
     /// Saves the queue and stops the engine and the remote, which sends what it still has meanwhile.
     fn end(&self) {
-        #[cfg(feature = "desktop")]
         if let Some(m) = &self.media {
             m.mpris.serve(None);
         }
@@ -660,16 +586,13 @@ impl Handle {
 
     /// An engine event, as the session takes it before the client does.
     fn heard(&self, e: &Event) {
-        #[cfg(feature = "desktop")]
         self.mpris_heard(e);
-        #[cfg(feature = "desktop")]
         self.plugins_heard(e);
         self.followed(e);
         self.sleep_heard(e);
     }
 
     /// Tells the media controls the song or state changed.
-    #[cfg(feature = "desktop")]
     pub fn mpris_changed(&self) {
         if let Some(m) = &self.media {
             m.mpris.changed();
@@ -678,7 +601,6 @@ impl Handle {
 
     /// Tells the media controls of engine event `e`: the song or state changed, or the place jumped (a
     /// seek, a restart, a song coming in past its start).
-    #[cfg(feature = "desktop")]
     fn mpris_heard(&self, e: &Event) {
         let Some(m) = &self.media else { return };
         if matches!(e, Event::Song { .. } | Event::State(_) | Event::Looped { .. } | Event::Bridge { .. }) {
@@ -841,7 +763,7 @@ impl Handle {
     /// `songs` as the queue around the song playing, `songs[at]`: it goes on where it is, playing or
     /// paused, rather than starting again (a tap on it in a list). Any other song plays as [`Handle::play`]
     /// would. True when it went on.
-    pub fn keep_playing(&self, songs: Vec<Song>, at: usize, from: Option<PageOrigin>) -> bool {
+    fn keep_playing(&self, songs: Vec<Song>, at: usize, from: Option<PageOrigin>) -> bool {
         let playing = self.engine.status_with(|s| s.id.clone());
         let keep = playing.is_some() && songs.get(at).map(Keyed::key) == playing && self.elsewhere().is_none();
         self.play_kept(songs, at, false, from, keep);
@@ -860,7 +782,7 @@ impl Handle {
     }
 
     /// A radio of `songs`, its seed first: a seed that is playing goes on where it is.
-    pub fn play_radio(&self, songs: Vec<Song>) {
+    fn play_radio(&self, songs: Vec<Song>) {
         let origin = songs.first().map(|s| Fetch::Radio(s.id.clone(), s.source.clone()).origin());
         self.keep_playing(songs, 0, origin);
     }
@@ -970,7 +892,6 @@ impl Handle {
                 None => !matches!(press, Press::Volume { .. }),
             };
         }
-        #[cfg(feature = "desktop")]
         if let Press::Volume { level } = press {
             if self.cast_took(level) {
                 return true;
@@ -993,7 +914,6 @@ impl Handle {
     pub fn in_sight(&self, seen: bool) {
         self.seen.store(seen, std::sync::atomic::Ordering::Relaxed);
         // The player shows on every page of a desktop client while it is seen.
-        #[cfg(feature = "desktop")]
         self.player_shown(seen);
         if !seen {
             self.core.session.settings.clone().checkpoint();
@@ -1013,7 +933,6 @@ impl Handle {
 
     /// With `playOnBluetooth` on, a Bluetooth audio device connecting plays, as a play press does; the
     /// plugin host is how the desktop hears them, and watches Bluetooth only while this is on.
-    #[cfg(feature = "desktop")]
     fn follow_bluetooth(&self) {
         let Some(plugins) = &self.plugins else { return };
         let on = self.core.session.settings.effective().is_some_and(|p| p.play_on_bluetooth);
@@ -1034,16 +953,11 @@ impl Handle {
             return self.remotes.set(None);
         }
         let remote = self.remotes.get().unwrap_or_else(|| {
-            #[cfg(feature = "desktop")]
             let mdns = self.discovery.is_none().then(crate::remote::Mdns::start).flatten();
-            #[cfg(feature = "desktop")]
             let discovery = self.discovery.clone().or_else(|| mdns.clone().map(|m| m as Arc<dyn nori_core::remote::Discovery>));
-            #[cfg(not(feature = "desktop"))]
-            let discovery = self.discovery.clone();
             let player = Arc::new(crate::remote::HostPlayer(self.clone()));
             let shown = crate::remote::Shown { out: self.out.clone(), remotes: self.remotes.clone(), engine: self.engine.clone() };
             let r = nori_core::remote::Remote::with_tasks(self.client.clone(), self.device.clone(), player, Arc::new(shown), discovery, self.tasks.clone());
-            #[cfg(feature = "desktop")]
             if let Some(m) = &mdns {
                 m.serve(&r);
             }
@@ -1053,7 +967,6 @@ impl Handle {
             }
             self.remotes.set(Some(r.clone()));
             self.remotes.played(&self.engine);
-            #[cfg(feature = "desktop")]
             self.outputs_changed();
             if !self.seen.load(std::sync::atomic::Ordering::Relaxed) {
                 r.clone().sight(nori_core::remote::Sight::Nothing);
@@ -1292,17 +1205,6 @@ impl Handle {
         Some(change)
     }
 
-    /// Lays `overrides` (key and value as text) over the settings, for a client whose plugins run outside
-    /// nori's plugin host, and applies them.
-    pub fn lay_overrides(&self, overrides: Vec<(String, String)>) {
-        let settings = &self.core.session.settings;
-        let before = settings.effective();
-        let effect = settings.set_layer(nori_core::overrides::Layer { overrides, ..settings.layer() });
-        if effect != 0 || settings.effective() != before {
-            self.overrides_changed(effect);
-        }
-    }
-
     /// The settings in effect changed with what plugins override: applies `effect` and follows remote
     /// control.
     pub fn overrides_changed(&self, effect: u32) {
@@ -1310,7 +1212,6 @@ impl Handle {
             self.apply(effect, &prefs);
         }
         self.follow_remote();
-        #[cfg(feature = "desktop")]
         self.follow_bluetooth();
         (self.out)(Said::Overridden);
     }
@@ -1324,7 +1225,6 @@ impl Handle {
 
     fn took(&self, change: &SettingChange) {
         self.apply(change.effect, &change.prefs);
-        #[cfg(feature = "desktop")]
         self.follow_bluetooth();
         if let Some(store) = self.store.as_ref().filter(|_| change.effect & CACHE_LIMIT != 0) {
             store.set_limit(change.prefs.cache_mb.max(0) as u64 * 1024 * 1024);
@@ -1335,12 +1235,6 @@ impl Handle {
                 self.client.set_profile(net(s));
             }
         }
-    }
-
-    /// The system moved the volume by itself (its keys, where it keeps the volume), 0 to 1: the
-    /// account's other devices see it.
-    pub fn volume_followed(&self, v: f32) {
-        self.set_level(v);
     }
 
     /// The volume, 0 to 1.
@@ -1375,7 +1269,7 @@ impl Handle {
 
     /// Does what a device step said (`DeviceEffect`): loads the sound it gives and, when it asks, has the
     /// device arrive again.
-    pub fn device_effect(&self, output: &str, effect: DeviceEffect) {
+    fn device_effect(&self, output: &str, effect: DeviceEffect) {
         let settings = &self.core.session.settings;
         if let Some(prefs) = effect.apply.and_then(|s| Some(settings.current()?.with_sound(s))) {
             let bits = settings.put(prefs.clone());
@@ -1497,15 +1391,6 @@ impl Handle {
         });
     }
 
-    /// The server's answer to `query` on the caller's thread, as [`Handle::search_server`] reports it;
-    /// None offline or when stale.
-    pub fn search_server_now(&self, query: String, error: fn(&NetError) -> String) -> Option<SearchView> {
-        if self.offline || query.trim().is_empty() {
-            return None;
-        }
-        block_on(self.search.answer(self.client.clone(), query, error))
-    }
-
     /// Saved profile `id` signed in to again (its form saved), or joined to the group open here: where it
     /// reaches this session ([`nori_core::settings::in_use_holds`]: it is the profile open or one of its
     /// members), the session takes it as saved now in place, playing on: its connections are taken anew,
@@ -1586,12 +1471,6 @@ impl Handle {
     /// when the song is in its queue, else its source's mark over the song's record.
     pub fn starred(&self, song: &Song, there: Option<&crate::remote::Elsewhere>) -> bool {
         there.and_then(|e| e.starred(&song.key())).unwrap_or_else(|| self.core.starred_in(song.source.clone(), Starrable::Song, &song.id, song.starred))
-    }
-
-    /// Whether song `key` shows starred, its record saying `listed`, as [`Handle::starred`] does with the
-    /// device playing elsewhere, without copying that device's queue.
-    pub fn song_starred(&self, key: &ItemKey, listed: bool) -> bool {
-        self.remotes.get().and_then(|r| r.mirrored_starred(key)).unwrap_or_else(|| self.core.starred_in(key.source.clone(), Starrable::Song, &key.id, listed))
     }
 
     /// Stars or unstars song `key` once: through `there` while the song is in its queue (that device
@@ -1796,7 +1675,6 @@ impl Handle {
     }
 
     /// A cast started, changed or ended: the client's volume is the one its steps move.
-    #[cfg(feature = "desktop")]
     pub(crate) fn cast_changed(&self, cast: Option<&nori_plugins::Cast>) {
         (self.out)(Said::Volume(shown_level(cast, self.level.get())));
         self.remotes.cast_volume(cast.and_then(|c| c.volume), &self.engine);
@@ -1804,7 +1682,6 @@ impl Handle {
     }
 
     /// Other devices see what plugins here can cast to now.
-    #[cfg(feature = "desktop")]
     pub(crate) fn outputs_changed(&self) {
         let (Some(p), Some(r)) = (&self.plugins, self.remotes.get()) else { return };
         r.outputs_changed(p.cast_targets().into_iter().map(|t| nori_remote::wire::CastOutput {
@@ -1822,17 +1699,13 @@ impl Handle {
 
     /// Another device picked `output`, which a plugin here reaches.
     pub(crate) fn cast_from_afar(&self, output: nori_remote::wire::CastOutput) {
-        #[cfg(feature = "desktop")]
         if let Some(p) = &self.plugins {
             p.cast_to(nori_plugins::CastTarget { plugin: output.plugin, id: output.id, name: output.name, look: Default::default() });
         }
-        #[cfg(not(feature = "desktop"))]
-        let _ = output;
     }
 
     /// A plugin's cast with a volume of its own takes `level` as that volume.
     fn cast_took(&self, level: f32) -> bool {
-        #[cfg(feature = "desktop")]
         if let Some(p) = &self.plugins {
             return p.cast().is_some_and(|c| c.volume.is_some()) && p.cast_volume((level.clamp(0.0, 1.0) * 100.0).round() as u8);
         }
@@ -2095,12 +1968,6 @@ fn warm_covers(core: &Core, covers: Option<&Arc<Loader>>, songs: &[Song]) {
     }
 }
 
-/// Runs `Client::read_each` (the stored copy, then the server's if different; an error only when
-/// nothing is stored), handing each page to `each`.
-pub fn read_pages(client: &Client, read: Read, each: impl FnMut(Page)) -> Result<(), NetError> {
-    block_on(client.read_each(read, each))
-}
-
 /// Each picture `pictures` brings with its page colors, in order; colors alike the ones before come as
 /// those ([`Handle::cover`]).
 fn colours_in_order(pictures: std::sync::mpsc::Receiver<(Result<Arc<Image>, nori_covers::Error>, Shown)>, mut done: impl FnMut(Result<Arc<Image>, nori_covers::Error>, Option<Box<CoverColours>>, Shown)) {
@@ -2120,8 +1987,10 @@ fn colours_in_order(pictures: std::sync::mpsc::Receiver<(Result<Arc<Image>, nori
     }
 }
 
-/// [`read_pages`] of an item's read in `source`, the source the item comes from.
-pub fn read_pages_in(client: &Arc<Client>, source: Option<String>, read: Read, each: impl FnMut(Page)) -> Result<(), NetError> {
+/// Runs `Client::read_each_in` for an item's read in `source`, the source the item comes from (the stored
+/// copy, then the server's if different; an error only when nothing is stored), handing each page to
+/// `each`.
+pub(crate) fn read_pages_in(client: &Arc<Client>, source: Option<String>, read: Read, each: impl FnMut(Page)) -> Result<(), NetError> {
     block_on(client.clone().read_each_in(source, read, each))
 }
 
@@ -2134,10 +2003,7 @@ fn monotonic_ms() -> i64 {
 #[path = "refill_tests.rs"]
 mod refill_tests;
 
-#[path = "carry_on.rs"]
-mod carry_on;
-
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 #[path = "elsewhere_tests.rs"]
 mod elsewhere_tests;
 
@@ -2162,7 +2028,6 @@ pub(crate) fn test_open<'a>(queue: Arc<nori_core::queue::Session>, data: &'a Pat
         discovery: None,
         tasks: crate::tasks(),
         keeps_music: true,
-        decoders: Default::default(),
         out: Arc::new(|_| {}),
     }
 }
@@ -2179,7 +2044,6 @@ mod test_card;
 mod patient;
 
 /// The volume a client shows: a cast's while it says one, else this device's `level`.
-#[cfg(feature = "desktop")]
 fn shown_level(cast: Option<&nori_plugins::Cast>, level: f32) -> f32 {
     cast.and_then(|c| c.volume).map_or(level, |v| v as f32 / 100.0)
 }
@@ -2206,7 +2070,6 @@ mod tests {
         assert!(matches!(said(failed(), true), Some(UpdateFound::Failed(NetError::Http { status: 500 }))));
     }
 
-    #[cfg(feature = "desktop")]
     #[test]
     fn a_cast_with_a_volume_is_the_volume_shown() {
         use nori_plugins::{Cast, CastKind};
@@ -2626,14 +2489,15 @@ mod tests {
         let profile = SavedServer { id: "own".into(), url: "http://127.0.0.1:9".into(), user: "ann".into(), ..Default::default() };
         let s = Session::open(test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)))).unwrap();
         assert!(s.remote().is_some());
-        s.lay_overrides(vec![("remoteControl".into(), "false".into())]);
+        let lay = |overrides: Vec<(String, String)>| s.overrides_changed(settings.set_layer(nori_core::overrides::Layer { overrides, ..settings.layer() }));
+        lay(vec![("remoteControl".into(), "false".into())]);
         assert!(s.remote().is_none());
         assert_eq!(settings.with_prefs(|p| p.remote_control), Some(true), "the switch stays as set");
         s.setting("pluginsOff", "true");
         assert!(s.remote().is_some(), "every plugin off");
         s.setting("pluginsOff", "false");
         assert!(s.remote().is_none());
-        s.lay_overrides(Vec::new());
+        lay(Vec::new());
         assert!(s.remote().is_some());
         s.close();
     }

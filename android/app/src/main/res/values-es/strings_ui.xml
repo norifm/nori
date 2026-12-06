@@ -919,7 +919,6 @@
     <string name="jam_failed">No se pudo iniciar la Jam.</string>
     <string name="jam_relay_missing">El servidor no admite Jams remotas. Configura octo-fiesta delante de tu servidor para usarlas.</string>
     <string name="jam_invalid_invite">El enlace de invitación a la Jam no es válido.</string>
-    <string name="jam_native_required">Abre esta Jam de la red local en la aplicación de nori.</string>
     <string name="jam_invalid_reply">El servidor de enlace de la Jam devolvió una respuesta no válida.</string>
     <string name="plugin_menu_unavailable">El complemento no está disponible.</string>
     <string name="plugin_menu_failed">El complemento no pudo completar la acción.</string>

@@ -17,7 +17,7 @@ std = ["dep:nori-time", "dep:nori-tasks", "dep:parking_lot", "dep:qrcode", "dep:
 ffi = ["std", "dep:uniffi", "nori-model/ffi"]
 
 [dependencies]
-# Time, read the same way natively and in a browser.
+# The core's clock.
 nori-time = { path = "../time", optional = true }
 nori-tasks = { path = "../tasks", optional = true }
 uniffi = { workspace = true, optional = true }
@@ -29,6 +29,9 @@ sha2 = { version = "0.10", default-features = false }
 # The jam's invite as a QR code: the matrix only, each client draws it.
 qrcode = { version = "0.14", default-features = false, optional = true }
 nori-model = { path = "../model", default-features = false }
+getrandom = { version = "0.4", optional = true }
+# Reading a pairing QR code from a camera's frames (Android's scanner), without a platform library.
+rqrr = { version = "0.11", optional = true }
 
 # The remote timing clock (clock.rs): CLOCK_BOOTTIME, which std does not read.
 [target.'cfg(unix)'.dependencies]
@@ -37,12 +40,6 @@ libc = { version = "0.2", optional = true }
 # A held poll's wait on its connection and its bell (lan/door.rs).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Networking_WinSock"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-getrandom = { version = "0.4", optional = true }
-# Reading a pairing QR code from a camera's frames (Android's scanner), without a platform library; a
-# browser has no scanner.
-rqrr = { version = "0.11", optional = true }
 
 # The longest a test waits for what must happen (the door tests).
 [dev-dependencies]

@@ -271,8 +271,7 @@ incremental = true
 inherits = "release"
 debug = "line-tables-only"
 
-# What ships (tools/release.sh: the APK, desktop packages, the iPod app): whole-program optimized, minutes
-# to link.
+# What ships (tools/release.sh: the APK, desktop packages): whole-program optimized, minutes to link.
 [profile.dist]
 inherits = "release"
 opt-level = "s"

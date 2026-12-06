@@ -18,7 +18,7 @@ use nori_core::{Album, AlbumDetail, Artist, ArtistDetail, CoreError, FeedShelf, 
 use crate::session::{read_pages_in, Handle};
 
 /// A read handing each page it gets to the function it is given.
-pub type PageReader<'a> = dyn FnMut(&mut dyn FnMut(Page)) -> Result<(), NetError> + 'a;
+type PageReader<'a> = dyn FnMut(&mut dyn FnMut(Page)) -> Result<(), NetError> + 'a;
 
 /// A page a client reads.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -181,7 +181,7 @@ mod tests {
         let mut given_back = false;
         f.paused(|| given_back = true);
         assert!(!given_back, "lost, not this player's to give back");
-        // A held pause the platform then ends for good (iOS: an interruption that should not resume).
+        // A held pause the platform then ends for good.
         f.play(|| true);
         f.changed(Focus::LostTransient, true, nori);
         assert_eq!(f.changed(Focus::Lost, false, nori), Step::Stay);

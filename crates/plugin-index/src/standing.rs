@@ -1,10 +1,8 @@
-//! What installing a plugin keeps of the one it replaces, for both plugin hosts (crates/plugins and
-//! the web's).
+//! What installing a plugin keeps of the one it replaces.
 
-use serde::{Deserialize, Serialize};
 
 /// A plugin's place among the installed and the user's choices about it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Standing {
     /// Turned on.
     pub on: bool,

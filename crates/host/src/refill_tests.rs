@@ -153,7 +153,6 @@ fn session_opening(dir: &nori_testdir::TempDir, url: &str, card: &Card, clock: V
 
 /// The media keys are the session's controls: play on a queue restored but never started starts it
 /// where it was, and next at the queue's end asks for autofill songs.
-#[cfg(feature = "desktop")]
 #[test]
 fn media_keys_start_a_restored_queue_and_fill_at_its_end() {
     let dir = nori_testdir::TempDir::new("host-keys");
@@ -203,11 +202,9 @@ fn a_restart_keeps_shuffle_repeat_and_marks() {
 }
 
 /// The platform's Bluetooth with nothing connected: each watch asked of it.
-#[cfg(feature = "desktop")]
 #[derive(Default)]
 struct Radio(std::sync::Mutex<Vec<bool>>);
 
-#[cfg(feature = "desktop")]
 impl nori_plugins::Bluetooth for Radio {
     fn watch(&self, on: bool) {
         self.0.lock().unwrap().push(on);
@@ -244,7 +241,6 @@ impl nori_plugins::Bluetooth for Radio {
 
 /// With `playOnBluetooth` on, an audio device connecting plays the queue as a play press does; only
 /// then is Bluetooth watched for it.
-#[cfg(feature = "desktop")]
 #[test]
 fn an_audio_device_connecting_plays_while_the_switch_is_on() {
     let dir = nori_testdir::TempDir::new("host-play-on-bluetooth");

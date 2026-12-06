@@ -1,4 +1,4 @@
-//! Doors another language calls into (Android's JNI natives, the iPod's C ABI). A panic must not unwind
+//! Doors another language calls into (Android's JNI natives). A panic must not unwind
 //! out of one: Rust then aborts, ending the app. The door returns its fallback instead; the panic hook
 //! has already logged the panic with where it happened.
 

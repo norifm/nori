@@ -96,7 +96,7 @@ fn salvaged(table: &str, named: &[String]) -> bool {
     legacy_seals || !REFILLS.contains(&table) && table != "fts" && !table.starts_with("fts_") && !table.starts_with("sqlite_")
 }
 
-/// Where a database's files are kept: the file system natively, the browser's private storage on the web.
+/// A database's files, as a repair reads and moves them: [`Disk`], or a test's that counts or fails.
 pub trait Files: Send + Sync {
     /// Reads file `name` from byte `at` into `buf`, short at its end; 0 for no such file.
     fn read_at(&self, name: &str, at: u64, buf: &mut [u8]) -> io::Result<usize>;
@@ -106,9 +106,6 @@ pub trait Files: Send + Sync {
     fn exists(&self, name: &str) -> bool;
     /// The files beside `name`, itself among them.
     fn beside(&self, name: &str) -> io::Result<Vec<String>>;
-    /// Whether the user can reach these files, to remove the damaged copies set aside. Where not, only
-    /// the newest is kept: each would hold its room for good.
-    fn reachable(&self) -> bool;
     /// Lets go of the files it holds open and what it read of them. Closing a file a connection has open
     /// would drop that connection's locks.
     fn release(&self);
@@ -164,10 +161,6 @@ impl Files for Disk {
         let dir = std::path::Path::new(name).parent().unwrap_or(std::path::Path::new(""));
         let listed = std::fs::read_dir(if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir })?;
         listed.map(|e| Ok(dir.join(e?.file_name()).to_string_lossy().into_owned())).collect()
-    }
-
-    fn reachable(&self) -> bool {
-        true
     }
 
     fn release(&self) {
@@ -384,11 +377,7 @@ fn replace(path: &str, fresh: &str, files: &dyn Files) -> io::Result<()> {
     // Nothing is left to set aside: the name goes before the file is the app's, which then starts with
     // no log of its own.
     Connection::open(fresh).and_then(|c| c.execute("DELETE FROM app_kv WHERE key=?1", [ASIDE_KEY])).map_err(io::Error::other)?;
-    files.rename(fresh, path)?;
-    if !files.reachable() {
-        forget_older(path, files);
-    }
-    Ok(())
+    files.rename(fresh, path)
 }
 
 /// The database at `path`, a repair's new file now.
@@ -397,22 +386,6 @@ fn replaced(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
     let _ = files.remove(&format!("{path}-check"));
     watch::file(path);
     Ok(Ready { connection: crate::open_app(path)?, path: path.into() })
-}
-
-/// Removes the damaged copies of `path` set aside before the newest.
-fn forget_older(path: &str, files: &dyn Files) {
-    let copy = format!("{path}.damaged-");
-    let names = match files.beside(path) {
-        Ok(names) => names,
-        Err(e) => return alog::info(&format!("db: older damaged copies stay, unlisted: {e}")),
-    };
-    let made = |name: &str| name.strip_prefix(&copy)?.split('-').next()?.parse::<i64>().ok();
-    let newest = names.iter().filter_map(|n| made(n)).max();
-    for name in names.iter().filter(|n| made(n).is_some_and(|ms| Some(ms) < newest)) {
-        if let Err(e) = files.remove(name) {
-            alog::info(&format!("db: an older damaged copy stays: {e}"));
-        }
-    }
 }
 
 /// Holds what of the database at `path` reads in memory for this run, where it can't be opened or
@@ -570,11 +543,10 @@ pub(crate) mod held {
         }
     }
 
-    /// The lease file of the database named `key`; None for an in-memory database's name, in a browser
-    /// (one tab holds its files at a time), or where it can't be made or read: a folder that takes no
-    /// file, where a repair can't write its own either.
+    /// The lease file of the database named `key`; None for an in-memory database's name, or where it
+    /// can't be made or read: a folder that takes no file, where a repair can't write its own either.
     fn lease_file(key: &Path) -> Option<File> {
-        if cfg!(target_arch = "wasm32") || key.to_string_lossy().starts_with("file:") {
+        if key.to_string_lossy().starts_with("file:") {
             return None;
         }
         let mut name = key.as_os_str().to_owned();
@@ -698,8 +670,6 @@ pub(crate) mod held {
         let key = key(path);
         let lease = lease_file(&key);
         let lease = match lease.as_ref().map(File::try_lock) {
-            // A browser's tab holds its files alone.
-            None if cfg!(target_arch = "wasm32") => None,
             None => {
                 alog::info("db: repaired without knowing whether another process holds it");
                 None
@@ -728,7 +698,6 @@ pub(crate) mod held {
 
 /// SQLite's error log, which reports damage wherever a read meets it, marks the app's database files
 /// for a whole check at the next open.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod watch {
     use std::sync::Once;
 
@@ -763,11 +732,4 @@ pub(crate) mod watch {
             }
         }
     }
-}
-
-/// A browser's SQLite starts before the app can reach it: damage is found as the database opens only.
-#[cfg(target_arch = "wasm32")]
-pub(crate) mod watch {
-    pub(crate) fn start() {}
-    pub(crate) fn file(_: &str) {}
 }

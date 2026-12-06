@@ -27,8 +27,7 @@ pub(crate) type OpenResult = Result<Demuxed, (PlaybackError, String)>;
 pub enum Source {
     /// On disk, in one file or in pieces read in order (media3's cache splits a song into spans).
     File(Vec<PathBuf>),
-    /// A file on this device the library opens itself: a local profile's, which a browser reads through
-    /// the handle it was given.
+    /// A file on this device the library opens itself: a local profile's.
     Opened(Arc<dyn Fn() -> std::io::Result<Box<dyn MediaSource>> + Send + Sync>),
     Url { url: String, bytes: Arc<dyn ByteSource> },
     /// A URL cached under `key`: read from disk when whole there, else written there as it loads.

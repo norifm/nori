@@ -13,7 +13,6 @@ pub mod testing;
 
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 
 pub use symphonia::core::io::MediaSource;
 
@@ -45,7 +44,7 @@ pub struct DevicePlaylist {
 pub enum MusicPlace {
     /// Folders the user picks.
     Folders,
-    /// The device's own music, nothing to pick: Android's media library, the iPod's shared folder.
+    /// The device's own music, nothing to pick: Android's media library.
     Device,
 }
 
@@ -104,13 +103,6 @@ pub trait Files: Send + Sync {
         cover_address(cover)
     }
 
-    /// The files saved profile `id` reads, where each profile reads a folder of its own and sees nothing
-    /// of another's (a browser's, each folder handed apart); None where every profile reads through these
-    /// alike.
-    fn of_profile(&self, _id: &str) -> Option<Arc<dyn Files>> {
-        None
-    }
-
     /// The folders a profile reads when it names none ([`MusicPlace::Folders`]).
     fn default_folders(&self) -> Vec<String> {
         Vec::new()
@@ -133,7 +125,7 @@ pub trait Files: Send + Sync {
 pub fn music_folder() -> Option<String> {
     let env = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
     let home = env(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-    if cfg!(any(windows, target_os = "macos", target_os = "ios")) {
+    if cfg!(any(windows, target_os = "macos")) {
         return Some(Path::new(&home).join("Music").to_string_lossy().into_owned());
     }
     if let Some(dir) = env("XDG_MUSIC_DIR") {
@@ -152,28 +144,13 @@ fn xdg_music_dir(user_dirs: &str, home: &str) -> Option<String> {
     (Path::new(&dir) != Path::new(home)).then_some(dir)
 }
 
-/// Files on this device's disk: the folders a profile names (this computer's Music folder until it names
-/// others), or one folder that is the device's music (the iPod's shared Documents).
-pub struct Disk {
-    /// The device's music folder; None where the user picks folders.
-    device: Option<String>,
-}
-
-impl Disk {
-    /// The folders each profile names.
-    pub fn folders() -> Disk {
-        Disk { device: None }
-    }
-
-    /// The device's music in `folder`, whatever a profile names.
-    pub fn device(folder: String) -> Disk {
-        Disk { device: Some(folder) }
-    }
-}
+/// Files on this device's disk: the folders a profile names, this computer's Music folder until it names
+/// others.
+pub struct Disk;
 
 impl Files for Disk {
     fn place(&self) -> MusicPlace {
-        if self.device.is_some() { MusicPlace::Device } else { MusicPlace::Folders }
+        MusicPlace::Folders
     }
 
     fn default_folders(&self) -> Vec<String> {
@@ -181,12 +158,8 @@ impl Files for Disk {
     }
 
     fn list(&self, folders: &[String]) -> Option<Vec<FoundFile>> {
-        let roots = match &self.device {
-            Some(folder) => std::slice::from_ref(folder),
-            None => folders,
-        };
         let mut found = Vec::new();
-        for root in roots {
+        for root in folders {
             if let Err(e) = std::fs::read_dir(root).and_then(|entries| walk(entries, &mut found)) {
                 nori_model::alog::info(&format!("Could not list the local music folder {root}: {e}"));
                 return None;
@@ -299,12 +272,10 @@ mod tests {
         for rel in ["a/01.FLAC", "a/cover.jpg", "a/notes.txt", "a/b/02.mp3", "mix.m3u8", ".hidden/03.mp3", "a/.04.mp3"] {
             write(rel);
         }
-        let mut listed: Vec<String> = Disk::folders().list(&[dir.to_string_lossy().into()]).unwrap().into_iter().map(|f| f.path.strip_prefix(dir.to_str().unwrap()).unwrap().to_string()).collect();
+        let mut listed: Vec<String> = Disk.list(&[dir.to_string_lossy().into()]).unwrap().into_iter().map(|f| f.path.strip_prefix(dir.to_str().unwrap()).unwrap().to_string()).collect();
         listed.sort();
         assert_eq!(listed, ["/a/01.FLAC", "/a/b/02.mp3", "/a/cover.jpg", "/mix.m3u8"]);
-        assert_eq!(Disk::device(dir.join("a").to_string_lossy().into()).list(&["/elsewhere".into()]).unwrap().len(), 3, "the device's folder, whatever the profile names");
         let gone = dir.join("gone").to_string_lossy().into_owned();
-        assert_eq!(Disk::folders().list(&[dir.to_string_lossy().into(), gone.clone()]), None, "a folder that can't be read tells nothing");
-        assert_eq!(Disk::device(gone).list(&[]), None);
+        assert_eq!(Disk.list(&[dir.to_string_lossy().into(), gone]), None, "a folder that can't be read tells nothing");
     }
 }

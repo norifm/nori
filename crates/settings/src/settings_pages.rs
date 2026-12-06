@@ -12,8 +12,6 @@ pub enum SettingsClient {
     Phone,
     Desktop,
     Terminal,
-    /// A browser: the settings its session and engine apply there.
-    Web,
 }
 
 /// The parts of the settings a profile opens (`nori_library::browse::ProfileRules::settings`).
@@ -233,7 +231,6 @@ pub fn pages(client: SettingsClient, parts: &[SettingsPart]) -> Vec<SettingsPage
     let offered = |p: SettingsPage| !matches!(p, SettingsPage::HomeRows | SettingsPage::Columns) && match client {
         SettingsClient::Phone => true,
         SettingsClient::Desktop | SettingsClient::Terminal => p != SettingsPage::LyricsSources,
-        SettingsClient::Web => matches!(p, SettingsPage::Playing | SettingsPage::Sound | SettingsPage::Look | SettingsPage::Lyrics | SettingsPage::Library | SettingsPage::Data | SettingsPage::About),
     };
     SettingsPage::ALL.into_iter().filter(|p| !page_parts(*p).iter().all(|part| !parts.contains(part)) && offered(*p)).collect()
 }
@@ -305,12 +302,6 @@ impl Page<'_> {
         matches!(self.client, SettingsClient::Phone | SettingsClient::Desktop)
     }
 
-    /// A browser: no files of its own (no downloads, stream cache or measuring from disk) and no
-    /// outputs to tell apart.
-    fn web(&self) -> bool {
-        self.client == SettingsClient::Web
-    }
-
     fn sections(&self, page: SettingsPage) -> Vec<(SectionId, Vec<SettingsRow>)> {
         match page {
             SettingsPage::Servers => self.servers(),
@@ -361,17 +352,14 @@ impl Page<'_> {
         // AutoMix plans its own transitions, so the plain crossfade gives way to it.
         between.push(self.setting("crossfadeSec").enabled(live && !p.auto_mix.on()));
         between.push(self.setting("crossfadeKeepAlbums").enabled(live && (p.auto_mix.on() || p.crossfade_sec > 0)));
-        let mut queue = vec![
+        let queue = vec![
             self.setting("skipExplicit"),
             self.chips("autoFill"),
             self.setting("autoFillBasis").under().enabled(p.auto_fill.is_some()),
             self.setting("autoFillRemote").under().enabled(p.auto_fill.is_some()),
+            self.setting("bridgeOffline"),
+            self.setting("playOnBluetooth"),
         ];
-        // A browser has no downloads, and hears no Bluetooth devices connect.
-        if !self.web() {
-            queue.push(self.setting("bridgeOffline"));
-            queue.push(self.setting("playOnBluetooth"));
-        }
         vec![(SectionId::Between, between), (SectionId::Queue, queue)]
     }
 
@@ -383,10 +371,6 @@ impl Page<'_> {
             self.setting("volumeBoostDb"),
         ];
         let mut eq = vec![row(RowItem::Link { to: SettingsLink::Equalizer })];
-        if self.web() {
-            let effects = vec![self.chips("compressor")];
-            return vec![(SectionId::Equalizer, eq), (SectionId::Effects, effects), (SectionId::Volume, volume)];
-        }
         if self.windowed() {
             eq.extend([self.setting("autoEqAuto"), self.setting("autoEqDownload"), self.setting("profilePerOutput")]);
         }
@@ -453,7 +437,7 @@ impl Page<'_> {
             sources.push(row(RowItem::Link { to: SettingsLink::LyricsSources }).enabled(online));
         }
         out.push((SectionId::Sources, sources));
-        if !self.phone() && !self.web() {
+        if !self.phone() {
             out.extend(self.lyrics_sources().into_iter().map(|(id, rows)| (id, rows.into_iter().map(|r| SettingsRow { enabled: r.enabled && online, ..r }).collect())));
         }
         out
@@ -496,16 +480,14 @@ impl Page<'_> {
         if self.phone() {
             out.push((SectionId::Lists, vec![self.setting("tapAction"), self.setting("swipeRight"), self.setting("swipeLeft"), self.setting("playlistNotes")]));
         }
-        if !self.web() {
-            out.push((SectionId::Search, vec![row(RowItem::Action { action: SettingsAction::SyncLibrary }).enabled(!self.f.syncing)]));
-        }
+        out.push((SectionId::Search, vec![row(RowItem::Action { action: SettingsAction::SyncLibrary }).enabled(!self.f.syncing)]));
         out.push((SectionId::History, vec![self.setting("tasteModel")]));
         out.push((SectionId::Online, vec![self.setting("thirdPartyLookups")]));
         let mut devices = vec![self.setting("remoteControl")];
         match self.client {
             SettingsClient::Phone => devices.push(self.setting("queueOffer")),
             SettingsClient::Terminal => devices.push(row(RowItem::Action { action: SettingsAction::JoinJam })),
-            SettingsClient::Desktop | SettingsClient::Web => {}
+            SettingsClient::Desktop => {}
         }
         out.push((SectionId::Devices, devices));
         out
@@ -515,12 +497,6 @@ impl Page<'_> {
         let f = self.f;
         let clear = |action, bytes: i64| row(RowItem::Action { action }).enabled(!f.storage_busy && bytes > 0);
         let unsent = row(RowItem::Unsent { waiting: f.unsent_waiting, dropped: f.unsent_dropped }).shown(f.unsent_waiting > 0 || f.unsent_dropped > 0);
-        if self.web() {
-            // A browser keeps no songs (no downloads, no stream cache to size or fill ahead), its covers are
-            // the browser's own cache, and a backup holds plugins a browser runs apart from the core.
-            let storage = vec![row(RowItem::Stored), unsent, clear(SettingsAction::ClearLyrics, f.lyrics_bytes)];
-            return vec![(SectionId::Streaming, vec![self.setting("wifi")]), (SectionId::Storage, storage)];
-        }
         let mut streaming = vec![self.setting("wifi")];
         if self.phone() {
             streaming.push(self.setting("mobile"));
@@ -549,9 +525,9 @@ impl Page<'_> {
         vec![(SectionId::Streaming, streaming), (SectionId::Downloads, downloads), (SectionId::Storage, storage), (SectionId::Backup, backup)]
     }
 
-    /// Updates: every client a release installs, the web's always the newest and a store's its store's.
+    /// Updates: for a client a release installs; a store's install updates through its store.
     fn about(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        if self.web() || self.f.store {
+        if self.f.store {
             return Vec::new();
         }
         let mut updates = vec![row(RowItem::Action { action: SettingsAction::CheckUpdate }), self.setting("updateCheck")];
@@ -681,7 +657,7 @@ mod tests {
             StoredPrefs { auto_mix: crate::settings::AutoMixMode::Smooth, compressor: Some(crate::settings::CompressorPreset::Car), auto_fill: None, burn_in_protection: true, replay_gain: GainMode::Off, theme: crate::settings::ThemeMode::Light, lyrics_online: false, ..d.clone() },
             d.clone(),
         ];
-        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
+        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
             let [a, b] = switched.each_ref().map(|p| every_row(client, p, &facts()).into_iter().map(|r| (std::mem::discriminant(&r.item), r.shown, r.depth)).collect::<Vec<_>>());
             assert_eq!(a, b, "{client:?}: the same rows in the same places");
         }
@@ -724,7 +700,7 @@ mod tests {
         use HomeRow::{Newest, Pinned, Random, Recent};
         let p = StoredPrefs { home_rows: vec![Newest, Pinned, Recent], ..StoredPrefs::default() };
         let s = state(&p, Output::default(), &model());
-        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
+        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::HomeRows), "{client:?}: not a category of its own");
             let look = page(SettingsPage::Look, client, &p, &s, &facts());
             let links: Vec<_> = look.iter().flat_map(|s| &s.rows).filter_map(|r| match r.item {
@@ -742,7 +718,7 @@ mod tests {
         assert_eq!(rows[..4], [(Newest, true), (Pinned, true), (Recent, true), (Random, false)], "shown in order, then the rest");
         assert!(rows[3..].iter().all(|(r, on)| !on && *r != Pinned));
         let all = StoredPrefs { home_rows: HomeRow::FRESH.to_vec(), ..p.clone() };
-        let ids: Vec<_> = page(SettingsPage::HomeRows, SettingsClient::Web, &all, &s, &facts()).iter().map(|s| s.id).collect();
+        let ids: Vec<_> = page(SettingsPage::HomeRows, SettingsClient::Desktop, &all, &s, &facts()).iter().map(|s| s.id).collect();
         assert_eq!(ids, [SectionId::HomeRows], "nothing left to show");
     }
 
@@ -751,7 +727,7 @@ mod tests {
         use SongColumn::{Genre, Title, Year};
         let p = StoredPrefs { song_columns: vec![Year, Title, Genre], ..StoredPrefs::default() };
         let s = state(&p, Output::default(), &model());
-        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
+        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::Columns), "{client:?}: not a category of its own");
             let look = page(SettingsPage::Look, client, &p, &s, &facts());
             let links: Vec<_> = look.iter().flat_map(|s| &s.rows).filter_map(|r| match r.item {
@@ -770,38 +746,8 @@ mod tests {
         assert!(items[3..].iter().all(|(c, on)| !on && *c != Title));
         assert!(rows.iter().flat_map(|s| &s.rows).any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::ResetColumns })));
         let all = StoredPrefs { song_columns: SongColumn::every().to_vec(), ..p.clone() };
-        let hidden: Vec<_> = page(SettingsPage::Columns, SettingsClient::Web, &all, &s, &facts()).iter().map(|s| s.id).collect();
+        let hidden: Vec<_> = page(SettingsPage::Columns, SettingsClient::Desktop, &all, &s, &facts()).iter().map(|s| s.id).collect();
         assert_eq!(hidden, [SectionId::Columns], "nothing left to show");
-    }
-
-    #[test]
-    fn a_browser_offers_what_applies_there() {
-        let d = StoredPrefs::default();
-        assert_eq!(pages(SettingsClient::Web, &ALL_PARTS), [SettingsPage::Playing, SettingsPage::Sound, SettingsPage::Look, SettingsPage::Lyrics, SettingsPage::Library, SettingsPage::Data, SettingsPage::About]);
-        // About has no updates to check in a browser: the page draws itself.
-        assert!(page(SettingsPage::About, SettingsClient::Web, &d, &state(&d, Output::default(), &model()), &facts()).is_empty());
-        let rows = every_row(SettingsClient::Web, &d, &facts());
-        let has = names(&rows, false);
-        for kept in ["autoMix", "crossfadeSec", "replayGain", "loudnessLevel", "compressor", "lyricsSweep", "remoteControl", "season", "wifi"] {
-            assert!(has.iter().any(|n| n == kept), "{kept} is on the web's pages");
-        }
-        for left in ["theme", "bridgeOffline", "playOnBluetooth", "hiRes", "maxRate", "soundBypass", "autoEqAuto", "headphoneSound", "cacheMb", "download", "songsAheadWifi", "accent", "lyricsSize"] {
-            assert!(!has.iter().any(|n| n == left), "{left} is not offered in a browser");
-        }
-        let links: Vec<_> = rows.iter().filter_map(|r| match r.item {
-            RowItem::Link { to } => Some(to),
-            _ => None,
-        }).collect();
-        assert_eq!(links, [SettingsLink::Equalizer, SettingsLink::HomeRows, SettingsLink::Columns], "the equalizer, the Home rows and the columns are the web's pages within Settings");
-        let actions: Vec<_> = rows.iter().filter_map(|r| match r.item {
-            RowItem::Action { action } => Some(action),
-            _ => None,
-        }).collect();
-        assert_eq!(actions, [SettingsAction::ClearLyrics], "a browser keeps no songs, covers or backups of its own");
-        assert!(!rows.iter().any(|r| matches!(r.item, RowItem::LyricsSource { .. })), "nothing the web has no screen or work for");
-        let data = page(SettingsPage::Data, SettingsClient::Web, &d, &state(&d, Output::default(), &model()), &facts());
-        assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage]);
-        assert!(!live(SettingsClient::Web, &StoredPrefs { auto_mix: crate::settings::AutoMixMode::Smooth, ..d.clone() }, "crossfadeSec"), "AutoMix plans its own");
     }
 
     #[test]

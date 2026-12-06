@@ -1457,7 +1457,6 @@ class Say(private val r: Resources) {
     fun jamFailure(e: Throwable, joining: Boolean): String = when (e) {
         is JamException.UnsupportedRelay -> r.getString(R.string.jam_relay_missing)
         is JamException.InvalidInvite -> r.getString(R.string.jam_invalid_invite)
-        is JamException.BrowserLan -> r.getString(R.string.jam_native_required)
         is JamException.InvalidReply -> r.getString(R.string.jam_invalid_reply)
         is JamException.Local -> e.reason
         is JamException.Request -> Failures.describe(e.error)

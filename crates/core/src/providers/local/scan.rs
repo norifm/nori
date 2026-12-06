@@ -63,7 +63,7 @@ enum Kept {
 
 /// Syncs `core`'s library with what `files` lists under `folders`, telling `progress` how far it is;
 /// what the index holds after. While the files can't be read, the library stays as it is.
-pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut progress: impl FnMut(Option<SyncProgress>)) -> NetResult<IngestStats> {
+pub(super) fn scan(core: &Core, files: &dyn Files, folders: &[String], mut progress: impl FnMut(Option<SyncProgress>)) -> NetResult<IngestStats> {
     let listed = files.list(folders).ok_or_else(|| NetError::LocalScan { reason: "Could not list the music folders".into() })?;
     let of_kind = |kind| listed.iter().filter(move |f| nori_local::kind_of(&f.path) == Some(kind));
     let music: Vec<FoundFile> = of_kind(FileKind::Music).cloned().collect();
@@ -110,7 +110,6 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         });
         read += 1;
         flush(core, &mut batch, read, of, &mut progress)?;
-        turn(read).await;
     }
     for found in std::mem::take(&mut plan.new) {
         batch.push(match read_file(files, &found.path) {
@@ -125,7 +124,6 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         });
         read += 1;
         flush(core, &mut batch, read, of, &mut progress)?;
-        turn(read).await;
     }
     batch.extend(plan.gone.iter().map(|k| Kept::Dropped { row: k.row }));
     keep(core, std::mem::take(&mut batch))?;
@@ -161,18 +159,6 @@ fn flush(core: &Core, batch: &mut Vec<Kept>, read: u32, of: u32, progress: &mut 
     }
     progress(Some(SyncProgress { read, of }));
     Ok(())
-}
-
-/// Lets a browser's worker, whose one thread also plays and answers the page, do its other work every
-/// few files read; natively a sync has a thread of its own.
-async fn turn(read: u32) {
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    if read.is_multiple_of(16) {
-        use nori_tasks::Tasks;
-        nori_tasks::Local.sleep(nori_time::Duration::ZERO).await;
-    }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    let _ = read;
 }
 
 /// The file at `path` read; None for one that is no music nori plays.

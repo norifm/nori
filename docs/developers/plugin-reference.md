@@ -444,7 +444,7 @@ A repo is a static `index.json` with its packages, on any host. nori's own repo 
 ```json
 {"name": "Example plugins", "plugins": [{"id": "com.example.balance", "name": "Balance", "about": "…",
   "source": "https://…", "readme": "balance/README.md", "icon": "balance/icon.png",
-  "points": ["sound-stage"], "imports": ["types"], "net": [], "category": "playback",
+  "points": ["sound-stage"], "category": "playback",
   "versions": [{"version": "0.2.0", "api": 7, "released": "2026-11-02", "url": "balance-0.2.0.noriplugin",
     "sha256": "<hex>", "key": "<hex, 32 bytes>", "signature": "<hex, 64 bytes>"}]}]}
 ```
@@ -456,7 +456,6 @@ A repo is a static `index.json` with its packages, on any host. nori's own repo 
 | `about`, `source` | No | One line about it, and where its code is |
 | `readme`, `icon` | No | URLs of its README and icon, absolute or relative to the index |
 | `points` | No | Its extension points. nori offers a `provider` on the first screen |
-| `imports`, `net` | No | Its host interfaces and hosts |
 | `category` | No | `service`, `device`, `playback` or `other`, its manifest's `category`. Another or none is `other` |
 | `versions` | Yes | Every version it published, in any order |
 | `version`, `api`, `url`, `sha256` | Yes | The version, its API, its package and the package's sha256 |

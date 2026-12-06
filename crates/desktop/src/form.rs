@@ -567,7 +567,7 @@ mod tests {
     fn a_local_profiles_folders_change_through_their_sheet() {
         let data = nori_testdir::TempDir::new("form");
         let kinds = nori_core::providers::Kinds::builtin();
-        kinds.set_files(std::sync::Arc::new(nori_core::local::Disk::folders()));
+        kinds.set_files(std::sync::Arc::new(nori_core::local::Disk));
         let local = kinds.providers().into_iter().find(|i| i.kind == ServerKind::Local).unwrap();
         let saved = SavedServer { id: "l1".into(), kind: ServerKind::Local, folders: vec!["/home/ann/Music".into()], ..Default::default() };
         let s = Shown::new(local, saved.clone(), false, data.path());

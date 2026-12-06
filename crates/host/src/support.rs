@@ -1,5 +1,5 @@
 //! The Support page of the clients whose payment Stripe's checkout page takes in the browser (the desktop,
-//! the terminal, the iPod): money and days as they are written, the country a choice starts in, and starting a
+//! the terminal): money and days as they are written, the country a choice starts in, and starting a
 //! payment.
 
 use nori_core::client::{Client, NetResult};

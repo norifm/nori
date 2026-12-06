@@ -1,10 +1,8 @@
 //! A plugin's README as blocks a client draws. Inline marks are dropped and a link keeps its words.
 
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-use serde::Serialize;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     Heading { level: u8, text: String },
     Text { text: String },

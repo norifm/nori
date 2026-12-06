@@ -35,7 +35,7 @@ impl Playback {
         }
     }
 
-    /// Whether the system's media controls (MPRIS, Now Playing, the iPod's lock screen) show it, by the
+    /// Whether the system's media controls (MPRIS, Now Playing) show it, by the
     /// core's [`Destination::shown_to_system`]: another device's playback is [`Destination::Mirroring`].
     pub fn shown_to_system(&self) -> bool {
         match self {
@@ -82,11 +82,6 @@ impl Now {
     pub fn position_now(&self) -> i64 {
         let ran = nori_engine::run_ms(self.state, self.buffering, self.at, self.fading_until, Instant::now());
         nori_remote::run_on(self.position_ms, ran, self.pace as f64, self.song.as_ref().map_or(0, |s| s.duration))
-    }
-
-    /// Paused while the fade is still heard: how much longer the place runs on from now, ms.
-    pub fn fading_ms(&self) -> i64 {
-        self.fading_until.map_or(0, |u| u.saturating_duration_since(Instant::now()).as_millis() as i64)
     }
 
     /// Where the mix out sits on the song's seek bar: its start and end, 0 to 1.
@@ -280,7 +275,7 @@ impl Handle {
 
 /// A key of the system's media controls (a headset, the lock screen, MPRIS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaKey {
+enum MediaKey {
     Play,
     Pause,
     Toggle,
@@ -291,9 +286,8 @@ pub enum MediaKey {
 impl Handle {
     /// Media key `key` pressed: the session's own controls, so it reaches what the player shows; a toggle
     /// or a skip does what the core says (`Session::media_button`, a plugin's word).
-    pub fn media_key(&self, key: MediaKey) {
+    fn media_key(&self, key: MediaKey) {
         use nori_core::deciders::Press;
-        #[cfg(feature = "desktop")]
         self.heard_press(match key {
             MediaKey::Play => nori_plugins::Press::Play,
             MediaKey::Pause => nori_plugins::Press::Pause,
@@ -313,7 +307,6 @@ impl Handle {
 
 /// The media keys and the system's media controls: the session's own controls, so they reach what the
 /// player shows.
-#[cfg(feature = "desktop")]
 impl nori_mpris::Controls for Handle {
     fn play(&self) {
         self.media_key(MediaKey::Play);

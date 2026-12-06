@@ -20,7 +20,7 @@ pub enum Destination {
 }
 
 impl Destination {
-    /// Whether the system's media controls show it. MPRIS, macOS Now Playing and the iPod's lock screen
+    /// Whether the system's media controls show it. MPRIS and macOS Now Playing
     /// never show another device's playback: the system takes what they show for sound coming out of this
     /// device and tells a Bluetooth headset joined to it so; one joined to the other device as well takes
     /// this one for a second source playing, and its pause and play for this one would reach the other
@@ -69,8 +69,8 @@ pub fn destination_of(guest: bool, mirrored: Option<String>, cast: Option<Castin
 mod tests {
     use super::*;
 
-    /// MPRIS, Now Playing and the iPod's lock screen show this device's playback, a cast from here and a
-    /// jam guest's jam; never another device's, even one mirrored while a cast from here runs.
+    /// MPRIS and Now Playing show this device's playback, a cast from here and a jam guest's jam; never
+    /// another device's, even one mirrored while a cast from here runs.
     #[test]
     fn the_system_is_shown_no_other_devices_playback() {
         let speaker = || Some(Casting { device: "Speaker".into(), sink: true });

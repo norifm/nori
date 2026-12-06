@@ -8159,7 +8159,7 @@ component SupportThanks inherits Rectangle {
     animate squash { duration: root.step == 3 ? 77ms : 143ms; easing: ease-out; }
     animate words { duration: Motion.reduced ? 0ms : root.step >= 5 ? 220ms : 420ms; delay: root.step >= 5 || Motion.reduced ? 0ms : 140ms; easing: ease-out; }
     animate way { duration: 980ms; easing: linear; }
-    // The way to the book, in legs as the web's: lifted a little and turned, set down, pressed, settled.
+    // The way to the book, in legs: lifted a little and turned, set down, pressed, settled.
     property <Pane> to: SupportSlot.at;
     property <float> k: root.to.width / root.side;
     // The slot is where the window has it; this covers what its parent does.

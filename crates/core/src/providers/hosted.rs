@@ -208,7 +208,6 @@ pub(crate) fn guest_song(s: Song) -> Song {
 }
 
 /// The host's song a guest names ([`guest_song`]), of its member again.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn host_song(s: Song) -> Song {
     let key = ItemKey::from_text(&s.id);
     let id = |id: String| ItemKey::from_text(&id).id;
@@ -217,7 +216,6 @@ pub(crate) fn host_song(s: Song) -> Song {
 
 /// The page the host gives for a guest's `read`: each item read from the source it names, each it lists
 /// named by its source ([`guest_id`]).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResult<HostPage> {
     let n = |v: u32| v.min(i32::MAX as u32) as i32;
     let of = |id: String, read: fn(String) -> Read| {
@@ -260,7 +258,6 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead) -> NetResu
 /// Where song `key` streams from at most `kbps` (0: as it is), as its source's provider resolves it;
 /// `anew` when the guest's last URL was refused. Only a provider that resolves its addresses hands one
 /// out: an address that is a URL already may carry the account.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn answer_source(client: &Arc<Client>, key: ItemKey, kbps: u32, anew: bool) -> NetResult<HostSource> {
     let client = client.in_source(&key.source)?;
     let address = client.core.provider().stream(&client, key.id, StreamQuality { bit_rate: kbps, format: String::new() }).url;

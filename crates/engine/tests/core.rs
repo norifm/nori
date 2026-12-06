@@ -1006,7 +1006,7 @@ fn a_local_song_plays_from_its_file() {
     std::fs::write(music.join("tone.flac"), nori_local::testing::flac(440.0, &["TITLE=Tone"], None)).unwrap();
     let (core, client) = common::own_core(&dir, |_| {});
     let kinds = nori_core::providers::Kinds::builtin();
-    kinds.set_files(Arc::new(nori_core::local::Disk::folders()));
+    kinds.set_files(Arc::new(nori_core::local::Disk));
     core.use_kinds(kinds);
     let profile = nori_core::settings::SavedServer { id: "test".into(), kind: nori_core::settings::ServerKind::Local, folders: vec![music.to_string_lossy().into()], ..Default::default() };
     core.configure_profile(profile).unwrap();

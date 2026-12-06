@@ -5,21 +5,13 @@
 //! At most [`PIPE`] bytes wait: a fetch that may wait blocks for room; one that must not (the player's
 //! loader) abandons the decoding. The decoder wakes per [`WAKE`] bytes. Only a song fetched whole from its
 //! first byte counts as measured.
-//!
-//! Where there are no threads (an engine its caller drives, the web), the songs are decoded on the
-//! caller's turns instead ([`Steps`]), in short slices that leave the audio most of the time.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
-use std::time::Duration;
-
-use nori_time::Instant;
 use parking_lot::{Condvar, Mutex};
 use symphonia::core::io::MediaSource;
-
-use crate::demux::Decoding;
 
 /// What hears the samples a [`Listening`] decodes.
 pub trait Heard: Send {
@@ -32,9 +24,6 @@ pub trait Heard: Send {
 pub(crate) const PIPE: usize = 2 << 20;
 /// A waiting decoder is woken once this many bytes wait (or the song ended).
 pub(crate) const WAKE: usize = 256 << 10;
-/// Bytes that may wait for decoding on turns: the fetch never waits there, and a song may come faster
-/// than slices decode it.
-pub(crate) const TURNS_PIPE: usize = 64 << 20;
 
 #[derive(Default)]
 struct State {
@@ -47,13 +36,11 @@ struct State {
     overflowed: bool,
     reader_waits: bool,
     writer_waits: bool,
-    /// Decoded on turns ([`Steps`]): a read with no bytes is `WouldBlock`, never a wait.
-    on_turns: bool,
 }
 
 impl State {
     fn room(&self) -> usize {
-        (if self.on_turns { TURNS_PIPE } else { PIPE }).saturating_sub(self.bytes.len())
+        PIPE.saturating_sub(self.bytes.len())
     }
 }
 
@@ -79,14 +66,6 @@ impl Listening {
         let p = pipe.clone();
         std::thread::Builder::new().name("nori-measure".into()).spawn(move || decode(p, hint, heard)).ok()?;
         Some(Listening { pipe, wait, ended: false })
-    }
-
-    /// A song decoded on `steps`' turns instead of a thread; the fetch never waits.
-    pub fn on_turns(hint: Option<String>, heard: Box<dyn Heard>, steps: &Steps) -> Listening {
-        let pipe = Arc::new(Pipe::default());
-        pipe.s.lock().on_turns = true;
-        steps.songs.lock().push(Turned { pipe: pipe.clone(), hint, phase: Phase::Unopened, heard: Some(heard) });
-        Listening { pipe, wait: false, ended: false }
     }
 
     fn finish(&mut self, whole: bool) {
@@ -185,9 +164,6 @@ impl Reader {
             if s.ended.is_some() {
                 return Ok(0);
             }
-            if s.on_turns {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
             s.reader_waits = true;
             while s.bytes.len() < WAKE && s.ended.is_none() && !s.overflowed {
                 self.pipe.cv.wait(&mut s);
@@ -253,170 +229,6 @@ fn decode(pipe: Arc<Pipe>, hint: Option<String>, mut heard: Box<dyn Heard>) {
         s.ended == Some(true)
     };
     heard.done(whole && matches!(decoded, Ok(true)));
-}
-
-/// Bytes waiting before a song decoded on turns is opened (a header with its cover read whole), and
-/// before each later read: a read must never find the pipe empty inside a packet.
-const OPEN_AFTER: usize = 4 << 20;
-const READ_AFTER: usize = 256 << 10;
-/// A slice of decoding on turns. Slices take at most half the time.
-const SLICE: Duration = Duration::from_millis(8);
-
-/// Songs decoded as they arrive on the caller's turns ([`Steps::turn`]), where there is no thread to
-/// decode on. A slice takes about [`SLICE`], and the next waits as long as it took, so the audio's turns
-/// come between them.
-#[derive(Default)]
-pub struct Steps {
-    songs: Mutex<Vec<Turned>>,
-    /// When the last slice began and ended.
-    last: Mutex<Option<(Instant, Instant)>>,
-}
-
-/// One song decoded on turns.
-struct Turned {
-    pipe: Arc<Pipe>,
-    hint: Option<String>,
-    phase: Phase,
-    heard: Option<Box<dyn Heard>>,
-}
-
-/// How far a song decoded on turns is.
-// One per song; its decoder is made once, and boxing it would only add an allocation.
-#[allow(clippy::large_enum_variant)]
-enum Phase {
-    /// Waiting for enough bytes to open it.
-    Unopened,
-    Decoding(Decoding),
-    /// Decoded to its last buffer, and whether to the song's end: waits for the fetch's verdict.
-    Decoded(bool),
-}
-
-/// Where a song decoded on turns stands.
-enum Turn {
-    /// More can be decoded now.
-    Ready,
-    /// Waiting for bytes.
-    Waits,
-    /// Done, and told.
-    Over,
-}
-
-impl Steps {
-    /// Decodes a slice of the songs arriving if one is due: ms until the next is due, None while every
-    /// song waits for bytes (their fetch wakes the caller).
-    pub fn turn(&self) -> Option<i64> {
-        self.turn_on(&Instant::now)
-    }
-
-    /// [`Steps::turn`] on `clock` (a test's), which times the gap and the slice.
-    fn turn_on(&self, clock: &dyn Fn() -> Instant) -> Option<i64> {
-        let now = clock();
-        if let Some((began, ended)) = *self.last.lock() {
-            let due = ended + (ended - began);
-            if due > now {
-                return Some((due - now).as_millis() as i64 + 1);
-            }
-        }
-        let mut songs = self.songs.lock();
-        if songs.is_empty() {
-            return None;
-        }
-        let began = clock();
-        let mut ready = false;
-        let mut k = 0;
-        while k < songs.len() {
-            match songs[k].step(began + SLICE, clock) {
-                Turn::Over => {
-                    songs.remove(k);
-                    continue;
-                }
-                Turn::Ready => ready = true,
-                Turn::Waits => {}
-            }
-            k += 1;
-        }
-        drop(songs);
-        let ended = clock();
-        *self.last.lock() = Some((began, ended));
-        ready.then(|| (ended - began).as_millis() as i64 + 1)
-    }
-}
-
-impl Turned {
-    /// Decodes until `until` on `clock` or the bytes run short.
-    fn step(&mut self, until: Instant, clock: &dyn Fn() -> Instant) -> Turn {
-        loop {
-            let (waiting, ended) = {
-                let s = self.pipe.s.lock();
-                if s.overflowed {
-                    drop(s);
-                    return self.over(false);
-                }
-                (s.bytes.len(), s.ended)
-            };
-            // The fetch broke off: the song is not measured, so the rest is not decoded.
-            if ended == Some(false) {
-                return self.over(false);
-            }
-            // Out of time only with something to do: a song waiting for bytes waits.
-            let d = match &mut self.phase {
-                Phase::Decoded(decoded) => {
-                    let decoded = *decoded;
-                    return match ended {
-                        Some(whole) => self.over(whole && decoded),
-                        None => Turn::Waits,
-                    };
-                }
-                Phase::Unopened => {
-                    if waiting < OPEN_AFTER && ended.is_none() {
-                        return Turn::Waits;
-                    }
-                    if clock() >= until {
-                        return Turn::Ready;
-                    }
-                    let reader = Reader { pipe: self.pipe.clone(), at: 0, taken: 0, head: Vec::with_capacity(HEAD) };
-                    match Decoding::open(Box::new(reader), self.hint.as_deref(), false) {
-                        Ok(d) => self.phase = Phase::Decoding(d),
-                        Err(_) => self.finished(false),
-                    }
-                    continue;
-                }
-                Phase::Decoding(d) => d,
-            };
-            if waiting < READ_AFTER && ended.is_none() {
-                return Turn::Waits;
-            }
-            if clock() >= until {
-                return Turn::Ready;
-            }
-            match d.next() {
-                Some((rate, channels, samples)) => {
-                    if let Some(h) = self.heard.as_mut().filter(|_| !samples.is_empty()) {
-                        h.samples(rate, channels, samples);
-                    }
-                }
-                None => {
-                    let to_the_end = d.ended();
-                    self.finished(to_the_end);
-                }
-            }
-        }
-    }
-
-    /// The decoding ended; the rest of the bytes (tags after the music) are dropped.
-    fn finished(&mut self, to_the_end: bool) {
-        self.phase = Phase::Decoded(to_the_end);
-        let mut s = self.pipe.s.lock();
-        s.quit = true;
-        s.bytes.clear();
-    }
-
-    fn over(&mut self, whole: bool) -> Turn {
-        if let Some(h) = self.heard.take() {
-            h.done(whole);
-        }
-        Turn::Over
-    }
 }
 
 /// Lowers the calling thread to the lowest priority.
@@ -527,76 +339,6 @@ mod tests {
         l.take(&song[..PIPE / 2]);
         drop(l);
         assert!(!rx.recv().unwrap().1);
-    }
-
-    /// The turns' clock: each reading a millisecond of work after the last.
-    struct Ticking(std::cell::Cell<Instant>);
-
-    impl Ticking {
-        fn new() -> Ticking {
-            Ticking(std::cell::Cell::new(Instant::now()))
-        }
-
-        /// A turn on this clock, past the last slice's gap.
-        fn turn(&self, steps: &Steps) -> Option<i64> {
-            self.0.set(self.0.get() + Duration::from_secs(3600));
-            steps.turn_on(&|| {
-                self.0.set(self.0.get() + Duration::from_millis(1));
-                self.0.get()
-            })
-        }
-    }
-
-    /// `bytes` fed to a song decoded on turns in `piece`s, a turn after each and then until it is
-    /// done: what it heard, how it ended, and the turns that found something to do.
-    fn fed_on_turns(bytes: &[u8], piece: usize, whole: bool) -> ((u64, bool), u32) {
-        let steps = Steps::default();
-        let clock = Ticking::new();
-        let (tx, rx) = channel();
-        let mut l = Listening::on_turns(Some("wav".into()), Box::new(Count(0, tx)), &steps);
-        let mut busy = 0;
-        for p in bytes.chunks(piece) {
-            l.take(p);
-            busy += clock.turn(&steps).is_some() as u32;
-        }
-        l.end(whole);
-        let mut k = 0;
-        loop {
-            if let Ok(heard) = rx.try_recv() {
-                return (heard, busy);
-            }
-            k += 1;
-            busy += clock.turn(&steps).is_some() as u32;
-            assert!(k < 100_000, "never done");
-        }
-    }
-
-    #[test]
-    fn decoded_on_turns() {
-        let frames = 44_100 * 40;
-        let song = wav(frames);
-        let (heard, _) = fed_on_turns(&song, 64 << 10, true);
-        assert_eq!(heard, (frames as u64 * 2, true), "every sample, and whole");
-        assert!(!fed_on_turns(&song[..song.len() / 2], 64 << 10, false).0 .1, "a fetch that broke off is not a measured song");
-        // Most of a song waiting at once: decoded over turns, each a slice.
-        let long = wav(44_100 * 60 * 5);
-        let (heard, busy) = fed_on_turns(&long, long.len(), true);
-        assert!(heard.1 && busy > 1, "{busy} slices");
-    }
-
-    #[test]
-    fn decoded_on_turns_waits_for_a_header() {
-        let steps = Steps::default();
-        let clock = Ticking::new();
-        let (tx, rx) = channel();
-        let song = wav(44_100 * 60);
-        let mut l = Listening::on_turns(Some("wav".into()), Box::new(Count(0, tx)), &steps);
-        l.take(&song[..OPEN_AFTER - 1]);
-        assert_eq!(clock.turn(&steps), None, "too little to open: waits for the fetch's wake");
-        assert!(rx.try_recv().is_err());
-        drop(l);
-        assert_eq!(clock.turn(&steps), None);
-        assert!(!rx.try_recv().unwrap().1, "dropped: not whole");
     }
 
     #[test]

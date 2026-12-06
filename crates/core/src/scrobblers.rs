@@ -57,20 +57,6 @@ pub enum ScrobblerField {
     Address,
 }
 
-impl ScrobblerField {
-    /// Its name in a form sent as JSON.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Token => "token",
-            Self::ApiKey => "apiKey",
-            Self::Secret => "secret",
-            Self::User => "user",
-            Self::Password => "password",
-            Self::Address => "address",
-        }
-    }
-}
-
 /// A field adding an account asks, and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -131,23 +117,6 @@ pub fn scrobbler_help_page(kind: ScrobblerKind) -> Option<String> {
     }
 }
 
-/// [`scrobbler_kinds`] with how each signs in, its help page and [`scrobbler_fields`], for a client
-/// reading JSON: `[{kind, signIn: "form"|"browser", help, fields: [{id, required, advanced}]}]`, each by its `id`.
-pub fn scrobbler_kinds_json() -> String {
-    let kinds: Vec<Value> = scrobbler_kinds()
-        .into_iter()
-        .map(|k| {
-            let fields: Vec<Value> = scrobbler_fields(k).into_iter().map(|a| json!({ "id": a.field.id(), "required": a.required, "advanced": a.advanced })).collect();
-            let sign_in = match scrobbler_sign_in(k) {
-                ScrobblerSignIn::Form => "form",
-                ScrobblerSignIn::Browser => "browser",
-            };
-            json!({ "kind": k.id(), "signIn": sign_in, "help": scrobbler_help_page(k), "fields": fields })
-        })
-        .collect();
-    Value::from(kinds).to_string()
-}
-
 /// What `form` holds in `field`.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn scrobbler_form_value(form: &ScrobblerForm, field: ScrobblerField) -> String {
@@ -178,16 +147,6 @@ pub fn scrobbler_form_with(mut form: ScrobblerForm, field: ScrobblerField, value
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn scrobbler_form_ready(form: &ScrobblerForm) -> bool {
     scrobbler_fields(form.kind).into_iter().all(|a| !a.required || !scrobbler_form_value(form, a.field).trim().is_empty())
-}
-
-impl ScrobblerForm {
-    /// A `kind` form from JSON naming each field by [`ScrobblerField::id`], and the token `approved` on
-    /// the service's page; None for an unknown kind.
-    pub fn from_json(kind: &str, fields: &Value, approved: &str) -> Option<ScrobblerForm> {
-        let kind = ScrobblerKind::from_id(kind)?;
-        let form = ScrobblerForm { kind, approved: approved.into(), ..Default::default() };
-        Some(scrobbler_fields(kind).into_iter().fold(form, |form, a| scrobbler_form_with(form, a.field, fields[a.field.id()].as_str().unwrap_or_default().to_string())))
-    }
 }
 
 /// A token to allow nori on the service's `page` with, before signing in with it.
@@ -655,24 +614,18 @@ mod tests {
         assert_eq!((field(&f, "username"), field(&f, "authToken"), field(&f, "password")), (Some("Ann"), Some(token.as_str()), None));
     }
 
-    /// Each kind's form is ready once every field it asks but the address is filled; a form sent as JSON
-    /// keeps only those fields.
+    /// Each kind's form is ready once every field it asks but the address is filled.
     #[test]
     fn a_form_asks_each_kinds_fields() {
-        let full = json!({ "token": "t", "apiKey": "k", "secret": "s", "user": "u", "password": "p", "address": "" });
         for kind in ScrobblerKind::ALL {
-            let form = ScrobblerForm::from_json(kind.id(), &full, "").unwrap();
+            let asked: Vec<ScrobblerField> = scrobbler_fields(kind).into_iter().filter(|a| a.required).map(|a| a.field).collect();
+            assert!(!asked.contains(&ScrobblerField::Address), "{kind:?}");
+            let form = asked.iter().fold(ScrobblerForm { kind, ..Default::default() }, |form, &f| scrobbler_form_with(form, f, "x".into()));
             assert!(scrobbler_form_ready(&form), "{kind:?}");
-            for f in scrobbler_fields(kind).into_iter().filter(|a| a.required).map(|a| a.field) {
+            for &f in &asked {
                 assert!(!scrobbler_form_ready(&scrobbler_form_with(form.clone(), f, " ".into())), "{kind:?} without {f:?}");
             }
         }
-        let libre = ScrobblerForm::from_json("librefm", &full, "").unwrap();
-        assert_eq!((libre.key.as_str(), libre.secret.as_str(), libre.user.as_str()), ("", "", "u"));
-        let lastfm = ScrobblerForm::from_json("lastfm", &full, "tk").unwrap();
-        assert_eq!((lastfm.key.as_str(), lastfm.user.as_str(), lastfm.approved.as_str()), ("k", "", "tk"));
-        assert_eq!(ScrobblerForm::from_json("listenbrainz", &full, "").unwrap().key, "t");
-        assert!(ScrobblerForm::from_json("other", &full, "").is_none());
     }
 
     #[test]

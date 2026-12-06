@@ -545,7 +545,7 @@ and opens them. A song plays through the same opener (`SongFile`, the engine's `
 | Client | `Files` | `MusicPlace` |
 |---|---|---|
 | Android | `MediaLibrary` (MediaStore, behind the music permission) through `DeviceMusic` | `Device` |
-| The desktop app, the terminal app | `Disk::folders`: the folders the profile names, at first this computer's Music folder (`nori_local::music_folder`) | `Folders` |
+| The desktop app, the terminal app | `Disk`: the folders the profile names, at first this computer's Music folder (`nori_local::music_folder`) | `Folders` |
 
 Adding a local profile asks nothing, so its kind's first step is `AddNow`. With `Folders`, `check` gives a
 profile that names no folders the platform's own (`Files::default_folders`). Only a saved profile's form

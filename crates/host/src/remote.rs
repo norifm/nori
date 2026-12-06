@@ -5,11 +5,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-#[cfg(feature = "desktop")]
 use std::sync::Weak;
 
 use nori_core::remote::{JamControls, Mirror, MirrorRow, Playing, Press, Reach, Remote, RemotePlayer, RemoteShown};
-#[cfg(feature = "desktop")]
 use nori_core::remote::{Announcement, Discovery};
 use nori_core::playlist::PlaylistView;
 use nori_core::{ItemKey, Song};
@@ -79,7 +77,6 @@ impl Remotes {
     }
 
     /// A plugin's cast has this volume from now on; none, this device's own again.
-    #[cfg(feature = "desktop")]
     pub(crate) fn cast_volume(&self, volume: Option<u8>, engine: &Engine) {
         *self.cast_volume.lock() = volume;
         self.played(engine);
@@ -273,14 +270,12 @@ impl Elsewhere {
 
 /// The process's media controls while a session drives them: what they last saw, and the cover they
 /// show.
-#[cfg(feature = "desktop")]
 pub(crate) struct Media {
     pub(crate) mpris: Arc<nori_mpris::Mpris>,
     pub(crate) seen: Mutex<crate::PlaceSeen>,
     pub(crate) cover: NowCover,
 }
 
-#[cfg(feature = "desktop")]
 impl Media {
     pub(crate) fn new(mpris: Arc<nori_mpris::Mpris>, covers: Option<Arc<nori_covers::loader::Loader>>, core: Arc<nori_core::Core>) -> Media {
         let read = covers.map(|covers| {
@@ -300,13 +295,11 @@ impl Media {
 }
 
 /// Reads cover `id`: its bytes, and its file in the cover cache where the cache keeps it.
-#[cfg(feature = "desktop")]
 type ReadCover = dyn Fn(&str) -> Option<(Vec<u8>, Option<std::path::PathBuf>)> + Send + Sync;
 
 /// The cover of the song the media controls show: its bytes where they draw them, and its file where the
 /// cover cache keeps it, for MPRIS, never the signed server address. One worker reads and converts the
 /// covers, one at a time, and only the one wanted now.
-#[cfg(feature = "desktop")]
 pub(crate) struct NowCover {
     /// None without a cover cache.
     read: Option<Arc<ReadCover>>,
@@ -317,7 +310,6 @@ pub(crate) struct NowCover {
     worker: std::sync::Once,
 }
 
-#[cfg(feature = "desktop")]
 #[derive(Default)]
 struct CoverShared {
     shown: Mutex<CoverShown>,
@@ -326,7 +318,6 @@ struct CoverShared {
 }
 
 /// The cover the media controls show.
-#[cfg(feature = "desktop")]
 #[derive(Default)]
 struct CoverShown {
     /// The cover wanted now; none while nothing with a cover plays.
@@ -339,7 +330,6 @@ struct CoverShown {
 }
 
 /// A cover read for the media controls.
-#[cfg(feature = "desktop")]
 #[derive(Clone)]
 pub(crate) struct CoverFile {
     /// Its bytes as the controls draw them ([`art`]); none where they take the file.
@@ -348,7 +338,6 @@ pub(crate) struct CoverFile {
     pub(crate) path: Option<std::path::PathBuf>,
 }
 
-#[cfg(feature = "desktop")]
 impl NowCover {
     fn new(read: Option<Arc<ReadCover>>, told: Arc<dyn Fn() + Send + Sync>) -> NowCover {
         NowCover { read, told, shared: Arc::default(), worker: std::sync::Once::new() }
@@ -376,7 +365,6 @@ impl NowCover {
     }
 }
 
-#[cfg(feature = "desktop")]
 impl Drop for NowCover {
     fn drop(&mut self) {
         self.shared.shown.lock().closed = true;
@@ -386,7 +374,6 @@ impl Drop for NowCover {
 
 /// The worker: reads each cover asked for, converts it for the controls, and keeps it if it is still the
 /// one wanted; a cover no longer wanted is dropped as soon as that is known.
-#[cfg(feature = "desktop")]
 fn read_covers(shared: &CoverShared, read: &ReadCover, told: &(dyn Fn() + Send + Sync)) {
     let still_wanted = |id: &str| shared.shown.lock().wanted.as_deref() == Some(id);
     loop {
@@ -424,7 +411,6 @@ fn read_covers(shared: &CoverShared, read: &ReadCover, told: &(dyn Fn() + Send +
 
 /// Reads the cover at `url` on this thread, fetching it into the cover cache if it is not there: its
 /// bytes, and its file in the cache where the cache keeps it.
-#[cfg(feature = "desktop")]
 fn read_cover(covers: &nori_covers::loader::Loader, url: &str) -> Option<(Vec<u8>, Option<std::path::PathBuf>)> {
     let mut file = Vec::new();
     covers.read(url, &mut file).ok()?;
@@ -435,7 +421,6 @@ fn read_cover(covers: &nori_covers::loader::Loader, url: &str) -> Option<(Vec<u8
 
 /// The cover `file` as the system's controls draw it: none where they take its path (`draws_art`), and
 /// where they draw no WebP (`draws_webp`), a WebP one as a PNG of at most [`NOW_COVER_PX`] a side.
-#[cfg(feature = "desktop")]
 fn art(file: Vec<u8>, draws_art: bool, draws_webp: bool) -> Option<Arc<[u8]>> {
     if !draws_art {
         return None;
@@ -456,34 +441,28 @@ fn art(file: Vec<u8>, draws_art: bool, draws_webp: bool) -> Option<Arc<[u8]>> {
 }
 
 /// Now Playing's cover size, in pixels.
-#[cfg(feature = "desktop")]
 const NOW_COVER_PX: u32 = 600;
 
 /// mDNS for nearby doors, over mdns-sd's own thread; made with the remote, so nothing runs while it is off.
-#[cfg(feature = "desktop")]
 pub(crate) struct Mdns {
     daemon: mdns_sd::ServiceDaemon,
     remote: std::sync::OnceLock<Weak<Remote>>,
     announced: Mutex<Option<String>>,
 }
 
-#[cfg(feature = "desktop")]
 const SERVICE_TYPE: &str = "_nori._tcp.local.";
 
 /// How often an mDNS daemon looks for new network interfaces and addresses: a joined network is
 /// announced on within a minute, and the client does not wake every 5 s for it (the library's default).
-#[cfg(feature = "desktop")]
 const INTERFACES_CHECKED_S: u32 = 60;
 
 /// An mDNS daemon that looks at the network interfaces every [`INTERFACES_CHECKED_S`].
-#[cfg(feature = "desktop")]
 pub(crate) fn mdns_daemon() -> Option<mdns_sd::ServiceDaemon> {
     let daemon = mdns_sd::ServiceDaemon::new().ok()?;
     let _ = daemon.set_ip_check_interval(INTERFACES_CHECKED_S);
     Some(daemon)
 }
 
-#[cfg(feature = "desktop")]
 impl Mdns {
     pub(crate) fn start() -> Option<Arc<Mdns>> {
         let daemon = mdns_daemon()?;
@@ -498,14 +477,12 @@ impl Mdns {
     }
 }
 
-#[cfg(feature = "desktop")]
 impl Drop for Mdns {
     fn drop(&mut self) {
         let _ = self.daemon.shutdown();
     }
 }
 
-#[cfg(feature = "desktop")]
 impl Discovery for Mdns {
     fn announce(&self, door: Option<Announcement>) {
         if let Some(old) = self.announced.lock().take() {
@@ -547,7 +524,6 @@ impl Discovery for Mdns {
 }
 
 /// A resolved service's address: its first IPv4 one, else its first.
-#[cfg(feature = "desktop")]
 pub(crate) fn address_of(s: &mdns_sd::ResolvedService) -> Option<std::net::IpAddr> {
     s.addresses.iter().map(|a| a.to_ip_addr()).find(|a| a.is_ipv4()).or_else(|| s.addresses.iter().next().map(|a| a.to_ip_addr()))
 }
@@ -558,13 +534,10 @@ pub(crate) mod tests {
     use nori_engine::State;
 
     /// A server whose every answer is one small PNG.
-    #[cfg(feature = "desktop")]
     struct Png;
 
-    #[cfg(feature = "desktop")]
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot much more";
 
-    #[cfg(feature = "desktop")]
     #[async_trait::async_trait]
     impl nori_core::transport::Transport for Png {
         async fn get(&self, _: String, _: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
@@ -581,7 +554,6 @@ pub(crate) mod tests {
 
     /// The media controls get the cover's file in the cache, named without the signed address's
     /// credentials; a provider's cover, which the cache does not keep, gets none.
-    #[cfg(feature = "desktop")]
     #[test]
     fn a_cover_read_points_at_its_cached_file() {
         let dir = nori_testdir::TempDir::new("host-now-cover");
@@ -600,7 +572,6 @@ pub(crate) mod tests {
 
     /// A cover reader each read of which says which cover it reads and waits to be let go; and the
     /// controls' word that a cover is in.
-    #[cfg(feature = "desktop")]
     struct HeldReads {
         cover: NowCover,
         reading: std::sync::mpsc::Receiver<String>,
@@ -608,7 +579,6 @@ pub(crate) mod tests {
         told: std::sync::mpsc::Receiver<()>,
     }
 
-    #[cfg(feature = "desktop")]
     impl HeldReads {
         fn new() -> HeldReads {
             let (reads, reading) = std::sync::mpsc::channel();
@@ -636,7 +606,6 @@ pub(crate) mod tests {
 
     /// Covers asked for while another is read wait, the latest only; the one read meanwhile, no longer
     /// wanted, is dropped, and the wanted one is shown.
-    #[cfg(feature = "desktop")]
     #[test]
     fn covers_are_read_one_at_a_time_the_latest_only() {
         let held = HeldReads::new();
@@ -654,7 +623,6 @@ pub(crate) mod tests {
     }
 
     /// A cover read while the song moves on to one without a cover, or playback stops, is dropped.
-    #[cfg(feature = "desktop")]
     #[test]
     fn a_cover_no_longer_wanted_is_dropped() {
         let held = HeldReads::new();
@@ -670,10 +638,8 @@ pub(crate) mod tests {
         assert_eq!(held.shown("D"), Some("D".into()));
     }
 
-    #[cfg(feature = "desktop")]
     const WEBP: &[u8] = include_bytes!("../../covers/testdata/photo.webp");
 
-    #[cfg(feature = "desktop")]
     fn rgba(file: &[u8], width: usize, height: usize) -> Vec<u8> {
         nori_covers::Decoder::new().decode(file, width, height, nori_covers::Alpha::Straight).unwrap()
     }
@@ -681,7 +647,6 @@ pub(crate) mod tests {
     /// Controls that take the file get no bytes; controls that draw no WebP get a WebP cover as a PNG of
     /// the same picture, at most the controls' size a side; any other cover, and every cover where they
     /// draw WebP, comes as it is.
-    #[cfg(feature = "desktop")]
     #[test]
     fn the_controls_get_a_cover_they_draw() {
         let (webp, jpeg) = (WEBP.to_vec(), include_bytes!("../../covers/testdata/photo.jpg").to_vec());
@@ -701,7 +666,6 @@ pub(crate) mod tests {
 
     /// This system's controls get the cover in a form they draw: SMTC a WebP one as a PNG its decoder
     /// reads, Now Playing the file, MPRIS no bytes (it takes the path).
-    #[cfg(feature = "desktop")]
     #[test]
     fn the_system_gets_the_cover_it_draws() {
         let webp = WEBP.to_vec();
@@ -715,7 +679,7 @@ pub(crate) mod tests {
     }
 
     /// `file` read by Windows' own decoder, as the shell reads SMTC's thumbnail: its size and RGBA.
-    #[cfg(all(feature = "desktop", target_os = "windows"))]
+    #[cfg(target_os = "windows")]
     fn windows_decoded(file: &[u8]) -> (u32, u32, Vec<u8>) {
         use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode, ExifOrientationMode};
         use windows::Storage::Streams::IRandomAccessStream;

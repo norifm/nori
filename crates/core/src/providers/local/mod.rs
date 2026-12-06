@@ -143,8 +143,6 @@ fn rules() -> ProfileRules {
 pub(crate) struct Local {
     /// The platform's files, every local profile's.
     files: Arc<dyn Files>,
-    /// The files this profile reads ([`Files::of_profile`]): the platform's, or its own folder's alone.
-    own: RwLock<Arc<dyn Files>>,
     /// The open profile's folders, where the user picks them.
     folders: RwLock<Vec<String>>,
     /// The sync running, if one is; a second waits for it.
@@ -154,7 +152,7 @@ pub(crate) struct Local {
 
 impl Local {
     pub(crate) fn new(files: Arc<dyn Files>) -> Local {
-        Local { own: RwLock::new(files.clone()), files, folders: RwLock::default(), progress: Mutex::default(), syncing: futures_util::lock::Mutex::new(()) }
+        Local { files, folders: RwLock::default(), progress: Mutex::default(), syncing: futures_util::lock::Mutex::new(()) }
     }
 }
 
@@ -196,7 +194,6 @@ impl Provider for Local {
         *core.server.write() = crate::api::Server::default();
         *core.account.write() = None;
         *self.folders.write() = profile.folders.clone();
-        *self.own.write() = self.files.of_profile(&profile.id).unwrap_or_else(|| self.files.clone());
         core.set_rules(rules());
         Ok(())
     }
@@ -225,18 +222,18 @@ impl Provider for Local {
     }
 
     fn cover_address(&self, _: &Core, cover: &str, _: u32) -> String {
-        self.own.read().cover_address(cover)
+        self.files.cover_address(cover)
     }
 
     fn file(&self, client: &Client, id: &str) -> Option<SongFile> {
-        Some(SongFile { path: reads::path(&client.core, id)?, files: self.own.read().clone() })
+        Some(SongFile { path: reads::path(&client.core, id)?, files: self.files.clone() })
     }
 
     async fn sync(&self, client: &Client) -> NetResult<IngestStats> {
         let _one = self.syncing.lock().await;
         let folders = self.folders.read().clone();
-        let files = self.own.read().clone();
-        let total = scan::scan(&client.core, &*files, &folders, |p| *self.progress.lock() = p).await;
+        let files = self.files.clone();
+        let total = scan::scan(&client.core, &*files, &folders, |p| *self.progress.lock() = p);
         *self.progress.lock() = None;
         total
     }
@@ -334,7 +331,7 @@ mod tests {
     fn a_folder_reads_as_a_library() {
         let dir = TempDir::new("local-library");
         library(&dir);
-        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        let c = opened(&dir, Arc::new(nori_local::Disk));
         let n = block(c.sync_library()).unwrap();
         assert_eq!((n.artists, n.albums, n.songs), (3, 2, 4), "the broken file is left out");
         assert_eq!(c.sync_progress(), None);
@@ -375,7 +372,7 @@ mod tests {
     fn a_moved_renamed_file_keeps_its_plays_and_seal() {
         let dir = TempDir::new("local-moved");
         library(&dir);
-        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        let c = opened(&dir, Arc::new(nori_local::Disk));
         block(c.sync_library()).unwrap();
         let opening = song(&c, "Opening");
         block(c.write(Write::Star { kind: Starrable::Song, id: opening.id.clone(), on: true })).unwrap();
@@ -417,7 +414,7 @@ mod tests {
             let dir = TempDir::new("local-ids");
             let music = dir.join("music");
             put(&music, "a.flac", &flac(440.0, &["TITLE=Gone", "ARTIST=Ann", "ALBUM=One"], None));
-            let c = opened_at(&dir.join("nori.db").to_string_lossy(), &music, Arc::new(nori_local::Disk::folders()));
+            let c = opened_at(&dir.join("nori.db").to_string_lossy(), &music, Arc::new(nori_local::Disk));
             block(c.sync_library()).unwrap();
             let gone = song(&c, "Gone");
             name(&c, &gone);
@@ -439,7 +436,7 @@ mod tests {
     fn a_sync_stopped_before_indexing_is_finished_by_the_next() {
         let dir = TempDir::new("local-stopped");
         library(&dir);
-        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        let c = opened(&dir, Arc::new(nori_local::Disk));
         block(c.sync_library()).unwrap();
         put(&dir, "New/01.flac", &flac(880.0, &["TITLE=Fresh", "ARTIST=Ed", "ALBUM=New"], None));
         c.core.db.lock().execute_batch("CREATE TEMP TRIGGER stopped BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'stopped'); END;").unwrap();
@@ -457,7 +454,7 @@ mod tests {
         let dir = TempDir::new("local-unreadable");
         let music = dir.join("music");
         library(&music);
-        let c = opened(&music, Arc::new(nori_local::Disk::folders()));
+        let c = opened(&music, Arc::new(nori_local::Disk));
         block(c.sync_library()).unwrap();
         std::fs::write(music.join("broken.flac"), b"not an audio file").unwrap();
         assert_eq!(block(c.sync_library()).unwrap().skipped_files, 1);
@@ -480,7 +477,7 @@ mod tests {
         let music = dir.join("music");
         library(&music);
         let db = dir.join("nori.db").to_string_lossy().into_owned();
-        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let files = Arc::new(Counted(nori_local::Disk, AtomicUsize::new(0)));
         let ids = |c: &Client| ["Opening", "Closing", "Up", "Down"].map(|title| song(c, title).id);
         let sealed = |c: &Client| {
             let Page::StarredPage { v } = read(c, Read::StarredItems) else { panic!() };
@@ -514,7 +511,7 @@ mod tests {
     fn a_rescan_reads_only_what_changed() {
         let dir = TempDir::new("local-rescan");
         library(&dir);
-        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let files = Arc::new(Counted(nori_local::Disk, AtomicUsize::new(0)));
         let c = opened(&dir, files.clone());
         block(c.sync_library()).unwrap();
         assert_eq!(files.1.swap(0, Ordering::Relaxed), 5, "every music file once");
@@ -524,54 +521,6 @@ mod tests {
         block(c.sync_library()).unwrap();
         assert_eq!(files.1.load(Ordering::Relaxed), 1);
         assert_eq!(song(&c, "Up Again").cover_art, None, "it holds no picture now");
-    }
-
-    /// A folder per profile, as a browser has them: the platform's own files list nothing, each profile's
-    /// are its folder's alone.
-    struct PerProfile(std::collections::HashMap<String, std::path::PathBuf>);
-
-    impl Files for PerProfile {
-        fn place(&self) -> MusicPlace {
-            MusicPlace::Device
-        }
-
-        fn list(&self, _: &[String]) -> Option<Vec<FoundFile>> {
-            None
-        }
-
-        fn of_profile(&self, id: &str) -> Option<Arc<dyn Files>> {
-            Some(Arc::new(Phone(self.0.get(id)?.clone())))
-        }
-    }
-
-    /// Two local profiles each read their own folder where the platform keeps one per profile: one's scan
-    /// and songs are its folder's, never the other's, at the paths in it.
-    #[test]
-    fn each_profile_reads_its_own_folder() {
-        let (a, b) = (TempDir::new("local-own-a"), TempDir::new("local-own-b"));
-        library(&a);
-        put(&b, "Zed/01.flac", &flac(880.0, &["TITLE=Other", "ARTIST=Zed", "ALBUM=Z"], None));
-        let files: Arc<dyn Files> = Arc::new(PerProfile([("a".to_string(), a.to_path_buf()), ("b".to_string(), b.to_path_buf())].into()));
-        let open = |id: &str| {
-            let core = Core::new(String::new(), id.into(), Arc::default()).unwrap();
-            let kinds = Kinds::builtin();
-            kinds.set_files(files.clone());
-            core.use_kinds(kinds);
-            core.configure_profile(SavedServer { id: id.into(), kind: ServerKind::Local, ..Default::default() }).unwrap();
-            Client::new(core, Arc::new(Fake::default()), Default::default())
-        };
-        let (ca, cb) = (open("a"), open("b"));
-        block(ca.sync_library()).unwrap();
-        block(cb.sync_library()).unwrap();
-        let found = |c: &Client, q: &str| {
-            let Page::Found { v } = read(c, Read::Search { query: q.into(), songs: 10, albums: 0, artists: 0 }) else { panic!("found") };
-            titles(&v.songs).into_iter().map(String::from).collect::<Vec<_>>()
-        };
-        assert_eq!((found(&ca, "opening"), found(&ca, "other")), (vec!["Opening".to_string()], Vec::<String>::new()), "a's folder alone");
-        assert_eq!((cb.core.index_size().unwrap().songs, found(&cb, "opening")), (1, Vec::<String>::new()), "b's folder alone");
-        let other = song(&cb, "Other");
-        assert_eq!(other.path.as_deref(), Some(b.join("Zed/01.flac").to_string_lossy().as_ref()), "at its path in b's folder");
-        assert!(cb.core.provider().file(&cb, &other.id).unwrap().open().is_ok(), "and plays from it");
     }
 
     /// A phone's media library over a folder: it lists the music only, finds a folder's picture for an
@@ -584,7 +533,7 @@ mod tests {
         }
 
         fn list(&self, _: &[String]) -> Option<Vec<FoundFile>> {
-            let all = nori_local::Disk::device(self.0.to_string_lossy().into()).list(&[])?;
+            let all = nori_local::Disk.list(&[self.0.to_string_lossy().into()])?;
             Some(all.into_iter().filter(|f| nori_local::kind_of(&f.path) == Some(nori_local::FileKind::Music)).collect())
         }
 
@@ -744,7 +693,7 @@ mod tests {
         assert!(!kinds.providers().iter().any(|p| p.kind == ServerKind::Local));
         let new = SavedServer { kind: ServerKind::Local, ..Default::default() };
         assert!(!kinds.server_ready(new.clone()));
-        for (files, saved_form) in [(Arc::new(Computer) as Arc<dyn Files>, vec![FormField::Folders]), (Arc::new(nori_local::Disk::device("/m".into())), vec![])] {
+        for (files, saved_form) in [(Arc::new(Computer) as Arc<dyn Files>, vec![FormField::Folders]), (Arc::new(Phone("/m".into())), vec![])] {
             let kinds = Kinds::builtin();
             kinds.set_files(files);
             let info = kinds.providers().into_iter().find(|p| p.kind == ServerKind::Local).unwrap();

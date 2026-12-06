@@ -1,22 +1,20 @@
-//! What the terminal, desktop and iOS clients share around an open session: the queue saved as it
-//! changes, a collection's songs, the offline index, cover colours and the output volume in dB. Media
-//! controls (`desktop` feature) sit over the engine. Each client words what happens itself.
+//! What the terminal and desktop clients share around an open session: the queue saved as it
+//! changes, a collection's songs, the offline index, cover colours, the output volume in dB and the
+//! media controls over the engine. Each client words what happens itself.
 
-#[cfg(all(feature = "desktop", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod bluez;
-#[cfg(all(feature = "desktop", any(test, target_os = "macos")))]
+#[cfg(any(test, target_os = "macos"))]
 mod btids;
 pub mod account;
-#[cfg(feature = "desktop")]
 pub mod desktop;
 mod lyrics;
-#[cfg(all(feature = "desktop", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 mod macbt;
-#[cfg(all(feature = "desktop", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub use macbt::beside_main_run_loop;
 pub mod pages;
 pub mod player;
-#[cfg(feature = "desktop")]
 mod plugged;
 pub mod remote;
 mod destination;
@@ -29,7 +27,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use nori_time::Duration;
-#[cfg(feature = "desktop")]
 use nori_time::Instant;
 
 use nori_core::client::Client;
@@ -41,7 +38,6 @@ use nori_core::transport::{block_on, NetError};
 use nori_core::{Core, OriginKind, PageOrigin, Song};
 use nori_tasks::Tasks;
 use nori_covers::memory::Image;
-#[cfg(feature = "desktop")]
 use nori_engine::{State, Status};
 use nori_engine::Engine;
 use nori_look::cover::CoverColours;
@@ -71,8 +67,7 @@ pub fn keep_log(data: &std::path::Path) {
     }));
 }
 
-/// This computer's name, as the account's other devices list it (remote control). A browser has none.
-#[cfg(any(unix, windows))]
+/// This computer's name, as the account's other devices list it (remote control).
 pub fn device_name() -> String {
     let name = host_name();
     let name = name.trim_end_matches(".local");
@@ -287,7 +282,7 @@ pub fn music_dir(data: &Path) -> std::path::PathBuf {
 /// Forgets removed profile `id`: its rows in the database and its downloads' files (nori-transfers'
 /// `profile_forget`). Slow (a library is many rows, and a download being written is waited for): callers
 /// run it on a thread of its own.
-pub fn forget_profile(data: &Path, id: &str) -> Result<(), String> {
+pub(crate) fn forget_profile(data: &Path, id: &str) -> Result<(), String> {
     let names = nori_core::transfers::profile_forget(db_path(data), id.to_string()).map_err(|e| format!("the database: {e}"))?;
     nori_engine::Store::remove_downloads(&music_dir(data), &names).map_err(|e| format!("the downloads: {e}"))
 }
@@ -387,9 +382,8 @@ impl Fetch {
     }
 }
 
-/// Where a session's work that waits on the network runs natively: one [`nori_tasks::Native`] thread,
+/// Where a session's work that waits on the network runs: one [`nori_tasks::Native`] thread,
 /// parked while nothing is ready. Requests answer from nori-http's own threads.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn tasks() -> Arc<dyn Tasks> {
     Arc::new(nori_tasks::Native::new("nori-tasks").expect("a thread for the session's tasks"))
 }
@@ -473,11 +467,9 @@ impl Keeper {
 }
 
 /// The place heard at the last look, for telling a jump (MPRIS's Seeked) from the music moving on.
-#[cfg(feature = "desktop")]
 #[derive(Default)]
 pub(crate) struct PlaceSeen(Option<Seen>);
 
-#[cfg(feature = "desktop")]
 struct Seen {
     index: usize,
     id: Option<nori_core::ItemKey>,
@@ -489,10 +481,8 @@ struct Seen {
 }
 
 /// A place this far from where the last look ran on to has jumped.
-#[cfg(feature = "desktop")]
 const JUMP_MS: i64 = 500;
 
-#[cfg(feature = "desktop")]
 impl PlaceSeen {
     /// Looks at `s`: whether its place jumped since the last look, within the song away from where that
     /// look ran on to, or into another song anywhere but its start.
@@ -688,7 +678,6 @@ mod tests {
 
     /// Seeked's rule: a jump within the song, or a song coming in past its start, but not the music
     /// moving on at its pace, a pause, a stall, or a resume.
-    #[cfg(feature = "desktop")]
     #[test]
     fn a_place_jumps_only_off_its_run() {
         let start = Instant::now();

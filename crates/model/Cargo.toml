@@ -18,7 +18,6 @@ std = ["dep:rusqlite", "dep:thiserror", "dep:nori-time", "nori-player/std", "ser
 ffi = ["std", "dep:uniffi"]
 
 [dependencies]
-# Time, read the same way natively and in a browser.
 nori-time = { path = "../time", optional = true }
 uniffi = { workspace = true, optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }

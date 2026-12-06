@@ -221,7 +221,7 @@ impl Root {
             #[cfg(target_os = "macos")]
             host.use_bluetooth(Arc::new(crate::macbt::MacBluetooth::new(Arc::downgrade(&host))), true);
             let kinds = nori_core::providers::Kinds::with_plugins(host.clone());
-            kinds.set_files(Arc::new(nori_core::local::Disk::folders()));
+            kinds.set_files(Arc::new(nori_core::local::Disk));
             Plugged { kinds, host, watched }
         })
     }
@@ -632,7 +632,6 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
         discovery: None,
         tasks: crate::tasks(),
         keeps_music: true,
-        decoders: Default::default(),
         out: o.out,
         kinds: plugged.kinds.clone(),
     })?;
