@@ -243,11 +243,12 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
     Ok(stream)
 }
 
-/// A stream error other than a device change: one whose device is gone stops the stream for good, so the
-/// engine is told ([`AudioOutput::failed`]) and woken to hear it; others are only logged.
-fn stream_failed(kind: ErrorKind, detail: String, failed: &Mutex<Option<String>>, wake: impl FnOnce()) {
+/// A stream error other than a device change: one that stops the stream for good tells the engine
+/// ([`AudioOutput::failed`]) and wakes it to hear it; others are only logged. WASAPI's worker exits after
+/// any error it reports; elsewhere only a device gone stops the stream (PipeWire reports notices too).
+fn stream_failed(wasapi: bool, kind: ErrorKind, detail: String, failed: &Mutex<Option<String>>, wake: impl FnOnce()) {
     let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("nori: the output stream failed: {detail}\n"));
-    if matches!(kind, ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated) {
+    if wasapi || matches!(kind, ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated) {
         *failed.lock() = Some(detail);
         wake();
     }
@@ -274,7 +275,7 @@ impl CpalOutput {
                     w(d);
                 }
             }
-            kind => stream_failed(kind, e.to_string(), &failed, || stopped.lock().wake_engine()),
+            kind => stream_failed(cfg!(target_os = "windows"), kind, e.to_string(), &failed, || stopped.lock().wake_engine()),
         };
         let (feed, volume, heard) = (feed.clone(), self.volume.clone(), self.heard.clone());
         match format {
@@ -402,12 +403,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_device_gone_stops_the_engine() {
+    fn a_dead_stream_wakes_the_engine() {
         let failed = Mutex::new(None);
-        for (kind, stops) in [(ErrorKind::DeviceNotAvailable, true), (ErrorKind::HostUnavailable, true), (ErrorKind::DeviceBusy, false), (ErrorKind::StreamInvalidated, true)] {
+        for (wasapi, kind, stops) in [
+            (false, ErrorKind::DeviceNotAvailable, true),
+            (false, ErrorKind::HostUnavailable, true),
+            (false, ErrorKind::DeviceBusy, false),
+            (false, ErrorKind::StreamInvalidated, true),
+            (false, ErrorKind::BackendError, false),
+            (true, ErrorKind::BackendError, true),
+            (true, ErrorKind::DeviceBusy, true),
+        ] {
             let mut woke = false;
-            stream_failed(kind, "gone".into(), &failed, || woke = true);
-            assert_eq!((failed.lock().take().is_some(), woke), (stops, stops), "{kind:?}");
+            stream_failed(wasapi, kind, "gone".into(), &failed, || woke = true);
+            assert_eq!((failed.lock().take().is_some(), woke), (stops, stops), "{kind:?}, WASAPI: {wasapi}");
         }
     }
 }
