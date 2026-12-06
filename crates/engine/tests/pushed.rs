@@ -207,3 +207,22 @@ fn a_pushed_song_cut_short_on_the_server_is_fetched_again_once() {
     assert!(!decoded(&mut d, || net.step(&mut fill)).is_empty());
     assert_eq!(*cached.1.lock(), 1, "forgotten once");
 }
+
+/// Opened mid-way as a transcode from there (the web's seek), its request refused for good: it is ready at
+/// once with the failure, not waiting for an answer that came.
+#[test]
+fn a_pushed_song_opened_mid_way_and_refused_fails_at_once() {
+    let pushes = Arc::new(Pushes::default());
+    let loader = Loader::start_within(&Arc::new(Fetching::default()), pushes.clone(), "song".into(), WHOLE, Some(60_000), None, None, None, Waits::default(), Patience::Full);
+    let mut fill = pushes.0.lock().pop().expect("the fetching was pushed");
+    let mut d = Demuxed::load_from(loader, std::thread::current(), Some("wav"), 30_000, 30_000, Some(60_000), false, Encoding::Pcm16, Default::default());
+    for _ in 0..10 {
+        if d.ready() {
+            break;
+        }
+        if let Poll::Ready(Next::Open(from)) = fill.poll_next(&mut Context::from_waker(Waker::noop())) {
+            fill.opened(from, Err(OpenError::Refused("not found".into())));
+        }
+    }
+    assert!(d.ready() && d.error().is_some(), "ready with the failure: ready {}, {:?}", d.ready(), d.error());
+}

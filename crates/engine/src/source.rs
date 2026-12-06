@@ -1365,15 +1365,16 @@ impl Loader {
         }
     }
 
-    /// [`Loader::wait_sized`] without waiting: None until the first answer, when `engine` is woken once
-    /// the song is ready.
+    /// [`Loader::wait_sized`] without waiting: None until the first answer or the fetch's end, when
+    /// `engine` is woken once the song is ready.
     pub(crate) fn sized_or_wake(&self, engine: &Thread) -> Option<bool> {
         self.0.fetching.look();
         let mut s = self.0.state.lock();
-        if s.first_sized.is_none() {
+        let sized = s.sized();
+        if sized.is_none() {
             s.waiter = Some(engine.clone());
         }
-        s.first_sized
+        sized
     }
 
     /// [`Loader::wait_whole`] without waiting: None until known, when `engine` is woken.
