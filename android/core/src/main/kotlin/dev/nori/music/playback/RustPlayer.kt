@@ -577,6 +577,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         RustPlayerJni.releaseNow(h)
         want = Want.PAUSED
         prepared = false
+        outputHeld = false
         follow()
         invalidateState()
     }
@@ -744,7 +745,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
                 EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
                 EVENT_WAITING -> remoteChanged = true
-                EVENT_LONG_PAUSE -> longPause = true
+                EVENT_LONG_PAUSE -> { longPause = true; outputHeld = false }
                 EVENT_FOCUS -> onFocusHold(arg)
                 // The engine is where a jump or seek asked: the session says that place, not its own guess.
                 EVENT_LANDED -> { arrivals.landed(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
@@ -904,13 +905,14 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     /**
      * Headphones pulled out: paused, as ExoPlayer's `setHandleAudioBecomingNoisy` does, and at once
-     * whatever the fade on pause is, as a fade would play on out of the speaker.
+     * whatever the fade on pause is, as a fade would play on out of the speaker; a pause's fade still
+     * heard is cut short too (the engine's `pause_now`).
      */
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (!want.playWhenReady) return
-            dev.nori.music.NoriLog.i("rust player: the audio became noisy: paused")
+            dev.nori.music.NoriLog.i("rust player: the audio became noisy: paused at once")
             RustPlayerJni.pauseNow(h)
+            if (!want.playWhenReady) return
             want = Want.PAUSED
             whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
             follow()
@@ -918,6 +920,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         }
     }
     private var listening = false
+    /** The engine's output may still sound: music was wanted since it last let the output go. */
+    private var outputHeld = false
 
     @Suppress("DEPRECATION")
     private val wakeLock = context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nori:engine").apply { setReferenceCounted(false) }
@@ -943,21 +947,23 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     }
 
     /**
-     * The receiver is held exactly while music is wanted, as ExoPlayer's WAKE_MODE_LOCAL - and can come: an
-     * output that would not open leaves the player wanting music it cannot play. It stays while a call holds
-     * the music: headphones pulled out then must not let it come back on the speaker. The CPU lock is held
-     * only while the music plays: held by a call, the engine is paused like any pause, and the focus coming
-     * back wakes the main thread by itself. Released, nothing is wanted: a late word of the engine as it
-     * stops changes nothing.
+     * The receiver is held from when music is wanted until the engine lets the output go (a long pause,
+     * the music moved away): a pause or stop fades out for a while, and headphones pulled out then must
+     * not let the fade play on out of the speaker. It stays while a call holds the music: headphones
+     * pulled out then must not let it come back on the speaker. The CPU lock is held only while the music
+     * plays: held by a call, the engine is paused like any pause, and the focus coming back wakes the main
+     * thread by itself. Released, nothing is wanted: a late word of the engine as it stops changes nothing.
      */
     private fun follow() {
         val comes = h != 0L && prepared && error == null && engineState != EngineState.ENDED
         val wanted = comes && want.playWhenReady
-        if (wanted && !listening) {
+        if (wanted) outputHeld = true
+        val listen = h != 0L && outputHeld
+        if (listen && !listening) {
             val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(noisy, filter, Context.RECEIVER_NOT_EXPORTED) else context.registerReceiver(noisy, filter)
             listening = true
-        } else if (!wanted && listening) {
+        } else if (!listen && listening) {
             context.unregisterReceiver(noisy)
             listening = false
         }
