@@ -176,22 +176,6 @@ impl Limit {
     }
 }
 
-/// Whether Navidrome reads `s` as a refresh delay: Go's durations ("1h30m", "1.5h"), with days and weeks.
-fn is_duration(s: &str) -> bool {
-    // "ms" before "m".
-    const UNITS: [&str; 10] = ["ns", "us", "µs", "μs", "ms", "s", "m", "h", "d", "w"];
-    let mut rest = s;
-    while !rest.is_empty() {
-        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
-        if rest[..rest.len() - after.len()].parse::<f64>().is_err() {
-            return false;
-        }
-        let Some(next) = UNITS.iter().find_map(|unit| after.strip_prefix(unit)) else { return false };
-        rest = next;
-    }
-    !s.is_empty()
-}
-
 /// A playlist's rules as the editor holds them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
@@ -302,16 +286,11 @@ impl Draft {
                 }
             }
         }
-        // The server refuses a playlist with no rules.
-        if nodes.is_empty() {
-            return bad(top, SmartProblem::NotRuleOrGroup);
-        }
         let sort = self.sort.iter().map(sort_key).collect::<Result<_>>()?;
         let refresh = Some(self.refresh.trim()).filter(|r| !r.is_empty());
-        if refresh.is_some_and(|r| r != "0" && !is_duration(r)) {
-            return bad("refreshDelay", SmartProblem::NotDuration);
-        }
-        Ok(Rules { group: Group { all: self.all, nodes }, sort, order: None, limit: self.limit, refresh: refresh.map(String::from), other: self.other.clone() })
+        let rules = Rules { group: Group { all: self.all, nodes }, sort, order: None, limit: self.limit, refresh: refresh.map(String::from), other: self.other.clone() };
+        rules.check()?;
+        Ok(rules)
     }
 }
 
@@ -477,14 +456,6 @@ mod tests {
                 Err(CoreError::Smart { path: at, problem: found }) => assert_eq!((at.as_str(), found), (path, problem), "{d:?}"),
                 other => panic!("{d:?}: {other:?}"),
             }
-        }
-    }
-
-    #[test]
-    fn refresh_delays_are_read_as_navidrome_reads_them() {
-        let cases = [("12h", true), ("1d", true), ("1w", true), ("1d12h", true), ("1h30m0s", true), ("1.5h", true), ("500ms", true), ("", false), ("12", false), ("d", false), ("-1h", false), ("1h 30m", false), ("1y", false)];
-        for (text, read) in cases {
-            assert_eq!(is_duration(text), read, "{text:?}");
         }
     }
 

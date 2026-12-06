@@ -6,7 +6,7 @@ use nori_core::numbers::{self, POINT};
 use nori_core::profiles::CurveNotice;
 use nori_core::providers::SignInResult;
 use nori_core::settings::{BandMark, EqBypass, ServerKind};
-use nori_core::transport::{FailureKind, NetError};
+use nori_core::transport::{FailureKind, NetError, SmartRefusal};
 use nori_core::remote::wire::{DeviceKind, Refusal, Role};
 use nori_host::desktop::folder::{Client, FolderError};
 use nori_core::remote::{KindWords, Listening, RemoteDevice};
@@ -1452,6 +1452,13 @@ pub fn net_error(e: &NetError) -> String {
         NetError::Api { code: 41, .. } => tr("This server does not support token authentication."),
         NetError::Api { code: 50, .. } => tr("This user is not allowed to do that."),
         NetError::PlaylistReadOnly => tr("This playlist is read-only for your account."),
+        NetError::Smart { refusal } => match refusal {
+            SmartRefusal::Unavailable => tr("Smart playlists need a password sign-in"),
+            SmartRefusal::SignedOut => tr("Wrong user name or password."),
+            SmartRefusal::NotAllowed => tr("This playlist is read-only for your account."),
+            SmartRefusal::Missing => tr("This playlist is gone"),
+            SmartRefusal::Rules => tr("Navidrome did not accept these rules"),
+        },
         NetError::Api { reason, .. } => return reason.clone(),
         NetError::Parse { .. } => tr("That address answered, but not like a Subsonic server. Check the URL (and any reverse-proxy path)."),
         NetError::Db { reason } => return tr("database: {reason}").replace("{reason}", &reason.to_string()),

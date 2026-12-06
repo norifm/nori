@@ -89,6 +89,15 @@ pub(crate) fn list() -> Fixture {
     load(include_str!("native-list.json"))
 }
 
+pub(crate) fn list_admin() -> Fixture {
+    load(include_str!("native-list-admin.json"))
+}
+
+/// Subsonic's `getPlaylists`, the same four playlists the listener's native list has.
+pub(crate) fn subsonic_playlists() -> Fixture {
+    load(include_str!("subsonic-playlists.json"))
+}
+
 pub(crate) fn get_hidden() -> Fixture {
     load(include_str!("native-get-hidden.json"))
 }
@@ -172,7 +181,7 @@ fn a_smart_playlist_is_created_read_changed_and_deleted() {
 #[test]
 fn the_list_hides_another_users_private_playlist_from_all_but_an_admin() {
     let listener = records(&list());
-    let admin = records(&load(include_str!("native-list-admin.json")));
+    let admin = records(&list_admin());
     let ids = |v: &[Record]| v.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
     assert_eq!(ids(&listener), ["pl-public-smart", "pl-public-list", "pl-own-list", "pl-own-smart"]);
     assert_eq!(ids(&admin), ["pl-public-smart", "pl-private-smart", "pl-public-list", "pl-own-list", "pl-own-smart"]);
@@ -195,7 +204,7 @@ fn refusals_name_an_error() {
 
 #[test]
 fn subsonic_marks_smart_and_others_playlists_read_only() {
-    let f = load(include_str!("subsonic-playlists.json"));
+    let f = subsonic_playlists();
     assert!(f.request.path.starts_with("/rest/getPlaylists?"));
     let body = serde_json::to_vec(&f.response.body).unwrap();
     let Page::Playlists { v } = wire::page(Parser::Playlists, wire::parse(&body).unwrap()).unwrap() else { panic!("not playlists") };

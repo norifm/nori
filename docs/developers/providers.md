@@ -150,6 +150,31 @@ Navidrome's own API for them, with `Client::native` (`providers/subsonic/native.
 An answer naming the server `navidrome` sets `ProfileRules::smart_playlists`. It also sets
 `ProfileRules::edits_rules` where the profile signs in with a password.
 
+#### Smart playlists
+
+`providers/subsonic/playlists.rs` holds the playlist routes. A smart playlist is one whose native record
+has `rules`; Subsonic's `readonly` can't say so, since it marks every playlist the user can't edit.
+
+- **The list.** Reading `Read::PlaylistList` on a profile with `edits_rules` also reads
+  `GET /api/playlist`. Each smart playlist's `Playlist::smart` (`Smart`) says whether the account may
+  change it (`editable`: it owns it, or is an admin) and whether it is `unread`. The marks ride in the kept
+  answer under `nori-smart`, so the kept page has them offline and the page store sees a change in them.
+  Where the native list can't be read (a proxy that lets only `/rest` through, a changed password), the
+  playlists are listed unmarked.
+- **Unread.** Navidrome evaluates a smart playlist only when its owner reads it. Another user's public
+  one its owner has not read since it was made or its rules changed has no songs and no `validUntil`.
+  `Smart::unread` says so, and a client words it. Reading the record, or the list, does not evaluate it.
+- **Opening and writing.** `Client::smart_open`, `smart_create`, `smart_update` and `smart_delete` take
+  and give rules as JSON (`Rules::to_json`). Rules are checked (`Rules::check`) before they are sent,
+  since every bad rule set gets the same 422. Update sends only what `SmartChange` sets. Each write marks
+  the playlist pages stale (`PLAYLIST_PAGES`). Offline, a call fails; nothing is queued.
+- **Refusals** are `NetError::Smart` with a `SmartRefusal`: `Unavailable` (not Navidrome, a group, or an
+  API key), `SignedOut` (401 after a new login), `NotAllowed` (403), `Missing` (404) and `Rules` (422).
+- **Groups.** A member's playlists reach a group through `sources::stamped`, which drops their `smart`: a
+  group has no smart playlists to change.
+- **Pages.** A playlist's page kind is `playlist_page_kind(playlist)`: `PageKind::Smart { editable }`
+  for a smart one, and only an editable one offers `PageAction::Edit`.
+
 ## What the core does for every provider
 
 A provider only fetches and sends. The page store in `crates/core/src/cache_policy.rs` does the rest,

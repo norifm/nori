@@ -487,7 +487,7 @@ private fun pageKind(from: dev.nori.music.ffi.model.PageOrigin?): PageKind = whe
     dev.nori.music.ffi.model.OriginKind.ARTIST, dev.nori.music.ffi.model.OriginKind.ARTIST_TOP -> PageKind.Artist
     dev.nori.music.ffi.model.OriginKind.PLAYLIST -> PageKind.Playlist
     dev.nori.music.ffi.model.OriginKind.MIX -> PageKind.Mix(false)
-    dev.nori.music.ffi.model.OriginKind.SMART -> PageKind.Smart
+    dev.nori.music.ffi.model.OriginKind.SMART -> PageKind.Smart(false)
     dev.nori.music.ffi.model.OriginKind.SEARCH -> PageKind.Search
     else -> PageKind.Songs
 }

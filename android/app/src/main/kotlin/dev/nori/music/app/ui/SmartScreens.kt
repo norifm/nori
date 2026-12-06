@@ -267,7 +267,7 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
             headLabel = if (any) remember(page) { say.listCaption(page.songs.size, page.seconds.toLong()) } else "",
             headActions = {
                 PageActionGlyphs(
-                    dev.nori.music.ffi.library.PageKind.Smart, page.songs, list.downloaded, actions,
+                    dev.nori.music.ffi.library.PageKind.Smart(true), page.songs, list.downloaded, actions,
                     own = { if (it == dev.nori.music.ffi.library.PageAction.Edit) ({ nav.smartEdit(id) }) else null },
                 )
             },

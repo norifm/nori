@@ -196,6 +196,13 @@ fn stamped_in(page: Page, source: Option<&str>) -> Page {
     }
 }
 
+/// `playlist` as the profile has it from other source `source`. Its smart marks are its own profile's: a
+/// group's member may be a Navidrome profile, and the group has no smart playlists to change.
+fn playlist_of_source(playlist: &mut crate::Playlist, source: &str) {
+    playlist.of_source(source);
+    playlist.smart = None;
+}
+
 /// `page` as the profile shows it from other source `source`: each item is that source's
 /// ([`Keyed::of_source`]).
 pub(crate) fn stamped(mut page: Page, source: &str) -> Page {
@@ -204,11 +211,11 @@ pub(crate) fn stamped(mut page: Page, source: &str) -> Page {
     albums.into_iter().for_each(|a| a.of_source(source));
     artists.into_iter().for_each(|a| a.of_source(source));
     match &mut page {
-        Page::Playlists { v } => v.iter_mut().for_each(|p| p.of_source(source)),
-        Page::Found { v } => v.playlists.iter_mut().for_each(|p| p.of_source(source)),
-        Page::Feed { v } => v.iter_mut().flat_map(|f| &mut f.playlists).for_each(|p| p.of_source(source)),
+        Page::Playlists { v } => v.iter_mut().for_each(|p| playlist_of_source(p, source)),
+        Page::Found { v } => v.playlists.iter_mut().for_each(|p| playlist_of_source(p, source)),
+        Page::Feed { v } => v.iter_mut().flat_map(|f| &mut f.playlists).for_each(|p| playlist_of_source(p, source)),
         Page::PlaylistPage { v } => {
-            v.playlist.of_source(source);
+            playlist_of_source(&mut v.playlist, source);
             v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Playlist, v.playlist.id.as_str(), Some(source.into())));
         }
         Page::AlbumPage { v } => v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Album, v.album.id.as_str(), Some(source.into()))),
@@ -2094,5 +2101,18 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(songs.len(), 1);
         assert_eq!(client.file_of(&songs[0].key()).map(|f| f.path), Some(file.to_string_lossy().into_owned()));
+    }
+
+    /// A group's member may be a Navidrome profile: what its playlists say of smart ones is not the group's.
+    #[test]
+    fn a_members_smart_playlists_are_plain_in_another_profile() {
+        let smart = Some(crate::Smart { editable: true, unread: false });
+        let list = || crate::Playlist { id: "p".into(), smart, ..Default::default() };
+        let Page::Playlists { v } = stamped(Page::Playlists { v: vec![list()] }, "nd") else { panic!("playlists") };
+        assert_eq!((v[0].source.as_deref(), v[0].smart), (Some("nd"), None));
+        let Page::PlaylistPage { v } = stamped(Page::PlaylistPage { v: crate::pages::PlaylistDetail::new(list(), Vec::new()) }, "nd") else { panic!("playlist") };
+        assert_eq!(v.playlist.smart, None);
+        let Page::Playlists { v } = stamped_in(Page::Playlists { v: vec![list()] }, None) else { panic!("playlists") };
+        assert_eq!(v[0].smart, smart, "the profile's own keep theirs");
     }
 }

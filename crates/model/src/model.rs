@@ -497,6 +497,22 @@ pub struct Playlist {
     #[serde(skip_serializing_if = "core::ops::Not::not")]
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub mixed: bool,
+    /// Set where Navidrome says the playlist has rules and the account may see them; None otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub smart: Option<Smart>,
+}
+
+/// What Navidrome's native playlist list says of a smart playlist (one with rules) to the account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default)]
+pub struct Smart {
+    /// The account may change its rules and settings, and delete it: it made it, or is an admin.
+    pub editable: bool,
+    /// Another user's that its owner has not read since it was made or its rules changed. Navidrome
+    /// evaluates a smart playlist when its owner reads it, nobody else, so it lists no songs yet.
+    pub unread: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

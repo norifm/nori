@@ -336,7 +336,8 @@ pub enum PageKind {
     Playlist,
     /// `refreshable`: a draw, which can be drawn again (not a ranking).
     Mix { refreshable: bool },
-    Smart,
+    /// A Navidrome smart playlist; `editable`: the account may change its rules.
+    Smart { editable: bool },
     /// The library's whole song list: no column is its own.
     Songs,
     /// Search results: no column is its own.
@@ -366,7 +367,7 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool) -
     let mut out = Vec::with_capacity(3);
     match kind {
         PageKind::Mix { refreshable: true } => out.push(PageAction::Refresh),
-        PageKind::Smart | PageKind::Album | PageKind::Playlist | PageKind::Artist | PageKind::Mix { refreshable: false } | PageKind::Songs | PageKind::Search => {}
+        PageKind::Smart { .. } | PageKind::Album | PageKind::Playlist | PageKind::Artist | PageKind::Mix { refreshable: false } | PageKind::Songs | PageKind::Search => {}
     }
     if kind == PageKind::Artist {
         if downloads {
@@ -379,10 +380,19 @@ pub fn page_actions(kind: PageKind, songs: u32, missing: u32, downloads: bool) -
         }
         out.push(PageAction::AddToQueue);
     }
-    if kind == PageKind::Smart {
+    if kind == (PageKind::Smart { editable: true }) {
         out.push(PageAction::Edit);
     }
     out
+}
+
+/// The kind of `playlist`'s page: a smart playlist's when Navidrome says it has rules.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_page_kind(playlist: Playlist) -> PageKind {
+    match playlist.smart {
+        Some(smart) => PageKind::Smart { editable: smart.editable },
+        None => PageKind::Playlist,
+    }
 }
 
 /// Whether the profile, signed in as `user`, may change `playlist`: add songs to it, remove them, rename
@@ -623,8 +633,10 @@ mod tests {
             (mix(true), 50, 50, true, vec![Refresh, Download { act: All }, AddToQueue]),
             (mix(false), 50, 0, true, vec![Download { act: Remove }, AddToQueue]),
             (mix(true), 0, 0, false, vec![Refresh]),
-            (PageKind::Smart, 30, 30, false, vec![AddToQueue, Edit]),
-            (PageKind::Smart, 0, 0, true, vec![Edit]),
+            (PageKind::Smart { editable: true }, 30, 30, false, vec![AddToQueue, Edit]),
+            (PageKind::Smart { editable: true }, 0, 0, true, vec![Edit]),
+            (PageKind::Smart { editable: false }, 30, 30, false, vec![AddToQueue]),
+            (PageKind::Smart { editable: false }, 0, 0, true, vec![]),
         ];
         for (kind, songs, missing, downloads, want) in cases {
             assert_eq!(page_actions(kind, songs, missing, downloads), want, "{kind:?}, {songs} songs, {missing} missing, downloads {downloads}");

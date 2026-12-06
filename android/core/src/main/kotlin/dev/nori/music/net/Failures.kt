@@ -5,6 +5,7 @@ import dev.nori.music.core.R
 import dev.nori.music.ffi.model.CoreException
 import dev.nori.music.ffi.net.FailureKind
 import dev.nori.music.ffi.net.NetException
+import dev.nori.music.ffi.net.SmartRefusal
 import dev.nori.music.ffi.settings.SoundException
 
 /**
@@ -50,6 +51,15 @@ object Failures {
         is NetException.Transport -> network(e.kind)
         is NetException.Api -> api(e.code, e.reason)
         is NetException.PlaylistReadOnly -> str(R.string.error_playlist_read_only)
+        is NetException.Smart -> str(
+            when (e.refusal) {
+                SmartRefusal.UNAVAILABLE -> R.string.error_smart_unavailable
+                SmartRefusal.SIGNED_OUT -> R.string.error_wrong_login
+                SmartRefusal.NOT_ALLOWED -> R.string.error_playlist_read_only
+                SmartRefusal.MISSING -> R.string.error_playlist_gone
+                SmartRefusal.RULES -> R.string.error_smart_rules
+            },
+        )
         is NetException.Parse, is CoreException.Parse -> str(R.string.error_not_subsonic)
         is NetException.Db, is CoreException.Db, is SoundException.Db -> str(R.string.error_storage)
         is CoreException.Repairing -> str(R.string.error_repairing)

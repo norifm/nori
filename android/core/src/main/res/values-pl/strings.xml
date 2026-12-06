@@ -97,6 +97,9 @@
     <string name="error_database">baza danych: %1$s</string>
     <string name="error_smart_playlist">Nie udało się odczytać reguł tej inteligentnej playlisty.</string>
     <string name="error_playlist_read_only">Ta playlista jest tylko do odczytu dla Twojego konta.</string>
+    <string name="error_playlist_gone">Ta playlista już nie istnieje</string>
+    <string name="error_smart_unavailable">Inteligentne playlisty wymagają logowania hasłem</string>
+    <string name="error_smart_rules">Navidrome nie przyjął tych reguł</string>
     <string name="error_no_filters">ten profil nie zawiera filtrów</string>
     <string name="car_root">nori</string>
     <string name="car_recently_played">Ostatnio odtwarzane</string>

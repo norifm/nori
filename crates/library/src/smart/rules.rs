@@ -549,6 +549,22 @@ pub struct Rules {
     pub other: Map<String, Value>,
 }
 
+/// Whether Navidrome reads `s` as a refresh delay: Go's durations ("1h30m", "1.5h"), with days and weeks.
+fn is_duration(s: &str) -> bool {
+    // "ms" before "m".
+    const UNITS: [&str; 10] = ["ns", "us", "µs", "μs", "ms", "s", "m", "h", "d", "w"];
+    let mut rest = s;
+    while !rest.is_empty() {
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if rest[..rest.len() - after.len()].parse::<f64>().is_err() {
+            return false;
+        }
+        let Some(next) = UNITS.iter().find_map(|unit| after.strip_prefix(unit)) else { return false };
+        rest = next;
+    }
+    !s.is_empty()
+}
+
 fn bad<T>(path: &str, problem: SmartProblem) -> Result<T> {
     Err(CoreError::Smart { path: path.to_string(), problem })
 }
@@ -610,6 +626,18 @@ impl Rules {
         };
         let refresh = text(&mut o, "refreshDelay")?;
         Ok(Rules { group, sort, order, limit, refresh, other: o })
+    }
+
+    /// Whether the server takes these rules: it refuses a group with no rules in it and a refresh delay it
+    /// can't read, and answers either with the same 422.
+    pub fn check(&self) -> Result<()> {
+        if self.group.nodes.is_empty() {
+            return bad(Group::key(self.group.all), SmartProblem::NotRuleOrGroup);
+        }
+        match &self.refresh {
+            Some(r) if r != "0" && !is_duration(r) => bad("refreshDelay", SmartProblem::NotDuration),
+            _ => Ok(()),
+        }
     }
 
     pub fn from_json(text: &str) -> Result<Rules> {
@@ -687,6 +715,24 @@ mod tests {
                 Node::Kept(_) => 1,
             })
             .sum()
+    }
+
+    #[test]
+    fn refresh_delays_are_read_as_navidrome_reads_them() {
+        let cases = [("12h", true), ("1d", true), ("1w", true), ("1d12h", true), ("1h30m0s", true), ("1.5h", true), ("500ms", true), ("", false), ("12", false), ("d", false), ("-1h", false), ("1h 30m", false), ("1y", false)];
+        for (text, read) in cases {
+            assert_eq!(is_duration(text), read, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn rules_the_server_would_refuse_are_found_before_sending() {
+        let rules = |text: &str| Rules::from_json(text).unwrap();
+        let refused = |text: &str| rules(text).check().unwrap_err().to_string();
+        assert!(rules(r#"{"all":[{"is":{"loved":true}}],"refreshDelay":"1d12h"}"#).check().is_ok());
+        assert!(rules(r#"{"any":[{"is":{"loved":true}}],"refreshDelay":"0"}"#).check().is_ok());
+        assert_eq!(refused(r#"{"all":[]}"#), "smart playlist all: expected a rule or a rule group");
+        assert_eq!(refused(r#"{"any":[{"is":{"loved":true}}],"refreshDelay":"daily"}"#), "smart playlist refreshDelay: expected a duration");
     }
 
     /// Every example of Navidrome's smart playlist docs, its criteria tests and the answers recorded from

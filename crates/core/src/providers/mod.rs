@@ -22,6 +22,7 @@ pub(crate) mod harness;
 use std::sync::Arc;
 
 pub use subsonic::login_check;
+pub use subsonic::playlists::{SmartChange, SmartRecord};
 
 use crate::browse::ProfileRules;
 use crate::cache_policy::{Page, Read};

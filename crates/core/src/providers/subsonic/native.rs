@@ -29,19 +29,31 @@ pub(crate) struct Session {
 struct Login {
     /// The user and password logged in with: a profile configured with others logs in anew.
     account: (String, String),
-    /// Its token, as last renewed, or why it gave none.
-    token: NetResult<String>,
+    /// Its token, as last renewed, and who it is for, or why it gave none.
+    token: NetResult<(String, User)>,
+}
+
+/// Who a login is for.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct User {
+    /// Owners are named by this id in the playlist list.
+    pub(crate) id: String,
+    pub(crate) is_admin: bool,
 }
 
 /// The token a request is sent with, and the login it is from.
 struct Token {
     value: String,
     login: u64,
+    user: User,
 }
 
 #[derive(Deserialize)]
 struct LoggedIn {
     token: String,
+    #[serde(flatten)]
+    user: User,
 }
 
 impl Session {
@@ -55,24 +67,25 @@ impl Session {
             Ok(_) => refused != Some(login),
             Err(_) => login > since,
         });
-        let token = match shared {
+        let granted = match shared {
             Some(shared) => shared.token.clone(),
             None => {
-                let token = client.native_login(account).await;
+                let granted = client.native_login(account).await;
                 login += 1;
                 self.logins.store(login, Ordering::Relaxed);
-                *last = Some(Login { account: account.clone(), token: token.clone() });
-                token
+                *last = Some(Login { account: account.clone(), token: granted.clone() });
+                granted
             }
         };
-        Ok(Token { value: token?, login })
+        let (value, user) = granted?;
+        Ok(Token { value, login, user })
     }
 
     /// The answer to a request with login `login`'s token renewed it.
     async fn renewed(&self, login: u64, token: &str) {
         let mut last = self.last.lock().await;
         if self.logins.load(Ordering::Relaxed) == login {
-            if let Some(Login { token: Ok(held), .. }) = &mut *last {
+            if let Some(Login { token: Ok((held, _)), .. }) = &mut *last {
                 *held = token.into();
             }
         }
@@ -92,7 +105,7 @@ impl Client {
     /// ran out, or the password changed) logs in once more and sends the request again. An API-key
     /// profile has no password to log in with.
     pub(crate) async fn native(&self, method: HttpMethod, path: &str, json: Option<&str>) -> NetResult<Vec<u8>> {
-        let account = self.core.account.read().as_ref().and_then(Account::login).ok_or_else(|| nowhere("password to log in with"))?;
+        let account = self.native_account()?;
         let token = self.native.token(self, &account, None).await?;
         let mut answer = self.native_ask(method, path, &token, json).await?;
         if answer.status == 401 {
@@ -102,12 +115,23 @@ impl Client {
         succeeded(answer)
     }
 
-    /// The token a login with `account`'s user and password gives.
-    async fn native_login(&self, (user, password): &(String, String)) -> NetResult<String> {
+    /// The user the profile's password signs in as, logging in where no login is held.
+    pub(crate) async fn native_user(&self) -> NetResult<User> {
+        let account = self.native_account()?;
+        Ok(self.native.token(self, &account, None).await?.user)
+    }
+
+    /// The user and password the profile logs in to Navidrome with.
+    fn native_account(&self) -> NetResult<(String, String)> {
+        self.core.account.read().as_ref().and_then(Account::login).ok_or_else(|| nowhere("password to log in with"))
+    }
+
+    /// The token a login with `account`'s user and password gives, and who it is for.
+    async fn native_login(&self, (user, password): &(String, String)) -> NetResult<(String, User)> {
         let body = serde_json::json!({ "username": user, "password": password }).to_string();
         let answer = self.native_exchange(HttpMethod::Post, "/auth/login", None, Some(&body), true).await?;
-        let LoggedIn { token } = serde_json::from_slice(&succeeded(answer)?).map_err(|e| NetError::Parse { reason: e.to_string() })?;
-        Ok(token)
+        let LoggedIn { token, user } = serde_json::from_slice(&succeeded(answer)?).map_err(|e| NetError::Parse { reason: e.to_string() })?;
+        Ok((token, user))
     }
 
     /// One request with `token`, which its answer may renew, an error status's too.

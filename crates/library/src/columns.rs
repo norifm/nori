@@ -43,7 +43,7 @@ pub fn columns_for(page: PageKind, chosen: Vec<SongColumn>) -> Vec<SongColumn> {
     let subject = match page {
         PageKind::Album => Some(SongColumn::Album),
         PageKind::Artist => Some(SongColumn::Artist),
-        PageKind::Playlist | PageKind::Mix { .. } | PageKind::Smart | PageKind::Songs | PageKind::Search => None,
+        PageKind::Playlist | PageKind::Mix { .. } | PageKind::Smart { .. } | PageKind::Songs | PageKind::Search => None,
     };
     chosen.into_iter().filter(|c| Some(*c) != subject).collect()
 }
@@ -181,7 +181,7 @@ mod tests {
             (PageKind::Songs, &list[..]),
             (PageKind::Search, &list[..]),
             (PageKind::Mix { refreshable: true }, &list[..]),
-            (PageKind::Smart, &list[..]),
+            (PageKind::Smart { editable: false }, &list[..]),
         ];
         for (page, want) in cases {
             assert_eq!(columns_for(page, chosen.clone()), want, "{page:?}");

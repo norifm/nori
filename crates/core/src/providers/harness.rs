@@ -510,12 +510,13 @@ mod native {
     use serde_json::Value;
 
     use crate::browse::ProfileRules;
-    use crate::cache_policy::Read;
+    use crate::cache_policy::{Page, Read};
     use crate::client::tests::{block, two_addresses, Fake, OK};
     use crate::client::{Client, NetProfile, NetResult};
     use crate::providers::subsonic::fixtures::{self, Fixture};
-    use crate::transport::{Exchange, FailureKind, HttpHeader, HttpMethod, NetError, Network, Transport, TransportError, TransportResponse};
-    use crate::{Core, ServerConfig};
+    use crate::menus::{page_actions, playlist_page_kind, PageAction};
+    use crate::transport::{Exchange, FailureKind, HttpHeader, HttpMethod, NetError, Network, SmartRefusal, Transport, TransportError, TransportResponse};
+    use crate::{Core, ServerConfig, Smart, SmartChange};
 
     /// Gives recorded answers in order and keeps every request. Each exchange pends once, as a real one
     /// would.
@@ -753,5 +754,230 @@ mod native {
         fake.answer(OK);
         assert!(block(c.native(HttpMethod::Post, "/api/playlist", Some("{}"))).is_err());
         assert_eq!(fake.asked().len(), 5);
+    }
+
+    /// The fixtures' admin: `user-admin`, who owns the public and the private smart playlist.
+    fn admin() -> Fixture {
+        let mut f = fixtures::login();
+        f.response.body["id"] = "user-admin".into();
+        f.response.body["isAdmin"] = true.into();
+        f
+    }
+
+    /// The fixtures' playlists as read after signing in with `login`, `list` the native list: each one's id
+    /// and what its page offers.
+    fn read_playlists(login: Fixture, list: Fixture) -> Vec<(String, Option<Smart>, Vec<PageAction>)> {
+        let (c, server) = recorded();
+        [fixtures::subsonic_playlists(), login, list].iter().for_each(|f| server.answer(f));
+        let Page::Playlists { v } = block(c.read_now(Read::PlaylistList)).unwrap() else { panic!("not playlists") };
+        let sent = server.taken();
+        assert!(sent[0].starts_with("GET /rest/getPlaylists?"), "{sent:?}");
+        assert_eq!(sent[1..], ["POST /auth/login -", "GET /api/playlist Bearer token-login"]);
+        v.into_iter().map(|p| (p.id.clone(), p.smart, page_actions(playlist_page_kind(p), 3, 3, false))).collect()
+    }
+
+    #[test]
+    fn the_list_marks_smart_playlists_and_who_may_edit_them() {
+        use PageAction::{AddToQueue, Edit};
+        let mark = |editable, unread| Some(Smart { editable, unread });
+        let cases = [
+            // The owner of one, and another user's public one.
+            ("listener", fixtures::login(), fixtures::list(), vec![("pl-own-list", None), ("pl-own-smart", mark(true, false)), ("pl-public-list", None), ("pl-public-smart", mark(false, false))]),
+            // An admin edits every one, other users' too. The native list shows him a private one more, which
+            // the listener's Subsonic list lacks.
+            ("admin", admin(), fixtures::list_admin(), vec![("pl-own-list", None), ("pl-own-smart", mark(true, false)), ("pl-public-list", None), ("pl-public-smart", mark(true, false))]),
+        ];
+        for (who, login, list, want) in cases {
+            let got = read_playlists(login, list);
+            for (id, mark) in want {
+                let (_, got, actions) = got.iter().find(|(got, ..)| got == id).unwrap_or_else(|| panic!("{who}: no {id}"));
+                assert_eq!(*got, mark, "{who} {id}");
+                // Edit is offered where the rules can be changed.
+                assert_eq!(actions.contains(&Edit), mark.is_some_and(|m| m.editable), "{who} {id}");
+                assert!(actions.contains(&AddToQueue), "{who} {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_public_playlist_its_owner_never_read_has_no_songs_to_show_yet() {
+        let mut list = fixtures::list();
+        // Another user's and the listener's own, neither evaluated yet.
+        list.response.body[0]["evaluatedAt"] = Value::Null;
+        list.response.body[3]["evaluatedAt"] = Value::Null;
+        let got = read_playlists(fixtures::login(), list);
+        let unread: Vec<_> = got.iter().filter_map(|(id, m, _)| Some((id.as_str(), m.as_ref()?.unread))).collect();
+        // Reading one's own evaluates it.
+        assert_eq!(unread, [("pl-own-smart", false), ("pl-public-smart", true)]);
+    }
+
+    #[test]
+    fn the_marks_stay_with_the_kept_list() {
+        let (c, server) = recorded();
+        [fixtures::subsonic_playlists(), fixtures::login(), fixtures::list()].iter().for_each(|f| server.answer(f));
+        let shown = block(c.read_fetch(Read::PlaylistList, None, None)).unwrap().unwrap();
+        // Read again from disk, with no server.
+        let kept = c.read_stored(Read::PlaylistList).unwrap();
+        assert!(kept.fresh);
+        assert_eq!(format!("{:?}", kept.page), format!("{:?}", Some(shown.clone())));
+        let Page::Playlists { v } = shown else { panic!("not playlists") };
+        assert_eq!(v.iter().filter(|p| p.smart.is_some()).count(), 2);
+        // The same answer again is the same page: nothing to show anew.
+        [fixtures::subsonic_playlists(), fixtures::list()].iter().for_each(|f| server.answer(f));
+        assert!(block(c.read_fetch(Read::PlaylistList, kept.digest, None)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_profile_without_a_password_lists_them_unmarked_and_cannot_open_them() {
+        let server = Arc::new(Recorded::default());
+        let c = client(server.clone(), ServerConfig { api_key: Some("k".into()), ..listener() });
+        server.answer(&fixtures::subsonic_playlists());
+        let Page::Playlists { v } = block(c.read_now(Read::PlaylistList)).unwrap() else { panic!("not playlists") };
+        assert!(v.iter().all(|p| p.smart.is_none()));
+        assert_eq!(server.taken().len(), 1, "no login");
+        for failed in [block(c.smart_open("pl-own-smart".into())).map(drop), block(c.smart_delete("pl-own-smart".into()))] {
+            assert!(matches!(failed, Err(NetError::Smart { refusal: SmartRefusal::Unavailable })), "{failed:?}");
+        }
+        assert!(server.taken().is_empty());
+    }
+
+    #[test]
+    fn the_native_list_failing_leaves_the_playlists_listed() {
+        let (c, server) = recorded();
+        [fixtures::subsonic_playlists(), fixtures::unauthorized()].iter().for_each(|f| server.answer(f));
+        let Page::Playlists { v } = block(c.read_now(Read::PlaylistList)).unwrap() else { panic!("not playlists") };
+        assert_eq!((v.len(), v.iter().filter(|p| p.smart.is_some()).count()), (4, 0));
+    }
+
+    #[test]
+    fn a_smart_playlist_is_made_read_changed_and_deleted() {
+        let (c, server) = recorded();
+        c.core.heard_from_server("navidrome");
+        let (create, get, partial, ruled, delete) = (fixtures::create(), fixtures::get(), fixtures::update_partial(), fixtures::update_rules(), fixtures::delete());
+        for f in [&fixtures::login(), &create, &get, &partial, &ruled, &delete] {
+            server.answer(f);
+        }
+        let taken = || -> Vec<(String, Value)> { std::mem::take(&mut *server.sent.lock()).into_iter().map(|e| (said(&e), e.json.map_or(Value::Null, |j| serde_json::from_str(&j).unwrap()))).collect() };
+        let body = &create.request.body;
+
+        let id = block(c.smart_create("Fixture own smart".into(), "recorded".into(), false, body["rules"].to_string())).unwrap();
+        assert_eq!(id, "pl-own-smart");
+        let mut sent = taken();
+        assert_eq!(sent.remove(0).0, "POST /auth/login -");
+        assert_eq!(sent, [("POST /api/playlist Bearer token-login".to_string(), body.clone())]);
+
+        let opened = block(c.smart_open(id.clone())).unwrap();
+        assert_eq!(taken()[0].0, "GET /api/playlist/pl-own-smart Bearer token-after-create");
+        assert_eq!((opened.name.as_str(), opened.comment.as_str(), opened.public, opened.owner.as_str()), ("Fixture own smart", "recorded", false, "nori-fixture"));
+        assert_eq!(opened.smart, Smart { editable: true, unread: false });
+        assert_eq!(serde_json::from_str::<Value>(&opened.rules_json).unwrap(), body["rules"], "the rules read back as sent");
+
+        // Only what changed is sent.
+        let renamed = block(c.smart_update(id.clone(), SmartChange { name: Some("Fixture renamed smart".into()), public: Some(true), ..Default::default() })).unwrap();
+        assert_eq!(taken(), [("PUT /api/playlist/pl-own-smart Bearer token-after-get".to_string(), partial.request.body.clone())]);
+        assert_eq!((renamed.name.as_str(), renamed.public, renamed.comment.as_str()), ("Fixture renamed smart", true, "recorded"));
+        let changed = block(c.smart_update(id.clone(), SmartChange { rules_json: Some(ruled.request.body["rules"].to_string()), ..Default::default() })).unwrap();
+        assert_eq!(taken()[0].1, ruled.request.body);
+        // Its new rules wait for a read of its songs, which the owner's is.
+        assert_eq!(serde_json::from_str::<Value>(&changed.rules_json).unwrap(), ruled.request.body["rules"]);
+        assert!(!changed.smart.unread);
+
+        block(c.smart_delete(id)).unwrap();
+        assert_eq!(taken()[0].0, "DELETE /api/playlist/pl-own-smart Bearer token-after-update-rules");
+    }
+
+    #[test]
+    fn a_write_makes_the_playlist_pages_stale() {
+        let (c, server) = recorded();
+        c.core.heard_from_server("navidrome");
+        // The first read logs in.
+        let logins = std::cell::Cell::new(vec![fixtures::login()]);
+        let read = || {
+            server.answer(&fixtures::subsonic_playlists());
+            logins.take().iter().for_each(|f| server.answer(f));
+            server.answer(&fixtures::list());
+            block(c.read_fetch(Read::PlaylistList, None, None)).unwrap();
+            assert!(c.read_stored(Read::PlaylistList).unwrap().fresh);
+        };
+        let rules = fixtures::create().request.body["rules"].to_string();
+        for what in ["create", "update", "delete"] {
+            read();
+            let write = || match what {
+                "create" => block(c.smart_create("n".into(), String::new(), false, rules.clone())).map(drop),
+                "update" => block(c.smart_update("pl-own-smart".into(), SmartChange::default())).map(drop),
+                _ => block(c.smart_delete("pl-own-smart".into())),
+            };
+            server.answer(&match what {
+                "create" => fixtures::create(),
+                "update" => fixtures::update_partial(),
+                _ => fixtures::delete(),
+            });
+            write().unwrap();
+            assert!(!c.read_stored(Read::PlaylistList).unwrap().fresh, "{what}");
+        }
+        // A write the server refused changed nothing.
+        read();
+        server.answer(&fixtures::invalid_expression());
+        assert!(block(c.smart_create("n".into(), String::new(), false, rules)).is_err());
+        assert!(c.read_stored(Read::PlaylistList).unwrap().fresh);
+    }
+
+    #[test]
+    fn refusals_are_named() {
+        let status = |status: u16| {
+            let mut f = fixtures::unauthorized();
+            f.response.status = status;
+            f
+        };
+        let rules = fixtures::create().request.body["rules"].to_string();
+        let id = || "pl-own-smart".to_string();
+        type Call = Box<dyn Fn(&Client) -> NetResult<()>>;
+        let open: Call = Box::new(move |c| block(c.smart_open(id())).map(drop));
+        let make: Call = Box::new(move |c| block(c.smart_create("n".into(), String::new(), false, rules.clone())).map(drop));
+        let change: Call = Box::new(move |c| block(c.smart_update(id(), SmartChange { public: Some(true), ..Default::default() })).map(drop));
+        let delete: Call = Box::new(move |c| block(c.smart_delete(id())));
+        let (login, no) = (fixtures::login, fixtures::unauthorized);
+        let cases = [
+            ("not the owner's", &open, vec![login(), status(404)], SmartRefusal::Missing),
+            ("another's, public", &change, vec![login(), status(403)], SmartRefusal::NotAllowed),
+            ("rules the server refuses", &make, vec![login(), fixtures::invalid_expression()], SmartRefusal::Rules),
+            ("a password changed", &delete, vec![no()], SmartRefusal::SignedOut),
+            ("a token refused again after a login", &delete, vec![login(), no(), login(), no()], SmartRefusal::SignedOut),
+        ];
+        for (what, call, script, want) in cases {
+            let (c, server) = recorded();
+            c.core.heard_from_server("navidrome");
+            script.iter().for_each(|f| server.answer(f));
+            assert!(matches!(call(&c), Err(NetError::Smart { refusal }) if refusal == want), "{what}");
+        }
+        // Anything else keeps what it was.
+        let (c, server) = recorded();
+        c.core.heard_from_server("navidrome");
+        [fixtures::login(), status(500)].iter().for_each(|f| server.answer(f));
+        assert!(matches!(open(&c), Err(NetError::Http { status: 500 })));
+    }
+
+    #[test]
+    fn rules_the_server_would_refuse_are_never_sent() {
+        let (c, server) = recorded();
+        c.core.heard_from_server("navidrome");
+        for rules in ["{", r#"{"all":[]}"#, r#"{"all":[{"is":{"loved":true}}],"refreshDelay":"daily"}"#] {
+            assert!(block(c.smart_create("n".into(), String::new(), false, rules.into())).is_err(), "{rules}");
+            let change = SmartChange { rules_json: Some(rules.into()), ..Default::default() };
+            assert!(block(c.smart_update("pl-own-smart".into(), change)).is_err(), "{rules}");
+        }
+        assert!(server.taken().is_empty());
+    }
+
+    #[test]
+    fn offline_a_smart_playlist_call_fails_and_nothing_is_kept_to_send() {
+        let fake = Arc::new(Fake::default());
+        let c = client(fake.clone(), listener());
+        c.core.heard_from_server("navidrome");
+        fake.fail(FailureKind::Connect);
+        let rules = fixtures::create().request.body["rules"].to_string();
+        assert!(matches!(block(c.smart_create("n".into(), String::new(), false, rules)), Err(NetError::Transport { kind: FailureKind::Connect, .. })));
+        let queued: i64 = c.core.db.lock().query_row("SELECT count(*) FROM pending", [], |r| r.get(0)).unwrap();
+        assert_eq!(queued, 0);
     }
 }

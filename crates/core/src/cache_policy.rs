@@ -233,15 +233,16 @@ impl SavedPage {
     }
 }
 
+/// The pages that show playlists, as key prefixes: the list, and each playlist's page.
+pub(crate) const PLAYLIST_PAGES: &[&str] = &["page:playlist/", "page:playlists"];
+
 /// The pages a write makes stale, as key prefixes, for every provider.
 pub(crate) fn stale(w: &Write) -> &'static [&'static str] {
     match w {
         // What lists hearts, and the pages whose items show them.
         Write::Star { .. } => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"],
         Write::CreatePlaylist { .. } => &["page:playlists"],
-        Write::AddToPlaylist { .. } | Write::RemoveFromPlaylist { .. } | Write::RenamePlaylist { .. } | Write::ReplacePlaylist { .. } | Write::DeletePlaylist { .. } => {
-            &["page:playlist/", "page:playlists"]
-        }
+        Write::AddToPlaylist { .. } | Write::RemoveFromPlaylist { .. } | Write::RenamePlaylist { .. } | Write::ReplacePlaylist { .. } | Write::DeletePlaylist { .. } => PLAYLIST_PAGES,
         Write::CreateRadio { .. } | Write::DeleteRadio { .. } => &["page:radio"],
         Write::Scrobble { .. } | Write::SaveQueue { .. } => &[],
     }

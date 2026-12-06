@@ -98,6 +98,9 @@
     <string name="error_database">database: %1$s</string>
     <string name="error_smart_playlist">This smart playlist\'s rules can\'t be read.</string>
     <string name="error_playlist_read_only">This playlist is read-only for your account.</string>
+    <string name="error_playlist_gone">This playlist is gone</string>
+    <string name="error_smart_unavailable">Smart playlists need a password sign-in</string>
+    <string name="error_smart_rules">Navidrome did not accept these rules</string>
     <string name="error_no_filters">that preset had no filters in it</string>
 
     <!-- The car's browse tree (Android Auto). -->

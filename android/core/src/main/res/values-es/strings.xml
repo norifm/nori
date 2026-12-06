@@ -83,6 +83,9 @@
     <string name="error_database">base de datos: %1$s</string>
     <string name="error_smart_playlist">Las reglas de esta lista inteligente no se pueden leer.</string>
     <string name="error_playlist_read_only">Esta lista es de solo lectura para tu cuenta.</string>
+    <string name="error_playlist_gone">Esta lista ya no existe</string>
+    <string name="error_smart_unavailable">Las listas inteligentes necesitan iniciar sesión con contraseña</string>
+    <string name="error_smart_rules">Navidrome no aceptó estas reglas</string>
     <string name="error_no_filters">que preset no tenía filtros en él</string>
     <string name="car_root">nori</string>
     <string name="car_recently_played">Escuchadas hace poco</string>

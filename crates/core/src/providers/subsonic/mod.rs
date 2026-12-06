@@ -6,6 +6,7 @@
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub(crate) mod native;
+pub(crate) mod playlists;
 mod reads;
 mod server;
 pub(crate) mod wire;
@@ -85,7 +86,11 @@ impl Provider for Subsonic {
     /// The server's answer, kept raw; a server has no home feed.
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         let Some((endpoint, params, _)) = reads::request(&read) else { return Ok(None) };
-        Ok(Some(Answer::Raw(client.fetch(endpoint, params).await?)))
+        let body = match read {
+            Read::PlaylistList => client.subsonic_playlists().await?,
+            _ => client.fetch(endpoint, params).await?,
+        };
+        Ok(Some(Answer::Raw(body)))
     }
 
     fn parse(&self, client: &Client, read: &Read, raw: &[u8]) -> NetResult<Page> {

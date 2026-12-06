@@ -31,6 +31,7 @@ pub mod remote;
 pub mod jam_pick;
 pub mod destination;
 pub mod providers;
+pub use providers::{SmartChange, SmartRecord};
 pub mod scrobblers;
 pub mod sources;
 pub mod mixed_playlists;
