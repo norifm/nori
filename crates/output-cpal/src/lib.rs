@@ -15,7 +15,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, Device, DeviceType, ErrorKind, InterfaceType, SampleFormat, SizedSample, Stream, StreamConfig};
+use cpal::{
+    BufferSize, Device, DeviceType, ErrorKind, InterfaceType, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
+    SupportedStreamConfigRange,
+};
 use nori_engine::{AudioOutput, DeviceWatch, Feed, Heard, OutputFormat, OutputKind};
 use parking_lot::Mutex;
 
@@ -186,6 +189,23 @@ fn rank(f: SampleFormat) -> Option<u8> {
     }
 }
 
+/// The device's config at `rate` and `channels` in the best format nori writes.
+fn choose(ranges: &[SupportedStreamConfigRange], rate: u32, channels: usize) -> Option<SupportedStreamConfig> {
+    ranges
+        .iter()
+        .filter(|r| r.channels() as usize == channels && rank(r.sample_format()).is_some())
+        .filter_map(|r| r.try_with_sample_rate(rate))
+        .min_by_key(|c| rank(c.sample_format()))
+}
+
+/// The device's own rate and channels (`own`), in a format nori writes: the engine resamples into it.
+fn own_config(ranges: &[SupportedStreamConfigRange], own: SupportedStreamConfig) -> Result<SupportedStreamConfig, String> {
+    let format = own.sample_format();
+    choose(ranges, own.sample_rate(), own.channels() as usize)
+        .or(rank(format).map(|_| own))
+        .ok_or_else(|| format!("the device only takes {format:?} samples"))
+}
+
 /// The period. The sound server's own default is a few ms, which wakes the callback hundreds of times a
 /// second for music buffered seconds ahead. It stays this while the equalizer is tuned: the engine's
 /// ring goes shallow ([`AudioOutput::shallow`] is left as nothing here), and a stream rebuilt for a
@@ -288,20 +308,10 @@ impl CpalOutput {
 impl AudioOutput for CpalOutput {
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
         let device = self.pick()?;
-        let exact = device
-            .supported_output_configs()
-            .map_err(|e| e.to_string())?
-            .filter(|r| r.channels() as usize == want.channels && rank(r.sample_format()).is_some())
-            .filter_map(|r| r.try_with_sample_rate(want.rate))
-            .min_by_key(|c| rank(c.sample_format()));
-        let chosen = match exact {
-            Some(c) => c,
-            None => device.default_output_config().map_err(|e| e.to_string())?,
-        };
+        let ranges: Vec<_> = device.supported_output_configs().map_err(|e| e.to_string())?.collect();
+        let chosen = choose(&ranges, want.rate, want.channels)
+            .map_or_else(|| device.default_output_config().map_err(|e| e.to_string()).and_then(|own| own_config(&ranges, own)), Ok)?;
         let format = chosen.sample_format();
-        if rank(format).is_none() {
-            return Err(format!("the device only takes {format:?} samples"));
-        }
         let periods = match *chosen.buffer_size() {
             cpal::SupportedBufferSize::Range { min, max } if max >= min => Some((min, max)),
             _ => None,
@@ -401,6 +411,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_device_without_the_rate_plays_at_its_own() {
+        use cpal::SupportedBufferSize::Unknown;
+        let ranges = [
+            SupportedStreamConfigRange::new(2, 48_000, 48_000, Unknown, SampleFormat::I32),
+            SupportedStreamConfigRange::new(2, 48_000, 48_000, Unknown, SampleFormat::I16),
+        ];
+        assert_eq!(choose(&ranges, 44_100, 2), None);
+        let own = SupportedStreamConfig::new(2, 48_000, Unknown, SampleFormat::I32);
+        assert_eq!(own_config(&ranges, own), Ok(SupportedStreamConfig::new(2, 48_000, Unknown, SampleFormat::I16)));
+        assert!(own_config(&ranges[..1], own).is_err(), "only I32");
+    }
 
     #[test]
     fn a_dead_stream_wakes_the_engine() {
