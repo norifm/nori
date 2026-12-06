@@ -223,7 +223,7 @@ pub(crate) fn mono_ns() -> i64 {
     t.tv_sec as i64 * 1_000_000_000 + t.tv_nsec as i64
 }
 
-/// Unwraps the 32-bit play head (wraps after 6 h at 192 kHz). Reset at every flush. A head near the top
+/// Unwraps a 32-bit play head or timestamp position (wraps after 6 h at 192 kHz). Reset at every flush. One near the top
 /// coming round to near zero wrapped; anything else that goes back is a new count (an offloaded track's
 /// gapless join).
 #[derive(Default, Clone, Copy)]

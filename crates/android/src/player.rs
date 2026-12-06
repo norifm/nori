@@ -306,13 +306,14 @@ fn write_direct(env: &mut JNIEnv, java: &Java, track: &JObject, buffer: &JObject
     }
 }
 
-/// `AudioTrack.getTimestamp` into `stamp`: (frames presented, CLOCK_MONOTONIC ns).
-fn read_timestamp(env: &mut JNIEnv, java: &Java, track: &JObject, stamp: &JObject) -> Option<(i64, i64)> {
+/// `AudioTrack.getTimestamp` into `stamp`: (frames presented, CLOCK_MONOTONIC ns). The frames are the
+/// platform's 32 bits, to unwrap with a [`HeadCount`] of their own.
+fn read_timestamp(env: &mut JNIEnv, java: &Java, track: &JObject, stamp: &JObject) -> Option<(u32, i64)> {
     if !call_bool(env, track, java.track.get_timestamp, &[JValue::Object(stamp).as_jni()])? {
         return None;
     }
     let mut long = |f| env.get_field_unchecked(stamp, f, ReturnType::Primitive(Primitive::Long)).and_then(|v| v.j());
-    let read = long(java.frame_position).and_then(|frames| Ok((frames, long(java.nano_time)?)));
+    let read = long(java.frame_position).and_then(|frames| Ok((frames as u32, long(java.nano_time)?)));
     cleared(env);
     read.ok()
 }
@@ -356,8 +357,9 @@ struct JavaTrack {
     buffer: GlobalRef,
     staging: Vec<f32>,
     timestamp: GlobalRef,
-    /// The 32-bit play head, unwrapped.
+    /// The 32-bit play head and timestamp position, unwrapped.
     head: HeadCount,
+    stamps: HeadCount,
     /// Last flush or start: an older timestamp describes music that is gone.
     since_ns: i64,
     released: bool,
@@ -391,7 +393,7 @@ impl JavaTrack {
     fn stamp(&mut self) -> Option<(u64, i64)> {
         let (java, mut env) = env()?;
         let (frames, ns) = read_timestamp(&mut env, java, &self.track, &self.timestamp).filter(|&(_, ns)| ns >= self.since_ns)?;
-        Some((frames.max(0) as u64, ns))
+        Some((self.stamps.read(frames), ns))
     }
 }
 
@@ -417,7 +419,7 @@ impl Sink for JavaTrack {
 
     fn flush(&mut self) {
         self.void(|t| t.flush);
-        self.head = HeadCount::default();
+        (self.head, self.stamps) = (HeadCount::default(), HeadCount::default());
         self.since_ns = mono_ns();
     }
 
@@ -582,8 +584,9 @@ struct OpenTrack {
     playing: bool,
     /// Last open, flush or play: older timestamps are ignored.
     since_ns: i64,
-    /// The play head past the platform's 32 bits.
+    /// The play head and timestamp position past the platform's 32 bits.
     head: HeadCount,
+    stamps: HeadCount,
 }
 
 #[derive(Clone, Copy)]
@@ -711,7 +714,7 @@ impl OffloadOutput for JavaOffload {
         let Ok(Some((track, buffer, held))) = opened else { return Err("the offloaded AudioTrack would not open".into()) };
         self.quiet.opened(&mut env, java, track.as_obj());
         let held = if held > 0 { held } else { bytes };
-        self.open = Some(OpenTrack { track, buffer, held, rate: coded.rate.max(1), stamp: None, playing: false, since_ns: mono_ns(), head: HeadCount::default() });
+        self.open = Some(OpenTrack { track, buffer, held, rate: coded.rate.max(1), stamp: None, playing: false, since_ns: mono_ns(), head: HeadCount::default(), stamps: HeadCount::default() });
         if self.timestamp.is_none() {
             // SAFETY: AudioTimestamp's no-argument constructor.
             let made = unsafe { env.new_object_unchecked(<&JClass>::from(java.timestamp.as_obj()), java.timestamp_new, &[]) };
@@ -783,7 +786,7 @@ impl OffloadOutput for JavaOffload {
         self.events.ended.store(false, Ordering::Release);
         self.void(|j| j.track.flush);
         let Some(open) = &mut self.open else { return };
-        (open.stamp, open.head) = (None, HeadCount::default());
+        (open.stamp, open.head, open.stamps) = (None, HeadCount::default(), HeadCount::default());
         open.since_ns = mono_ns();
     }
 
@@ -809,7 +812,7 @@ impl OffloadOutput for JavaOffload {
                 // (the platform may return a stale one after a flush).
                 if let Some((frames, ns)) = read_timestamp(&mut env, java, &open.track, stamp).filter(|&(_, ns)| ns > open.since_ns && ns <= mono_ns()) {
                     if open.stamp.is_none_or(|last| !last.fresh || ns > last.ns) {
-                        open.stamp = Some(Stamp { frames: frames.max(0) as u64, ns, fresh: true });
+                        open.stamp = Some(Stamp { frames: open.stamps.read(frames), ns, fresh: true });
                     }
                 }
             }
@@ -896,6 +899,7 @@ impl Opener for JavaOpener {
                 staging,
                 timestamp: env.new_global_ref(&timestamp)?,
                 head: HeadCount::default(),
+                stamps: HeadCount::default(),
                 since_ns: mono_ns(),
                 released: false,
                 rate: format.rate,
