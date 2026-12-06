@@ -264,6 +264,8 @@ with the user `admin` and the password `admin`.
 - Each file is written in `.dev/parts/` and then moved into the music, so a run that stops early leaves
   no partial song. The next run makes the missing songs.
 - The emulator reaches it at `http://10.0.2.2:4533`.
+- `tools/record-navidrome-fixtures.py` records the smart playlist fixtures of `crates/core/src/providers/subsonic/fixtures`
+  from it. Rerun it on a new Navidrome release and review the diff.
 
 It seeds these fixtures:
 
