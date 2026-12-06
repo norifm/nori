@@ -119,6 +119,14 @@ impl FocusState {
         granted
     }
 
+    /// The listener paused while the focus is kept (following another device): what a loss held is over
+    /// for good.
+    pub fn paused_keeping_focus(&mut self) {
+        if self.hold == Hold::Held {
+            self.hold = Hold::Lost;
+        }
+    }
+
     /// The listener paused or let the music go, and the focus is given back (`abandon`) when it was this
     /// player's. What a loss held is over for good: the loss's end plays nothing.
     pub fn paused(&mut self, abandon: impl FnOnce()) {

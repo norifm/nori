@@ -1150,6 +1150,27 @@ fn a_guest_paused_here_joins_again_where_the_host_is() {
     in_step(&mut jam, 1_000, 4_000, 2.5, 5.0);
 }
 
+/// A guest paused by a call, then by its listener: the call's end leaves it paused, the host playing on.
+#[test]
+fn a_guest_paused_during_a_call_stays_paused_after_it() {
+    use nori_player::focus::Focus;
+    let a = song(120.0, 1, None);
+    let mut jam = Jam::joined(&[("a", &a)], None, Settings::default(), &two_ways()[..1], 0);
+    in_step(&mut jam, 2_000, 2_000, 2.5, 5.0);
+    let g = jam.guests[0].rig.engine.clone();
+    g.focus(Focus::LostTransient);
+    jam.run(1_000);
+    assert_eq!(g.status().state, nori_engine::State::Paused, "the call paused it");
+    g.pause();
+    jam.run(500);
+    g.focus(Focus::Gained);
+    jam.run(1_000);
+    let heard = jam.guests[0].rig.card.0.lock().heard.len();
+    jam.run(5_000);
+    assert_eq!(jam.guests[0].rig.card.0.lock().heard.len(), heard, "silent here: {:?}", g.status());
+    assert_eq!(jam.host.engine.status().state, nori_engine::State::Playing, "the jam plays on");
+}
+
 /// An admin's pause is the host's (its controls reach the jam): every listener pauses with it, the admin
 /// too, none of them held; its play starts them all again, in step.
 #[test]

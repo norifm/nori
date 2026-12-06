@@ -42,10 +42,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     }
 
     /// The listener paused, or the music went elsewhere: the focus is given back. Not while following
-    /// another device, whose play is heard here again on play.
+    /// another device, whose play is heard here again on play; what a loss held is over all the same.
     pub(super) fn focus_paused(&mut self) {
         if self.following.is_some() {
-            return;
+            self.focus.state.paused_keeping_focus();
+            return self.say_hold();
         }
         let Focused { state, request, .. } = &mut self.focus;
         state.paused(|| {
