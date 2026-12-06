@@ -2287,14 +2287,14 @@ mod tests {
         use nori_core::settings::SongColumn;
         let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
         let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).unwrap() as i32;
-        let p = StoredPrefs { song_columns: vec![SongColumn::Cover, SongColumn::Title, SongColumn::Genre], ..StoredPrefs::default() };
+        let p = StoredPrefs { song_columns: vec![SongColumn::Year, SongColumn::Title, SongColumn::Genre], ..StoredPrefs::default() };
         let today = Today { month: 10, day: 19, southern: false };
         let look = rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
         assert!(slint::Model::iter(&look).any(|r| r.kind == LINK && Act::of(&r.name) == Some(Act::Columns)));
         assert!(!slint::Model::iter(&look).any(|r| r.kind == SONG_COLUMN), "none on Look itself");
         let rows = columns(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), today);
         let shown: Vec<_> = slint::Model::iter(&rows).filter(|r| r.kind == SONG_COLUMN).map(|r| (r.name.to_string(), r.chosen, r.on)).collect();
-        assert_eq!(shown, [("COVER".to_string(), 0, true), ("TITLE".to_string(), 1, true), ("GENRE".to_string(), 2, true)]);
+        assert_eq!(shown, [("YEAR".to_string(), 0, true), ("TITLE".to_string(), 1, true), ("GENRE".to_string(), 2, true)]);
         assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "column:ARTIST" && !r.on), "a column not shown");
         assert!(slint::Model::iter(&rows).any(|r| r.kind == BUTTON && Act::of(&r.name) == Some(Act::ResetColumns)), "the way back to the defaults");
     }

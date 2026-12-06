@@ -1270,8 +1270,6 @@ class Say(private val r: Resources) {
 
     private val songColumns: Array<String> = SongColumn.entries.map { column ->
         when (column) {
-            SongColumn.NUMBER -> r.getString(R.string.settings_song_column_number)
-            SongColumn.COVER -> r.getString(R.string.settings_song_column_cover)
             SongColumn.TITLE -> r.getString(R.string.settings_song_column_title)
             SongColumn.ARTIST -> r.getString(R.string.settings_song_column_artist)
             SongColumn.ALBUM -> r.getString(R.string.settings_song_column_album)

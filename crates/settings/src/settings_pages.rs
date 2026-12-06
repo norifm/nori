@@ -748,8 +748,8 @@ mod tests {
 
     #[test]
     fn columns_are_a_page_look_links_to() {
-        use SongColumn::{Cover, Genre, Title};
-        let p = StoredPrefs { song_columns: vec![Cover, Title, Genre], ..StoredPrefs::default() };
+        use SongColumn::{Genre, Title, Year};
+        let p = StoredPrefs { song_columns: vec![Year, Title, Genre], ..StoredPrefs::default() };
         let s = state(&p, Output::default(), &model());
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
             assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::Columns), "{client:?}: not a category of its own");
@@ -766,7 +766,7 @@ mod tests {
             RowItem::SongColumn { column, on } => Some((column, on)),
             _ => None,
         }).collect();
-        assert_eq!(items[..3], [(Cover, true), (Title, true), (Genre, true)], "shown in order, then the rest");
+        assert_eq!(items[..3], [(Year, true), (Title, true), (Genre, true)], "shown in order, then the rest");
         assert!(items[3..].iter().all(|(c, on)| !on && *c != Title));
         assert!(rows.iter().flat_map(|s| &s.rows).any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::ResetColumns })));
         let all = StoredPrefs { song_columns: SongColumn::every().to_vec(), ..p.clone() };

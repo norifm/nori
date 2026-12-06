@@ -777,8 +777,6 @@ pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
 pub fn song_column(column: nori_core::settings::SongColumn) -> &'static str {
     use nori_core::settings::SongColumn;
     match column {
-        SongColumn::Number => tr("Number"),
-        SongColumn::Cover => tr("Cover"),
         SongColumn::Title => tr("Title"),
         SongColumn::Artist => tr("Artist"),
         SongColumn::Album => tr("Album"),
@@ -975,27 +973,15 @@ pub fn quality(s: &Song) -> Option<String> {
     numbers::quality(&s.suffix, s.bit_depth, s.sampling_rate, s.bit_rate)
 }
 
-/// A table's format: "FLAC 1411 kbps", "FLAC 44.1 kHz" when the bit rate is unknown, or just the codec.
-pub fn song_format(codec: &str, kbps: u32, hz: u32) -> String {
-    let codec = codec.to_uppercase();
-    match (codec.is_empty(), kbps) {
-        (true, _) => String::new(),
-        (false, 1..) => format!("{codec} {kbps} kbps"),
-        (false, 0) if hz > 0 => {
-            format!("{codec} {}", numbers::kilohertz(hz as i32, numbers::POINT))
-        }
-        (false, 0) => codec,
-    }
+/// A table's format: "FLAC 1411", the codec alone when the bit rate is unknown.
+pub fn song_format(codec: &str, kbps: u32) -> String {
+    let kbps = if kbps > 0 { kbps.to_string() } else { String::new() };
+    format!("{} {kbps}", codec.to_uppercase()).trim().to_string()
 }
 
-/// A server's date as a cell shows it: the day, and the minute too where the time matters (a last play).
-pub fn column_date(raw: &str, with_time: bool) -> String {
-    let taken: String = raw.chars().take(if with_time { 16 } else { 10 }).collect();
-    if with_time {
-        taken.replace('T', " ")
-    } else {
-        taken
-    }
+/// A server's date as a cell shows it: its day.
+pub fn column_date(raw: &str) -> String {
+    raw.chars().take(10).collect()
 }
 
 /// A song's rating out of five: "4/5".
@@ -2131,18 +2117,11 @@ mod tests {
 
     #[test]
     fn a_tables_cells_are_worded_short() {
-        assert_eq!(song_format("flac", 1_411, 44_100), "FLAC 1411 kbps");
         assert_eq!(
-            song_format("flac", 0, 96_000),
-            "FLAC 96.0 kHz",
-            "a lossless file without a bit rate"
+            [song_format("flac", 1_411), song_format("flac", 0), song_format("", 320), song_format("", 0)],
+            ["FLAC 1411", "FLAC", "320", ""]
         );
-        assert_eq!(song_format("", 0, 0), "");
-        assert_eq!(column_date("2025-01-02T03:04:05Z", false), "2025-01-02");
-        assert_eq!(
-            column_date("2025-01-02T03:04:05Z", true),
-            "2025-01-02 03:04"
-        );
+        assert_eq!(column_date("2025-01-02T03:04:05Z"), "2025-01-02");
         assert_eq!(rating(4), "4/5");
     }
 

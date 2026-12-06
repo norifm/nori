@@ -840,6 +840,8 @@ fn song_tables_draw_the_chosen_columns() {
     for want in ["Nightfall", "Ann", "1997", "93"] {
         assert!(line.contains(want), "{want} missing: {line}");
     }
+    // The leading slot is no column: its place in the list stands before whatever is chosen.
+    assert!(line.contains("  1 Nightfall"), "the row leads with its number: {line}");
     assert!(!line.contains("Jazz") && !line.contains("FLAC"), "columns not chosen: {line}");
     // A changed set is what the table draws instead.
     a.prefs.song_columns = vec![SongColumn::Title, SongColumn::Genre, SongColumn::Format];
@@ -849,12 +851,28 @@ fn song_tables_draw_the_chosen_columns() {
     assert!(!line.contains("1997") && !line.contains("Ann"), "{line}");
 }
 
+/// Whatever columns are chosen, an album's rows lead with their track number.
+#[test]
+fn an_albums_rows_lead_with_the_track_number() {
+    use nori_core::settings::SongColumn;
+    let mut a = app_over(StoredPrefs { song_columns: vec![SongColumn::Title], ..StoredPrefs::default() });
+    a.go(View::Albums);
+    a.handle(Msg::Data(albums_req(), Ok(Data::Albums(vec![album("al-0", "Glass Harbour")]))));
+    draw(&mut a, 120, 30);
+    let r = hit_rect(&a, Hit::Row(ListRef::Albums, a.library.albums_sel.at));
+    click(&mut a, r.x + 2, r.y);
+    let songs = vec![Song { track: 7, ..song("s1", "Only Song", 100) }];
+    a.handle(Msg::Data(Req::Album("al-0".into(), None), Ok(Data::Album(Box::new(nori_core::AlbumDetail::new(album("al-0", "Glass Harbour"), songs, vec![]))))));
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("  7 Only Song"), "{s}");
+}
+
 /// The Columns page opens from Appearance: the columns shown in their order, then the ones not shown,
 /// and the way back to the defaults.
 #[test]
 fn the_columns_page_lists_and_edits_the_song_tables_columns() {
     use nori_core::settings::SongColumn;
-    let mut a = app_over(StoredPrefs { song_columns: vec![SongColumn::Cover, SongColumn::Title, SongColumn::Artist], ..StoredPrefs::default() });
+    let mut a = app_over(StoredPrefs { song_columns: vec![SongColumn::Year, SongColumn::Title, SongColumn::Artist], ..StoredPrefs::default() });
     a.go(View::Settings);
     a.settings.enter(crate::settings_view::PluginPage::Columns, &a.prefs.clone());
     let s = draw(&mut a, 100, 40);

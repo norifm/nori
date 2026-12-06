@@ -507,17 +507,19 @@ profile's Home, at the end, and **Unpin** removes it. `pinnedPlaylists`, `pins_t
 
 **Rust**, in a new `nori_library::columns`:
 
-- `SongColumn`: number, cover, title, artist, album, album artist, year, genre, time, plays, rating,
-  format, added, last played, BPM, favorite.
+- `SongColumn`: title, artist, album, album artist, year, genre, time, plays, rating, format, added,
+  last played, BPM, favorite.
 - `songColumns` setting: an ordered list. Unlisted columns are hidden. Title can't be hidden. One set
-  serves every song table. The default is today's set: number or cover, title, artist, album, time,
-  favorite, so nothing changes until the user chooses.
+  serves every song table. The default is title, artist, album, time, favorite.
+- A row's leading slot is not a column: each client draws the track number on an album page and the
+  cover everywhere else (the terminal a number on every page).
 - `columns_for(page, chosen)` leaves out the column a page is about: album on an album page, artist on
   an artist page. Tables stay one set without repeating the page's subject.
 - `column_shares(columns)` gives each text column its share of the free width, and fixed columns
   their size class. The desktop sizes columns from it, so the hard-coded splits go.
 - `cell(song, column)` returns typed data (`Text`, `Seconds`, `Count`, `Date`, `Rating`,
-  `Format { codec, kbps, hz }`). Each client turns it into words.
+  `Format { codec, kbps }`). Each client turns it into words, the same in each ("FLAC 1411", a date
+  as its day, a rating as "4/5").
 - `row_details(chosen, page)` gives the line under a song's title on a phone: the first
   two chosen columns after the title that `columns_for` keeps.
 - Column heads only label. Sorting stays in each list's sort menu.

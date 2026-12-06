@@ -858,8 +858,6 @@ pub const SEAL: &str = "好";
 pub fn song_column(column: nori_core::settings::SongColumn) -> &'static str {
     use nori_core::settings::SongColumn;
     match column {
-        SongColumn::Number => tr("Number"),
-        SongColumn::Cover => tr("Cover"),
         SongColumn::Title => tr("Title"),
         SongColumn::Artist => tr("Artist"),
         SongColumn::Album => tr("Album"),
@@ -881,7 +879,6 @@ pub fn song_column(column: nori_core::settings::SongColumn) -> &'static str {
 pub fn song_column_head(column: nori_core::settings::SongColumn) -> &'static str {
     use nori_core::settings::SongColumn;
     match column {
-        SongColumn::Number | SongColumn::Cover => "#",
         SongColumn::Favorite => SEAL,
         _ => song_column(column),
     }
@@ -897,8 +894,10 @@ pub fn song_cell(cell: &nori_core::columns::SongCell) -> String {
         // The server's date, its day alone.
         SongCell::Date(date) => date.split(['T', ' ']).next().unwrap_or_default().to_string(),
         SongCell::Rating(rating) => format!("{rating}/5"),
-        SongCell::Format { codec, kbps, .. } if *kbps > 0 => format!("{} {kbps}", codec.to_uppercase()),
-        SongCell::Format { codec, .. } => codec.to_uppercase(),
+        SongCell::Format { codec, kbps } => {
+            let kbps = if *kbps > 0 { kbps.to_string() } else { String::new() };
+            format!("{} {kbps}", codec.to_uppercase()).trim().to_string()
+        }
         SongCell::Flag(on) => if *on { SEAL.to_string() } else { String::new() },
         SongCell::Missing => String::new(),
     }

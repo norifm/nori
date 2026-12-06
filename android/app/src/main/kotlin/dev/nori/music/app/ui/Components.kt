@@ -536,7 +536,9 @@ fun SongRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (inTable) {
-                columns.forEachIndexed { i, column -> SongTableCell(song, column, widths[i], coverUrl, playing, scheme) }
+                // The leading slot: an album's running order is never a table, so a table leads with the cover.
+                Cover(coverUrl, TABLE_COVER, Modifier.padding(end = TABLE_GAP), radius = Radius.cover, mark = song.source)
+                columns.forEachIndexed { i, column -> SongTableCell(song, column, widths[i], playing, scheme) }
             } else {
                 // The track playing shows a waveform where its number would be - the same cue Apple uses, and
                 // clearer at a glance than the title merely changing colour.
@@ -583,8 +585,7 @@ fun SongRow(
 }
 
 /** The fixed width of each class of table column, and the gap after it; a text column takes its share instead. */
-private val TABLE_NUMBER = 30.dp
-private val TABLE_COVER = 40.dp
+private val TABLE_COVER = 36.dp
 private val TABLE_TIME = 52.dp
 private val TABLE_FAVORITE = 22.dp
 private val TABLE_RATING = 44.dp
@@ -599,26 +600,21 @@ private val TABLE_DOWNLOAD = MARK + 4.dp
 
 /** Whether a column's words stand at its right, as numbers and dates do. */
 private val TRAILING_COLUMNS = setOf(
-    SongColumn.NUMBER, SongColumn.TIME, SongColumn.YEAR, SongColumn.PLAYS,
+    SongColumn.TIME, SongColumn.YEAR, SongColumn.PLAYS,
     SongColumn.BPM, SongColumn.RATING, SongColumn.FORMAT, SongColumn.ADDED, SongColumn.LAST_PLAYED,
 )
 private fun trailing(column: SongColumn): Boolean = column in TRAILING_COLUMNS
 
-/** A table column's head: a text column's name, and nothing over the leading art, number or seal. */
-private fun tableHead(column: SongColumn): String = when (column) {
-    SongColumn.COVER, SongColumn.NUMBER, SongColumn.FAVORITE -> ""
-    else -> say.songColumn(column)
-}
+/** A table column's head: its name, and nothing over the seal. */
+private fun tableHead(column: SongColumn): String = if (column == SongColumn.FAVORITE) "" else say.songColumn(column)
 
 /** One cell of the wide window's table, as wide as `column_shares` says. */
 @Composable
 private fun RowScope.SongTableCell(
-    song: Song, column: SongColumn, width: ColumnWidth, coverUrl: String?, playing: Boolean,
+    song: Song, column: SongColumn, width: ColumnWidth, playing: Boolean,
     scheme: androidx.compose.material3.ColorScheme,
 ) {
     val modifier = when (width) {
-        ColumnWidth.Number -> Modifier.width(TABLE_NUMBER)
-        ColumnWidth.Cover -> Modifier.width(TABLE_COVER)
         ColumnWidth.Time -> Modifier.width(TABLE_TIME)
         ColumnWidth.Favorite -> Modifier.width(TABLE_FAVORITE)
         ColumnWidth.Rating -> Modifier.width(TABLE_RATING)
@@ -634,9 +630,6 @@ private fun RowScope.SongTableCell(
         contentAlignment = if (trailing(column)) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         when (column) {
-            SongColumn.COVER -> Cover(coverUrl, 36.dp, radius = Radius.cover, mark = song.source)
-            SongColumn.NUMBER -> if (playing) PlayingBars(scheme.primary, Modifier.size(16.dp))
-                else if (song.track > 0u) Text("${song.track}", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1)
             SongColumn.FAVORITE -> if (LocalRules.current.stars && song.starred) {
                 Icon(Kanji.Sealed, say.favourite, Modifier.size(MARK), LocalLook.current.color(CoverLook.ACCENT))
             }
@@ -666,10 +659,10 @@ fun SongTableHeads(page: PageKind, modifier: Modifier = Modifier) {
         modifier.fillMaxWidth().padding(start = Space.gutter, end = MENU_INSET, top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Nothing heads the rows' leading cover.
+        Spacer(Modifier.width(TABLE_COVER + TABLE_GAP))
         columns.forEachIndexed { i, column ->
             val box = when (val width = widths[i]) {
-                ColumnWidth.Number -> Modifier.width(TABLE_NUMBER)
-                ColumnWidth.Cover -> Modifier.width(TABLE_COVER)
                 ColumnWidth.Time -> Modifier.width(TABLE_TIME)
                 ColumnWidth.Favorite -> Modifier.width(TABLE_FAVORITE)
                 ColumnWidth.Rating -> Modifier.width(TABLE_RATING)

@@ -174,6 +174,10 @@ fn heading(f: &mut Frame, area: Rect, title: &str, caption: &str, t: &Theme) -> 
 
 // ---- songs as a table ----
 
+/// The width of a row's leading slot, before the columns. A terminal row has no cover, so the slot holds
+/// a number on every page: the track number on an album, the place in the list elsewhere.
+const LEADING: usize = 4;
+
 /// The columns a song table shows on `page`: the chosen set, with the page's own column left out.
 fn table_columns(prefs: &nori_core::settings::StoredPrefs, page: PageKind) -> Vec<SongColumn> {
     columns::columns_for(page, prefs.song_columns.clone())
@@ -184,10 +188,9 @@ fn is_text_column(column: SongColumn) -> bool {
     matches!(column, SongColumn::Title | SongColumn::Artist | SongColumn::Album | SongColumn::AlbumArtist | SongColumn::Genre)
 }
 
-/// A fixed column's width in cells. A terminal row has no cover, so its leading slot shows its number.
+/// A fixed column's width in cells.
 fn fixed_width(column: SongColumn) -> usize {
     match column {
-        SongColumn::Number | SongColumn::Cover => 4,
         SongColumn::Time => 6,
         SongColumn::Favorite => 3,
         SongColumn::Rating => 6,
@@ -207,7 +210,7 @@ fn min_width(column: SongColumn) -> usize {
 
 /// Whether a column's words sit at its right edge.
 fn rightward(column: SongColumn) -> bool {
-    matches!(column, SongColumn::Number | SongColumn::Year | SongColumn::Plays | SongColumn::Bpm | SongColumn::Time | SongColumn::Rating)
+    matches!(column, SongColumn::Year | SongColumn::Plays | SongColumn::Bpm | SongColumn::Time | SongColumn::Rating)
 }
 
 /// `columns` laid out in `w` cells: the fixed ones as they are and the text ones sharing the rest by their
@@ -259,8 +262,8 @@ fn table_head(f: &mut Frame, area: Rect, t: &Theme, chosen: &[SongColumn]) -> Re
     if area.height < 3 {
         return area;
     }
-    let mut spans = Vec::new();
-    for (column, width) in song_widths(chosen, area.width as usize) {
+    let mut spans = vec![Span::styled(pad("#", LEADING), t.dim())];
+    for (column, width) in song_widths(chosen, (area.width as usize).saturating_sub(LEADING)) {
         if width == 0 {
             continue;
         }
@@ -326,32 +329,28 @@ impl<'a> Marks<'a> {
 /// Each season's mark, in `Season` order.
 const KANJI: [&str; 4] = ["春", "夏", "秋", "冬"];
 
-/// A song table row: the chosen `chosen` columns, as far as `w` allows; `number` 0 shows none, `playing`
-/// shows a marker instead; its mark as `marks` say.
+/// A song table row: its leading slot, then the `chosen` columns as far as `w` allows. The slot shows
+/// `number` (0 none), or a marker when `playing`; the row's mark is as `marks` say.
 fn song_line(s: &Song, marks: &Marks, number: usize, w: usize, t: &Theme, playing: bool, chosen: &[SongColumn]) -> Line<'static> {
-    let widths = song_widths(chosen, w);
+    let widths = song_widths(chosen, w.saturating_sub(LEADING));
     // The favorite column draws the seal itself, so the title keeps only the other marks.
     let has_favorite = widths.iter().any(|(c, width)| *c == SongColumn::Favorite && *width > 0);
     let favorite = marks.favorite(s);
     let (mark, sealed) = if has_favorite && favorite { ("", false) } else { marks.mark(s) };
     let title_style = if playing { t.current() } else { Style::default().fg(t.ink) };
-    let mut spans = Vec::new();
+    let leading = if playing {
+        Span::styled(pad("  ▶", LEADING), t.current())
+    } else if number == 0 {
+        Span::raw(pad("", LEADING))
+    } else {
+        Span::styled(pad(&format!("{number:>3}"), LEADING), t.dim())
+    };
+    let mut spans = vec![leading];
     for (column, width) in widths {
         if width == 0 {
             continue;
         }
         match column {
-            // The leading slot: a number, or the marker on the song playing.
-            SongColumn::Number | SongColumn::Cover => {
-                let num = if playing {
-                    Span::styled(pad("  ▶", width), t.current())
-                } else if number == 0 {
-                    Span::raw(pad("", width))
-                } else {
-                    Span::styled(pad(&format!("{number:>3}"), width), t.dim())
-                };
-                spans.push(num);
-            }
             SongColumn::Title => {
                 let reserved = if width > mark.width() + 2 { mark.width() + 2 } else { 0 };
                 let tw = width.saturating_sub(reserved);

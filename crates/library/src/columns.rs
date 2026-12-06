@@ -10,8 +10,6 @@ use crate::menus::PageKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ColumnWidth {
-    Number,
-    Cover,
     Time,
     Favorite,
     Rating,
@@ -34,21 +32,20 @@ pub enum SongCell {
     /// The server's date as it sent it.
     Date(String),
     Rating(u8),
-    Format { codec: String, kbps: u32, hz: u32 },
+    Format { codec: String, kbps: u32 },
     Flag(bool),
     Missing,
 }
 
-/// `chosen` for `page`: the page about an album or artist leaves that column out, and the one leading
-/// slot is the number on an album and the cover elsewhere.
+/// `chosen` for `page`: the page about an album or artist leaves that column out.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn columns_for(page: PageKind, chosen: Vec<SongColumn>) -> Vec<SongColumn> {
-    let (subject, other_leading) = match page {
-        PageKind::Album => (Some(SongColumn::Album), SongColumn::Cover),
-        PageKind::Artist => (Some(SongColumn::Artist), SongColumn::Number),
-        PageKind::Playlist | PageKind::Mix { .. } | PageKind::Smart | PageKind::Songs | PageKind::Search => (None, SongColumn::Number),
+    let subject = match page {
+        PageKind::Album => Some(SongColumn::Album),
+        PageKind::Artist => Some(SongColumn::Artist),
+        PageKind::Playlist | PageKind::Mix { .. } | PageKind::Smart | PageKind::Songs | PageKind::Search => None,
     };
-    chosen.into_iter().filter(|c| Some(*c) != subject && *c != other_leading).collect()
+    chosen.into_iter().filter(|c| Some(*c) != subject).collect()
 }
 
 /// The weight of a text column's share; None for a column of a fixed size class.
@@ -74,8 +71,6 @@ pub fn column_shares(columns: Vec<SongColumn>) -> Vec<ColumnWidth> {
         .into_iter()
         .enumerate()
         .map(|(i, c)| match c {
-            SongColumn::Number => ColumnWidth::Number,
-            SongColumn::Cover => ColumnWidth::Cover,
             SongColumn::Time => ColumnWidth::Time,
             SongColumn::Favorite => ColumnWidth::Favorite,
             SongColumn::Rating => ColumnWidth::Rating,
@@ -103,9 +98,6 @@ fn text_or_missing(text: &str) -> SongCell {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn cell(song: &Song, column: SongColumn) -> SongCell {
     match column {
-        // The row draws the cover from `song.cover_art`; it is not a cell value.
-        SongColumn::Cover => SongCell::Missing,
-        SongColumn::Number => if song.track == 0 { SongCell::Missing } else { SongCell::Count(song.track) },
         SongColumn::Title => text_or_missing(&song.title),
         SongColumn::Artist => text_or_missing(&song.artist),
         SongColumn::Album => text_or_missing(&song.album),
@@ -116,10 +108,10 @@ pub fn cell(song: &Song, column: SongColumn) -> SongCell {
         SongColumn::Plays => SongCell::Count(song.play_count),
         SongColumn::Rating => if song.user_rating == 0 { SongCell::Missing } else { SongCell::Rating(song.user_rating) },
         SongColumn::Format => {
-            if song.suffix.is_empty() && song.bit_rate == 0 && song.sampling_rate == 0 {
+            if song.suffix.is_empty() && song.bit_rate == 0 {
                 SongCell::Missing
             } else {
-                SongCell::Format { codec: song.suffix.clone(), kbps: song.bit_rate, hz: song.sampling_rate }
+                SongCell::Format { codec: song.suffix.clone(), kbps: song.bit_rate }
             }
         }
         SongColumn::Added => song.created.clone().map_or(SongCell::Missing, SongCell::Date),
@@ -130,7 +122,7 @@ pub fn cell(song: &Song, column: SongColumn) -> SongCell {
 }
 
 /// The line under a song's title on a phone: the first two chosen columns after the title that
-/// `columns_for` keeps, leaving out the leading slot and the seal, which the row already draws.
+/// `columns_for` keeps, leaving out the seal, which the row already draws.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn row_details(chosen: Vec<SongColumn>, page: PageKind) -> Vec<SongColumn> {
     let kept = columns_for(page, chosen);
@@ -140,7 +132,7 @@ pub fn row_details(chosen: Vec<SongColumn>, page: PageKind) -> Vec<SongColumn> {
     kept[title + 1..]
         .iter()
         .copied()
-        .filter(|c| !matches!(c, SongColumn::Cover | SongColumn::Number | SongColumn::Favorite))
+        .filter(|c| *c != SongColumn::Favorite)
         .take(2)
         .collect()
 }
@@ -158,12 +150,10 @@ mod tests {
             album: "First".into(),
             album_artist: Some("The Band".into()),
             duration: 245,
-            track: 3,
             year: 1997,
             genre: Some("Jazz".into()),
             suffix: "flac".into(),
             bit_rate: 1_411,
-            sampling_rate: 44_100,
             user_rating: 4,
             starred: true,
             created: Some("2025-01-02T03:04:05Z".into()),
@@ -180,10 +170,10 @@ mod tests {
 
     #[test]
     fn a_table_leaves_out_what_its_page_is_about() {
-        let chosen = vec![Cover, Number, Title, Artist, Album, Time, Favorite];
-        let album = [Number, Title, Artist, Time, Favorite];
-        let artist = [Cover, Title, Album, Time, Favorite];
-        let list = [Cover, Title, Artist, Album, Time, Favorite];
+        let chosen = vec![Title, Artist, Album, Time, Favorite];
+        let album = [Title, Artist, Time, Favorite];
+        let artist = [Title, Album, Time, Favorite];
+        let list = [Title, Artist, Album, Time, Favorite];
         let cases = [
             (PageKind::Album, &album[..]),
             (PageKind::Artist, &artist[..]),
@@ -196,9 +186,6 @@ mod tests {
         for (page, want) in cases {
             assert_eq!(columns_for(page, chosen.clone()), want, "{page:?}");
         }
-        // A set without the other leading slot chooses what an album shows.
-        assert_eq!(columns_for(PageKind::Album, vec![Cover, Title]), [Title]);
-        assert_eq!(columns_for(PageKind::Playlist, vec![Number, Title]), [Title]);
     }
 
     #[test]
@@ -209,22 +196,21 @@ mod tests {
             (widths, sum)
         };
         assert_eq!(
-            shares(&[Cover, Title, Artist, Album, Time, Favorite]),
-            (vec![ColumnWidth::Cover, ColumnWidth::Share(40), ColumnWidth::Share(30), ColumnWidth::Share(30), ColumnWidth::Time, ColumnWidth::Favorite], 100),
+            shares(&[Title, Artist, Album, Time, Favorite]),
+            (vec![ColumnWidth::Share(40), ColumnWidth::Share(30), ColumnWidth::Share(30), ColumnWidth::Time, ColumnWidth::Favorite], 100),
             "today's 40/30/30 split"
         );
-        assert_eq!(shares(&[Number, Title, Artist, Album, Time, Favorite]).0[0], ColumnWidth::Number);
         assert_eq!(shares(&[Title]).0, [ColumnWidth::Share(100)]);
         for set in [
             vec![Title, Artist, Album, AlbumArtist, Genre],
-            vec![Cover, Title, Genre, Time],
+            vec![Title, Genre, Time],
             vec![Title, Artist, Album],
             vec![Genre],
         ] {
             let (_, sum) = shares(&set);
             assert_eq!(sum, 100, "{set:?}");
         }
-        assert_eq!(shares(&[Cover, Number, Time, Favorite]), (vec![ColumnWidth::Cover, ColumnWidth::Number, ColumnWidth::Time, ColumnWidth::Favorite], 0), "no text columns to share");
+        assert_eq!(shares(&[Time, Favorite]), (vec![ColumnWidth::Time, ColumnWidth::Favorite], 0), "no text columns to share");
         assert_eq!(shares(&[Added, LastPlayed]).0, [ColumnWidth::Date, ColumnWidth::Date]);
     }
 
@@ -232,8 +218,6 @@ mod tests {
     fn a_cell_holds_the_songs_data() {
         let s = song();
         let cases = [
-            (Number, SongCell::Count(3)),
-            (Cover, SongCell::Missing),
             (Title, SongCell::Text("Nightfall".into())),
             (Artist, SongCell::Text("Ann".into())),
             (Album, SongCell::Text("First".into())),
@@ -243,7 +227,7 @@ mod tests {
             (Time, SongCell::Seconds(245)),
             (Plays, SongCell::Count(12)),
             (Rating, SongCell::Rating(4)),
-            (Format, SongCell::Format { codec: "flac".into(), kbps: 1411, hz: 44_100 }),
+            (Format, SongCell::Format { codec: "flac".into(), kbps: 1411 }),
             (Added, SongCell::Date("2025-01-02T03:04:05Z".into())),
             (LastPlayed, SongCell::Date("2025-02-03T04:05:06Z".into())),
             (Bpm, SongCell::Count(93)),
@@ -256,8 +240,6 @@ mod tests {
         // A song without a field says so, except what is true at zero (its plays) and the seal.
         let s = plain();
         let cases = [
-            (Number, SongCell::Missing),
-            (Cover, SongCell::Missing),
             (Title, SongCell::Missing),
             (Artist, SongCell::Missing),
             (Album, SongCell::Missing),
@@ -283,12 +265,12 @@ mod tests {
 
     #[test]
     fn a_row_shows_two_details_after_its_title() {
-        let chosen = vec![Cover, Number, Title, Artist, Album, Time, Favorite];
+        let chosen = vec![Title, Artist, Album, Time, Favorite];
         assert_eq!(row_details(chosen.clone(), PageKind::Playlist), [Artist, Album]);
         assert_eq!(row_details(chosen.clone(), PageKind::Album), [Artist, Time], "the album is the page's own");
         assert_eq!(row_details(chosen.clone(), PageKind::Artist), [Album, Time], "the artist is the page's own");
-        // The leading slot and the seal are drawn already; two details come next.
-        let picked = vec![Cover, Title, Favorite, Number, Genre, Year, Bpm];
+        // The seal is drawn already; two details come next.
+        let picked = vec![Title, Favorite, Genre, Year, Bpm];
         assert_eq!(row_details(picked, PageKind::Songs), [Genre, Year]);
         // A title moved last leaves nothing after it.
         assert_eq!(row_details(vec![Artist, Album, Title], PageKind::Playlist), Vec::<SongColumn>::new());

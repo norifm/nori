@@ -3178,12 +3178,7 @@ impl App {
                 _ => 0,
             },
             sealed: stars && self.starred(s),
-            cells: ModelRc::new(VecModel::from(
-                columns
-                    .iter()
-                    .map(|c| table_cell(columns::cell(s, *c), *c))
-                    .collect::<Vec<_>>(),
-            )),
+            cells: ModelRc::new(VecModel::from(table_cells(s, kind, &columns))),
             ..row(s, i, heard.is_some_and(|h| nori_core::Keyed::is(s, h)))
         };
         songs.iter().enumerate().filter(|(_, s)| find.keeps_song(s)).map(row).collect()
@@ -7786,23 +7781,28 @@ fn song_card(s: &Song) -> Card {
     Card { id: s.id.as_str().into(), source: card_source(&s.source), title: s.title.as_str().into(), sub: s.artist.as_str().into(), art: s.cover_art.clone().unwrap_or_default().into(), sub_artist, kind: 3, remote: s.is_external, ..Default::default() }
 }
 
-/// The table columns `page` shows: the chosen set without the column the page is about, each with its
-/// width class and the words of its head.
+/// A table's leading slot on `page`: an album's rows lead with their track number, every other page's
+/// with their cover.
+fn leading_column(page: PageKind) -> TableColumn {
+    let (role, width) = if page == PageKind::Album { (ColumnRole::Number, 28) } else { (ColumnRole::Cover, 44) };
+    TableColumn { role, title: SharedString::default(), width, share: 0 }
+}
+
+/// The table columns `page` shows: its leading slot, then the chosen set without the column the page is
+/// about, each with its width class and the words of its head.
 fn table_columns(page: PageKind, chosen: &[SongColumn]) -> Vec<TableColumn> {
     let columns = columns::columns_for(page, chosen.to_vec());
     let widths = columns::column_shares(columns.clone());
-    columns
+    let chosen = columns
         .into_iter()
         .zip(widths)
         .map(|(column, width)| {
             let (px, share) = match width {
-                ColumnWidth::Number => (28, 0),
-                ColumnWidth::Cover => (44, 0),
                 ColumnWidth::Time => (50, 0),
                 ColumnWidth::Favorite => (22, 0),
                 ColumnWidth::Rating => (52, 0),
                 ColumnWidth::Year | ColumnWidth::Plays | ColumnWidth::Bpm => (44, 0),
-                ColumnWidth::Format => (110, 0),
+                ColumnWidth::Format => (80, 0),
                 ColumnWidth::Date => (88, 0),
                 ColumnWidth::Share(share) => (0, share as i32),
             };
@@ -7812,15 +7812,22 @@ fn table_columns(page: PageKind, chosen: &[SongColumn]) -> Vec<TableColumn> {
                 width: px,
                 share,
             }
-        })
-        .collect()
+        });
+    std::iter::once(leading_column(page)).chain(chosen).collect()
 }
 
-/// How a column is drawn: its artwork, number, links, seal, or words (right-aligned for figures).
+/// What each of [`table_columns`] holds for `s`, in their order: the leading slot's, then those of
+/// `columns` (the page's, `columns_for`). The slot's words are the track number on an album; elsewhere
+/// the row draws its cover from its art.
+fn table_cells(s: &Song, page: PageKind, columns: &[SongColumn]) -> Vec<TableCell> {
+    let number = if page == PageKind::Album && s.track > 0 { s.track.to_string() } else { String::new() };
+    let leading = TableCell { text: number.into(), on: false };
+    std::iter::once(leading).chain(columns.iter().map(|c| table_cell(columns::cell(s, *c)))).collect()
+}
+
+/// How a column is drawn: links, seal, or words (right-aligned for figures).
 fn column_role(column: SongColumn) -> ColumnRole {
     match column {
-        SongColumn::Cover => ColumnRole::Cover,
-        SongColumn::Number => ColumnRole::Number,
         SongColumn::Title => ColumnRole::Title,
         SongColumn::Artist => ColumnRole::Artist,
         SongColumn::Album => ColumnRole::Album,
@@ -7831,23 +7838,23 @@ fn column_role(column: SongColumn) -> ColumnRole {
     }
 }
 
-/// The words over a column: the column's name, but nothing over the artwork, the number or the seal.
+/// The words over a column: the column's name, but nothing over the seal.
 fn column_head(column: SongColumn) -> &'static str {
     match column {
-        SongColumn::Cover | SongColumn::Number | SongColumn::Favorite => "",
+        SongColumn::Favorite => "",
         _ => words::song_column(column),
     }
 }
 
 /// What one cell holds, worded: a time, a count, a date, a rating, a format, or the seal's state.
-fn table_cell(cell: SongCell, column: SongColumn) -> TableCell {
+fn table_cell(cell: SongCell) -> TableCell {
     let (text, on) = match cell {
         SongCell::Text(text) => (text, false),
         SongCell::Seconds(seconds) => (nori_core::numbers::clock(seconds as i64, false), false),
         SongCell::Count(count) => (count.to_string(), false),
-        SongCell::Date(date) => (words::column_date(&date, column == SongColumn::LastPlayed), false),
+        SongCell::Date(date) => (words::column_date(&date), false),
         SongCell::Rating(rating) => (words::rating(rating), false),
-        SongCell::Format { codec, kbps, hz } => (words::song_format(&codec, kbps, hz), false),
+        SongCell::Format { codec, kbps } => (words::song_format(&codec, kbps), false),
         SongCell::Flag(on) => (String::new(), on),
         SongCell::Missing => (String::new(), false),
     };
@@ -9107,18 +9114,13 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let drawn = |chosen: &[SongColumn]| {
-            let columns = columns::columns_for(PageKind::Songs, chosen.to_vec());
             ui.set_songs_columns(ModelRc::new(VecModel::from(table_columns(
                 PageKind::Songs,
                 chosen,
             ))));
             let mut shown = row(&song, 0, false);
-            shown.cells = ModelRc::new(VecModel::from(
-                columns
-                    .iter()
-                    .map(|c| table_cell(columns::cell(&song, *c), *c))
-                    .collect::<Vec<_>>(),
-            ));
+            let columns = columns::columns_for(PageKind::Songs, chosen.to_vec());
+            shown.cells = ModelRc::new(VecModel::from(table_cells(&song, PageKind::Songs, &columns)));
             ui.set_songs(ModelRc::new(VecModel::from(vec![shown])));
             ui.show().unwrap();
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
@@ -9130,7 +9132,7 @@ pub(crate) mod tests {
                 .next()
                 .is_some()
         };
-        let changed = drawn(&[Cover, Title, Artist, Album, Year, Time, Favorite]);
+        let changed = drawn(&[Title, Artist, Album, Year, Time, Favorite]);
         assert!(
             labelled("Year") && labelled("1997"),
             "the year's column and cell"
@@ -9138,6 +9140,25 @@ pub(crate) mod tests {
         let fresh = drawn(SongColumn::FRESH);
         assert!(!labelled("Year"), "a new install shows no year");
         assert_ne!(changed.as_slice(), fresh.as_slice(), "the table changed");
+    }
+
+    /// Whatever the columns chosen, an album's rows lead with the track number and every other page's with
+    /// the cover, each row's cells in step with the columns.
+    #[test]
+    fn a_table_leads_with_the_number_on_an_album_and_the_cover_elsewhere() {
+        let song = Song { title: "Nightfall".into(), track: 3, ..Default::default() };
+        let chosen = [SongColumn::Title];
+        for (page, role, number) in [
+            (PageKind::Album, ColumnRole::Number, "3"),
+            (PageKind::Artist, ColumnRole::Cover, ""),
+            (PageKind::Playlist, ColumnRole::Cover, ""),
+            (PageKind::Songs, ColumnRole::Cover, ""),
+        ] {
+            let columns: Vec<ColumnRole> = table_columns(page, &chosen).iter().map(|c| c.role).collect();
+            assert_eq!(columns, [role, ColumnRole::Title], "{page:?}");
+            let cells: Vec<String> = table_cells(&song, page, &chosen).iter().map(|c| c.text.to_string()).collect();
+            assert_eq!(cells, [number, "Nightfall"], "{page:?}");
+        }
     }
 
     /// A right press on the column heads opens their checklist, the columns it offers.

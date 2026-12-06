@@ -113,8 +113,6 @@
     <string name="settings_home_rows">Sekcje strony głównej</string>
     <string name="settings_columns">Szczegóły utworu</string>
     <string name="settings_use_default_columns">Użyj domyślnych szczegółów</string>
-    <string name="settings_song_column_number">Numer</string>
-    <string name="settings_song_column_cover">Okładka</string>
     <string name="settings_song_column_title">Tytuł</string>
     <string name="settings_song_column_artist">Wykonawca</string>
     <string name="settings_song_column_album">Album</string>

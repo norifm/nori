@@ -561,8 +561,6 @@ pub fn home_rows_hidden(shown: Vec<HomeRow>) -> Vec<HomeRow> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SongColumn {
-    Number,
-    Cover,
     Title,
     Artist,
     Album,
@@ -580,11 +578,9 @@ pub enum SongColumn {
 }
 
 impl SongColumn {
-    /// What a new install shows, in order. Today's tables keep one leading slot: `Number` on an album,
-    /// `Cover` elsewhere (`nori_library::columns::columns_for`).
+    /// What a new install shows, in order. A row's leading slot (the track number on an album, the cover
+    /// elsewhere) is each client's, not a column.
     pub const FRESH: &'static [SongColumn] = &[
-        SongColumn::Cover,
-        SongColumn::Number,
         SongColumn::Title,
         SongColumn::Artist,
         SongColumn::Album,
@@ -622,17 +618,6 @@ pub fn song_columns_toggled(columns: Vec<SongColumn>, column: SongColumn, on: bo
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn song_columns_hidden(shown: Vec<SongColumn>) -> Vec<SongColumn> {
     SongColumn::every().iter().copied().filter(|c| *c != SongColumn::Title && !shown.contains(c)).collect()
-}
-
-/// `columns` with Title put back where it sits among the others when a stored list left it out: after the
-/// leading cover and number, before the rest.
-fn song_columns_with_title(mut columns: Vec<SongColumn>) -> Vec<SongColumn> {
-    if columns.contains(&SongColumn::Title) {
-        return columns;
-    }
-    let at = columns.iter().position(|c| !matches!(c, SongColumn::Cover | SongColumn::Number)).unwrap_or(columns.len());
-    columns.insert(at, SongColumn::Title);
-    columns
 }
 
 /// One of the library's sections; the client names it. Stored by name, in the order the Library page lists them.
@@ -1834,8 +1819,10 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     for row in ROWS {
         (row.load)(&mut p, &r);
     }
-    // Title cannot be hidden: a stored list without it gets it back where it sits among the others.
-    p.song_columns = song_columns_with_title(std::mem::take(&mut p.song_columns));
+    // Title cannot be hidden: a stored list without it gets it back first.
+    if !p.song_columns.contains(&SongColumn::Title) {
+        p.song_columns.insert(0, SongColumn::Title);
+    }
     // AutoMix, the compressor and autofill were each a switch, the last two with a pick of their own.
     if let Some(PrefValue::Flag { v }) = raw.get("autoMix") {
         p.auto_mix = if *v { AutoMixMode::Smooth } else { AutoMixMode::Off };
@@ -3248,14 +3235,17 @@ mod tests {
 
     #[test]
     fn song_columns() {
-        use SongColumn::{Album, Artist, Cover, Genre, Title};
-        // A stored list without Title reads with Title back where it sits among the others.
+        use SongColumn::{Album, Artist, Genre, Time, Title};
+        // A stored list without Title reads with Title back first.
         assert_eq!(load(&raw(&[("songColumns", t("ARTIST,ALBUM"))])).song_columns, [Title, Artist, Album]);
         assert_eq!(load(&raw(&[("songColumns", t("GENRE,TITLE,ARTIST"))])).song_columns, [Genre, Title, Artist]);
         assert_eq!(load(&raw(&[("songColumns", t(""))])).song_columns, [Title], "an empty list keeps Title");
         assert_eq!(load(&raw(&[("songColumns", t("TITLE,NOPE"))])).song_columns, [Title], "unknown names are dropped");
+        // A stored list naming the leading slot (NUMBER, COVER) as columns keeps its others.
+        assert_eq!(load(&raw(&[("songColumns", t("COVER,NUMBER,TITLE,ARTIST,ALBUM,TIME,FAVORITE"))])).song_columns, SongColumn::FRESH);
+        assert_eq!(load(&raw(&[("songColumns", t("COVER,NUMBER,GENRE"))])).song_columns, [Title, Genre]);
         assert_eq!(load(&raw(&[])).song_columns, SongColumn::FRESH, "a new install's");
-        let p = StoredPrefs { song_columns: vec![Cover, Title, Artist, Album, SongColumn::Favorite], ..StoredPrefs::default() };
+        let p = StoredPrefs { song_columns: vec![Genre, Title, Artist, Album, SongColumn::Favorite], ..StoredPrefs::default() };
         assert_eq!(load(&save(&p)).song_columns, p.song_columns, "round-trips through the store");
 
         // Moving, showing and hiding, one table.
@@ -3272,16 +3262,16 @@ mod tests {
         for (got, want) in cases {
             assert_eq!(got, want);
         }
-        assert_eq!(song_columns_hidden(vec![Cover, Title, SongColumn::Time]), SongColumn::every().iter().copied().filter(|c| !matches!(c, Cover | Title | SongColumn::Time)).collect::<Vec<_>>());
+        assert_eq!(song_columns_hidden(vec![Genre, Title, Time]), SongColumn::every().iter().copied().filter(|c| !matches!(c, Genre | Title | Time)).collect::<Vec<_>>());
         assert!(!song_columns_hidden(vec![]).contains(&Title), "Title is never hidden");
 
         // The test bridge moves, shows, hides and resets by name.
-        let p = StoredPrefs { song_columns: vec![Cover, Title, Artist, Album], ..StoredPrefs::default() };
+        let p = StoredPrefs { song_columns: vec![Genre, Title, Artist, Album], ..StoredPrefs::default() };
         let changed = |name: &str, value: &str| set_by_name(&p, name, value).map(|c| c.prefs.song_columns);
-        assert_eq!(changed("columnMove", "TITLE:-1"), Some(vec![Title, Cover, Artist, Album]));
-        assert_eq!(changed("column:TIME", "true"), Some(vec![Cover, Title, Artist, Album, SongColumn::Time]));
-        assert_eq!(changed("column:COVER", "false"), Some(vec![Title, Artist, Album]));
-        assert_eq!(changed("column:TITLE", "false"), Some(vec![Cover, Title, Artist, Album]), "Title stays");
+        assert_eq!(changed("columnMove", "TITLE:-1"), Some(vec![Title, Genre, Artist, Album]));
+        assert_eq!(changed("column:TIME", "true"), Some(vec![Genre, Title, Artist, Album, Time]));
+        assert_eq!(changed("column:GENRE", "false"), Some(vec![Title, Artist, Album]));
+        assert_eq!(changed("column:TITLE", "false"), Some(vec![Genre, Title, Artist, Album]), "Title stays");
         assert_eq!(changed("columnReset", ""), Some(SongColumn::FRESH.to_vec()));
         assert_eq!(changed("columnMove", "NOPE:1"), None);
     }

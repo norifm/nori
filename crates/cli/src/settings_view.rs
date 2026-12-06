@@ -2323,7 +2323,7 @@ mod tests {
     #[test]
     fn columns_are_a_page_appearance_opens() {
         use nori_core::settings::SongColumn;
-        let prefs = StoredPrefs { song_columns: vec![SongColumn::Cover, SongColumn::Title, SongColumn::Artist], ..StoredPrefs::default() };
+        let prefs = StoredPrefs { song_columns: vec![SongColumn::Year, SongColumn::Title, SongColumn::Artist], ..StoredPrefs::default() };
         let mut v = SettingsView::default();
         let pages = v.pages(&prefs).to_vec();
         let lines = SettingsView::lines(&pages);

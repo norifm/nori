@@ -3660,7 +3660,7 @@ component SongCellView inherits Rectangle {
 
 component SongLine inherits Rectangle {
     in property <SongRow> song;
-    // The table's columns, in their order (the app's `columns_for`).
+    // The table's leading slot and chosen columns, in their order (the app's `table_columns`).
     in property <[TableColumn]> columns;
     in property <image> picture;
     // The cover at the head of its menu: the row's own, or its album's where the row shows none.
@@ -9305,7 +9305,7 @@ export component AppWindow inherits Window {
     in property <[Card]> playlists;
     in property <[Card]> shared-playlists;
     in property <[SongRow]> songs;
-    // The columns the songs' tables draw (the app's `columns_for`, each page's own left out).
+    // The columns the songs' tables draw (the app's `table_columns`).
     in property <[TableColumn]> songs-columns;
     in property <bool> more-songs;
     // The albums and artists marked with the seal, over the favorite songs, as Android's page.
@@ -9349,7 +9349,7 @@ export component AppWindow inherits Window {
     in property <string> page-caption;
     in property <string> page-art;
     in property <[SongRow]> page-songs;
-    // The columns the page's table draws: the chosen set with its own column left out.
+    // The columns the page's table draws (the app's `table_columns`).
     in property <[TableColumn]> page-columns;
     // More songs wait behind Show all: an artist's (callback all-songs: 0 the page).
     in property <bool> page-songs-more;

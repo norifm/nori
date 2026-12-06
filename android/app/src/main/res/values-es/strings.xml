@@ -113,8 +113,6 @@
     <string name="settings_home_rows">Filas de inicio</string>
     <string name="settings_columns">Detalles de la canción</string>
     <string name="settings_use_default_columns">Usar los detalles predeterminados</string>
-    <string name="settings_song_column_number">Número</string>
-    <string name="settings_song_column_cover">Portada</string>
     <string name="settings_song_column_title">Título</string>
     <string name="settings_song_column_artist">Artista</string>
     <string name="settings_song_column_album">Álbum</string>

@@ -137,8 +137,6 @@
     <string name="settings_home_rows">Home rows</string>
     <string name="settings_columns">Song details</string>
     <string name="settings_use_default_columns">Use the default details</string>
-    <string name="settings_song_column_number">Number</string>
-    <string name="settings_song_column_cover">Cover</string>
     <string name="settings_song_column_title">Title</string>
     <string name="settings_song_column_artist">Artist</string>
     <string name="settings_song_column_album">Album</string>
