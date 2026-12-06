@@ -78,8 +78,6 @@ pub(crate) trait Sink: Send {
     fn pause(&mut self);
     /// Drops unplayed data. Only while paused or stopped.
     fn flush(&mut self);
-    /// Plays out what was written, then stops (for a starts-when-full track at the end of the music).
-    fn stop(&mut self);
     fn set_volume(&mut self, volume: f32);
     /// Frames presented since the last flush and the CLOCK_MONOTONIC ns of that reading.
     fn heard(&mut self, playing: bool) -> Option<(u64, i64)>;
@@ -389,7 +387,7 @@ enum Fill {
     Filling,
     /// Topped up when it falls to its low mark.
     Steady,
-    /// A starts-when-full track stopped at the end of the music, playing out.
+    /// All the music is in the track, made as small as it goes so that it plays without waiting for more.
     PlayedOut,
     /// The track failed and no other would open: nothing more is done.
     Dead,
@@ -639,6 +637,10 @@ impl<R: Ring> Writer<R> {
         let now_ms = now_ns / 1_000_000;
         if (self.depth == Depth::Shallow) != c.shallow {
             self.resize(c.shallow);
+            // All the music is in it: as small as it goes still, or a resume waits to hold more than is left.
+            if self.fill == Fill::PlayedOut {
+                self.size_to(1);
+            }
         }
         let mut wake: Option<u64> = None;
         let mut at = |ms: u64| wake = Some(wake.map_or(ms, |w| w.min(ms)));
@@ -731,6 +733,9 @@ impl<R: Ring> Writer<R> {
         self.ring.rewind(self.clock.latency_frames(now_ns));
         self.stale += self.clock.in_track(now_ns);
         self.sink.flush();
+        if self.fill == Fill::PlayedOut {
+            self.sink.resize(self.capacity);
+        }
         if self.starts_full && matches!(self.depth, Depth::Deep { .. }) {
             let got = self.sink.resize(self.frames(PRIMING_US).min(self.allocated));
             self.holds(got);
@@ -771,15 +776,31 @@ impl<R: Ring> Writer<R> {
         }
     }
 
+    /// The next look while the last of the music plays: at its low mark, as when steady, so music the
+    /// queue grows by goes in after it before it runs out; then once it has played; then none.
+    fn played_out_wake(&self, now_ns: i64) -> Option<u64> {
+        let ms = |frames: u64| frames * 1000 / self.rate.max(1) as u64 + 1;
+        let fill = self.clock.in_track(now_ns);
+        if fill > self.low {
+            return Some(ms(fill - self.low));
+        }
+        let left = self.clock.latency_frames(now_ns);
+        (left > 0).then(|| ms(left))
+    }
+
     /// Tops the track up when due; returns ms until the next look.
     fn fill(&mut self, now_ns: i64) -> Option<u64> {
         let ms = |frames: u64, rate: u32| frames * 1000 / rate.max(1) as u64;
         // Timed by what the track holds, not by what was pulled: staged leftovers can't play.
         let fill = self.clock.in_track(now_ns);
         match self.fill {
-            Fill::PlayedOut if self.ring.available() == 0 => return None,
-            // Music arrived after the end played out (the queue grew): restart from empty.
-            Fill::PlayedOut => self.restart(now_ns),
+            Fill::PlayedOut if self.ring.available() == 0 => return self.played_out_wake(now_ns),
+            // Music came after the end was written (the queue grew): it goes after the last of it, the
+            // track its size again, filled as after a start (a resume waits for that much).
+            Fill::PlayedOut => {
+                self.size_to(self.capacity);
+                self.fill = Fill::Filling;
+            }
             Fill::Steady if fill > self.low => {
                 self.read_clock_for_perf_watch();
                 return Some(ms(fill - self.low, self.rate) + 1);
@@ -820,14 +841,13 @@ impl<R: Ring> Writer<R> {
         }
         let fill = self.clock.in_track(now_ns);
         if self.ring.ending() && self.ring.available() == 0 {
-            // All music is in the track: a starts-when-full track is told to play out; look again when done.
-            self.fill = if self.starts_full {
-                self.sink.stop();
-                Fill::PlayedOut
-            } else {
-                Fill::Steady
-            };
-            return Some(ms(self.clock.latency_frames(now_ns), self.rate) + 1);
+            // All music is in the track. Started or resumed, it waits to hold its size (from Android 12 its
+            // start threshold, capped by its size); the mixer reads all it holds whatever the size. Made as
+            // small as it goes, it plays the last of the music and pauses as ever, where a stopped track
+            // plays out whatever it is told.
+            self.sink.resize(1);
+            self.fill = Fill::PlayedOut;
+            return self.played_out_wake(now_ns);
         }
         // The ring ran out before the track filled: between bursts the track has plenty; otherwise poll
         // with back-off.
@@ -1307,10 +1327,8 @@ mod tests {
         played: u64,
         started: bool,
         ready: bool,
-        stopping: bool,
         volume: f32,
         flushes: u32,
-        stops: u32,
         underruns: u32,
         written_bytes: u64,
         /// The value of the last sample written, to tell the music before a flush from the music after.
@@ -1388,7 +1406,6 @@ mod tests {
         fn play(&mut self) {
             let mut t = self.track.lock();
             t.started = true;
-            t.stopping = false;
             t.ready = t.buffered >= t.need();
             if t.ready {
                 t.filling_up = false;
@@ -1418,11 +1435,6 @@ mod tests {
                 t.last_played = None;
             }
             t.flushes += 1;
-        }
-        fn stop(&mut self) {
-            let mut t = self.track.lock();
-            t.stopping = true;
-            t.stops += 1;
         }
         fn set_volume(&mut self, volume: f32) {
             self.track.lock().volume = volume;
@@ -1474,7 +1486,7 @@ mod tests {
             if !self.started || self.stale > 0 {
                 return;
             }
-            if !self.ready && (self.buffered >= self.need() || self.stopping) {
+            if !self.ready && self.buffered >= self.need() {
                 self.ready = true;
                 self.filling_up = false;
             }
@@ -1483,7 +1495,7 @@ mod tests {
                 return;
             }
             let n = frames.min(self.buffered);
-            if n < frames && !self.stopping {
+            if n < frames {
                 self.underruns += 1;
             }
             self.buffered -= n;
@@ -1501,9 +1513,7 @@ mod tests {
                 self.heard_any = true;
                 self.silent_run = 0;
             }
-            if !self.stopping {
-                self.silence(frames - n);
-            }
+            self.silence(frames - n);
         }
 
         /// `frames` of silence where music was due, once music had started.
@@ -2145,6 +2155,104 @@ mod tests {
     }
 
     #[test]
+    fn pause_holds_the_last_of_the_music() {
+        let mut s = Sim::new(1, false, true);
+        s.play();
+        s.run(100);
+        let heard = s.track.lock().played;
+        assert!(heard > 0);
+        s.control.playing = false;
+        s.wake();
+        s.run(300);
+        assert_eq!(s.track.lock().played, heard, "nothing played while paused");
+        assert_eq!(s.clock.heard_now(s.now()), heard, "the clock stayed at the pause");
+        s.play();
+        s.run(1_000);
+        assert_eq!(s.track.lock().played, RATE as u64, "resuming played the rest");
+    }
+
+    #[test]
+    fn short_tail_after_a_seek_plays() {
+        let mut s = Sim::new(30, true, false);
+        s.track.lock().threshold = RATE as u64 / 4;
+        s.play();
+        s.run(1_000);
+        let tail = RATE as u64 / 10;
+        {
+            let mut r = s.ring.lock();
+            r.left = tail;
+            r.flush(-0.25);
+        }
+        s.wake();
+        s.run(500);
+        assert_eq!(s.track.lock().played, tail, "the whole tail was heard");
+
+        // The queue grows after the end: the track takes its size back.
+        {
+            let mut r = s.ring.lock();
+            r.left = 60 * RATE as u64;
+            r.refill();
+        }
+        s.wake();
+        s.run(2_000);
+        let t = s.track.lock();
+        assert_eq!(t.size, t.capacity, "deep again");
+        assert!(t.played > tail + RATE as u64, "and plays: {}", t.played);
+    }
+
+    /// Music that comes once all of it is in the track (the queue grew near its end) goes after the last
+    /// of it before that has played: nothing is flushed, the track never runs dry, and takes its size back.
+    #[test]
+    fn music_after_the_end_follows_the_tail() {
+        for starts_full in [false, true] {
+            let mut s = Sim::new(8, true, starts_full);
+            s.play();
+            s.run(3_000);
+            assert_eq!(s.writer.fill, Fill::PlayedOut, "starts_full {starts_full}: all of it is in the track");
+            let (flushes, underruns) = { let t = s.track.lock(); (t.flushes, t.underruns) };
+            // The engine writes it without waking the writer: taken at its next look.
+            {
+                let mut r = s.ring.lock();
+                r.left = 60 * RATE as u64;
+                r.refill();
+            }
+            s.run(15_000);
+            let t = s.track.lock();
+            assert_eq!((t.flushes, t.underruns), (flushes, underruns), "starts_full {starts_full}: nothing flushed, never ran dry");
+            assert_eq!(t.size, t.capacity, "starts_full {starts_full}: deep again");
+            assert!(t.played >= 17 * RATE as u64, "starts_full {starts_full}: played on: {} ms", t.played * 1000 / RATE as u64);
+        }
+    }
+
+    /// The equalizer's screen opened or closed while the last of the music plays: the track stays as
+    /// small as it goes, and a resume plays the rest of it.
+    #[test]
+    fn resized_at_the_end_still_plays_out() {
+        for shallow in [true, false] {
+            let mut s = Sim::new(8, true, true);
+            s.control.shallow = !shallow;
+            s.play();
+            for _ in 0..1_000 {
+                if s.writer.fill == Fill::PlayedOut {
+                    break;
+                }
+                s.run(10);
+            }
+            assert_eq!(s.writer.fill, Fill::PlayedOut, "shallow {shallow}");
+            assert!(s.track.lock().buffered > 0, "shallow {shallow}: some left to play");
+            s.control.shallow = shallow;
+            s.wake();
+            s.control.playing = false;
+            s.wake();
+            s.run(200);
+            s.control.playing = true;
+            s.wake();
+            s.run(10_000);
+            assert_eq!(s.track.lock().played, 8 * RATE as u64, "shallow {shallow}: all of it heard");
+        }
+    }
+
+    #[test]
     fn resume_flushes_before_playing() {
         let mut s = Sim::new(30, true, false);
         {
@@ -2202,12 +2310,11 @@ mod tests {
         assert_eq!(t.size, t.capacity, "deep again");
         assert_eq!(t.underruns, 0, "never ran dry");
 
-        // Starts full track is stopped at the end.
+        // A starts-when-full track plays the end of the music, shorter than it.
         let mut s = Sim::new(4, false, true);
         s.play();
         s.run(10_000);
         let t = s.track.lock();
-        assert_eq!(t.stops, 1, "stopped once, to play the last of it out");
         assert_eq!(t.played, 4 * RATE as u64, "every frame heard");
         drop(t);
         assert_eq!(s.next, None, "and then nothing more to do");
@@ -2636,7 +2743,6 @@ mod tests {
             l.flushes += 1;
             l.filling_up = l.threshold > 0;
         }
-        fn stop(&mut self) {}
         fn set_volume(&mut self, volume: f32) {
             self.0.lock().volumes.push(volume);
         }

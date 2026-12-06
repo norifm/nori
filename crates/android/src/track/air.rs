@@ -180,7 +180,6 @@ impl Sink for WireSink {
         w.mixes.clear();
         w.traces.push(Vec::new());
     }
-    fn stop(&mut self) {}
     fn set_volume(&mut self, volume: f32) {
         self.wire.lock().volume = volume;
     }

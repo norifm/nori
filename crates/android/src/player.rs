@@ -132,7 +132,6 @@ struct TrackMethods {
     play: JMethodID,
     pause: JMethodID,
     flush: JMethodID,
-    stop: JMethodID,
     set_volume: JMethodID,
     get_timestamp: JMethodID,
     head: JMethodID,
@@ -210,7 +209,6 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
             play: env.get_method_id(&track, "play", "()V")?,
             pause: env.get_method_id(&track, "pause", "()V")?,
             flush: env.get_method_id(&track, "flush", "()V")?,
-            stop: env.get_method_id(&track, "stop", "()V")?,
             set_volume: env.get_method_id(&track, "setVolume", "(F)I")?,
             get_timestamp: env.get_method_id(&track, "getTimestamp", "(Landroid/media/AudioTimestamp;)Z")?,
             head: env.get_method_id(&track, "getPlaybackHeadPosition", "()I")?,
@@ -421,10 +419,6 @@ impl Sink for JavaTrack {
         self.void(|t| t.flush);
         self.head = HeadCount::default();
         self.since_ns = mono_ns();
-    }
-
-    fn stop(&mut self) {
-        self.void(|t| t.stop);
     }
 
     fn set_volume(&mut self, volume: f32) {
