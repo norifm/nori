@@ -355,6 +355,7 @@ impl nori_mpris::Controls for Handle {
             playing: now.state == State::Playing,
             loaded: now.state == State::Paused,
             index: now.index,
+            queue: playback.mirrored().map_or_else(|| self.core.session.playlist(|p| p.list_rev()), |e| e.mirror.rev),
             title: lines.title,
             artist: lines.artist,
             album: lines.album,

@@ -174,6 +174,7 @@ impl Args {
 
 /// The media controls over the script's engine and its songs.
 struct Keys {
+    core: Arc<Core>,
     engine: Arc<Engine>,
     songs: Arc<Mutex<Vec<Song>>>,
 }
@@ -204,6 +205,7 @@ impl nori_mpris::Controls for Keys {
             playing: s.state == State::Playing,
             loaded: s.state == State::Paused,
             index: s.index,
+            queue: self.core.session.playlist(|p| p.list_rev()),
             title: song.title,
             artist: song.artist,
             album: song.album,
@@ -398,7 +400,7 @@ pub fn main(argv: Vec<String>) {
 
     let mpris = a.mpris.then(|| {
         let songs = cli.songs.clone();
-        let controls = Arc::new(Keys { engine: cli.engine.clone(), songs });
+        let controls = Arc::new(Keys { core: cli.core.clone(), engine: cli.engine.clone(), songs });
         let m = nori_mpris::Mpris::start("").map_err(|e| println!("no media controls: {e}")).ok()?;
         m.serve(Some(controls));
         Some(m)

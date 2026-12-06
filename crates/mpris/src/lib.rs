@@ -30,8 +30,10 @@ pub struct Now {
     pub playing: bool,
     /// A song is loaded: paused rather than stopped.
     pub loaded: bool,
-    /// Queue index, used as the track id.
+    /// Queue index; with `queue`, the track id.
     pub index: Option<usize>,
+    /// The queue's revision: changes when the songs `index` counts in do.
+    pub queue: u64,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -106,7 +108,7 @@ mod bus {
 
     fn track_path(n: &Now) -> OwnedObjectPath {
         let path = match n.index {
-            Some(i) => format!("/org/nori/track/{i}"),
+            Some(i) => format!("/org/nori/track/{}_{i}", n.queue),
             None => "/org/mpris/MediaPlayer2/TrackList/NoTrack".into(),
         };
         OwnedObjectPath::try_from(path).expect("a valid path")
@@ -514,12 +516,28 @@ mod bus {
             }
             call(&client, PLAYER, "Seek", &5_000_000i64).unwrap();
             call(&client, PLAYER, "Seek", &-60_000_000i64).unwrap();
-            call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/2"), 90_000_000i64)).unwrap();
-            call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/1"), 10_000_000i64)).unwrap();
+            call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/0_2"), 90_000_000i64)).unwrap();
+            call(&client, PLAYER, "SetPosition", &(path("/org/nori/track/0_1"), 10_000_000i64)).unwrap();
             call(&client, "org.mpris.MediaPlayer2", "Raise", &()).unwrap();
             call(&client, "org.mpris.MediaPlayer2", "Quit", &()).unwrap();
             let asked = asked.asked.lock().unwrap().clone();
             assert_eq!(asked, ["play", "pause", "toggle", "pause", "next", "previous", "seek 35000", "seek 0", "seek 90000"]);
+        }
+
+        #[test]
+        fn a_replaced_queues_position_is_ignored() {
+            let asked = Arc::new(Asked { now: Mutex::new(Now { queue: 5, ..song() }), ..Asked::default() });
+            let (_served, client) = served(asked.clone());
+            let track = || {
+                let mut m = metadata_of(get(&client, PLAYER, "Metadata"));
+                OwnedObjectPath::try_from(m.remove("mpris:trackid").unwrap()).unwrap()
+            };
+            let old = track();
+            asked.now.lock().unwrap().queue = 6;
+            let new = track();
+            call(&client, PLAYER, "SetPosition", &(old, 10_000_000i64)).unwrap();
+            call(&client, PLAYER, "SetPosition", &(new, 90_000_000i64)).unwrap();
+            assert_eq!(*asked.asked.lock().unwrap(), ["seek 90000"]);
         }
 
         #[test]
@@ -530,7 +548,7 @@ mod bus {
             assert_eq!(String::try_from(get(&client, "org.mpris.MediaPlayer2", "DesktopEntry")).unwrap(), "dev.nori.test", "the desktop finds the app's name and icon by it");
             assert_eq!(i64::try_from(get(&client, PLAYER, "Position")).unwrap(), 30_000_000, "µs");
             let m = metadata_of(get(&client, PLAYER, "Metadata"));
-            assert_eq!(ObjectPath::try_from(m["mpris:trackid"].clone()).unwrap().as_str(), "/org/nori/track/2");
+            assert_eq!(ObjectPath::try_from(m["mpris:trackid"].clone()).unwrap().as_str(), "/org/nori/track/0_2");
             assert_eq!(i64::try_from(m["mpris:length"].clone()).unwrap(), 200_000_000);
             assert_eq!(String::try_from(m["xesam:title"].clone()).unwrap(), "T");
             assert_eq!(Vec::<String>::try_from(m["xesam:artist"].clone()).unwrap(), ["A"]);
