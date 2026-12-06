@@ -5430,3 +5430,146 @@ fn screens_in_spanish() {
     left.dedup();
     assert!(left.is_empty(), "English on Spanish screens:\n{}", left.join("\n"));
 }
+
+const SMART_RULES: &str = r#"{"all":[{"gt":{"rating":3}},{"is":{"genre":"Rock"}}],"sort":"-rating","limit":50}"#;
+
+fn smart_record(editable: bool) -> nori_core::SmartRecord {
+    nori_core::SmartRecord { id: "sp".into(), name: "Loud".into(), comment: String::new(), public: false, owner: "ann".into(), rules_json: SMART_RULES.into(), smart: nori_core::model::Smart { editable, unread: false } }
+}
+
+/// The Playlists section on a profile whose server has smart playlists, with one listed.
+fn smart_playlists(edits_rules: bool) -> App {
+    let mut a = app();
+    in_use(&mut a, "music.example");
+    a.rules = nori_core::browse::ProfileRules { smart_playlists: true, edits_rules, ..nori_core::browse::profile_rules(false) };
+    a.go(View::Playlists);
+    let smart = nori_core::Playlist { id: "sp".into(), name: "Loud".into(), smart: Some(nori_core::model::Smart { editable: true, unread: false }), ..Default::default() };
+    let plain = nori_core::Playlist { id: "pl".into(), name: "Morning".into(), ..Default::default() };
+    a.handle(Msg::Data(Req::Playlists, Ok(Data::Playlists(nori_core::browse::SplitPlaylists { mine: vec![smart, plain], shared: Vec::new() }))));
+    a.cmds.clear();
+    a
+}
+
+#[test]
+fn the_playlists_list_marks_smart_ones_and_offers_a_new_one() {
+    let mut a = smart_playlists(true);
+    let s = draw(&mut a, 120, 30);
+    dump("smart-list", &s);
+    assert!(s.contains("New smart playlist") && s.contains("Smart · 0 songs"), "{s}");
+    assert_eq!(s.matches("Smart · ").count(), 1, "only the marked one: {s}");
+    // The place opens the editor of a new playlist.
+    a.library.playlists_sel.at = a.library_lines().iter().position(|l| *l == crate::app::LibLine::Place(crate::app::Place::NewSmart)).expect("its place");
+    key(&mut a, KeyCode::Enter);
+    let s = draw(&mut a, 120, 30);
+    assert!(matches!(&a.overlay, Some(Overlay::Smart(e)) if e.form.id().is_none()), "{s}");
+    assert!(s.contains("Add rule") && s.contains("Start from") && s.contains("Match all"), "{s}");
+}
+
+#[test]
+fn a_profile_signed_in_with_a_key_is_told_smart_playlists_need_a_password() {
+    let mut a = smart_playlists(false);
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("Smart playlists need a password sign-in") && !s.contains("New smart playlist"), "{s}");
+    a.library.playlists_sel.at = a.library_lines().iter().position(|l| *l == crate::app::LibLine::Place(crate::app::Place::PasswordNote)).expect("its note");
+    key(&mut a, KeyCode::Enter);
+    assert!(a.overlay.is_none() && a.cmds.is_empty() && a.view == View::Playlists);
+}
+
+#[test]
+fn the_smart_editor_changes_a_name_and_saves_only_through_the_core() {
+    let mut a = smart_playlists(true);
+    a.handle(Msg::SmartOpened(Ok(smart_record(true))));
+    let s = draw(&mut a, 120, 40);
+    dump("smart-editor", &s);
+    assert!(s.contains("Loud") && s.contains("Rock") && s.contains("Add group") && s.contains("Delete"), "{s}");
+    // Closing with nothing changed asks nothing.
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none());
+    a.handle(Msg::SmartOpened(Ok(smart_record(true))));
+    // The name row: Enter types, Enter keeps; saving sends the form.
+    key(&mut a, KeyCode::Enter);
+    chars(&mut a, "er");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Char('s'));
+    let [Cmd::SmartSave(form)] = &a.cmds[..] else { panic!("{:?}", a.cmds) };
+    assert_eq!((form.id(), form.name.as_str()), (Some("sp"), "Louder"));
+    // Typing waits while it saves; a failure stays in the editor, in words.
+    key(&mut a, KeyCode::Char('x'));
+    assert!(matches!(&a.overlay, Some(Overlay::Smart(e)) if e.busy && e.form.name == "Louder"));
+    a.handle(Msg::SmartSaved(Err(nori_core::smart_form::SaveError::Net(nori_core::transport::NetError::Smart { refusal: nori_core::transport::SmartRefusal::NotAllowed }))));
+    let s = draw(&mut a, 120, 40);
+    assert!(matches!(&a.overlay, Some(Overlay::Smart(e)) if !e.busy) && s.contains("This playlist is read-only for your account."), "{s}");
+    // Closing with a change asks first.
+    key(&mut a, KeyCode::Esc);
+    assert!(draw(&mut a, 120, 40).contains("Discard changes?"));
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_some());
+    a.handle(Msg::SmartSaved(Ok("sp".into())));
+    assert!(a.overlay.is_none());
+    assert!(a.cmds.contains(&Cmd::Load(Req::Playlists)), "{:?}", a.cmds);
+}
+
+#[test]
+fn the_smart_editor_deletes_after_asking() {
+    let mut a = smart_playlists(true);
+    a.handle(Msg::SmartOpened(Ok(smart_record(true))));
+    let rows = match &a.overlay {
+        Some(Overlay::Smart(e)) => e.rows(),
+        _ => panic!(),
+    };
+    let delete = rows.iter().position(|r| r.row == crate::smart::Row::Delete).expect("a delete row");
+    for _ in 0..delete {
+        key(&mut a, KeyCode::Down);
+    }
+    key(&mut a, KeyCode::Enter);
+    let s = draw(&mut a, 120, 40);
+    assert!(s.contains("Delete “Loud”?"), "{s}");
+    assert!(a.cmds.is_empty());
+    key(&mut a, KeyCode::Enter);
+    let [Cmd::SmartDelete(form)] = &a.cmds[..] else { panic!("{:?}", a.cmds) };
+    assert_eq!(form.id(), Some("sp"));
+    a.handle(Msg::SmartDeleted(Ok(())));
+    let s = draw(&mut a, 120, 40);
+    assert!(a.overlay.is_none() && s.contains("Deleted Loud"), "{s}");
+}
+
+#[test]
+fn another_users_smart_playlist_opens_its_rules_to_read_only() {
+    let mut a = smart_playlists(true);
+    a.handle(Msg::SmartOpened(Ok(smart_record(false))));
+    let s = draw(&mut a, 120, 40);
+    assert!(s.contains("Only its owner or an admin can change these rules") && s.contains("ann") && !s.contains("Add rule"), "{s}");
+    key(&mut a, KeyCode::Char('s'));
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.is_empty(), "nothing saves or changes");
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none());
+}
+
+#[test]
+fn a_smart_playlists_page_edits_its_rules_not_its_songs() {
+    let mut a = smart_playlists(true);
+    let smart = |editable, unread| nori_core::Playlist { id: "sp".into(), name: "Loud".into(), smart: Some(nori_core::model::Smart { editable, unread }), ..Default::default() };
+    let detail = |playlist: nori_core::Playlist, songs: Vec<Song>| Box::new(nori_core::PlaylistDetail { playlist, songs, ..Default::default() });
+    // Opened with no list entry to know it from: the page's own read carries the mark.
+    let page = |playlist: nori_core::Playlist, songs: Vec<Song>| crate::app::Page::Playlist { id: "sp".into(), at: nori_core::sources::PlaylistAt::Source { source: None }, editable: false, known: None, detail: crate::app::Load::Ready(detail(playlist, songs)), sel: Default::default(), filter: Default::default() };
+    // Its own: the head offers Edit, and it opens the rules.
+    a.open_page(page(smart(true, false), vec![song("a", "One", 60)]));
+    assert!(a.page_actions().contains(&nori_core::menus::PageAction::Edit));
+    a.page_act(nori_core::menus::PageAction::Edit);
+    assert_eq!(a.cmds.pop(), Some(Cmd::SmartOpen("sp".into())));
+    // Another user's: the rules open to read.
+    a.pages.clear();
+    a.open_page(page(smart(false, false), vec![song("a", "One", 60)]));
+    assert!(!a.page_actions().contains(&nori_core::menus::PageAction::Edit) && a.smart_read_only());
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("Rules"), "{s}");
+    let r = hit_rect(&a, Hit::Button(crate::app::Button::Rules));
+    click(&mut a, r.x, r.y);
+    assert_eq!(a.cmds.pop(), Some(Cmd::SmartOpen("sp".into())));
+    // Not read by its owner yet: a note, not an empty list.
+    a.pages.clear();
+    a.open_page(page(smart(false, true), Vec::new()));
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("Its songs appear once its owner opens it"), "{s}");
+}

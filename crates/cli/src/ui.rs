@@ -1197,18 +1197,13 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let account = app.rules.account;
     let stars = app.rules.stars;
     let actions = app.page_actions();
+    let rules_read = app.smart_read_only();
     let missing = app.page_missing();
     let App { pages, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
     let marks = Marks::of(seals, rules, devices, tags);
     let Some(p) = pages.last_mut() else { return };
-    let page_kind = match p {
-        Page::Album { .. } | Page::DownloadedAlbum { .. } => PageKind::Album,
-        Page::Artist { .. } => PageKind::Artist,
-        Page::Playlist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist,
-        Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
-        Page::Row { .. } => PageKind::Songs,
-    };
+    let page_kind = crate::app::page_kind(p);
     let chosen = table_columns(prefs, page_kind);
     let reading = match p {
         Page::Album { .. } | Page::DownloadedAlbum { .. } => Reading::Album,
@@ -1265,7 +1260,10 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         plays.push((Span::styled(crate::text::save_as_playlist(), Style::default().fg(t.ink)), Button::SaveMix));
     }
     line(row_of(area, 1), &by, plays);
-    let head: Vec<(Span<'static>, Button)> = actions.iter().map(|a| (Span::styled(crate::text::page_action(*a, missing), t.dim()), Button::Page(*a))).collect();
+    let mut head: Vec<(Span<'static>, Button)> = actions.iter().map(|a| (Span::styled(crate::text::page_action(*a, missing), t.dim()), Button::Page(*a))).collect();
+    if rules_read {
+        head.push((Span::styled(tr("Rules"), t.dim()), Button::Rules));
+    }
     line(row_of(area, 2), &caption, head);
     let mut body = below(area, 4);
     if let Page::Artist { about: Some(a), whole, detail: Load::Ready(_), .. } = p {
@@ -1280,6 +1278,8 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 song_line(&songs[i], &marks, if n > 0 { n } else { i + 1 }, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), &chosen)
             });
         }
+        // Navidrome lists a smart playlist's songs once its owner reads it.
+        Page::Playlist { detail: Load::Ready(d), .. } if d.songs.is_empty() && d.playlist.smart.is_some_and(|s| s.unread) => empty(f, body, t, tr("Its songs appear once its owner opens it")),
         Page::Playlist { detail: Load::Ready(d), sel, filter, .. } => {
             let songs = &d.songs;
             let mut body = body;
@@ -2843,6 +2843,50 @@ fn qr_lines(code: &nori_core::remote::QrCode) -> Vec<Line<'static>> {
     (0..n.div_ceil(2)).map(|r| Line::from((0..n).map(|x| Span::styled("▀", Style::default().fg(colour(dark(x, 2 * r))).bg(colour(dark(x, 2 * r + 1))))).collect::<Vec<_>>())).collect()
 }
 
+/// The smart playlist editor: its rows in a popup, and over them the list or text box in use, or the
+/// question asked.
+fn smart_editor(f: &mut Frame, area: Rect, editor: &mut crate::smart::Editor, hits: &mut Vec<(Rect, Hit)>, t: &Theme) {
+    use crate::smart::{Ask, Row};
+    let rows = editor.rows();
+    let r = centred(area, 76, (rows.len() as u16 + 4).max(8).min(area.height.saturating_sub(2)));
+    let inner = popup(f, r, Span::styled(format!(" {} ", editor.title()), bold().fg(t.ink)), t);
+    let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
+    let list_area = Rect { height: inner.height.saturating_sub(2), ..inner };
+    let (said, style) = match &editor.error {
+        Some(e) => (e.clone(), Style::default().fg(Color::LightRed)),
+        None if editor.form.editable() => (tr("enter changes · s saves · x removes · esc closes").to_string(), t.dim()),
+        None => (tr("esc closes").to_string(), t.dim()),
+    };
+    text(f, Rect { y: inner.y + inner.height.saturating_sub(1), height: 1, ..inner }, &said, style);
+    let line = |i: usize, w: usize| {
+        let shown = &rows[i];
+        let heading = shown.row == Row::Info && shown.value.is_empty() && !shown.quiet;
+        let style = if shown.quiet { t.dim() } else if heading { bold().fg(t.ink) } else { Style::default().fg(t.ink) };
+        spread(vec![Span::styled(format!("{}{}", "  ".repeat(shown.indent), shown.label), style)], Span::styled(format!("{} ", shown.value), t.dim()), w)
+    };
+    list(f, list_area, &mut editor.sel, rows.len(), ListRef::Smart, hits, t, editor.ask.is_none(), &line);
+    if let Some((title, options, sel)) = editor.picking() {
+        let w = options.iter().map(|o| o.width()).max().unwrap_or(10).max(title.width()) as u16 + 8;
+        let r = centred(area, w, (options.len() as u16 + 2).min(area.height.saturating_sub(2)));
+        let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
+        list(f, inner, sel, options.len(), ListRef::Smart, hits, t, true, &|i, w| Line::from(fit(&format!(" {}", options[i]), w).into_owned()));
+    } else if let Some((title, typed)) = editor.text_box() {
+        let r = centred(area, 60, 3);
+        let inner = popup(f, r, Span::styled(format!(" {title} · {} ", tr("enter keeps, esc drops")), bold().fg(t.ink)), t);
+        put(f, Paragraph::new(format!(" {typed}▏")), inner);
+    } else if let Some(ask) = editor.ask {
+        let (title, lines, yes) = match ask {
+            Ask::Discard => (tr("Discard changes?").to_string(), Vec::new(), tr("Discard")),
+            Ask::Delete => (tr("Delete “%1$s”?").replace("%1$s", &editor.form.name), vec![tr("This can’t be undone.")], tr("Delete")),
+        };
+        let r = centred(area, 50, lines.len() as u16 + 4);
+        let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
+        let mut words: Vec<Line> = lines.into_iter().map(|l| Line::from(Span::styled(format!(" {l}"), t.dim()))).collect();
+        words.push(Line::from(Span::styled(format!(" {}", crate::text::confirm_keys(yes)), t.dim())));
+        put(f, Paragraph::new(words), inner);
+    }
+}
+
 fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let missing = app.page_missing();
     let App { overlay, hits, devices, settings, login, view, note, .. } = app;
@@ -2901,6 +2945,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
                 list(f, list_area, sel, opts.len(), ListRef::Picker, hits, t, true, &|i, w| Line::from(fit(&format!(" {}", opts[i]), w).into_owned()));
             }
         }
+        Overlay::Smart(editor) => smart_editor(f, area, editor, hits, t),
         Overlay::JamSettings => {
             let r = centred(area, 64, 8);
             let inner = popup(f, r, Span::raw(crate::text::jam_settings()), t);

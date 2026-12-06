@@ -33,6 +33,8 @@ pub enum MenuAct {
     ShufflePage,
     SaveMix,
     Page(PageAction),
+    /// The rules of another user's smart playlist, to read.
+    Rules,
     /// The account's own playlist shown: a change of the song's row, or its name.
     Edit(PlaylistEdit),
     RenamePlaylist,
@@ -133,7 +135,10 @@ impl App {
         if self.own_playlist().is_some() {
             lines.push(MenuLine::Act(MenuAct::RenamePlaylist));
         }
-        lines.extend(self.page_actions().into_iter().filter(|a| *a != PageAction::Edit).map(|a| MenuLine::Act(MenuAct::Page(a))));
+        lines.extend(self.page_actions().into_iter().map(|a| MenuLine::Act(MenuAct::Page(a))));
+        if self.smart_read_only() {
+            lines.push(MenuLine::Act(MenuAct::Rules));
+        }
         lines
     }
 
@@ -159,6 +164,7 @@ impl App {
             (MenuAct::ShufflePage, _) => self.play_page(true),
             (MenuAct::SaveMix, _) => self.save_mix(),
             (MenuAct::Page(a), _) => self.page_act(a),
+            (MenuAct::Rules, _) => self.smart_open(),
             (MenuAct::Edit(e), Some(s)) => self.edit_row(e, &s, at),
             (MenuAct::Edit(_), None) => {}
             (MenuAct::RenamePlaylist, _) => {

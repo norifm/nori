@@ -74,6 +74,10 @@ pub enum Msg {
     Jam(Result<(), nori_core::remote::JamError>),
     /// A device paired (its name), or what to say of why not.
     Paired(Result<String, String>),
+    /// A smart playlist read for the editor; a save, and the playlist's id; a delete.
+    SmartOpened(Result<nori_core::SmartRecord, NetError>),
+    SmartSaved(Result<String, nori_core::smart_form::SaveError>),
+    SmartDeleted(Result<(), NetError>),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
     Joined(Result<nori_core::remote::JamPass, String>),
     /// This guest left its jam, or the jam ended: what to say.
@@ -167,6 +171,9 @@ impl Msg {
             Msg::Jam(r) => format!("jam opened: {}", r.is_ok()),
             Msg::Joined(r) => format!("jam joined: {}", r.is_ok()),
             Msg::Paired(r) => format!("paired: {}", r.is_ok()),
+            Msg::SmartOpened(r) => format!("smart playlist read: {}", r.is_ok()),
+            Msg::SmartSaved(r) => format!("smart playlist saved: {}", r.is_ok()),
+            Msg::SmartDeleted(r) => format!("smart playlist deleted: {}", r.is_ok()),
             Msg::Left(said) => format!("jam left: {said}"),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => "sign-in window closed".into(),
@@ -510,6 +517,31 @@ impl Session {
             let name = nori_core::remote::pairing_name(link.clone());
             let paired = block_on(r.pair(link)).map(|d| d.name).map_err(|e| crate::text::pair_failed(e, name.as_deref()));
             let _ = tx.send(Msg::From(me, Box::new(Msg::Paired(paired))));
+        });
+    }
+
+    /// Reads smart playlist `id`; [`Msg::SmartOpened`] has it.
+    pub fn smart_open(&self, id: String) {
+        let (client, tx, me) = (self.client.clone(), self.tx.clone(), self.id);
+        nori_host::spawn("nori-smart-read", move || {
+            let _ = tx.send(Msg::From(me, Box::new(Msg::SmartOpened(block_on(client.smart_open(id))))));
+        });
+    }
+
+    /// Saves `form`; [`Msg::SmartSaved`] says how it went.
+    pub fn smart_save(&self, form: nori_core::smart_form::SmartForm) {
+        let (client, tx, me) = (self.client.clone(), self.tx.clone(), self.id);
+        nori_host::spawn("nori-smart-write", move || {
+            let saved = block_on(form.save(&client, tr("Smart playlist")));
+            let _ = tx.send(Msg::From(me, Box::new(Msg::SmartSaved(saved))));
+        });
+    }
+
+    /// Deletes the playlist `form` holds; [`Msg::SmartDeleted`] says how it went.
+    pub fn smart_delete(&self, form: nori_core::smart_form::SmartForm) {
+        let (client, tx, me) = (self.client.clone(), self.tx.clone(), self.id);
+        nori_host::spawn("nori-smart-write", move || {
+            let _ = tx.send(Msg::From(me, Box::new(Msg::SmartDeleted(block_on(form.delete(&client))))));
         });
     }
 

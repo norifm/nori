@@ -12,6 +12,7 @@ mod menu;
 mod runner;
 mod script;
 mod settings_view;
+mod smart;
 mod support;
 mod term;
 mod text;

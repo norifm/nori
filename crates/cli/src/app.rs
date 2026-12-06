@@ -261,6 +261,12 @@ pub enum Cmd {
     /// The user closed the repair notice (`Settings::repair_said`).
     RepairSaid,
     Pair(String),
+    /// Reads smart playlist `id` for the editor.
+    SmartOpen(String),
+    /// Saves the editor's form.
+    SmartSave(Box<nori_core::smart_form::SmartForm>),
+    /// Deletes the editor's playlist.
+    SmartDelete(Box<nori_core::smart_form::SmartForm>),
     /// Forgets the paired device with this id.
     Forget(String),
     LeaveJam,
@@ -378,6 +384,9 @@ impl Cmd {
             Cmd::StopReminding => "stop the sign-in reminder".into(),
             Cmd::RepairSaid => "repair said".into(),
             Cmd::Pair(_) => "pair a device".into(),
+            Cmd::SmartOpen(id) => format!("open smart playlist {id}"),
+            Cmd::SmartSave(_) => "save a smart playlist".into(),
+            Cmd::SmartDelete(_) => "delete a smart playlist".into(),
             Cmd::Forget(_) => "forget a paired device".into(),
             Cmd::LeaveJam => "leave the jam".into(),
             Cmd::JamAlong(on) => format!("room listening along {on}"),
@@ -845,6 +854,22 @@ pub enum Place {
     History,
     /// The shown list shuffled: random albums, or every song.
     Shuffle,
+    /// Opens the editor of a new smart playlist.
+    NewSmart,
+    /// Says smart playlists need a password sign-in; does nothing.
+    PasswordNote,
+}
+
+/// What kind of page `page` is: a playlist read with Navidrome's mark of a smart one is a smart playlist's.
+pub(crate) fn page_kind(page: &Page) -> PageKind {
+    match page {
+        Page::Album { .. } | Page::DownloadedAlbum { .. } => PageKind::Album,
+        Page::Artist { .. } => PageKind::Artist,
+        Page::Playlist { detail, .. } => detail.ready().map_or(PageKind::Playlist, |d| nori_core::menus::playlist_page_kind(d.playlist.clone())),
+        Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist,
+        Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
+        Page::Row { .. } => PageKind::Songs,
+    }
 }
 
 /// A line of a library section: a place, the gap after them, an artist's shelf in Artist order (by the
@@ -1496,6 +1521,8 @@ pub enum Overlay {
     /// `ways` are its provider's, in order; `flow` is the core's; `no_window`, why the sign-in window
     /// would not open.
     Account { kind: nori_core::settings::ServerKind, ways: Vec<nori_core::providers::SignIn>, user: String, pasting: bool, text: String, flow: SignInFlow, no_window: Option<NoWindow> },
+    /// A smart playlist's rules and settings, being edited or read.
+    Smart(Box<crate::smart::Editor>),
 }
 
 /// Why the sign-in window did not open.
@@ -1748,6 +1775,8 @@ pub enum ListRef {
     Picker,
     Menu,
     Help,
+    /// The smart playlist editor's rows, or the list picked from over them.
+    Smart,
 }
 
 impl ListRef {
@@ -1782,6 +1811,8 @@ pub enum Button {
     Star,
     /// One of the page's actions (`menus::page_actions`).
     Page(PageAction),
+    /// Opens a smart playlist's rules to read, where they are another user's.
+    Rules,
     /// The mix shown, kept as a playlist.
     SaveMix,
     /// The artist's biography whole, or four lines again.
@@ -2086,6 +2117,9 @@ impl App {
         }
         if self.rules.account && matches!(view, View::Albums | View::Songs) {
             out.push(Place::Shuffle);
+        }
+        if view == View::Playlists && self.rules.smart_playlists {
+            out.push(if self.rules.edits_rules { Place::NewSmart } else { Place::PasswordNote });
         }
         out
     }
@@ -2557,6 +2591,21 @@ impl App {
                 self.invite();
             }
             Msg::Jam(Err(e)) => self.say(crate::text::jam_failed(&e, true), true),
+            Msg::SmartOpened(Ok(record)) => match nori_core::smart_form::SmartForm::of(&record, self.rules.edits_rules) {
+                Ok(form) => self.smart_show(form),
+                Err(e) => self.say(crate::text::smart_failure(&nori_core::smart_form::SaveError::Rules(e)), true),
+            },
+            Msg::SmartOpened(Err(e)) => self.say(crate::text::net_error(&e), true),
+            Msg::SmartSaved(Ok(_)) => self.smart_done(None),
+            Msg::SmartSaved(Err(e)) => self.smart_failed(crate::text::smart_failure(&e)),
+            Msg::SmartDeleted(Ok(())) => {
+                let name = match &self.overlay {
+                    Some(Overlay::Smart(editor)) => editor.form.name.clone(),
+                    _ => String::new(),
+                };
+                self.smart_done(Some(name));
+            }
+            Msg::SmartDeleted(Err(e)) => self.smart_failed(crate::text::net_error(&e)),
             Msg::Paired(Ok(name)) => {
                 if matches!(self.overlay, Some(Overlay::Pair { .. })) {
                     self.overlay = None;
@@ -3099,6 +3148,8 @@ impl App {
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::Pair { text: t, busy: false, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. }) = &mut self.overlay {
             t.push_str(&text);
+        } else if let Some(Overlay::Smart(editor)) = &mut self.overlay {
+            editor.paste(&text);
         } else if let Some(Overlay::Proxy(d)) = &mut self.overlay {
             d.fields[d.focus].push_str(&text);
         } else if let Some(Overlay::Cert(d)) = &mut self.overlay {
@@ -3820,6 +3871,10 @@ impl App {
         match o {
             Overlay::Proxy(_) => self.proxy_key(k),
             Overlay::Cert(_) => self.cert_key(k),
+            Overlay::Smart(editor) => {
+                let out = editor.key(k);
+                self.smart_out(out);
+            }
             Overlay::Help { scroll } => match k.code {
                 KeyCode::Down | KeyCode::Char('j') => *scroll += 1,
                 KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
@@ -4834,6 +4889,8 @@ impl App {
                 Place::Downloads => self.go(View::Downloads),
                 Place::History => self.go(View::History),
                 Place::Shuffle => self.cmds.push(Cmd::ShuffleLibrary { albums: self.view == View::Albums }),
+                Place::NewSmart => self.smart_show(nori_core::smart_form::SmartForm::new()),
+                Place::PasswordNote => self.dirty = false,
             };
         }
         if a == Action::Open && self.search_browsed() {
@@ -5260,14 +5317,8 @@ impl App {
     /// What the page's head offers, in the core's order (`menus::page_actions`); none for a page of a Home
     /// row, and none but downloads' removal for a downloaded album.
     pub fn page_actions(&self) -> Vec<PageAction> {
-        let Some(page) = self.page() else { return Vec::new() };
-        let kind = match page {
-            Page::Album { .. } | Page::DownloadedAlbum { .. } => PageKind::Album,
-            Page::Artist { .. } => PageKind::Artist,
-            Page::Playlist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist,
-            Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
-            Page::Row { .. } => return Vec::new(),
-        };
+        let Some(page) = self.page().filter(|p| !matches!(p, Page::Row { .. })) else { return Vec::new() };
+        let kind = page_kind(page);
         if matches!(page, Page::Artist { detail: Load::Loading | Load::Idle | Load::Failed(_), .. }) {
             return Vec::new();
         }
@@ -5280,6 +5331,68 @@ impl App {
     pub fn page_missing(&self) -> usize {
         let songs = self.page().and_then(Page::songs).unwrap_or_default();
         songs.iter().filter(|s| self.downloaded.get(&nori_core::Keyed::key(*s)) != Some(&SongDownload::Done)).count()
+    }
+
+    /// Whether the page shows a smart playlist whose rules the account may only read.
+    pub(crate) fn smart_read_only(&self) -> bool {
+        self.page().is_some_and(|p| page_kind(p) == (PageKind::Smart { editable: false }))
+    }
+
+    /// Opens the editor of the smart playlist the page shows, to change or only read.
+    pub(crate) fn smart_open(&mut self) {
+        if let Some(Page::Playlist { id, .. }) = self.page() {
+            self.cmds.push(Cmd::SmartOpen(id.clone()));
+        }
+    }
+
+    fn smart_show(&mut self, form: nori_core::smart_form::SmartForm) {
+        let playlists = self.library.playlists.ready().map(|v| v.iter().map(|p| (p.id.clone(), p.name.clone())).collect()).unwrap_or_default();
+        self.overlay = Some(Overlay::Smart(Box::new(crate::smart::Editor::new(form, playlists))));
+    }
+
+    /// What the editor asked for.
+    fn smart_out(&mut self, out: crate::smart::Out) {
+        use crate::smart::Out;
+        let Some(Overlay::Smart(editor)) = &self.overlay else { return };
+        match out {
+            Out::Stay => {}
+            Out::Close => self.overlay = None,
+            Out::Save => self.cmds.push(Cmd::SmartSave(Box::new(editor.form.clone()))),
+            Out::Delete => self.cmds.push(Cmd::SmartDelete(Box::new(editor.form.clone()))),
+        }
+    }
+
+    /// The editor's save did not happen: it stays open and says why.
+    fn smart_failed(&mut self, said: String) {
+        match &mut self.overlay {
+            Some(Overlay::Smart(editor)) => {
+                editor.error = Some(said);
+                editor.busy = false;
+            }
+            _ => self.say(said, true),
+        }
+    }
+
+    /// The editor's playlist was saved, or deleted (`Some` its name): the lists that show it are read again,
+    /// and a deleted one's page is left.
+    fn smart_done(&mut self, deleted: Option<String>) {
+        let Some(Overlay::Smart(editor)) = self.overlay.take() else { return };
+        let id = editor.form.id().map(str::to_string);
+        self.handle(Msg::Reload(Req::Playlists));
+        match (self.page(), id) {
+            (Some(Page::Playlist { id: shown, at, .. }), Some(id)) if *shown == id => {
+                if deleted.is_some() {
+                    self.back();
+                } else {
+                    let req = Req::Playlist(id, at.clone());
+                    self.handle(Msg::Reload(req));
+                }
+            }
+            _ => {}
+        }
+        if let Some(name) = deleted {
+            self.say(crate::text::smart_deleted(&name), false);
+        }
     }
 
     /// Does one of the page's actions.
@@ -5313,8 +5426,7 @@ impl App {
                     self.cmds.push(Cmd::RedrawMix(id.clone()));
                 }
             }
-            // The terminal has no smart playlists to edit.
-            PageAction::Edit => self.dirty = false,
+            PageAction::Edit => self.smart_open(),
         }
     }
 
@@ -5836,6 +5948,11 @@ impl App {
                     sel.by(d, lines.len());
                 }
             }
+            ListRef::Smart => {
+                if let Some(Overlay::Smart(editor)) = &mut self.overlay {
+                    editor.scroll(d);
+                }
+            }
             ListRef::Profiles | ListRef::Providers | ListRef::Setup => {}
             _ => {
                 self.focus = l.focus();
@@ -5873,7 +5990,7 @@ impl App {
             }
             Hit::Button(b) => self.button(b),
             Hit::List(l) => {
-                if !matches!(l, ListRef::Help | ListRef::Picker | ListRef::Menu | ListRef::Profiles | ListRef::Providers) && !self.full {
+                if !matches!(l, ListRef::Help | ListRef::Picker | ListRef::Smart | ListRef::Menu | ListRef::Profiles | ListRef::Providers) && !self.full {
                     self.focus = l.focus();
                 } else {
                     self.dirty = false;
@@ -5948,6 +6065,7 @@ impl App {
             Button::ShuffleAll => self.play_all(true),
             Button::Star => self.star_page(),
             Button::Page(a) => self.page_act(a),
+            Button::Rules => self.smart_open(),
             Button::SaveMix => self.save_mix(),
             Button::Stats => self.do_action(Action::Stats),
             Button::ClearHistory => self.do_action(Action::ClearHistory),
@@ -5990,6 +6108,13 @@ impl App {
 
     fn click_row(&mut self, l: ListRef, i: usize, again: bool) {
         match l {
+            ListRef::Smart => {
+                if let Some(Overlay::Smart(editor)) = &mut self.overlay {
+                    let out = editor.click(i);
+                    self.smart_out(out);
+                }
+                return;
+            }
             ListRef::Picker => {
                 if let Some(Overlay::Picker { sel, options, target, .. }) = &mut self.overlay {
                     let len = picker_visible_options(options, target).len();

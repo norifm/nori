@@ -1360,6 +1360,9 @@ impl Runner {
                 }
             }
             Cmd::Pair(link) => s.pair(link),
+            Cmd::SmartOpen(id) => s.smart_open(id),
+            Cmd::SmartSave(form) => s.smart_save(*form),
+            Cmd::SmartDelete(form) => s.smart_delete(*form),
             Cmd::Forget(id) => {
                 if let Some(r) = s.remote() {
                     r.forget(id);
