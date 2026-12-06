@@ -83,8 +83,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 nori-sink-protocol = { path = "../sink-protocol" }
 nori-plugins = { path = ".", features = ["testing"] }
 nori-testdir = { path = "../testdir" }
-# tests/lan.rs: the interfaces an IPv6 group is heard on.
-libc = "0.2"
 async-trait = "0.1"
 # Manifests written as the SDK writes them.
 nori-plugin-sdk = { path = "../plugin-sdk" }
