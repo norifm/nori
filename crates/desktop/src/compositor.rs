@@ -440,6 +440,8 @@ pub fn install() -> Result<Compositor, String> {
         let instance = wgpu::Instance::new(instance_descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, ..Default::default() }))
             .map_err(|e| format!("no GPU: {e}"))?;
+        let info = adapter.get_info();
+        nori_core::alog::info(&format!("drawing with {} ({:?}, {:?}, driver {} {})", info.name, info.backend, info.device_type, info.driver, info.driver_info));
         let descriptor = wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| format!("the GPU: {e}"))?;
         Gpu { instance, adapter, device, queue }
