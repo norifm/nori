@@ -12,6 +12,11 @@ on:
       version:
         type: string
         default: ''
+      # A release's Windows executables are signed through SignPath (docs/developers/building.md), once the
+      # repository has its variables; each signing waits for an approver there.
+      sign:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       source:
@@ -95,6 +100,7 @@ jobs:
           key: host-${{ matrix.platform }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Build, test, package and verify clients
+        if: ${{ !(inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '') }}
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
@@ -103,6 +109,34 @@ jobs:
             flags=(--allow-untested-macos)
           fi
           release-tooling/tools/host-release.sh "${flags[@]}" --workspace "$PWD" --platform "$TARGET_PLATFORM" --output build/host-release
+      # Signed: compiled, the executables signed by SignPath, then packaged and verified.
+      - name: Compile the Windows clients to sign
+        if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        run: |
+          mkdir -p build/unsigned
+          release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform windows-x86_64 --compile-into "$PWD/build/unsigned"
+      - id: unsigned
+        if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-windows-x86_64
+          path: build/unsigned/*.exe
+          if-no-files-found: error
+      - if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: nori
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # An approver has until the job's own timeout to approve the release.
+          wait-for-completion-timeout-in-seconds: 2400
+          output-artifact-directory: build/signed
+      - name: Package and verify the signed Windows clients
+        if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform windows-x86_64 --package-only --binaries "$PWD/build/signed" --output build/host-release
       - uses: actions/upload-artifact@v7
         with:
           name: host-${{ matrix.platform }}

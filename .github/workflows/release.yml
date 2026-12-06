@@ -56,9 +56,12 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/host-release.yml
+    # SignPath's token, for signing the Windows executables.
+    secrets: inherit
     with:
       source: ${{ needs.resolve.outputs.sha }}
       macos_on_linux: ${{ inputs.macos_on_linux }}
+      sign: ${{ inputs.publish }}
   # The core for each ABI on its own runner, side by side: each is a whole-program optimized build of its own.
   android-rust:
     needs: resolve

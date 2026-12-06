@@ -445,11 +445,48 @@ you lose the key, every user must remove the app before the next release install
 - macOS: ad-hoc signed packages, not notarized. The desktop app is a DMG and the terminal app an archive.
 - Linux: Debian packages, AppImages and a Flatpak, built in Ubuntu 22.04 Docker images. The other
   architecture is cross-compiled and checked under emulation.
-- Windows (x86-64): a zip per client, unsigned. Only CI's release and nightly runs build it.
+- Windows (x86-64): a zip per client. Only CI's release and nightly runs build it. A published release's
+  executables are signed through SignPath once it is set up (below); nightlies stay unsigned.
 
 On Linux, install Docker's binfmt handlers once:
 `docker run --privileged --rm tonistiigi/binfmt --install arm64,amd64`. A Linux host builds the Mac
 packages in Docker but cannot run them, so it checks only their signatures and the DMG's contents.
+
+### Sign the Windows executables
+
+Windows scans an unsigned download it has not seen before in full before Explorer shows its icon, and
+SmartScreen warns of an unknown publisher. A published release's `nori-desktop.exe` and `nori-cli.exe`
+are signed by SignPath Foundation's free certificate for open-source projects:
+
+1. `release.yml` asks `host-release.yml` to sign (`sign`). The Windows worker compiles with
+   `--compile-into build/unsigned` and uploads both executables as the `unsigned-windows-x86_64`
+   artifact.
+2. `signpath/github-action-submit-signing-request` sends it to SignPath. An approver approves the signing
+   request on signpath.io while the job waits, for up to 40 minutes.
+3. The signed executables come back to `build/signed`, and `--package-only --binaries build/signed`
+   zips and checks them.
+
+Signing runs only while the repository has the `SIGNPATH_ORGANIZATION_ID` variable and the
+`SIGNPATH_API_TOKEN` secret; without them the release ships unsigned, as before. The SignPath project
+is `nori`, its signing policy `release-signing`, and its default artifact configuration:
+
+```xml
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="nori-desktop.exe" product-name="nori">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="nori-cli.exe" product-name="nori">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
+```
+
+`crates/windows-res` gives both executables the version record this checks (product name `nori`, the
+release's version) and the icon. SignPath Foundation's terms ask for two-factor sign-in on GitHub and
+SignPath for everyone on the team, and a "Code signing policy" page on the website that names who
+approves.
 
 ### Build only the desktop and terminal packages
 

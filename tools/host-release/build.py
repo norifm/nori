@@ -101,7 +101,8 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
             "-p", "nori-cli", "-p", "nori-desktop", cwd=workspace, env=environment)
     if compile_into is not None:
         for client in ("nori-cli", "nori-desktop"):
-            shutil.copy2(built / client, Path(compile_into) / client)
+            name = client + (".exe" if system == "windows" else "")
+            shutil.copy2(built / name, Path(compile_into) / name)
         return
     binaries = Path(binaries) if binaries else built
     version = re.search(r'^version = "([^"]+)"', (workspace / "Cargo.toml").read_text(), re.M).group(1)
