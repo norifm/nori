@@ -161,6 +161,8 @@ pub fn fixture(features: &str) -> PathBuf {
                 .args(["build", "-q", "--release", "--target", "wasm32-wasip2", "--features", features, "--manifest-path"])
                 .arg(here.join("Cargo.toml"))
                 .env("CARGO_TARGET_DIR", &build)
+                // The workspace's build-dir would put the fixture's intermediates under fixture/target.
+                .env("CARGO_BUILD_BUILD_DIR", &build)
                 .status()
                 .expect("cargo runs");
             assert!(status.success(), "the fixture builds (rustup target add wasm32-wasip2)");
