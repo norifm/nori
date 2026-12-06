@@ -100,15 +100,15 @@ impl Render {
     /// on. Returns the frames of music.
     pub(crate) fn paint(&self, out: &mut [f32], now_us: u64, ahead_us: u64) -> usize {
         let feed = self.feed.load(Ordering::Acquire);
-        let music = if feed.is_null() {
+        if feed.is_null() {
             out.fill(0.0);
-            0
-        } else {
-            // SAFETY: published while the unit is stopped, and the unit is stopped before it is cleared.
-            unsafe { (*feed).pull(out) }
-        };
+            return 0;
+        }
+        // SAFETY: published while the unit is stopped, and the unit is stopped before it is cleared.
+        let feed = unsafe { &mut *feed };
+        let music = feed.pull(out);
         let heard_us = now_us.saturating_add(ahead_us).saturating_add(self.latency_us.load(Ordering::Relaxed));
-        self.heard.pulled(heard_us, music, self.rate.load(Ordering::Relaxed));
+        self.heard.pulled(heard_us, music, self.rate.load(Ordering::Relaxed), feed.taken());
         music
     }
 

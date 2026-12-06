@@ -378,7 +378,7 @@ impl common::Device for Card {
             let waits = feed.engine_waits();
             self.block.resize(frames * feed.format().channels, 0);
             let got = feed.pull_i16(&mut self.block);
-            self.said.pulled(self.now_us + delay_us, got, rate);
+            self.said.pulled(self.now_us + delay_us, got, rate, feed.taken());
             self.pulls.push((self.now_us + delay_us, got));
             let ch = feed.format().channels;
             if let Some(last) = self.block[..got * ch].iter().rposition(|v| v.abs() >= 100) {

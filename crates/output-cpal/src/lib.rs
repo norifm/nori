@@ -244,7 +244,7 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
                 let music = pull(&mut feed, data);
                 let t = info.timestamp();
                 let delay = t.playback.saturating_duration_since(t.callback).as_micros() as u64;
-                heard.pulled(clock_us() + delay, music, rate);
+                heard.pulled(clock_us() + delay, music, rate, feed.taken());
                 // A flush wakes the engine before its discarded frames are accounted for here.
                 if feed.flushed() {
                     feed.wake_engine();

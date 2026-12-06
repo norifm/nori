@@ -465,6 +465,11 @@ impl Feed {
         move || ring.upgrade().map_or(0, |r| r.taken.load(Ordering::Acquire))
     }
 
+    /// The frames pulled since the ring was made, as [`Feed::pulled`] reads them.
+    pub fn taken(&self) -> u64 {
+        self.ring.taken.load(Ordering::Acquire)
+    }
+
     /// Frames of music waiting in the ring.
     pub fn available(&self) -> usize {
         self.ring.filled() as usize
@@ -485,16 +490,22 @@ impl Feed {
 /// its last callback, plus that callback's frames, plus what the ring gave since. Written by the callback,
 /// read by the engine for [`AudioOutput::latency_us`]. What was pulled is the ring's own count: the engine
 /// reads the place heard as what the ring gave less what the device holds, and a pull wakes it before the
-/// callback has said when that is heard. Times are µs on the output's own clock.
+/// callback has said when that is heard. Times are µs on the output's own clock. The callback never waits
+/// on the engine: it writes the last pull lock-free, and the engine reads it again if a pull lands meanwhile.
 #[derive(Default)]
 pub struct Heard {
-    last: parking_lot::Mutex<Last>,
-    /// The ring's count of frames pulled ([`Feed::pulled`]).
+    /// Odd while the callback writes the fields below.
+    seq: AtomicU64,
+    until_us: AtomicU64,
+    /// The ring's count after the last pull.
+    taken: AtomicU64,
+    rate: AtomicU32,
+    /// The ring's count of frames pulled ([`Feed::pulled`]), read by the engine only.
     ring: parking_lot::Mutex<Option<Box<dyn Fn() -> u64 + Send + Sync>>>,
 }
 
 /// The last callback's music: heard until `until_us`, the ring's count `taken` after it.
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct Last {
     until_us: u64,
     taken: u64,
@@ -507,24 +518,38 @@ impl Heard {
         *self.ring.lock() = Some(Box::new(pulled));
     }
 
-    fn taken(&self) -> u64 {
-        self.ring.lock().as_ref().map_or(0, |r| r())
+    /// A callback took `frames` of music at `rate`, the first of them heard at `heard_us`; the ring's
+    /// count is `taken` after it ([`Feed::taken`]). Called by one callback at a time.
+    pub fn pulled(&self, heard_us: u64, frames: usize, rate: u32, taken: u64) {
+        // Silent pulls may discard a skipped song; those frames never reach the device.
+        let until_us = if frames == 0 { self.until_us.load(Ordering::Relaxed) } else { heard_us + frames as u64 * 1_000_000 / rate.max(1) as u64 };
+        let seq = self.seq.load(Ordering::Relaxed);
+        self.seq.store(seq + 1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.until_us.store(until_us, Ordering::Relaxed);
+        self.taken.store(taken, Ordering::Relaxed);
+        self.rate.store(rate, Ordering::Relaxed);
+        self.seq.store(seq + 2, Ordering::Release);
     }
 
-    /// A callback took `frames` of music at `rate`, the first of them heard at `heard_us`.
-    pub fn pulled(&self, heard_us: u64, frames: usize, rate: u32) {
-        let taken = self.taken();
-        let mut last = self.last.lock();
-        // Silent pulls may discard a skipped song; those frames never reach the device.
-        let until_us = if frames == 0 { last.until_us } else { heard_us + frames as u64 * 1_000_000 / rate.max(1) as u64 };
-        *last = Last { until_us, taken, rate };
+    fn last(&self) -> Last {
+        loop {
+            let seq = self.seq.load(Ordering::Acquire);
+            let last = Last { until_us: self.until_us.load(Ordering::Relaxed), taken: self.taken.load(Ordering::Relaxed), rate: self.rate.load(Ordering::Relaxed) };
+            fence(Ordering::Acquire);
+            if seq.is_multiple_of(2) && self.seq.load(Ordering::Relaxed) == seq {
+                return last;
+            }
+            std::hint::spin_loop();
+        }
     }
 
     /// How long until what was pulled has been heard.
     pub fn left_us(&self, now_us: u64) -> u64 {
         // The callback's word first: a pull after it counts as held.
-        let last = *self.last.lock();
-        let since = self.taken().saturating_sub(last.taken) * 1_000_000 / last.rate.max(1) as u64;
+        let last = self.last();
+        let taken = self.ring.lock().as_ref().map_or(0, |r| r());
+        let since = taken.saturating_sub(last.taken) * 1_000_000 / last.rate.max(1) as u64;
         last.until_us.saturating_sub(now_us) + since
     }
 }
@@ -1404,10 +1429,29 @@ mod tests {
     #[test]
     fn a_pull_counts_till_heard() {
         let (heard, _) = heard_from(0);
-        heard.pulled(1_020_000, 4_410, 44_100);
+        heard.pulled(1_020_000, 4_410, 44_100, 0);
         assert_eq!(heard.left_us(1_000_000), 120_000, "the device's delay and the period it took");
         assert_eq!(heard.left_us(1_070_000), 50_000);
         assert_eq!(heard.left_us(1_130_000), 0, "all heard");
+    }
+
+    #[test]
+    fn render_finishes_while_the_engine_reads() {
+        use std::{sync::mpsc, thread, time::Duration};
+        let (heard, _) = heard_from(0);
+        let reading = heard.ring.lock();
+        let finished = thread::scope(|s| {
+            let (done, rendered) = mpsc::channel();
+            let heard = &heard;
+            s.spawn(move || {
+                heard.pulled(1_020_000, 4_410, 44_100, 4_410);
+                done.send(()).unwrap();
+            });
+            let finished = rendered.recv_timeout(Duration::from_secs(1)).is_ok();
+            drop(reading);
+            finished
+        });
+        assert!(finished);
     }
 
     /// The engine, woken by a pull, reads before the callback says when that pull is heard: the frames
@@ -1415,24 +1459,24 @@ mod tests {
     #[test]
     fn a_pull_not_yet_said_counts_as_held() {
         let (heard, taken) = heard_from(4_410);
-        heard.pulled(1_020_000, 4_410, 44_100);
+        heard.pulled(1_020_000, 4_410, 44_100, 4_410);
         taken.store(8_820, Ordering::Relaxed);
         assert_eq!(heard.left_us(1_100_000), 120_000, "the delay left and the period pulled");
-        heard.pulled(1_120_000, 4_410, 44_100);
+        heard.pulled(1_120_000, 4_410, 44_100, 8_820);
         assert_eq!(heard.left_us(1_100_000), 120_000, "as the callback then says");
     }
 
     #[test]
     fn a_silent_pull_holds_no_discarded_music() {
         let (heard, taken) = heard_from(4_410);
-        heard.pulled(1_020_000, 4_410, 44_100);
+        heard.pulled(1_020_000, 4_410, 44_100, 4_410);
         // A skip discards ten seconds in the ring before new music is ready.
         taken.store(445_410, Ordering::Relaxed);
-        heard.pulled(1_120_000, 0, 44_100);
+        heard.pulled(1_120_000, 0, 44_100, 445_410);
         assert_eq!(heard.left_us(1_100_000), 20_000);
         assert_eq!(heard.left_us(1_130_000), 0);
         taken.store(449_820, Ordering::Relaxed);
-        heard.pulled(1_220_000, 4_410, 44_100);
+        heard.pulled(1_220_000, 4_410, 44_100, 449_820);
         assert_eq!(heard.left_us(1_200_000), 120_000);
     }
 
