@@ -431,7 +431,7 @@ pub fn main(argv: Vec<String>) {
                 Event::MixOut(Some(m)) => println!("  mixes out at {} for {} ms", clock(m.start_ms), m.length_ms),
                 Event::MixOut(None) => {}
                 Event::Placed { index, ms } => println!("  {} at {} (another path)", shown(index), clock(ms)),
-                Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
+                Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus { .. } => {}
             }
         }
     });

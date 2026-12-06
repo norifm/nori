@@ -2689,7 +2689,7 @@ impl App {
             Event::Waiting(true) => self.say(crate::text::waiting_for_server(), true),
             // Why playback stopped is the error before it, kept on screen; bridging shows with the queue.
             // How a jam's host is followed is the core's jam controls' to show.
-            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
+            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus { .. } => {}
         }
     }
 

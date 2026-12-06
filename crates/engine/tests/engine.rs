@@ -2215,7 +2215,7 @@ fn the_audio_focus_holds_the_music_in_order() {
     door.0.lock().0 = true;
     rig.engine.ask_focus_of(Box::new(door.clone()));
     let heard = |r: &Rig| r.heard.lock().len();
-    let holds = |r: &Rig| r.events.lock().iter().filter_map(|e| if let Event::Focus(h) = e { Some(*h) } else { None }).collect::<Vec<_>>();
+    let holds = |r: &Rig| r.events.lock().iter().filter_map(|e| if let Event::Focus { hold, .. } = e { Some(*hold) } else { None }).collect::<Vec<_>>();
     rig.engine.go_to(0, 0);
     rig.engine.play();
     assert!(rig.wait_for(10, |r| heard(r) > RATE as usize * 2));
@@ -2288,6 +2288,35 @@ fn presses_that_play_ask_for_the_focus() {
     }
 }
 
+/// A focus hold said before a later play is that play's past: a client applying it to the play would
+/// show paused over the music; one said for the play itself (refused) stands.
+#[test]
+fn a_play_supersedes_an_older_focus_hold() {
+    use nori_player::focus::{Focus, Hold};
+    let a = music(10.0, 19);
+    let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    let door = FocusDoor::default();
+    door.0.lock().0 = true;
+    rig.engine.ask_focus_of(Box::new(door.clone()));
+    let last_hold = |r: &Rig| r.events.lock().iter().rev().find(|e| matches!(e, Event::Focus { .. })).cloned();
+    rig.engine.go_to(0, 0);
+    rig.engine.play();
+    assert!(rig.wait_for(5, |r| !r.heard.lock().is_empty()));
+    rig.engine.focus(Focus::LostTransient);
+    rig.engine.pause();
+    assert!(rig.wait_for(5, |r| matches!(last_hold(r), Some(Event::Focus { hold: Hold::Lost, .. }))));
+    let lost = last_hold(&rig).unwrap();
+    rig.engine.play();
+    assert!(rig.engine.superseded(&lost), "the pause's hold is over once play is asked for");
+    assert!(rig.wait_for(5, |r| matches!(last_hold(r), Some(Event::Focus { hold: Hold::Free, .. }))));
+
+    rig.engine.focus(Focus::LostTransient);
+    door.0.lock().0 = false;
+    rig.engine.play();
+    assert!(rig.wait_for(5, |r| r.events.lock().iter().filter(|e| matches!(e, Event::Focus { hold: Hold::Held, .. })).count() == 3));
+    assert!(!rig.engine.superseded(&last_hold(&rig).unwrap()), "the refused play's own hold stands");
+}
+
 /// A call outlasting the long pause: the client stops the music it let go, and the call's end must not
 /// read as the focus back to play on (Android's player went on wanting to play, stopped).
 #[test]
@@ -2306,7 +2335,7 @@ fn music_let_go_during_a_call_stays_paused() {
     assert!(rig.wait_for(5, |r| r.events.lock().contains(&Event::LongPause)));
     rig.engine.pause();
     rig.run(500);
-    let holds: Vec<Hold> = rig.events.lock().iter().filter_map(|e| if let Event::Focus(h) = e { Some(*h) } else { None }).collect();
+    let holds: Vec<Hold> = rig.events.lock().iter().filter_map(|e| if let Event::Focus { hold, .. } = e { Some(*hold) } else { None }).collect();
     assert_eq!(holds, [Hold::Held, Hold::Lost], "held by the call, then over for good");
     assert_eq!(door.0.lock().2, 1, "the focus given back");
 }

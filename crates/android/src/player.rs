@@ -1386,12 +1386,12 @@ impl Events {
             Event::Following(f) => log(&format!("following: {f:?}")),
             Event::Waiting(on) => log(if *on { "the network would not bring the song: waits for it" } else { "no longer waits for the network" }),
             Event::LongPause => log("paused a long while: output released"),
-            Event::Focus(hold) => log(&format!("audio focus: {hold:?}")),
+            Event::Focus { hold, .. } => log(&format!("audio focus: {hold:?}")),
             _ => {}
         }
         let jumps = match &e {
             Event::Song { jumps, .. } | Event::Looped { jumps, .. } | Event::Position { jumps, .. } => *jumps,
-            Event::Stopped { plays } | Event::Bridge { plays } => *plays,
+            Event::Stopped { plays } | Event::Bridge { plays } | Event::Focus { plays, .. } => *plays,
             _ => 0,
         };
         let seq = match &e {
@@ -1421,8 +1421,7 @@ impl Events {
             // -1: not following; else bit 0 the music plays there, bit 1 held here.
             Event::Following(f) => (EVENT_FOLLOWING, f.map_or(-1, |f| f.playing as i32 | (f.held as i32) << 1), String::new()),
             Event::LongPause => (EVENT_LONG_PAUSE, -1, String::new()),
-            // 0 nothing holds it (or a duck, which the system does itself), 1 held by a call, 2 paused for good.
-            Event::Focus(hold) => (EVENT_FOCUS, match hold { Hold::Free | Hold::Ducked => 0, Hold::Held => 1, Hold::Lost => 2 }, String::new()),
+            Event::Focus { hold, .. } => (EVENT_FOCUS, hold_code(hold), String::new()),
         };
         let first = {
             let mut q = self.queue.lock();
@@ -1447,6 +1446,24 @@ impl Events {
         if let Some((java, mut env)) = env() {
             call_void(&mut env, self.bridge.obj(), java.cpu, &[JValue::Bool(awake as jboolean).as_jni()]);
         }
+    }
+}
+
+/// A focus hold as Kotlin's `Want.held` reads it: 0 nothing holds it (or a duck, which the system does
+/// itself), 1 held by a call, 2 paused for good.
+fn hold_code(hold: Hold) -> i32 {
+    match hold {
+        Hold::Free | Hold::Ducked => 0,
+        Hold::Held => 1,
+        Hold::Lost => 2,
+    }
+}
+
+fn hold_of(code: i32) -> Hold {
+    match code {
+        1 => Hold::Held,
+        2 => Hold::Lost,
+        _ => Hold::Free,
     }
 }
 
@@ -1909,12 +1926,13 @@ extern "system" fn event(h: jlong) -> jlong {
     nori_core::door::door_or(-1, || {
         let Some(p) = player(h) else { return -1 };
         let mut q = p.events.queue.lock();
-        // Drop stops from before a play Kotlin has since asked for (`Engine::superseded`): Kotlin would show
-        // paused over music playing.
-        while let Some(&(kind, _, _, _, plays)) = q.front() {
+        // Drop stops and focus holds from before a play Kotlin has since asked for (`Engine::superseded`):
+        // Kotlin would show paused over music playing.
+        while let Some(&(kind, code, _, _, plays)) = q.front() {
             let stop = match kind {
                 EVENT_STOPPED => Event::Stopped { plays },
                 EVENT_BRIDGE => Event::Bridge { plays },
+                EVENT_FOCUS => Event::Focus { hold: hold_of(code), plays },
                 _ => break,
             };
             if !p.engine.superseded(&stop) {

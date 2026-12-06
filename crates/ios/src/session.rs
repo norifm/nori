@@ -162,7 +162,7 @@ fn deliver_one(said: Said) {
         Said::JamEnded { host } => return crate::jam::left(Some(host.clone())),
         // The state events say what these do to the music; the app draws nothing of them. The Downloads
         // page follows the work while it shows, and the iPod draws no account pictures, nor update notes yet.
-        Said::Engine(Event::LongPause | Event::Focus(_)) | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden => return,
+        Said::Engine(Event::LongPause | Event::Focus { .. }) | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden => return,
         _ => {}
     }
     emit_packed(pack(said));
@@ -365,7 +365,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
         // Listening along paused or played here, or the host did: the jam's controls are read again.
         Event::Following(_) => p.kind = REPORT_REMOTE,
         Event::MixOut(_) => p.kind = REPORT_MIX_OUT,
-        Event::LongPause | Event::Focus(_) => {}
+        Event::LongPause | Event::Focus { .. } => {}
     }
 }
 

@@ -36,7 +36,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.say_hold();
         } else {
             self.focus.said = self.focus.state.hold;
-            (self.events)(Event::Focus(self.focus.said));
+            (self.events)(Event::Focus { hold: self.focus.said, plays: self.plays });
         }
         granted
     }
@@ -88,7 +88,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let hold = self.focus.state.hold;
         if hold != self.focus.said {
             self.focus.said = hold;
-            (self.events)(Event::Focus(hold));
+            (self.events)(Event::Focus { hold, plays: self.plays });
         }
     }
 }
