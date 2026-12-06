@@ -181,6 +181,14 @@ fn fs_pill(v: V) -> @location(0) vec4<f32> {
     return vec4<f32>((c + dither(p)) * cover, cover);
 }
 
+// A pill where no blur is affordable (drawn on the CPU): the page's paper (`face.rgb`) inside the rounded rect.
+@fragment
+fn fs_plate(v: V) -> @location(0) vec4<f32> {
+    let p = u.rect.xy + v.uv * u.rect.zw;
+    let cover = clamp(0.5 - field(p), 0.0, 1.0);
+    return vec4<f32>(u.face.rgb * cover, cover);
+}
+
 // The page's colour over what runs out under a pill (Android's `edgeFade`): along the strip, 0 at its far
 // end to 1 at the window's edge. Clear far off, still mostly clear where the pill begins (`light.x`), and
 // thinning out to a trace left at the edge, so the pill's glass has something to show. `light.y` is 1 when

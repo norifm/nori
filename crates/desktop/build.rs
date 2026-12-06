@@ -1,5 +1,5 @@
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("linux" | "windows")) {
         glass_shaders();
     }
     let about = nori_windows_res::About { binary: "nori-desktop", description: "nori", version: env!("CARGO_PKG_VERSION") };

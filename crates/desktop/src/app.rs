@@ -452,7 +452,7 @@ fn pick_image(art: &RefCell<Art>, app: &AppHandle, covers: ModelRc<SharedString>
     image
 }
 
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 pub(crate) fn mosaic(images: &[Image]) -> Option<Image> {
     use skia_safe::{AlphaType, ColorType, Data, FilterMode, ImageInfo, Paint, Rect, SamplingOptions};
     let side = SMALL_PX;
@@ -1277,7 +1277,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             }
             a.follow();
         }));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             let weak = ui.as_weak();
             a.compositor.on_mosaics_ready(move || {

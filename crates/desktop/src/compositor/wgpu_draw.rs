@@ -1,0 +1,1001 @@
+//! macOS and Windows: presentation and glass through wgpu, with Skia drawing each layer into a texture.
+
+use super::*;
+use slint::platform::skia_renderer::SkiaWGPU30Renderer;
+use slint::wgpu_30::wgpu;
+
+/// Format of every layer and the surface; Skia renders it on Metal and Vulkan.
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+/// A layer's renderer and the texture it keeps its pixels in between frames.
+pub(super) struct LayerGpu {
+    renderer: SkiaWGPU30Renderer,
+    texture: RefCell<Option<(wgpu::Texture, wgpu::TextureView)>>,
+}
+
+impl LayerGpu {
+    pub(super) fn renderer(&self) -> &dyn slint::platform::Renderer {
+        &self.renderer
+    }
+}
+
+/// This backend's part of `layer`: every layer draws through the backend chosen at start.
+fn own(layer: &Layer) -> &LayerGpu {
+    #[cfg(target_os = "windows")]
+    let super::either::LayerGpu::Wgpu(own) = &layer.gpu else { unreachable!("a layer of the other backend") };
+    #[cfg(not(target_os = "windows"))]
+    let own = &layer.gpu;
+    own
+}
+
+pub(super) struct Gpu {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+impl Gpu {
+    /// The GPU to draw with: the lowest-power one there is.
+    pub(super) fn new() -> Result<Gpu, String> {
+        let mut instance_descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        // Every draw uses a fixed vertex range; indirect-command pipelines are unused.
+        instance_descriptor.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+        let instance = wgpu::Instance::new(instance_descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, ..Default::default() }))
+            .map_err(|e| format!("no GPU: {e}"))?;
+        let info = adapter.get_info();
+        nori_core::alog::info(&format!("drawing with {} ({:?}, {:?}, driver {} {})", info.name, info.backend, info.device_type, info.driver, info.driver_info));
+        let descriptor = wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| format!("the GPU: {e}"))?;
+        Ok(Gpu { instance, adapter, device, queue })
+    }
+
+    /// Drawn on the CPU: no GPU it can use (WARP on Windows).
+    pub(super) fn software(&self) -> bool {
+        self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    }
+
+    /// A layer that keeps its texture between frames, so a change repaints only what it touched.
+    pub(super) fn layer(&self) -> Result<LayerGpu, PlatformError> {
+        let renderer = SkiaWGPU30Renderer::retained(self.instance.clone(), self.adapter.clone(), self.device.clone(), self.queue.clone())?;
+        renderer.set_resource_cache_limit(16 * 1024 * 1024);
+        Ok(LayerGpu { renderer, texture: RefCell::new(None) })
+    }
+
+    /// Uploads decoded pixels once; Slint keeps the texture instead of CPU raster copies.
+    pub(super) fn picture(&self, pixels: &[u8], width: u32, height: u32) -> slint::Image {
+        let texture = self.image_texture(width, height);
+        self.queue.write_texture(
+            texture.as_image_copy(), pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+            texture.size(),
+        );
+        slint::Image::try_from(texture).expect("RGBA texture with render and sampling usages")
+    }
+
+    fn image_texture(&self, width: u32, height: u32) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cover"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    /// Card covers are decoded to equal squares; copy their pixels into one seamless image.
+    pub(super) fn mosaic(&self, images: &[slint::Image]) -> Option<slint::Image> {
+        if images.len() != 4 { return None; }
+        let textures: Vec<_> = images.iter().map(slint::Image::to_wgpu_30_texture).collect::<Option<_>>()?;
+        let size = textures[0].size();
+        if size.width != size.height || textures.iter().any(|t| t.size() != size) { return None; }
+        let target = self.image_texture(size.width * 2, size.height * 2);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pick covers") });
+        for (i, texture) in textures.iter().enumerate() {
+            let mut destination = target.as_image_copy();
+            destination.origin = wgpu::Origin3d { x: (i as u32 % 2) * size.width, y: (i as u32 / 2) * size.height, z: 0 };
+            encoder.copy_texture_to_texture(texture.as_image_copy(), destination, size);
+        }
+        self.queue.submit([encoder.finish()]);
+        Some(slint::Image::try_from(target).expect("RGBA texture with render and sampling usages"))
+    }
+
+}
+
+/// Format of the blur pyramid: half floats, so a long smooth blur does not band.
+const PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// The page blurred at every halving: the texture, a view of each mip to draw into, and one of them all
+/// to read.
+struct Pyramid {
+    texture: wgpu::Texture,
+    mips: Vec<wgpu::TextureView>,
+    all: wgpu::TextureView,
+}
+
+pub(super) struct Draw {
+    gpu: Rc<Gpu>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    glass: Glass,
+    /// Surface must be reconfigured before the next frame.
+    stale: bool,
+    /// Each frame given to the GPU, for the thread that waits for it ([`gpu_waiter`]).
+    drawn: std::sync::mpsc::Sender<wgpu::SubmissionIndex>,
+    /// Drawn on the CPU (no GPU it can use): the pills are paper, as no blur is affordable there.
+    software: bool,
+}
+
+/// glass.wgsl's pipelines, their bind groups, and the page's blur pyramid.
+struct Glass {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    copy: wgpu::RenderPipeline,
+    over: wgpu::RenderPipeline,
+    down: wgpu::RenderPipeline,
+    pill: wgpu::RenderPipeline,
+    plate: wgpu::RenderPipeline,
+    fade: wgpu::RenderPipeline,
+    focus: wgpu::RenderPipeline,
+    bind: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    groups: RefCell<Vec<Group>>,
+    next_group: Cell<usize>,
+    pyramid: Option<Pyramid>,
+    /// The pyramid holds the page as last rendered, with these shapes left out.
+    blurred: Option<Vec<Raised>>,
+}
+
+struct Group {
+    buffer: wgpu::Buffer,
+    /// What the buffer holds, so an unchanged frame writes nothing.
+    uniforms: Uniforms,
+    a: wgpu::TextureView,
+    b: wgpu::TextureView,
+    binding: wgpu::BindGroup,
+}
+
+impl Draw {
+    pub(super) fn size(&self) -> PhysicalSize { PhysicalSize::new(self.config.width, self.config.height) }
+
+    pub(super) fn new(gpu: &Rc<Gpu>, window: Arc<WinitWindow>, proxy: &EventLoopProxy<Wake>) -> Result<Draw, String> {
+        let d = &gpu.device;
+        let size = window.inner_size();
+        #[cfg(target_os = "linux")]
+        let composited_x11 = {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let native = window.window_handle().is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
+            native && (|| {
+                use x11rb::protocol::xproto::ConnectionExt;
+                let (connection, screen) = x11rb::connect(None).ok()?;
+                let selection = connection.intern_atom(true, format!("_NET_WM_CM_S{screen}").as_bytes()).ok()?.reply().ok()?.atom;
+                let owner = connection.get_selection_owner(selection).ok()?.reply().ok()?.owner;
+                Some(owner != 0)
+            })().unwrap_or(false)
+        };
+        let surface = gpu.instance.create_surface(window).map_err(|e| e.to_string())?;
+        let mut config = surface.get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1)).ok_or("the surface has no configuration")?;
+        config.format = FORMAT;
+        config.alpha_mode = wgpu::CompositeAlphaMode::Auto;
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        #[cfg(target_os = "linux")]
+        if composited_x11 && surface.get_capabilities(&gpu.adapter).present_modes.contains(&wgpu::PresentMode::Immediate) {
+            // The X11 compositor synchronizes display; pace drawing without blocking input on vblank.
+            config.present_mode = wgpu::PresentMode::Immediate;
+        }
+        surface.configure(d, &config);
+        let drawn = gpu_waiter(d.clone(), proxy.clone())?;
+        Ok(Draw { gpu: gpu.clone(), surface, config, glass: Glass::new(d, &gpu.queue), stale: false, drawn, software: gpu.software() })
+    }
+
+    pub(super) fn resize(&mut self, w: u32, h: u32) {
+        self.config.width = w.max(1);
+        self.config.height = h.max(1);
+        self.glass.pyramid = None;
+        self.glass.groups.borrow_mut().clear();
+        self.stale = true;
+    }
+
+    /// Renders dirty layers, then composites the page, the fades, and the pills on top.
+    pub(super) fn frame(&mut self, s: &Shared, mut win: LogicalSize) -> Result<(), String> {
+        self.glass.next_group.set(0);
+        let gpu = self.gpu.clone();
+        let d = &gpu.device;
+        let scale = s.window.borrow().as_ref().map_or(1.0, |w| w.scale_factor() as f32);
+        if std::mem::take(&mut self.stale) {
+            self.surface.configure(d, &self.config);
+        }
+        // Acquire before Skia submits this frame so the fence wait only covers earlier work.
+        let mut acquired = self.surface.get_current_texture();
+        if matches!(acquired, wgpu::CurrentSurfaceTexture::Outdated) {
+            // X11 can resize again while configuration waits for outstanding presentation.
+            let size = s.window.borrow().as_ref().unwrap().inner_size();
+            s.size.set(PhysicalSize::new(size.width, size.height));
+            self.resize(size.width, size.height);
+            layout_layers(s);
+            win = LogicalSize::new(size.width as f32 / scale, size.height as f32 / scale);
+            self.surface.configure(d, &self.config);
+            self.stale = false;
+            acquired = self.surface.get_current_texture();
+        }
+        let frame = match acquired {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            // Also when the window was hidden before it was ever shown, so winit sends no Occluded.
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                set_occluded(s, true);
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.stale = true;
+                redraw(s);
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                redraw(s);
+                return Ok(());
+            }
+            _ => {
+                self.surface.configure(d, &self.config);
+                return Ok(());
+            }
+        };
+        for (layer, role) in s.layers.borrow().iter() {
+            let Some(role) = role.get().filter(|r| s.shown(*r)) else { continue };
+            let size = layer.size.get();
+            let own = own(layer);
+            let fresh = own.texture.borrow().as_ref().is_none_or(|(t, _)| t.width() != size.width || t.height() != size.height);
+            if fresh {
+                let t = texture(d, size.width, size.height, "layer");
+                let v = t.create_view(&Default::default());
+                *own.texture.borrow_mut() = Some((t, v));
+            }
+            if fresh || layer.dirty.get() {
+                layer.dirty.set(false);
+                if role == Role::Page {
+                    self.glass.blurred = None;
+                }
+                if let Some((t, _)) = own.texture.borrow().as_ref() {
+                    prepare_layer(&gpu, t, fresh);
+                    if let Err(e) = own.renderer.render_to_texture_kept(t, !fresh) {
+                        nori_core::alog::info(&format!("a layer was not drawn: {e}"));
+                    }
+                }
+            }
+        }
+        let target = frame.texture.create_view(&Default::default());
+        let layers = s.layers.borrow();
+        let find = |r: Role| layers.iter().find(|(_, x)| x.get() == Some(r)).and_then(|(l, _)| own(l).texture.borrow().as_ref().map(|(_, v)| v.clone()));
+        let Some(page) = find(Role::Page) else { return Ok(()) };
+        let (w, h) = (self.config.width as f32, self.config.height as f32);
+        let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        let focus = s.focus().filter(|_| !self.software);
+        let glass_needed = !self.software && (s.top_shown.get() || s.player_shown.get() || focus.is_some());
+        if glass_needed {
+            self.glass.blur_page(&mut enc, &page, self.size(), focus.as_ref().map_or(&[], |f| &f.raised), scale);
+        }
+        let g = &self.glass;
+        let pyramid = g.pyramid.as_ref().map(|p| p.all.clone());
+        // One pass for the whole composite: every draw reads the layers and the pyramid, never the target.
+        let mut draws = vec![g.copy_draw(&page, pyramid.as_ref().unwrap_or(&page), [w, h])];
+        if let (Some(f), Some(py)) = (&focus, &pyramid) {
+            draws.push(g.focus_draw(f, &page, py, [w, h], scale));
+        }
+        let [red, green, blue] = s.page_colour.get();
+        for role in [Role::Top, Role::Player] {
+            let (Some(view), true) = (find(role), s.shown(role)) else { continue };
+            let py = pyramid.as_ref().unwrap_or(&page);
+            let f = fade_of(role, win);
+            let u = uniforms(f.strip.scaled(scale), [w, h, w, h], [0.0; 4], [red, green, blue, 0.0], [f.at, f.top as u8 as f32, 0.0, 0.0], [0.0; 4]);
+            draws.push((&g.fade, g.group(&u, &page, py)));
+            let (rect, radius) = (pill_rect(role, win).scaled(scale), pill_radius(role) * scale);
+            if self.software {
+                draws.push(g.plate_draw(rect, radius, [red, green, blue], &page, [w, h]));
+            } else {
+                let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, blur_level(scale)], [0.0; 4], [0.0; 4]);
+                draws.push((&g.pill, g.group(&u, &page, py)));
+            }
+            let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            draws.push((&g.over, g.group(&u, &view, &view)));
+        }
+        pass(&mut enc, &target, &draws, true);
+        drop((draws, layers));
+        let index = gpu.queue.submit([enc.finish()]);
+        gpu.queue.present(frame);
+        s.frames.borrow_mut().in_flight = self.drawn.send(index).is_ok();
+        self.glass.groups.borrow_mut().truncate(self.glass.next_group.get());
+        Ok(())
+    }
+}
+
+impl Glass {
+    fn new(d: &wgpu::Device, q: &wgpu::Queue) -> Glass {
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("glass"), source: wgpu::ShaderSource::Wgsl(include_str!("../glass.wgsl").into()) });
+        let tex = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let bind = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glass"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                tex(1),
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                tex(3),
+            ],
+        });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("glass"), bind_group_layouts: &[Some(&bind)], immediate_size: 0 });
+        let premultiplied = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+        };
+        let pipeline = |entry: &str, blend: Option<wgpu::BlendState>, format: wgpu::TextureFormat| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("glass"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Glass {
+            device: d.clone(),
+            queue: q.clone(),
+            copy: pipeline("fs_copy", None, FORMAT),
+            over: pipeline("fs_copy", Some(premultiplied), FORMAT),
+            down: pipeline("fs_down", None, PYRAMID_FORMAT),
+            pill: pipeline("fs_pill", Some(premultiplied), FORMAT),
+            plate: pipeline("fs_plate", Some(premultiplied), FORMAT),
+            fade: pipeline("fs_fade", Some(premultiplied), FORMAT),
+            focus: pipeline("fs_focus", None, FORMAT),
+            bind,
+            sampler,
+            groups: RefCell::new(Vec::new()),
+            next_group: Cell::new(0),
+            pyramid: None,
+            blurred: None,
+        }
+    }
+
+    /// Draws the page's blur pyramid, each level a 13-tap downsample of the one above it, the first leaving
+    /// out what is `raised` over the page, unless it already holds the page as last rendered with those left out.
+    fn blur_page(&mut self, enc: &mut wgpu::CommandEncoder, page: &wgpu::TextureView, size: PhysicalSize, raised: &[Raised], scale: f32) {
+        let (w, h) = ((size.width / 2).max(1), (size.height / 2).max(1));
+        let sized = self.pyramid.as_ref().is_some_and(|p| p.texture.width() == w && p.texture.height() == h);
+        if sized && self.blurred.as_deref() == Some(raised) {
+            return;
+        }
+        if !sized {
+            self.pyramid = Some(pyramid(&self.device, w, h));
+        }
+        self.blurred = Some(raised.to_vec());
+        let Some(p) = &self.pyramid else { return };
+        for (k, target) in p.mips.iter().enumerate() {
+            let from = if k == 0 { page } else { &p.mips[k - 1] };
+            let (tw, th) = ((w >> k).max(1) as f32, (h >> k).max(1) as f32);
+            let u = uniforms([0.0, 0.0, tw, th], [tw, th, tw, th], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            let u = if k == 0 { with_raised(u, raised, scale) } else { u };
+            let g = self.group(&u, from, from);
+            pass(enc, target, &[(&self.down, g)], false);
+        }
+    }
+
+    /// The page as it is, over a `view` sized target.
+    fn copy_draw(&self, page: &wgpu::TextureView, pyramid: &wgpu::TextureView, [w, h]: [f32; 2]) -> (&wgpu::RenderPipeline, wgpu::BindGroup) {
+        let u = uniforms([0.0, 0.0, w, h], [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+        (&self.copy, self.group(&u, page, pyramid))
+    }
+
+    /// A pill's paper where no blur is drawn: `paper` inside the rounded `rect`, on a `view` sized target.
+    fn plate_draw(&self, rect: [f32; 4], radius: f32, [r, g, b]: [f32; 3], page: &wgpu::TextureView, [w, h]: [f32; 2]) -> (&wgpu::RenderPipeline, wgpu::BindGroup) {
+        let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [r, g, b, 0.0], [0.0; 4], [0.0; 4]);
+        (&self.plate, self.group(&u, page, page))
+    }
+
+    /// The lyrics' focus over the page, on a `view` sized target.
+    fn focus_draw(&self, f: &Focus, page: &wgpu::TextureView, pyramid: &wgpu::TextureView, [w, h]: [f32; 2], scale: f32) -> (&wgpu::RenderPipeline, wgpu::BindGroup) {
+        let r = [f.region[0] * scale, f.region[1] * scale, f.region[2] * scale, f.region[3] * scale];
+        let u = uniforms(r, [w, h, w, h], [0.0; 4], [0.0; 4], [f.band_top * scale, f.band_h * scale, f.pitch * scale, scale], [0.0; 4]);
+        (&self.focus, self.group(&with_raised(u, &f.raised, scale), page, pyramid))
+    }
+
+    fn group(&self, u: &Uniforms, a: &wgpu::TextureView, b: &wgpu::TextureView) -> wgpu::BindGroup {
+        let slot = self.next_group.get();
+        self.next_group.set(slot + 1);
+        let mut groups = self.groups.borrow_mut();
+        if let Some(group) = groups.get_mut(slot) {
+            if &group.a == a && &group.b == b {
+                if &group.uniforms != u {
+                    self.queue.write_buffer(&group.buffer, 0, u);
+                    group.uniforms = *u;
+                }
+                return group.binding.clone();
+            }
+        }
+        let buf = groups.get(slot).map(|group| group.buffer.clone()).unwrap_or_else(|| self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("glass"), size: u.len() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        }));
+        self.queue.write_buffer(&buf, 0, u);
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass"),
+            layout: &self.bind,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(a) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(b) },
+            ],
+        });
+        let entry = Group { buffer: buf, uniforms: *u, a: a.clone(), b: b.clone(), binding: group.clone() };
+        if slot == groups.len() {
+            groups.push(entry);
+        } else {
+            groups[slot] = entry;
+        }
+        group
+    }
+}
+
+/// Skia writes outside wgpu's tracker; initialize first and restore its expected attachment state.
+fn prepare_layer(gpu: &Gpu, texture: &wgpu::Texture, fresh: bool) {
+    // Metal tracks no texture states: a kept texture needs nothing before Skia draws into it.
+    if !fresh && cfg!(target_os = "macos") {
+        return;
+    }
+    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Slint layer attachment") });
+    if fresh {
+        let view = texture.create_view(&Default::default());
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Slint layer init"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view, depth_slice: None, resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+        });
+    } else {
+        encoder.transition_resources(std::iter::empty(), [wgpu::TextureTransition { texture, selector: None, state: wgpu::TextureUses::COLOR_TARGET }].into_iter());
+    }
+    gpu.queue.submit([encoder.finish()]);
+}
+
+/// A pyramid `w` x `h` at its largest, halving [`PYRAMID_LEVELS`] times or until a side is one pixel.
+fn pyramid(d: &wgpu::Device, w: u32, h: u32) -> Pyramid {
+    let levels = PYRAMID_LEVELS.min(32 - w.max(h).leading_zeros());
+    let texture = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("pyramid"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: PYRAMID_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let mips = (0..levels).map(|k| texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: k, mip_level_count: Some(1), ..Default::default() })).collect();
+    let all = texture.create_view(&Default::default());
+    Pyramid { texture, mips, all }
+}
+
+fn texture(d: &wgpu::Device, w: u32, h: u32, label: &str) -> wgpu::Texture {
+    d.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+/// Waits off the main thread for each frame given to the GPU, then wakes the loop ([`Wake::Drawn`]).
+fn gpu_waiter(device: wgpu::Device, proxy: EventLoopProxy<Wake>) -> Result<std::sync::mpsc::Sender<wgpu::SubmissionIndex>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<wgpu::SubmissionIndex>();
+    std::thread::Builder::new()
+        .name("nori-gpu-wait".into())
+        .spawn(move || {
+            for index in rx {
+                if let Err(e) = device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }) {
+                    nori_core::alog::info(&format!("waiting for the GPU: {e}"));
+                }
+                if proxy.send_event(Wake::Drawn).is_err() {
+                    return;
+                }
+            }
+        })
+        .map_err(|e| format!("the GPU's waiting thread: {e}"))?;
+    Ok(tx)
+}
+
+/// Draws each pipeline over the target with its bind group, in order, in one render pass.
+fn pass(enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, draws: &[(&wgpu::RenderPipeline, wgpu::BindGroup)], clear: bool) {
+    let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    for (pipeline, group) in draws {
+        p.set_pipeline(pipeline);
+        p.set_bind_group(0, group, &[]);
+        p.draw(0..4, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    slint::slint! {
+        export component CoverWindow inherits Window {
+            width: 256px; height: 256px;
+            in-out property <int> revision;
+            pure callback cover(int, int) -> image;
+            for tile in 16: Rectangle {
+                x: mod(tile, 4) * 64px; y: floor(tile / 4) * 64px;
+                width: 64px; height: 64px;
+                border-radius: 6px; clip: true;
+                Image {
+                    width: 64px; height: 64px;
+                    source: root.cover(tile, root.revision);
+                }
+                Text { x: 0px; y: 48px; height: 16px; text: "Cover"; color: white; }
+            }
+        }
+    }
+
+    /// A sub-pixel step of the seek bar draws the player once, not again on the next animation tick.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_seek_step_draws_the_player_once() {
+        struct TestPlatform { gpu: Rc<Gpu>, layer: Rc<RefCell<Option<Rc<Layer>>>>, clock: Rc<Cell<Duration>> }
+        impl slint::platform::Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                let gpu = &self.gpu;
+                let renderer = SkiaWGPU30Renderer::new(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone())?;
+                let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
+                    window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
+                    size: Cell::new(PhysicalSize::new(1000, 64)), dirty: Cell::new(true),
+                    shared: Weak::new(),
+                });
+                *self.layer.borrow_mut() = Some(layer.clone());
+                Ok(layer)
+            }
+            fn duration_since_start(&self) -> Duration {
+                self.clock.get()
+            }
+        }
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue });
+        let (layer, clock) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(Duration::ZERO)));
+        slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layer: layer.clone(), clock: clock.clone() })).unwrap();
+        use slint::ComponentHandle;
+        let bar = crate::PlayerBar::new().unwrap();
+        bar.window().dispatch_event(WindowEvent::Resized { size: LogicalSize::new(1000.0, 64.0) });
+        bar.set_room(1000.0);
+        bar.set_has_song(true);
+        bar.set_duration_ms(200_000);
+        bar.set_position_ms(50_000);
+        bar.show().unwrap();
+        let layer = layer.borrow().clone().unwrap();
+        let target = texture(&gpu.device, 1000, 64, "player");
+        let tick = |ms: u64| {
+            clock.set(clock.get() + Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            let drawn = layer.dirty.replace(false);
+            if drawn {
+                prepare_layer(&gpu, &target, false);
+                layer.gpu.renderer.render_to_texture(&target).unwrap();
+            }
+            drawn
+        };
+        tick(1000);
+        tick(1000);
+        bar.set_position_ms(50_066);
+        assert!(tick(16), "the step draws");
+        assert!(!tick(16), "the frame after it has nothing new");
+    }
+
+    /// A seek step repaints the bar and its time, not the whole player, and leaves the pixels a whole
+    /// repaint would.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_seek_step_repaints_only_what_moved() {
+        struct TestPlatform { gpu: Rc<Gpu>, layers: Rc<RefCell<Vec<Rc<Layer>>>> }
+        impl slint::platform::Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                let gpu = &self.gpu;
+                let renderer = SkiaWGPU30Renderer::retained(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone())?;
+                let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
+                    window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
+                    size: Cell::new(PhysicalSize::new(1000, 64)), dirty: Cell::new(true),
+                    shared: Weak::new(),
+                });
+                self.layers.borrow_mut().push(layer.clone());
+                Ok(layer)
+            }
+        }
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue });
+        let layers = Rc::new(RefCell::new(Vec::new()));
+        slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layers: layers.clone() })).unwrap();
+        use slint::ComponentHandle;
+        // The same player twice: one steps, the other is drawn whole where it got to.
+        let bars = [crate::PlayerBar::new().unwrap(), crate::PlayerBar::new().unwrap()];
+        for bar in &bars {
+            bar.window().dispatch_event(WindowEvent::Resized { size: LogicalSize::new(1000.0, 64.0) });
+            bar.set_room(1000.0);
+            bar.set_has_song(true);
+            bar.set_duration_ms(200_000);
+            bar.set_position_ms(50_000);
+            bar.show().unwrap();
+        }
+        let targets: Vec<wgpu::Texture> = (0..2).map(|_| gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("player"), size: wgpu::Extent3d { width: 1000, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        })).collect();
+        let draw = |index: usize, kept: bool| {
+            prepare_layer(&gpu, &targets[index], !kept);
+            layers.borrow()[index].gpu.renderer.render_to_texture_kept(&targets[index], kept).unwrap()
+        };
+        assert_eq!(draw(0, false), 1.0, "a fresh texture is drawn whole");
+        bars[0].set_position_ms(50_066);
+        let share = draw(0, true);
+        assert!(share < 0.1, "a step repaints {:.0} % of the player", share * 100.0);
+        bars[1].set_position_ms(50_066);
+        draw(1, false);
+        // Rows padded to the copy alignment.
+        let row = 4096;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("players"), size: 2 * row * 64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for (index, target) in targets.iter().enumerate() {
+            encoder.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo {
+                buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: index as u64 * row * 64, bytes_per_row: Some(row as u32), rows_per_image: Some(64) },
+            }, target.size());
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let pixels = buffer.slice(..).get_mapped_range().unwrap();
+        let (stepped, whole) = pixels.split_at(row as usize * 64);
+        let rows = |p: &[u8]| p.chunks(row as usize).flat_map(|r| r[..4000].to_vec()).collect::<Vec<u8>>();
+        let differ = rows(stepped).iter().zip(rows(whole)).filter(|(a, b)| **a != *b).count();
+        assert_eq!(differ, 0, "bytes the step left unlike a whole repaint");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn cover_pixels_survive_async_layers_and_mosaics() {
+        struct TestPlatform { gpu: Rc<Gpu>, layers: Rc<RefCell<Vec<Rc<Layer>>>> }
+        impl slint::platform::Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                let gpu = &self.gpu;
+                let renderer = SkiaWGPU30Renderer::new(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone())?;
+                renderer.set_resource_cache_limit(16 * 1024 * 1024);
+                let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
+                    window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
+                    size: Cell::new(PhysicalSize::new(256, 256)), dirty: Cell::new(true),
+                    shared: Weak::new(),
+                });
+                self.layers.borrow_mut().push(layer.clone());
+                Ok(layer)
+            }
+        }
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, ..Default::default() })).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() })).unwrap();
+        let gpu = Rc::new(Gpu { instance, adapter, device, queue });
+        let layers = Rc::new(RefCell::new(Vec::new()));
+        slint::platform::set_platform(Box::new(TestPlatform { gpu: gpu.clone(), layers: layers.clone() })).unwrap();
+        use slint::ComponentHandle;
+        let cover = gpu.picture(&[27, 91, 173, 255].repeat(256 * 256), 256, 256);
+        let windows: Vec<_> = (0..3).map(|_| {
+            let ui = CoverWindow::new().unwrap();
+            let (gpu, cover) = (gpu.clone(), cover.clone());
+            ui.on_cover(move |tile, _| if tile % 2 == 0 { cover.clone() } else { gpu.mosaic(&vec![cover.clone(); 4]).unwrap() });
+            ui.show().unwrap();
+            ui
+        }).collect();
+        let targets: Vec<_> = (0..3).map(|_| gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cover layer"), size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        })).collect();
+        let frame_bytes = 256 * 1024;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("async cover frames"), size: frame_bytes * 3 * 32,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        for frame in 0..32 {
+            for (index, ui) in windows.iter().enumerate() {
+                ui.set_revision(frame);
+                let target = &targets[index];
+                prepare_layer(&gpu, target, frame == 0);
+                layers.borrow()[index].gpu.renderer.render_to_texture(target).unwrap();
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer, layout: wgpu::TexelCopyBufferLayout {
+                        offset: (frame as u64 * 3 + index as u64) * frame_bytes,
+                        bytes_per_row: Some(1024), rows_per_image: Some(256),
+                    },
+                }, target.size());
+                gpu.queue.submit([encoder.finish()]);
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let pixels = buffer.slice(..).get_mapped_range().unwrap();
+        let pixels = pixels.as_chunks::<4>().0;
+        for frame in 0..32 {
+            for layer in 0..3 {
+                for tile in 0..16 {
+                    for y in 8..40 {
+                        for x in 8..56 {
+                            let index = (frame * 3 + layer) * 256 * 256 + (tile / 4 * 64 + y) * 256 + tile % 4 * 64 + x;
+                            assert_eq!(pixels[index], [173, 91, 27, 255], "frame {frame}, layer {layer}, cover {tile} at {x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A window moved to a screen of another scale keeps its physical size here, so its layers' logical size changes
+    /// with the scale alone.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_layer_takes_the_logical_size_of_a_new_scale() {
+        slint::slint! {
+            export component RoomWindow inherits Window {
+                out property <length> room: root.width;
+            }
+        }
+        struct TestPlatform(Rc<Layer>);
+        impl slint::platform::Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let renderer = SkiaWGPU30Renderer::new(instance, adapter, device, queue).unwrap();
+        let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
+            window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
+            size: Cell::new(PhysicalSize::new(1, 1)), dirty: Cell::new(true),
+            shared: Weak::new(),
+        });
+        slint::platform::set_platform(Box::new(TestPlatform(layer.clone()))).unwrap();
+        use slint::ComponentHandle;
+        let ui = RoomWindow::new().unwrap();
+        ui.show().unwrap();
+        fit_layer(&layer, LogicalSize::new(1000.0, 700.0), 1.0);
+        assert_eq!(ui.get_room(), 1000.0);
+        fit_layer(&layer, LogicalSize::new(500.0, 350.0), 2.0);
+        assert_eq!(ui.get_room(), 500.0);
+    }
+
+    /// The lyrics' focus leaves a menu over them sharp, and the lines blurred around it take nothing of it.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_focus_leaves_what_is_raised_over_the_page_sharp_and_out_of_the_blur() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (d, q) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let (w, h) = (256u32, 128u32);
+        let made = |label, usage| d.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label), size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT, usage, view_formats: &[],
+        });
+        // Lines of ink four pixels apart, and a red menu over them.
+        let menu = Raised { rect: [64.0, 40.0, 96.0, 48.0], radius: 12.0 };
+        let red = [0, 0, 255, 255];
+        let mut pixels = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                // Within the menu's rounded corners, pixel centers.
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (cx, cy) = (px.clamp(76.0, 148.0), py.clamp(52.0, 76.0));
+                let inside = (64.0..160.0).contains(&px) && (40.0..88.0).contains(&py) && (px - cx).hypot(py - cy) <= 12.0;
+                pixels.extend(if inside { red } else if y / 4 % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] });
+            }
+        }
+        let page = made("page", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        q.write_texture(page.as_image_copy(), &pixels, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) }, page.size());
+        let page = page.create_view(&Default::default());
+        let target = made("target", wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let mut glass = Glass::new(&d, &q);
+        // The band far above: every line is blurred all it can be.
+        let focus = Focus { region: [0.0, 0.0, w as f32, h as f32], band_top: -1000.0, band_h: 1.0, pitch: 4.0, raised: vec![menu] };
+        let mut enc = d.create_command_encoder(&Default::default());
+        glass.blur_page(&mut enc, &page, PhysicalSize::new(w, h), &focus.raised, 1.0);
+        let pyramid = glass.pyramid.as_ref().unwrap().all.clone();
+        let size = [w as f32, h as f32];
+        let draws = [glass.copy_draw(&page, &pyramid, size), glass.focus_draw(&focus, &page, &pyramid, size, 1.0)];
+        pass(&mut enc, &target.create_view(&Default::default()), &draws, true);
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo {
+            buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        }, target.size());
+        q.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let drawn = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+        let at = |x: u32, y: u32| -> [u8; 4] { drawn[((y * w + x) * 4) as usize..][..4].try_into().unwrap() };
+        for (x, y) in [(70, 46), (112, 64), (154, 82), (66, 64)] {
+            assert_eq!(at(x, y), red, "the menu is sharp at ({x}, {y})");
+        }
+        // Beside the menu, above it, and in its rounded corner: the lines blurred grey, with no red in them.
+        for (x, y) in [(60, 64), (112, 37), (165, 64), (112, 91), (65, 41)] {
+            let [b, g, r, _] = at(x, y);
+            assert!((70..190).contains(&g) && r.abs_diff(g) <= 3 && b.abs_diff(g) <= 3, "the lines are blurred and take no red at ({x}, {y}): {:?}", [r, g, b]);
+        }
+    }
+
+    #[test]
+    fn a_pill_drawn_without_blur_is_paper_inside_its_corners_only() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (d, q) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let (w, h) = (64u32, 32u32);
+        let made = |label, usage| d.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label), size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT, usage, view_formats: &[],
+        });
+        // A black page under a white pill with 8 px corners.
+        let page = made("page", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        q.write_texture(page.as_image_copy(), &[0, 0, 0, 255].repeat((w * h) as usize), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) }, page.size());
+        let page = page.create_view(&Default::default());
+        let target = made("target", wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let glass = Glass::new(&d, &q);
+        let size = [w as f32, h as f32];
+        let draws = [glass.copy_draw(&page, &page, size), glass.plate_draw([8.0, 8.0, 48.0, 16.0], 8.0, [1.0; 3], &page, size)];
+        let mut enc = d.create_command_encoder(&Default::default());
+        pass(&mut enc, &target.create_view(&Default::default()), &draws, true);
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo {
+            buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        }, target.size());
+        q.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let drawn = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+        let at = |x: u32, y: u32| -> [u8; 4] { drawn[((y * w + x) * 4) as usize..][..4].try_into().unwrap() };
+        for (x, y) in [(32, 16), (12, 16), (52, 16), (32, 9)] {
+            assert_eq!(at(x, y), [255; 4], "paper inside at ({x}, {y})");
+        }
+        for (x, y) in [(4, 16), (32, 4), (8, 8), (55, 23), (60, 28)] {
+            assert_eq!(at(x, y), [0, 0, 0, 255], "the page outside and in the corners at ({x}, {y})");
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn layer_pixels_survive_first_sampling_and_redraw() {
+        slint::slint! {
+            export component TestWindow inherits Window {
+                in-out property <color> colour;
+                in-out property <image> picture;
+                background: colour;
+                Image { x: 0px; y: 0px; width: 32px; height: 32px; source: root.picture; }
+            }
+        }
+        struct TestPlatform(Rc<Layer>);
+        impl slint::platform::Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let gpu = Gpu { instance, adapter, device, queue };
+        let renderer = SkiaWGPU30Renderer::new(gpu.instance.clone(), gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone()).unwrap();
+        let layer = Rc::new_cyclic(|me: &Weak<Layer>| Layer {
+            window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>), gpu: LayerGpu { renderer, texture: RefCell::new(None) },
+            size: Cell::new(PhysicalSize::new(64, 64)), dirty: Cell::new(true),
+            shared: Weak::new(),
+        });
+        slint::platform::set_platform(Box::new(TestPlatform(layer.clone()))).unwrap();
+        use slint::ComponentHandle;
+        let ui = TestWindow::new().unwrap();
+        ui.show().unwrap();
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test layer"), size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        });
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("layer pixels"), size: 64 * 256, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        let cover = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test cover"), size: wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(cover.as_image_copy(), &[27, 91, 173, 255].repeat(32 * 32),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(128), rows_per_image: Some(32) }, cover.size());
+        ui.set_picture(slint::Image::try_from(cover).unwrap());
+        for frame in 0..64 {
+            let fresh = frame == 0;
+            let (colour, expected) = if frame % 2 == 0 {
+                (slint::Color::from_rgb_u8(18, 52, 86), [86, 52, 18, 255])
+            } else {
+                (slint::Color::from_rgb_u8(171, 205, 239), [239, 205, 171, 255])
+            };
+            ui.set_colour(colour);
+            prepare_layer(&gpu, &target, fresh);
+            layer.gpu.renderer.render_to_texture(&target).unwrap();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo {
+                buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(64) },
+            }, target.size());
+            gpu.queue.submit([encoder.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+            gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            {
+                let pixels = buffer.slice(..).get_mapped_range().unwrap();
+                for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                    let expected = if index % 64 < 32 && index / 64 < 32 { [173, 91, 27, 255] } else { expected };
+                    assert_eq!(*pixel, expected, "cover and layer pixels on frame {frame}");
+                }
+            }
+            buffer.unmap();
+        }
+    }
+}

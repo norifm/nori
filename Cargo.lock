@@ -5100,6 +5100,7 @@ dependencies = [
  "slint",
  "smithay-clipboard",
  "wgpu",
+ "windows-sys 0.52.0",
  "winit",
  "x11rb",
 ]

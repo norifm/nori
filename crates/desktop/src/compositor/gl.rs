@@ -1,4 +1,5 @@
-//! Linux presentation and glass use one OpenGL context shared with all Slint layers.
+//! OpenGL presentation and glass, one context shared with all Slint layers: on Linux, and on Windows where
+//! Direct3D 12 has no GPU nori can use (`either`).
 
 use super::*;
 use glow::HasContext;
@@ -6,6 +7,7 @@ use i_slint_renderer_skia::{
     opengl_surface::OpenGLSurface, SkiaRenderer, SkiaSharedContext, Surface,
 };
 
+#[cfg(target_os = "linux")]
 pub(super) fn window_attributes(
     display: &impl winit::raw_window_handle::HasDisplayHandle,
     attributes: WindowAttributes,
@@ -38,8 +40,26 @@ pub(super) fn window_attributes(
     Ok(attributes.with_x11_visual(visual.visual_id() as u32))
 }
 
-pub(super) type Renderer = SkiaRenderer;
-pub(super) type LayerTexture = Texture;
+/// A layer's renderer and the texture it keeps its pixels in between frames.
+pub(super) struct LayerGpu {
+    renderer: SkiaRenderer,
+    texture: RefCell<Option<Texture>>,
+}
+
+impl LayerGpu {
+    pub(super) fn renderer(&self) -> &dyn slint::platform::Renderer {
+        &self.renderer
+    }
+}
+
+/// This backend's part of `layer`: every layer draws through the backend chosen at start.
+fn own(layer: &Layer) -> &LayerGpu {
+    #[cfg(target_os = "windows")]
+    let super::either::LayerGpu::Gl(own) = &layer.gpu else { unreachable!("a layer of the other backend") };
+    #[cfg(not(target_os = "windows"))]
+    let own = &layer.gpu;
+    own
+}
 
 pub(super) struct Gpu {
     shared: SkiaSharedContext,
@@ -61,16 +81,18 @@ struct Native {
 }
 
 impl Gpu {
-    pub(super) fn new() -> Self {
-        Self {
+    /// Its context comes with the window ([`Draw::new`]).
+    pub(super) fn new() -> Result<Self, String> {
+        Ok(Self {
             shared: SkiaSharedContext::default(),
             native: RefCell::new(None),
             mosaics: RefCell::new(Default::default()),
             ready: RefCell::new(None),
-        }
+        })
     }
-    pub(super) fn renderer(&self) -> Renderer {
-        SkiaRenderer::retained_opengl(&self.shared)
+
+    pub(super) fn layer(&self) -> Result<LayerGpu, PlatformError> {
+        Ok(LayerGpu { renderer: SkiaRenderer::retained_opengl(&self.shared), texture: RefCell::new(None) })
     }
 
     pub(super) fn picture(&self, pixels: &[u8], width: u32, height: u32) -> slint::Image {
@@ -319,14 +341,18 @@ impl Drop for Texture {
 struct Program(glow::NativeProgram);
 
 pub(super) struct Draw {
+    gpu: Rc<Gpu>,
     native: Rc<Native>,
     size: PhysicalSize,
     copy: Program,
     opaque: Program,
     down: Program,
     pill: Program,
+    plate: Program,
     fade: Program,
     focus: Program,
+    /// Drawn on the CPU (a software OpenGL): the pills are paper, as no blur is affordable there.
+    software: bool,
     buffer: glow::NativeBuffer,
     vertices: glow::NativeVertexArray,
     pyramid: Option<Pyramid>,
@@ -410,6 +436,7 @@ impl Drop for Draw {
                 &self.opaque,
                 &self.down,
                 &self.pill,
+                &self.plate,
                 &self.fade,
                 &self.focus,
             ] {
@@ -422,7 +449,7 @@ impl Drop for Draw {
 }
 
 impl Draw {
-    pub(super) fn new(gpu: &Gpu, window: Arc<WinitWindow>) -> Result<Self, String> {
+    pub(super) fn new(gpu: &Rc<Gpu>, window: Arc<WinitWindow>, _: &EventLoopProxy<Wake>) -> Result<Self, String> {
         use winit::raw_window_handle::HasWindowHandle;
         let size = window.inner_size();
         let size = PhysicalSize::new(size.width.max(1), size.height.max(1));
@@ -441,8 +468,8 @@ impl Draw {
             None,
         )
         .map_err(|e| e.to_string())?;
-        let immediate = composited_x11(&window);
-        if immediate {
+        #[cfg(target_os = "linux")]
+        if composited_x11(&window) {
             surface
                 .set_swap_interval(false)
                 .map_err(|e| e.to_string())?;
@@ -510,6 +537,15 @@ impl Draw {
             ),
             include!(concat!(env!("OUT_DIR"), "/fs_pill.bindings")),
         )?;
+        let plate = program(
+            gl,
+            vertex,
+            shader(
+                include_str!(concat!(env!("OUT_DIR"), "/fs_plate.glsl")),
+                include_str!(concat!(env!("OUT_DIR"), "/fs_plate_es.glsl")),
+            ),
+            include!(concat!(env!("OUT_DIR"), "/fs_plate.bindings")),
+        )?;
         let fade = program(
             gl,
             vertex,
@@ -528,6 +564,9 @@ impl Draw {
             ),
             include!(concat!(env!("OUT_DIR"), "/fs_focus.bindings")),
         )?;
+        let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+        nori_core::alog::info(&format!("drawing with {renderer} (OpenGL {})", unsafe { gl.get_parameter_string(glow::VERSION) }));
+        let software = ["llvmpipe", "softpipe", "SwiftShader", "Software Rasterizer"].iter().any(|s| renderer.contains(s));
         let (buffer, vertices) = unsafe {
             let buffer = gl.create_buffer()?;
             gl.bind_buffer(glow::UNIFORM_BUFFER, Some(buffer));
@@ -541,14 +580,17 @@ impl Draw {
             .map_err(|e| e.to_string())?;
         *gpu.native.borrow_mut() = Some(native.clone());
         Ok(Self {
+            gpu: gpu.clone(),
             native,
             size,
             copy,
             opaque,
             down,
             pill,
+            plate,
             fade,
             focus,
+            software,
             buffer,
             vertices,
             pyramid: None,
@@ -566,7 +608,7 @@ impl Draw {
     }
 
     pub(super) fn frame(&mut self, shared: &Shared, mut win: LogicalSize) -> Result<(), String> {
-        shared.gpu.prepare_mosaics()?;
+        self.gpu.prepare_mosaics()?;
         let native = self.native.clone();
         let actual = native._window.inner_size();
         let actual = PhysicalSize::new(actual.width.max(1), actual.height.max(1));
@@ -590,8 +632,7 @@ impl Draw {
                 Ok(())
             })
             .map_err(|e| e.to_string())?;
-        shared
-            .gpu
+        self.gpu
             .mosaics
             .borrow_mut()
             .retain(|_, mosaic| matches!(mosaic, Mosaic::Pending(_)));
@@ -612,24 +653,24 @@ impl Draw {
                 continue;
             };
             let size = layer.size.get();
-            let fresh = layer
+            let own = own(layer);
+            let fresh = own
                 .texture
                 .borrow()
                 .as_ref()
                 .is_none_or(|t| t.size != size);
             if fresh {
-                *layer.texture.borrow_mut() = Some(Texture::new(native.clone(), context, size)?);
+                *own.texture.borrow_mut() = Some(Texture::new(native.clone(), context, size)?);
             }
             if fresh || layer.dirty.get() {
                 layer.dirty.set(false);
                 if role == Role::Page {
                     self.blurred = None;
                 }
-                let mut texture = layer.texture.borrow_mut();
+                let mut texture = own.texture.borrow_mut();
                 if let Some(texture) = texture.as_mut() {
                     context.reset(None);
-                    layer
-                        .renderer
+                    own.renderer
                         .render_to_surface(texture.surface.as_mut().unwrap(), context, !fresh)
                         .map_err(|e| e.to_string())?;
                 }
@@ -640,14 +681,14 @@ impl Draw {
             layers
                 .iter()
                 .find(|(_, r)| r.get() == Some(role))
-                .and_then(|(l, _)| l.texture.borrow().as_ref().map(|t| t.texture))
+                .and_then(|(l, _)| own(l).texture.borrow().as_ref().map(|t| t.texture))
         };
         let Some(page) = find(Role::Page) else {
             return Ok(());
         };
         let (w, h) = (self.size.width as f32, self.size.height as f32);
-        let focus = shared.focus();
-        if shared.top_shown.get() || shared.player_shown.get() || focus.is_some() {
+        let focus = shared.focus().filter(|_| !self.software);
+        if !self.software && (shared.top_shown.get() || shared.player_shown.get() || focus.is_some()) {
             self.blur_page(page, focus.as_ref().map_or(&[], |f| &f.raised), scale)?;
         }
         let pyramid = self.pyramid.as_ref().map_or(page, |p| p.texture);
@@ -709,15 +750,20 @@ impl Draw {
             );
             self.pass(target, &self.fade, &u, [page, pyramid], false, true);
             let rect = pill_rect(role, win).scaled(scale);
+            let (program, face) = if self.software {
+                (&self.plate, [red, green, blue, 0.0])
+            } else {
+                (&self.pill, [0.0, 0.0, 0.0, blur_level(scale)])
+            };
             let u = uniforms(
                 rect,
                 [w, h, w, h],
                 [pill_radius(role) * scale, 0.0, 0.0, 0.0],
-                [0.0, 0.0, 0.0, blur_level(scale)],
+                face,
                 [0.0; 4],
                 [0.0; 4],
             );
-            self.pass(target, &self.pill, &u, [page, pyramid], false, true);
+            self.pass(target, program, &u, [page, pyramid], false, true);
             let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
             self.pass(target, &self.copy, &u, [texture, texture], false, true);
         }
@@ -846,6 +892,7 @@ impl Draw {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn composited_x11(window: &WinitWindow) -> bool {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use x11rb::protocol::xproto::ConnectionExt;
@@ -946,13 +993,13 @@ unsafe fn sampling(gl: &glow::Context) {
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
     struct TestLayer {
         window: slint::Window,
-        renderer: Renderer,
+        renderer: SkiaRenderer,
         size: Cell<PhysicalSize>,
     }
 
@@ -978,7 +1025,7 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             let layer = Rc::new_cyclic(|me: &Weak<TestLayer>| TestLayer {
                 window: slint::Window::new(me.clone() as Weak<dyn WindowAdapter>),
-                renderer: self.gpu.renderer(),
+                renderer: self.gpu.layer().unwrap().renderer,
                 size: Cell::new(PhysicalSize::new(64, 64)),
             });
             self.layers.borrow_mut().push(layer.clone());
@@ -1014,7 +1061,7 @@ mod tests {
         use winit::platform::x11::{EventLoopBuilderExtX11, WindowAttributesExtX11};
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt};
-        let event_loop = EventLoop::builder()
+        let event_loop = EventLoop::<Wake>::with_user_event()
             .with_x11()
             .with_any_thread(true)
             .build()
@@ -1033,8 +1080,9 @@ mod tests {
                 )
                 .unwrap(),
         );
-        let gpu = Rc::new(Gpu::new());
-        let mut draw = Draw::new(&gpu, window.clone()).unwrap();
+        let gpu = Rc::new(Gpu::new().unwrap());
+        let proxy = event_loop.create_proxy();
+        let mut draw = Draw::new(&gpu, window.clone(), &proxy).unwrap();
         let layers = Rc::new(RefCell::new(Vec::new()));
         let clock = Rc::new(Cell::new(Duration::ZERO));
         slint::platform::set_platform(Box::new(TestPlatform {

@@ -92,17 +92,26 @@ The desktop app keeps these cost rules. Tests in `crates/desktop` guard most of 
   of large ones (`SMALL_BYTES`, `LARGE_BYTES` in `crates/desktop/src/app.rs`).
 - **Hidden pages do not draw.** Neither does a page under the opaque full player.
 - **One compositor context.** Linux draws every layer through one Skia OpenGL context, which owns its
-  cover textures. Borrowed Vulkan images caused NVIDIA GPU faults. macOS uses wgpu with the
-  `MemoryUsage` hint. Each Skia context has a 16 MiB resource cache (`compositor.rs`, `compositor/gl.rs`).
+  cover textures. Borrowed Vulkan images caused NVIDIA GPU faults. macOS and Windows use wgpu with the
+  `MemoryUsage` hint (`compositor/wgpu_draw.rs`). Windows switches to OpenGL when Direct3D 12 has no GPU
+  that wgpu accepts, only the CPU (WARP), and OpenGL 4.3 runs on a GPU (`compositor/either.rs`). wgpu
+  refuses resource binding tier 1, Intel's 4th and 5th generation. Each Skia context has a 16 MiB resource
+  cache.
 - **Freed memory goes back.** On Linux with glibc, the mmap threshold is 256 KiB and the trim threshold
   128 KiB (`crates/desktop/src/main.rs`).
 - **One frame per change.** An animation that can be instant is turned off with `enabled`. An animation
   of 0 ms still reads the animation clock and draws again on the next tick. The composite is
   one render pass, and uniforms are written only when they change.
 - **Retained layers.** A layer keeps its texture between frames and repaints only what changed
-  (`SkiaWGPU30Renderer::retained` on macOS, the OpenGL layers on Linux).
+  (`SkiaWGPU30Renderer::retained` on wgpu, the OpenGL layers otherwise).
 - **Frame pacing.** Redraws coalesce at the monitor's refresh interval, and with nothing to redraw there
   is no frame timer. Composited X11 presents with Immediate, and everything else with AutoVsync.
+- **The main thread never waits for the GPU.** On wgpu (macOS, Windows), a frame begins only once the GPU
+  has finished the last. A thread waits for it and wakes the event loop, so input is handled while a slow
+  GPU draws.
+- **No blur on a software renderer.** On WARP (Windows with neither a GPU wgpu accepts nor OpenGL on a
+  GPU: no driver, Remote Desktop) or a software OpenGL (llvmpipe), the pills are plain paper. The blur
+  pyramid took 55 ms of a 140 ms frame under WARP.
 - **Little animation.** A window resize changes the layout at once, and only opening and closing a panel
   animates. The seek bar follows playback in small steps without animating a layer. Large seeks,
   incoming volume changes and mouse-wheel deceleration animate.
