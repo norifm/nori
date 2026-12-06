@@ -950,10 +950,11 @@ impl<R: Ring> Writer<R> {
     }
 
     /// A write failed with `code`: the track is dead. Opens a new one, deep or shallow as before, and
-    /// refills it from the ring (what the old one held is lost); if that fails, tells the engine.
+    /// refills it from the ring, from the frame after the last one heard; if that fails, tells the engine.
     fn reopen(&mut self, now_ns: i64, code: i32) -> TopUp {
         log(&format!("the AudioTrack failed a write ({code}): opening another"));
         self.release();
+        self.ring.rewind(self.clock.latency_frames(now_ns));
         let opened = open_fitting(&mut **self.opener.lock(), self.format, self.float, self.asked);
         match opened {
             Ok(o) => {
@@ -2065,15 +2066,25 @@ mod tests {
 
     #[test]
     fn dead_tracks() {
-        let mut s = Sim::new(600, false, false);
+        let mut s = Sim::granted(600, true, false, TRACK_US, 500_000);
+        s.ring.lock().counting = true;
+        s.track.lock().record = true;
         s.play();
-        s.run(15_000);
+        s.now.fetch_add(300 * MS as u64, Ordering::Relaxed);
+        let last = {
+            let mut t = s.track.lock();
+            t.advance(RATE as u64 * 3 / 10);
+            t.dead = true;
+            t.last_played.unwrap()
+        };
+        assert!(s.writer.staged.1 > 0, "the last write left frames staged");
         let wakes = s.wakes;
-        s.track.lock().dead = true;
-        s.run(15_000);
+        s.wake();
+        s.run(20);
         let t = s.track.lock();
         assert_eq!(t.reopened, 1, "one track opened in place of the dead one");
         assert!(t.buffered > 0 && t.started, "the new one is filled and playing: {} buffered, started {}", t.buffered, t.started);
+        assert_eq!(t.queued.front().copied(), Some(last + 1.0), "the new track starts just after the last frame heard");
         assert!(s.wakes - wakes < 10, "no retrying every millisecond: {} wakes", s.wakes - wakes);
         assert!(s.failure.lock().is_none());
 
