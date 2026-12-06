@@ -58,7 +58,7 @@ hand. Versions follow [semantic versioning](https://semver.org).
 - The web says more songs are on the way in Polish and Spanish too
 - nori goes back to the server's main address once the network changes
 - Downloaded songs keep their covers when the cache fills or clears (fixes #218)
-- A paused song plays again instead of staying silent (#219)
+- On Android 11 and older, a song you resume plays instead of staying silent until you seek (#219)
 - A profile's picture is picked and removed in its icon grid
 - The desktop stays smooth on Windows PCs Direct3D 12 can't draw on
 
