@@ -3778,6 +3778,33 @@ fn torn_down_while_paused_plays_again() {
     rig.engine.stop();
 }
 
+/// The CPU takes over while a pause fades, the track torn down or offload turned off: play during the
+/// fade plays the song on the CPU at once.
+#[test]
+fn cpu_taking_over_while_a_pause_fades_plays_again() {
+    for torn in [true, false] {
+        let d = dir();
+        let Some((rig, fake)) = two_on_the_chip(&d, 20) else { return };
+        let fading = Settings { fade_ms: 2_000, ..offload() };
+        rig.engine.set_settings(fading.clone());
+        fake.advance(44_100 * 3);
+        assert!(rig.wait(5, |r| r.engine.status().position_ms >= 2_900), "{:?}", rig.engine.status());
+        rig.engine.pause();
+        rig.run(300);
+        if torn {
+            fake.tear_down();
+        } else {
+            rig.engine.set_settings(Settings { offload: false, ..fading });
+        }
+        assert!(rig.wait(1, |r| !r.engine.status().offloaded()), "torn {torn}: the CPU took over: {:?}", rig.engine.status());
+        let before = rig.card.heard.lock().len();
+        rig.engine.play();
+        assert!(rig.wait(5, |r| r.card.heard.lock().len() > before + 44_100 * 2), "torn {torn}: heard again: {:?} {:?}", rig.engine.status(), rig.events.lock());
+        assert_eq!(rig.engine.status().state, State::Playing, "torn {torn}");
+        rig.engine.stop();
+    }
+}
+
 /// A track the platform let go of while paused without saying so (it never asks or tears down; only a write
 /// finds it dead), and full before the pause: play brings the song back at once, on the CPU from where it
 /// was paused, not silence until a seek.
