@@ -61,6 +61,10 @@ pub enum Msg {
     Playlist { text: String, change: PlaylistChange },
     /// A playlist that did not take the songs, and why.
     PlaylistRefused(nori_core::menus::PlaylistRefusal),
+    /// A smart playlist read for the sheet; a save, and the playlist's id; a delete, and the name it had.
+    SmartOpened(Result<nori_core::SmartRecord, nori_core::transport::NetError>),
+    SmartSaved(Result<String, nori_core::smart_form::SaveError>),
+    SmartDeleted(Result<String, nori_core::transport::NetError>),
     /// A note with a button, answered with [`nori_host::session::Handle::curve_answer`].
     Ask { text: String, action: String },
     /// A newer nori is out: a note whose button opens its release `page`.

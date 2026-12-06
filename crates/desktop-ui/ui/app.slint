@@ -558,6 +558,35 @@ export struct FormPart {
     lines: [FormLine],
 }
 
+// A line of a smart playlist's rules: `kind` 0 a group's match, 1 a rule, 2 a rule the form keeps as the
+// server has it, 3 add a rule, 4 add a group. `row` and `leaf` say where it is (-1: the top-level group).
+export struct SmartLine {
+    kind: int,
+    row: int,
+    leaf: int,
+    nested: bool,
+    all: bool,
+    // A rule: its field and comparison in words, and what it asks: 0 a typed value, 1 a switch, 2 a
+    // playlist, 3 a range.
+    field: string,
+    op: string,
+    input: int,
+    value: string,
+    upper: string,
+    // A field the server's tags add: its name as typed.
+    tagged: bool,
+    tag: string,
+    // The value's placeholder, a switch's or playlist's words, or (a rule not edited) the value in words.
+    hint: string,
+    on: bool,
+}
+
+// A sort key of a smart playlist: its field in words, and whether it runs down.
+export struct SmartSortLine {
+    field: string,
+    descending: bool,
+}
+
 // A band of the equalizer page: its label, its gain, and what its value reads.
 // A band as the curve draws it: `x` its place across (0..1), `db` its point's height; `freq` and `shape`
 // (its Q or slope) are the editor's words, `kind` and `channel` ordinals.
@@ -2572,11 +2601,15 @@ component ListBar inherits HorizontalLayout {
     callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
+    // A button of the list's own (none: ""), and a quiet line beside the pills.
+    in property <string> tool;
+    in property <string> note;
+    callback tooled();
     height: 34px;
     spacing: 8px;
     // The pills keep their own width; the room left goes before Shuffle.
     alignment: root.shuffle ? stretch : start;
-    order-pill := BarPill {
+    if root.orders.length > 0: order-pill := BarPill {
         raised: true;
         clicked => { orders-menu.show(); }
         Text {
@@ -2673,6 +2706,30 @@ component ListBar inherits HorizontalLayout {
             width: 13px;
             height: 13px;
         }
+    }
+    if root.tool != "": BarPill {
+        clicked => { root.tooled(); }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.magic-wand;
+            colour: Theme.dim;
+            width: 16px;
+            height: 16px;
+        }
+        Text {
+            text: root.tool;
+            color: Theme.dim;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+    if root.note != "": Text {
+        text: root.note;
+        color: Theme.dim;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
     }
     if root.shuffle: Rectangle {
         horizontal-stretch: 1;
@@ -2813,6 +2870,9 @@ component Grid inherits Remembered {
     callback meta-removed(string);
     in property <bool> shuffle;
     callback shuffled();
+    in property <string> tool;
+    in property <string> note;
+    callback tooled();
     // More cards may follow: the next page is asked for as the end comes within a screen, or when the cards
     // do not fill the grid.
     in property <bool> more;
@@ -2829,7 +2889,8 @@ component Grid inherits Remembered {
     changed content-y => { root.ask-more(); }
     changed content-height => { root.ask-more(); }
     changed more => { root.ask-more(); }
-    property <length> head: root.title == "" ? 0 : root.orders.length > 0 ? Frame.under-bar : Frame.under-title;
+    property <bool> barred: root.orders.length > 0 || root.tool != "" || root.note != "";
+    property <length> head: root.title == "" ? 0 : root.barred ? Frame.under-bar : Frame.under-title;
     if root.sketch-shown > 0: PageSketch {
         y: root.head;
         width: root.width;
@@ -2861,7 +2922,7 @@ component Grid inherits Remembered {
         font-weight: 700;
         letter-spacing: -0.5px;
     }
-    if root.orders.length > 0: ListBar {
+    if root.barred: ListBar {
         x: root.pad;
         y: Frame.bar-y;
         width: root.width - 2 * root.pad;
@@ -2878,6 +2939,9 @@ component Grid inherits Remembered {
         meta-removed(f) => { root.meta-removed(f); }
         shuffle: root.shuffle;
         shuffled => { root.shuffled(); }
+        tool: root.tool;
+        note: root.note;
+        tooled => { root.tooled(); }
     }
     // The cards drawn. A repeater over a count makes its cards anew whenever the count is worked out
     // again, a card under a press with them; held here, they are made anew only when the count changes.
@@ -4869,6 +4933,123 @@ component OptionGroup inherits DialogGroup {
         typed(t) => { root.typed(line.field, t); }
         toggled(on) => { root.toggled(line.field, on); }
         opened => { root.opened(line.field); }
+    }
+}
+
+// A smart playlist's rules as lines of a dialog group: a group's match, each rule (its field and comparison
+// to pick, then what it compares with), and what adds one. A playlist not edited shows each rule as a fact.
+component SmartRules inherits DialogGroup {
+    in property <[SmartLine]> lines;
+    in property <bool> editable;
+    callback matched(/* row */ int, bool);
+    callback picked(/* what */ int, /* row */ int, /* leaf */ int);
+    callback typed(/* row */ int, /* leaf */ int, /* which */ int, string);
+    callback flipped(/* row */ int, /* leaf */ int);
+    callback rule-added(/* group */ int);
+    callback group-added();
+    callback removed(/* group */ int, /* at */ int);
+    for line in root.lines: VerticalLayout {
+        property <length> inset: line.nested ? 16px : 0px;
+        if line.kind == 0 && root.editable: OptionLine {
+            line: { kind: 2, title: L10n.t("Match any"), on: !line.all };
+            toggled(any) => { root.matched(line.row, !any); }
+        }
+        if line.kind == 0 && !root.editable: InfoLine {
+            label: line.all ? L10n.t("Match all") : L10n.t("Match any");
+        }
+        if line.kind == 1 && root.editable: VerticalLayout {
+            padding-left: inset;
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 6px;
+                SmallButton {
+                    text: line.tagged ? L10n.t("Other tag") : line.field;
+                    clicked => { root.picked(0, line.row, line.leaf); }
+                }
+                SmallButton {
+                    text: line.op;
+                    clicked => { root.picked(1, line.row, line.leaf); }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    glyph: Icons.xmark;
+                    quiet: true;
+                    size: 28px;
+                    icon: 16px;
+                    accessible-role: button;
+                    accessible-label: L10n.t("Remove rule");
+                    clicked => { root.removed(line.leaf == -1 ? -1 : line.row, line.leaf == -1 ? line.row : line.leaf); }
+                }
+            }
+            if line.tagged: OptionLine {
+                line: { kind: 0, title: "", text: line.tag, placeholder: L10n.t("Tag name") };
+                typed(t) => { root.typed(line.row, line.leaf, 2, t); }
+            }
+            if line.input == 0: OptionLine {
+                line: { kind: 0, title: "", text: line.value, placeholder: line.hint };
+                typed(t) => { root.typed(line.row, line.leaf, 0, t); }
+            }
+            if line.input == 1: OptionLine {
+                line: { kind: 2, title: line.hint, on: line.on };
+                toggled(on) => { root.flipped(line.row, line.leaf); }
+            }
+            if line.input == 2: OptionLine {
+                line: { kind: 3, title: L10n.t("Playlist"), text: line.hint };
+                opened => { root.picked(2, line.row, line.leaf); }
+            }
+            if line.input == 3: OptionLine {
+                line: { kind: 0, title: L10n.t("From"), text: line.value, placeholder: line.hint };
+                typed(t) => { root.typed(line.row, line.leaf, 0, t); }
+            }
+            if line.input == 3: OptionLine {
+                line: { kind: 0, title: L10n.t("To"), text: line.upper, placeholder: line.hint };
+                typed(t) => { root.typed(line.row, line.leaf, 1, t); }
+            }
+        }
+        if (line.kind == 1 || line.kind == 2) && !root.editable: InfoLine {
+            label: line.kind == 2 ? "" : (line.tagged ? line.tag : line.field) + " " + line.op;
+            value: line.hint;
+        }
+        if line.kind == 2 && root.editable: HorizontalLayout {
+            padding-left: 8px + inset;
+            padding-right: 4px;
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: line.hint;
+                color: Theme.dim;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            IconButton {
+                glyph: Icons.xmark;
+                quiet: true;
+                size: 28px;
+                icon: 16px;
+                accessible-role: button;
+                accessible-label: L10n.t("Remove rule");
+                clicked => { root.removed(line.leaf == -1 ? -1 : line.row, line.leaf == -1 ? line.row : line.leaf); }
+            }
+        }
+        if line.kind == 3: MenuLine {
+            icon: Icons.plus;
+            text: L10n.t("Add rule");
+            divider: false;
+            clicked => { root.rule-added(line.row); }
+        }
+        if line.kind == 4: MenuLine {
+            icon: Icons.plus;
+            text: L10n.t("Add group");
+            divider: false;
+            clicked => { root.group-added(); }
+        }
+        if (line.kind == 1 || line.kind == 2) && root.editable: Rectangle {
+            height: 1px;
+            background: Theme.hairline;
+        }
     }
 }
 
@@ -9755,7 +9936,7 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
+    out property <bool> dialog-open: root.ask-open || root.analysis-open || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.smart-open || root.smart-discard-open || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.join-open || root.signin-open || root.pairing-open || root.forget-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.ask-open = false;
@@ -9765,6 +9946,8 @@ export component AppWindow inherits Window {
         root.details-open = false;
         root.picker-open = false;
         root.rename-open = false;
+        root.smart-open = false;
+        root.smart-discard-open = false;
         root.profile-renaming = "";
         root.scrobbler-step = 0;
         root.delete-open = false;
@@ -9815,6 +9998,54 @@ export component AppWindow inherits Window {
     in-out property <string> asked-playlist-id;
     in-out property <string> asked-playlist-name;
     callback rename-playlist(/* id */ string, /* name */ string);
+    // Smart playlists (Navidrome's): the Playlists page offers a new one, or says why not; the playlist shown
+    // has rules (0 none, 1 its rules edit, 2 they only show) and, when another's has not been read, a note.
+    in property <bool> smart-new-offered;
+    in property <bool> smart-password-note;
+    in property <int> page-smart;
+    in property <string> page-note;
+    callback smart-new();
+    callback smart-edit(/* id */ string);
+    // The editor's sheet: step 0 its form, 1 a list to choose from (a field, a comparison, a playlist, a sort,
+    // a ready-made start); what the form holds; app.rs keeps the rules and says what each line reads.
+    in-out property <bool> smart-open;
+    in-out property <int> smart-step;
+    in property <string> smart-title;
+    in property <string> smart-note;
+    in property <bool> smart-editable;
+    in property <bool> smart-existing;
+    in property <string> smart-owner;
+    in-out property <string> smart-name;
+    in-out property <bool> smart-public;
+    in property <[SmartLine]> smart-lines;
+    in property <[SmartSortLine]> smart-sorts;
+    in property <string> smart-limit;
+    in property <bool> smart-percent;
+    in property <string> smart-refresh;
+    in property <string> smart-error;
+    in property <string> smart-pick-title;
+    in property <[string]> smart-picks;
+    in property <int> smart-pick-at;
+    in-out property <bool> smart-discard-open;
+    callback smart-named(string);
+    callback smart-publicised(bool);
+    callback smart-pick(/* what */ int, /* row */ int, /* leaf */ int);
+    callback smart-picked(int);
+    callback smart-matched(/* row */ int, bool);
+    callback smart-typed(/* row */ int, /* leaf */ int, /* which */ int, string);
+    callback smart-flipped(/* row */ int, /* leaf */ int);
+    callback smart-rule-added(/* group */ int);
+    callback smart-group-added();
+    callback smart-removed(/* group */ int, /* at */ int);
+    callback smart-sort-flipped(int);
+    callback smart-sort-removed(int);
+    callback smart-sort-added();
+    callback smart-limited(string, /* percent */ bool);
+    callback smart-refreshed(string);
+    callback smart-saved();
+    callback smart-deleted();
+    callback smart-dismissed();
+    callback smart-discarded();
     // The profile being renamed (its id; empty while none is), its name as typed, and the name it has when
     // left blank (its provider's).
     in-out property <string> profile-renaming;
@@ -11204,6 +11435,9 @@ export component AppWindow inherits Window {
                         meta-removed(f) => { root.albums-filter-removed(f); }
                         shuffle: root.view == View.albums && root.can-shuffle;
                         shuffled => { root.shuffle-library(true); }
+                        tool: root.view == View.playlists && root.smart-new-offered ? L10n.t("New smart playlist") : "";
+                        note: root.view == View.playlists && root.smart-password-note ? L10n.t("Smart playlists need a password sign-in") : "";
+                        tooled => { root.smart-new(); }
                         cards: root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
                         sketch-shown: waiting.sketch;
                         answer: waiting.answer;
@@ -11248,6 +11482,13 @@ export component AppWindow inherits Window {
                                 title: L10n.t("Playlists");
                                 padding-left: root.page-gutter;
                                 padding-right: root.page-gutter;
+                            }
+                            if root.smart-new-offered || root.smart-password-note: ListBar {
+                                padding-left: root.page-gutter;
+                                padding-right: root.page-gutter;
+                                tool: root.smart-new-offered ? L10n.t("New smart playlist") : "";
+                                note: root.smart-password-note ? L10n.t("Smart playlists need a password sign-in") : "";
+                                tooled => { root.smart-new(); }
                             }
                             if root.playlists.length > 0: PlaylistSection {
                                 padding-left: root.page-gutter;
@@ -12085,6 +12326,16 @@ export component AppWindow inherits Window {
                                                         root.rename-open = true;
                                                     }
                                                 }
+                                                if root.page-smart != 0: IconButton {
+                                                    y: (parent.height - self.height) / 2;
+                                                    glyph: root.page-smart == 1 ? Icons.edit-pencil : Icons.magic-wand;
+                                                    quiet: true;
+                                                    size: 44px;
+                                                    icon: 24px;
+                                                    accessible-role: button;
+                                                    accessible-label: root.page-smart == 1 ? L10n.t("Edit") : L10n.t("Rules");
+                                                    clicked => { root.smart-edit(root.page-id); }
+                                                }
                                                 if root.page-editable: IconButton {
                                                     y: (parent.height - self.height) / 2;
                                                     glyph: Icons.trash;
@@ -12258,8 +12509,9 @@ export component AppWindow inherits Window {
                                 // A playlist or mix that holds nothing says so under its head.
                                 if root.page-kind == PageLayout.list && root.page-songs.length == 0 && !root.loading: EmptyNote {
                                     padding-top: 48px;
-                                    icon: Icons.music-note;
-                                    title: L10n.t("No songs yet");
+                                    icon: root.page-note != "" ? Icons.magic-wand : Icons.music-note;
+                                    title: root.page-note != "" ? L10n.t("Smart playlist") : L10n.t("No songs yet");
+                                    line: root.page-note;
                                 }
                                 // The similar artists, a shelf that scrolls sideways as Home's do.
                                 if root.page-kind == PageLayout.artist && root.page-similar.length > 0: similar := ShelfView {
@@ -14489,6 +14741,247 @@ export component AppWindow inherits Window {
                 Capsule {
                     text: L10n.t("Rename");
                     clicked => { root.rename-playlist(root.asked-playlist-id, root.rename-name); }
+                }
+            }
+        }
+
+        // A smart playlist's rules and settings, in a sheet: what the form holds, or a list to choose from (its
+        // step). Its owner and an admin edit it; for anyone else, and a profile signed in with a key, it shows.
+        if root.smart-open: Dialog {
+            title: root.smart-step == 1 ? root.smart-pick-title : root.smart-title;
+            back: root.smart-step == 1;
+            sheet-width: 520px;
+            dismissed => {
+                if root.smart-step == 1 {
+                    root.smart-step = 0;
+                } else {
+                    root.smart-dismissed();
+                }
+            }
+            went-back => { root.smart-step = 0; }
+            if root.smart-step == 1: Flickable {
+                content-width: self.width;
+                vertical-stretch: 1;
+                min-height: min(pick-list.preferred-height, 240px);
+                preferred-height: pick-list.preferred-height;
+                content-height: pick-list.preferred-height;
+                pick-list := DialogGroup {
+                    width: parent.width;
+                    for p[i] in root.smart-picks: MenuLine {
+                        text: p;
+                        chosen: i == root.smart-pick-at;
+                        divider: i < root.smart-picks.length - 1;
+                        clicked => { root.smart-picked(i); }
+                    }
+                }
+            }
+            if root.smart-step == 0: Flickable {
+                content-width: self.width;
+                vertical-stretch: 1;
+                min-height: min(form-list.preferred-height, 240px);
+                preferred-height: form-list.preferred-height;
+                content-height: form-list.preferred-height;
+                Rectangle {
+                    width: parent.width;
+                    height: form-list.preferred-height;
+                    form-list := VerticalLayout {
+                    spacing: 12px;
+                    if root.smart-note != "": Text {
+                        text: root.smart-note;
+                        color: Theme.dim;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    DialogGroup {
+                        if root.smart-editable: Field {
+                            height: 34px;
+                            border-radius: 8px;
+                            clip: true;
+                            icon: Icons.edit-pencil;
+                            placeholder: L10n.t("Name");
+                            text <=> root.smart-name;
+                            init => { if !root.smart-existing { self.take-focus(); } }
+                            edited(t) => { root.smart-named(t); }
+                        }
+                        if !root.smart-editable: InfoLine {
+                            label: L10n.t("Name");
+                            value: root.smart-name;
+                        }
+                        if !root.smart-editable && root.smart-owner != "": InfoLine {
+                            label: L10n.t("Owner");
+                            value: root.smart-owner;
+                            divider: false;
+                        }
+                        if root.smart-editable: OptionLine {
+                            line: { kind: 2, title: L10n.t("Public"), on: root.smart-public };
+                            divider: !root.smart-existing;
+                            toggled(on) => {
+                                root.smart-public = on;
+                                root.smart-publicised(on);
+                            }
+                        }
+                        if root.smart-editable && !root.smart-existing: OptionLine {
+                            line: { kind: 3, title: L10n.t("Start from") };
+                            divider: false;
+                            opened => { root.smart-pick(4, -1, -1); }
+                        }
+                    }
+                    Text {
+                        text: L10n.t("Rules");
+                        color: Theme.dim;
+                        font-size: 13px;
+                        font-weight: 600;
+                    }
+                    SmartRules {
+                        lines: root.smart-lines;
+                        editable: root.smart-editable;
+                        matched(row, all) => { root.smart-matched(row, all); }
+                        picked(what, row, leaf) => { root.smart-pick(what, row, leaf); }
+                        typed(row, leaf, which, t) => { root.smart-typed(row, leaf, which, t); }
+                        flipped(row, leaf) => { root.smart-flipped(row, leaf); }
+                        rule-added(group) => { root.smart-rule-added(group); }
+                        group-added => { root.smart-group-added(); }
+                        removed(group, at) => { root.smart-removed(group, at); }
+                    }
+                    Text {
+                        text: L10n.t("Order");
+                        color: Theme.dim;
+                        font-size: 13px;
+                        font-weight: 600;
+                    }
+                    DialogGroup {
+                        for sort[i] in root.smart-sorts: VerticalLayout {
+                            if root.smart-editable: HorizontalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: L10n.t("Sort by");
+                                    color: Theme.text;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+                                SmallButton {
+                                    text: sort.field;
+                                    clicked => { root.smart-pick(3, i, -1); }
+                                }
+                                IconButton {
+                                    glyph: Icons.xmark;
+                                    quiet: true;
+                                    size: 28px;
+                                    icon: 16px;
+                                    accessible-role: button;
+                                    accessible-label: L10n.t("Remove");
+                                    clicked => { root.smart-sort-removed(i); }
+                                }
+                            }
+                            if root.smart-editable: OptionLine {
+                                line: { kind: 2, title: L10n.t("Descending"), on: sort.descending };
+                                toggled(on) => { root.smart-sort-flipped(i); }
+                            }
+                            if !root.smart-editable: InfoLine {
+                                label: L10n.t("Sort by");
+                                value: sort.descending ? sort.field + ", " + L10n.t("Descending") : sort.field;
+                            }
+                        }
+                        if root.smart-editable: MenuLine {
+                            icon: Icons.plus;
+                            text: L10n.t("Add sort");
+                            clicked => { root.smart-sort-added(); }
+                        }
+                        if root.smart-editable: HorizontalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: L10n.t("Limit");
+                                color: Theme.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                            Field {
+                                width: 96px;
+                                height: 28px;
+                                border-radius: 8px;
+                                placeholder: L10n.t("No limit");
+                                text: root.smart-limit;
+                                edited(t) => { root.smart-limited(t, root.smart-percent); }
+                            }
+                            Chip {
+                                height: 28px;
+                                text: L10n.t("Songs");
+                                lit: !root.smart-percent;
+                                clicked => { root.smart-limited(root.smart-limit, false); }
+                            }
+                            Chip {
+                                height: 28px;
+                                text: L10n.t("Percent");
+                                lit: root.smart-percent;
+                                clicked => { root.smart-limited(root.smart-limit, true); }
+                            }
+                        }
+                        if !root.smart-editable: InfoLine {
+                            label: L10n.t("Limit");
+                            value: root.smart-limit == "" ? L10n.t("No limit") : root.smart-percent ? root.smart-limit + "%" : root.smart-limit;
+                        }
+                        if root.smart-editable: OptionLine {
+                            line: { kind: 0, title: L10n.t("Refresh delay"), text: root.smart-refresh, placeholder: L10n.t("12h, 1d") };
+                            divider: false;
+                            typed(t) => { root.smart-refreshed(t); }
+                        }
+                        if !root.smart-editable && root.smart-refresh != "": InfoLine {
+                            label: L10n.t("Refresh delay");
+                            value: root.smart-refresh;
+                            divider: false;
+                        }
+                    }
+                    if root.smart-error != "": Text {
+                        text: root.smart-error;
+                        color: Theme.danger;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+                }
+            }
+            if root.smart-step == 0: HorizontalLayout {
+                spacing: 8px;
+                if root.smart-existing && root.smart-editable: SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Delete");
+                    clicked => { root.smart-deleted(); }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: root.smart-editable ? L10n.t("Cancel") : L10n.t("Close");
+                    clicked => { root.smart-dismissed(); }
+                }
+                if root.smart-editable: Capsule {
+                    text: L10n.t("Save");
+                    clicked => { root.smart-saved(); }
+                }
+            }
+        }
+
+        if root.smart-discard-open: Dialog {
+            title: L10n.t("Discard changes?");
+            dismissed => { root.smart-discard-open = false; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Keep editing");
+                    clicked => { root.smart-discard-open = false; }
+                }
+                Capsule {
+                    text: L10n.t("Discard");
+                    ink: Theme.danger;
+                    label: Theme.ground;
+                    clicked => { root.smart-discarded(); }
                 }
             }
         }

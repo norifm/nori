@@ -1123,6 +1123,225 @@ pub fn net_error(e: &NetError) -> String {
     said.to_string()
 }
 
+/// A smart playlist rule's field, in words; a tag the server adds is called by its name.
+pub fn smart_field(field: &nori_core::smart::rules::Field) -> String {
+    let words = match field.name() {
+        "title" => tr("Title"),
+        "album" => tr("Album"),
+        "artist" => tr("Artist"),
+        "albumartist" => tr("Album artist"),
+        "genre" => tr("Genre"),
+        "year" => tr("Year"),
+        "tracknumber" => tr("Track number"),
+        "discnumber" => tr("Disc number"),
+        "duration" => tr("Length"),
+        "loved" => tr("Favorite"),
+        "rating" => tr("Rating"),
+        "averagerating" => tr("Average rating"),
+        "playcount" => tr("Plays"),
+        "lastplayed" => tr("Last played"),
+        "dateloved" => tr("Date favorited"),
+        "daterated" => tr("Date rated"),
+        "dateadded" => tr("Date added"),
+        "datemodified" => tr("Date modified"),
+        "date" => tr("Date"),
+        "originaldate" => tr("Original date"),
+        "releasedate" => tr("Release date"),
+        "originalyear" => tr("Original year"),
+        "releaseyear" => tr("Release year"),
+        "composer" => tr("Composer"),
+        "conductor" => tr("Conductor"),
+        "lyricist" => tr("Lyricist"),
+        "arranger" => tr("Arranger"),
+        "producer" => tr("Producer"),
+        "director" => tr("Director"),
+        "engineer" => tr("Engineer"),
+        "mixer" => tr("Mixer"),
+        "remixer" => tr("Remixer"),
+        "djmixer" => tr("DJ mixer"),
+        "performer" => tr("Performer"),
+        "maincredit" => tr("Main credit"),
+        "mood" => tr("Mood"),
+        "grouping" => tr("Grouping"),
+        "releasetype" => tr("Release type"),
+        "recordlabel" => tr("Record label"),
+        "releasecountry" => tr("Release country"),
+        "releasestatus" => tr("Release status"),
+        "albumversion" => tr("Album version"),
+        "media" => tr("Media"),
+        "key" => tr("Key"),
+        "language" => tr("Language"),
+        "script" => tr("Script"),
+        "subtitle" => tr("Subtitle"),
+        "work" => tr("Work"),
+        "movement" => tr("Movement"),
+        "movementname" => tr("Movement name"),
+        "movementtotal" => tr("Movements"),
+        "tracktotal" => tr("Tracks"),
+        "disctotal" => tr("Discs"),
+        "isrc" => tr("ISRC"),
+        "barcode" => tr("Barcode"),
+        "asin" => tr("ASIN"),
+        "copyright" => tr("Copyright"),
+        "license" => tr("License"),
+        "website" => tr("Website"),
+        "encodedby" => tr("Encoded by"),
+        "encodersettings" => tr("Encoder settings"),
+        "comment" => tr("Comment"),
+        "lyrics" => tr("Lyrics"),
+        "discsubtitle" => tr("Disc subtitle"),
+        "albumcomment" => tr("Album comment"),
+        "catalognumber" => tr("Catalog number"),
+        "explicitstatus" => tr("Explicit"),
+        "sorttitle" => tr("Sort title"),
+        "sortalbum" => tr("Sort album"),
+        "sortartist" => tr("Sort artist"),
+        "sortalbumartist" => tr("Sort album artist"),
+        "compilation" => tr("Compilation"),
+        "hascoverart" => tr("Has cover art"),
+        "missing" => tr("Missing file"),
+        "bpm" => tr("BPM"),
+        "channels" => tr("Channels"),
+        "bitrate" => tr("Bit rate"),
+        "bitdepth" => tr("Bit depth"),
+        "samplerate" => tr("Sample rate"),
+        "size" => tr("File size"),
+        "filepath" => tr("File path"),
+        "filetype" => tr("File type"),
+        "codec" => tr("Codec"),
+        "library_id" => tr("Library"),
+        "rgtrackgain" => tr("Track gain"),
+        "rgtrackpeak" => tr("Track peak"),
+        "rgalbumgain" => tr("Album gain"),
+        "rgalbumpeak" => tr("Album peak"),
+        "albumrating" => tr("Album rating"),
+        "albumloved" => tr("Album favorite"),
+        "albumplaycount" => tr("Album plays"),
+        "albumlastplayed" => tr("Album last played"),
+        "albumdateloved" => tr("Album date favorited"),
+        "albumdaterated" => tr("Album date rated"),
+        "albumdateadded" => tr("Album date added"),
+        "albumdatemodified" => tr("Album date modified"),
+        "albumduration" => tr("Album length"),
+        "albumsongcount" => tr("Album songs"),
+        "albumsize" => tr("Album size"),
+        "artistrating" => tr("Artist rating"),
+        "artistloved" => tr("Artist favorite"),
+        "artistplaycount" => tr("Artist plays"),
+        "artistlastplayed" => tr("Artist last played"),
+        "artistdateloved" => tr("Artist date favorited"),
+        "artistdaterated" => tr("Artist date rated"),
+        "mbz_recording_id" => tr("MusicBrainz recording ID"),
+        "mbz_release_track_id" => tr("MusicBrainz track ID"),
+        "mbz_album_id" => tr("MusicBrainz release ID"),
+        "mbz_release_group_id" => tr("MusicBrainz release group ID"),
+        "mbz_artist_id" => tr("MusicBrainz artist ID"),
+        "mbz_album_artist_id" => tr("MusicBrainz album artist ID"),
+        "playlist" => tr("Playlist"),
+        name => return name.to_string(),
+    };
+    words.to_string()
+}
+
+/// What a sort key sorts by, in words.
+pub fn smart_sort(by: &nori_core::smart::rules::SortBy) -> String {
+    match by {
+        nori_core::smart::rules::SortBy::Field(f) => smart_field(f),
+        nori_core::smart::rules::SortBy::Random => tr("Random").to_string(),
+    }
+}
+
+/// A smart playlist rule's comparison, in words.
+pub fn smart_op(op: nori_core::smart::rules::Op) -> &'static str {
+    use nori_core::smart::rules::Op;
+    match op {
+        Op::Is => tr("is"),
+        Op::IsNot => tr("is not"),
+        Op::Gt => tr("is over"),
+        Op::Lt => tr("is under"),
+        Op::Contains => tr("contains"),
+        Op::NotContains => tr("doesn't contain"),
+        Op::StartsWith => tr("starts with"),
+        Op::EndsWith => tr("ends with"),
+        Op::InTheRange => tr("is between"),
+        Op::Before => tr("is before"),
+        Op::After => tr("is after"),
+        Op::InTheLast => tr("in the last"),
+        Op::NotInTheLast => tr("not in the last"),
+        Op::InPlaylist => tr("is in"),
+        Op::NotInPlaylist => tr("is not in"),
+        Op::IsMissing => tr("is missing"),
+        Op::IsPresent => tr("is present"),
+    }
+}
+
+/// What a rule's value asks for, before anything is typed.
+pub fn smart_value(input: nori_core::smart::rules::draft::Input) -> &'static str {
+    use nori_core::smart::rules::draft::Input;
+    match input {
+        Input::Days => tr("Days"),
+        Input::Date => tr("Date, like 2024-05-31"),
+        Input::Text | Input::Number | Input::Flag | Input::Playlist => tr("Value"),
+    }
+}
+
+pub fn smart_flag(on: bool) -> &'static str {
+    if on { tr("yes") } else { tr("no") }
+}
+
+/// A ready-made smart playlist's name.
+pub fn smart_builtin(b: nori_core::model::SmartBuiltin) -> &'static str {
+    use nori_core::model::SmartBuiltin::*;
+    match b {
+        MostPlayed => tr("Most played"),
+        RecentlyPlayed => tr("Recently played"),
+        RecentlyAdded => tr("Recently added"),
+        NeverPlayed => tr("Never played"),
+        TopRated => tr("Top rated"),
+        ForgottenFavourites => tr("Forgotten favorites"),
+        LongTracks => tr("Long tracks"),
+    }
+}
+
+/// What is wrong with a smart playlist's rules.
+pub fn smart_problem(problem: nori_core::SmartProblem) -> &'static str {
+    use nori_core::SmartProblem::*;
+    match problem {
+        NotJson => tr("The playlist definition needs valid JSON."),
+        NotObject => tr("The playlist definition needs a JSON object."),
+        UnknownKey => tr("The definition contains an unrecognized key."),
+        NotRuleOrGroup => tr("Add a rule or a group of rules."),
+        SingleRule => tr("Put the rule inside a group."),
+        TooDeep => tr("There are too many nested rule groups."),
+        NotFlag => tr("A rule needs true or false."),
+        NotList => tr("A rule needs a list."),
+        NoField => tr("A rule is missing its field."),
+        UnknownField => tr("A rule uses an unknown field."),
+        NoOperator => tr("A rule is missing its operator."),
+        WrongOperator => tr("A rule uses an operator that does not apply to its field."),
+        NoValue => tr("A rule is missing its value."),
+        TakesNoValue => tr("Remove the value from the rule."),
+        NotNumber => tr("A rule needs a whole number."),
+        NotDate => tr("A rule needs a date like 2024-05-31."),
+        NotText => tr("A rule needs a text value."),
+        DaysOutOfRange => tr("Days must be between 0 and 100000."),
+        Backwards => tr("A range runs backwards: put the lower end first."),
+        CannotSort => tr("The playlist cannot be sorted by that field."),
+        Negative => tr("The limit can't be negative."),
+        NotDuration => tr("The refresh delay needs a time like 12h or 1d12h."),
+    }
+}
+
+/// Why a smart playlist was not saved.
+pub fn smart_failure(e: &nori_core::smart_form::SaveError) -> String {
+    use nori_core::smart_form::SaveError;
+    match e {
+        SaveError::Rules(nori_core::CoreError::Smart { problem, .. }) => smart_problem(*problem).to_string(),
+        SaveError::Rules(_) => tr("Navidrome did not accept these rules").to_string(),
+        SaveError::Net(e) => net_error(e),
+    }
+}
+
 /// A line of a song's menu (menus.rs's `song_menu`).
 pub fn song_action(a: &nori_core::menus::SongAction) -> String {
     use nori_core::menus::SongAction as A;

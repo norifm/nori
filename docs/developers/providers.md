@@ -174,6 +174,9 @@ has `rules`; Subsonic's `readonly` can't say so, since it marks every playlist t
   group has no smart playlists to change.
 - **Pages.** A playlist's page kind is `playlist_page_kind(playlist)`: `PageKind::Smart { editable }`
   for a smart one, and only an editable one offers `PageAction::Edit`.
+- **Editors.** The desktop and the terminal edit through `smart_form::SmartForm`: its lines, each change,
+  when it has changed and what a save sends (a new playlist, or only what changed). Android holds the same
+  `Draft` over the FFI (`rules_draft_*`). A client words the lines and draws them.
 
 ## What the core does for every provider
 

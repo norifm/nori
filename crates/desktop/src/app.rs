@@ -39,6 +39,8 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
+mod smart;
+
 use crate::{AppWindow, ArtistLink, Card, ColumnChoice, ColumnRole, Credits, Detail, FilterChip, FilterChoice, FilterRow, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TableCell, TableColumn, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
@@ -766,6 +768,8 @@ pub struct App {
     /// The downloads asked to be removed, waiting for the ask sheet's yes.
     removing: Vec<nori_core::ItemKey>,
     picker: Vec<nori_core::menus::PlaylistChoice>,
+    /// The smart playlist sheet while it is open.
+    smart: Option<smart::Sheet>,
     /// The sleep timer's choices as offered.
     sleep_choices: Vec<nori_core::menus::SleepChoice>,
     /// Whose playback the player shows and controls, as last read.
@@ -1227,6 +1231,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             emptying: None,
             removing: Vec::new(),
             picker: Vec::new(),
+            smart: None,
             sleep_choices: Vec::new(),
             playback: Playback::Here,
             jam_controls: None,
@@ -1530,6 +1535,27 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_add_to_playlist, h, |a, i| a.add_to_playlist(Ok(i as usize)));
     on!(ui.on_add_to_new_playlist, h, |a, name| a.add_to_playlist(Err(name.into())));
     on!(ui.on_rename_playlist, h, |a, id, name| a.rename_playlist(id.into(), name.as_str()));
+    on!(ui.on_smart_new, h, |a| a.smart_new());
+    on!(ui.on_smart_edit, h, |a, id| a.smart_edit(id.into()));
+    on!(ui.on_smart_named, h, |a, name| a.smart_named(name.as_str()));
+    on!(ui.on_smart_publicised, h, |a, on| a.smart_publicised(on));
+    on!(ui.on_smart_pick, h, |a, what, row, leaf| a.smart_pick(what, row, leaf));
+    on!(ui.on_smart_picked, h, |a, i| a.smart_picked(i));
+    on!(ui.on_smart_matched, h, |a, row, all| a.smart_matched(row, all));
+    on!(ui.on_smart_typed, h, |a, row, leaf, which, text| a.smart_typed(row, leaf, which, text.as_str()));
+    on!(ui.on_smart_flipped, h, |a, row, leaf| a.smart_flipped(row, leaf));
+    on!(ui.on_smart_rule_added, h, |a, group| a.smart_rule_added(group));
+    on!(ui.on_smart_group_added, h, |a| a.smart_group_added());
+    on!(ui.on_smart_removed, h, |a, group, at| a.smart_removed(group, at));
+    on!(ui.on_smart_sort_flipped, h, |a, at| a.smart_sort_flipped(at));
+    on!(ui.on_smart_sort_removed, h, |a, at| a.smart_sort_removed(at));
+    on!(ui.on_smart_sort_added, h, |a| a.smart_sort_added());
+    on!(ui.on_smart_limited, h, |a, text, percent| a.smart_limited(text.as_str(), percent));
+    on!(ui.on_smart_refreshed, h, |a, text| a.smart_refreshed(text.as_str()));
+    on!(ui.on_smart_saved, h, |a| a.smart_saved());
+    on!(ui.on_smart_deleted, h, |a| a.smart_asked_delete());
+    on!(ui.on_smart_dismissed, h, |a| a.smart_dismissed());
+    on!(ui.on_smart_discarded, h, |a| a.smart_discarded());
     on!(ui.on_delete_playlist, h, |a, id, name| a.delete_playlist(id.into(), name.into()));
     on!(ui.on_play_page, h, |a, shuffle| a.play_page(shuffle));
     on!(ui.on_page_star, h, |a| a.star_page());
@@ -2476,6 +2502,8 @@ impl App {
         ui.set_page_acts(ModelRc::default());
         ui.set_page_can_save(false);
         ui.set_page_editable(false);
+        ui.set_page_smart(0);
+        ui.set_page_note("".into());
         ui.set_page_songs(ModelRc::default());
         ui.set_page_filling(false);
         ui.set_page_shelves(ModelRc::default());
@@ -2819,6 +2847,7 @@ impl App {
                 };
                 ui.set_page_caption(caption.into());
                 self.set_page_art(d.playlist.cover_art.clone());
+                self.smart_page(d.playlist.smart, d.songs.len());
                 let editable = Some(d.playlist).filter(|p| self.editable(p));
                 ui.set_page_editable(editable.is_some());
                 self.page = Some(PageShown::Playlist(editable));
@@ -3243,6 +3272,7 @@ impl App {
         };
         ui.set_playlists(cards(split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card)));
         ui.set_shared_playlists(cards(split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card)));
+        self.smart_offered();
         ui.set_genres(pick(&self.lists.genres));
         self.show_songs();
         self.show_page_songs();
@@ -4305,8 +4335,11 @@ impl App {
     }
 
     /// Deletes playlist `id`, called `name`, once the dialog opened for it asked.
-    fn delete_playlist(&self, id: String, name: String) {
+    fn delete_playlist(&mut self, id: String, name: String) {
         self.ui().set_delete_open(false);
+        if self.smart_delete(&id, name.clone()) {
+            return;
+        }
         let p = self.page_playlist().filter(|p| p.id == id).cloned().unwrap_or_else(|| nori_core::Playlist { id, name: name.clone(), ..Default::default() });
         let (done, change) = (words::playlist_deleted(&name), PlaylistChange::Deleted(p.id.clone()));
         self.playlist_change(move |h| h.playlist_change(p, nori_core::sources::PlaylistChange::Delete), done, change);
@@ -5655,6 +5688,9 @@ impl App {
             }
             Msg::Playlist { text, change } => self.playlist_changed(&text, change),
             Msg::PlaylistRefused(why) => self.say(&self.refusal_line(&why), true),
+            Msg::SmartOpened(record) => self.smart_opened(record),
+            Msg::SmartSaved(saved) => self.smart_save_done(saved),
+            Msg::SmartDeleted(deleted) => self.smart_delete_done(deleted),
             Msg::Shared(Some(link)) => self.copy(link, words::link_copied()),
             Msg::Choices(songs, choices) => {
                 let ui = self.ui();
@@ -12270,6 +12306,36 @@ pub(crate) mod tests {
         assert!(titled("Delete “Road trip”?") && !titled("Delete “The Rainbow Goblins”?"));
         tap(confirm.0, confirm.1 + below());
         assert_eq!(*did.borrow(), ["rename road Rain", "delete road Road trip"]);
+    }
+
+    /// A rule's glyph in the smart playlist sheet removes that rule: a top-level one by its row, one of a
+    /// group by the group's row and its place.
+    #[test]
+    fn the_smart_sheet_removes_the_rule_whose_glyph_is_pressed() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        let rule = |row: i32, leaf: i32| crate::SmartLine { kind: 1, row, leaf, nested: leaf >= 0, field: "Genre".into(), op: "is".into(), hint: "Value".into(), ..Default::default() };
+        let group = crate::SmartLine { kind: 0, row: 2, leaf: -1, nested: true, ..Default::default() };
+        ui.set_smart_lines(ModelRc::new(VecModel::from(vec![rule(0, -1), rule(1, -1), group, rule(2, 0)])));
+        ui.set_smart_editable(true);
+        ui.set_smart_open(true);
+        let removed = Rc::new(RefCell::new(Vec::new()));
+        let seen = removed.clone();
+        ui.on_smart_removed(move |group, at| seen.borrow_mut().push((group, at)));
+        ui.show().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        ui.window().take_snapshot().unwrap();
+        let glyphs: Vec<_> = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Remove rule").collect();
+        assert_eq!(glyphs.len(), 3);
+        for glyph in &glyphs {
+            let (at, size) = (glyph.absolute_position(), glyph.size());
+            press(ui.window(), at.x + size.width / 2.0, at.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
+        }
+        assert_eq!(*removed.borrow(), [(-1, 0), (-1, 1), (2, 0)]);
     }
 
     /// The Artists tab's pane shows the artist chosen, never the page opened last (an album's title and

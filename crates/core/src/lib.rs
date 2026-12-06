@@ -10,6 +10,7 @@ pub mod m3u;
 pub mod mixes;
 pub mod profiles;
 pub mod smart;
+pub mod smart_form;
 pub mod actions;
 pub mod browse;
 pub mod covers;
