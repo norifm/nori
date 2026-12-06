@@ -647,7 +647,7 @@ fn duration(ms: i64) -> String {
 /// "09-24 21:05" in local time.
 fn when(wall_ms: i64) -> String {
     let local = wall_ms + nori_library::library::local_offset_s(wall_ms.div_euclid(1000)) * 1000;
-    let (_, m, d, secs) = nori_library::smart::civil_from_ms(local);
+    let (_, m, d, secs) = nori_library::library::civil_from_ms(local);
     format!("{m:02}-{d:02} {:02}:{:02}", secs / 3600, secs / 60 % 60)
 }
 

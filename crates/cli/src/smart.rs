@@ -2,8 +2,8 @@
 //! text box over it while one is picked from or typed in. The rules (what a row takes, when a form saves)
 //! are the core's; this words and draws them.
 
-use nori_core::smart::rules::draft::Input;
-use nori_core::smart::rules::{Field, Op, SortBy};
+use nori_core::smart::draft::Input;
+use nori_core::smart::{Field, Op, SortBy};
 use nori_core::smart_form::{Line, Note, SmartForm, Typed};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 

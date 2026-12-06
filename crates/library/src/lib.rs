@@ -1,5 +1,5 @@
 //! The library as the app shows it, over the app's database: play history and taste (history.rs), mixes
-//! (mixes.rs), smart playlists (smart.rs), M3U (m3u.rs), browsing and search (browse.rs, search.rs),
+//! (mixes.rs), Navidrome's smart playlist rules (smart.rs), M3U (m3u.rs), browsing and search (browse.rs, search.rs),
 //! session stars (stars.rs), page layout (pages.rs, rows.rs), what a page shows while it reads
 //! (sketch.rs), lists read a page at a time (paged.rs), song menus (menus.rs), the car's browse tree
 //! (car.rs), one library over several sources (merged.rs) and small shared decisions (library.rs).

@@ -61,14 +61,12 @@ fn a_damaged_stored_row_leaves_the_others_listed() {
         .execute_batch(
             "INSERT INTO profiles(name, json, outputs) VALUES('good', '{}', ''), ('bad', '{}', x'00');
              INSERT INTO searches(server, query, ts) VALUES('t', 'good', 2), ('t', x'00', 1);
-             INSERT INTO smart_playlists(server, id, name, json, updated_ms) VALUES('t', 'good', 'Good', '{}', 2), ('t', 'bad', x'00', '{}', 1);
              INSERT INTO mix_excluded(server, song_id) VALUES('t', 'good'), ('t', x'00');
              INSERT INTO favorites_here(server, kind, id, record, sealed_ms) VALUES('t', 2, 'good', '{}', 2), ('t', 9, 'bad', '{}', 1);",
         )
         .unwrap();
     assert_eq!(core.profiles().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>(), ["good"], "sound profiles");
     assert_eq!(core.search_history().unwrap(), ["good"], "searches");
-    assert_eq!(core.smart_list().unwrap().into_iter().map(|p| p.id).collect::<Vec<_>>(), ["good"], "smart playlists");
     assert_eq!(core.mix_excluded_songs().unwrap(), [crate::ItemKey::own("good")], "mix exclusions");
     assert_eq!(db::favorites::favorites(&core.db.lock()).unwrap().into_iter().map(|f| f.id).collect::<Vec<_>>(), ["good"], "favorites");
 }

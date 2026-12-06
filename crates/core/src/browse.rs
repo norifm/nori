@@ -956,7 +956,7 @@ pub(crate) mod tests {
 
         let top = history::summary(&core.db.lock(), 0, NOW, 10).unwrap().top_songs;
         let rock = LibraryFilter { genre: Some("Rock".into()), ..Default::default() };
-        let pages: [(&str, Vec<Song>); 8] = [
+        let pages: [(&str, Vec<Song>); 7] = [
             ("songs", core.songs_page(String::new(), false, false, 0, 0, 0).unwrap().songs),
             ("songs of a genre, filtered", core.songs_filtered(String::new(), false, false, rock, 0).unwrap().songs),
             ("a genre", core.genre_songs_indexed("Rock".into()).unwrap()),
@@ -964,7 +964,6 @@ pub(crate) mod tests {
             ("search", core.local_search("song".into(), 10).unwrap().songs),
             ("history", core.history_recent(10, None, false).unwrap().0.into_iter().map(|e| e.song).collect()),
             ("top songs", top.into_iter().map(|t| t.song).collect()),
-            ("a smart playlist", core.smart_evaluate("{}".into(), 0, 10).unwrap()),
         ];
         for (page, songs) in pages {
             let mut ids: Vec<String> = songs.into_iter().map(|s| s.id).collect();

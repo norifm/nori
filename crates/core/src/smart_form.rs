@@ -3,8 +3,8 @@
 //! rule of what a line takes and when a form saves is here. Android holds the same [`Draft`] through the
 //! FFI.
 
-use nori_library::smart::rules::draft::{Draft, Input, Leaf, Row};
-use nori_library::smart::rules::{smart_defaults, Field, Limit, Op, Rules, SortBy, SortKey, FIELDS};
+use nori_library::smart::draft::{Draft, Input, Leaf, Row};
+use nori_library::smart::{smart_defaults, Field, Limit, Op, Rules, SortBy, SortKey, FIELDS};
 use crate::client::Client;
 use crate::model::{Smart, SmartBuiltin};
 use crate::providers::{SmartChange, SmartRecord};

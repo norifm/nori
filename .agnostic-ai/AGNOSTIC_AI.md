@@ -118,7 +118,7 @@ via nori-core):
 | model | shared records, `CoreError`, the log (alog.rs) |
 | db | the SQLite/FTS5 database, background writer |
 | net | request signing, `Transport` trait, stream cache keys |
-| library | history, mixes, smart playlists, browse/search, page layouts, menus, car tree |
+| library | history, mixes, Navidrome smart playlist rules, browse/search, page layouts, menus, car tree |
 | automix | analysis store, transition planner, beat model location |
 | local | local files: finding the music on the device, its tags, pictures and fingerprint, a song's identity across moves, albums and artists |
 | stretch | time stretch and pitch shift, a pure Rust port of Signalsmith Stretch (checked against the C++ in its tests) |

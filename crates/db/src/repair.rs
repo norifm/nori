@@ -28,7 +28,7 @@ pub enum UserData {
     SoundProfiles,
     /// Favorites kept on this device, a local profile's seals among them.
     Favorites,
-    /// nori's own and smart playlists.
+    /// nori's own playlists.
     Playlists,
     Searches,
     /// Plays and their counts.
@@ -54,7 +54,7 @@ impl UserData {
             // A local profile's seals, in the index (`items`) in a file from before `local_sealed`; they
             // name its songs by their rows in `local_files`, and are only its seals with those rows.
             Self::Favorites => &["favorites_here", "local_sealed", "items", "local_files"],
-            Self::Playlists => &["smart_playlists", "mixed_playlists", "mixed_playlist_songs"],
+            Self::Playlists => &["mixed_playlists", "mixed_playlist_songs"],
             Self::Searches => &["searches"],
             Self::History => &["plays", "song_stats", "autofill_picks"],
             Self::MixExclusions => &["mix_excluded"],

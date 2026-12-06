@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use nori_library::smart::rules::Rules;
+use nori_library::smart::Rules;
 use nori_model::{Playlist, Smart};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};

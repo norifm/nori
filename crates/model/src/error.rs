@@ -16,7 +16,7 @@ pub enum CoreError {
     /// Profiles of `kind` have no provider here: their plugin is not installed, or not on.
     #[error("no provider here for {kind}")]
     NoProvider { kind: String },
-    /// A smart playlist definition that does not read: where in its JSON (`match.rules[0].value`), and what.
+    /// A smart playlist definition that does not read: where in its JSON (`all[0]`), and what.
     #[error("smart playlist {path}: {problem}")]
     Smart { path: String, problem: SmartProblem },
 }
@@ -56,28 +56,20 @@ impl CoreError {
 pub enum SmartProblem {
     NotJson,
     NotObject,
-    UnknownKey,
-    /// Neither a rule `{field, op, value}` nor a group `{all, rules}`.
     NotRuleOrGroup,
-    /// A single rule where a group belongs.
-    SingleRule,
-    TooDeep,
     NotFlag,
     NotList,
     NoField,
     UnknownField,
-    NoOperator,
     /// An operator that is unknown or does not apply to the field.
     WrongOperator,
     NoValue,
-    TakesNoValue,
     NotNumber,
     NotDate,
     NotText,
     DaysOutOfRange,
     Backwards,
     CannotSort,
-    Negative,
     /// A refresh delay that is not like "12h" or "1d12h".
     NotDuration,
 }
@@ -87,25 +79,19 @@ impl std::fmt::Display for SmartProblem {
         f.write_str(match self {
             Self::NotJson => "expected valid JSON",
             Self::NotObject => "expected an object",
-            Self::UnknownKey => "unrecognized key",
             Self::NotRuleOrGroup => "expected a rule or a rule group",
-            Self::SingleRule => "expected a rule group",
-            Self::TooDeep => "too many nested rule groups",
             Self::NotFlag => "expected true or false",
             Self::NotList => "expected a list",
             Self::NoField => "the rule is missing a field",
             Self::UnknownField => "unrecognized field",
-            Self::NoOperator => "the rule is missing an operator",
             Self::WrongOperator => "the operator is invalid for this field",
             Self::NoValue => "the rule is missing a value",
-            Self::TakesNoValue => "the operator takes no value",
             Self::NotNumber => "expected a number",
             Self::NotDate => "expected a date",
             Self::NotText => "expected text",
             Self::DaysOutOfRange => "the number of days is out of range",
             Self::Backwards => "the range ends before it starts",
             Self::CannotSort => "this field cannot be used for sorting",
-            Self::Negative => "expected a nonnegative number",
             Self::NotDuration => "expected a duration",
         })
     }
@@ -182,7 +168,7 @@ mod tests {
 
     #[test]
     fn smart_error_names_the_problem_and_location() {
-        let e = CoreError::Smart { path: "match.rules[0].op".into(), problem: SmartProblem::WrongOperator };
-        assert_eq!(e.to_string(), "smart playlist match.rules[0].op: the operator is invalid for this field");
+        let e = CoreError::Smart { path: "all[0]".into(), problem: SmartProblem::WrongOperator };
+        assert_eq!(e.to_string(), "smart playlist all[0]: the operator is invalid for this field");
     }
 }

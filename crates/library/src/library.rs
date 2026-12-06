@@ -3,6 +3,8 @@
 
 use nori_model::{Album, ItemKey, Keyed, PlayQueue, Song};
 
+use crate::browse::DAY_MS;
+
 /// Finished downloads, grouped by album in newest-download order, with unfiled songs kept separately.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -91,6 +93,26 @@ pub fn local_offset_s(at_s: i64) -> i64 {
     0
 }
 
+/// The calendar date and the second of the day of `ms` since 1970, both as UTC counts them: the year,
+/// the month (1-12), the day (1-31) and the seconds since midnight.
+pub fn civil_from_ms(ms: i64) -> (i64, i64, i64, i64) {
+    let (days, rest) = (ms.div_euclid(DAY_MS), ms.rem_euclid(DAY_MS) / 1000);
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + (m <= 2) as i64;
+    (y, m, d, rest)
+}
+
+/// "YYYY-MM-DDTHH:MM:SS", the prefix every ISO-8601 UTC timestamp shares, so it compares against them as text.
+pub fn iso_from_ms(ms: i64) -> String {
+    let (y, m, d, rest) = civil_from_ms(ms);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
 /// The lyrics of nothing playing.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn lyrics_none() -> nori_model::Lyrics {
@@ -167,6 +189,14 @@ pub struct FavouritesHanded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_come_from_milliseconds() {
+        assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00");
+        assert_eq!(iso_from_ms(1_709_251_199_000), "2024-02-29T23:59:59");
+        assert_eq!(iso_from_ms(1_788_000_000_000), "2026-08-29T10:40:00");
+        assert_eq!(civil_from_ms(-1), (1969, 12, 31, 86_399));
+    }
 
     #[test]
     fn downloads_group_partial_albums_and_keep_unfiled_songs() {

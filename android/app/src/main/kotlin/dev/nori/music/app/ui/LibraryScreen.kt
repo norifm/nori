@@ -367,7 +367,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
 
 /** Whether the section is a chip of the Library page, rather than a place or a page of its own. */
 internal fun LibrarySection.onLibraryPage(): Boolean = when (this) {
-    LibrarySection.FAVOURITES, LibrarySection.DOWNLOADS, LibrarySection.HISTORY, LibrarySection.SMART -> false
+    LibrarySection.FAVOURITES, LibrarySection.DOWNLOADS, LibrarySection.HISTORY -> false
     else -> true
 }
 
@@ -401,7 +401,6 @@ private fun sectionIcon(s: LibrarySection): androidx.compose.ui.graphics.vector.
     LibrarySection.ARTISTS -> Iconoir.User
     LibrarySection.SONGS -> Iconoir.MusicNote
     LibrarySection.PLAYLISTS -> Iconoir.Playlist
-    LibrarySection.SMART -> Iconoir.MagicWand
     LibrarySection.HISTORY -> Iconoir.ClockRotateRight
     LibrarySection.GENRES -> Iconoir.ViewGrid
     LibrarySection.DECADES -> Iconoir.Calendar
@@ -420,8 +419,6 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
             LibrarySection.ARTISTS -> Artists()
             LibrarySection.SONGS -> SongsScreen(actions, null, { actions.shuffleAll() })
             LibrarySection.PLAYLISTS -> Playlists(actions)
-            // Smart playlists are listed under Playlists; the section goes with the core's.
-            LibrarySection.SMART -> Unit
             LibrarySection.HISTORY -> HistoryList(actions)
             LibrarySection.FAVOURITES -> Favourites(actions)
             LibrarySection.GENRES -> Genres()

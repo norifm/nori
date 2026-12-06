@@ -255,10 +255,6 @@ pub fn server_plays_keep(c: &mut Connection, plays: &[ServerPlay], replace: bool
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) const NOW: i64 = 1_788_000_000_000; // 2026-08-29
-
-    pub(crate) const DAY: i64 = DAY_MS;
-
     pub(crate) fn song(id: &str, title: &str, artist: &str, album: &str, genre: &str, year: u32) -> Song {
         Song {
             id: id.into(),

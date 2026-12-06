@@ -333,7 +333,7 @@ called by its account; a profile without a name gives the group its members' lab
 merged profile went to its scrobbling accounts, so each source takes the accounts it lacks.
 
 The settings store writes this at once, in one transaction with the rows that go to the group's id
-(`db::rows_grouped`): the saved queue and its place, nori's own playlists, the smart playlists and the
+(`db::rows_grouped`): the saved queue and its place, nori's own playlists and the
 plays waiting for a scrobbling account are moved; recent searches and lyric timings are the group's
 too. Each of the profile's own songs there now names it as its source, and so does the song's cover.
 A playlist pinned by its id alone, before pins named their profile, stays pinned in each profile and

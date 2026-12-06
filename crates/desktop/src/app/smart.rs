@@ -3,8 +3,8 @@
 //! draws them.
 
 use nori_core::providers::SmartRecord;
-use nori_core::smart::rules::draft::Input;
-use nori_core::smart::rules::{Field, Op, SortBy};
+use nori_core::smart::draft::Input;
+use nori_core::smart::{Field, Op, SortBy};
 use nori_core::smart_form::{Line, Note, SaveError, SmartForm, Typed};
 use nori_core::transport::{block_on, NetError};
 

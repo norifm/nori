@@ -55,7 +55,6 @@ CREATE TABLE IF NOT EXISTS server_plays(server TEXT NOT NULL, id INTEGER NOT NUL
 CREATE INDEX IF NOT EXISTS server_plays_at ON server_plays(server, at_ms);
 CREATE TABLE IF NOT EXISTS mix_excluded(server TEXT NOT NULL, song_id TEXT NOT NULL, PRIMARY KEY(server, song_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS autofill_picks(server TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, picked_ms INTEGER NOT NULL, PRIMARY KEY(server, kind, id)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS smart_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, updated_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS track_analysis(server TEXT NOT NULL, song_id TEXT NOT NULL, analysis_version INTEGER NOT NULL, duration_ms INTEGER NOT NULL, bpm REAL NOT NULL, bpm_confidence REAL NOT NULL, beat_offset_ms REAL NOT NULL, stability REAL NOT NULL, downbeat_phase INTEGER NOT NULL, downbeat_confidence REAL NOT NULL, lufs REAL NOT NULL, key INTEGER NOT NULL, key_confidence REAL NOT NULL, silence_start_ms INTEGER NOT NULL, silence_end_ms INTEGER NOT NULL, mixramp_start_ms INTEGER NOT NULL, mixramp_end_ms INTEGER NOT NULL, intro_end_ms INTEGER NOT NULL, outro_start_ms INTEGER NOT NULL, outro_centroid REAL NOT NULL, intro_centroid REAL NOT NULL, outro_bpm REAL NOT NULL, outro_bpm_confidence REAL NOT NULL, outro_beat_offset_ms REAL NOT NULL, outro_stability REAL NOT NULL, outro_downbeat_phase INTEGER NOT NULL, intro_bpm REAL NOT NULL, intro_bpm_confidence REAL NOT NULL, intro_beat_offset_ms REAL NOT NULL, intro_stability REAL NOT NULL, intro_downbeat_phase INTEGER NOT NULL, beats_per_bar INTEGER NOT NULL DEFAULT 0, drop_ms INTEGER NOT NULL DEFAULT 0, exit_ms INTEGER NOT NULL DEFAULT 0, gap_ms INTEGER NOT NULL DEFAULT 0, gap_end_ms INTEGER NOT NULL DEFAULT 0, drop_runup_tonal_db REAL NOT NULL DEFAULT 0, intro_beats_per_bar INTEGER NOT NULL DEFAULT 0, outro_beats_per_bar INTEGER NOT NULL DEFAULT 0, intro_grid_source INTEGER NOT NULL DEFAULT 0, outro_grid_source INTEGER NOT NULL DEFAULT 0, last_drop_ms INTEGER NOT NULL DEFAULT 0, vocal_start_ms INTEGER NOT NULL DEFAULT 0, vocal_end_ms INTEGER NOT NULL DEFAULT 0, steady_intro_ms INTEGER NOT NULL DEFAULT 0, steady_end_ms INTEGER NOT NULL DEFAULT 0, steady_exit_ms INTEGER NOT NULL DEFAULT 0, intro_grid_from_ms INTEGER NOT NULL DEFAULT 0, intro_grid_to_ms INTEGER NOT NULL DEFAULT 0, outro_grid_from_ms INTEGER NOT NULL DEFAULT 0, outro_grid_to_ms INTEGER NOT NULL DEFAULT 0, analysed_ms INTEGER NOT NULL, PRIMARY KEY(server, song_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS vocal_curve(server TEXT NOT NULL, song_id TEXT NOT NULL, curve BLOB NOT NULL, PRIMARY KEY(server, song_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kept_playlists(server TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
@@ -163,8 +162,8 @@ CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, o
 ";
 
 /// Per-server tables, cleared when a profile is removed.
-const SERVER_TABLES: [&str; 23] = [
-    "items", "cache", "kv", "pending", "downloads", "searches", "plays", "song_stats", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
+const SERVER_TABLES: [&str; 22] = [
+    "items", "cache", "kv", "pending", "downloads", "searches", "plays", "song_stats", "server_plays", "mix_excluded", "autofill_picks", "track_analysis",
     "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed",
 ];
 
@@ -201,8 +200,9 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     update_analysis_columns(&c)?;
     drop_old_lyrics(&c)?;
     drop_old_pages(&c)?;
-    // The obsolete table of downloads marked for the beat model.
-    c.execute_batch("DROP TABLE IF EXISTS download_beats")?;
+    // Obsolete tables: downloads marked for the beat model, and the smart playlists nori evaluated itself
+    // (a Navidrome profile's are the server's now).
+    c.execute_batch("DROP TABLE IF EXISTS download_beats; DROP TABLE IF EXISTS smart_playlists")?;
     Ok(c)
 }
 
@@ -606,7 +606,7 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
 
 /// What a profile that merged others in as its sources (1.2.1) kept of listening, moved to the group it
 /// became (`settings::grouped`), which reads them under its own id: its saved queue and place, the
-/// playlists of nori's own and the smart ones, the plays waiting for its scrobbling accounts; its
+/// playlists of nori's own, the plays waiting for its scrobbling accounts; its
 /// searches and the lyric timings it set are the group's too. A group holds no songs of its own, so
 /// each song kept there that was the profile's own now names the profile as its source, as does its
 /// cover (`Keyed::of_source`). The group is marked as served, so opening it keeps them. In the
@@ -645,7 +645,6 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
         });
         tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, song])?;
     }
-    tx.execute("UPDATE OR REPLACE smart_playlists SET server=?2 WHERE server=?1", params![from, group])?;
     tx.execute("UPDATE scrobbles_waiting SET server=?2 WHERE server=?1", params![from, group])?;
     // A timing is kept under the song's key, which names the profile in the group (`lyrics_timing:<key>:<hash>`).
     let timings: Vec<(String, String)> = {
@@ -834,6 +833,23 @@ mod tests {
         let c = open(&path, "s").unwrap();
         let (queued, tries): (i64, i64) = c.query_row("SELECT queued_ms, tries FROM pending", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert!(queued >= before && tries == 0);
+
+        // The smart playlists nori evaluated itself are gone with their table, for every profile; the rest stays.
+        let dir = nori_testdir::TempDir::new("db-smart");
+        let path = dir.join("smart.db").to_string_lossy().into_owned();
+        {
+            let c = open(&path, "s").unwrap();
+            c.execute_batch(
+                "CREATE TABLE smart_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, updated_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
+                 INSERT INTO smart_playlists VALUES('s','a','Loud','{}',1), ('t','b','Quiet','{}',2);
+                 INSERT INTO searches(server, query, ts) VALUES('s', 'blue', 1);",
+            )
+            .unwrap();
+            assert!(has_table(&c, "smart_playlists").unwrap());
+        }
+        let c = open(&path, "s").unwrap();
+        assert!(!has_table(&c, "smart_playlists").unwrap());
+        assert_eq!(c.query_row("SELECT count(*) FROM searches", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
 
         // Old lyrics keys are dropped for this server only.
         let dir = nori_testdir::TempDir::new("db-lyrics");

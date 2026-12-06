@@ -980,7 +980,6 @@ pub enum LibrarySection {
     Artists,
     Songs,
     Playlists,
-    Smart,
     History,
     Genres,
     Decades,
@@ -3686,10 +3685,10 @@ mod tests {
     #[test]
     fn each_profile_keeps_its_own_library_sections() {
         use LibrarySection::{Albums, Decades, Favourites, Genres, Playlists, Radio, Songs};
-        let stored = r#"[{"id":"a","librarySections":["RADIO","NOPE","ALBUMS","SONGS"]},{"id":"b"},{"id":"c","librarySections":[]}]"#;
+        let stored = r#"[{"id":"a","librarySections":["RADIO","NOPE","SMART","ALBUMS","SONGS"]},{"id":"b"},{"id":"c","librarySections":[]}]"#;
         let mut p = load(&raw(&[("servers", t(stored))]));
         let lists: Vec<_> = p.servers.iter().map(|s| s.library_sections.clone()).collect();
-        assert_eq!(lists, [Some(vec![Radio, Albums, Songs]), None, Some(Vec::new())], "an unknown name is skipped");
+        assert_eq!(lists, [Some(vec![Radio, Albums, Songs]), None, Some(Vec::new())], "an unknown name is skipped, the removed Smart among them");
         p.active_server_id = "a".into();
         let changed = |p: &StoredPrefs, name: &str, value: &str| set_by_name(p, name, value).map(|c| c.prefs.servers.into_iter().map(|s| s.library_sections).collect::<Vec<_>>());
         for (name, value, want) in [

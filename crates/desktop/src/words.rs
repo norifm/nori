@@ -1124,7 +1124,7 @@ pub fn net_error(e: &NetError) -> String {
 }
 
 /// A smart playlist rule's field, in words; a tag the server adds is called by its name.
-pub fn smart_field(field: &nori_core::smart::rules::Field) -> String {
+pub fn smart_field(field: &nori_core::smart::Field) -> String {
     let words = match field.name() {
         "title" => tr("Title"),
         "album" => tr("Album"),
@@ -1244,16 +1244,16 @@ pub fn smart_field(field: &nori_core::smart::rules::Field) -> String {
 }
 
 /// What a sort key sorts by, in words.
-pub fn smart_sort(by: &nori_core::smart::rules::SortBy) -> String {
+pub fn smart_sort(by: &nori_core::smart::SortBy) -> String {
     match by {
-        nori_core::smart::rules::SortBy::Field(f) => smart_field(f),
-        nori_core::smart::rules::SortBy::Random => tr("Random").to_string(),
+        nori_core::smart::SortBy::Field(f) => smart_field(f),
+        nori_core::smart::SortBy::Random => tr("Random").to_string(),
     }
 }
 
 /// A smart playlist rule's comparison, in words.
-pub fn smart_op(op: nori_core::smart::rules::Op) -> &'static str {
-    use nori_core::smart::rules::Op;
+pub fn smart_op(op: nori_core::smart::Op) -> &'static str {
+    use nori_core::smart::Op;
     match op {
         Op::Is => tr("is"),
         Op::IsNot => tr("is not"),
@@ -1276,8 +1276,8 @@ pub fn smart_op(op: nori_core::smart::rules::Op) -> &'static str {
 }
 
 /// What a rule's value asks for, before anything is typed.
-pub fn smart_value(input: nori_core::smart::rules::draft::Input) -> &'static str {
-    use nori_core::smart::rules::draft::Input;
+pub fn smart_value(input: nori_core::smart::draft::Input) -> &'static str {
+    use nori_core::smart::draft::Input;
     match input {
         Input::Days => tr("Days"),
         Input::Date => tr("Date, like 2024-05-31"),
@@ -1309,25 +1309,19 @@ pub fn smart_problem(problem: nori_core::SmartProblem) -> &'static str {
     match problem {
         NotJson => tr("The playlist definition needs valid JSON."),
         NotObject => tr("The playlist definition needs a JSON object."),
-        UnknownKey => tr("The definition contains an unrecognized key."),
         NotRuleOrGroup => tr("Add a rule or a group of rules."),
-        SingleRule => tr("Put the rule inside a group."),
-        TooDeep => tr("There are too many nested rule groups."),
         NotFlag => tr("A rule needs true or false."),
         NotList => tr("A rule needs a list."),
         NoField => tr("A rule is missing its field."),
         UnknownField => tr("A rule uses an unknown field."),
-        NoOperator => tr("A rule is missing its operator."),
         WrongOperator => tr("A rule uses an operator that does not apply to its field."),
         NoValue => tr("A rule is missing its value."),
-        TakesNoValue => tr("Remove the value from the rule."),
         NotNumber => tr("A rule needs a whole number."),
         NotDate => tr("A rule needs a date like 2024-05-31."),
         NotText => tr("A rule needs a text value."),
         DaysOutOfRange => tr("Days must be between 0 and 100000."),
         Backwards => tr("A range runs backwards: put the lower end first."),
         CannotSort => tr("The playlist cannot be sorted by that field."),
-        Negative => tr("The limit can't be negative."),
         NotDuration => tr("The refresh delay needs a time like 12h or 1d12h."),
     }
 }

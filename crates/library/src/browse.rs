@@ -573,7 +573,7 @@ const SETTINGS_PARTS: [SettingsPart; 11] = {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_rules(guest: bool) -> ProfileRules {
     use LibrarySection::*;
-    let sections = if guest { vec![Albums, Artists, Songs, Genres] } else { vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders, Radio, Downloads] };
+    let sections = if guest { vec![Albums, Artists, Songs, Genres] } else { vec![Albums, Favourites, Artists, Songs, Playlists, History, Genres, Decades, Folders, Radio, Downloads] };
     let account_only = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Downloads];
     let settings = SETTINGS_PARTS.into_iter().filter(|p| !guest || !account_only.contains(p)).collect();
     ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, smart_playlists: false, edits_rules: false }
@@ -645,8 +645,6 @@ pub struct LibrarySizes {
     pub search_artists: i32,
     /// The offline index's answer to a keystroke.
     pub local_search: u32,
-    /// Songs a smart playlist is evaluated to.
-    pub smart_songs: u32,
     /// The server's random songs.
     pub random_songs: i32,
     /// Songs per request while the index is synced.
@@ -655,7 +653,7 @@ pub struct LibrarySizes {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_sizes() -> LibrarySizes {
-    LibrarySizes { search_songs: 40, search_albums: 20, search_artists: 10, local_search: 30, smart_songs: 500, random_songs: 100, sync_page: 500 }
+    LibrarySizes { search_songs: 40, search_albums: 20, search_artists: 10, local_search: 30, random_songs: 100, sync_page: 500 }
 }
 
 /// How many of a page's `total` songs show (an artist's, search's): a few until Show all is pressed
@@ -1097,9 +1095,9 @@ mod tests {
     fn library_sections_listed() {
         use LibrarySection::*;
         assert_eq!(library_sections_shown(profile_rules(false).sections, None), [Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio], "every listed one an account offers, in order");
-        assert_eq!(library_sections_shown(vec![Downloads, Songs, Smart, Albums, Folders], None), [Albums, Songs], "only what is offered, and only the page's rows");
-        let chosen = Some(vec![Radio, Smart, Songs, Genres, Albums]);
-        assert_eq!(library_sections_shown(vec![Albums, Artists, Songs, Radio, Smart], chosen), [Radio, Songs, Albums], "in the profile's order: Artists is offered but left out, Genres kept but not offered");
+        assert_eq!(library_sections_shown(vec![Downloads, Songs, History, Albums, Folders], None), [Albums, Songs], "only what is offered, and only the page's rows");
+        let chosen = Some(vec![Radio, History, Songs, Genres, Albums]);
+        assert_eq!(library_sections_shown(vec![Albums, Artists, Songs, Radio, History], chosen), [Radio, Songs, Albums], "in the profile's order: Artists is offered but left out, Genres kept but not offered");
         assert_eq!(library_sections_shown(profile_rules(false).sections, Some(Vec::new())), [], "every section hidden");
     }
 

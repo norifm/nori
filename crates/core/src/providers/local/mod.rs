@@ -124,7 +124,7 @@ fn rules() -> ProfileRules {
         radio: false,
         indexed: true,
         rescans: true,
-        sections: vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders],
+        sections: vec![Albums, Favourites, Artists, Songs, Playlists, History, Genres, Decades, Folders],
         settings: vec![Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Storage, About],
         remote: true,
         measures: true,

@@ -914,18 +914,6 @@ pub enum SmartBuiltin {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct SmartPlaylist {
-    pub id: String,
-    /// User-given name; empty for a built-in.
-    pub name: String,
-    /// The definition; schema in `smart.rs`.
-    pub json: String,
-    /// Set only on built-in definitions (`smart_defaults`).
-    pub builtin: Option<SmartBuiltin>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct M3uEntry {
     /// None when the playlist does not say.
     pub duration_s: Option<u32>,

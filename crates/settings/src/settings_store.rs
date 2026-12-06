@@ -1420,7 +1420,6 @@ mod tests {
             db::kv_put(&c, "lyrics_timing:y1\u{1f}b2:00000000000000bb", "-80").unwrap();
             c.execute("INSERT INTO mixed_playlists(server, id, name, changed_ms) VALUES('a1', 'm1', 'Both', 1)", []).unwrap();
             c.execute(r#"INSERT INTO mixed_playlist_songs(server, playlist, at, song) VALUES('a1', 'm1', 0, '{"id":"s1","coverArt":"c1"}')"#, []).unwrap();
-            c.execute("INSERT INTO smart_playlists(server, id, name, json, updated_ms) VALUES('a1', 'sm1', 'Loud', '{}', 1)", []).unwrap();
             c.execute("INSERT INTO scrobbles_waiting(server, account, artist, title, album, duration, track, at_ms) VALUES('a1', 'c3', 'Ann', 'Up', 'Hits', 200, 1, 5)", []).unwrap();
             c.execute("INSERT INTO searches(server, query, ts) VALUES('a1', 'blue', 1)", []).unwrap();
             for (k, v) in stored_in(include_str!("../testdata/stored_1.2.1.txt"), true) {
@@ -1449,7 +1448,6 @@ mod tests {
         assert_eq!((song["source"].as_str(), song["coverArt"].as_str()), (Some("a1"), Some("c1\u{1f}a1")));
         assert_eq!(group.query_row("SELECT count(*) FROM searches WHERE server='a1-group'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         let kept = |sql: &str| -> Vec<String> { group.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect() };
-        assert_eq!(kept("SELECT server || '/' || id FROM smart_playlists"), ["a1-group/sm1"], "the smart playlists go with the group");
         assert_eq!(kept("SELECT server || '/' || account FROM scrobbles_waiting"), ["a1-group/c3"], "the plays still to scrobble are the group's to send");
         assert_eq!(
             kept("SELECT key || '=' || value FROM kv WHERE server='a1-group' AND key LIKE 'lyrics_timing:%' ORDER BY key"),

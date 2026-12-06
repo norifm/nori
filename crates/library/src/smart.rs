@@ -1,711 +1,883 @@
-//! Smart playlists: a rule tree evaluated against the local index and the play statistics.
-//!
-//! uniffi records cannot nest themselves, so a definition crosses the FFI as a JSON string:
+//! Navidrome's smart playlist rules, typed (its `model/criteria` package):
 //!
 //! ```json
-//! {
-//!   "match": { "all": true, "rules": [
-//!     { "field": "genre", "op": "is", "value": "Rock" },
-//!     { "all": false, "rules": [
-//!       { "field": "year", "op": "between", "value": [1970, 1979] },
-//!       { "field": "starred", "op": "isTrue" } ] } ] },
-//!   "sort": { "field": "playCount", "descending": true },
-//!   "limit": 50,
-//!   "limitMs": 3600000
-//! }
+//! { "all": [ { "is": { "loved": true } },
+//!            { "any": [ { "gt": { "rating": 3 } }, { "inTheRange": { "year": [1981, 1990] } } ] } ],
+//!   "sort": "-year,title", "limit": 25, "refreshDelay": "1d" }
 //! ```
 //!
-//! - `match` (optional, default: every song) is a group. A group is `{ "all": bool, "rules": [node..] }`:
-//!   `all` true (the default) means every node must match, false means any. A node is a rule or another
-//!   group, up to 8 levels deep. An empty group matches everything when `all`, nothing otherwise.
-//! - A rule is `{ "field", "op", "value" }`. What `value` must be depends on the field's type:
-//!
-//!   | type   | fields | operators and their value |
-//!   |--------|--------|---------------------------|
-//!   | text   | `title` `album` `artist` `genre` `suffix` | `is` `isNot` `contains` `notContains` `startsWith` `endsWith`: a string, compared without regard to case |
-//!   | number | `year` `duration` (s) `track` `discNumber` `bitRate` (kbps) `sampleRate` (Hz) `bitDepth` `size` (bytes) `userRating` (0-5) `playCount` `skipCount` (this device) `serverPlayCount` | `is` `isNot` `greater` `less`: an integer; `between`: `[low, high]`, inclusive |
-//!   | date   | `lastPlayed` (this device) `added` (server) | `withinDays` `notWithinDays`: a number of days; `greater` (after) `less` (before): `"YYYY-MM-DD"` or `"YYYY-MM-DDTHH:MM:SS"`, UTC; `between`: two of those, a bare end date includes its whole day. A song never played, or with no added date, is "not within" and "before" everything |
-//!   | flag   | `starred` `isDownloaded` `excludedFromMixes` | `isTrue` `isFalse`: no value |
-//!
-//! - `sort` (optional, default: index order): `field` is any text, number or date field, `starred`, or
-//!   `"random"`; `descending` (default false); `seed` (default 0) makes `random` a stable order, so
-//!   paging works and a new seed is a reshuffle.
-//! - `limit` (optional) caps the number of songs, `limitMs` (optional) the total duration: the playlist
-//!   ends before the first song that would exceed it. 0 or absent means no cap.
-//!
-//! Unknown keys, fields and operators are errors, with the path of the offending node in the message.
-//!
-//! Evaluation. The tree becomes one SQL condition over `items` joined with `song_stats`, and the
-//! statement returns rowids only, in order, so neither the sorter nor Rust ever holds 100k JSON
-//! documents; the JSON of the requested page is then fetched by rowid. Non-ASCII text values are
-//! lowered on both sides by the `lower_text` SQL function (SQLite folds ASCII only). Only the `limitMs`
-//! running total is kept in Rust while streaming the rowids.
+//! A condition is read only when nori knows its operator and field and the value fits them; any other
+//! node is [`Node::Kept`] and written back as it came. Field and operator names are read without regard
+//! to case; fields are written in lowercase.
 
-use nori_db as db;
-use nori_model::model::*;
-use nori_model::{CoreError, Result, SmartProblem};
-use rusqlite::{types::Value as Sql, Connection, OptionalExtension};
-use serde_json::{json, Map, Value};
+use nori_model::{CoreError, Result, SmartBuiltin, SmartProblem};
+use serde_json::{json, Map, Number, Value};
 
-use crate::browse::DAY_MS;
-use crate::mixes;
-
-/// The editor's flat form of a definition.
+/// The editor's flat form of the rules.
 pub mod draft;
-/// Navidrome's rules, typed.
-pub mod rules;
 
-const MAX_DEPTH: usize = 8;
+/// The most days "in the last" counts back.
+const MAX_DAYS: u64 = 100_000;
 
-// ---- the definition ---------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Kind {
+/// What a field holds, which decides its operators and values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
     Text,
-    Num,
-    /// Epoch milliseconds from `song_stats`; 0 is never.
-    DateMs,
-    /// ISO-8601 string from the song JSON; compares as text. Missing is ''.
-    DateIso,
+    Number,
+    /// A day, "YYYY-MM-DD".
+    Date,
     Flag,
+    /// Membership of another playlist.
+    Playlist,
 }
 
-/// What a rule looks at.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Field {
-    Title,
-    Album,
-    Artist,
-    Genre,
-    Suffix,
-    Year,
-    Duration,
-    Track,
-    DiscNumber,
-    BitRate,
-    SampleRate,
-    BitDepth,
-    Size,
-    UserRating,
-    PlayCount,
-    SkipCount,
-    ServerPlayCount,
-    LastPlayed,
-    Added,
-    Starred,
-    IsDownloaded,
-    ExcludedFromMixes,
+macro_rules! fields {
+    ($($variant:ident $name:literal $kind:ident $missable:literal,)+) => {
+        /// What a condition looks at: Navidrome's fixed fields (`model/criteria/fields.go`), the artist roles
+        /// and tags of its default mappings, another playlist, or any other tag by name.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum Field {
+            $($variant,)+
+            Playlist,
+            /// A tag the server's own mappings add, in lowercase. Taken as text.
+            Tag(String),
+        }
+
+        /// Every field with a name of its own, in the order the editors list them.
+        pub const FIELDS: &[Field] = &[$(Field::$variant,)+ Field::Playlist];
+
+        impl Field {
+            /// (name in the JSON, type, whether `isMissing` and `isPresent` work on it)
+            fn def(&self) -> (&str, Kind, bool) {
+                match self {
+                    $(Field::$variant => ($name, Kind::$kind, $missable),)+
+                    Field::Playlist => ("playlist", Kind::Playlist, false),
+                    Field::Tag(name) => (name, Kind::Text, true),
+                }
+            }
+
+            /// The field called `name`, in any case. [`Field::Playlist`] has no name in the JSON, so it is
+            /// never the answer.
+            pub fn from_name(name: &str) -> Field {
+                let name = name.to_lowercase();
+                match name.as_str() {
+                    $($name => Field::$variant,)+
+                    _ => Field::Tag(name),
+                }
+            }
+        }
+    };
 }
 
-use Field::*;
-
-const FIELDS: [Field; 22] = [
-    Title, Album, Artist, Genre, Suffix, Year, Duration, Track, DiscNumber, BitRate, SampleRate, BitDepth, Size, UserRating, PlayCount, SkipCount, ServerPlayCount, LastPlayed, Added, Starred,
-    IsDownloaded, ExcludedFromMixes,
-];
+fields! {
+    Title "title" Text false,
+    Album "album" Text true,
+    Artist "artist" Text true,
+    AlbumArtist "albumartist" Text true,
+    Genre "genre" Text true,
+    Year "year" Number false,
+    TrackNumber "tracknumber" Number false,
+    DiscNumber "discnumber" Number false,
+    Duration "duration" Number false,
+    Loved "loved" Flag false,
+    Rating "rating" Number false,
+    AverageRating "averagerating" Number false,
+    PlayCount "playcount" Number false,
+    LastPlayed "lastplayed" Date false,
+    DateLoved "dateloved" Date false,
+    DateRated "daterated" Date false,
+    DateAdded "dateadded" Date false,
+    DateModified "datemodified" Date false,
+    Date "date" Date false,
+    OriginalDate "originaldate" Date false,
+    ReleaseDate "releasedate" Date false,
+    OriginalYear "originalyear" Number false,
+    ReleaseYear "releaseyear" Number false,
+    Composer "composer" Text true,
+    Conductor "conductor" Text true,
+    Lyricist "lyricist" Text true,
+    Arranger "arranger" Text true,
+    Producer "producer" Text true,
+    Director "director" Text true,
+    Engineer "engineer" Text true,
+    Mixer "mixer" Text true,
+    Remixer "remixer" Text true,
+    DjMixer "djmixer" Text true,
+    Performer "performer" Text true,
+    MainCredit "maincredit" Text true,
+    Mood "mood" Text true,
+    Grouping "grouping" Text true,
+    ReleaseType "releasetype" Text true,
+    RecordLabel "recordlabel" Text true,
+    ReleaseCountry "releasecountry" Text true,
+    ReleaseStatus "releasestatus" Text true,
+    AlbumVersion "albumversion" Text true,
+    Media "media" Text true,
+    Key "key" Text true,
+    Language "language" Text true,
+    Script "script" Text true,
+    Subtitle "subtitle" Text true,
+    Work "work" Text true,
+    Movement "movement" Text true,
+    MovementName "movementname" Text true,
+    MovementTotal "movementtotal" Text true,
+    TrackTotal "tracktotal" Text true,
+    DiscTotal "disctotal" Text true,
+    Isrc "isrc" Text true,
+    Barcode "barcode" Text true,
+    Asin "asin" Text true,
+    Copyright "copyright" Text true,
+    License "license" Text true,
+    Website "website" Text true,
+    EncodedBy "encodedby" Text true,
+    EncoderSettings "encodersettings" Text true,
+    Comment "comment" Text true,
+    Lyrics "lyrics" Text true,
+    DiscSubtitle "discsubtitle" Text true,
+    AlbumComment "albumcomment" Text true,
+    CatalogNumber "catalognumber" Text true,
+    ExplicitStatus "explicitstatus" Text true,
+    SortTitle "sorttitle" Text true,
+    SortAlbum "sortalbum" Text true,
+    SortArtist "sortartist" Text true,
+    SortAlbumArtist "sortalbumartist" Text true,
+    Compilation "compilation" Flag false,
+    HasCoverArt "hascoverart" Flag false,
+    Missing "missing" Flag false,
+    Bpm "bpm" Number true,
+    Channels "channels" Number false,
+    BitRate "bitrate" Number false,
+    BitDepth "bitdepth" Number true,
+    SampleRate "samplerate" Number false,
+    Size "size" Number false,
+    FilePath "filepath" Text false,
+    FileType "filetype" Text false,
+    Codec "codec" Text false,
+    LibraryId "library_id" Number false,
+    RgTrackGain "rgtrackgain" Number true,
+    RgTrackPeak "rgtrackpeak" Number true,
+    RgAlbumGain "rgalbumgain" Number true,
+    RgAlbumPeak "rgalbumpeak" Number true,
+    AlbumRating "albumrating" Number false,
+    AlbumLoved "albumloved" Flag false,
+    AlbumPlayCount "albumplaycount" Number false,
+    AlbumLastPlayed "albumlastplayed" Date false,
+    AlbumDateLoved "albumdateloved" Date false,
+    AlbumDateRated "albumdaterated" Date false,
+    AlbumDateAdded "albumdateadded" Date false,
+    AlbumDateModified "albumdatemodified" Date false,
+    AlbumDuration "albumduration" Number false,
+    AlbumSongCount "albumsongcount" Number false,
+    AlbumSize "albumsize" Number false,
+    ArtistRating "artistrating" Number false,
+    ArtistLoved "artistloved" Flag false,
+    ArtistPlayCount "artistplaycount" Number false,
+    ArtistLastPlayed "artistlastplayed" Date false,
+    ArtistDateLoved "artistdateloved" Date false,
+    ArtistDateRated "artistdaterated" Date false,
+    MbzRecordingId "mbz_recording_id" Text true,
+    MbzReleaseTrackId "mbz_release_track_id" Text true,
+    MbzAlbumId "mbz_album_id" Text true,
+    MbzReleaseGroupId "mbz_release_group_id" Text true,
+    MbzArtistId "mbz_artist_id" Text true,
+    MbzAlbumArtistId "mbz_album_artist_id" Text true,
+}
 
 impl Field {
-    /// (name in the JSON, type, SQL expression). Text expressions are nullable; the rest are not.
-    fn def(self) -> (&'static str, Kind, &'static str) {
-        match self {
-            Title => ("title", Kind::Text, "i.title"),
-            Album => ("album", Kind::Text, "i.album"),
-            Artist => ("artist", Kind::Text, "i.artist"),
-            Genre => ("genre", Kind::Text, "i.genre"),
-            Suffix => ("suffix", Kind::Text, "i.suffix"),
-            Year => ("year", Kind::Num, "i.year"),
-            Duration => ("duration", Kind::Num, "i.duration"),
-            Track => ("track", Kind::Num, "i.track"),
-            DiscNumber => ("discNumber", Kind::Num, "i.disc_number"),
-            BitRate => ("bitRate", Kind::Num, "i.bit_rate"),
-            SampleRate => ("sampleRate", Kind::Num, "i.sampling_rate"),
-            BitDepth => ("bitDepth", Kind::Num, "i.bit_depth"),
-            Size => ("size", Kind::Num, "i.size"),
-            UserRating => ("userRating", Kind::Num, "i.user_rating"),
-            PlayCount => ("playCount", Kind::Num, "coalesce(s.plays,0)"),
-            SkipCount => ("skipCount", Kind::Num, "coalesce(s.skips,0)"),
-            ServerPlayCount => ("serverPlayCount", Kind::Num, "coalesce(i.play_count,0)"),
-            LastPlayed => ("lastPlayed", Kind::DateMs, "coalesce(s.last_played_ms,0)"),
-            Added => ("added", Kind::DateIso, "coalesce(i.created,'')"),
-            Starred => ("starred", Kind::Flag, "i.starred"),
-            IsDownloaded => ("isDownloaded", Kind::Flag, ""),
-            ExcludedFromMixes => ("excludedFromMixes", Kind::Flag, ""),
-        }
-    }
-
-    fn name(self) -> &'static str {
+    /// The field's name in the JSON; [`Field::Playlist`]'s conditions name the playlist's id or path instead.
+    pub fn name(&self) -> &str {
         self.def().0
     }
 
-    fn kind(self) -> Kind {
+    pub fn kind(&self) -> Kind {
         self.def().1
     }
 
-    /// The `song_stats` column behind the field.
-    fn stats_column(self) -> Option<&'static str> {
-        match self {
-            PlayCount => Some("s.plays"),
-            SkipCount => Some("s.skips"),
-            LastPlayed => Some("s.last_played_ms"),
+    /// The operators the field takes; the first is what a new choice of the field starts with.
+    pub fn ops(&self) -> Vec<Op> {
+        let presence: &[Op] = if self.def().2 { &[Op::IsMissing, Op::IsPresent] } else { &[] };
+        [ops_for(self.kind()), presence].concat()
+    }
+}
+
+macro_rules! ops {
+    ($($variant:ident $name:literal,)+) => {
+        /// How a condition compares.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Op {
+            $($variant,)+
+        }
+
+        impl Op {
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Op::$variant => $name,)+
+                }
+            }
+
+            /// The operator called `name`, in any case.
+            fn from_name(name: &str) -> Option<Op> {
+                [$(Op::$variant,)+].into_iter().find(|op| op.name().eq_ignore_ascii_case(name))
+            }
+        }
+    };
+}
+
+ops! {
+    Is "is",
+    IsNot "isNot",
+    Gt "gt",
+    Lt "lt",
+    Contains "contains",
+    NotContains "notContains",
+    StartsWith "startsWith",
+    EndsWith "endsWith",
+    InTheRange "inTheRange",
+    Before "before",
+    After "after",
+    InTheLast "inTheLast",
+    NotInTheLast "notInTheLast",
+    InPlaylist "inPlaylist",
+    NotInPlaylist "notInPlaylist",
+    IsMissing "isMissing",
+    IsPresent "isPresent",
+}
+
+/// The operators a type takes. A field that can be absent takes `isMissing` and `isPresent` too
+/// ([`Field::ops`]).
+pub fn ops_for(kind: Kind) -> &'static [Op] {
+    use Op::*;
+    match kind {
+        Kind::Text => &[Contains, Is, IsNot, NotContains, StartsWith, EndsWith],
+        Kind::Number => &[Is, IsNot, Gt, Lt, InTheRange],
+        Kind::Date => &[InTheLast, NotInTheLast, Before, After, InTheRange, Is, IsNot],
+        Kind::Flag => &[Is, IsNot],
+        Kind::Playlist => &[InPlaylist, NotInPlaylist],
+    }
+}
+
+/// The playlist `inPlaylist` and `notInPlaylist` ask about. A path is relative to the `.nsp` file or
+/// absolute.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlaylistRef {
+    Id(String),
+    Path(String),
+}
+
+/// What a condition compares with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Operand {
+    Text(String),
+    Number(Number),
+    /// `inTheRange` on numbers, both ends included.
+    Numbers(Number, Number),
+    Date(String),
+    /// `inTheRange` on dates, both ends included.
+    Dates(String, String),
+    /// `inTheLast` and `notInTheLast`.
+    Days(u32),
+    /// A flag field's value, or whether `isMissing` / `isPresent` asks for it.
+    Flag(bool),
+    Playlist(PlaylistRef),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Condition {
+    pub field: Field,
+    pub op: Op,
+    pub value: Operand,
+}
+
+/// A flag as the server reads one: a bool, a string Go's `ParseBool` takes, or the number 0 or 1.
+fn flag(v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => match s.as_str() {
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
+            "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
+            _ => None,
+        },
+        Value::Number(n) => match n.as_f64() {
+            Some(1.0) => Some(true),
+            Some(0.0) => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn date(v: &Value) -> std::result::Result<String, SmartProblem> {
+    let day = v.as_str().filter(|s| {
+        let b = s.as_bytes();
+        let digits = |r: std::ops::Range<usize>| s.get(r).filter(|p| p.bytes().all(|c| c.is_ascii_digit())).and_then(|p| p.parse::<u32>().ok());
+        b.len() == 10 && b[4] == b'-' && b[7] == b'-' && digits(0..4).is_some() && digits(5..7).is_some_and(|m| (1..=12).contains(&m)) && digits(8..10).is_some_and(|d| (1..=31).contains(&d))
+    });
+    day.map(String::from).ok_or(SmartProblem::NotDate)
+}
+
+fn number(v: &Value) -> std::result::Result<Number, SmartProblem> {
+    match v {
+        Value::Number(n) => Ok(n.clone()),
+        _ => Err(SmartProblem::NotNumber),
+    }
+}
+
+/// A playlist's id or path.
+fn playlist(v: &Value) -> std::result::Result<String, SmartProblem> {
+    v.as_str().filter(|s| !s.is_empty()).map(String::from).ok_or(SmartProblem::NoValue)
+}
+
+fn pair(v: &Value) -> std::result::Result<(&Value, &Value), SmartProblem> {
+    match v.as_array().map(Vec::as_slice) {
+        Some([low, high]) => Ok((low, high)),
+        _ => Err(SmartProblem::NoValue),
+    }
+}
+
+impl Condition {
+    /// The condition `{op: {key: v}}`, when nori reads it as one.
+    fn read(op: Op, key: &str, v: &Value) -> Option<Condition> {
+        if !matches!(op, Op::InPlaylist | Op::NotInPlaylist) {
+            return Condition::new(Field::from_name(key), op, v).ok();
+        }
+        match key {
+            "id" => Condition::new(Field::Playlist, op, v).ok(),
+            "path" => Some(Condition { field: Field::Playlist, op, value: Operand::Playlist(PlaylistRef::Path(playlist(v).ok()?)) }),
             _ => None,
         }
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Op {
-    Is,
-    IsNot,
-    Contains,
-    NotContains,
-    StartsWith,
-    EndsWith,
-    Greater,
-    Less,
-    Between,
-    WithinDays,
-    NotWithinDays,
-    IsTrue,
-    IsFalse,
-}
-
-const OPS: [(&str, Op); 13] = [
-    ("is", Op::Is),
-    ("isNot", Op::IsNot),
-    ("contains", Op::Contains),
-    ("notContains", Op::NotContains),
-    ("startsWith", Op::StartsWith),
-    ("endsWith", Op::EndsWith),
-    ("greater", Op::Greater),
-    ("less", Op::Less),
-    ("between", Op::Between),
-    ("withinDays", Op::WithinDays),
-    ("notWithinDays", Op::NotWithinDays),
-    ("isTrue", Op::IsTrue),
-    ("isFalse", Op::IsFalse),
-];
-
-fn ops_of(kind: Kind) -> &'static [Op] {
-    match kind {
-        Kind::Text => &[Op::Is, Op::IsNot, Op::Contains, Op::NotContains, Op::StartsWith, Op::EndsWith],
-        Kind::Num => &[Op::Is, Op::IsNot, Op::Greater, Op::Less, Op::Between],
-        Kind::DateMs | Kind::DateIso => &[Op::WithinDays, Op::NotWithinDays, Op::Greater, Op::Less, Op::Between],
-        Kind::Flag => &[Op::IsTrue, Op::IsFalse],
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Val {
-    None,
-    Text(String),
-    Num(i64),
-    Range(i64, i64),
-    /// A point in time, both as the text `added` compares with and the milliseconds `lastPlayed` compares with.
-    Date(String, i64),
-    DateRange((String, i64), (String, i64)),
-}
-
-/// One rule of a definition: a field, how it compares and with what.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Rule {
-    field: Field,
-    op: Op,
-    value: Val,
-}
-
-impl Rule {
-    /// True when a song without a `song_stats` row can never pass ("played more than 0 times", "played
-    /// this month"). The rule then reads the bare column, where NULL fails it, and a playlist that
-    /// requires such a rule is evaluated from the small stats table instead of from the whole index.
-    fn needs_stats(&self) -> bool {
-        self.field.stats_column().is_some()
-            && match (self.op, &self.value) {
-                (Op::WithinDays, _) => true,
-                (Op::Is, Val::Num(v)) => *v > 0,
-                (Op::Greater, Val::Num(v)) => *v >= 0,
-                (Op::Between, Val::Range(low, _)) => *low > 0,
-                (Op::Greater, Val::Date(_, ms)) => *ms >= 0,
-                (Op::Between, Val::DateRange(from, _)) => from.1 > 0,
-                _ => false,
+    /// `field` compared with `v`, checked against what the field and operator take. A playlist's `v` is its
+    /// id.
+    fn new(field: Field, op: Op, v: &Value) -> std::result::Result<Condition, SmartProblem> {
+        // A tag typed by name may be a field of its own.
+        let field = match field {
+            Field::Tag(name) => Field::from_name(name.trim()),
+            field => field,
+        };
+        match field.name() {
+            "" => return Err(SmartProblem::NoField),
+            // The pseudo-field only sorts.
+            "random" => return Err(SmartProblem::UnknownField),
+            _ => {}
+        }
+        if !field.ops().contains(&op) {
+            return Err(SmartProblem::WrongOperator);
+        }
+        let value = match (op, field.kind()) {
+            (Op::IsMissing | Op::IsPresent, _) | (_, Kind::Flag) => Operand::Flag(flag(v).ok_or(SmartProblem::NotFlag)?),
+            (Op::InTheLast | Op::NotInTheLast, _) => match v.as_u64() {
+                Some(days) if days <= MAX_DAYS => Operand::Days(days as u32),
+                Some(_) => return Err(SmartProblem::DaysOutOfRange),
+                None if v.as_i64().is_some() => return Err(SmartProblem::DaysOutOfRange),
+                None => return Err(SmartProblem::NotNumber),
+            },
+            (Op::InTheRange, Kind::Number) => {
+                let (low, high) = pair(v)?;
+                let (low, high) = (number(low)?, number(high)?);
+                if low.as_f64() > high.as_f64() {
+                    return Err(SmartProblem::Backwards);
+                }
+                Operand::Numbers(low, high)
             }
+            (Op::InTheRange, _) => {
+                let (low, high) = pair(v)?;
+                let (low, high) = (date(low)?, date(high)?);
+                if low > high {
+                    return Err(SmartProblem::Backwards);
+                }
+                Operand::Dates(low, high)
+            }
+            (_, Kind::Number) => Operand::Number(number(v)?),
+            (_, Kind::Date) => Operand::Date(date(v)?),
+            (_, Kind::Playlist) => Operand::Playlist(PlaylistRef::Id(playlist(v)?)),
+            (_, Kind::Text) => Operand::Text(v.as_str().ok_or(SmartProblem::NotText)?.to_string()),
+        };
+        Ok(Condition { field, op, value })
+    }
+
+    fn to_value(&self) -> Value {
+        let (key, value) = match &self.value {
+            Operand::Playlist(PlaylistRef::Id(id)) => ("id", json!(id)),
+            Operand::Playlist(PlaylistRef::Path(path)) => ("path", json!(path)),
+            other => (
+                self.field.name(),
+                match other {
+                    Operand::Text(s) | Operand::Date(s) => json!(s),
+                    Operand::Number(n) => json!(n),
+                    Operand::Numbers(low, high) => json!([low, high]),
+                    Operand::Dates(low, high) => json!([low, high]),
+                    Operand::Days(days) => json!(days),
+                    Operand::Flag(b) => json!(b),
+                    Operand::Playlist(_) => unreachable!("matched above"),
+                },
+            ),
+        };
+        object(self.op.name(), object(key, value))
     }
 }
 
-/// A definition's rule tree: a rule, or a group of them joined by all or any.
+fn object(key: &str, value: Value) -> Value {
+    Value::Object(Map::from_iter([(key.to_string(), value)]))
+}
+
+/// The only entry of `v`, when it is an object with one.
+fn entry(v: &Value) -> Option<(&String, &Value)> {
+    v.as_object().filter(|o| o.len() == 1)?.iter().next()
+}
+
+/// Whether `key` names a group, and which: true for `all`.
+fn group_key(key: &str) -> Option<bool> {
+    [("all", true), ("any", false)].into_iter().find(|(name, _)| key.eq_ignore_ascii_case(name)).map(|(_, all)| all)
+}
+
+/// A group of nodes: all of them must match, or any one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub all: bool,
+    pub nodes: Vec<Node>,
+}
+
+impl Group {
+    /// The group's key in the JSON.
+    fn key(all: bool) -> &'static str {
+        if all { "all" } else { "any" }
+    }
+
+    fn read(all: bool, nodes: &[Value]) -> Group {
+        Group { all, nodes: nodes.iter().map(Node::read).collect() }
+    }
+
+    fn nodes_value(&self) -> Value {
+        Value::Array(self.nodes.iter().map(Node::to_value).collect())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
-    Group { all: bool, rules: Vec<Node> },
-    Rule(Rule),
+    Condition(Condition),
+    Group(Group),
+    /// A node nori does not read: shown read-only and written back as it came.
+    Kept(Value),
 }
 
 impl Node {
-    /// Whether a rule anywhere in here asks about `field`.
-    pub fn asks(&self, field: Field) -> bool {
-        match self {
-            Node::Rule(r) => r.field == field,
-            Node::Group { rules, .. } => rules.iter().any(|n| n.asks(field)),
-        }
+    fn read(v: &Value) -> Node {
+        let known = || {
+            let (key, inner) = entry(v)?;
+            if let Some(all) = group_key(key) {
+                return Some(Node::Group(Group::read(all, inner.as_array()?)));
+            }
+            let (field, value) = entry(inner)?;
+            Condition::read(Op::from_name(key)?, field, value).map(Node::Condition)
+        };
+        known().unwrap_or_else(|| Node::Kept(v.clone()))
     }
 
-    fn needs_stats(&self) -> bool {
+    pub fn to_value(&self) -> Value {
         match self {
-            Node::Rule(r) => r.needs_stats(),
-            Node::Group { all: true, rules } => rules.iter().any(Node::needs_stats),
-            Node::Group { all: false, rules } => !rules.is_empty() && rules.iter().all(Node::needs_stats),
+            Node::Condition(c) => c.to_value(),
+            Node::Group(g) => object(Group::key(g.all), g.nodes_value()),
+            Node::Kept(v) => v.clone(),
         }
     }
+}
+
+/// What the songs are sorted by.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SortBy {
+    Field(Field),
+    Random,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Sort {
-    Index,
-    Random(u64),
-    By(Field, bool),
+pub struct SortKey {
+    pub by: SortBy,
+    pub descending: bool,
 }
 
+impl SortKey {
+    /// One part of the `sort` string: a name, after `+` (ascending, the default) or `-`.
+    fn read(part: &str) -> Option<SortKey> {
+        let part = part.trim();
+        let (descending, name) = match part.strip_prefix('-') {
+            Some(name) => (true, name),
+            None => (false, part.strip_prefix('+').unwrap_or(part)),
+        };
+        let name = name.trim();
+        let by = match name {
+            "" => return None,
+            n if n.eq_ignore_ascii_case("random") => SortBy::Random,
+            n => SortBy::Field(Field::from_name(n)),
+        };
+        Some(SortKey { by, descending })
+    }
+
+    fn text(&self) -> String {
+        let name = match &self.by {
+            SortBy::Field(f) => f.name(),
+            SortBy::Random => "random",
+        };
+        format!("{}{name}", if self.descending { "-" } else { "" })
+    }
+}
+
+/// The top-level `order`: `desc` reverses every sort key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Count(u32),
+    /// 1 to 100: a share of the matches, at least one song.
+    Percent(u8),
+}
+
+/// A playlist's rules.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Def {
-    pub root: Node,
-    sort: Sort,
-    pub limit: Option<u32>,
-    pub limit_ms: Option<i64>,
+pub struct Rules {
+    pub group: Group,
+    pub sort: Vec<SortKey>,
+    pub order: Option<Order>,
+    pub limit: Option<Limit>,
+    /// `refreshDelay` as written: "12h", "1d12h".
+    pub refresh: Option<String>,
+    /// Top-level keys nori does not edit, such as `offset`, written back as they came.
+    pub other: Map<String, Value>,
 }
 
-// ---- parsing, with errors saying where and what ------------------------------
+/// Whether Navidrome reads `s` as a refresh delay: Go's durations ("1h30m", "1.5h"), with days and weeks.
+fn is_duration(s: &str) -> bool {
+    // "ms" before "m".
+    const UNITS: [&str; 10] = ["ns", "us", "µs", "μs", "ms", "s", "m", "h", "d", "w"];
+    let mut rest = s;
+    while !rest.is_empty() {
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if rest[..rest.len() - after.len()].parse::<f64>().is_err() {
+            return false;
+        }
+        let Some(next) = UNITS.iter().find_map(|unit| after.strip_prefix(unit)) else { return false };
+        rest = next;
+    }
+    !s.is_empty()
+}
 
-type Parsed<T> = Result<T>;
-
-fn bad<T>(path: &str, problem: SmartProblem) -> Parsed<T> {
+fn bad<T>(path: &str, problem: SmartProblem) -> Result<T> {
     Err(CoreError::Smart { path: path.to_string(), problem })
 }
 
-fn only_keys(o: &Map<String, Value>, allowed: &[&str], path: &str) -> Parsed<()> {
-    match o.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(k) => bad(&format!("{path}.{k}"), SmartProblem::UnknownKey),
-        None => Ok(()),
+/// Takes `name`, in any case, out of `o`.
+fn take(o: &mut Map<String, Value>, name: &str) -> Option<Value> {
+    let key = o.keys().find(|k| k.eq_ignore_ascii_case(name))?.clone();
+    o.remove(&key)
+}
+
+/// A string setting; absent, null and empty are none.
+fn text(o: &mut Map<String, Value>, name: &str) -> Result<Option<String>> {
+    match take(o, name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s).filter(|s| !s.is_empty())),
+        Some(_) => bad(name, SmartProblem::NotText),
     }
 }
 
-fn integer(v: &Value, path: &str) -> Parsed<i64> {
-    match v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64)).or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())) {
-        Some(n) => Ok(n),
-        None => bad(path, SmartProblem::NotNumber),
-    }
-}
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
-    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
-}
-
-/// The calendar date and the second of the day of `ms` since 1970, both as UTC counts them: the year,
-/// the month (1-12), the day (1-31) and the seconds since midnight.
-pub fn civil_from_ms(ms: i64) -> (i64, i64, i64, i64) {
-    let (days, rest) = (ms.div_euclid(DAY_MS), ms.rem_euclid(DAY_MS) / 1000);
-    let z = days + 719_468;
-    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let y = yoe + era * 400 + (m <= 2) as i64;
-    (y, m, d, rest)
-}
-
-/// "YYYY-MM-DDTHH:MM:SS", the prefix every ISO-8601 UTC timestamp shares, so it compares against them as text.
-pub fn iso_from_ms(ms: i64) -> String {
-    let (y, m, d, rest) = civil_from_ms(ms);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60)
-}
-
-/// A date like "2024-05-31" or "2024-05-31T18:00:00"; `end` makes a bare date mean the last instant of
-/// its day.
-fn date(v: &Value, end: bool, path: &str) -> Parsed<(String, i64)> {
-    let not_date = || bad(path, SmartProblem::NotDate);
-    let Some(s) = v.as_str().map(str::trim) else { return not_date() };
-    let num = |r: std::ops::Range<usize>| s.get(r).and_then(|p| p.parse::<i64>().ok());
-    let b = s.as_bytes();
-    let (Some(y), Some(m), Some(d)) = (num(0..4), num(5..7), num(8..10)) else { return not_date() };
-    if b.len() < 10 || b[4] != b'-' || b[7] != b'-' || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return not_date();
-    }
-    let day = days_from_civil(y, m, d) * DAY_MS;
-    if b.len() == 10 {
-        // Second 60 sorts after every timestamp of the day whatever its precision ("...59Z", "...59.999Z").
-        return Ok(if end { (format!("{s}T23:59:60"), day + DAY_MS - 1) } else { (s.to_string(), day) });
-    }
-    let (Some(h), Some(mi), Some(sec)) = (num(11..13), num(14..16), num(17..19)) else { return not_date() };
-    if b[10] != b'T' || h > 23 || mi > 59 || sec > 60 {
-        return not_date();
-    }
-    Ok((s[..19].to_string(), day + ((h * 60 + mi) * 60 + sec) * 1000))
-}
-
-fn rule(o: &Map<String, Value>, path: &str) -> Parsed<Rule> {
-    only_keys(o, &["field", "op", "value"], path)?;
-    let fpath = format!("{path}.field");
-    let Some(name) = o.get("field").and_then(Value::as_str) else { return bad(&fpath, SmartProblem::NoField) };
-    let Some(&field) = FIELDS.iter().find(|f| f.name() == name) else { return bad(&fpath, SmartProblem::UnknownField) };
-    let opath = format!("{path}.op");
-    let Some(op_text) = o.get("op").and_then(Value::as_str) else { return bad(&opath, SmartProblem::NoOperator) };
-    let Some(op) = OPS.iter().find(|(n, _)| *n == op_text).map(|(_, o)| *o).filter(|o| ops_of(field.kind()).contains(o)) else {
-        return bad(&opath, SmartProblem::WrongOperator);
-    };
-    let vpath = format!("{path}.value");
-    let v = o.get("value").filter(|v| !v.is_null());
-    let need = || v.map_or_else(|| bad(&vpath, SmartProblem::NoValue), Ok);
-    let pair = || -> Parsed<(&Value, &Value)> {
-        match need()?.as_array().map(Vec::as_slice) {
-            Some([a, b]) => Ok((a, b)),
-            _ => bad(&vpath, SmartProblem::NoValue),
-        }
-    };
-    let at = |i: usize| format!("{vpath}[{i}]");
-    let is_date = matches!(field.kind(), Kind::DateMs | Kind::DateIso);
-    let value = match op {
-        Op::IsTrue | Op::IsFalse if v.is_some() => return bad(&vpath, SmartProblem::TakesNoValue),
-        Op::IsTrue | Op::IsFalse => Val::None,
-        Op::WithinDays | Op::NotWithinDays => match integer(need()?, &vpath)? {
-            n if (0..=100_000).contains(&n) => Val::Num(n),
-            _ => return bad(&vpath, SmartProblem::DaysOutOfRange),
+/// A whole number setting; absent and null are 0.
+fn whole(o: &mut Map<String, Value>, name: &str) -> Result<i64> {
+    match take(o, name) {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => match v.as_i64() {
+            Some(n) => Ok(n),
+            None => bad(name, SmartProblem::NotNumber),
         },
-        Op::Between if is_date => {
-            let (a, b) = pair()?;
-            let (a, b) = (date(a, false, &at(0))?, date(b, true, &at(1))?);
-            if a.1 > b.1 {
-                return bad(&vpath, SmartProblem::Backwards);
-            }
-            Val::DateRange(a, b)
+    }
+}
+
+impl Rules {
+    /// Rules as Navidrome writes them. Only what has no place in [`Rules`] is an error: a node nori does
+    /// not read is kept.
+    pub fn from_value(v: &Value) -> Result<Rules> {
+        let Some(mut o) = v.as_object().cloned() else { return bad("", SmartProblem::NotObject) };
+        let group = match (take(&mut o, "all"), take(&mut o, "any")) {
+            (Some(nodes), None) => (true, nodes),
+            (None, Some(nodes)) => (false, nodes),
+            _ => return bad("", SmartProblem::NotRuleOrGroup),
+        };
+        let Value::Array(nodes) = group.1 else { return bad(Group::key(group.0), SmartProblem::NotList) };
+        let group = Group::read(group.0, &nodes);
+        let sort = text(&mut o, "sort")?.map_or_else(Vec::new, |s| s.split(',').filter_map(SortKey::read).collect());
+        // The server ignores an order it does not know; it stays in `other`.
+        let order = o.iter().find(|(k, _)| k.eq_ignore_ascii_case("order")).and_then(|(_, v)| match v.as_str()?.trim().to_lowercase().as_str() {
+            "asc" => Some(Order::Asc),
+            "desc" => Some(Order::Desc),
+            _ => None,
+        });
+        if order.is_some() {
+            take(&mut o, "order");
         }
-        Op::Between => {
-            let (a, b) = pair()?;
-            let (a, b) = (integer(a, &at(0))?, integer(b, &at(1))?);
-            if a > b {
-                return bad(&vpath, SmartProblem::Backwards);
-            }
-            Val::Range(a, b)
+        let (count, percent) = (whole(&mut o, "limit")?, whole(&mut o, "limitPercent")?);
+        // As on the server: a count wins over a percent, and a percent over 100 is 100.
+        let limit = if count > 0 {
+            Some(Limit::Count(count.min(u32::MAX.into()) as u32))
+        } else {
+            (percent > 0).then(|| Limit::Percent(percent.min(100) as u8))
+        };
+        let refresh = text(&mut o, "refreshDelay")?;
+        Ok(Rules { group, sort, order, limit, refresh, other: o })
+    }
+
+    /// Whether the server takes these rules: it refuses a group with no rules in it and a refresh delay it
+    /// can't read, and answers either with the same 422.
+    pub fn check(&self) -> Result<()> {
+        if self.group.nodes.is_empty() {
+            return bad(Group::key(self.group.all), SmartProblem::NotRuleOrGroup);
         }
-        // "after" a bare date means after that day is over
-        Op::Greater | Op::Less if is_date => {
-            let (text, ms) = date(need()?, op == Op::Greater, &vpath)?;
-            Val::Date(text, ms)
+        match &self.refresh {
+            Some(r) if r != "0" && !is_duration(r) => bad("refreshDelay", SmartProblem::NotDuration),
+            _ => Ok(()),
         }
-        _ if field.kind() == Kind::Num => Val::Num(integer(need()?, &vpath)?),
-        _ => match need()?.as_str() {
-            Some(s) => Val::Text(s.to_string()),
-            None => return bad(&vpath, SmartProblem::NotText),
-        },
+    }
+
+    pub fn from_json(text: &str) -> Result<Rules> {
+        match serde_json::from_str(text) {
+            Ok(v) => Rules::from_value(&v),
+            Err(_) => bad("", SmartProblem::NotJson),
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut o = self.other.clone();
+        o.insert(Group::key(self.group.all).into(), self.group.nodes_value());
+        if !self.sort.is_empty() {
+            o.insert("sort".into(), json!(self.sort.iter().map(SortKey::text).collect::<Vec<_>>().join(",")));
+        }
+        if let Some(order) = self.order {
+            o.insert("order".into(), json!(match order { Order::Asc => "asc", Order::Desc => "desc" }));
+        }
+        match self.limit {
+            Some(Limit::Count(n)) => o.insert("limit".into(), json!(n)),
+            Some(Limit::Percent(n)) => o.insert("limitPercent".into(), json!(n)),
+            None => None,
+        };
+        if let Some(refresh) = &self.refresh {
+            o.insert("refreshDelay".into(), json!(refresh));
+        }
+        Value::Object(o)
+    }
+
+    pub fn to_json(&self) -> String {
+        self.to_value().to_string()
+    }
+}
+
+/// The built-in rules the editors offer as starting points; the server stores one only once it is saved.
+pub fn smart_defaults() -> Vec<(SmartBuiltin, Rules)> {
+    use Field::*;
+    use Op::*;
+    let is = |field, op, value| Node::Condition(Condition { field, op, value });
+    let num = |n: u32| Operand::Number(n.into());
+    let rules = |nodes, by: SortBy, descending, limit| Rules {
+        group: Group { all: true, nodes },
+        sort: vec![SortKey { by, descending }],
+        order: None,
+        limit: Some(Limit::Count(limit)),
+        refresh: None,
+        other: Map::new(),
     };
-    Ok(Rule { field, op, value })
-}
-
-fn node(v: &Value, path: &str, depth: usize) -> Parsed<Node> {
-    let Some(o) = v.as_object() else { return bad(path, SmartProblem::NotObject) };
-    if o.contains_key("field") {
-        return rule(o, path).map(Node::Rule);
-    }
-    if !o.contains_key("rules") {
-        return bad(path, SmartProblem::NotRuleOrGroup);
-    }
-    if depth >= MAX_DEPTH {
-        return bad(path, SmartProblem::TooDeep);
-    }
-    only_keys(o, &["all", "rules"], path)?;
-    let all = match o.get("all").map(Value::as_bool) {
-        None => true,
-        Some(Some(a)) => a,
-        Some(None) => return bad(&format!("{path}.all"), SmartProblem::NotFlag),
-    };
-    let Some(list) = o["rules"].as_array() else { return bad(&format!("{path}.rules"), SmartProblem::NotList) };
-    let rules = list.iter().enumerate().map(|(i, r)| node(r, &format!("{path}.rules[{i}]"), depth + 1)).collect::<Parsed<_>>()?;
-    Ok(Node::Group { all, rules })
-}
-
-/// A definition read from its JSON; an error says where and what is wrong with it.
-pub fn parse(text: &str) -> Parsed<Def> {
-    let Ok(v) = serde_json::from_str::<Value>(text) else { return bad("", SmartProblem::NotJson) };
-    let Some(o) = v.as_object() else { return bad("", SmartProblem::NotObject) };
-    only_keys(o, &["match", "sort", "limit", "limitMs"], "")?;
-    let root = match o.get("match").filter(|m| !m.is_null()) {
-        None => Node::Group { all: true, rules: vec![] },
-        Some(m) if m.get("field").is_some() => return bad("match", SmartProblem::SingleRule),
-        Some(m) => node(m, "match", 1)?,
-    };
-    let sort = match o.get("sort").filter(|s| !s.is_null()) {
-        None => Sort::Index,
-        Some(s) => {
-            let Some(so) = s.as_object() else { return bad("sort", SmartProblem::NotObject) };
-            only_keys(so, &["field", "descending", "seed"], "sort")?;
-            let descending = match so.get("descending").map(Value::as_bool) {
-                None => false,
-                Some(Some(d)) => d,
-                Some(None) => return bad("sort.descending", SmartProblem::NotFlag),
-            };
-            match so.get("field").and_then(Value::as_str) {
-                Some("random") => Sort::Random(match so.get("seed") {
-                    None => 0,
-                    Some(s) => match s.as_u64().or_else(|| s.as_i64().map(|i| i as u64)) {
-                        Some(seed) => seed,
-                        None => return bad("sort.seed", SmartProblem::NotNumber),
-                    },
-                }),
-                Some(name) => match FIELDS.iter().find(|f| f.name() == name && (f.kind() != Kind::Flag || **f == Starred)) {
-                    Some(f) => Sort::By(*f, descending),
-                    None => return bad("sort.field", SmartProblem::CannotSort),
-                },
-                None => return bad("sort.field", SmartProblem::NoField),
-            }
-        }
-    };
-    let cap = |key: &str| -> Parsed<Option<i64>> {
-        match o.get(key).filter(|l| !l.is_null()) {
-            None => Ok(None),
-            Some(l) => match integer(l, key)? {
-                n if n < 0 => bad(key, SmartProblem::Negative),
-                0 => Ok(None),
-                n => Ok(Some(n)),
-            },
-        }
-    };
-    Ok(Def { root, sort, limit: cap("limit")?.map(|n| n.min(u32::MAX as i64) as u32), limit_ms: cap("limitMs")? })
-}
-// ---- to SQL ----------------------------------------------------------------
-
-/// A definition on its way to SQL: the arguments bound so far and what the rules are evaluated against.
-pub struct Compiler<'a> {
-    pub args: Vec<Sql>,
-    pub downloaded: &'a [String],
-    pub downloaded_arg: Option<usize>,
-    pub now_ms: i64,
-}
-
-impl Compiler<'_> {
-    fn arg(&mut self, v: Sql) -> String {
-        self.args.push(v);
-        format!("?{}", self.args.len())
-    }
-
-    pub fn node(&mut self, n: &Node) -> String {
-        match n {
-            Node::Rule(r) => self.rule(r),
-            Node::Group { all, rules } if rules.is_empty() => if *all { "1" } else { "0" }.to_string(),
-            Node::Group { all, rules } => {
-                let parts: Vec<String> = rules.iter().map(|r| self.node(r)).collect();
-                format!("({})", parts.join(if *all { " AND " } else { " OR " }))
-            }
-        }
-    }
-
-    fn rule(&mut self, r: &Rule) -> String {
-        let (_, kind, x) = r.field.def();
-        let x = r.field.stats_column().filter(|_| r.needs_stats()).unwrap_or(x);
-        match (&r.value, kind) {
-            (Val::Text(v), _) => {
-                // SQLite folds ASCII only: other text is lowered on both sides by `lower_text` (nori-db).
-                let ascii = v.is_ascii();
-                let (have, v) = if ascii { (format!("coalesce({x},'')"), v.clone()) } else { (format!("lower_text(coalesce({x},''))"), v.to_lowercase()) };
-                let nocase = if ascii { " COLLATE NOCASE" } else { "" };
-                let like = |v: &str| v.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-                match r.op {
-                    Op::Is if v.is_empty() => format!("{have}=''"),
-                    // The bare expression so that the genre index applies; NULL can only equal the empty string.
-                    Op::Is if ascii => format!("{x}={} COLLATE NOCASE", self.arg(Sql::Text(v))),
-                    Op::Is => format!("{have}={}", self.arg(Sql::Text(v))),
-                    Op::IsNot => format!("{have}<>{}{nocase}", self.arg(Sql::Text(v))),
-                    op => {
-                        let pattern = match op {
-                            Op::StartsWith => format!("{}%", like(&v)),
-                            Op::EndsWith => format!("%{}", like(&v)),
-                            _ => format!("%{}%", like(&v)),
-                        };
-                        let not = if op == Op::NotContains { "NOT " } else { "" };
-                        format!("{have} {not}LIKE {} ESCAPE '\\'", self.arg(Sql::Text(pattern)))
-                    }
-                }
-            }
-            (Val::Num(days), Kind::DateMs | Kind::DateIso) => {
-                let cutoff = self.now_ms - days * DAY_MS;
-                let within = r.op == Op::WithinDays;
-                // Never played is 0 and must stay "not within" however far back the cutoff goes.
-                let p = if kind == Kind::DateMs { self.arg(Sql::Integer(cutoff.max(1))) } else { self.arg(Sql::Text(iso_from_ms(cutoff))) };
-                format!("{x}{}{p}", if within { ">=" } else { "<" })
-            }
-            (Val::Num(v), _) => {
-                let op = match r.op {
-                    Op::Is => "=",
-                    Op::IsNot => "<>",
-                    Op::Greater => ">",
-                    _ => "<",
-                };
-                format!("{x}{op}{}", self.arg(Sql::Integer(*v)))
-            }
-            (Val::Range(a, b), _) => {
-                format!("{x} BETWEEN {} AND {}", self.arg(Sql::Integer(*a)), self.arg(Sql::Integer(*b)))
-            }
-            (Val::Date(text, ms), _) => {
-                let p = if kind == Kind::DateMs { self.arg(Sql::Integer(*ms)) } else { self.arg(Sql::Text(text.clone())) };
-                format!("{x}{}{p}", if r.op == Op::Greater { ">" } else { "<" })
-            }
-            (Val::DateRange(a, b), _) => {
-                let (a, b) = if kind == Kind::DateMs { (Sql::Integer(a.1), Sql::Integer(b.1)) } else { (Sql::Text(a.0.clone()), Sql::Text(b.0.clone())) };
-                format!("{x} BETWEEN {} AND {}", self.arg(a), self.arg(b))
-            }
-            (Val::None, _) => {
-                let yes = r.op == Op::IsTrue;
-                match r.field {
-                    IsDownloaded => {
-                        let n = match self.downloaded_arg {
-                            Some(n) => n,
-                            None => {
-                                self.args.push(Sql::Text(serde_json::to_string(self.downloaded).unwrap_or_else(|_| "[]".into())));
-                                *self.downloaded_arg.insert(self.args.len())
-                            }
-                        };
-                        format!("i.id {}IN (SELECT value FROM json_each(?{n}))", if yes { "" } else { "NOT " })
-                    }
-                    ExcludedFromMixes => format!("i.id {}IN (SELECT song_id FROM mix_excluded WHERE server=i.server)", if yes { "" } else { "NOT " }),
-                    // Written exactly like the partial index on starred songs.
-                    _ if yes => format!("{x}=1"),
-                    _ => format!("coalesce({x},0)<>1"),
-                }
-            }
-        }
-    }
-}
-
-// ---- evaluation --------------------------------------------------------------
-
-/// The song of the index row `rowid`.
-fn song(c: &Connection, rowid: i64) -> rusqlite::Result<Option<Song>> {
-    c.prepare_cached(&format!("SELECT {} FROM items i WHERE rowid=?1", db::items::SONG))?.query_row([rowid], |r| db::items::song(r, 0)).optional()
-}
-
-/// CROSS JOIN pins the join order: without ANALYZE data the planner would still start from the index.
-/// The plays are those of the songs' own rows: a group's are its members'.
-pub fn tables(root: &Node) -> &'static str {
-    if root.needs_stats() {
-        concat!("FROM song_stats s CROSS JOIN items i ON s.server ", db::in_mixes!(), " AND i.server=s.server AND i.kind=2 AND i.id=s.song_id")
-    } else {
-        "FROM items i LEFT JOIN song_stats s ON s.server=i.server AND s.song_id=i.id"
-    }
-}
-
-/// The songs of the playlist at positions `offset..offset+limit`, and how many positions were walked.
-/// With `count_all` the walk does not stop at the end of the page, so the second number is the playlist's length.
-pub fn run(c: &Connection, def: &Def, downloaded: &[String], offset: usize, limit: usize, count_all: bool, now_ms: i64) -> rusqlite::Result<(Vec<Song>, usize)> {
-    let mut cp = Compiler { args: Vec::new(), downloaded, downloaded_arg: None, now_ms };
-    let cond = cp.node(&def.root);
-    let from = format!("{} WHERE {} AND {cond}", tables(&def.root), mixes::SONGS);
-    let cap = def.limit.map(|l| l as usize);
-    // A time budget needs the walk from the start; otherwise SQL skips to the page.
-    let windowed = def.limit_ms.is_none();
-
-    if windowed && count_all {
-        let n: i64 = c.prepare_cached(&format!("SELECT count(*) {from}"))?.query_row(rusqlite::params_from_iter(cp.args), |r| r.get(0))?;
-        return Ok((Vec::new(), cap.map_or(n as usize, |cap| (n as usize).min(cap))));
-    }
-    let order = match def.sort {
-        Sort::Index => "i.rowid".to_string(),
-        Sort::Random(seed) => {
-            cp.args.extend(mixes::shuffled_params(seed));
-            format!("{}, i.rowid", mixes::shuffled_order("i.rowid", cp.args.len() - 1, cp.args.len()))
-        }
-        Sort::By(f, descending) => {
-            // The title, album and artist keep their natural keys (nori_db::natural_key).
-            let key = match f {
-                Title | Album | Artist => format!("{}_key", f.def().2),
-                _ if f.kind() == Kind::Text => format!("{} COLLATE natural_order", f.def().2),
-                _ => f.def().2.to_string(),
-            };
-            format!("{key}{}, i.rowid", if descending { " DESC" } else { "" })
-        }
-    };
-    // A LIMIT lets SQLite keep a top-N heap instead of sorting every match.
-    let window = if windowed {
-        let take = cap.map_or(limit, |cap| limit.min(cap.saturating_sub(offset)));
-        cp.args.push(Sql::Integer(take as i64));
-        cp.args.push(Sql::Integer(offset as i64));
-        format!(" LIMIT ?{} OFFSET ?{}", cp.args.len() - 1, cp.args.len())
-    } else if let Some(cap) = cap {
-        cp.args.push(Sql::Integer(cap as i64));
-        format!(" LIMIT ?{}", cp.args.len())
-    } else {
-        String::new()
-    };
-    let duration = if def.limit_ms.is_some() { "i.duration" } else { "0" };
-    let mut st = c.prepare_cached(&format!("SELECT i.rowid, {duration} {from} ORDER BY {order}{window}"))?;
-    let mut rows = st.query(rusqlite::params_from_iter(cp.args))?;
-
-    let budget = def.limit_ms.unwrap_or(i64::MAX);
-    let (mut page, mut position, mut total_ms) = (Vec::new(), if windowed { offset } else { 0 }, 0i64);
-    let mut left = db::Undecodable::new("smart playlist");
-    while let Some(r) = rows.next()? {
-        if cap.is_some_and(|cap| position >= cap) || (!count_all && page.len() >= limit) {
-            break;
-        }
-        let read = || -> rusqlite::Result<(i64, Option<i64>)> { Ok((r.get(0)?, r.get(1)?)) };
-        let Some((rowid, duration_s)) = left.kept(read())? else { continue };
-        total_ms = total_ms.saturating_add(duration_s.unwrap_or(0) * 1000);
-        if total_ms > budget {
-            break;
-        }
-        if position >= offset && page.len() < limit {
-            page.extend(left.kept(song(c, rowid))?.flatten());
-        }
-        position += 1;
-    }
-    Ok((page, position))
-}
-
-/// The built-in definitions the UI offers as starting points; not stored until saved.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn smart_defaults() -> Vec<SmartPlaylist> {
-    let one = |field: &str, op: &str, value: Value| json!({ "all": true, "rules": [{ "field": field, "op": op, "value": value }] });
-    let sorted = |field: &str, descending: bool| json!({ "field": field, "descending": descending });
-    let defs = [
-        ("default-most-played", SmartBuiltin::MostPlayed, json!({ "match": one("playCount", "greater", json!(0)), "sort": sorted("playCount", true), "limit": 100 })),
-        ("default-recently-played", SmartBuiltin::RecentlyPlayed, json!({ "match": one("lastPlayed", "withinDays", json!(30)), "sort": sorted("lastPlayed", true), "limit": 100 })),
-        ("default-recently-added", SmartBuiltin::RecentlyAdded, json!({ "match": one("added", "withinDays", json!(90)), "sort": sorted("added", true), "limit": 200 })),
-        ("default-never-played", SmartBuiltin::NeverPlayed, json!({ "match": one("playCount", "is", json!(0)), "sort": { "field": "random", "seed": 0 }, "limit": 100 })),
-        ("default-top-rated", SmartBuiltin::TopRated, json!({ "match": one("userRating", "greater", json!(3)), "sort": sorted("userRating", true), "limit": 200 })),
+    let by = SortBy::Field;
+    vec![
+        (SmartBuiltin::MostPlayed, rules(vec![is(PlayCount, Gt, num(0))], by(PlayCount), true, 100)),
+        (SmartBuiltin::RecentlyPlayed, rules(vec![is(LastPlayed, InTheLast, Operand::Days(30))], by(LastPlayed), true, 100)),
+        (SmartBuiltin::RecentlyAdded, rules(vec![is(DateAdded, InTheLast, Operand::Days(90))], by(DateAdded), true, 200)),
+        (SmartBuiltin::NeverPlayed, rules(vec![is(PlayCount, Is, num(0))], SortBy::Random, false, 100)),
+        (SmartBuiltin::TopRated, rules(vec![is(Rating, Gt, num(3))], by(Rating), true, 200)),
         (
-            "default-forgotten-favourites",
             SmartBuiltin::ForgottenFavourites,
-            json!({ "match": { "all": true, "rules": [{ "field": "starred", "op": "isTrue" }, { "field": "lastPlayed", "op": "notWithinDays", "value": 180 }] },
-                    "sort": sorted("lastPlayed", false), "limit": 100 }),
+            rules(vec![is(Loved, Is, Operand::Flag(true)), is(LastPlayed, NotInTheLast, Operand::Days(180))], by(LastPlayed), false, 100),
         ),
-        ("default-long-tracks", SmartBuiltin::LongTracks, json!({ "match": one("duration", "greater", json!(600)), "sort": sorted("duration", true), "limit": 100 })),
-    ];
-    defs.into_iter().map(|(id, builtin, json)| SmartPlaylist { id: id.into(), name: String::new(), json: json.to_string(), builtin: Some(builtin) }).collect()
-}
-
-/// A smart playlist as its page shows it.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct SmartPage {
-    pub songs: Vec<Song>,
-    /// The songs' summed length in seconds.
-    pub seconds: u64,
+        (SmartBuiltin::LongTracks, rules(vec![is(Duration, Gt, num(600))], by(Duration), true, 100)),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::tests::{DAY, NOW};
+
+    /// How many nodes anywhere under `g` nori only keeps.
+    fn kept(g: &Group) -> usize {
+        g.nodes
+            .iter()
+            .map(|n| match n {
+                Node::Condition(_) => 0,
+                Node::Group(g) => kept(g),
+                Node::Kept(_) => 1,
+            })
+            .sum()
+    }
 
     #[test]
-    fn dates_convert_both_ways() {
-        assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00");
-        assert_eq!(iso_from_ms(1_709_251_199_000), "2024-02-29T23:59:59");
-        assert_eq!(iso_from_ms(NOW), "2026-08-29T10:40:00");
-        assert_eq!(date(&json!("2024-02-29T23:59:59.123Z"), false, "").unwrap(), ("2024-02-29T23:59:59".to_string(), 1_709_251_199_000));
-        assert_eq!(date(&json!("1970-01-01"), false, "").unwrap().1, 0);
-        assert_eq!(date(&json!("1970-01-01"), true, "").unwrap(), ("1970-01-01T23:59:60".to_string(), DAY - 1));
-        for bad in ["2024", "2024/01/01", "2024-00-10", "2024-01-01T25:00:00", "2024-01-01 10:00:00", "ünï-cö-dé"] {
-            assert!(date(&json!(bad), false, "").is_err(), "{bad}");
+    fn refresh_delays_are_read_as_navidrome_reads_them() {
+        let cases = [("12h", true), ("1d", true), ("1w", true), ("1d12h", true), ("1h30m0s", true), ("1.5h", true), ("500ms", true), ("", false), ("12", false), ("d", false), ("-1h", false), ("1h 30m", false), ("1y", false)];
+        for (text, read) in cases {
+            assert_eq!(is_duration(text), read, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn rules_the_server_would_refuse_are_found_before_sending() {
+        let rules = |text: &str| Rules::from_json(text).unwrap();
+        let refused = |text: &str| rules(text).check().unwrap_err().to_string();
+        assert!(rules(r#"{"all":[{"is":{"loved":true}}],"refreshDelay":"1d12h"}"#).check().is_ok());
+        assert!(rules(r#"{"any":[{"is":{"loved":true}}],"refreshDelay":"0"}"#).check().is_ok());
+        assert_eq!(refused(r#"{"all":[]}"#), "smart playlist all: expected a rule or a rule group");
+        assert_eq!(refused(r#"{"any":[{"is":{"loved":true}}],"refreshDelay":"daily"}"#), "smart playlist refreshDelay: expected a duration");
+    }
+
+    /// Every example of Navidrome's smart playlist docs, its criteria tests and the answers recorded from
+    /// Navidrome 0.65.0. The second text is what is written where that differs: fields in lowercase, the
+    /// sort without spaces.
+    #[test]
+    fn navidromes_examples_read_and_write_back() {
+        let examples: &[(&str, Option<&str>)] = &[
+            (
+                r#"{"name":"Recently Played","comment":"Recently played tracks","all":[{"inTheLast":{"lastPlayed":30}}],"sort":"lastPlayed","order":"desc","limit":100}"#,
+                Some(r#"{"name":"Recently Played","comment":"Recently played tracks","all":[{"inTheLast":{"lastplayed":30}}],"sort":"lastplayed","order":"desc","limit":100}"#),
+            ),
+            (r#"{"all":[{"any":[{"is":{"loved":true}},{"gt":{"rating":3}}]},{"inTheRange":{"year":[1981,1990]}}],"sort":"year","order":"desc","limit":25}"#, None),
+            (
+                r#"{"all":[{"is":{"loved":true}}],"sort":"dateLoved","order":"desc","limit":500}"#,
+                Some(r#"{"all":[{"is":{"loved":true}}],"sort":"dateloved","order":"desc","limit":500}"#),
+            ),
+            (r#"{"all":[{"gt":{"playCount":-1}}],"sort":"random"}"#, Some(r#"{"all":[{"gt":{"playcount":-1}}],"sort":"random"}"#)),
+            (r#"{"name":"2000s Hits by Year and Rating","all":[{"inTheRange":{"year":[2000,2009]}}],"sort":"-year,-rating,title","limit":200}"#, None),
+            (r#"{"name":"High-Rated Songs from Library 2","all":[{"is":{"library_id":2}},{"gt":{"rating":4}}],"sort":"-rating,title","limit":100}"#, None),
+            (r#"{"all":[{"is":{"loved":true}}],"sort":"random","limitPercent":10}"#, None),
+            (r#"{"name":"Recently Added Albums","all":[{"inTheLast":{"albumdateadded":30}}],"sort":"-albumdateadded,album,discnumber,tracknumber"}"#, None),
+            (
+                r#"{"name":"Daily Mix","all":[{"inTheLast":{"lastPlayed":30}}],"sort":"random","limit":20,"refreshDelay":"1d"}"#,
+                Some(r#"{"name":"Daily Mix","all":[{"inTheLast":{"lastplayed":30}}],"sort":"random","limit":20,"refreshDelay":"1d"}"#),
+            ),
+            (
+                r#"{"name":"Weekly Discoveries","all":[{"notInTheLast":{"lastPlayed":90}}],"sort":"random","limit":50,"refreshDelay":"1w"}"#,
+                Some(r#"{"name":"Weekly Discoveries","all":[{"notInTheLast":{"lastplayed":90}}],"sort":"random","limit":50,"refreshDelay":"1w"}"#),
+            ),
+            (r#"{"all":[{"isMissing":{"genre":true}}]}"#, None),
+            (r#"{"all":[{"isMissing":{"genre":false}},{"isPresent":{"genre":true}}]}"#, None),
+            (r#"{"all":[{"inPlaylist":{"id":"dVX0hgcj4JJFjTs66xpEqI"}}],"sort":"random","limit":50}"#, None),
+            (r#"{"all":[{"inPlaylist":{"path":"../other_playlist.nsp"}}]}"#, None),
+            (
+                r#"{"name":"Overplayed Favorites","comment":"Most Played Favorites Played Within Last 4yr","public":true,"all":[{"inPlaylist":{"path":"most-played-favorites.nsp"}},{"notInPlaylist":{"path":"favorites-not-played-in-4-yrs.nsp"}}],"sort":"playCount, lastPlayed"}"#,
+                Some(r#"{"name":"Overplayed Favorites","comment":"Most Played Favorites Played Within Last 4yr","public":true,"all":[{"inPlaylist":{"path":"most-played-favorites.nsp"}},{"notInPlaylist":{"path":"favorites-not-played-in-4-yrs.nsp"}}],"sort":"playcount,lastplayed"}"#),
+            ),
+            // model/criteria/criteria_test.go
+            (
+                r#"{"all":[{"contains":{"title":"love"}},{"notContains":{"title":"hate"}},{"any":[{"isNot":{"artist":"u2"}},{"is":{"album":"best of"}}]},{"all":[{"startsWith":{"comment":"this"}},{"inTheRange":{"year":[1980,1990]}},{"isNot":{"genre":"Rock"}},{"gt":{"albumrating":3}}]}],"sort":"title","order":"asc","limit":20,"offset":10}"#,
+                None,
+            ),
+            // model/criteria/operators_test.go
+            (r#"{"any":[{"lt":{"playcount":10}},{"endsWith":{"title":"Low Rider"}},{"is":{"title":"true"}},{"before":{"lastplayed":"2021-10-01"}},{"after":{"lastplayed":"2021-10-01"}},{"inTheRange":{"lastplayed":["2021-10-01","2021-11-01"]}},{"notInPlaylist":{"id":"deadbeef-dead-beef"}}]}"#, None),
+            // recorded from the native API
+            (r#"{"all":[{"is":{"genre":"Test"}},{"any":[{"is":{"loved":false}},{"gt":{"rating":3}}]},{"before":{"dateadded":"2100-01-01"}}],"sort":"-duration,title","limit":5,"refreshDelay":"1d12h"}"#, None),
+            (r#"{"any":[{"contains":{"title":"Song"}}],"sort":"random","limitPercent":50}"#, None),
+        ];
+        for (read, written) in examples {
+            let rules = Rules::from_json(read).unwrap();
+            assert_eq!(kept(&rules.group), 0, "{read}");
+            let expected: Value = serde_json::from_str(written.unwrap_or(read)).unwrap();
+            assert_eq!(rules.to_value(), expected, "{read}");
+            assert_eq!(Rules::from_json(&rules.to_json()).unwrap(), rules, "{read}");
+        }
+    }
+
+    #[test]
+    fn names_are_read_in_any_case_and_flags_as_the_server_reads_them() {
+        let rules = Rules::from_json(r#"{"ANY":[{"INTHELAST":{"LastPlayed":7}},{"is":{"Loved":"true"}},{"isnot":{"compilation":0}},{"ismissing":{"MyTag":"false"}},{"All":[]}],"Sort":"+Title,-RANDOM","Order":" DESC ","LimitPercent":150}"#).unwrap();
+        assert_eq!(
+            rules.to_value(),
+            json!({"any": [{"inTheLast": {"lastplayed": 7}}, {"is": {"loved": true}}, {"isNot": {"compilation": false}}, {"isMissing": {"mytag": false}}, {"all": []}],
+                   "sort": "title,-random", "order": "desc", "limitPercent": 100})
+        );
+        assert_eq!(kept(&rules.group), 0);
+    }
+
+    #[test]
+    fn nodes_nori_does_not_read_come_back_unchanged() {
+        let nodes = [
+            r#"{"sounds":{"title":"Song"}}"#,
+            // A tag no list names, used in a way text can't be.
+            r#"{"gt":{"MyRate":3}}"#,
+            r#"{"contains":{"year":"19"}}"#,
+            r#"{"is":{"year":"1999"}}"#,
+            r#"{"isMissing":{"title":true}}"#,
+            r#"{"inTheRange":{"genre":["a","b"]}}"#,
+            r#"{"before":{"releasedate":"1999"}}"#,
+            r#"{"is":{"random":1}}"#,
+            r#"{"inPlaylist":{"name":"Mine"}}"#,
+            r#"{"is":{"genre":"a","title":"b"}}"#,
+            r#"{"is":{"genre":"a"},"isNot":{"genre":"b"}}"#,
+            r#"{"all":null}"#,
+            r#""loved""#,
+        ];
+        for node in nodes {
+            let text = format!(r#"{{"all":[{node}]}}"#);
+            let rules = Rules::from_json(&text).unwrap();
+            let value: Value = serde_json::from_str(node).unwrap();
+            assert_eq!(rules.group.nodes, [Node::Kept(value)], "{node}");
+            assert_eq!(rules.to_value(), serde_json::from_str::<Value>(&text).unwrap(), "{node}");
+        }
+    }
+
+    #[test]
+    fn what_has_no_place_in_rules_is_an_error() {
+        use SmartProblem::*;
+        let cases = [
+            ("{", "", NotJson),
+            ("[]", "", NotObject),
+            (r#"{"sort":"title"}"#, "", NotRuleOrGroup),
+            (r#"{"all":[],"any":[]}"#, "", NotRuleOrGroup),
+            (r#"{"any":{}}"#, "any", NotList),
+            (r#"{"all":[],"sort":1}"#, "sort", NotText),
+            (r#"{"all":[],"limit":"5"}"#, "limit", NotNumber),
+            (r#"{"all":[],"limitPercent":1.5}"#, "limitPercent", NotNumber),
+            (r#"{"all":[],"refreshDelay":60}"#, "refreshDelay", NotText),
+        ];
+        for (text, path, problem) in cases {
+            match Rules::from_json(text) {
+                Err(CoreError::Smart { path: at, problem: found }) => assert_eq!((at.as_str(), found), (path, problem), "{text}"),
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn every_field_is_found_by_its_name() {
+        for field in FIELDS.iter().filter(|f| **f != Field::Playlist) {
+            assert_eq!(Field::from_name(&field.name().to_uppercase()), *field);
+        }
+        assert_eq!(Field::from_name("Playlist"), Field::Tag("playlist".into()));
+    }
+
+    /// The templates as the plan's table gives them.
+    #[test]
+    fn templates_are_the_plans() {
+        use SmartBuiltin::*;
+        let written: Vec<(SmartBuiltin, Value)> = smart_defaults().into_iter().map(|(b, r)| (b, r.to_value())).collect();
+        assert_eq!(
+            written,
+            [
+                (MostPlayed, json!({"all": [{"gt": {"playcount": 0}}], "sort": "-playcount", "limit": 100})),
+                (RecentlyPlayed, json!({"all": [{"inTheLast": {"lastplayed": 30}}], "sort": "-lastplayed", "limit": 100})),
+                (RecentlyAdded, json!({"all": [{"inTheLast": {"dateadded": 90}}], "sort": "-dateadded", "limit": 200})),
+                (NeverPlayed, json!({"all": [{"is": {"playcount": 0}}], "sort": "random", "limit": 100})),
+                (TopRated, json!({"all": [{"gt": {"rating": 3}}], "sort": "-rating", "limit": 200})),
+                (ForgottenFavourites, json!({"all": [{"is": {"loved": true}}, {"notInTheLast": {"lastplayed": 180}}], "sort": "lastplayed", "limit": 100})),
+                (LongTracks, json!({"all": [{"gt": {"duration": 600}}], "sort": "-duration", "limit": 100})),
+            ]
+        );
+        for (builtin, rules) in smart_defaults() {
+            assert_eq!(Rules::from_value(&rules.to_value()).unwrap(), rules, "{builtin:?}");
         }
     }
 }

@@ -148,7 +148,7 @@ pub struct Stored {
 /// The current local year.
 pub(crate) fn this_year() -> i32 {
     let now = crate::db::now_ms();
-    nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000).0 as i32
+    nori_library::library::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000).0 as i32
 }
 
 /// The key `read`'s page is kept under, before the source's scope ([`crate::providers::Provider::scope`]),

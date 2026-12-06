@@ -1246,25 +1246,19 @@ class Say(private val r: Resources) {
         when (problem) {
             SmartProblem.NOT_JSON -> R.string.smart_problem_not_json
             SmartProblem.NOT_OBJECT -> R.string.smart_problem_not_object
-            SmartProblem.UNKNOWN_KEY -> R.string.smart_problem_unknown_key
             SmartProblem.NOT_RULE_OR_GROUP -> R.string.smart_problem_not_rule_or_group
-            SmartProblem.SINGLE_RULE -> R.string.smart_problem_single_rule
-            SmartProblem.TOO_DEEP -> R.string.smart_problem_too_deep
             SmartProblem.NOT_FLAG -> R.string.smart_problem_not_flag
             SmartProblem.NOT_LIST -> R.string.smart_problem_not_list
             SmartProblem.NO_FIELD -> R.string.smart_problem_no_field
             SmartProblem.UNKNOWN_FIELD -> R.string.smart_problem_unknown_field
-            SmartProblem.NO_OPERATOR -> R.string.smart_problem_no_operator
             SmartProblem.WRONG_OPERATOR -> R.string.smart_problem_wrong_operator
             SmartProblem.NO_VALUE -> R.string.smart_problem_no_value
-            SmartProblem.TAKES_NO_VALUE -> R.string.smart_problem_takes_no_value
             SmartProblem.NOT_NUMBER -> R.string.smart_problem_not_number
             SmartProblem.NOT_DATE -> R.string.smart_problem_not_date
             SmartProblem.NOT_TEXT -> R.string.smart_problem_not_text
             SmartProblem.DAYS_OUT_OF_RANGE -> R.string.smart_problem_days
             SmartProblem.BACKWARDS -> R.string.smart_problem_backwards
             SmartProblem.CANNOT_SORT -> R.string.smart_problem_cannot_sort
-            SmartProblem.NEGATIVE -> R.string.smart_problem_negative
             SmartProblem.NOT_DURATION -> R.string.smart_problem_not_duration
         },
     )
@@ -1321,7 +1315,6 @@ class Say(private val r: Resources) {
         LibrarySection.ARTISTS -> artists
         LibrarySection.SONGS -> songs
         LibrarySection.PLAYLISTS -> playlists
-        LibrarySection.SMART -> smart
         LibrarySection.HISTORY -> history
         LibrarySection.GENRES -> genres
         LibrarySection.DECADES -> decades

@@ -261,7 +261,7 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
             .map(|r| {
                 let (row, path, size, added, tags, at) = r?;
                 modified.insert(path.clone(), at);
-                Ok(Entry { row, path, size: size as u64, added: nori_library::smart::iso_from_ms(added), tags: serde_json::from_str::<Tags>(&tags).unwrap_or_default() })
+                Ok(Entry { row, path, size: size as u64, added: nori_library::library::iso_from_ms(added), tags: serde_json::from_str::<Tags>(&tags).unwrap_or_default() })
             })
             .collect::<rusqlite::Result<Vec<Entry>>>()?;
         let found_then: HashMap<String, Asked> = db::kv_get(&c, FOUND)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();

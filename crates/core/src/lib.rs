@@ -9,7 +9,6 @@ pub mod history;
 pub mod m3u;
 pub mod mixes;
 pub mod profiles;
-pub mod smart;
 pub mod smart_form;
 pub mod actions;
 pub mod browse;
@@ -56,7 +55,7 @@ pub use nori_cert as cert;
 pub use nori_local as local;
 pub use nori_automix::beat_model;
 pub use nori_devices::{autoeq, outputs};
-pub use nori_library::{columns, merged, menus, offer, paged, pages, rows, sketch, stars};
+pub use nori_library::{columns, merged, menus, offer, paged, pages, rows, sketch, smart, stars};
 pub use nori_lyrics::{follow as lyrics_follow, formats, look, lrclib, lyrics, services};
 pub use nori_net::{api, transport};
 

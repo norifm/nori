@@ -66,8 +66,7 @@ impl Client {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Deletes all listens and song stats of every source of the profile (not mix exclusions or smart
-    /// playlists).
+    /// Deletes all listens and song stats of every source of the profile (not mix exclusions).
     pub fn history_clear(&self) -> Result<()> {
         let in_profile = db::IN_PROFILE;
         self.db.lock().execute_batch(&format!("DELETE FROM plays WHERE server {in_profile}; DELETE FROM song_stats WHERE server {in_profile};"))?;
