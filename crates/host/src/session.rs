@@ -338,6 +338,9 @@ pub struct Parts {
     pub store: Option<Arc<Store>>,
     downloader: Option<Arc<Downloader>>,
     pub covers: Option<Arc<Loader>>,
+    /// Held while the downloads' covers are made the ones kept, one pass at a time: a pass that read the
+    /// downloads before another's change would let go of its covers.
+    covers_kept: Arc<parking_lot::Mutex<()>>,
     /// Bytes over the profile's own connections, refused offline: what the client fetches itself (a
     /// moving cover).
     pub bytes: Arc<dyn ByteSource>,
@@ -557,6 +560,7 @@ impl Session {
             store,
             downloader,
             covers,
+            covers_kept: Arc::default(),
             bytes,
             level,
             search: SearchSession::new(),
@@ -600,6 +604,7 @@ impl Session {
             h.start_downloads();
         }
         h.sync_kept(nori_core::transfers::KeptCheck::Opened);
+        h.keep_download_covers();
         Ok(Session { h })
     }
 
@@ -1172,10 +1177,24 @@ impl Handle {
         self.core.download_progress(self.offline, nori_core::db::now_ms())
     }
 
-    /// Queues `songs` for download (their covers fetched to disk too) and starts the downloader.
+    /// Queues `songs` for download (their covers kept too) and starts the downloader.
     pub fn download(&self, songs: Vec<Song>) {
-        self.note(queue_downloads(&self.core, self.covers.as_ref(), songs));
+        self.note(queue_downloads(&self.core, songs));
+        self.keep_download_covers();
         self.start_downloads();
+    }
+
+    /// Keeps the covers of the profile's downloads and lets go of the others, on a thread of its own: a
+    /// cover not on this device yet is fetched.
+    fn keep_download_covers(&self) {
+        let Some(loader) = self.covers.clone() else { return };
+        let (core, lock) = (self.core.clone(), self.covers_kept.clone());
+        crate::spawn("nori-download-covers", move || {
+            let _pass = lock.lock();
+            if let Ok(kept) = core.download_covers() {
+                loader.keep_only(&kept.owner, &kept.urls);
+            }
+        });
     }
 
     /// [`Handle::download`] of what `what` names, once fetched; a playlist is kept downloaded as it
@@ -1232,16 +1251,11 @@ impl Handle {
     /// Does what keeping playlists downloaded changed: the songs queued download, covers too, and those
     /// gone are deleted.
     fn kept_changed(&self, change: nori_core::transfers::KeptChange) {
-        for id in &change.gone {
-            self.download_remove(id);
+        self.downloads_remove(&change.gone);
+        if !change.queued.fresh.is_empty() || !change.queued.again.is_empty() {
+            self.keep_download_covers();
+            self.start_downloads();
         }
-        let queued: std::collections::HashSet<&ItemKey> = change.queued.fresh.iter().chain(&change.queued.again).collect();
-        if queued.is_empty() {
-            return;
-        }
-        let songs: Vec<Song> = self.core.downloads(false).unwrap_or_default().into_iter().filter(|s| queued.contains(&s.key())).collect();
-        warm_covers(&self.core, self.covers.as_ref(), &songs);
-        self.start_downloads();
     }
 
     /// Where song `id`'s download stands.
@@ -1267,14 +1281,20 @@ impl Handle {
         nori_core::menus::download_glyphs(&self.download_states(ids), page)
     }
 
-    /// Deletes a download from disk.
-    pub fn download_remove(&self, id: &ItemKey) {
-        // Its row names the file: read before the row goes.
-        let name = self.core.download_name(id);
-        let _ = self.core.download_remove(id.clone());
-        if let Some(store) = &self.store {
-            let _ = std::fs::remove_file(store.download_path(&name));
+    /// Deletes downloads from disk, and the covers no download keeps any more.
+    pub fn downloads_remove(&self, ids: &[ItemKey]) {
+        if ids.is_empty() {
+            return;
         }
+        for id in ids {
+            // Its row names the file: read before the row goes.
+            let name = self.core.download_name(id);
+            let _ = self.core.download_remove(id.clone());
+            if let Some(store) = &self.store {
+                let _ = std::fs::remove_file(store.download_path(&name));
+            }
+        }
+        self.keep_download_covers();
     }
 
     /// Sets a setting by name and applies its effects, as Android's player does. None if no such setting.
@@ -2079,19 +2099,11 @@ fn queueable(songs: Vec<Song>) -> Vec<Song> {
     if songs.len() == 1 { songs } else { songs.into_iter().filter(|s| !s.is_provider()).collect() }
 }
 
-/// Queues `songs` for download, their covers fetched to disk too; what to say of it.
-fn queue_downloads(core: &Core, covers: Option<&Arc<Loader>>, songs: Vec<Song>) -> Note {
-    warm_covers(core, covers, &songs);
+/// Queues `songs` for download; what to say of it.
+fn queue_downloads(core: &Core, songs: Vec<Song>) -> Note {
     match core.download_queue(songs) {
         Ok(q) => Note::Downloading(q.fresh.len() + q.again.len()),
         Err(e) => Note::DownloadFailed(e),
-    }
-}
-
-fn warm_covers(core: &Core, covers: Option<&Arc<Loader>>, songs: &[Song]) {
-    let Some(loader) = covers else { return };
-    for url in core.download_cover_urls(songs.iter().filter_map(|s| s.cover_art.clone()).collect()) {
-        loader.warm(&url);
     }
 }
 
@@ -2222,7 +2234,7 @@ mod tests {
         let song = |id: &str| Song { id: id.into(), ..Default::default() };
         core.download_queue(vec![song("done")]).unwrap();
         core.download_settle(vec![ItemKey::own("done")], vec![true]).unwrap();
-        let said = queue_downloads(&core, None, vec![song("done"), song("new"), song("ext-1")]);
+        let said = queue_downloads(&core, vec![song("done"), song("new"), song("ext-1")]);
         assert!(matches!(said, Note::Downloading(2)), "the finished song is not downloaded again; a provider's is");
     }
 

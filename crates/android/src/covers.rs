@@ -29,12 +29,13 @@ use crate::{cleared, native, with_str, Class};
 pub(crate) static CLASS: Class = Class {
     name: c"dev/nori/music/look/CoverPixels",
     methods: &[
-        native!(c"open", c"(JLjava/lang/String;JZZ)J", open),
+        native!(c"open", c"(JLjava/lang/String;Ljava/lang/String;JZZ)J", open),
         native!(c"close", c"(J)V", close),
         native!(c"request", c"(JLjava/lang/String;[Ljava/lang/String;IIZLdev/nori/music/look/CoverPixels$Waiter;)J", request),
         native!(c"standIn", c"([J)I", stand_in),
         native!(c"cancel", c"(J)V", cancel),
         native!(c"warm", c"(JLjava/lang/String;)V", warm),
+        native!(c"keepOnly", c"(JLjava/lang/String;Ljava/lang/String;)V", keep_only),
         native!(c"clear", c"(J)V", clear),
         native!(c"rest", c"(J)V", rest),
         native!(c"show", c"(JZ)V", show),
@@ -365,17 +366,17 @@ extern "system" fn hardware_bitmaps(platform: jboolean) -> jboolean {
 }
 
 /// A loader fetching through `net` (a `CoverNet` handle from `uniffiCloneHandle()`, taken over) with a
-/// disk cache in `dir` of at most `disk_bytes`, its covers hardware Bitmaps with `hardware`
+/// disk cache in `dir` of at most `disk_bytes` and downloads' covers kept in `kept_dir`, its covers hardware Bitmaps with `hardware`
 /// ([`hardware_bitmaps`]). Cheap: nothing is read until the first request. 0 when the Java side is missing.
-extern "system" fn open(env: JNIEnv, _: JClass, net: jlong, dir: JString, disk_bytes: jlong, hardware: jboolean, rgb565: jboolean) -> jlong {
+extern "system" fn open(env: JNIEnv, _: JClass, net: jlong, dir: JString, kept_dir: JString, disk_bytes: jlong, hardware: jboolean, rgb565: jboolean) -> jlong {
     nori_core::door::door_or(0, || {
         // SAFETY: Kotlin passes `CoverNet.uniffiCloneHandle()`, once.
         let net = unsafe { crate::uniffi_object::<CoverNet>(net) };
         if JAVA.get().is_none() {
             return 0;
         }
-        let Some(dir) = with_str(&env, &dir, |d| PathBuf::from(d)) else { return 0 };
-        let config = Config { disk_bytes: disk_bytes.max(0) as u64, memory_bytes: 0, ..Config::new(dir) };
+        let (Some(dir), Some(kept_dir)) = (with_str(&env, &dir, |d| PathBuf::from(d)), with_str(&env, &kept_dir, |d| PathBuf::from(d))) else { return 0 };
+        let config = Config { disk_bytes: disk_bytes.max(0) as u64, kept_dir: Some(kept_dir), memory_bytes: 0, ..Config::new(dir) };
         let paint = Bitmaps { hardware: hardware != 0, rgb565: rgb565 != 0, idle: Mutex::new(Vec::new()), colours: Mutex::new(Vec::new()) };
         Box::into_raw(Box::new(Loader::with_paint(config, net, paint))) as jlong
     })
@@ -470,6 +471,15 @@ extern "system" fn warm(env: JNIEnv, _: JClass, h: jlong, url: JString) {
         if let Some(loader) = loader(h) {
             with_str(&env, &url, |url| loader.warm(url));
         }
+    })
+}
+
+/// `Loader::keep_only` for `owner`, `urls` one a line: blocks while it fetches the covers not on the device.
+extern "system" fn keep_only(env: JNIEnv, _: JClass, h: jlong, owner: JString, urls: JString) {
+    nori_core::door::door(|| {
+        let Some(loader) = loader(h) else { return };
+        let (Some(owner), Some(urls)) = (with_str(&env, &owner, str::to_owned), with_str(&env, &urls, |u| u.lines().map(str::to_owned).collect::<Vec<_>>())) else { return };
+        loader.keep_only(&owner, &urls);
     })
 }
 

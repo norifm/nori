@@ -366,6 +366,10 @@ wholly in its client. What it shows still comes from the core.
   picture. When the larger picture's colors are alike the smaller one's (`CoverColours::alike`), it
   sends the smaller one's again, so the page changes color once. A client that keeps the pictures
   itself, as Android keeps Bitmaps, asks `nori_covers::stand_in` which of them stands in.
+- The covers of downloads are kept apart from the disk cache, so its limit and a platform clearing its
+  cache leave them. Give the `Loader` a `kept_dir` in the app's data, and call `Loader::keep_only` with
+  the core's `download_covers` on a background thread when a profile opens, when downloads are queued
+  and when they are removed. On `nori-host`, the session does this.
 - A page opened from a tile shows what the tile knew (its title, cover, colors and counts) until the page
   is read. The client keeps the last few tiles opened, as Android's `Nav` does.
 - An album's, artist's or playlist's page keeps the colors of the first cover it showed, even when its

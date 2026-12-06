@@ -354,7 +354,7 @@ impl Session {
             profile: o.profile,
             output: o.output,
             volume: own::number(&o.root.app.settings, own::VOLUME, 1.0),
-            covers: o.images.then(|| nori_covers::Config::new(o.root.data().join("covers"))),
+            covers: o.images.then(|| nori_covers::Config { kept_dir: Some(o.root.data().join("download-covers")), ..nori_covers::Config::new(o.root.data().join("covers")) }),
             offline: o.offline,
             mpris: o.mpris,
             kind: nori_core::remote::wire::DeviceKind::Terminal,

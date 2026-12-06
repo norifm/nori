@@ -44,11 +44,11 @@ object CoverPixels {
 
     /**
      * A loader fetching through [net] (a `CoverNet`'s `uniffiCloneHandle()`, which the loader takes over),
-     * keeping at most [diskBytes] of covers in [dir], each decoded into a [hardware] Bitmap (a software one
+     * keeping at most [diskBytes] of covers in [dir] and the covers of downloads in [keptDir], each decoded into a [hardware] Bitmap (a software one
      * decoded into and copied to the GPU) or a software one, a JPEG in RGB_565 where [rgb565]. Cheap: the
      * directory is read by the loader's first thread. 0 when it cannot be opened.
      */
-    @JvmStatic external fun open(net: Long, dir: String, diskBytes: Long, hardware: Boolean, rgb565: Boolean): Long
+    @JvmStatic external fun open(net: Long, dir: String, keptDir: String, diskBytes: Long, hardware: Boolean, rgb565: Boolean): Long
 
     /**
      * Whether the app makes hardware Bitmaps here, covers and pictures of pages alike (`nori_covers::hardware_bitmaps`):
@@ -80,6 +80,12 @@ object CoverPixels {
 
     /** The cover at [url] onto the disk, not decoded, behind every view's request. */
     @JvmStatic external fun warm(loader: Long, url: String)
+
+    /**
+     * Makes the covers at [urls] (one a line) the ones [owner] keeps for its downloads (nori-covers'
+     * `Loader::keep_only`): blocks while it fetches those not on the device.
+     */
+    @JvmStatic external fun keepOnly(loader: Long, owner: String, urls: String)
 
     /**
      * Whether [url] is an octo-fiesta provider's cover, which is never kept on disk (nori-core's

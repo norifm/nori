@@ -37,11 +37,11 @@ impl Key {
         Key(Md5::digest(url.as_bytes()).into())
     }
 
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         format!("{:032x}", u128::from_be_bytes(self.0))
     }
 
-    fn parse(name: &str) -> Option<Key> {
+    pub(crate) fn parse(name: &str) -> Option<Key> {
         let hex = name.len() == 32 && name.bytes().all(|c| c.is_ascii_hexdigit());
         hex.then(|| Key(u128::from_str_radix(name, 16).expect("32 hex digits").to_be_bytes()))
     }

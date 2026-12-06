@@ -178,7 +178,7 @@ pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32)
                 1
             }
             4 | 5 => {
-                s.download_remove(&song.key());
+                s.downloads_remove(&[song.key()]);
                 1
             }
             6 => {

@@ -1467,7 +1467,7 @@ fn act_on(s: &nori_host::session::Session, songs: Vec<Song>, act: i32, playlist:
         1 => picked(|(here, _)| !here),
         2 => {
             let done = picked(|(_, done)| *done);
-            done.iter().for_each(|song| s.download_remove(&nori_core::Keyed::key(song)));
+            s.downloads_remove(&done.iter().map(nori_core::Keyed::key).collect::<Vec<_>>());
             return done.len() as i32;
         }
         _ => return 0,

@@ -1337,7 +1337,7 @@ impl Runner {
             }
             Cmd::DownloadFetch(what) => s.download_later(what),
             Cmd::DownloadRemove(ids) => {
-                ids.iter().for_each(|id| s.download_remove(id));
+                s.downloads_remove(&ids);
                 s.load(crate::backend::Req::Downloads);
             }
             Cmd::Star(nori_core::client::Starrable::Song, key, on) => s.star_song(key, on, self.there()),

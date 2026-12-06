@@ -304,7 +304,6 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     private suspend fun downloadNow(songs: List<Song>, playlist: String?) {
         val result = nori.downloads.download(songs, playlist)
-        if (result.accepted > 0 && playlist == null) warmCovers(songs)
         tellDownloadSubmission(result)
     }
 
@@ -322,18 +321,6 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     private fun analysing(n: Int) {
         _messages.trySend(if (n > 0) say.analysingDownloads(n) else say.nothingToAnalyse)
-    }
-
-    /**
-     * Fetches the artwork of songs being downloaded onto the disk; which covers, at which addresses, is
-     * the core's (`Core::download_cover_urls`). Not decoded: nothing is drawing them now, and hundreds of
-     * them would push the covers on screen out of memory.
-     */
-    private fun warmCovers(songs: List<Song>) = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-        logged("warming covers") {
-            val loader = dev.nori.music.data.CoverLoader.get(getApplication<Application>())
-            for (url in nori.core.downloadCoverUrls(songs.mapNotNull { it.coverArt })) loader.warm(url)
-        }
     }
 
     private val _removal = MutableStateFlow<List<ItemKey>?>(null)

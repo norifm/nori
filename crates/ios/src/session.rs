@@ -575,7 +575,7 @@ fn start_queue(
         output,
         volume,
         memory_mb: MEMORY_MB,
-        covers: Some(nori_covers::Config::new(dir.join("covers"))),
+        covers: Some(nori_covers::Config { kept_dir: Some(dir.join("download-covers")), ..nori_covers::Config::new(dir.join("covers")) }),
         offline,
         mpris: None,
         device: nori_core::remote::RemoteMe { name: DEVICE_NAME.into(), kind: nori_core::remote::wire::DeviceKind::Phone },
@@ -1280,7 +1280,7 @@ mod tests {
             track, duration: 2, ..song(id)
         }).to_vec();
         downloaded(&songs, 2);
-        let urls = super::with_session(|s| s.core.download_cover_urls(vec!["cover".into()])).unwrap();
+        let urls = super::with_session(|s| s.core.download_covers()).unwrap().unwrap().urls;
         let disk = nori_covers::disk::DiskCache::open(dir.path().join("covers"), 1024 * 1024).unwrap();
         let net = nori_core::covers::CoverNet::new();
         for url in urls {
@@ -1333,7 +1333,7 @@ mod tests {
         let stored = r#"{"subsonic-response":{"status":"ok","album":{"id":"album","name":"Offline album","song":[{"id":"a","title":"a"},{"id":"b","title":"b"},{"id":"c","title":"c"}]}}}"#;
         super::with_session(|s| {
             s.core.cache_put("page:album/album".into(), stored.into()).unwrap();
-            songs.iter().for_each(|song| s.download_remove(&nori_core::Keyed::key(song)));
+            s.downloads_remove(&songs.iter().map(nori_core::Keyed::key).collect::<Vec<_>>());
         });
         let album = CString::new("album").unwrap();
         unsafe { nori_ios_read(81, PAGE_DOWNLOADED_ALBUM, album.as_ptr()); }

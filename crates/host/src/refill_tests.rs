@@ -315,7 +315,7 @@ fn a_kept_playlist_deletes_what_left_it() {
     let url = playlist_server(&["b", "c"]);
     let (card, clock) = (Card::new(), Virtual::default());
     let (s, songs) = session_of_songs(&dir, &url, &card, clock);
-    s.download_remove(&ItemKey::own("a"));
+    s.downloads_remove(&[ItemKey::own("a")]);
     let change = s.core.download_playlist("p".into(), songs[..2].to_vec()).unwrap();
     assert_eq!(change.queued.fresh, [nori_core::ItemKey::own("a")], "keeping brings a; b was downloaded by itself");
     let a = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&ItemKey::own("a")));

@@ -4049,7 +4049,7 @@ impl App {
             5 | 6 => self.on_session(|s| s.enqueue(vec![one], how == 5)),
             7 => self.pick_playlist(vec![one]),
             8 => self.ask_remove(vec![nori_core::Keyed::key(&one)]),
-            9 => self.on_session(|s| s.download_remove(&nori_core::Keyed::key(&one))),
+            9 => self.on_session(|s| s.downloads_remove(&[nori_core::Keyed::key(&one)])),
             10 => self.on_session(|s| s.star(one.source, nori_core::client::Starrable::Song, one.id, true)),
             12 | 19 => {
                 let done = self.session.as_ref().is_some_and(|s| s.core.mix_excluded_set(nori_core::Keyed::key(&one), how == 12).is_ok());
@@ -4894,7 +4894,7 @@ impl App {
     /// The removal [`App::ask_remove`] asked about, confirmed.
     fn remove_asked(&mut self) {
         let ids = std::mem::take(&mut self.removing);
-        self.on_session(|s| ids.iter().for_each(|id| s.download_remove(id)));
+        self.on_session(|s| s.downloads_remove(&ids));
         if self.page.is_some() {
             self.page_head();
         }

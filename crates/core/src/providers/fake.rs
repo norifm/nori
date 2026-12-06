@@ -501,7 +501,7 @@ mod tests {
         let at = |px: u32| format!("https://img.example/a=w{px}-h{px}");
         assert_eq!(c.core.cover_addresses(art, 160), Some((at(544), Vec::new())));
         assert_eq!(c.core.cover_addresses(art, 1080), Some((at(1200), vec![at(544)])));
-        assert_eq!(c.core.download_cover_urls(vec![art.into()]), [at(544), at(1200)]);
+        assert_eq!(c.core.cover_urls(vec![art.into()]), [at(544), at(1200)]);
     }
 
     /// Signing in is the provider's to judge; signed in, its rules give hearts, and a heart goes to it.

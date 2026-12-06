@@ -982,7 +982,7 @@ pub(crate) mod tests {
         album.of_source("yt");
         let at = |px: u32| format!("https://img.example/a=w{px}-h{px}");
         assert_eq!(c.core.cover_addresses(album.cover_art.as_deref().unwrap(), 160), Some((at(544), Vec::new())));
-        assert_eq!(c.core.download_cover_urls(vec![album.cover_art.unwrap()]), [at(544), at(1200)]);
+        assert_eq!(c.core.cover_urls(vec![album.cover_art.unwrap()]), [at(544), at(1200)]);
     }
 
     /// An artist's page shows every artist of its name in every source as one, its own source's others
@@ -1943,7 +1943,7 @@ pub(crate) mod tests {
         assert_eq!(own_url, format!("{}&id=al-1&size=320", home.core.url_prefix("getCoverArt")), "and its address");
         assert_eq!(their_url, format!("{}&id=al-1&size=320", second.core.url_prefix("getCoverArt")), "from the second server");
         assert_eq!(url(&theirs.songs[0].cover_art), their_url, "a song's cover as its album's");
-        assert_eq!(home.core.download_cover_urls(vec![theirs.album.cover_art.clone().unwrap()])[0], their_url);
+        assert_eq!(home.core.cover_urls(vec![theirs.album.cover_art.clone().unwrap()])[0], their_url);
 
         let net = crate::covers::CoverNet::new();
         let key = |url: &str| {
