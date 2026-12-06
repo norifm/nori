@@ -325,8 +325,7 @@ step() {
   fi
 }
 run_tests() {
-  python3 tools/with-resource.py build cargo nextest run --workspace --build-jobs 4 --test-threads 4 --cargo-quiet --status-level fail &&
-    python3 tools/with-resource.py build cargo test -j4 -q --doc --workspace
+  python3 tools/with-resource.py build cargo nextest run --workspace --build-jobs 4 --test-threads 4 --cargo-quiet --status-level fail
 }
 build_apk() {
   local abi

@@ -53,7 +53,7 @@ The build machine runs out of memory above four parallel jobs. `.cargo/config.to
 
 ```sh
 cargo build -j4 --workspace
-cargo test -j4 --workspace            # every Rust test, doctests included
+cargo test -j4 --workspace            # every Rust test
 cargo test -j4 -p nori-player         # one crate
 ```
 
@@ -329,8 +329,8 @@ python3 tools/measure-dev.py --name rust-edit tools/check.sh android
 ## Native builds with Bazel (optional)
 
 Bazel is an optional backend for cached native builds and tests across worktrees. Cargo manifests and
-`Cargo.lock` stay the source of truth. APKs, release packages, doctests and device checks
-keep their own tools.
+`Cargo.lock` stay the source of truth. APKs, release packages and device checks keep their
+own tools.
 
 ```sh
 python3 tools/rust.py test --workspace

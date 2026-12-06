@@ -7,6 +7,8 @@ description = "For plugin authors: nori's plugin API (wit/) as Rust, every exten
 
 [lib]
 name = "nori_plugin_sdk"
+# Its only doctest is one wit-bindgen writes on the export macro.
+doctest = false
 
 [dependencies]
 wit-bindgen = "0.46"

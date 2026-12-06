@@ -26,7 +26,7 @@ incremental = false
 
 # Targeted optimization for audio, DSP, codecs, image decoding, and crypto so tests and debug APKs
 # stay fast without compiling Slint, wgpu, or bindgen at -O2. Because profile.test inherits
-# profile.dev, clippy, doctests, and nextest share one set of dependency artifacts.
+# profile.dev, clippy and nextest share one set of dependency artifacts.
 [profile.dev.package.nori-stretch]
 opt-level = 3
 

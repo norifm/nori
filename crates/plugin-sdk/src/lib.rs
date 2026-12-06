@@ -4,7 +4,7 @@
 //! `wit/` by build.rs) whose every call answers as nori would on its own. `plugin!` exports it; the
 //! points not named answer with nori's own:
 //!
-//! ```ignore
+//! ```text
 //! #[derive(Default)]
 //! struct Orbit { phase: f32 }
 //! impl nori_plugin_sdk::SoundStage for Orbit { /* ... */ }

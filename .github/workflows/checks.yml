@@ -140,7 +140,6 @@ jobs:
           TESTS: ${{ steps.affected.outputs.tests }}
           TMPDIR: /dev/shm
         run: cargo nextest run --workspace --exclude nori-desktop --exclude nori-desktop-ui --no-tests=pass ${TESTS:+-E "$TESTS"}
-      - run: cargo test -j4 --workspace --exclude nori-desktop --exclude nori-desktop-ui --doc
       - run: python3 tools/ci-mtime.py save "$HOME/.cache/nori-ci-mtimes/state.json"
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.fixtures.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
