@@ -10,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 
 use common::card::Card;
 use common::{Device, Virtual};
-use nori_engine::{Body, ByteSource, Config, Engine, Filling, Library, Located, Next, OpenError, SharedQueue, Source, State};
+use nori_engine::{Body, ByteSource, Config, Engine, Filling, Library, Located, Next, OpenError, Settings, SharedQueue, Source, State};
 use nori_player::sim;
 use nori_player::transitions::WindowSong;
 use parking_lot::Mutex;
@@ -121,4 +121,48 @@ fn a_press_shows_in_the_status_before_the_engine_takes_it() {
     assert_eq!(shown(&engine).0, State::Playing, "played again");
     driven.turn();
     assert_eq!(shown(&engine).1, Some(0), "the engine took them all");
+}
+
+/// Faded out by a pause, then played and moved twice in one turn (play opening the place chosen while
+/// paused, then a seek): the music comes back up, not silent at the pause's level.
+#[test]
+fn played_and_moved_at_once_after_a_faded_pause_is_heard() {
+    let a = common::sine(RATE, 440.0, SECS, 8000.0);
+    let wav_a = common::wav(RATE, &a);
+    let songs: [(&str, &[u8]); 1] = [("a", &wav_a)];
+    let queue = SharedQueue::default();
+    queue.0.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
+    let (clock, card, bytes) = (Virtual::default(), Card::new(), Arc::new(Pushes::default()));
+    let (engine, mut driven) = Engine::driven(Songs { bytes: bytes.clone() }, sim::App::new(), queue, Box::new(card.clone()), Config::default(), clock.clone(), || {}, |_| {});
+    let mut fills = Vec::new();
+    let mut drive = |ms: i64| {
+        let end = clock.now_ns() + ms * 1_000_000;
+        while clock.now_ns() < end {
+            fills.append(&mut bytes.0.lock());
+            answer(&mut fills, &songs, 64 * 1024);
+            let wake = driven.turn().expect("the engine runs");
+            let pull = card.pull.lock().due_ns();
+            let at = wake.map_or(pull, |ms| (clock.now_ns() + ms * 1_000_000).min(pull)).min(end);
+            clock.move_to(at);
+            if at >= pull {
+                card.pull.lock().tick(at);
+            }
+        }
+    };
+    engine.set_settings(Settings { fade_ms: 200, ..Settings::default() });
+    engine.play_at(0, 0);
+    drive(500);
+    engine.pause();
+    drive(1_000);
+    assert_eq!(engine.status().state, State::Paused);
+    engine.set_settings(Settings::default());
+    engine.go_to(0, 1_000);
+    drive(100);
+    let from = card.heard.lock().len();
+    engine.play();
+    engine.seek(2_000);
+    drive(500);
+    let heard = card.heard.lock()[from..].to_vec();
+    let loudest = heard.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(heard.len() > RATE as usize / 4 && loudest > 0.1, "{} samples heard, the loudest {loudest}", heard.len());
 }
