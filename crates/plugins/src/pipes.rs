@@ -30,6 +30,7 @@ const MOST_BYTES: u32 = 64 << 10;
 /// The longest a connect or a read waits, whatever the plugin asks.
 const MOST_WAIT: Duration = Duration::from_secs(30);
 /// How long a write waits for the program to take its bytes.
+#[cfg(all(unix, not(target_os = "android")))]
 const WRITE_WAIT: Duration = Duration::from_secs(10);
 /// The most pipes one plugin holds open at once, over all its instances, those being opened among them.
 const MOST_OPEN: usize = 8;
