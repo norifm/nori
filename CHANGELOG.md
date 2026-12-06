@@ -6,9 +6,68 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-06
+
 ### Added
 
-- Plugins can talk to Discord on the same computer, once you allow it (#211)
+- The terminal keeps its own data folder apart from the desktop's
+- Profile groups hold their members, take drops and own pictures
+- Plugins can talk to Discord and other apps on the same computer, once you allow it (#211)
+- A plugin names its songs' public address, which share copies
+- Desktop, web and terminal choose Home's rows on their own page
+- Android's Home shows songs as rows and recent albums as tiles
+- Profile groups are folders on the profiles page (#216)
+- Profile forms in labeled parts, New group under Add profile
+- The iPod's Advanced settings come in labeled parts
+- The web shows a long playlist's first songs while the rest comes
+
+### Fixed
+
+- The seek bar's mix area runs to the song's end
+- The full player's cover no longer jumps up once it has opened
+- Plugin packages need plain file names and lowercase ids
+- An update no longer brings back a plugin removed meanwhile
+- A restore leaves another author's plugin of the same id alone
+- A paused song keeps its notification however long it waits
+- A woken or joining phone is listed only while it can hear Play
+- An uninstalled plugin's allowed pipes don't come back with a reinstall
+- A merged artist page joins the service's channel of the same name
+- Shelves keep their height while long names or bare cards scroll in
+- The AutoMix mark stays on the seek bar after a replan
+- The full player keeps its controls in place; a song without an album says single
+- Choices that don't fit on one line line up in even columns
+- Support opens beside settings' categories on desktop and web
+- The player cover stays lifted through rapid skips
+- The seek bar's mix mark waits for analysis and moves smoothly
+- Home shows placeholders until a provider's shelves come
+- A mix filling in counts all its songs, not those loaded
+- Paste works in the desktop app on Wayland (fixes #217)
+- The pointer changes over buttons in the desktop app
+- A playlist page holds its description's line until it comes
+- A playlist's count holds as it fills and fades in as it comes
+- Search's top result and filters match letters with or without accents
+- The desktop app follows a display's scale change
+- The AutoMix mark shows once the mix is final and never jumps
+- Filters and the web's playlist picker match letters with or without accents
+- The desktop's AutoMix mark fades in on every new song
+- Home's rows keep their places as a group's shelves come
+- The desktop's library pages share one head that pages scroll under
+- A plugin profile's sign-in check never waits behind its reads
+- Signing out of a plugin account never freezes the app
+- The desktop window first opens at a size that fits the screen
+- The web says more songs are on the way in Polish and Spanish too
+- nori goes back to the server's main address once the network changes
+- Downloaded songs keep their covers when the cache fills or clears (fixes #218)
+- A paused song plays again instead of staying silent (#219)
+- A profile's picture is picked and removed in its icon grid
+- The desktop stays smooth on Windows PCs Direct3D 12 can't draw on
+
+### Performance
+
+- Faster DSP, AutoMix, cover colors, indexing and stretch (#212)
+- MP3 and FLAC playback allocates less
+- Faster speed change and silence skipping
+- Playing a YouTube Music artist starts its top songs at once
 
 ## [1.3.0] - 2026-12-03
 
