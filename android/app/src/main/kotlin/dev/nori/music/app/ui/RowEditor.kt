@@ -22,17 +22,19 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.SettingsViewModel
+import dev.nori.music.ffi.settings.HomeEdit
 
-/** Which shelves Home has, and in what order (Settings, Appearance). */
+/** Which sections Home has, and in what order (Settings, Appearance). */
 @Composable
 fun HomeRows(settings: SettingsViewModel) {
     val prefs by settings.prefs.collectAsStateWithLifecycle()
-    // Which rows are left out, and where one switched on or off goes, are the core's (browse.rs).
+    val shown = remember(prefs) { dev.nori.music.ffi.settings.homeSectionsIn(prefs, prefs.activeServerId).map { it.kind } }
+    // Which sections are left out, and where one switched on or off goes, are the core's (`home_edited`).
     RowEditor(
-        say.homeRowsTitle, prefs.homeRows, remember(prefs.homeRows) { dev.nori.music.ffi.settings.homeRowsHidden(prefs.homeRows) },
-        key = { it.name }, label = say::homeRow,
-        onToggle = { row, on -> settings.update { p -> p.copy(homeRows = dev.nori.music.ffi.settings.homeRowsToggled(p.homeRows, row, on)) } },
-        onMove = settings::moveHomeRow,
+        say.homeRowsTitle, shown, remember(shown) { dev.nori.music.ffi.settings.homeSectionsHidden(dev.nori.music.ffi.settings.homeSectionsIn(prefs, prefs.activeServerId)) },
+        key = { it.toString() }, label = { say.homeKind(it) },
+        onToggle = { kind, on -> settings.editHome(if (on) HomeEdit.Add(kind) else HomeEdit.Remove(kind)) },
+        onMove = { from, to -> settings.editHome(HomeEdit.Place(shown[from], shown[to])) },
     )
 }
 

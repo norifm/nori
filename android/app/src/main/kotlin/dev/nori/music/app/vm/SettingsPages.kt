@@ -234,6 +234,10 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
     "dimLevel" to (R.string.settings_dim_level to 0),
     "controlsSide" to (R.string.settings_controls_side to R.string.settings_hint_controls_side),
     "motion" to (R.string.settings_motion to R.string.settings_hint_motion),
+    "startPage" to (R.string.settings_start_page to R.string.settings_hint_start_page),
+    "density" to (R.string.settings_density to R.string.settings_hint_density),
+    "gridSize" to (R.string.settings_grid_size to R.string.settings_hint_grid_size),
+    "formatLine" to (R.string.settings_format_line to R.string.settings_hint_format_line),
     "lyricsSweep" to (R.string.settings_lyrics_sweep to R.string.settings_hint_lyrics_sweep),
     "lyricsSize" to (R.string.settings_lyrics_size to 0),
     "lyricsTranslation" to (R.string.settings_lyrics_translation to R.string.settings_hint_lyrics_translation),
@@ -273,6 +277,9 @@ private val NAMED: Map<String, IntArray> = mapOf(
     "theme" to intArrayOf(R.string.settings_theme_system, R.string.settings_theme_light, R.string.settings_theme_dark, R.string.settings_theme_midnight),
     "language" to intArrayOf(R.string.settings_language_system, R.string.settings_language_en, R.string.settings_language_es, R.string.settings_language_pl),
     "motion" to intArrayOf(R.string.settings_motion_full, R.string.settings_motion_reduced, R.string.settings_motion_eink),
+    "startPage" to intArrayOf(R.string.home, R.string.library, R.string.settings_start_page_last),
+    "density" to intArrayOf(R.string.settings_density_comfortable, R.string.settings_density_compact),
+    "gridSize" to intArrayOf(R.string.settings_grid_small, R.string.settings_grid_medium, R.string.settings_grid_large),
     "hideStatusBar" to HIDE_BAR,
     "keepAwake" to intArrayOf(R.string.settings_hide_bar_sideways, R.string.settings_hide_bar_upright, R.string.settings_when_charging),
     "dimWhenIdle" to intArrayOf(R.string.settings_dim_idle_never, R.string.settings_dim_idle_half_minute, R.string.settings_dim_idle_minute, R.string.settings_dim_idle_five_minutes),
@@ -292,8 +299,9 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
     is RowItem.Link -> when (item.to) {
         SettingsLink.EQUALIZER -> R.string.settings_equalizer to 0
         SettingsLink.SYSTEM_EFFECTS -> R.string.settings_system_effects to 0
-        SettingsLink.HOME_ROWS -> R.string.settings_home_rows to 0
+        SettingsLink.HOME_SECTIONS -> R.string.settings_home_rows to 0
         SettingsLink.COLUMNS -> R.string.settings_columns to 0
+        SettingsLink.PLAYER_CONTROLS, SettingsLink.LIBRARY_SECTIONS -> null
         SettingsLink.LYRICS_SOURCES -> R.string.settings_lyrics_sources to R.string.settings_hint_lyrics_sources
         SettingsLink.DOWNLOADS -> R.string.settings_downloads to 0
     }
@@ -307,7 +315,7 @@ private fun itemWords(item: RowItem): Pair<Int, Int>? = when (item) {
         SettingsAction.MAKE_BACKUP -> R.string.settings_back_up to R.string.settings_hint_backup
         SettingsAction.RESTORE_BACKUP -> R.string.settings_restore to R.string.settings_hint_backup
         SettingsAction.RESET_COLUMNS -> R.string.settings_use_default_columns to 0
-        SettingsAction.ADD_SERVER, SettingsAction.JOIN_JAM -> null
+        SettingsAction.ADD_SERVER, SettingsAction.JOIN_JAM, SettingsAction.ADD_HOME_SECTION -> null
     }
     is RowItem.Stored -> R.string.settings_stored to R.string.settings_hint_stored
     else -> null
@@ -470,10 +478,14 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         SectionId.OUTPUT -> R.string.settings_section_output
         SectionId.THEME -> R.string.settings_section_theme
         SectionId.HOME -> R.string.settings_section_home
-        SectionId.HOME_ROWS -> R.string.settings_home_rows
+        SectionId.HOME_SECTIONS -> R.string.settings_home_rows
         SectionId.HOME_HIDDEN -> R.string.not_shown
         SectionId.COLUMNS -> R.string.settings_columns
         SectionId.COLUMNS_HIDDEN -> R.string.not_shown
+        SectionId.PLAYER, SectionId.PLAYER_CONTROLS -> R.string.settings_section_player
+        SectionId.PLAYER_CONTROLS_HIDDEN -> R.string.not_shown
+        SectionId.LIBRARY_SECTIONS -> R.string.library
+        SectionId.LIBRARY_SECTIONS_HIDDEN -> R.string.not_shown
         SectionId.SCREEN -> R.string.settings_section_screen
         SectionId.MOTION -> R.string.settings_section_motion
         SectionId.DISPLAY -> R.string.settings_section_display
@@ -538,7 +550,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
     /** The screen's row for one of the core's; null for one this screen does not draw. */
     fun row(r: dev.nori.music.ffi.settings.SettingsRow, libraries: List<Pick>): SettingRow? = when (val item = r.item) {
         is RowItem.Setting -> setting(item.spec, item.value, item.chips, r.enabled)
-        is RowItem.Link -> link(item.to).let { if (it is SettingRow.Link) it.copy(enabled = r.enabled) else it }
+        is RowItem.Link -> link(item.to)?.let { if (it is SettingRow.Link) it.copy(enabled = r.enabled) else it }
         is RowItem.Action -> action(item.action, r.enabled)
         is RowItem.Note -> when (item.note) {
             SettingsNote.HELD_BY_DAC -> SettingRow.Note(str(R.string.settings_held_by_dac))
@@ -600,7 +612,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         }
         is RowItem.CompressionMeter -> SettingRow.CompressionMeter("compression-meter", r.enabled)
         // Not on the phone's pages: its Home rows and columns are pages of their own.
-        is RowItem.MusicFolder, is RowItem.HomeRow, is RowItem.SongColumn -> null
+        is RowItem.MusicFolder, is RowItem.HomeSection, is RowItem.HomeHidden, is RowItem.SongColumn, is RowItem.PlayerControl, is RowItem.LibrarySection -> null
     }
 
     /** Whether the app is dark: its setting, or the system's. */
@@ -651,7 +663,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         }
     }
 
-    fun link(to: SettingsLink): SettingRow = when (to) {
+    fun link(to: SettingsLink): SettingRow? = when (to) {
         SettingsLink.EQUALIZER -> {
             // The chain is taken out of the path by the same rule the transitions are, so the row says so
             // rather than reading "On" over sound it is not touching.
@@ -664,8 +676,10 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             linkRow(R.string.settings_equalizer, status, s.untouched, "equalizer")
         }
         SettingsLink.SYSTEM_EFFECTS -> linkRow(R.string.settings_system_effects, "", false, "system-effects")
-        SettingsLink.HOME_ROWS -> linkRow(R.string.settings_home_rows, "", false, "home-rows")
+        SettingsLink.HOME_SECTIONS -> linkRow(R.string.settings_home_rows, "", false, "home-rows")
         SettingsLink.COLUMNS -> linkRow(R.string.settings_columns, "", false, "columns")
+        // The phone has no page for the player's controls or the Library's sections yet.
+        SettingsLink.PLAYER_CONTROLS, SettingsLink.LIBRARY_SECTIONS -> null
         SettingsLink.LYRICS_SOURCES -> {
             val n = s.lyricsSources.count { it.on }
             val status = if (n == 0) str(R.string.settings_lyrics_sources_none) else res.getQuantityString(R.plurals.settings_lyrics_sources_on, n, n)
@@ -713,7 +727,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
             SettingsAction.MAKE_BACKUP -> backupRow(false, enabled)
             SettingsAction.RESTORE_BACKUP -> backupRow(true, enabled)
             SettingsAction.RESET_COLUMNS -> SettingRow.Button(str(R.string.settings_use_default_columns), "columnReset")
-            SettingsAction.JOIN_JAM -> null
+            SettingsAction.JOIN_JAM, SettingsAction.ADD_HOME_SECTION -> null
         }
     }
 

@@ -9,7 +9,7 @@ use nori_core::cache_policy::{Page, Read};
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::remote::wire::DeviceKind;
 use nori_core::search::SearchView;
-use nori_core::settings::{HomeRow, SavedServer};
+use nori_core::settings::{HomeSection, SavedServer};
 use nori_covers::loader::{Shown, Ticket};
 use nori_covers::memory::Image;
 use nori_engine::Event;
@@ -204,8 +204,8 @@ impl Tx {
 /// A page read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Req {
-    /// Home's "For you" and the shelves of these rows.
-    Home(Vec<HomeRow>),
+    /// Home's "For you" and the shelves of these sections.
+    Home(Vec<HomeSection>),
     Page(PageAsk),
 }
 
@@ -278,7 +278,7 @@ impl Session {
     pub fn load(&self, req: Req) {
         let send = self.sender();
         match req.clone() {
-            Req::Home(rows) => self.host.read_home(rows, true, move |r| send(Msg::Data(req.clone(), r.map(Data::Home).map_err(|e| net_error(&e))))),
+            Req::Home(sections) => self.host.read_home(sections, move |r| send(Msg::Data(req.clone(), r.map(Data::Home).map_err(|e| net_error(&e))))),
             Req::Page(ask) => {
                 let core = self.host.core.clone();
                 self.host.read_page(ask, move |r| {

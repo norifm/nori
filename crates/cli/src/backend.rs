@@ -226,8 +226,8 @@ pub enum Req {
     /// A playlist by id, where it is kept.
     Playlist(String, nori_core::sources::PlaylistAt),
     Mix(String),
-    /// A Home row in full, a page from `offset`.
-    Row { row: nori_core::settings::HomeRow, offset: u32 },
+    /// A Home section in full, a page from `offset`.
+    Row { section: nori_core::settings::HomeSection, offset: u32 },
     Favorites,
     Downloads,
     /// The downloads screen's queue sections, for the refresh while downloads run, read when `finished`
@@ -400,26 +400,31 @@ impl Session {
             return self.host.read_page(ask, move |r| send(r.map(|got| data_of(got, &editable, &core)).map_err(|e| page_failed(&e))));
         }
         match req {
-            Req::Row { row, offset } => {
+            Req::Row { section, offset } => {
                 use crate::app::Item;
-                let page = nori_core::browse::home_row_page(row, offset);
-                self.host.read_page(PageAsk::HomeRow { row, offset }, move |r| {
+                let page = nori_core::browse::home_section_page(section.clone(), offset);
+                self.host.read_page(PageAsk::HomeSection { section, offset }, move |r| {
                     let last = |got: usize| !page.clone().is_some_and(|s| nori_core::browse::home_row_more(s, got as u32));
                     send(match r {
                         Ok(PageGot::Albums(v)) => Ok(Data::Row(v.iter().cloned().map(Item::Album).collect(), last(v.len()))),
                         Ok(PageGot::Playlists(v)) => Ok(Data::Row(v.into_iter().map(Item::Playlist).collect(), true)),
                         Ok(PageGot::Songs { songs, exhausted }) => Ok(Data::Row((0..songs.len()).map(|n| Item::Song(songs.clone(), n)).collect(), exhausted)),
+                        Ok(PageGot::Playlist(d)) => Ok(Data::Row((0..d.songs.len()).map(|n| Item::Song(d.songs.clone(), n)).collect(), true)),
                         Ok(_) | Err(PageFailed::Nothing) => Ok(Data::Row(Vec::new(), true)),
                         Err(e) => Err(page_failed(&e)),
                     })
                 });
             }
             Req::Home => {
-                let rows = self.host.home_rows();
+                let sections = self.host.home_sections();
+                let for_you = sections.iter().any(|s| s.kind == nori_core::settings::HomeKind::ForYou);
                 // The library's shelves and the sources' own (their feeds), drawn in the order woven: a
                 // feed shelf's songs first (a song plays the shelf's songs from it), then its albums,
                 // playlists and artists, as the desktop's.
-                self.host.read_home(rows.clone(), true, move |r| {
+                if !for_you {
+                    send(Ok(Data::Mixes(Vec::new())));
+                }
+                self.host.read_home(sections.clone(), move |r| {
                     use crate::app::Item;
                     let home = match r {
                         Ok(HomePart::Shelves(home)) => home,
@@ -427,18 +432,19 @@ impl Session {
                         Err(e) => return send(Err(unreachable(&e))),
                     };
                     let shown = home.places.iter().map(|p| match *p {
-                        HomePlace::Row { at } => rows.get(at as usize).zip(home.rows.get(at as usize).cloned().flatten()).map(|(&row, items)| {
-                            let items = match items {
-                                ShelfItems::Albums { v } => v.into_iter().map(Item::Album).collect(),
-                                ShelfItems::Playlists { v } => v.into_iter().map(Item::Playlist).collect(),
-                                ShelfItems::Songs { v } => (0..v.len()).map(|n| Item::Song(v.clone(), n)).collect::<Vec<_>>(),
+                        HomePlace::Row { at } => sections.get(at as usize).zip(home.rows.get(at as usize).cloned().flatten()).map(|(section, items)| {
+                            let (name, items) = match items {
+                                ShelfItems::Albums { v } => (None, v.into_iter().map(Item::Album).collect()),
+                                ShelfItems::Playlists { v } => (None, v.into_iter().map(Item::Playlist).collect()),
+                                ShelfItems::Songs { v } => (None, (0..v.len()).map(|n| Item::Song(v.clone(), n)).collect::<Vec<_>>()),
+                                ShelfItems::Playlist { playlist, v } => (Some(playlist.name), (0..v.len()).map(|n| Item::Song(v.clone(), n)).collect()),
                             };
-                            crate::app::Shelf { row: Some(row), title: crate::text::home_row(row).to_string(), items }
+                            crate::app::Shelf { section: Some(section.clone()), title: crate::text::home_section(&section.kind, name.as_deref()), items }
                         }),
                         HomePlace::Feed { at } => home.feed.get(at as usize).map(|f| {
                             let songs = (0..f.songs.len()).map(|n| Item::Song(f.songs.clone(), n));
                             let rest = f.albums.iter().cloned().map(Item::Album).chain(f.playlists.iter().cloned().map(Item::Playlist)).chain(f.artists.iter().cloned().map(Item::Artist));
-                            crate::app::Shelf { row: None, title: f.title.clone(), items: songs.chain(rest).collect() }
+                            crate::app::Shelf { section: None, title: f.title.clone(), items: songs.chain(rest).collect() }
                         }),
                     });
                     send(Ok(Data::HomeShelves(shown.collect())));

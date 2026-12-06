@@ -6491,7 +6491,7 @@ component SettingLine inherits VerticalLayout {
             y: (parent.height - self.height) / 2;
             on: true;
             enabled: root.item.enabled;
-            toggled(v) => { root.toggled("homeRow:" + root.item.name, v); }
+            toggled(v) => { root.toggled(root.item.name, v); }
         }
     }
     // A song table column shown: dragged to another place; switched off, it goes under Not shown.

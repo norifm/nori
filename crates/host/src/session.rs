@@ -2284,7 +2284,7 @@ mod tests {
         let s = Session::open(Open { http: Arc::new(Refused), ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
         let (part, parts) = std::sync::mpsc::channel();
         let part = parking_lot::Mutex::new(part);
-        s.read_home(vec![nori_core::settings::HomeRow::Recent], true, move |p| {
+        s.read_home(vec![nori_core::settings::HomeSection::new(nori_core::settings::HomeKind::Recent)], move |p| {
             let _ = part.lock().send(p);
         });
         let mut shelves = None;

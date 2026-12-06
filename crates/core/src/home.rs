@@ -1,13 +1,16 @@
 //! Home as a start shows it: everything this device keeps for the page, read at once and in one piece, so
 //! the page is whole in its first frame; the server's answers follow ([`Client::read_refreshed`]).
 
-use crate::browse::{home_rows_shown, home_shelves, shelf_albums_read, HomeShelf};
+use crate::browse::{home_sections_hidden, home_sections_shown, home_shelves, playlist_pin, shelf_albums_read, AlbumSort, HomeEdit, HomeKind, HomeSection, HomeShelf};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
 use crate::library::{local_epoch_day, QueueOffer};
 use crate::mixes::board::MixTile;
-use crate::settings::HomeRow;
+use crate::settings::SettingChange;
+use crate::sources::PlaylistAt;
 use crate::{Album, FeedShelf, Playlist, Song};
+use nori_model::ItemKey;
+use std::sync::Arc;
 
 /// What one Home shelf holds.
 #[derive(Debug, Clone, PartialEq)]
@@ -16,19 +19,22 @@ pub enum ShelfItems {
     Albums { v: Vec<Album> },
     Playlists { v: Vec<Playlist> },
     Songs { v: Vec<Song> },
+    /// One playlist's songs, the playlist saying what it is called.
+    Playlist { playlist: Playlist, v: Vec<Song> },
 }
 
 /// Home from what this device keeps.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct HomeKept {
-    /// "For you": the favourites' tile, then the mixes; empty when the page has none.
+    /// "For you": the favourites' tile, then the mixes; empty when the sections have none.
     pub mixes: Vec<MixTile>,
     /// The sources' own Homes (`ProfileRules::feed`) as last shown, one after another; None for a
     /// library's Home or none kept.
     pub feed: Option<Vec<FeedShelf>>,
-    /// The shelves of the rows asked for, in their order: what is kept, None where nothing is yet. None
-    /// when no source is a library: a service's Home is its feed alone.
+    /// The shelf of each section asked for, in their order: what is kept, None where nothing is yet ("For
+    /// you" has none of its own). Nothing kept when no source is a library: a service's Home is its feed
+    /// alone.
     pub shelves: Vec<Option<ShelfItems>>,
     /// The order the shelves and the feed's shelves show in ([`home_woven`]).
     pub places: Vec<HomePlace>,
@@ -36,7 +42,7 @@ pub struct HomeKept {
     pub offer: Option<QueueOffer>,
 }
 
-/// One of Home's shelves in the order they show: row `at` of the library's, or shelf `at` of the
+/// One of Home's shelves in the order they show: section `at` of the library's, or shelf `at` of the
 /// sources' own feeds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -52,7 +58,7 @@ fn looks(shelf: Either<'_>) -> std::collections::HashSet<(u8, String, String)> {
     let albums = |v: &[Album]| v.iter().map(|a| (1, plain(&a.name), plain(&a.artist))).collect::<Vec<_>>();
     let playlists = |v: &[Playlist]| v.iter().map(|p| (2, plain(&p.name), String::new())).collect::<Vec<_>>();
     match shelf {
-        Either::Row(Some(ShelfItems::Songs { v })) => songs(v).into_iter().collect(),
+        Either::Row(Some(ShelfItems::Songs { v } | ShelfItems::Playlist { v, .. })) => songs(v).into_iter().collect(),
         Either::Row(Some(ShelfItems::Albums { v })) => albums(v).into_iter().collect(),
         Either::Row(Some(ShelfItems::Playlists { v })) => playlists(v).into_iter().collect(),
         Either::Row(None) => Default::default(),
@@ -99,39 +105,69 @@ pub fn home_places(rows: Vec<Option<ShelfItems>>, feed: Vec<FeedShelf>) -> Vec<H
     home_woven(&rows, &feed)
 }
 
-/// What a shelf's page holds, as the shelf of `core`'s Home shows it.
-pub fn shelf_items(shelf: &HomeShelf, page: Page, core: &crate::Core) -> Option<ShelfItems> {
+/// What a Home can still add, for the editor's choices.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct HomeAdditions {
+    /// The kinds that need no choice and aren't shown, in the order a new Home shows them.
+    pub kinds: Vec<HomeKind>,
+    /// The playlists the profile lists that have no section.
+    pub playlists: Vec<Playlist>,
+    /// The genres of the offline index that have no section, most songs first.
+    pub genres: Vec<String>,
+    /// The decades' start years of the offline index that have no section, newest first.
+    pub decades: Vec<u32>,
+}
+
+/// What a shelf's page holds, as it shows on Home.
+pub fn shelf_items(shelf: &HomeShelf, page: Page) -> Option<ShelfItems> {
     match (shelf, page) {
-        (HomeShelf::Albums { .. }, Page::Albums { v }) => Some(ShelfItems::Albums { v }),
+        (HomeShelf::Albums { .. } | HomeShelf::Genre { .. } | HomeShelf::Decade { .. }, Page::Albums { v }) => Some(ShelfItems::Albums { v }),
         (HomeShelf::Playlists { take }, Page::Playlists { v }) => Some(ShelfItems::Playlists { v: v.into_iter().take(*take as usize).collect() }),
-        (HomeShelf::Pinned, Page::Playlists { v }) => Some(ShelfItems::Playlists { v: core.pinned_of(v) }),
+        (HomeShelf::Playlist { limit, .. }, Page::PlaylistPage { v }) => Some(playlist_items(v, *limit)),
         _ => None,
     }
 }
 
-/// The read behind a shelf; None for one read from the offline index.
-pub fn shelf_read(shelf: &HomeShelf) -> Option<Read> {
+fn playlist_items(detail: crate::PlaylistDetail, limit: u32) -> ShelfItems {
+    ShelfItems::Playlist { playlist: detail.playlist, v: detail.songs.into_iter().take(limit as usize).collect() }
+}
+
+/// The read behind page `offset` of a shelf; None for one read from the offline index, and for "For you".
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn shelf_read_at(shelf: &HomeShelf, offset: u32) -> Option<Read> {
     match shelf {
-        HomeShelf::Albums { sort, size, follows_stars } => Some(shelf_albums_read(*sort, *size, *follows_stars, 0)),
-        HomeShelf::Playlists { .. } | HomeShelf::Pinned => Some(Read::PlaylistList),
-        HomeShelf::Songs { .. } => None,
+        HomeShelf::Albums { sort, size, follows_stars } => Some(shelf_albums_read(*sort, *size, *follows_stars, offset)),
+        HomeShelf::Genre { name, size } => Some(Read::AlbumList { kind: AlbumSort::ByGenre, size: *size as i32, offset: offset as i32, genre: Some(name.clone()) }),
+        HomeShelf::Decade { start, size } => {
+            let years = nori_library::browse::decade_years(*start);
+            Some(Read::AlbumsByYear { from: years.from as i32, to: years.to as i32, size: *size as i32, offset: offset as i32 })
+        }
+        HomeShelf::Playlists { .. } => Some(Read::PlaylistList),
+        HomeShelf::Playlist { key, .. } => Some(Read::PlaylistById { id: key.id.clone() }),
+        HomeShelf::Songs { .. } | HomeShelf::ForYou => None,
     }
+}
+
+/// The read behind a shelf as Home shows it.
+pub fn shelf_read(shelf: &HomeShelf) -> Option<Read> {
+    shelf_read_at(shelf, 0)
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// The Home rows the profile shows, in the order kept: a jam guest's only the server's album shelves.
-    pub fn home_rows(&self) -> Vec<HomeRow> {
-        let kept = self.core.session.settings.prefs(|p| p.home_rows.clone());
-        home_rows_shown(kept, self.core.rules().account)
+    /// The sections of the profile's Home, in the order kept: a jam guest's only the server's album
+    /// shelves, "For you" only where there are mixes (`browse::home_sections_shown`).
+    pub fn home_sections(&self) -> Vec<HomeSection> {
+        home_sections_shown(self.core.home_sections_of(&self.core.id), &self.core.rules())
     }
 
-    /// Home's `rows` (some of [`Client::home_rows`]), with "For you" when `mixes`, from what this device
-    /// keeps. Nothing is asked of the server: the stored favourites are handed to the mixes and the
-    /// period's missing mixes drawn from the index, so it all comes at once. A profile of several sources
-    /// has one Home: its rows across every source, the feeds of those that have their own Home woven in.
-    pub fn home_kept(&self, rows: Vec<HomeRow>, mixes: bool) -> NetResult<HomeKept> {
-        let mixes = if mixes && self.mixes_anywhere() {
+    /// Home's `sections` (some of [`Client::home_sections`]) from what this device keeps. Nothing is asked
+    /// of the server: the stored favourites are handed to the mixes and the period's missing mixes drawn
+    /// from the index, so it all comes at once. A profile of several sources has one Home: its sections
+    /// across every source, the feeds of those that have their own Home woven in.
+    pub fn home_kept(&self, sections: Vec<HomeSection>) -> NetResult<HomeKept> {
+        let mixes = if sections.iter().any(|s| s.kind == HomeKind::ForYou) && self.mixes_anywhere() {
             self.mix_favourites_stored()?;
             self.core.mix_warm(local_epoch_day());
             self.core.mix_cards(self.core.session.settings.in_effect(|p| p.taste_model))
@@ -139,17 +175,61 @@ impl Client {
             Vec::new()
         };
         let feed = self.home_feed_kept()?;
-        let rows = if self.library_home() { rows } else { Vec::new() };
-        let shelves = home_shelves(rows)
-            .iter()
-            .map(|shelf| match (shelf, shelf_read(shelf)) {
-                (HomeShelf::Songs { sort, descending, limit }, _) => Ok(Some(ShelfItems::Songs { v: self.core.browse_songs(sort.clone(), *descending, false, 0, 0, 0, *limit)? })),
-                (_, Some(read)) => Ok(self.read_kept(read)?.and_then(|p| shelf_items(shelf, p, &self.core))),
-                (_, None) => Ok(None),
-            })
-            .collect::<NetResult<Vec<_>>>()?;
+        let library = self.library_home();
+        let shelves = home_shelves(sections).iter().map(|shelf| if library { self.shelf_kept(shelf) } else { Ok(None) }).collect::<NetResult<Vec<_>>>()?;
         let places = home_woven(&shelves, feed.as_deref().unwrap_or_default());
         Ok(HomeKept { mixes, feed, shelves, places, offer: self.queue_offer_kept(false, None)? })
+    }
+
+    /// The profile's Home after `edit` (move a section over another, set its layout or size, hide it,
+    /// add one: [`HomeEdit`]), kept; None when it can't be made.
+    pub fn home_edit(&self, edit: HomeEdit) -> Option<SettingChange> {
+        self.core.session.settings.home_edit(self.core.id.clone(), edit)
+    }
+
+    /// What the profile's Home can add: the kinds that are hidden, the playlists (as kept), and the genres
+    /// and decades of the offline index, each leaving out what Home shows already.
+    pub fn home_additions(&self) -> NetResult<HomeAdditions> {
+        let shown = self.core.home_sections_of(&self.core.id);
+        let rules = self.core.rules();
+        let kinds = home_sections_hidden(shown.clone()).into_iter().map(HomeSection::new).collect();
+        let kinds = home_sections_shown(kinds, &rules).into_iter().map(|s| s.kind).collect();
+        let shows = |kind: HomeKind| shown.iter().any(|s| s.kind == kind);
+        let playlists = match self.read_kept(Read::PlaylistList)? {
+            Some(Page::Playlists { v }) if rules.account => v.into_iter().filter(|p| !shows(HomeKind::Playlist { key: playlist_pin(p, &self.core.id) })).collect(),
+            _ => Vec::new(),
+        };
+        let genres = self.core.genre_tiles(u32::MAX)?.into_iter().map(|g| g.name).filter(|name| !shows(HomeKind::Genre { name: name.clone() })).collect();
+        let decades = self.core.browse_decades()?.into_iter().map(|d| d.start).filter(|start| !shows(HomeKind::Decade { start: *start })).collect();
+        Ok(HomeAdditions { kinds, playlists, genres, decades })
+    }
+
+    /// What the server answers for `shelf` when it differs from what is kept; None when it is the same, the
+    /// kept one is fresh, the server can't be reached while one is kept, or the shelf is read from this
+    /// device alone ("For you", the indexed songs, nori's own playlists).
+    pub async fn shelf_refreshed(&self, shelf: HomeShelf) -> NetResult<Option<ShelfItems>> {
+        let Some(read) = shelf_read(&shelf) else { return Ok(None) };
+        let page = match &shelf {
+            HomeShelf::Playlist { key, .. } => match self.playlist_section_at(key) {
+                PlaylistAt::Device => None,
+                PlaylistAt::Source { source } => match self.playlist_client(&source) {
+                    Some(keeper) => keeper.as_deref().unwrap_or(self).read_refreshed(read).await?,
+                    None => None,
+                },
+            },
+            _ => self.read_refreshed(read).await?,
+        };
+        Ok(page.and_then(|p| shelf_items(&shelf, p)))
+    }
+
+    /// Where the playlist of section `key` is kept: nori's own when the profile has one by its id, else its
+    /// source.
+    pub fn playlist_section_at(&self, key: &ItemKey) -> PlaylistAt {
+        match key.source.as_deref() {
+            Some(source) if source != self.core.id => PlaylistAt::Source { source: Some(source.to_string()) },
+            _ if self.core.mixed_playlist(key.id.clone()).ok().flatten().is_some() => PlaylistAt::Device,
+            _ => PlaylistAt::Source { source: None },
+        }
     }
 
     /// The server's answer to `read` when it differs from the page kept for it; None when it is the same,
@@ -166,11 +246,39 @@ impl Client {
     }
 }
 
+impl Client {
+    /// The client that keeps a playlist of `source`: this one for its own; None for a source the profile
+    /// no longer has.
+    fn playlist_client(&self, source: &Option<String>) -> Option<Option<Arc<Client>>> {
+        match source {
+            None => Some(None),
+            Some(source) => self.core.source(source).map(Some),
+        }
+    }
+
+    /// What this device keeps of `shelf`: None where nothing is yet.
+    fn shelf_kept(&self, shelf: &HomeShelf) -> NetResult<Option<ShelfItems>> {
+        match (shelf, shelf_read(shelf)) {
+            (HomeShelf::Songs { sort, descending, limit }, _) => Ok(Some(ShelfItems::Songs { v: self.core.browse_songs(sort.clone(), *descending, false, 0, 0, 0, *limit)? })),
+            (HomeShelf::Playlist { key, limit }, Some(read)) => match self.playlist_section_at(key) {
+                PlaylistAt::Device => Ok(self.core.mixed_playlist(key.id.clone())?.map(|own| playlist_items(own, *limit))),
+                PlaylistAt::Source { source } => match self.playlist_client(&source) {
+                    Some(keeper) => Ok(keeper.as_deref().unwrap_or(self).read_kept(read)?.and_then(|p| shelf_items(shelf, p))),
+                    None => Ok(None),
+                },
+            },
+            (_, Some(read)) => Ok(self.read_kept(read)?.and_then(|p| shelf_items(shelf, p))),
+            (_, None) => Ok(None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::tests::{block, client};
     use crate::client::NetProfile;
+    use crate::settings::{HomeLayout, HomeSize, SavedServer};
 
     fn albums(v: &Option<ShelfItems>) -> Vec<String> {
         match v {
@@ -184,24 +292,25 @@ mod tests {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         c.core.set_rules(crate::browse::ProfileRules { account: true, mixes: true, feed: false, ..c.core.rules() });
         c.core.session.settings.edit_by_name("queueOffer", "true").unwrap();
-        let rows = vec![HomeRow::Recent, HomeRow::Playlists, HomeRow::Newest, HomeRow::TopSongs];
+        let sections = [HomeKind::ForYou, HomeKind::Recent, HomeKind::Playlists, HomeKind::Newest, HomeKind::TopSongs].map(HomeSection::new).to_vec();
         fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"r1","name":"R"}]}}}"#);
-        block(c.read_each(shelf_read(&home_shelves(vec![HomeRow::Recent])[0]).unwrap(), |_| {})).unwrap();
+        block(c.read_each(shelf_read(&home_shelves(vec![HomeSection::new(HomeKind::Recent)])[0]).unwrap(), |_| {})).unwrap();
         fake.answer(r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"P"},{"id":"p2","name":"Q"}]}}}"#);
         block(c.read_each(Read::PlaylistList, |_| {})).unwrap();
         fake.answer(r#"{"subsonic-response":{"status":"ok","playQueue":{"current":"b","position":1200,"changedBy":"NavidromeUI","entry":[{"id":"a","title":"A","isDir":false},{"id":"b","title":"B","isDir":false}]}}}"#);
         assert!(block(c.queue_offer(false, None)).unwrap().is_some());
         let asked = fake.asked().len();
 
-        let kept = c.home_kept(rows, true).unwrap();
+        let kept = c.home_kept(sections.clone()).unwrap();
         assert_eq!(fake.asked().len(), asked, "nothing asked of the server");
-        assert_eq!(albums(&kept.shelves[0]), ["r1"]);
-        assert!(matches!(&kept.shelves[1], Some(ShelfItems::Playlists { v }) if v.len() == 2));
-        assert_eq!(kept.shelves[2], None, "nothing kept for it yet");
-        assert_eq!(kept.shelves[3], Some(ShelfItems::Songs { v: Vec::new() }), "the offline index, empty");
+        assert_eq!(kept.shelves[0], None, "\"For you\" has no shelf of its own");
+        assert_eq!(albums(&kept.shelves[1]), ["r1"]);
+        assert!(matches!(&kept.shelves[2], Some(ShelfItems::Playlists { v }) if v.len() == 2));
+        assert_eq!(kept.shelves[3], None, "nothing kept for it yet");
+        assert_eq!(kept.shelves[4], Some(ShelfItems::Songs { v: Vec::new() }), "the offline index, empty");
         assert_eq!(kept.mixes[0].id, crate::mixes::board::FAVOURITES_MIX);
         assert_eq!(kept.offer.map(|o| o.index), Some(1), "the queue the server last offered");
-        assert!(c.home_kept(Vec::new(), false).unwrap().mixes.is_empty());
+        assert!(c.home_kept(sections[1..].to_vec()).unwrap().mixes.is_empty(), "no \"For you\", no mixes");
     }
 
     /// Rows and feed shelves take turns, a row first; a shelf repeating most of the one before it is left
@@ -221,23 +330,133 @@ mod tests {
     }
 
     #[test]
-    fn a_rows_full_view_opens_on_what_its_shelf_shows() {
+    fn a_sections_full_view_opens_on_what_its_shelf_shows() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         let list = |ids: &[&str]| {
             let albums: Vec<String> = ids.iter().map(|id| format!(r#"{{"id":"{id}","name":"{id}"}}"#)).collect();
             format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{}]}}}}}}"#, albums.join(","))
         };
-        let first_page = shelf_read(&crate::browse::home_row_page(HomeRow::Newest, 0).unwrap()).unwrap();
+        let section = HomeSection::new(HomeKind::Newest);
+        let first_page = shelf_read(&crate::browse::home_section_page(section.clone(), 0).unwrap()).unwrap();
         // The full view opened once, then albums were added and Home showed them.
         fake.answer(&list(&["a", "b"]));
         block(c.read_fetch(first_page.clone(), None, None)).unwrap();
         fake.answer(&list(&["c", "a", "b"]));
-        block(c.read_fetch(shelf_read(&home_shelves(vec![HomeRow::Newest])[0]).unwrap(), None, None)).unwrap();
+        block(c.read_fetch(shelf_read(&home_shelves(vec![section.clone()])[0]).unwrap(), None, None)).unwrap();
 
-        let shelf = albums(&c.home_kept(vec![HomeRow::Newest], false).unwrap().shelves[0]);
+        let shelf = albums(&c.home_kept(vec![section]).unwrap().shelves[0]);
         let opened = c.read_stored(first_page).unwrap().page.map(|p| p.albums().into_iter().map(|a| a.id).collect::<Vec<_>>());
         assert_eq!(shelf, ["c", "a", "b"]);
         assert_eq!(opened, Some(shelf), "the full view's first page is the shelf's own");
+    }
+
+    /// A playlist's section holds its first `size` songs and its name; a genre's and a decade's, their
+    /// albums, each read as kept and asked of the server with the section's size.
+    #[test]
+    fn a_playlist_a_genre_and_a_decade_are_read_as_kept() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let key = ItemKey { source: Some("t".into()), id: "p1".into() };
+        let sized = |kind, size| HomeSection { size, ..HomeSection::new(kind) };
+        let sections = vec![
+            sized(HomeKind::Playlist { key: key.clone() }, HomeSize::Ten),
+            sized(HomeKind::Genre { name: "Jazz".into() }, HomeSize::Forty),
+            sized(HomeKind::Decade { start: 1990 }, HomeSize::Ten),
+        ];
+        let shelves = home_shelves(sections.clone());
+        let reads: Vec<Read> = shelves.iter().filter_map(shelf_read).collect();
+        assert!(matches!(&reads[0], Read::PlaylistById { id } if id == "p1"));
+        assert!(matches!(&reads[1], Read::AlbumList { kind: AlbumSort::ByGenre, size: 40, offset: 0, genre: Some(g) } if g == "Jazz"));
+        assert!(matches!(&reads[2], Read::AlbumsByYear { from: 1990, to: 1999, size: 10, offset: 0 }));
+        assert_eq!(c.home_kept(sections.clone()).unwrap().shelves, [None, None, None], "nothing kept yet");
+
+        let songs: Vec<String> = (1..=12).map(|n| format!(r#"{{"id":"s{n}","title":"S{n}","isDir":false}}"#)).collect();
+        fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"p1","name":"Road","entry":[{}]}}}}}}"#, songs.join(",")));
+        block(c.read_each(reads[0].clone(), |_| {})).unwrap();
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"j1","name":"J"}]}}}"#);
+        block(c.read_each(reads[1].clone(), |_| {})).unwrap();
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"n1","name":"N"}]}}}"#);
+        block(c.read_each(reads[2].clone(), |_| {})).unwrap();
+        let asked = fake.asked().len();
+
+        let kept = c.home_kept(sections).unwrap().shelves;
+        assert_eq!(fake.asked().len(), asked, "nothing asked of the server");
+        let Some(ShelfItems::Playlist { playlist, v }) = &kept[0] else { panic!("{:?}", kept[0]) };
+        assert_eq!((playlist.name.as_str(), v.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()), ("Road", ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10"].to_vec()), "the first ten");
+        assert_eq!((albums(&kept[1]), albums(&kept[2])), (vec!["j1".to_string()], vec!["n1".to_string()]));
+    }
+
+    /// nori's own playlist a section names is read from this device, with no read of the server.
+    #[test]
+    fn a_pinned_playlist_of_noris_own_is_read_from_the_device() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let own = c.core.mixed_playlist_create("Mine".into(), vec![Song { id: "s1".into(), title: "S".into(), ..Default::default() }]).unwrap();
+        let key = ItemKey { source: Some("t".into()), id: own.id };
+        assert_eq!(c.playlist_section_at(&key), PlaylistAt::Device);
+        let kept = c.home_kept(vec![HomeSection::new(HomeKind::Playlist { key: key.clone() })]).unwrap().shelves;
+        let Some(ShelfItems::Playlist { playlist, v }) = &kept[0] else { panic!("{:?}", kept[0]) };
+        assert_eq!((playlist.name.as_str(), v.len()), ("Mine", 1));
+        assert_eq!(block(c.shelf_refreshed(HomeShelf::Playlist { key, limit: 20 })).unwrap(), None);
+        assert!(fake.asked().is_empty(), "nothing asked of the server");
+    }
+
+    /// Pinning adds a section to the Home of the profile that keeps the playlist and no other's; unpinning
+    /// takes it off; a Home holding the most sections takes no more.
+    #[test]
+    fn a_pin_is_a_section_of_its_own_profiles_home() {
+        let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let mut prefs = c.core.session.settings.open("").unwrap();
+        prefs.servers = ["t", "b"].map(|id| SavedServer { id: id.into(), ..Default::default() }).to_vec();
+        c.core.session.settings.put(prefs);
+        let key = |profile: &str| HomeKind::Playlist { key: ItemKey { source: Some(profile.into()), id: "p1".into() } };
+        let kinds = |profile: &str| c.core.home_sections_of(profile).into_iter().map(|s| s.kind).collect::<Vec<_>>();
+        let usual = kinds("t");
+
+        let own = PlaylistAt::Source { source: None };
+        assert!(!c.core.playlist_pinned("p1".into(), own.clone()));
+        assert!(c.core.pin_playlist("p1".into(), own.clone(), true));
+        assert!(c.core.playlist_pinned("p1".into(), own.clone()));
+        assert_eq!(kinds("t"), [usual.clone(), vec![key("t")]].concat(), "at the end");
+        assert!(!c.core.pin_playlist("p1".into(), own.clone(), true), "pinned already");
+
+        assert!(c.core.pin_playlist("p1".into(), PlaylistAt::Source { source: Some("b".into()) }, true));
+        assert_eq!(kinds("b"), [usual.clone(), vec![key("b")]].concat(), "the profile that keeps it");
+        assert_eq!(kinds("t"), [usual.clone(), vec![key("t")]].concat(), "this one's own is untouched");
+        assert!(c.core.pin_playlist("p1".into(), own.clone(), false));
+        assert_eq!((kinds("t"), kinds("b").last().cloned()), (usual, Some(key("b"))));
+        assert!(!c.core.pin_playlist("p1".into(), own, false), "not pinned");
+
+        for n in 0..nori_settings::settings::HOME_SECTIONS_MAX {
+            c.core.pin_playlist(format!("q{n}"), PlaylistAt::Source { source: None }, true);
+        }
+        assert!(!c.core.pin_playlist("last".into(), PlaylistAt::Source { source: None }, true), "the most sections");
+    }
+
+    /// The editor's actions reorder, resize and hide sections and are kept; what can be added leaves out
+    /// what is shown.
+    #[test]
+    fn the_editors_actions_persist() {
+        let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let mut prefs = c.core.session.settings.open("").unwrap();
+        prefs.servers = vec![SavedServer { id: "t".into(), ..Default::default() }];
+        c.core.session.settings.put(prefs);
+        let shown = || c.core.home_sections_of("t");
+        let kinds = || shown().into_iter().map(|s| s.kind).collect::<Vec<_>>();
+
+        assert!(c.home_edit(HomeEdit::Place { kind: HomeKind::Random, over: HomeKind::ForYou }).is_some());
+        assert_eq!(kinds()[0], HomeKind::Random);
+        assert!(c.home_edit(HomeEdit::Layout { kind: HomeKind::Newest, layout: HomeLayout::Grid }).is_some());
+        assert!(c.home_edit(HomeEdit::Layout { kind: HomeKind::Newest, layout: HomeLayout::Rows }).is_none(), "albums have no rows");
+        assert!(c.home_edit(HomeEdit::Size { kind: HomeKind::Newest, size: HomeSize::Forty }).is_some());
+        assert!(c.home_edit(HomeEdit::Remove { kind: HomeKind::TopSongs }).is_some());
+        let newest = shown().into_iter().find(|s| s.kind == HomeKind::Newest).unwrap();
+        assert_eq!((newest.layout, newest.size), (HomeLayout::Grid, HomeSize::Forty));
+        assert!(!kinds().contains(&HomeKind::TopSongs));
+
+        let more = c.home_additions().unwrap();
+        assert!(more.kinds.contains(&HomeKind::TopSongs) && !more.kinds.contains(&HomeKind::Newest));
+        assert!(c.home_edit(HomeEdit::Add { kind: HomeKind::TopSongs }).is_some());
+        assert_eq!(kinds().last(), Some(&HomeKind::TopSongs));
+        assert!(!c.home_additions().unwrap().kinds.contains(&HomeKind::TopSongs));
     }
 
     #[test]

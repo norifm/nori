@@ -1095,6 +1095,13 @@ impl Runner {
                 self.remote_read(app);
                 return;
             }
+            Cmd::Home(edit) => {
+                let settings = &self.root.app.settings;
+                if let Some(profile) = settings.current().map(|p| p.active_server_id) {
+                    settings.home_edit(profile, edit);
+                }
+                return prefs_changed(app);
+            }
             Cmd::Keep(pref) => {
                 let settings = &self.root.app.settings;
                 let mut prefs = settings.current().unwrap_or_default();
@@ -1339,7 +1346,9 @@ impl Runner {
             }
             Cmd::Star(nori_core::client::Starrable::Song, key, on) => s.star_song(key, on, self.there()),
             Cmd::Star(kind, key, on) => s.star(key.source, kind, key.id, on),
-            Cmd::Pin(id, at, on) => s.core.pin_playlist(id, at, on),
+            Cmd::Pin(id, at, on) => {
+                s.core.pin_playlist(id, at, on);
+            }
             Cmd::Pick(device) => {
                 if let Some(r) = s.remote() {
                     r.pick(device);
@@ -1463,7 +1472,7 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
+            Cmd::Quit | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::Home(_) | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
         }
     }
 

@@ -1,5 +1,6 @@
 package dev.nori.music.app
 
+import dev.nori.music.ffi.settings.HomeKind
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Debug
@@ -40,10 +41,10 @@ object Bench {
         // allocates nothing.
         val say = dev.nori.music.app.ui.Say.current
         val swipes = arrayOf(dev.nori.music.ffi.library.RowSwipeAct.Queue, dev.nori.music.ffi.library.RowSwipeAct.PlayNext, dev.nori.music.ffi.library.RowSwipeAct.Download)
-        val rows = dev.nori.music.ffi.settings.HomeRow.entries.toTypedArray()
+        val rows = listOf(HomeKind.ForYou, HomeKind.Playlists, HomeKind.Recent, HomeKind.Newest, HomeKind.Frequent, HomeKind.TopSongs, HomeKind.Random, HomeKind.Starred)
         val kinds = dev.nori.music.ffi.model.EqKind.entries.toTypedArray()
         run(out, "say rowSwipe", 200_000) { i -> sink += say.rowSwipe(swipes[i % 3]).length }
-        run(out, "say homeRow", 200_000) { i -> sink += say.homeRow(rows[i % rows.size]).length }
+        run(out, "say homeKind", 200_000) { i -> sink += say.homeKind(rows[i % rows.size]).length }
         run(out, "say bandKind", 200_000) { i -> sink += say.bandKind(kinds[i % kinds.size]).length }
         return out.append("sink $sink").toString()
     }

@@ -14,7 +14,8 @@ use serde_json::{json, Value};
 
 use nori_model::SoundProfile;
 
-use crate::settings::{ServerList, band_typed, band_with, load, save, set_band, BandField, set_by_name, set_level, EqLevel, PrefValue, SettingChange, SoundBand, SoundError, SoundSettings, StoredPrefs};
+use crate::codec::Choice;
+use crate::settings::{StartPage, TopPage, ServerList, band_typed, band_with, load, save, set_band, BandField, set_by_name, set_level, EqLevel, PrefValue, SettingChange, SoundBand, SoundError, SoundSettings, StoredPrefs};
 
 // Effect bits: what a settings change asks the player (or client) to apply again.
 /// Which parts of the output chain may run, speed and pitch.
@@ -169,7 +170,7 @@ impl SettingsStore {
             prefs.eq_mode = crate::settings::EqMode::Parametric;
         }
         let legacy = crate::settings::legacy(&raw);
-        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::bare_pins(&raw) || crate::settings::merged(&raw) {
+        if raw.is_empty() || !chosen || legacy || crate::settings::picked(&raw) || crate::settings::pure_black(&raw) || crate::settings::old_screen_defaults(&raw) || crate::settings::switched(&raw) || raw.contains_key("jam") || raw.contains_key("jamAlong") || raw.contains_key(crate::settings::SCROBBLE_KEY) || crate::settings::merged(&raw) || crate::settings::home_unsectioned(&raw) {
             let tx = c.transaction()?;
             put(&tx, &prefs)?;
             // A profile that merged others in (1.2.1) is a group now: what it kept of listening goes with
@@ -356,8 +357,27 @@ impl Settings {
     }
 }
 
+/// `app_kv` key: the top page left last ([`TopPage`]'s name).
+const LAST_PAGE: &str = "lastPage";
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Settings {
+    /// The page the app opens on: the start page's, or the one left last.
+    pub fn opening_page(&self) -> TopPage {
+        match self.prefs(|p| p.start_page) {
+            StartPage::Home => TopPage::Home,
+            StartPage::Library => TopPage::Library,
+            StartPage::LastPage => self.app_value(LAST_PAGE).and_then(|v| TopPage::named(&v)).unwrap_or(TopPage::Home),
+        }
+    }
+
+    /// Keeps `page`, the top page the app leaves (for another, or for the background), for a start on the
+    /// last one. Writes nothing while the app starts elsewhere.
+    pub fn keep_last_page(&self, page: TopPage) {
+        if self.prefs(|p| p.start_page) == StartPage::LastPage {
+            self.keep_app_value(LAST_PAGE, page.name().to_string());
+        }
+    }
     /// Empty (the defaults) until [`Settings::open`].
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new() -> Arc<Settings> {
@@ -438,6 +458,12 @@ impl Settings {
     /// Replaces the settings. Returns the effect bits; 0 when nothing changed or the settings are not open.
     pub fn put(&self, prefs: StoredPrefs) -> u32 {
         self.with_store(|s| s.edit(|_| prefs)).unwrap_or(0)
+    }
+
+    /// Saved profile `profile`'s Home after `edit` ([`crate::settings::home_edited`]), kept. None when the
+    /// profile isn't saved, the edit can't be made or the settings are not open.
+    pub fn home_edit(&self, profile: String, edit: crate::settings::HomeEdit) -> Option<SettingChange> {
+        self.change(|p| crate::settings::home_changed(p, &profile, edit).unwrap_or_else(|| p.clone()))
     }
 
     /// Saved profile `id` moved into a group or out of every group, and the groups it empties, `agreed`,
@@ -677,24 +703,33 @@ impl Settings {
 
     /// Restores a backup's settings ([`Settings::backed_up`]), read as stored ones are (defaults for what
     /// it lacks, older forms moved on), the profiles here kept beside the backup's
-    /// (`settings::servers_restored`), its pins naming them so. `keep_pictures` keeps the pictures the
+    /// (`settings::servers_restored`), the playlists their Homes show naming them so. `keep_pictures` keeps the pictures the
     /// restored profiles show and says which of them it couldn't: a profile showing one of those shows its
     /// letter. `server`: the profile in use changed.
     pub fn restore(&self, backed: &serde_json::Map<String, Value>, keep_pictures: impl FnOnce(&[crate::settings::SavedServer]) -> Vec<String>) -> SettingChange {
         let restored = backed_prefs(backed);
         let here = self.prefs(StoredPrefs::clone);
-        let pinned_playlists = restored
-            .pinned_playlists
-            .iter()
-            .map(|pin| nori_model::ItemKey { source: pin.source.as_deref().map(|s| crate::settings::restored_profile(&here.servers, &restored.servers, s)), id: pin.id.clone() })
-            .collect();
-        let list = crate::settings::servers_restored(ServerList { servers: here.servers, active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers.clone(), active_server_id: restored.active_server_id.clone() });
+        let list = crate::settings::servers_restored(ServerList { servers: here.servers.clone(), active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers.clone(), active_server_id: restored.active_server_id.clone() });
         let unkept = keep_pictures(&list.servers);
         let servers = list.servers.into_iter().map(|s| match &s.own_picture {
             Some(name) if unkept.contains(name) => crate::settings::profile_with_icon(s, crate::settings::ProfileIcon::Letter),
             _ => s,
         });
-        let prefs = StoredPrefs { servers: servers.collect(), active_server_id: list.active_server_id, pinned_playlists, ..restored };
+        // A playlist the backup's Home names is named by the profile that keeps it here.
+        let servers = servers.map(|s| match (&s.home_sections, here.servers.iter().any(|h| h.id == s.id)) {
+            (Some(sections), false) => {
+                let sections = sections.iter().map(|section| match &section.kind {
+                    crate::settings::HomeKind::Playlist { key } => {
+                        let source = key.source.as_deref().map(|b| crate::settings::restored_profile(&here.servers, &restored.servers, b));
+                        crate::settings::HomeSection { kind: crate::settings::HomeKind::Playlist { key: nori_model::ItemKey { source, id: key.id.clone() } }, ..section.clone() }
+                    }
+                    _ => section.clone(),
+                });
+                crate::settings::SavedServer { home_sections: Some(sections.collect()), ..s }
+            }
+            _ => s,
+        });
+        let prefs = StoredPrefs { servers: servers.collect(), active_server_id: list.active_server_id, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
         let effect = self.put(prefs.clone());
         SettingChange { prefs, server, effect }
@@ -836,7 +871,7 @@ pub struct BandPoint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{band_from, sound_json, AutoFillKind, CompressorPreset, EqMode, GainMode, HeadphoneSound, Level, SavedServer, ThemeMode, EQ_MODE_KEY, EQ_RANGES};
+    use crate::settings::{band_from, sound_json, TopPage, AutoFillKind, CompressorPreset, EqMode, GainMode, HeadphoneSound, Level, SavedServer, ThemeMode, EQ_MODE_KEY, EQ_RANGES};
 
     fn open(dir: &nori_testdir::TempDir) -> SettingsStore {
         SettingsStore::open(&dir.join("nori.db").display().to_string(), Writer::default()).unwrap()
@@ -861,6 +896,33 @@ mod tests {
         write(&mut s.db.lock(), &StoredPrefs { crossfade_sec: 4, ..s.prefs.clone() }).unwrap();
         drop(s);
         assert_eq!(open(&dir).prefs.crossfade_sec, 4);
+    }
+
+    #[test]
+    fn the_app_opens_on_the_start_page_or_the_page_left_last() {
+        let dir = nori_testdir::TempDir::new("settings-start-page");
+        let path = dir.join("nori.db").display().to_string();
+        let settings = Settings::new();
+        settings.open(&path).unwrap();
+        let start = |page: &str| settings.edit_by_name("startPage", page).unwrap();
+        // Starting elsewhere, nothing is kept.
+        settings.keep_last_page(TopPage::Search);
+        settings.writer.flush();
+        start("LAST_PAGE");
+        assert_eq!(settings.opening_page(), TopPage::Home, "none left yet");
+        for left in [TopPage::Library, TopPage::Settings] {
+            settings.keep_last_page(left);
+            settings.writer.flush();
+            assert_eq!(settings.opening_page(), left);
+        }
+        // Kept over a restart.
+        let again = Settings::new();
+        again.open(&path).unwrap();
+        assert_eq!(again.opening_page(), TopPage::Settings);
+        for (page, opens) in [("HOME", TopPage::Home), ("LIBRARY", TopPage::Library)] {
+            start(page);
+            assert_eq!(settings.opening_page(), opens);
+        }
     }
 
     #[test]
@@ -1394,8 +1456,9 @@ mod tests {
             ["lyrics_timing:s1\u{1f}a1:00000000000000aa=250", "lyrics_timing:y1\u{1f}b2:00000000000000bb=-80"],
             "a lyric timing set in the merged profile holds in the group",
         );
-        let pins: Vec<String> = prefs.pinned_playlists.iter().map(|k| k.text().into_owned()).collect();
-        assert!(pins.contains(&"p1\u{1f}a1-group".to_string()), "a pinned playlist of nori's own stays pinned: {pins:?}");
+        let pinned: Vec<(&str, Vec<crate::settings::HomeKind>)> = prefs.servers.iter().map(|s| (s.id.as_str(), s.home_sections.iter().flatten().map(|h| h.kind.clone()).collect())).collect();
+        let playlist = |profile: &str| crate::settings::HomeKind::Playlist { key: nori_model::ItemKey { source: Some(profile.into()), id: "p1".into() } };
+        assert!(pinned[0].1.contains(&playlist("a1-group")), "a pinned playlist of nori's own stays pinned: {pinned:?}");
         let names: Vec<&str> = prefs.servers.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names[..2], ["Home", ""], "the name is the group's alone");
         assert_eq!(db::kv_get(&db::open(&path, "a1").unwrap(), "queue").unwrap(), None, "the profile alone keeps no queue of them");

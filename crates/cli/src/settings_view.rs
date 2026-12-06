@@ -4,7 +4,7 @@
 
 use crate::i18n_gen::{tr, tr_plural};
 use crate::text;
-use nori_core::settings::{season_follow_value, EqLevel, EqMode, ProfileIcon, ProfilePlace, SavedServer, SoundBand, StoredPrefs, ThemeSeason, EQ_RANGES};
+use nori_core::settings::{season_follow_value, EqLevel, EqMode, HomeEdit, HomeKind, ProfileIcon, ProfilePlace, SavedServer, SoundBand, StoredPrefs, ThemeSeason, EQ_RANGES};
 use nori_core::settings_model::{self, BeatModel, EqStatus, KeyAction, LyricsSource, SettingKind, SettingsState};
 use nori_core::settings_pages::{self, PageFacts, RowItem, SectionId, SettingsAction, SettingsClient, SettingsLink, SettingsNote, SettingsPage, SettingsPart};
 use nori_core::numbers::{self, POINT};
@@ -191,6 +191,9 @@ pub enum Row {
     /// A lyrics service in the ranked list, or a Home row shown: enter switches it (`name`), ← → move it (the
     /// setting `moves`), `key` adds or changes a service's key. `asks_key`: switching it on asks for its key.
     Ranked { name: String, moves: &'static str, id: String, title: String, detail: String, on: bool, asks_key: bool, key: KeyAction, enabled: bool },
+    /// A section of Home. Shown, ← → move it over the one `before` it or `after` it and enter hides it;
+    /// hidden, enter or → shows it at the end.
+    HomeSection { kind: HomeKind, title: String, on: bool, before: Option<HomeKind>, after: Option<HomeKind>, enabled: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -421,11 +424,11 @@ impl Own {
     }
 }
 
-/// A page Settings opens over its groups: one under Plugins, or Home's rows under Appearance.
+/// A page Settings opens over its groups: one under Plugins, or Home's sections under Appearance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginPage {
-    /// Which rows Home shows, in what order.
-    HomeRows,
+    /// Which sections Home shows, in what order.
+    HomeSections,
     /// Which columns the song tables show, in what order.
     Columns,
     Browser,
@@ -466,7 +469,7 @@ impl SettingsView {
             let today = Day::now();
             let alone = self.alone != Alone::No;
             self.pages = Some(match self.own.stack.last() {
-                Some((PluginPage::HomeRows, _)) => vec![Page { title: tr("Home rows").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeRows, prefs, &state, &self.facts, &self.own, today) }],
+                Some((PluginPage::HomeSections, _)) => vec![Page { title: tr("Home sections").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeSections, prefs, &state, &self.facts, &self.own, today) }],
                 Some((PluginPage::Columns, _)) => vec![Page { title: tr("Columns").into(), summary: String::new(), sections: core_sections(SettingsPage::Columns, prefs, &state, &self.facts, &self.own, today) }],
                 Some((PluginPage::Browser, _)) => vec![Page { title: tr("Get plugins").into(), summary: String::new(), sections: browser(&self.own) }],
                 Some((PluginPage::Repos, _)) => vec![Page { title: tr("Repos").into(), summary: String::new(), sections: repos_page(&self.own) }],
@@ -527,7 +530,7 @@ impl SettingsView {
 
     /// Whether a single click activates the row rather than only selecting it.
     pub fn clicks_open(&self) -> bool {
-        matches!(self.selected(), Some(Row::Toggle { .. } | Row::Button { .. } | Row::Link { .. } | Row::Action { .. } | Row::Server { .. } | Row::Ranked { .. } | Row::Season { .. } | Row::Text { .. } | Row::Plugin { .. } | Row::Offer { .. }))
+        matches!(self.selected(), Some(Row::Toggle { .. } | Row::Button { .. } | Row::Link { .. } | Row::Action { .. } | Row::Server { .. } | Row::Ranked { .. } | Row::HomeSection { .. } | Row::Season { .. } | Row::Text { .. } | Row::Plugin { .. } | Row::Offer { .. }))
     }
 
     /// Whether a plugin page is open over the settings.
@@ -648,7 +651,7 @@ impl SettingsView {
             (Some((PluginPage::Browser, _)), _) => h::PLUGIN_BROWSER,
             (Some((PluginPage::Plugin(_), _)), _) => h::PLUGIN_PAGE,
             (Some((PluginPage::Device(_) | PluginPage::Sub { .. }, _)), _) => h::DEVICE_PAGE,
-            (Some((PluginPage::HomeRows | PluginPage::Columns, _)), _) => h::ORDERED,
+            (Some((PluginPage::HomeSections | PluginPage::Columns, _)), _) => h::ORDERED,
             (Some(_), _) => h::PLUGIN_REPOS,
             (None, _) => h::SETTINGS,
         }
@@ -1180,6 +1183,8 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
         Row::Ranked { enabled: false, .. } => return None,
         Row::Ranked { id, title, asks_key: true, on: false, .. } => key_input(&id, &title),
         Row::Ranked { name, on, .. } => Opened::Cmds(vec![Cmd::Setting(name, (!on).to_string())]),
+        Row::HomeSection { enabled: false, .. } => return None,
+        Row::HomeSection { kind, on, .. } => Opened::Cmds(vec![Cmd::Home(if on { HomeEdit::Remove { kind } } else { HomeEdit::Add { kind } })]),
         // Picking the season worn while following stops following it.
         Row::Season { value, picked: false, enabled: true, .. } => Opened::Cmds(vec![Cmd::Setting("season".into(), value)]),
         _ => return None,
@@ -1234,6 +1239,11 @@ pub fn step_row(row: Row, up: bool, sel: &mut Sel) -> Vec<Cmd> {
         }
         Row::Plugin { id, on, .. } if on != up => vec![Cmd::Plugin(PluginCmd::Turn(id, up))],
         Row::Ranked { id, moves, enabled: true, .. } => vec![Cmd::Setting(moves.into(), format!("{id}:{}", if up { 1 } else { -1 }))],
+        Row::HomeSection { kind, on: true, before, after, enabled: true, .. } => {
+            let over = if up { after } else { before };
+            over.map(|over| Cmd::Home(HomeEdit::Place { kind, over })).into_iter().collect()
+        }
+        Row::HomeSection { kind, on: false, enabled: true, .. } if up => vec![Cmd::Home(HomeEdit::Add { kind })],
         _ => Vec::new(),
     }
 }
@@ -1373,8 +1383,9 @@ fn section_title(id: SectionId) -> &'static str {
         Theme => tr("Theme"),
         Home => tr("Layout"),
         // The page's title says it; ← → move a row.
-        HomeRows | Columns => "",
-        HomeHidden | ColumnsHidden => tr("Not shown"),
+        HomeSections | Columns | PlayerControls | LibrarySections => "",
+        HomeHidden | ColumnsHidden | PlayerControlsHidden | LibrarySectionsHidden => tr("Not shown"),
+        Player => tr("Player"),
         Screen => tr("Screen"),
         Motion => tr("Motion"),
         Display => tr("Display"),
@@ -1429,6 +1440,10 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "season" => tr("Season"),
         "theme" => tr("Appearance"),
         "language" => tr("Language"),
+        "startPage" => tr("Start page"),
+        "density" => tr("Density"),
+        "gridSize" => tr("Grid size"),
+        "formatLine" => tr("Show audio format"),
         "lyricsSweep" => tr("Fill in words as they're sung"),
         "lyricsTranslation" => tr("Show translations"),
         "lyricsOnline" => tr("Find missing lyrics online"),
@@ -1468,6 +1483,14 @@ fn option_words(name: &str, v: &str) -> String {
         ("language", "ENGLISH") => "English".into(),
         ("language", "SPANISH") => "Español".into(),
         ("language", "POLISH") => "Polski".into(),
+        ("startPage", "HOME") => tr("Home").into(),
+        ("startPage", "LIBRARY") => tr("Library").into(),
+        ("startPage", "LAST_PAGE") => tr("Last page").into(),
+        ("density", "COMFORTABLE") => tr("Comfortable").into(),
+        ("density", "COMPACT") => tr("Compact").into(),
+        ("gridSize", "SMALL") => tr("Small").into(),
+        ("gridSize", "MEDIUM") => tr("Medium").into(),
+        ("gridSize", "LARGE") => tr("Large").into(),
         ("autoFill", "OFF") => tr("Stop").into(),
         ("autoFill", "SONGS") => tr("Add songs").into(),
         ("autoFill", "ALBUMS") => tr("Add albums").into(),
@@ -1623,12 +1646,13 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             };
             Row::Link { title: tr("Equalizer and crossfeed").into(), status: status.into(), action: Act::Equalizer }
         }
-        RowItem::Link { to: SettingsLink::HomeRows } => Row::Link { title: tr("Home rows").into(), status: String::new(), action: Act::Page(PluginPage::HomeRows) },
+        RowItem::Link { to: SettingsLink::HomeSections } => Row::Link { title: tr("Home sections").into(), status: String::new(), action: Act::Page(PluginPage::HomeSections) },
         RowItem::Link { to: SettingsLink::Columns } => Row::Link { title: tr("Columns").into(), status: String::new(), action: Act::Page(PluginPage::Columns) },
         RowItem::Link { to: SettingsLink::Downloads } => {
             Row::Action { title: tr("Downloads").into(), detail: tr("Remove them from the Downloads page.").into(), button: tr("Show").into(), enabled: true, action: Act::Downloads }
         }
-        RowItem::Link { .. } | RowItem::CompressionMeter => return None,
+        // The terminal has no page for the player's controls or the Library's sections yet.
+        RowItem::Link { .. } | RowItem::CompressionMeter | RowItem::PlayerControl { .. } | RowItem::LibrarySection { .. } => return None,
         RowItem::Action { action } => {
             let (indexed_songs, albums, artists) = f.indexed;
             let chore = |title: &str, detail: String, button: &str, chore| Row::Action { title: format!("{indent}{title}"), detail, button: button.into(), enabled, action: Act::Chore(chore) };
@@ -1647,6 +1671,8 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::RestoreBackup => Row::Action { title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, action: Act::Backup { restore: true } },
                 SettingsAction::CheckUpdate => Row::Action { title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, action: Act::CheckUpdate },
                 SettingsAction::ResetColumns => Row::Button { title: tr("Use the default columns").into(), action: Act::ResetColumns },
+                // The terminal has no picker for the playlists, genres and decades to add yet.
+                SettingsAction::AddHomeSection => return None,
             }
         }
         RowItem::Note { note } => Row::Note {
@@ -1738,11 +1764,13 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
         RowItem::MusicFolder { index, on, tapped } => {
             Row::Toggle { switch: Switch::Stores("musicFolders".into(), tapped), title: f.folders.get(index as usize)?.name.clone(), detail: String::new(), on, enabled }
         }
-        RowItem::HomeRow { row, on: true } => {
-            let id = row.name().to_string();
-            Row::Ranked { name: format!("homeRow:{id}"), moves: "homeMove", id, title: text::home_row(row).into(), detail: String::new(), on: true, asks_key: false, key: KeyAction::None, enabled }
+        RowItem::HomeSection { section } => {
+            let shown = nori_core::settings::home_sections_in(p, &p.active_server_id);
+            let at = shown.iter().position(|s| s.kind == section.kind)?;
+            let kind_at = |n: Option<usize>| n.and_then(|n| shown.get(n)).map(|s| s.kind.clone());
+            Row::HomeSection { title: text::home_section(&section.kind, None), kind: section.kind, on: true, before: kind_at(at.checked_sub(1)), after: kind_at(Some(at + 1)), enabled }
         }
-        RowItem::HomeRow { row, on: false } => Row::Toggle { switch: Switch::Setting(format!("homeRow:{}", row.name())), title: text::home_row(row).into(), detail: String::new(), on: false, enabled },
+        RowItem::HomeHidden { kind } => Row::HomeSection { title: text::home_section(&kind, None), kind, on: false, before: None, after: None, enabled },
         RowItem::SongColumn { column, on: true } => {
             let id = column.name().to_string();
             Row::Ranked { name: format!("column:{id}"), moves: "columnMove", id, title: text::song_column(column).into(), detail: String::new(), on: true, asks_key: false, key: KeyAction::None, enabled }
@@ -1821,6 +1849,7 @@ pub fn row_value(row: &Row) -> String {
 pub fn row_words(row: &Row) -> (String, String) {
     match row {
         Row::Toggle { title, detail, .. } | Row::Ranked { title, detail, .. } | Row::Info { title, detail, .. } => (title.clone(), detail.clone()),
+        Row::HomeSection { title, .. } => (title.clone(), String::new()),
         Row::Choice { title, .. } | Row::Flags { title, .. } | Row::Link { title, .. } | Row::Text { title, .. } => (title.clone(), String::new()),
         Row::Plugin { title, detail, .. } | Row::Repo { title, detail, .. } | Row::Offer { title, detail, .. } => (title.clone(), detail.clone()),
         Row::Prose { .. } => (String::new(), String::new()),
@@ -1845,7 +1874,7 @@ pub fn row_words(row: &Row) -> (String, String) {
 /// Whether the row is live; inactive settings are drawn dimmed.
 pub fn row_enabled(row: &Row) -> bool {
     match row {
-        Row::Toggle { enabled, .. } | Row::Choice { enabled, .. } | Row::Action { enabled, .. } | Row::Ranked { enabled, .. } | Row::Season { enabled, .. } | Row::Plugin { enabled, .. } => *enabled,
+        Row::Toggle { enabled, .. } | Row::Choice { enabled, .. } | Row::Action { enabled, .. } | Row::Ranked { enabled, .. } | Row::HomeSection { enabled, .. } | Row::Season { enabled, .. } | Row::Plugin { enabled, .. } => *enabled,
         _ => true,
     }
 }
@@ -2295,29 +2324,32 @@ mod tests {
     }
 
     #[test]
-    fn home_rows_are_a_page_appearance_opens() {
-        use nori_core::settings::HomeRow;
-        let prefs = StoredPrefs { home_rows: vec![HomeRow::Recent, HomeRow::Newest], ..StoredPrefs::default() };
+    fn home_sections_are_a_page_appearance_opens() {
+        use nori_core::settings::{HomeKind, HomeSection};
+        let server = SavedServer { id: "s".into(), home_sections: Some([HomeKind::Recent, HomeKind::Newest].map(HomeSection::new).to_vec()), ..SavedServer::default() };
+        let prefs = StoredPrefs { servers: vec![server], active_server_id: "s".into(), ..StoredPrefs::default() };
         let mut v = SettingsView::default();
         let pages = v.pages(&prefs).to_vec();
         let lines = SettingsView::lines(&pages);
-        assert!(!lines.iter().any(|l| matches!(l, Line::Row(Row::Ranked { moves: "homeMove", .. }))), "none on Appearance itself");
-        let link = lines.iter().position(|l| matches!(l, Line::Row(Row::Link { action: Act::Page(PluginPage::HomeRows), .. }))).expect("Appearance opens them");
+        assert!(!lines.iter().any(|l| matches!(l, Line::Row(Row::HomeSection { .. }))), "none on Appearance itself");
+        let link = lines.iter().position(|l| matches!(l, Line::Row(Row::Link { action: Act::Page(PluginPage::HomeSections), .. }))).expect("Appearance opens them");
         v.row.at = link;
-        assert!(matches!(v.open(), Some(Opened::Plugins(PluginPage::HomeRows))));
-        v.enter(PluginPage::HomeRows, &prefs);
+        assert!(matches!(v.open(), Some(Opened::Plugins(PluginPage::HomeSections))));
+        v.enter(PluginPage::HomeSections, &prefs);
         let pages = v.pages(&prefs).to_vec();
         let lines = SettingsView::lines(&pages);
-        let shown: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| matches!(l, Line::Row(Row::Ranked { moves: "homeMove", .. }))).map(|(i, _)| i).collect();
+        let shown: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| matches!(l, Line::Row(Row::HomeSection { on: true, .. }))).map(|(i, _)| i).collect();
         assert_eq!(shown.len(), 2);
+        // The second moves up over the first; the first has nothing above it, and hides where it stands.
         v.row.at = shown[1];
-        assert_eq!(v.step(false), [Cmd::Setting("homeMove".into(), "NEWEST:-1".into())]);
+        assert_eq!(v.step(false), [Cmd::Home(HomeEdit::Place { kind: HomeKind::Newest, over: HomeKind::Recent })]);
+        assert_eq!(v.step(true), [], "nothing below it");
         let Some(Opened::Cmds(c)) = v.open() else { panic!() };
-        assert_eq!(c, [Cmd::Setting("homeRow:NEWEST".into(), "false".into())]);
-        let hidden = lines.iter().position(|l| matches!(l, Line::Row(Row::Toggle { switch: Switch::Setting(n), on: false, .. }) if n == "homeRow:RANDOM")).expect("a row not shown");
+        assert_eq!(c, [Cmd::Home(HomeEdit::Remove { kind: HomeKind::Newest })]);
+        let hidden = lines.iter().position(|l| matches!(l, Line::Row(Row::HomeSection { kind: HomeKind::Random, on: false, .. }))).expect("a section not shown");
         v.row.at = hidden;
         let Some(Opened::Cmds(c)) = v.open() else { panic!() };
-        assert_eq!(c, [Cmd::Setting("homeRow:RANDOM".into(), "true".into())]);
+        assert_eq!(c, [Cmd::Home(HomeEdit::Add { kind: HomeKind::Random })]);
     }
 
     #[test]

@@ -50,8 +50,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.HomeViewModel
-import dev.nori.music.ffi.settings.HomeRow
-import dev.nori.music.ffi.library.HomeShape
+import dev.nori.music.app.vm.SECTION_KEY
+import dev.nori.music.ffi.settings.HomeKind
+import dev.nori.music.ffi.settings.HomeLayout
 import dev.nori.music.ffi.model.Album
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -158,22 +159,22 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                         if (f.playlists.isNotEmpty()) playlistShelf(f.title, f.playlists, vm, "$route-playlists", "$key-playlists")
                     }
                     is dev.nori.music.ffi.HomePlace.Row -> {
-                        val shelf = ui.rows.getOrNull(place.at.toInt()) ?: return@forEach
-                        // The favourite playlists are a selection of something the page fetches once for all of
-                        // it, so their shelf is filled from there - but it stands where the user put it in the
-                        // order.
-                        val s = if (shelf.row == dev.nori.music.ffi.settings.HomeRow.PINNED) dev.nori.music.app.vm.Shelf.Playlists(shelf.row, ui.pinned) else shelf
-                        if (s.isEmpty) return@forEach
-                        // Songs as rows in columns and the albums played lately as tiles, where the core shapes them so.
-                        val shape = ui.shapes.getOrNull(place.at.toInt())
-                        when (s) {
+                        val home = ui.rows.getOrNull(place.at.toInt()) ?: return@forEach
+                        if (home.isEmpty) return@forEach
+                        // The section's own place on the page is its route: sections are told apart by their place among those shown.
+                        val route = "$SECTION_KEY${place.at}"
+                        val layout = home.section.layout
+                        // Songs as rows in columns and the albums played lately as tiles, where the section's layout says so.
+                        when (home) {
                             is dev.nori.music.app.vm.Shelf.Albums ->
-                                if (shape == HomeShape.TILES) tileShelf(say.homeRow(s.row), s.albums, vm, s.row.name)
-                                else shelf(say.homeRow(s.row), s.albums, vm, s.row.name)
-                            is dev.nori.music.app.vm.Shelf.Playlists -> playlistShelf(say.homeRow(s.row), s.playlists, vm, s.row.name)
-                            is dev.nori.music.app.vm.Shelf.Songs ->
-                                if (shape == HomeShape.SONGS) songColumns(say.homeRow(s.row), s.songs, vm, actions, s.origin, s.row.name)
-                                else songShelf(say.homeRow(s.row), s.songs, vm, actions, s.origin, s.row.name)
+                                if (layout == HomeLayout.GRID) tileShelf(say.homeKind(home.section.kind), home.albums, vm, route)
+                                else shelf(say.homeKind(home.section.kind), home.albums, vm, route)
+                            is dev.nori.music.app.vm.Shelf.Playlists -> playlistShelf(say.homeKind(home.section.kind), home.playlists, vm, route)
+                            is dev.nori.music.app.vm.Shelf.Songs -> {
+                                val title = say.homeKind(home.section.kind, home.playlist?.name)
+                                if (layout == HomeLayout.ROWS) songColumns(title, home.songs, vm, actions, home.origin, route)
+                                else songShelf(title, home.songs, vm, actions, home.origin, route)
+                            }
                         }
                     }
                 }
@@ -388,7 +389,7 @@ private val TILE_SHAPE = androidx.compose.foundation.shape.RoundedCornerShape(10
 /** An album, playlist or song print on a shelf. */
 internal val PRINT = 128.dp
 
-/** The home row key of the mix cards (the library rows' are their [HomeRow] names). */
+/** The home row key of the mix cards (the library sections' are [SECTION_KEY] and their place). */
 internal const val MIXES_ROW = "mixes"
 
 /** A feed's playlist is not counted until opened: its own line (who is in it) instead. */
@@ -495,7 +496,8 @@ private fun RowFull(key: String, actions: ActionsViewModel, vm: dev.nori.music.a
     val entries by vm.entries.collectAsStateWithLifecycle()
     val feedTitle by vm.title.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    val title = remember(key, feedTitle) { HomeRow.entries.firstOrNull { it.name == key }?.let(say::homeRow) ?: feedTitle.orEmpty() }
+    val section by vm.section.collectAsStateWithLifecycle()
+    val title = remember(section, feedTitle) { section?.let { say.homeKind(it.kind, feedTitle) } ?: feedTitle.orEmpty() }
     Column {
         LargeTitle(title)
         when (val e = entries) {

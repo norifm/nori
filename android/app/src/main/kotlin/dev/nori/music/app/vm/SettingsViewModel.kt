@@ -977,9 +977,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     // ---- equalizer ----
 
-    /** Moves one home shelf up or down the page (the core's `home_rows_moved`). */
-    fun moveHomeRow(from: Int, to: Int) = update { p ->
-        p.copy(homeRows = dev.nori.music.ffi.settings.homeRowsMoved(p.homeRows, from.toUInt(), to.toUInt()))
+    /** Changes the active profile's Home sections (the core's `home_changed`). */
+    fun editHome(edit: dev.nori.music.ffi.settings.HomeEdit) = update { p ->
+        dev.nori.music.ffi.settings.homeChanged(p, p.activeServerId, edit) ?: p
     }
 
     /** Moves one song table column left or right (the core's `song_columns_moved`). */

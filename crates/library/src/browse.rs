@@ -1,9 +1,8 @@
 //! The browsing screens' rules: home shelves, list paging and orders, library sections, the stats page.
 
 use nori_model::{Album, HistoryEntry, ItemKey, ListeningStats, Playlist, Song};
-use nori_settings::settings::HomeRow;
-pub use nori_settings::settings::{home_rows_hidden, home_rows_moved, home_rows_toggled};
-pub use nori_settings::settings::LibrarySection;
+use nori_settings::settings::StoredPrefs;
+pub use nori_settings::settings::{home_changed, home_edited, home_sections_fresh, home_sections_hidden, home_sections_in, library_sections_shown, HomeEdit, HomeKind, HomeLayout, HomeSection, HomeSize, LibrarySection};
 
 /// A day, in milliseconds.
 pub const DAY_MS: i64 = 86_400_000;
@@ -14,9 +13,7 @@ const ALBUM_PAGE: u32 = 60;
 pub const SONG_PAGE: u32 = 200;
 /// Listens per page of the history.
 pub const HISTORY_PAGE: u32 = 100;
-/// Albums on an album shelf of the home page, and how many playlists its playlist shelf shows.
-const SHELF: u32 = 20;
-/// Entries per page of a home row's full view; its whole-list rows take [`WHOLE`] at once.
+/// Entries per page of a home section's full view; its whole-list sections take [`WHOLE`] at once.
 const FULL_VIEW_PAGE: u32 = 60;
 /// More playlists than any account holds, as `take` of a whole list (it crosses to Kotlin as an `Int`).
 const WHOLE: u32 = i32::MAX as u32;
@@ -25,10 +22,12 @@ pub const STATS_TOP: u32 = 10;
 
 // ---- the home page ----------------------------------------------------------
 
-/// What one row of the home page shows and where it comes from.
+/// What one section of the home page shows and where it comes from.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum HomeShelf {
+    /// "For you": the favourites' tile and the mixes, no items of its own.
+    ForYou,
     /// `getAlbumList2` of type `sort`, `size` albums; `follows_stars`: asked again on every star, with
     /// this session's marks laid over (the favourites shelf).
     Albums { sort: AlbumSort, size: u32, follows_stars: bool },
@@ -36,116 +35,109 @@ pub enum HomeShelf {
     Playlists { take: u32 },
     /// A page of the offline index's songs.
     Songs { sort: String, descending: bool, limit: u32 },
-    /// The pinned playlists ([`home_pinned`]).
-    Pinned,
+    /// The first `limit` songs of one playlist.
+    Playlist { key: ItemKey, limit: u32 },
+    /// `size` albums of a genre.
+    Genre { name: String, size: u32 },
+    /// `size` albums of the decade that starts in year `start`.
+    Decade { start: u32, size: u32 },
 }
 
-fn shelf(row: HomeRow) -> HomeShelf {
-    let albums = |sort, follows_stars| HomeShelf::Albums { sort, size: SHELF, follows_stars };
-    match row {
-        HomeRow::Recent => albums(AlbumSort::Recent, false),
-        HomeRow::Newest => albums(AlbumSort::Newest, false),
-        HomeRow::Frequent => albums(AlbumSort::Frequent, false),
-        HomeRow::Random => albums(AlbumSort::Random, false),
-        HomeRow::Starred => albums(AlbumSort::Starred, true),
-        HomeRow::Playlists => HomeShelf::Playlists { take: SHELF },
-        HomeRow::TopSongs => HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: SHELF },
-        HomeRow::Pinned => HomeShelf::Pinned,
+fn shelf(section: &HomeSection) -> HomeShelf {
+    let size = section.size.count();
+    let albums = |sort, follows_stars| HomeShelf::Albums { sort, size, follows_stars };
+    match &section.kind {
+        HomeKind::ForYou => HomeShelf::ForYou,
+        HomeKind::Recent => albums(AlbumSort::Recent, false),
+        HomeKind::Newest => albums(AlbumSort::Newest, false),
+        HomeKind::Frequent => albums(AlbumSort::Frequent, false),
+        HomeKind::Random => albums(AlbumSort::Random, false),
+        HomeKind::Starred => albums(AlbumSort::Starred, true),
+        HomeKind::Playlists => HomeShelf::Playlists { take: size },
+        HomeKind::TopSongs => HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: size },
+        HomeKind::Playlist { key } => HomeShelf::Playlist { key: key.clone(), limit: size },
+        HomeKind::Genre { name } => HomeShelf::Genre { name: name.clone(), size },
+        HomeKind::Decade { start } => HomeShelf::Decade { start: *start, size },
     }
 }
 
-/// The shelf of each home row the user kept.
+/// The shelf of each section of a Home.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_shelves(rows: Vec<HomeRow>) -> Vec<HomeShelf> {
-    rows.into_iter().map(shelf).collect()
+pub fn home_shelves(sections: Vec<HomeSection>) -> Vec<HomeShelf> {
+    sections.iter().map(shelf).collect()
 }
 
-/// How Home draws a shelf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum HomeShape {
-    /// A row of cards.
-    Cards,
-    /// Two rows of small tiles.
-    Tiles,
-    /// Songs as rows, in columns.
-    Songs,
-}
-
-/// How Home draws the shelves of `rows`, in order: songs as rows in columns, the albums played lately as
-/// two rows of small tiles to go back to, the rest as a row of cards. Two of those dense blocks never stand
-/// together: the second is a row of cards, so the page keeps a rhythm.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_shapes(rows: Vec<HomeRow>) -> Vec<HomeShape> {
-    let mut last = HomeShape::Cards;
-    rows.into_iter()
-        .map(|row| {
-            last = match shelf(row) {
-                _ if last != HomeShape::Cards => HomeShape::Cards,
-                HomeShelf::Songs { .. } => HomeShape::Songs,
-                _ if row == HomeRow::Recent => HomeShape::Tiles,
-                _ => HomeShape::Cards,
-            };
-            last
-        })
-        .collect()
-}
-
-/// What page `offset` entries into a home row's full view ("see all") reads, in the same shapes as the
+/// What page `offset` entries into a section's full view ("see all") reads, in the same shapes as the
 /// shelf: `size` and `limit` are the page, and a page shorter than that is the last. The first page is the
 /// shelf's own read, so the full view opens on what Home shows, in its order; the pages after it continue
 /// from where it ended. A favourites page past the first is read from the starred list at `offset` (the
-/// first, from the shelf's read, carries this session's marks). None once the row has nothing past
-/// `offset`: whole lists (playlists, pinned) are one page, and a random draw is the shelf's alone (kept
-/// until a refresh).
+/// first, from the shelf's read, carries this session's marks). None once the section has nothing past
+/// `offset`: whole lists (playlists, a playlist's songs) are one page, a random draw is the shelf's alone
+/// (kept until a refresh), and "For you" has no full view of its own.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_row_page(row: HomeRow, offset: u32) -> Option<HomeShelf> {
+pub fn home_section_page(section: HomeSection, offset: u32) -> Option<HomeShelf> {
     let first = offset == 0;
-    match shelf(row) {
-        shelf @ (HomeShelf::Albums { .. } | HomeShelf::Songs { .. }) if first => Some(shelf),
+    match shelf(&section) {
+        shelf @ (HomeShelf::Albums { .. } | HomeShelf::Songs { .. } | HomeShelf::Genre { .. } | HomeShelf::Decade { .. }) if first => Some(shelf),
         HomeShelf::Albums { sort: AlbumSort::Random, .. } => None,
         HomeShelf::Albums { sort, follows_stars, .. } => Some(HomeShelf::Albums { sort, size: FULL_VIEW_PAGE, follows_stars }),
         HomeShelf::Songs { sort, descending, .. } => Some(HomeShelf::Songs { sort, descending, limit: FULL_VIEW_PAGE }),
+        HomeShelf::Genre { name, .. } => Some(HomeShelf::Genre { name, size: FULL_VIEW_PAGE }),
+        HomeShelf::Decade { start, .. } => Some(HomeShelf::Decade { start, size: FULL_VIEW_PAGE }),
         HomeShelf::Playlists { .. } => first.then_some(HomeShelf::Playlists { take: WHOLE }),
-        HomeShelf::Pinned => first.then_some(HomeShelf::Pinned),
+        HomeShelf::Playlist { key, .. } => first.then_some(HomeShelf::Playlist { key, limit: WHOLE }),
+        HomeShelf::ForYou => None,
     }
 }
 
-/// Whether a home row's full view has more after a page of `got` entries read for `shelf`
-/// ([`home_row_page`]): a page shorter than asked for is the last, and a whole list is one page.
+/// Whether a section's full view has more after a page of `got` entries read for `shelf`
+/// ([`home_section_page`]): a page shorter than asked for is the last, and a whole list is one page.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_row_more(shelf: HomeShelf, got: u32) -> bool {
     match shelf {
-        HomeShelf::Albums { size: page, .. } | HomeShelf::Songs { limit: page, .. } => got >= page,
-        HomeShelf::Playlists { .. } | HomeShelf::Pinned => false,
+        HomeShelf::Albums { size: page, .. } | HomeShelf::Songs { limit: page, .. } | HomeShelf::Genre { size: page, .. } | HomeShelf::Decade { size: page, .. } => got >= page,
+        HomeShelf::Playlists { .. } | HomeShelf::Playlist { .. } | HomeShelf::ForYou => false,
     }
 }
 
-/// The home rows a profile shows of the ones kept: without the `account`'s things (a jam guest's,
-/// [`ProfileRules::account`]) the server's album shelves, not its favourites, playlists or indexed songs.
+/// The sections of a Home that a profile with `rules` shows: without the `account`'s things (a jam
+/// guest's, [`ProfileRules::account`]) the server's album shelves, not its favourites, playlists or
+/// indexed songs; "For you" only where the profile has mixes.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_rows_shown(rows: Vec<HomeRow>, account: bool) -> Vec<HomeRow> {
-    rows.into_iter().filter(|r| account || matches!(shelf(*r), HomeShelf::Albums { follows_stars: false, .. })).collect()
+pub fn home_sections_shown(sections: Vec<HomeSection>, rules: &ProfileRules) -> Vec<HomeSection> {
+    let shown = |s: &HomeSection| match shelf(s) {
+        HomeShelf::ForYou => rules.mixes,
+        HomeShelf::Albums { follows_stars: false, .. } | HomeShelf::Genre { .. } | HomeShelf::Decade { .. } => true,
+        _ => rules.account,
+    };
+    sections.into_iter().filter(shown).collect()
 }
 
-/// What `playlist`, listed in profile `profile` (the one open), is pinned by: the profile that keeps it
-/// and its id there. The profile's own playlists and nori's own are kept in `profile`.
-#[cfg_attr(feature = "ffi", uniffi::export)]
+/// What `playlist`, listed in profile `profile` (the one open), is kept by: the profile that keeps it and
+/// its id there, which is the key of its section on that profile's Home. The profile's own playlists and
+/// nori's own are kept in `profile`.
 pub fn playlist_pin(playlist: &Playlist, profile: &str) -> ItemKey {
     let kept = playlist.source.as_deref().filter(|_| !playlist.mixed).unwrap_or(profile);
     ItemKey { source: Some(kept.to_string()), id: playlist.id.clone() }
 }
 
-/// Whether `playlist`, listed in profile `profile`, is one of `pins`.
+/// Whether the Home of the profile that keeps `playlist` (listed in `profile`) shows it, in `prefs`.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn playlist_pinned(pins: &[ItemKey], playlist: &Playlist, profile: &str) -> bool {
-    pins.contains(&playlist_pin(playlist, profile))
+pub fn playlist_pinned(prefs: &StoredPrefs, playlist: &Playlist, profile: &str) -> bool {
+    let key = playlist_pin(playlist, profile);
+    let keeper = key.source.clone().unwrap_or_else(|| profile.to_string());
+    home_sections_in(prefs, &keeper).iter().any(|s| matches!(&s.kind, HomeKind::Playlist { key: k } if *k == key))
 }
 
-/// The pinned playlists of those profile `profile` lists, in its order.
+/// `prefs` with a section of `playlist` (listed in `profile`) added at the end of the Home of the profile
+/// that keeps it, or taken off; None when nothing changes: it is so already, or that Home holds the most
+/// sections.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_pinned(playlists: Vec<Playlist>, pins: Vec<ItemKey>, profile: &str) -> Vec<Playlist> {
-    playlists.into_iter().filter(|p| playlist_pinned(&pins, p, profile)).collect()
+pub fn playlist_pin_set(prefs: &StoredPrefs, playlist: &Playlist, profile: &str, on: bool) -> Option<StoredPrefs> {
+    let key = playlist_pin(playlist, profile);
+    let keeper = key.source.clone().unwrap_or_else(|| profile.to_string());
+    let kind = HomeKind::Playlist { key };
+    home_changed(prefs, &keeper, if on { HomeEdit::Add { kind } } else { HomeEdit::Remove { kind } })
 }
 
 /// Playlists separated into the signed-in account's own and those shared by other accounts.
@@ -185,31 +177,10 @@ pub fn split_playlists(playlists: Vec<Playlist>, shared: impl Fn(&Playlist) -> b
     out
 }
 
-fn toggled<T: PartialEq>(mut rows: Vec<T>, row: T, on: bool) -> Vec<T> {
-    rows.retain(|r| *r != row);
-    if on {
-        rows.push(row);
-    }
-    rows
-}
-
-/// The Library page's sections: every one it lists, in its order, that the profile `offered`.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn library_sections_shown(offered: Vec<LibrarySection>) -> Vec<LibrarySection> {
-    LibrarySection::LISTED.into_iter().filter(|s| offered.contains(s)).collect()
-}
-
-/// The pinned playlists (kept on the device: the server cannot star one) with `pin` ([`playlist_pin`])
-/// pinned or not.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn pins_toggled(pins: Vec<ItemKey>, pin: ItemKey, on: bool) -> Vec<ItemKey> {
-    toggled(pins, pin, on)
-}
-
 /// The cached answers a manual refresh drops, so it reaches the server.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_refresh_drops() -> Vec<String> {
-    ["page:albums/", "page:playlists", "page:starred", "page:home"].map(String::from).to_vec()
+    ["page:albums/", "page:playlists", "page:playlist/", "page:starred", "page:home"].map(String::from).to_vec()
 }
 
 // ---- long lists ---------------------------------------------------------------
@@ -957,9 +928,15 @@ mod tests {
 
     #[test]
     fn a_guest_home_shows_the_hosts_album_shelves_only() {
-        let every = HomeRow::every().to_vec();
-        assert_eq!(home_rows_shown(every.clone(), true), every);
-        assert_eq!(home_rows_shown(every, false), [HomeRow::Recent, HomeRow::Newest, HomeRow::Frequent, HomeRow::Random]);
+        let key = ItemKey { source: Some("a".into()), id: "p".into() };
+        let all: Vec<HomeSection> = [HomeKind::ForYou, HomeKind::Starred, HomeKind::Recent, HomeKind::TopSongs, HomeKind::Playlists, HomeKind::Playlist { key }, HomeKind::Genre { name: "Jazz".into() }, HomeKind::Decade { start: 1990 }]
+            .into_iter()
+            .map(HomeSection::new)
+            .collect();
+        let kinds = |rules| home_sections_shown(all.clone(), &rules).into_iter().map(|s| s.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(profile_rules(false)), all.iter().map(|s| s.kind.clone()).collect::<Vec<_>>());
+        assert_eq!(kinds(profile_rules(true)), [HomeKind::Recent, HomeKind::Genre { name: "Jazz".into() }, HomeKind::Decade { start: 1990 }]);
+        assert_eq!(kinds(ProfileRules { mixes: false, ..profile_rules(false) })[0], HomeKind::Starred, "no mixes, no \"For you\"");
     }
 
     /// A guest opens this device's settings, and the profiles to switch back with, but nothing of the
@@ -1012,29 +989,36 @@ mod tests {
     }
 
     #[test]
-    fn row_pages() {
+    fn section_pages() {
+        let section = |kind| HomeSection::new(kind);
         let albums = |sort, follows_stars| Some(HomeShelf::Albums { sort, size: 60, follows_stars });
         let songs = Some(HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: 60 });
         let whole = Some(HomeShelf::Playlists { take: i32::MAX as u32 });
-        let shelf_of = |row| home_shelves(vec![row]).pop();
-        // Row, offset, page: the first is the shelf's own, read as Home reads it.
+        let key = ItemKey { source: Some("a".into()), id: "p".into() };
+        let shelf_of = |kind| home_shelves(vec![section(kind)]).pop();
+        // Section, offset, page: the first is the shelf's own, read as Home reads it.
         let cases = [
-            (HomeRow::Newest, 0, shelf_of(HomeRow::Newest)),
-            (HomeRow::Newest, 20, albums(AlbumSort::Newest, false)),
-            (HomeRow::Recent, 120, albums(AlbumSort::Recent, false)),
-            (HomeRow::Starred, 0, shelf_of(HomeRow::Starred)),
-            (HomeRow::Starred, 20, albums(AlbumSort::Starred, true)),
-            (HomeRow::Random, 0, shelf_of(HomeRow::Random)),
-            (HomeRow::Random, 20, None),
-            (HomeRow::TopSongs, 0, shelf_of(HomeRow::TopSongs)),
-            (HomeRow::TopSongs, 20, songs),
-            (HomeRow::Playlists, 0, whole),
-            (HomeRow::Playlists, 60, None),
-            (HomeRow::Pinned, 0, Some(HomeShelf::Pinned)),
-            (HomeRow::Pinned, 1, None),
+            (HomeKind::Newest, 0, shelf_of(HomeKind::Newest)),
+            (HomeKind::Newest, 20, albums(AlbumSort::Newest, false)),
+            (HomeKind::Recent, 120, albums(AlbumSort::Recent, false)),
+            (HomeKind::Starred, 0, shelf_of(HomeKind::Starred)),
+            (HomeKind::Starred, 20, albums(AlbumSort::Starred, true)),
+            (HomeKind::Random, 0, shelf_of(HomeKind::Random)),
+            (HomeKind::Random, 20, None),
+            (HomeKind::TopSongs, 0, shelf_of(HomeKind::TopSongs)),
+            (HomeKind::TopSongs, 20, songs),
+            (HomeKind::Playlists, 0, whole),
+            (HomeKind::Playlists, 60, None),
+            (HomeKind::Playlist { key: key.clone() }, 0, Some(HomeShelf::Playlist { key: key.clone(), limit: i32::MAX as u32 })),
+            (HomeKind::Playlist { key: key.clone() }, 1, None),
+            (HomeKind::Genre { name: "Jazz".into() }, 0, shelf_of(HomeKind::Genre { name: "Jazz".into() })),
+            (HomeKind::Genre { name: "Jazz".into() }, 20, Some(HomeShelf::Genre { name: "Jazz".into(), size: 60 })),
+            (HomeKind::Decade { start: 1990 }, 20, Some(HomeShelf::Decade { start: 1990, size: 60 })),
+            (HomeKind::ForYou, 0, None),
         ];
-        for (row, offset, want) in cases {
-            assert_eq!(home_row_page(row, offset), want, "{row:?} at {offset}");
+        for (kind, offset, want) in cases {
+            let want = if matches!(kind, HomeKind::ForYou) { None } else { want };
+            assert_eq!(home_section_page(section(kind.clone()), offset), want, "{kind:?} at {offset}");
         }
         // A page as long as asked for may have more after it; a shorter one, or a whole list, is the last.
         for (shelf, got, more) in [
@@ -1042,8 +1026,9 @@ mod tests {
             (albums(AlbumSort::Recent, false), 59, false),
             (Some(HomeShelf::Songs { sort: "title".into(), descending: false, limit: 60 }), 60, true),
             (Some(HomeShelf::Songs { sort: "title".into(), descending: false, limit: 60 }), 3, false),
+            (Some(HomeShelf::Decade { start: 1990, size: 60 }), 60, true),
             (Some(HomeShelf::Playlists { take: 20 }), 20, false),
-            (Some(HomeShelf::Pinned), 4, false),
+            (Some(HomeShelf::Playlist { key: key.clone(), limit: 20 }), 20, false),
         ] {
             assert_eq!(home_row_more(shelf.clone().unwrap(), got), more, "{shelf:?} after {got}");
         }
@@ -1053,16 +1038,21 @@ mod tests {
     fn a_pin_is_the_playlist_of_the_profile_that_keeps_it() {
         let own = Playlist { id: "1".into(), ..Default::default() };
         let other = Playlist { id: "1".into(), source: Some("b".into()), ..Default::default() };
-        let mixed = Playlist { id: "1".into(), mixed: true, ..Default::default() };
-        let pins = pins_toggled(Vec::new(), playlist_pin(&other, "a"), true);
-        assert!(playlist_pinned(&pins, &other, "a"));
-        assert!(!playlist_pinned(&pins, &own, "a"), "the profile's own playlist of the same id");
-        assert!(playlist_pinned(&pins, &own, "b"), "the same playlist, its profile open alone");
-        assert_eq!(home_pinned(vec![own.clone(), other.clone()], pins.clone(), "a"), vec![other.clone()]);
-        let pins = pins_toggled(pins, playlist_pin(&own, "a"), true);
-        assert!(!playlist_pinned(&pins, &own, "c"), "another profile's playlist of the same id");
-        assert!(playlist_pinned(&pins, &mixed, "a"), "nori's own is kept in the profile open");
-        assert!(!playlist_pinned(&pins_toggled(pins, playlist_pin(&own, "a"), false), &own, "a"));
+        let mixed = Playlist { id: "1".into(), mixed: true, source: Some("b".into()), ..Default::default() };
+        assert_eq!(playlist_pin(&own, "a"), ItemKey { source: Some("a".into()), id: "1".into() });
+        assert_eq!(playlist_pin(&other, "a"), ItemKey { source: Some("b".into()), id: "1".into() });
+        assert_eq!(playlist_pin(&mixed, "a"), ItemKey { source: Some("a".into()), id: "1".into() }, "nori's own is kept in the profile open");
+        let server = |id: &str| nori_settings::settings::SavedServer { id: id.into(), ..Default::default() };
+        let prefs = StoredPrefs { servers: vec![server("a"), server("b")], ..Default::default() };
+        let pinned = playlist_pin_set(&prefs, &other, "a", true).unwrap();
+        assert!(playlist_pinned(&pinned, &other, "a"));
+        assert!(!playlist_pinned(&pinned, &own, "a"), "the profile's own playlist of the same id");
+        assert!(playlist_pinned(&pinned, &own, "b"), "the same playlist, its profile open alone");
+        assert_eq!(home_sections_in(&pinned, "a"), home_sections_in(&prefs, "a"), "the profile open keeps no section of it");
+        assert_eq!(home_sections_in(&pinned, "b").len(), home_sections_in(&prefs, "b").len() + 1, "the profile that keeps it does");
+        assert!(playlist_pin_set(&pinned, &other, "a", true).is_none(), "pinned already");
+        assert!(playlist_pin_set(&prefs, &other, "a", false).is_none(), "not pinned");
+        assert!(!playlist_pinned(&playlist_pin_set(&pinned, &other, "a", false).unwrap(), &other, "a"));
     }
 
     /// A group offers what any member offers, in the usual order, its seals its members'; before they
@@ -1080,43 +1070,37 @@ mod tests {
     }
 
     #[test]
-    fn shelves_and_rows() {
-        let s = home_shelves(vec![HomeRow::Pinned, HomeRow::Starred, HomeRow::Recent, HomeRow::TopSongs, HomeRow::Playlists]);
-        assert_eq!(s[0], HomeShelf::Pinned);
+    fn shelves_of_sections() {
+        let key = ItemKey { source: Some("me".into()), id: "p".into() };
+        let sized = |kind, size| HomeSection { size, ..HomeSection::new(kind) };
+        let s = home_shelves(vec![
+            HomeSection::new(HomeKind::ForYou),
+            HomeSection::new(HomeKind::Starred),
+            HomeSection::new(HomeKind::Recent),
+            HomeSection::new(HomeKind::TopSongs),
+            HomeSection::new(HomeKind::Playlists),
+            sized(HomeKind::Playlist { key: key.clone() }, HomeSize::Forty),
+            sized(HomeKind::Genre { name: "Jazz".into() }, HomeSize::Ten),
+            HomeSection::new(HomeKind::Decade { start: 1990 }),
+        ]);
+        assert_eq!(s[0], HomeShelf::ForYou);
         assert_eq!(s[1], HomeShelf::Albums { sort: AlbumSort::Starred, size: 20, follows_stars: true });
         assert_eq!(s[2], HomeShelf::Albums { sort: AlbumSort::Recent, size: 20, follows_stars: false });
         assert_eq!(s[3], HomeShelf::Songs { sort: "playCount".into(), descending: true, limit: 20 });
         assert_eq!(s[4], HomeShelf::Playlists { take: 20 });
-        let p = |id: &str| Playlist { id: id.into(), ..Default::default() };
-        let pin = |id: &str| ItemKey { source: Some("me".into()), id: id.into() };
-        let pinned = home_pinned(vec![p("a"), p("b"), p("c")], vec![pin("c"), pin("a"), pin("z")], "me");
-        assert_eq!(pinned.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
-
-        // Songs are rows and the albums played lately tiles, but two dense shelves never stand together.
-        use HomeRow::{Newest as O, Recent as R, TopSongs as S};
-        use HomeShape::{Cards, Songs, Tiles};
-        let cases: [(&[HomeRow], &[HomeShape]); 5] = [
-            (&[O, R, O, S], &[Cards, Tiles, Cards, Songs]),
-            (&[R, S, O], &[Tiles, Cards, Cards]),
-            (&[S, R, S], &[Songs, Cards, Songs]),
-            (&[S, O, S], &[Songs, Cards, Songs]),
-            (&[], &[]),
-        ];
-        for (rows, shapes) in cases {
-            assert_eq!(home_shapes(rows.to_vec()), shapes, "{rows:?}");
-        }
-        assert_eq!(home_shapes(HomeRow::FRESH.to_vec()), [Cards, Tiles, Cards, Cards, Cards, Cards, Songs], "a new install's Home");
-
-        // Pins edit.
-        assert_eq!(pins_toggled(vec![pin("p")], pin("q"), true), [pin("p"), pin("q")]);
-        assert_eq!(pins_toggled(vec![pin("p"), pin("q")], pin("p"), false), [pin("q")]);
+        assert_eq!(s[5], HomeShelf::Playlist { key, limit: 40 });
+        assert_eq!(s[6], HomeShelf::Genre { name: "Jazz".into(), size: 10 });
+        assert_eq!(s[7], HomeShelf::Decade { start: 1990, size: 20 });
     }
 
     #[test]
     fn library_sections_listed() {
         use LibrarySection::*;
-        assert_eq!(library_sections_shown(profile_rules(false).sections), [Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio], "every listed one an account offers, in order");
-        assert_eq!(library_sections_shown(vec![Downloads, Songs, Smart, Albums, Folders]), [Albums, Songs], "only what is offered, and only the page's rows");
+        assert_eq!(library_sections_shown(profile_rules(false).sections, None), [Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio], "every listed one an account offers, in order");
+        assert_eq!(library_sections_shown(vec![Downloads, Songs, Smart, Albums, Folders], None), [Albums, Songs], "only what is offered, and only the page's rows");
+        let chosen = Some(vec![Radio, Smart, Songs, Genres, Albums]);
+        assert_eq!(library_sections_shown(vec![Albums, Artists, Songs, Radio, Smart], chosen), [Radio, Songs, Albums], "in the profile's order: Artists is offered but left out, Genres kept but not offered");
+        assert_eq!(library_sections_shown(profile_rules(false).sections, Some(Vec::new())), [], "every section hidden");
     }
 
     #[test]

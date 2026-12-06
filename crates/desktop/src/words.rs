@@ -758,18 +758,21 @@ pub fn lyrics_origin(origin: &nori_core::lyrics_sources::LyricsOrigin, plugin_na
     said.to_string()
 }
 
-/// A Home shelf's title.
-pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
-    use nori_core::settings::HomeRow;
-    match row {
-        HomeRow::Recent => tr("Recently played"),
-        HomeRow::Newest => tr("Recently added"),
-        HomeRow::Frequent => tr("Most played"),
-        HomeRow::Starred => tr("Favorites"),
-        HomeRow::Random => tr("Random"),
-        HomeRow::Playlists => tr("Playlists"),
-        HomeRow::Pinned => tr("Pinned"),
-        HomeRow::TopSongs => tr("Top songs"),
+/// A Home section's title; a playlist's is its name where it is known (`name`), else its kind's.
+pub fn home_section(kind: &nori_core::settings::HomeKind, name: Option<&str>) -> String {
+    use nori_core::settings::HomeKind;
+    match kind {
+        HomeKind::ForYou => tr("For you").to_string(),
+        HomeKind::Recent => tr("Recently played").to_string(),
+        HomeKind::Newest => tr("Recently added").to_string(),
+        HomeKind::Frequent => tr("Most played").to_string(),
+        HomeKind::Starred => tr("Favorites").to_string(),
+        HomeKind::Random => tr("Random").to_string(),
+        HomeKind::Playlists => tr("Playlists").to_string(),
+        HomeKind::TopSongs => tr("Top songs").to_string(),
+        HomeKind::Playlist { .. } => name.unwrap_or(tr("Playlist")).to_string(),
+        HomeKind::Genre { name } => name.clone(),
+        HomeKind::Decade { start } => decade(*start),
     }
 }
 

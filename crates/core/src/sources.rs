@@ -965,13 +965,13 @@ pub(crate) mod tests {
         let (c, wire) = merged();
         let yt = c.core.source("yt").unwrap();
         yt.core.set_rules(crate::browse::ProfileRules { feed: true, ..yt.core.rules() });
-        let recent = shelf_read(&crate::browse::home_shelves(vec![crate::settings::HomeRow::Recent])[0]).unwrap();
+        let recent = shelf_read(&crate::browse::home_shelves(vec![crate::settings::HomeSection::new(crate::settings::HomeKind::Recent)])[0]).unwrap();
         wire.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"r1","name":"Mine","artist":"Ann"}]}}}"#);
         block(c.cached_or_fetched(recent.clone())).unwrap();
         block(yt.cached_or_fetched(recent)).unwrap();
         block(yt.read_each(Read::HomeFeed, |_| {})).unwrap();
         let asked = wire.asked().len();
-        let kept = c.home_kept(vec![crate::settings::HomeRow::Recent], false).unwrap();
+        let kept = c.home_kept(vec![crate::settings::HomeSection::new(crate::settings::HomeKind::Recent)]).unwrap();
         assert_eq!(wire.asked().len(), asked, "nothing asked");
         let Some(ShelfItems::Albums { v }) = &kept.shelves[0] else { panic!("albums") };
         assert_eq!(v.iter().map(|a| (a.id.as_str(), a.source.as_deref())).collect::<Vec<_>>(), [("r1", None), ("f-b", Some("yt")), ("f-al", Some("yt"))], "recently played takes turns");

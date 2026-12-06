@@ -44,7 +44,7 @@ import dev.nori.music.ffi.settings.EqBypass
 import dev.nori.music.ffi.settings.LyricsOrigin
 import dev.nori.music.ffi.settings.BandChannel
 import dev.nori.music.ffi.model.EqKind
-import dev.nori.music.ffi.settings.HomeRow
+import dev.nori.music.ffi.settings.HomeKind
 import dev.nori.music.ffi.settings.SongColumn
 import dev.nori.music.ffi.settings.ServerKind
 import dev.nori.music.text.Fmt
@@ -1253,21 +1253,28 @@ class Say(private val r: Resources) {
     /** The server search failed and the offline answer stays; [reason] is what the failure said. */
     fun searchFallback(reason: String?): String = r.getString(R.string.search_fallback, reason ?: "null")
 
-    private val homeRows: Array<String> = HomeRow.entries.map { row ->
-        when (row) {
-            HomeRow.PINNED -> r.getString(R.string.home_row_pinned)
-            HomeRow.PLAYLISTS -> playlists
-            HomeRow.RECENT -> r.getString(R.string.home_row_recent)
-            HomeRow.NEWEST -> r.getString(R.string.home_row_newest)
-            HomeRow.FREQUENT -> r.getString(R.string.home_row_frequent)
-            HomeRow.TOP_SONGS -> r.getString(R.string.home_row_top_songs)
-            HomeRow.RANDOM -> r.getString(R.string.home_row_random)
-            HomeRow.STARRED -> r.getString(R.string.home_row_starred)
-        }
-    }.toTypedArray()
+    private val recentTitle = r.getString(R.string.home_row_recent)
+    private val newestTitle = r.getString(R.string.home_row_newest)
+    private val frequentTitle = r.getString(R.string.home_row_frequent)
+    private val topSongsTitle = r.getString(R.string.home_row_top_songs)
+    private val randomTitle = r.getString(R.string.home_row_random)
+    private val starredTitle = r.getString(R.string.home_row_starred)
+    private val playlistTitle = r.getString(R.string.home_row_pinned)
 
-    /** A home shelf's title: read once per locale, so a shelf composed again allocates nothing. */
-    fun homeRow(row: HomeRow): String = homeRows[row.ordinal]
+    /** A home section's title, a playlist's by [name] where it is known: read once per locale, so a shelf composed again allocates nothing. */
+    fun homeKind(kind: HomeKind, name: String? = null): String = when (kind) {
+        HomeKind.ForYou -> forYou
+        HomeKind.Playlists -> playlists
+        HomeKind.Recent -> recentTitle
+        HomeKind.Newest -> newestTitle
+        HomeKind.Frequent -> frequentTitle
+        HomeKind.TopSongs -> topSongsTitle
+        HomeKind.Random -> randomTitle
+        HomeKind.Starred -> starredTitle
+        is HomeKind.Playlist -> name ?: playlistTitle
+        is HomeKind.Genre -> kind.name
+        is HomeKind.Decade -> decade(kind.start.toInt())
+    }
 
     private val songColumns: Array<String> = SongColumn.entries.map { column ->
         when (column) {

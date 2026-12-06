@@ -2,15 +2,14 @@
 //! then the server's when it differs. Home's shelves come in the core's order (`browse::home_shelves`),
 //! all that is stored at once (`home::home_kept`), then the server's answers.
 
-use nori_core::browse::{favorites_in_order, home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumSort, HomeShelf, LibraryFacets, LibraryFilter};
+use nori_core::browse::{favorites_in_order, home_row_more, home_section_page, home_shelves, AlbumSort, HomeSection, HomeShelf, LibraryFacets, LibraryFilter};
 pub use nori_core::home::ShelfItems;
-use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
+use nori_core::home::{home_woven, shelf_read, shelf_read_at, HomePlace};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::browse::{Decade, GenreTile, HistoryAfter, HistoryPage, ServerHistory, StatsPage, StatsPeriod, StatsSource};
 use nori_core::library::{DownloadedLibrary, QueueOffer};
 use nori_core::transfers::DownloadSections;
 use nori_core::mixes::board::{MixLookup, MixSheet, MixTile};
-use nori_core::settings::HomeRow;
 use nori_core::sketch::Reading;
 use nori_core::transport::{block_on, NetError};
 use nori_core::{Album, AlbumDetail, Artist, ArtistDetail, CoreError, FeedShelf, Playlist, PlaylistDetail, Song, Starred};
@@ -66,8 +65,8 @@ pub enum PageAsk {
     /// A playlist by id, where it is kept.
     Playlist(String, crate::PlaylistAt),
     Mix(String),
-    /// A Home row in full ("see all"): its page from `offset` (`browse::home_row_page`).
-    HomeRow { row: HomeRow, offset: u32 },
+    /// A Home section in full ("see all"): its page from `offset` (`browse::home_section_page`).
+    HomeSection { section: HomeSection, offset: u32 },
 }
 
 impl PageAsk {
@@ -75,7 +74,7 @@ impl PageAsk {
     /// a list's later pages, nor for a read that adds to a page already shown.
     pub fn reading(&self) -> Option<Reading> {
         Some(match self {
-            PageAsk::Albums { offset: 0, .. } | PageAsk::HomeRow { offset: 0, .. } => Reading::Albums,
+            PageAsk::Albums { offset: 0, .. } | PageAsk::HomeSection { offset: 0, .. } => Reading::Albums,
             PageAsk::Songs { offset: 0, .. } | PageAsk::Genre(_) | PageAsk::Decade(_) => Reading::Songs,
             PageAsk::Artists => Reading::Artists,
             PageAsk::Playlists => Reading::Playlists,
@@ -281,18 +280,22 @@ impl Handle {
                     .and_then(|sections| download_progress(sections, finished, || self.core.downloaded_library()))
                     .map_err(PageFailed::Stored),
             ),
-            PageAsk::HomeRow { row, offset } => match home_row_page(row, offset).map(|s| (s.clone(), s)) {
-                // Nothing past `offset`: the row is all here.
-                None => each(Err(PageFailed::Nothing)),
-                Some((_, HomeShelf::Albums { sort, size, follows_stars })) => {
-                    pages(shelf_albums_read(sort, size, follows_stars, offset), &|p| if let Page::Albums { v } = p { Some(PageGot::Albums(v)) } else { None });
-                }
-                Some((shelf, HomeShelf::Songs { sort, descending, limit })) => each(match self.core.browse_songs(sort, descending, false, 0, 0, offset, limit) {
-                    Ok(songs) => Ok(PageGot::Songs { exhausted: !home_row_more(shelf, songs.len() as u32), songs }),
+            PageAsk::HomeSection { section, offset } => match home_section_page(section, offset) {
+                // Nothing past `offset`: the section is all here; "For you" has no page of its own.
+                None | Some(HomeShelf::ForYou) => each(Err(PageFailed::Nothing)),
+                Some(HomeShelf::Songs { sort, descending, limit }) => each(match self.core.browse_songs(sort.clone(), descending, false, 0, 0, offset, limit) {
+                    Ok(songs) => Ok(PageGot::Songs { exhausted: !home_row_more(HomeShelf::Songs { sort, descending, limit }, songs.len() as u32), songs }),
                     Err(e) => Err(PageFailed::Stored(e)),
                 }),
-                Some((_, HomeShelf::Playlists { take })) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(v.into_iter().take(take as usize).collect())) } else { None }),
-                Some((_, HomeShelf::Pinned)) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(self.core.pinned_of(v))) } else { None }),
+                Some(HomeShelf::Playlist { key, .. }) => reading(
+                    &mut |got| block_on(self.client.clone().read_each_playlist(key.id.clone(), self.client.playlist_section_at(&key), got)),
+                    &|p| if let Page::PlaylistPage { v } = p { Some(PageGot::Playlist(Box::new(v))) } else { None },
+                ),
+                Some(HomeShelf::Playlists { take }) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(v.into_iter().take(take as usize).collect())) } else { None }),
+                Some(shelf @ (HomeShelf::Albums { .. } | HomeShelf::Genre { .. } | HomeShelf::Decade { .. })) => {
+                    let read = shelf_read_at(&shelf, offset).expect("an album shelf has a read");
+                    pages(read, &|p| if let Page::Albums { v } = p { Some(PageGot::Albums(v)) } else { None });
+                }
             },
             PageAsk::Mix(id) => each(match block_on(self.client.mix_songs(id.clone())) {
                 Ok(_) => match self.core.mix_page(id) {
@@ -304,26 +307,28 @@ impl Handle {
         }
     }
 
-    /// The Home rows the profile shows, in the order kept: a jam guest's only the server's album shelves
-    /// (`browse::home_rows_shown`).
-    pub fn home_rows(&self) -> Vec<HomeRow> {
-        self.client.home_rows()
+    /// The Home sections the profile shows, in the order kept: a jam guest's only the server's album
+    /// shelves (`browse::home_sections_shown`).
+    pub fn home_sections(&self) -> Vec<HomeSection> {
+        self.client.home_sections()
     }
 
-    /// Reads Home on a thread of its own: with `mixes`, "For you" first; then a source's own (its feed),
-    /// else the shelves of `rows` (some of [`Handle::home_rows`]). Everything stored comes at once, then the
-    /// server's answers where they differ; a shelf with nothing stored comes once the server answers, empty
-    /// if it has nothing or cannot be read. `each` gets every part as it comes; an error only while nothing has come.
-    pub fn read_home(&self, rows: Vec<HomeRow>, mixes: bool, each: impl Fn(Result<HomePart, NetError>) + Send + 'static) {
+    /// Reads Home on a thread of its own: the shelves of `sections` (some of [`Handle::home_sections`]),
+    /// with the mixes when one is "For you", and a source's own (its feed). Everything stored comes at once,
+    /// then the server's answers where they differ; a shelf with nothing stored comes once the server
+    /// answers, empty if it has nothing or cannot be read. `each` gets every part as it comes; an error only
+    /// while nothing has come.
+    pub fn read_home(&self, sections: Vec<HomeSection>, each: impl Fn(Result<HomePart, NetError>) + Send + 'static) {
         let client = self.client.clone();
-        crate::spawn("nori-home", move || home(&client, rows, mixes, &each));
+        crate::spawn("nori-home", move || home(&client, sections, &each));
     }
 }
 
 /// [`Handle::read_home`] on the calling thread.
-fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, mixes: bool, each: &dyn Fn(Result<HomePart, NetError>)) {
+fn home(client: &std::sync::Arc<nori_core::client::Client>, sections: Vec<HomeSection>, each: &dyn Fn(Result<HomePart, NetError>)) {
     let core = client.core();
-    let kept = match client.home_kept(rows.clone(), mixes) {
+    let mixes = sections.iter().any(|s| s.kind == nori_core::browse::HomeKind::ForYou);
+    let kept = match client.home_kept(sections.clone()) {
         Ok(kept) => kept,
         Err(e) => return each(Err(e)),
     };
@@ -364,7 +369,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     if waits {
         opened(&home);
     }
-    let shelves = home_shelves(if client.library_home() { rows } else { Vec::new() });
+    let shelves = home_shelves(if client.library_home() { sections } else { Vec::new() });
     // A feed that failed ends Home only when no shelf of the library follows: a group's other members
     // still have theirs, and say so if they fail too.
     let library = shelves.iter().any(|s| shelf_read(s).is_some());
@@ -372,9 +377,11 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         return;
     }
     for (at, shelf) in shelves.iter().enumerate() {
-        let Some(read) = shelf_read(shelf) else { continue };
-        let (page, r) = match block_on(client.read_refreshed(read)) {
-            Ok(page) => (page, Ok(())),
+        if shelf_read(shelf).is_none() {
+            continue;
+        }
+        let (items, r) = match block_on(client.shelf_refreshed(shelf.clone())) {
+            Ok(items) => (items, Ok(())),
             Err(e) => (None, Err(e)),
         };
         if !answered(r) {
@@ -382,7 +389,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         }
         // A shelf with nothing stored ends with the server's answer: empty when it has none or the read failed.
         let Some(kept) = home.rows.get_mut(at) else { continue };
-        match page.and_then(|p| shelf_items(shelf, p, core)) {
+        match items {
             Some(items) => *kept = Some(items),
             None if kept.is_none() => *kept = Some(ShelfItems::Albums { v: Vec::new() }),
             None => continue,
@@ -450,7 +457,7 @@ mod tests {
         client.core().open_source(path, library, Arc::new(Lists), Default::default()).unwrap();
         assert_eq!(client.home_feeds().len(), 1, "the plugin's member has a Home of its own");
         let parts = std::sync::Mutex::new(Vec::new());
-        home(&client, vec![HomeRow::Playlists], false, &|p| parts.lock().unwrap().push(p));
+        home(&client, vec![HomeSection::new(nori_core::browse::HomeKind::Playlists)], &|p| parts.lock().unwrap().push(p));
         let parts = parts.into_inner().unwrap();
         let mut shown = parts.iter().filter_map(|p| match p {
             Ok(HomePart::Shelves(h)) => Some(h.rows.clone()),
@@ -507,7 +514,7 @@ mod tests {
     fn only_a_first_read_is_sketched() {
         let albums = |offset| PageAsk::Albums { sort: AlbumSort::Newest, offset, favorites: false, filter: LibraryFilter::default() };
         let songs = |offset| PageAsk::Songs { sort: String::new(), reversed: false, favorites: false, offset, filter: LibraryFilter::default() };
-        let row = |offset| PageAsk::HomeRow { row: HomeRow::Recent, offset };
+        let row = |offset| PageAsk::HomeSection { section: HomeSection::new(nori_core::browse::HomeKind::Recent), offset };
         for (ask, want) in [
             (albums(0), Some(Reading::Albums)),
             (albums(40), None),

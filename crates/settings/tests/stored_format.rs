@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use nori_settings::settings::{band_from, load, save, AutoFillBasis, AutoMixMode, AutoFillKind, CompressorPreset, ControlsSide, DimIdle, DimLevel, EqMode, GainMode, HeadphoneSound, Language, Level, Motion, HideBarWhen, HomeRow, SongColumn, AwakeWhen, MaxRate, PrefValue, SavedQuality, SavedServer, ServerKind, StoredPrefs, SwipeAction, TapAction, ThemeMode, ThemeSeason};
+use nori_settings::settings::{band_from, load, save, AutoFillBasis, AutoMixMode, AutoFillKind, CompressorPreset, ControlsSide, DimIdle, DimLevel, EqMode, GainMode, HeadphoneSound, Language, Level, Motion, HideBarWhen, SongColumn, AwakeWhen, MaxRate, PrefValue, SavedQuality, SavedServer, ServerKind, StoredPrefs, SwipeAction, TapAction, ThemeMode, ThemeSeason, Density, GridSize, PlayerControl, StartPage};
 use nori_settings::settings_model::{specs, value_of};
 
 fn golden_path() -> String {
@@ -52,6 +52,18 @@ fn sample() -> StoredPrefs {
                 session: String::new(),
                 user: "listener".into(),
             }],
+            library_sections: Some(vec![nori_settings::settings::LibrarySection::Radio, nori_settings::settings::LibrarySection::Albums]),
+            home_sections: Some({
+                use nori_settings::settings::{HomeKind, HomeLayout, HomeSection, HomeSize};
+                let section = |kind, layout, size| HomeSection { kind, layout, size };
+                vec![
+                    section(HomeKind::ForYou, HomeLayout::Shelf, HomeSize::Twenty),
+                    section(HomeKind::TopSongs, HomeLayout::Rows, HomeSize::Forty),
+                    section(HomeKind::Playlist { key: nori_model::ItemKey { source: Some("a1".into()), id: "p9".into() } }, HomeLayout::Grid, HomeSize::Ten),
+                    section(HomeKind::Genre { name: "Jazz".into() }, HomeLayout::Shelf, HomeSize::Twenty),
+                    section(HomeKind::Decade { start: 1990 }, HomeLayout::Grid, HomeSize::Twenty),
+                ]
+            }),
             folders: Vec::new(),
             members: Vec::new(),
             hides_sources: false,
@@ -69,6 +81,7 @@ fn sample() -> StoredPrefs {
             own_picture: Some("g3-0a1b2c3d.png".into()),
             members: vec!["a1".into(), "b2".into()],
             hides_sources: true,
+            library_sections: Some(Vec::new()),
             ..SavedServer::default()
         }],
         active_server_id: "a1".into(),
@@ -145,9 +158,12 @@ fn sample() -> StoredPrefs {
         swipe_right: SwipeAction::Download,
         swipe_left: SwipeAction::PlayNext,
         skip_explicit: true,
-        home_rows: vec![HomeRow::Random, HomeRow::Pinned, HomeRow::Newest],
         song_columns: vec![SongColumn::Title, SongColumn::Genre, SongColumn::Artist],
-        pinned_playlists: vec![nori_model::ItemKey { source: Some("a1".into()), id: "p1".into() }, nori_model::ItemKey { source: Some("b2".into()), id: "p2".into() }],
+        start_page: StartPage::LastPage,
+        density: Density::Compact,
+        grid_size: GridSize::Large,
+        player_controls: vec![PlayerControl::Queue, PlayerControl::Favorite],
+        format_line: true,
         list_prefs: [("albums".to_string(), "grid".to_string())].into(),
         support: nori_settings::settings::Supporter { login: "cus_1.k".into(), paid: vec![1_775_822_400, 1_784_548_800], monthly: false, ends: Some(1_787_227_200) },
     }

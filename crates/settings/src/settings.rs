@@ -464,10 +464,94 @@ pub enum AutoFillBasis {
     Era,
 }
 
-/// The home page's rows, stored by name.
+/// The page the app opens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum HomeRow {
+pub enum StartPage {
+    Home,
+    Library,
+    /// The top page left last ([`crate::settings_store::Settings::opening_page`]).
+    LastPage,
+}
+
+/// A page the navigation goes straight to, kept by name for a start on the last one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum TopPage {
+    Home,
+    Library,
+    Search,
+    Settings,
+}
+
+/// How tall rows are and how far apart cards stand; each client has its own sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum Density {
+    Comfortable,
+    Compact,
+}
+
+/// The narrowest card a grid lays out; each client has its own widths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum GridSize {
+    Small,
+    Medium,
+    Large,
+}
+
+/// One of the full player's controls beside the transport, stored by name, in the order the phone's player
+/// has them: by the title, beside the transport, then below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum PlayerControl {
+    /// The headphones' noise control, while there are headphones to switch.
+    Noise,
+    /// The seal.
+    Favorite,
+    /// The song's menu.
+    More,
+    Lyrics,
+    Queue,
+    /// Where the music plays.
+    Output,
+}
+
+impl PlayerControl {
+    /// Every control, as a new install shows them.
+    pub fn every() -> &'static [PlayerControl] {
+        <PlayerControl as Choice>::ALL
+    }
+
+    /// Its stored name, which `playerControl:<name>` and `playerControlMove` take.
+    pub fn name(self) -> &'static str {
+        <PlayerControl as Choice>::name(self)
+    }
+}
+
+/// The player's controls with the one at `from` moved to `to`; unchanged when either is not a control.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn player_controls_moved(controls: Vec<PlayerControl>, from: u32, to: u32) -> Vec<PlayerControl> {
+    moved(controls, from, to)
+}
+
+/// The player's controls with `control` switched on (at the end) or off.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn player_controls_toggled(controls: Vec<PlayerControl>, control: PlayerControl, on: bool) -> Vec<PlayerControl> {
+    toggled(controls, control, on)
+}
+
+/// The controls not shown, in the order a new install shows them.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn player_controls_hidden(shown: Vec<PlayerControl>) -> Vec<PlayerControl> {
+    PlayerControl::every().iter().copied().filter(|c| !shown.contains(c)).collect()
+}
+
+/// The home page's rows, stored by name, as the app kept them before each profile kept its own Home
+/// ([`HomeSection`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
+enum HomeRow {
     Pinned,
     Playlists,
     Recent,
@@ -479,9 +563,8 @@ pub enum HomeRow {
 }
 
 impl HomeRow {
-    /// What a new install shows, in order. `Pinned` is not offered any more: it stays only where an
-    /// install already shows it.
-    pub const FRESH: &'static [HomeRow] = &[
+    /// What a new install showed, in order.
+    const FRESH: &'static [HomeRow] = &[
         HomeRow::Random,
         HomeRow::Recent,
         HomeRow::Newest,
@@ -492,26 +575,9 @@ impl HomeRow {
     ];
 
     /// Every row a stored list may name.
-    pub fn every() -> &'static [HomeRow] {
+    fn every() -> &'static [HomeRow] {
         <HomeRow as Choice>::ALL
     }
-
-    /// Its stored name, which `homeRow:<name>` and `homeMove` take.
-    pub fn name(self) -> &'static str {
-        <HomeRow as Choice>::name(self)
-    }
-}
-
-/// The home rows with the one at `from` moved to `to`; unchanged when either is not a row.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_rows_moved(rows: Vec<HomeRow>, from: u32, to: u32) -> Vec<HomeRow> {
-    moved(rows, from, to)
-}
-
-/// The home rows with `row` switched on (at the end) or off.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_rows_toggled(rows: Vec<HomeRow>, row: HomeRow, on: bool) -> Vec<HomeRow> {
-    toggled(rows, row, on)
 }
 
 /// `list` with the item at `from` moved to `to`; unchanged when either is out of range.
@@ -524,6 +590,15 @@ fn moved<T>(mut list: Vec<T>, from: u32, to: u32) -> Vec<T> {
     list
 }
 
+/// `list` with the entry `value` names moved by places, as far as the ends: `NEWEST:-1`. None when it names
+/// none of them.
+fn moved_by<T: Choice>(list: &[T], value: &str) -> Option<Vec<T>> {
+    let (name, by) = value.split_once(':')?;
+    let at = list.iter().position(|x| Some(*x) == T::named(name.trim()))?;
+    let to = (at as i64 + by.trim().parse::<i64>().ok()?).clamp(0, list.len() as i64 - 1);
+    Some(moved(list.to_vec(), at as u32, to as u32))
+}
+
 /// `list` with `item` at the end when `on`, else without it; never twice.
 fn toggled<T: PartialEq>(mut list: Vec<T>, item: T, on: bool) -> Vec<T> {
     list.retain(|i| *i != item);
@@ -533,10 +608,303 @@ fn toggled<T: PartialEq>(mut list: Vec<T>, item: T, on: bool) -> Vec<T> {
     list
 }
 
-/// The rows offered that are not shown, in the order a new install shows them.
+/// What one section of a profile's Home shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum HomeKind {
+    /// The favourites' tile and the mixes.
+    ForYou,
+    Playlists,
+    Recent,
+    Newest,
+    Frequent,
+    TopSongs,
+    Random,
+    Starred,
+    /// One playlist's songs.
+    Playlist { key: nori_model::ItemKey },
+    /// The albums of a genre.
+    Genre { name: String },
+    /// The albums of the decade that starts in year `start`.
+    Decade { start: u32 },
+}
+
+impl HomeKind {
+    /// Whether the section holds songs, which it can then show as rows.
+    pub fn holds_songs(&self) -> bool {
+        matches!(self, HomeKind::TopSongs | HomeKind::Playlist { .. })
+    }
+
+    /// The layouts the section can have.
+    pub fn layouts(&self) -> &'static [HomeLayout] {
+        if self.holds_songs() { &[HomeLayout::Shelf, HomeLayout::Grid, HomeLayout::Rows] } else { &[HomeLayout::Shelf, HomeLayout::Grid] }
+    }
+
+    /// The layout a new section of the kind has: the albums played lately in a grid of small tiles, the
+    /// most played songs as rows.
+    fn usual_layout(&self) -> HomeLayout {
+        match self {
+            HomeKind::Recent => HomeLayout::Grid,
+            HomeKind::TopSongs => HomeLayout::Rows,
+            _ => HomeLayout::Shelf,
+        }
+    }
+
+    /// The section a Home row stood for; None for the pinned playlists, which are a section each.
+    fn of_row(row: HomeRow) -> Option<HomeKind> {
+        Some(match row {
+            HomeRow::Pinned => return None,
+            HomeRow::Playlists => HomeKind::Playlists,
+            HomeRow::Recent => HomeKind::Recent,
+            HomeRow::Newest => HomeKind::Newest,
+            HomeRow::Frequent => HomeKind::Frequent,
+            HomeRow::TopSongs => HomeKind::TopSongs,
+            HomeRow::Random => HomeKind::Random,
+            HomeRow::Starred => HomeKind::Starred,
+        })
+    }
+
+    /// The name it is stored under.
+    fn id(&self) -> &'static str {
+        match self {
+            HomeKind::ForYou => "forYou",
+            HomeKind::Playlists => "playlists",
+            HomeKind::Recent => "recent",
+            HomeKind::Newest => "newest",
+            HomeKind::Frequent => "frequent",
+            HomeKind::TopSongs => "topSongs",
+            HomeKind::Random => "random",
+            HomeKind::Starred => "starred",
+            HomeKind::Playlist { .. } => "playlist",
+            HomeKind::Genre { .. } => "genre",
+            HomeKind::Decade { .. } => "decade",
+        }
+    }
+}
+
+/// How a Home section lays out what it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum HomeLayout {
+    /// Scrolls sideways.
+    Shelf,
+    /// Wraps, two rows.
+    Grid,
+    /// Songs as rows ([`HomeKind::holds_songs`]).
+    Rows,
+}
+
+/// How many items a Home section asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum HomeSize {
+    Ten,
+    Twenty,
+    Forty,
+}
+
+impl HomeSize {
+    pub fn count(self) -> u32 {
+        match self {
+            HomeSize::Ten => 10,
+            HomeSize::Twenty => 20,
+            HomeSize::Forty => 40,
+        }
+    }
+
+    fn of_count(count: u64) -> Option<HomeSize> {
+        [HomeSize::Ten, HomeSize::Twenty, HomeSize::Forty].into_iter().find(|s| u64::from(s.count()) == count)
+    }
+}
+
+/// One section of a profile's Home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct HomeSection {
+    pub kind: HomeKind,
+    pub layout: HomeLayout,
+    pub size: HomeSize,
+}
+
+impl HomeSection {
+    /// A section of `kind` as a new one has it: its usual layout and 20 items.
+    pub fn new(kind: HomeKind) -> HomeSection {
+        HomeSection { layout: kind.usual_layout(), kind, size: HomeSize::Twenty }
+    }
+}
+
+/// How many sections a Home holds, so a refresh of it stays a bounded number of reads.
+pub const HOME_SECTIONS_MAX: usize = 16;
+
+/// A new profile's Home: "For you", then what a new install shows.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn home_rows_hidden(shown: Vec<HomeRow>) -> Vec<HomeRow> {
-    HomeRow::FRESH.iter().copied().filter(|r| !shown.contains(r)).collect()
+pub fn home_sections_fresh() -> Vec<HomeSection> {
+    std::iter::once(HomeKind::ForYou).chain(HomeRow::FRESH.iter().copied().filter_map(HomeKind::of_row)).map(HomeSection::new).collect()
+}
+
+fn home_section_json(s: &HomeSection) -> Value {
+    let mut v = serde_json::json!({ "kind": s.kind.id(), "layout": s.layout.name(), "size": s.size.count() });
+    match &s.kind {
+        HomeKind::Playlist { key } => v["playlist"] = key.text().into_owned().into(),
+        HomeKind::Genre { name } => v["genre"] = name.as_str().into(),
+        HomeKind::Decade { start } => v["start"] = (*start).into(),
+        _ => {}
+    }
+    v
+}
+
+/// One section from the stored list; None for a kind nori doesn't have. A layout the kind can't have is
+/// its usual one, a size that isn't one of the three 20.
+fn home_section_from(v: &Value) -> Option<HomeSection> {
+    let o = v.as_object()?;
+    let text = |key: &str| o.get(key).and_then(Value::as_str);
+    let kind = match text("kind")? {
+        "forYou" => HomeKind::ForYou,
+        "playlists" => HomeKind::Playlists,
+        "recent" => HomeKind::Recent,
+        "newest" => HomeKind::Newest,
+        "frequent" => HomeKind::Frequent,
+        "topSongs" => HomeKind::TopSongs,
+        "random" => HomeKind::Random,
+        "starred" => HomeKind::Starred,
+        "playlist" => HomeKind::Playlist { key: nori_model::ItemKey::from_text(text("playlist")?) },
+        "genre" => HomeKind::Genre { name: text("genre").filter(|n| !n.is_empty())?.to_string() },
+        "decade" => HomeKind::Decade { start: u32::try_from(o.get("start")?.as_u64()?).ok()? },
+        _ => return None,
+    };
+    let layout = text("layout").and_then(HomeLayout::named).filter(|l| kind.layouts().contains(l)).unwrap_or_else(|| kind.usual_layout());
+    let size = o.get("size").and_then(Value::as_u64).and_then(HomeSize::of_count).unwrap_or(HomeSize::Twenty);
+    Some(HomeSection { kind, layout, size })
+}
+
+/// The first [`HOME_SECTIONS_MAX`] of the sections stored.
+fn home_sections_from(stored: &[Value]) -> Vec<HomeSection> {
+    stored.iter().filter_map(home_section_from).take(HOME_SECTIONS_MAX).collect()
+}
+
+/// Each saved profile in the stored settings, and whether it is stored with a Home of its own: one that
+/// isn't was saved before profiles kept theirs ([`home_sectioned`]).
+fn home_stored(raw: &HashMap<String, PrefValue>) -> Vec<(String, bool)> {
+    let Some(PrefValue::Text { v }) = raw.get("servers") else { return Vec::new() };
+    let Ok(Value::Array(servers)) = serde_json::from_str::<Value>(v) else { return Vec::new() };
+    servers.iter().filter_map(|s| Some((text(s.get("id")?), s.get("homeSections").is_some()))).collect()
+}
+
+/// Whether stored settings hold the Home as it was before profiles kept their own: a profile saved
+/// without one, or the app's rows and pinned playlists, which are dropped when the settings are written.
+pub(crate) fn home_unsectioned(raw: &HashMap<String, PrefValue>) -> bool {
+    home_stored(raw).iter().any(|(_, has)| !has) || raw.contains_key("homeRows") || raw.contains_key("pinnedPlaylists")
+}
+
+/// The Home profile `id` had when Home's rows and the pinned playlists were the app's: "For you", then the
+/// rows `rows` shows, each as a new section of its kind, a pinned playlist of the profile a section each
+/// (where the pinned row stood, or at the end), its dense shelves never side by side. The rows keep their
+/// places before the pins fill what room is left.
+fn home_sections_before(rows: &[HomeRow], pins: &[nori_model::ItemKey], id: &str) -> Vec<HomeSection> {
+    let room = HOME_SECTIONS_MAX - 1 - rows.iter().filter(|r| **r != HomeRow::Pinned).count();
+    let mut pinned: Vec<HomeSection> = pins.iter().filter(|k| k.source.as_deref() == Some(id)).take(room).map(|k| HomeSection::new(HomeKind::Playlist { key: k.clone() })).collect();
+    let mut out = vec![HomeSection::new(HomeKind::ForYou)];
+    for row in rows {
+        match HomeKind::of_row(*row) {
+            Some(kind) => out.push(HomeSection::new(kind)),
+            None => out.append(&mut pinned),
+        }
+    }
+    out.append(&mut pinned);
+    let mut dense = false;
+    for section in &mut out {
+        if dense {
+            section.layout = HomeLayout::Shelf;
+        }
+        dense = section.layout != HomeLayout::Shelf;
+    }
+    out.truncate(HOME_SECTIONS_MAX);
+    out
+}
+
+/// A change to a profile's Home sections.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum HomeEdit {
+    /// The section of `kind` moved to where the one of kind `over` stands.
+    Place { kind: HomeKind, over: HomeKind },
+    Layout { kind: HomeKind, layout: HomeLayout },
+    Size { kind: HomeKind, size: HomeSize },
+    /// Hidden: left out of the list, as is a playlist's section when it is unpinned.
+    Remove { kind: HomeKind },
+    /// Shown, at the end.
+    Add { kind: HomeKind },
+}
+
+/// `sections` after `edit`; None when it can't be made: a section it names isn't there, a layout the kind
+/// can't have, a kind shown already, or a Home that holds [`HOME_SECTIONS_MAX`] already.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_edited(sections: Vec<HomeSection>, edit: HomeEdit) -> Option<Vec<HomeSection>> {
+    let at = |kind: &HomeKind| sections.iter().position(|s| s.kind == *kind);
+    let mut sections = match &edit {
+        HomeEdit::Place { kind, over } => return Some(moved(sections.clone(), at(kind)? as u32, at(over)? as u32)),
+        HomeEdit::Add { kind } => {
+            if at(kind).is_some() || sections.len() >= HOME_SECTIONS_MAX {
+                return None;
+            }
+            let mut sections = sections;
+            sections.push(HomeSection::new(kind.clone()));
+            return Some(sections);
+        }
+        HomeEdit::Remove { kind } => {
+            let n = at(kind)?;
+            let mut sections = sections;
+            sections.remove(n);
+            return Some(sections);
+        }
+        _ => sections.clone(),
+    };
+    match edit {
+        HomeEdit::Layout { kind, layout } => {
+            let n = at(&kind).filter(|_| kind.layouts().contains(&layout))?;
+            sections[n].layout = layout;
+        }
+        HomeEdit::Size { kind, size } => sections[at(&kind)?].size = size,
+        HomeEdit::Place { .. } | HomeEdit::Add { .. } | HomeEdit::Remove { .. } => unreachable!("returned above"),
+    }
+    Some(sections)
+}
+
+/// A profile's Home sections: the ones it keeps, or [`home_sections_fresh`].
+pub fn home_sections_of(server: &SavedServer) -> Vec<HomeSection> {
+    server.home_sections.clone().unwrap_or_else(home_sections_fresh)
+}
+
+/// Profile `profile`'s Home sections in `p`; a profile not saved has the usual.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_sections_in(p: &StoredPrefs, profile: &str) -> Vec<HomeSection> {
+    p.servers.iter().find(|s| s.id == profile).map(home_sections_of).unwrap_or_else(home_sections_fresh)
+}
+
+/// The kinds a Home doesn't show that need no choice, in the order a new Home shows them.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_sections_hidden(shown: Vec<HomeSection>) -> Vec<HomeKind> {
+    home_sections_fresh().into_iter().map(|s| s.kind).filter(|k| !shown.iter().any(|s| s.kind == *k)).collect()
+}
+
+/// `p` with profile `profile`'s Home after `edit` ([`home_edited`]); None when the profile isn't saved or
+/// the edit can't be made.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn home_changed(p: &StoredPrefs, profile: &str, edit: HomeEdit) -> Option<StoredPrefs> {
+    let mut n = p.clone();
+    let server = n.servers.iter_mut().find(|s| s.id == profile)?;
+    server.home_sections = Some(home_edited(home_sections_of(server), edit)?);
+    Some(n)
+}
+
+/// Gives each profile of `p` stored without a Home of its own ([`home_stored`]) the one it had before: the
+/// app's rows and the playlists pinned in it.
+fn home_sectioned(p: &mut StoredPrefs, raw: &HashMap<String, PrefValue>) {
+    let stored = home_stored(raw);
+    let (rows, pins) = (stored_home_rows(raw), pins_of_every_profile(stored_pins(raw), &p.servers));
+    for server in p.servers.iter_mut().filter(|s| !stored.iter().any(|(id, has)| *id == s.id && *has)) {
+        server.home_sections = Some(home_sections_before(&rows, &pins, &server.id));
+    }
 }
 
 /// One column a song table can show, stored by name.
@@ -628,6 +996,41 @@ impl LibrarySection {
         use LibrarySection::*;
         [Albums, Favourites, Artists, Songs, Playlists, Genres, Decades, Radio]
     };
+}
+
+/// A profile's Library list: the one it keeps, [`LibrarySection::LISTED`] while it keeps none.
+fn library_list(chosen: Option<&[LibrarySection]>) -> &[LibrarySection] {
+    chosen.unwrap_or(&LibrarySection::LISTED)
+}
+
+/// The Library page's sections: the profile's list (`chosen`, [`SavedServer::library_sections`]) in its
+/// order, of those the page lists and the profile `offered`.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sections_shown(offered: Vec<LibrarySection>, chosen: Option<Vec<LibrarySection>>) -> Vec<LibrarySection> {
+    library_list(chosen.as_deref()).iter().copied().filter(|s| LibrarySection::LISTED.contains(s) && offered.contains(s)).collect()
+}
+
+/// The sections the page lists and the profile `offered` that its list leaves out, in their usual order.
+pub(crate) fn library_sections_hidden(offered: &[LibrarySection], chosen: Option<&[LibrarySection]>) -> Vec<LibrarySection> {
+    let list = library_list(chosen);
+    LibrarySection::LISTED.into_iter().filter(|s| offered.contains(s) && !list.contains(s)).collect()
+}
+
+/// `list` with the section `value` names first moved to where its second stands: `RADIO:ALBUMS`. None when
+/// either isn't in it. Sections the profile doesn't offer keep their places among the others.
+fn library_placed(list: Vec<LibrarySection>, value: &str) -> Option<Vec<LibrarySection>> {
+    let (section, over) = value.split_once(':')?;
+    let at = |name: &str| list.iter().position(|s| Some(*s) == LibrarySection::named(name.trim()));
+    let (from, to) = (at(section)?, at(over)?);
+    Some(moved(list, from as u32, to as u32))
+}
+
+/// The open profile's Library list made `edit` of what it is; None without one open, or when `edit`
+/// refuses.
+fn library_edited(p: &mut StoredPrefs, edit: impl FnOnce(Vec<LibrarySection>) -> Option<Vec<LibrarySection>>) -> Option<()> {
+    let server = p.servers.iter_mut().find(|s| s.id == p.active_server_id)?;
+    server.library_sections = Some(edit(library_list(server.library_sections.as_deref()).to_vec())?);
+    Some(())
 }
 
 /// The kind YouTube Music profiles were stored under while it was built in, before it became a plugin.
@@ -792,6 +1195,14 @@ pub struct SavedServer {
     pub scrobble_off: bool,
     /// Where its plays go besides its server or provider.
     pub scrobblers: Vec<SavedScrobbler>,
+    /// Its Library page's sections in order, the ones left out hidden ([`library_sections_shown`]); None
+    /// until the user changes them.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub library_sections: Option<Vec<LibrarySection>>,
+    /// Its Home's sections in order, at most [`HOME_SECTIONS_MAX`]; None until the user changes them:
+    /// [`home_sections_fresh`].
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub home_sections: Option<Vec<HomeSection>>,
     /// The folders a local profile reads music from, where the user picks them (`nori_local::MusicPlace`).
     pub folders: Vec<String>,
     /// A group's members: the saved profiles it plays from, browsed as one library, in order
@@ -989,6 +1400,18 @@ pub struct StoredPrefs {
     pub controls_side: ControlsSide,
     #[setting("motion", PICK, default = Motion::Full, show = K::Choice(Motion::NAMES))]
     pub motion: Motion,
+    #[setting("startPage", PICK, default = StartPage::Home, show = K::Choice(StartPage::NAMES))]
+    pub start_page: StartPage,
+    #[setting("density", PICK, default = Density::Comfortable, show = K::Choice(Density::NAMES))]
+    pub density: Density,
+    #[setting("gridSize", PICK, default = GridSize::Medium, show = K::Choice(GridSize::NAMES))]
+    pub grid_size: GridSize,
+    /// The full player's controls beside the transport, in order; unlisted ones are hidden.
+    #[setting("playerControls", Picks, default = PlayerControl::every().to_vec(), hidden)]
+    pub player_controls: Vec<PlayerControl>,
+    /// A line under the full player's title: codec, bit rate and sample rate.
+    #[setting("formatLine", FLAG, default = false, show = K::Switch)]
+    pub format_line: bool,
     // Lyrics.
     #[setting("lyricsSweep", FLAG, default = true, show = K::Switch)]
     pub lyrics_sweep: bool,
@@ -1048,16 +1471,9 @@ pub struct StoredPrefs {
     /// called, to tell a nori bug from a plugin's. Any value a plugin overrides may change.
     #[setting("pluginsOff", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO | APPLY_GAIN | REPLAN | SOUND | PLAYER | CACHE_LIMIT)]
     pub plugins_off: bool,
-    /// The home page's rows, in order; unlisted rows are hidden.
-    #[setting("homeRows", Picks, default = HomeRow::FRESH.to_vec(), hidden)]
-    pub home_rows: Vec<HomeRow>,
     /// The song tables' columns, in order; unlisted columns are hidden. Title is always shown.
     #[setting("songColumns", Picks, default = SongColumn::FRESH.to_vec(), hidden)]
     pub song_columns: Vec<SongColumn>,
-    /// Playlists pinned on this device, each by the profile that keeps it and its id there
-    /// (`nori_library::browse::playlist_pin`).
-    #[setting("pinnedPlaylists", PINS, default = Vec::new(), hidden)]
-    pub pinned_playlists: Vec<nori_model::ItemKey>,
     #[setting("listPrefs", LIST_PREFS, default = HashMap::new(), hidden)]
     pub list_prefs: HashMap<String, String>,
     /// What the support service knows this app as, and what it was paid (`nori_core::support`).
@@ -1160,18 +1576,22 @@ const LYRICS_ON: Custom<Vec<LyricsService>> = Custom { load: |t, d| match t {
         None => d,
     }, save: |o| lyrics_sources::to_names(o), set: None, show: None };
 
-/// Pins, one per line as each key's text; empty lines dropped. A line without a profile is one pinned
-/// before pins named their profile ([`pins_of_every_profile`]).
-const PINS: Custom<Vec<nori_model::ItemKey>> = Custom {
-    load: |t, _| t.map_or_else(Vec::new, |s| s.split('\n').filter(|p| !p.is_empty()).map(nori_model::ItemKey::from_text).collect()),
-    save: |l| l.iter().map(|k| k.text().into_owned()).collect::<Vec<_>>().join("\n"),
-    set: None,
-    show: None,
-};
+/// The playlists pinned in stored settings, as they were before pins were Home sections: one per line as
+/// each key's text, empty lines dropped. A line without a profile is one pinned before pins named their
+/// profile ([`pins_of_every_profile`]).
+fn stored_pins(raw: &HashMap<String, PrefValue>) -> Vec<nori_model::ItemKey> {
+    let Some(PrefValue::Text { v }) = raw.get("pinnedPlaylists") else { return Vec::new() };
+    v.split('\n').filter(|p| !p.is_empty()).map(nori_model::ItemKey::from_text).collect()
+}
 
-/// Whether stored pins hold one from before pins named their profile ([`pins_of_every_profile`]).
-pub(crate) fn bare_pins(raw: &HashMap<String, PrefValue>) -> bool {
-    matches!(raw.get("pinnedPlaylists"), Some(PrefValue::Text { v }) if v.split('\n').any(|p| !p.is_empty() && !p.contains(nori_model::ItemKey::SOURCE_MARK)))
+/// The app's Home rows in stored settings, as they were before each profile kept its own Home: those
+/// stored, or every row for settings stored before Home's rows were, as that install has always shown them.
+fn stored_home_rows(raw: &HashMap<String, PrefValue>) -> Vec<HomeRow> {
+    match raw.get("homeRows") {
+        Some(PrefValue::Text { v }) => v.split(',').filter_map(|name| HomeRow::named(name.trim())).collect(),
+        _ if raw.is_empty() => HomeRow::FRESH.to_vec(),
+        _ => HomeRow::every().to_vec(),
+    }
 }
 
 /// `pins` with each pinned before pins named their profile (by its id alone, so it pinned the playlist of
@@ -1644,6 +2064,8 @@ fn server_from(v: &Value) -> Option<SavedServer> {
         own_picture,
         scrobble_off: opt_bool(o, "scrobbleOff"),
         scrobblers: o.get("scrobblers").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(scrobbler_from).collect()),
+        library_sections: o.get("librarySections").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).filter_map(LibrarySection::named).collect()),
+        home_sections: o.get("homeSections").and_then(Value::as_array).map(|a| home_sections_from(a)),
         folders: o.get("folders").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(String::from).collect()),
         members: o.get("members").and_then(Value::as_array).filter(|_| kind == Some("group")).map_or_else(Vec::new, |a| a.iter().map(text).collect()),
         hides_sources: kind == Some("group") && opt_bool(o, "hidesSources"),
@@ -1721,6 +2143,11 @@ fn server_json(s: &SavedServer) -> Value {
     if !s.folders.is_empty() {
         v["folders"] = s.folders.clone().into();
     }
+    if let Some(list) = &s.library_sections {
+        v["librarySections"] = list.iter().map(|x| x.name()).collect::<Vec<_>>().into();
+    }
+    // Always stored, null for the usual Home: a profile without it was saved before profiles kept one.
+    v["homeSections"] = s.home_sections.as_ref().map_or(Value::Null, |list| list.iter().map(home_section_json).collect());
     if s.is_group() {
         v["members"] = s.members.clone().into();
     }
@@ -1828,15 +2255,11 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     migrate_picks(raw, &mut p);
     migrate_pure_black(raw, &mut p);
     grouped(&mut p, &merged_profiles(raw));
-    p.pinned_playlists = pins_of_every_profile(std::mem::take(&mut p.pinned_playlists), &p.servers);
     // Before each profile had its own: one switch telling every profile's server.
     if let Some(PrefValue::Flag { v: false }) = raw.get(SCROBBLE_KEY) {
         p.servers.iter_mut().for_each(|s| s.scrobble_off = true);
     }
-    // Settings stored before Home's rows were: the rows as that install has always shown them.
-    if !raw.is_empty() && !raw.contains_key("homeRows") {
-        p.home_rows = HomeRow::every().to_vec();
-    }
+    home_sectioned(&mut p, raw);
     // Old builds saved the automatic screen defaults without recording a listener's choice.
     if !raw.contains_key("dimIdle") {
         if let Some(PrefValue::Number { v }) = raw.get("dimWhenIdle") {
@@ -2011,22 +2434,8 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
             n.lyrics_on = on;
             Some(())
         }
-        // A home row shown moved by places, as far as the ends: `NEWEST:-1`.
-        "homeMove" => value.split_once(':').and_then(|(row, by)| {
-            let at = p.home_rows.iter().position(|r| Some(*r) == HomeRow::named(row.trim()))?;
-            let to = (at as i64 + by.trim().parse::<i64>().ok()?).clamp(0, p.home_rows.len() as i64 - 1);
-            n.home_rows = home_rows_moved(p.home_rows.clone(), at as u32, to as u32);
-            Some(())
-        }),
-        // `homeRow:NEWEST`: one home row shown (at the end) or not.
-        _ if name.starts_with("homeRow:") => HomeRow::named(&name["homeRow:".len()..]).map(|r| n.home_rows = home_rows_toggled(p.home_rows.clone(), r, on(value))),
         // A song column shown moved by places, as far as the ends: `TITLE:-1`.
-        "columnMove" => value.split_once(':').and_then(|(column, by)| {
-            let at = p.song_columns.iter().position(|c| Some(*c) == SongColumn::named(column.trim()))?;
-            let to = (at as i64 + by.trim().parse::<i64>().ok()?).clamp(0, p.song_columns.len() as i64 - 1);
-            n.song_columns = song_columns_moved(p.song_columns.clone(), at as u32, to as u32);
-            Some(())
-        }),
+        "columnMove" => moved_by(&p.song_columns, value).map(|columns| n.song_columns = columns),
         // `column:TITLE`: one song column shown (at the end) or not. Title stays.
         _ if name.starts_with("column:") => SongColumn::named(&name["column:".len()..]).map(|c| n.song_columns = song_columns_toggled(p.song_columns.clone(), c, on(value))),
         // Test bridge: back to the defaults.
@@ -2034,6 +2443,14 @@ fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &s
             n.song_columns = SongColumn::FRESH.to_vec();
             Some(())
         }
+        // A player control shown moved by places, as far as the ends: `QUEUE:-1`.
+        "playerControlMove" => moved_by(&p.player_controls, value).map(|controls| n.player_controls = controls),
+        // `playerControl:QUEUE`: one player control shown (at the end) or not.
+        _ if name.starts_with("playerControl:") => PlayerControl::named(&name["playerControl:".len()..]).map(|c| n.player_controls = player_controls_toggled(p.player_controls.clone(), c, on(value))),
+        // A section of the open profile's Library moved to where another stands: `RADIO:ALBUMS`.
+        "librarySectionPlace" => library_edited(n, |list| library_placed(list, value)),
+        // `librarySection:RADIO`: one section of the open profile's Library shown (at the end) or not.
+        _ if name.starts_with("librarySection:") => LibrarySection::named(&name["librarySection:".len()..]).and_then(|s| library_edited(n, |list| Some(toggled(list, s, on(value))))),
         // One service moved to a rank (drag and drop): `NETEASE:3`.
         "lyricsPlace" => service(value).and_then(|(s, to)| to.parse().ok().map(|to| n.lyrics_order = lyrics_sources::placed(p, s, to))),
         // One service moved by places: `NETEASE:-1`.
@@ -3183,35 +3600,16 @@ mod tests {
         assert!(load(&raw(&[("servers", t(r#"[{"id":"a"},{"name":"x"}]"#))])).servers.is_empty());
         assert!(load(&raw(&[("servers", t("nope"))])).servers.is_empty());
 
-        // Load home rows pins list prefs.
-        let p = load(&raw(&[("homeRows", t("RANDOM,NOPE,PINNED")), ("pinnedPlaylists", t("a\u{1f}p1\n\nb\u{1f}p2")), ("listPrefs", t(r#"{"x":"1","y":2}"#))]));
-        assert_eq!(p.home_rows, [HomeRow::Random, HomeRow::Pinned]);
-        let pin = |id: &str, source: &str| nori_model::ItemKey { source: Some(source.into()), id: id.into() };
-        assert_eq!(p.pinned_playlists, [pin("a", "p1"), pin("b", "p2")]);
+        // Load list prefs.
+        let p = load(&raw(&[("listPrefs", t(r#"{"x":"1","y":2}"#))]));
         assert_eq!(p.list_prefs.get("y").map(String::as_str), Some("2"));
-        assert!(load(&raw(&[("homeRows", t(""))])).home_rows.is_empty(), "every row hidden");
         // Pinned by id alone, before pins named their profile: the playlist of that id in every profile, as
-        // they were.
-        let servers = t(r#"[{"id":"p1"},{"id":"p2"}]"#);
-        let old = raw(&[("servers", servers.clone()), ("pinnedPlaylists", t("a\nb\u{1f}p2\nb"))]);
-        assert!(bare_pins(&old));
-        assert_eq!(load(&old).pinned_playlists, [pin("a", "p1"), pin("a", "p2"), pin("b", "p2"), pin("b", "p1")]);
-        assert!(!bare_pins(&raw(&[("servers", servers), ("pinnedPlaylists", t("b\u{1f}p2"))])));
-        assert_eq!(load(&raw(&[("crossfadeSec", PrefValue::Number { v: 0 })])).home_rows, HomeRow::every(), "an older install's rows stay");
-        assert_eq!(load(&raw(&[])).home_rows, HomeRow::FRESH, "a new install's");
-
-        // Home rows edit.
-        use HomeRow::{Frequent as C, Newest as B, Recent as A};
-        let rows = vec![A, B, C];
-        assert_eq!(home_rows_toggled(rows.clone(), B, false), [A, C]);
-        assert_eq!(home_rows_toggled(vec![A, C], B, true), [A, C, B]);
-        assert_eq!(home_rows_toggled(rows.clone(), A, true), [B, C, A], "never twice");
-        let shown = [HomeRow::Pinned, HomeRow::Playlists, HomeRow::Recent, HomeRow::Frequent, HomeRow::TopSongs, HomeRow::Random];
-        assert_eq!(home_rows_hidden(shown.to_vec()), [HomeRow::Newest, HomeRow::Starred]);
-        assert!(!home_rows_hidden(vec![]).contains(&HomeRow::Pinned), "never offered");
-        assert_eq!(home_rows_moved(rows.clone(), 0, 2), [B, C, A]);
-        assert_eq!(home_rows_moved(rows.clone(), 2, 0), [C, A, B]);
-        assert_eq!(home_rows_moved(rows.clone(), 1, 3), rows, "out of range: unchanged");
+        // they were, where the pinned row stood.
+        let pin = |id: &str, source: &str| nori_model::ItemKey { source: Some(source.into()), id: id.into() };
+        let old = raw(&[("servers", t(r#"[{"id":"p1"},{"id":"p2"}]"#)), ("pinnedPlaylists", t("a\nb\u{1f}p2\nb"))]);
+        let pinned = |p: &StoredPrefs, id: &str| home_of(p, id).into_iter().filter_map(|s| match s.kind { HomeKind::Playlist { key } => Some(key), _ => None }).collect::<Vec<_>>();
+        let p = load(&old);
+        assert_eq!((pinned(&p, "p1"), pinned(&p, "p2")), (vec![pin("a", "p1"), pin("b", "p1")], vec![pin("a", "p2"), pin("b", "p2")]));
         assert!(load(&raw(&[("listPrefs", t("{"))])).list_prefs.is_empty());
     }
 
@@ -3256,6 +3654,157 @@ mod tests {
         assert_eq!(changed("column:TITLE", "false"), Some(vec![Genre, Title, Artist, Album]), "Title stays");
         assert_eq!(changed("columnReset", ""), Some(SongColumn::FRESH.to_vec()));
         assert_eq!(changed("columnMove", "NOPE:1"), None);
+    }
+
+    #[test]
+    fn player_controls() {
+        use PlayerControl::{Favorite, Lyrics, More, Queue};
+        assert_eq!(load(&raw(&[("playerControls", t("QUEUE,NOPE,MORE"))])).player_controls, [Queue, More], "unknown names are dropped");
+        assert!(load(&raw(&[("playerControls", t(""))])).player_controls.is_empty(), "every one hidden");
+        let rows = vec![Favorite, Lyrics, Queue];
+        let cases = [
+            (player_controls_moved(rows.clone(), 0, 2), vec![Lyrics, Queue, Favorite]),
+            (player_controls_moved(rows.clone(), 1, 3), rows.clone()),
+            (player_controls_toggled(rows.clone(), Lyrics, false), vec![Favorite, Queue]),
+            (player_controls_toggled(rows.clone(), More, true), vec![Favorite, Lyrics, Queue, More]),
+            (player_controls_toggled(rows.clone(), Favorite, true), vec![Lyrics, Queue, Favorite]),
+            (player_controls_hidden(rows.clone()), vec![PlayerControl::Noise, More, PlayerControl::Output]),
+        ];
+        for (got, want) in cases {
+            assert_eq!(got, want);
+        }
+        let p = StoredPrefs { player_controls: rows.clone(), ..StoredPrefs::default() };
+        let changed = |name: &str, value: &str| set_by_name(&p, name, value).map(|c| c.prefs.player_controls);
+        assert_eq!(changed("playerControlMove", "QUEUE:-1"), Some(vec![Favorite, Queue, Lyrics]));
+        assert_eq!(changed("playerControlMove", "FAVORITE:9"), Some(vec![Lyrics, Queue, Favorite]), "as far as the end");
+        assert_eq!(changed("playerControlMove", "MORE:1"), None, "only a control shown moves");
+        assert_eq!(changed("playerControl:MORE", "true"), Some(vec![Favorite, Lyrics, Queue, More]));
+        assert_eq!(changed("playerControl:LYRICS", "false"), Some(vec![Favorite, Queue]));
+        assert_eq!(changed("playerControl:NOPE", "true"), None);
+    }
+
+    #[test]
+    fn each_profile_keeps_its_own_library_sections() {
+        use LibrarySection::{Albums, Decades, Favourites, Genres, Playlists, Radio, Songs};
+        let stored = r#"[{"id":"a","librarySections":["RADIO","NOPE","ALBUMS","SONGS"]},{"id":"b"},{"id":"c","librarySections":[]}]"#;
+        let mut p = load(&raw(&[("servers", t(stored))]));
+        let lists: Vec<_> = p.servers.iter().map(|s| s.library_sections.clone()).collect();
+        assert_eq!(lists, [Some(vec![Radio, Albums, Songs]), None, Some(Vec::new())], "an unknown name is skipped");
+        p.active_server_id = "a".into();
+        let changed = |p: &StoredPrefs, name: &str, value: &str| set_by_name(p, name, value).map(|c| c.prefs.servers.into_iter().map(|s| s.library_sections).collect::<Vec<_>>());
+        for (name, value, want) in [
+            ("librarySectionPlace", "SONGS:RADIO", vec![Songs, Radio, Albums]),
+            ("librarySectionPlace", "RADIO:SONGS", vec![Albums, Songs, Radio]),
+            ("librarySection:RADIO", "false", vec![Albums, Songs]),
+            ("librarySection:GENRES", "true", vec![Radio, Albums, Songs, Genres]),
+        ] {
+            assert_eq!(changed(&p, name, value), Some(vec![Some(want), None, Some(Vec::new())]), "{name} {value}: the open profile's alone");
+        }
+        assert_eq!(changed(&p, "librarySectionPlace", "GENRES:RADIO"), None, "only a section listed moves");
+        assert_eq!(changed(&p, "librarySection:NOPE", "true"), None);
+        p.active_server_id = "b".into();
+        let b = changed(&p, "librarySection:ARTISTS", "false").map(|v| v[1].clone());
+        assert_eq!(b, Some(Some(vec![Albums, Favourites, Songs, Playlists, Genres, Decades, Radio])), "from the usual list");
+        p.active_server_id = String::new();
+        assert_eq!(changed(&p, "librarySection:ARTISTS", "false"), None, "no profile open");
+    }
+
+    fn home_of(p: &StoredPrefs, id: &str) -> Vec<HomeSection> {
+        p.servers.iter().find(|s| s.id == id).unwrap().home_sections.clone().unwrap()
+    }
+
+    fn playlist(profile: &str, id: &str) -> HomeKind {
+        HomeKind::Playlist { key: nori_model::ItemKey { source: Some(profile.into()), id: id.into() } }
+    }
+
+    /// Home's rows were the app's, and the pinned playlists with them: each profile starts from them.
+    #[test]
+    fn a_profile_starts_from_the_home_the_app_had() {
+        use HomeKind::{ForYou, Newest, Playlists, Recent, TopSongs};
+        use HomeLayout::{Grid, Rows, Shelf};
+        let servers = t(r#"[{"id":"a"},{"id":"b"}]"#);
+        let sections = |p: &StoredPrefs, id: &str| home_of(p, id).into_iter().map(|s| (s.kind, s.layout, s.size)).collect::<Vec<_>>();
+        let twenty = HomeSize::Twenty;
+
+        let rows = raw(&[("servers", servers.clone()), ("homeRows", t("NEWEST,PINNED,RECENT,PLAYLISTS,TOP_SONGS")), ("pinnedPlaylists", t("p1\u{1f}a\np2\u{1f}b\np3\u{1f}a"))]);
+        let p = load(&rows);
+        assert_eq!(
+            sections(&p, "a"),
+            [(ForYou, Shelf, twenty), (Newest, Shelf, twenty), (playlist("a", "p1"), Shelf, twenty), (playlist("a", "p3"), Shelf, twenty), (Recent, Grid, twenty), (Playlists, Shelf, twenty), (TopSongs, Rows, twenty)],
+            "the pinned row's place, the profile's own pins in their order, the rest as they were",
+        );
+        assert_eq!(sections(&p, "b")[1..], [(Newest, Shelf, twenty), (playlist("b", "p2"), Shelf, twenty), (Recent, Grid, twenty), (Playlists, Shelf, twenty), (TopSongs, Rows, twenty)]);
+
+        let dense = load(&raw(&[("servers", servers.clone()), ("homeRows", t("RECENT,TOP_SONGS,RANDOM"))]));
+        assert_eq!(sections(&dense, "a").iter().map(|s| s.1).collect::<Vec<_>>(), [Shelf, Grid, Shelf, Shelf], "two dense shelves never stand together");
+
+        let unplaced = load(&raw(&[("servers", servers.clone()), ("homeRows", t("RECENT")), ("pinnedPlaylists", t("p1\u{1f}a"))]));
+        assert_eq!(home_of(&unplaced, "a").iter().map(|s| s.kind.clone()).collect::<Vec<_>>(), [ForYou, Recent, playlist("a", "p1")], "a pin with no row to stand in goes last");
+        assert_eq!(home_of(&unplaced, "b").len(), 2, "and only in the profile it names");
+
+        let old = load(&raw(&[("servers", servers.clone()), ("crossfadeSec", PrefValue::Number { v: 0 })]));
+        assert_eq!(home_of(&old, "a").len(), 1 + HomeRow::every().len() - 1, "stored before Home's rows were: every row it had, For you first");
+
+        let many: Vec<String> = (0..20).map(|i| format!("p{i}\u{1f}a")).collect();
+        let crowded = load(&raw(&[("servers", servers), ("homeRows", t("RANDOM,PINNED,NEWEST")), ("pinnedPlaylists", t(&many.join("\n")))]));
+        let kinds = home_of(&crowded, "a").into_iter().map(|s| s.kind).collect::<Vec<_>>();
+        assert_eq!((kinds.len(), kinds[1].clone(), kinds[14].clone(), kinds[15].clone()), (HOME_SECTIONS_MAX, HomeKind::Random, playlist("a", "p12"), HomeKind::Newest), "the rows keep their places, the pins fill the rest");
+    }
+
+    /// A Home stored is read as it is, whatever the app's old rows say, and only once.
+    #[test]
+    fn a_home_stored_is_not_started_again() {
+        let stored = r#"[{"id":"a","homeSections":[{"kind":"genre","genre":"Jazz","layout":"GRID","size":40},{"kind":"decade","start":1990},{"kind":"nope"},{"kind":"genre","genre":""},{"kind":"newest","layout":"ROWS","size":7},{"kind":"playlist","playlist":"p9\u001fb","layout":"ROWS"}]},{"id":"b","homeSections":null},{"id":"c"}]"#;
+        let old = raw(&[("servers", t(stored)), ("homeRows", t("RECENT")), ("pinnedPlaylists", t("p1\u{1f}c"))]);
+        assert!(home_unsectioned(&old));
+        let p = load(&old);
+        let genre = HomeSection { kind: HomeKind::Genre { name: "Jazz".into() }, layout: HomeLayout::Grid, size: HomeSize::Forty };
+        let decade = HomeSection::new(HomeKind::Decade { start: 1990 });
+        let newest = HomeSection::new(HomeKind::Newest);
+        let rows = HomeSection { layout: HomeLayout::Rows, ..HomeSection::new(playlist("b", "p9")) };
+        assert_eq!(home_of(&p, "a"), [genre, decade, newest, rows], "an unknown kind is skipped; Rows only where there are songs; a size is one of three");
+        assert_eq!(p.servers[1].home_sections, None, "a profile that never changed its Home has the usual one");
+        assert_eq!(home_of(&p, "c").iter().map(|s| s.kind.clone()).collect::<Vec<_>>(), [HomeKind::ForYou, HomeKind::Recent, playlist("c", "p1")], "the one saved before profiles kept a Home");
+        let saved = save(&p);
+        assert!(!home_unsectioned(&saved));
+        assert_eq!(load(&saved).servers, p.servers, "kept as it is from then on, whatever the app's old rows say");
+        assert!(!saved.contains_key("homeRows") && !saved.contains_key("pinnedPlaylists"), "the app's rows and pins are no longer stored");
+
+        let many = format!(r#"[{{"id":"a","homeSections":[{}]}}]"#, vec![r#"{"kind":"genre","genre":"Rock"}"#; 20].join(","));
+        assert_eq!(home_of(&load(&raw(&[("servers", t(&many))])), "a").len(), HOME_SECTIONS_MAX, "at most sixteen");
+    }
+
+    #[test]
+    fn a_home_is_edited_section_by_section() {
+        use HomeKind::{Decade, ForYou, Genre, Newest, Random, Recent, TopSongs};
+        use HomeLayout::{Grid, Rows};
+        let section = |kind| HomeSection::new(kind);
+        let home = vec![section(ForYou), section(Newest), section(Recent), section(TopSongs)];
+        let kinds = |h: Option<Vec<HomeSection>>| h.map(|h| h.into_iter().map(|s| s.kind).collect::<Vec<_>>());
+        let edit = |e| kinds(home_edited(home.clone(), e));
+        assert_eq!(edit(HomeEdit::Place { kind: TopSongs, over: ForYou }), Some(vec![TopSongs, ForYou, Newest, Recent]), "moved up past the rest");
+        assert_eq!(edit(HomeEdit::Place { kind: ForYou, over: Recent }), Some(vec![Newest, Recent, ForYou, TopSongs]), "and down");
+        assert_eq!(edit(HomeEdit::Place { kind: Random, over: Recent }), None, "only a section shown moves");
+        assert_eq!(edit(HomeEdit::Remove { kind: Newest }), Some(vec![ForYou, Recent, TopSongs]));
+        assert_eq!(edit(HomeEdit::Remove { kind: Random }), None);
+        assert_eq!(edit(HomeEdit::Add { kind: Random }), Some(vec![ForYou, Newest, Recent, TopSongs, Random]), "at the end");
+        assert_eq!(edit(HomeEdit::Add { kind: Genre { name: "Jazz".into() } }).map(|h| h.len()), Some(5));
+        assert_eq!(edit(HomeEdit::Add { kind: Newest }), None, "shown already");
+        let layout = |kind, layout| home_edited(home.clone(), HomeEdit::Layout { kind, layout }).map(|h| h.into_iter().map(|s| s.layout).collect::<Vec<_>>());
+        assert_eq!(layout(Newest, Grid).map(|l| l[1]), Some(Grid));
+        assert_eq!(layout(Newest, Rows), None, "rows only for songs");
+        assert_eq!(layout(Random, Grid), None);
+        assert_eq!(home_edited(home.clone(), HomeEdit::Size { kind: Recent, size: HomeSize::Forty }).map(|h| h[2].size), Some(HomeSize::Forty));
+        let full: Vec<HomeSection> = (0..HOME_SECTIONS_MAX as u32).map(|start| section(Decade { start })).collect();
+        assert_eq!(home_edited(full.clone(), HomeEdit::Add { kind: Random }), None, "no more than sixteen");
+        assert!(home_edited(full, HomeEdit::Remove { kind: Decade { start: 0 } }).is_some_and(|h| h.len() == HOME_SECTIONS_MAX - 1));
+        assert_eq!(home_sections_hidden(home.clone()), [Random, HomeKind::Playlists, HomeKind::Starred, HomeKind::Frequent], "what is left of a new Home");
+
+        let (a, b) = (SavedServer { id: "a".into(), ..SavedServer::default() }, SavedServer { id: "b".into(), ..SavedServer::default() });
+        let p = StoredPrefs { servers: vec![a, b], ..StoredPrefs::default() };
+        let after = home_changed(&p, "b", HomeEdit::Remove { kind: Recent }).unwrap();
+        assert_eq!((after.servers[0].home_sections.clone(), kinds(after.servers[1].home_sections.clone()).map(|k| k.len())), (None, Some(home_sections_fresh().len() - 1)), "the profile's own, from the usual Home");
+        assert!(home_changed(&p, "c", HomeEdit::Remove { kind: Recent }).is_none(), "a profile saved");
     }
 
     #[test]
@@ -3386,15 +3935,6 @@ mod tests {
         assert_eq!((back.lyrics_on, back.lyrics_order, back.paxsenix_key), (keyed.lyrics_on.clone(), keyed.lyrics_order.clone(), "k".to_string()));
         assert_eq!(load(&HashMap::new()).lyrics_on, crate::lyrics_sources::default_on(), "nothing stored: the default services");
         assert_eq!(load(&HashMap::new()).lyrics_order, crate::lyrics_sources::default_order());
-
-        // Home rows by name.
-        let p = StoredPrefs { home_rows: vec![HomeRow::Recent, HomeRow::Newest, HomeRow::TopSongs], ..StoredPrefs::default() };
-        assert_eq!(set_by_name(&p, "homeRow:NEWEST", "false").unwrap().prefs.home_rows, [HomeRow::Recent, HomeRow::TopSongs]);
-        assert_eq!(set_by_name(&p, "homeRow:RANDOM", "true").unwrap().prefs.home_rows, [HomeRow::Recent, HomeRow::Newest, HomeRow::TopSongs, HomeRow::Random]);
-        assert_eq!(set_by_name(&p, "homeMove", "TOP_SONGS:-2").unwrap().prefs.home_rows, [HomeRow::TopSongs, HomeRow::Recent, HomeRow::Newest]);
-        assert_eq!(set_by_name(&p, "homeMove", "RECENT:5").unwrap().prefs.home_rows, [HomeRow::Newest, HomeRow::TopSongs, HomeRow::Recent], "as far as the end");
-        assert!(set_by_name(&p, "homeMove", "RANDOM:-1").is_none(), "only a row shown moves");
-        assert!(set_by_name(&p, "homeRow:NOPE", "true").is_none());
 
         // Effects by name.
         let p = StoredPrefs::default();
@@ -3964,7 +4504,9 @@ mod tests {
         let accounts = |at: usize| p.servers[at].scrobblers.iter().map(|a| a.id.as_str()).collect::<Vec<_>>();
         assert_eq!((accounts(1), accounts(2), accounts(3)), (vec!["s1"], vec!["s1"], vec![]), "the source scrobbles where the merged profile did");
         let pin = |source: &str| nori_model::ItemKey { source: Some(source.into()), id: "p1".into() };
-        assert_eq!(p.pinned_playlists, [pin("a1-group"), pin("a1"), pin("b2"), pin("c3")]);
+        for profile in ["a1-group", "a1", "b2", "c3"] {
+            assert!(home_of(&p, profile).iter().any(|s| s.kind == HomeKind::Playlist { key: pin(profile) }), "{profile}: the playlist pinned in each profile");
+        }
         assert_eq!(load(&save(&p)), p, "kept as a group from then on");
         assert!(!merged(&save(&p)));
         let elsewhere = load(&raw(&[("servers", t(&stored)), ("activeServerId", t("c3"))]));

@@ -383,10 +383,11 @@ kept whole, with its source, and is never indexed. They come first in the Playli
   source when it makes playlists, else as nori's own. A new playlist with no songs yet goes to the group's
   first member that makes playlists.
 
-A playlist pinned on the device is kept by the profile that keeps it and its id there
-(`browse::playlist_pin`, `Core::pin_playlist`): a source's under that source, the profile's own and nori's
-own under the profile open. A pin stored before pins named their profile pinned that id in every
-profile, and reads as that id pinned in each saved profile.
+A playlist pinned on the device is a section of the Home of the profile that keeps it
+(`HomeKind::Playlist`, `browse::playlist_pin_set`, `Core::pin_playlist`), under that profile and the
+playlist's id there: a source's under that source, the profile's own and nori's own under the profile open.
+Home reads such a section as a playlist read (`Client::shelf_refreshed`), and a refresh drops the kept
+playlist pages (`home_refresh_drops`) so it reaches the server.
 
 The picker and playlist actions use `menus::playlist_editable`. The Subsonic provider reads
 `readonly` from both `getPlaylists` and `getPlaylist`. The core keeps read-only playlists available

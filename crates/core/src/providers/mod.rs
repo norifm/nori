@@ -831,7 +831,7 @@ fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer)
 /// `form` saved over profile `saved`. What the profile keeps besides its form stays as saved, as other
 /// pages may have changed it while the form was open: its id (and so its library and downloads), music
 /// folders, bitrate cap, icon and the picture the user picked, account (its user, when the form does not
-/// ask it, and picture), and scrobbling.
+/// ask it, and picture), scrobbling, and its Library and Home sections.
 fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> SavedServer {
     SavedServer {
         id: saved.id.clone(),
@@ -843,6 +843,8 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
         picture: saved.picture.clone(),
         scrobble_off: saved.scrobble_off,
         scrobblers: saved.scrobblers.clone(),
+        library_sections: saved.library_sections.clone(),
+        home_sections: saved.home_sections.clone(),
         ..form
     }
 }
@@ -1445,6 +1447,7 @@ mod tests {
             picture: Some("https://pictures.example.com/ann".into()),
             scrobble_off: true,
             scrobblers,
+            library_sections: Some(vec![crate::browse::LibrarySection::Radio]),
             ..saved("a1", ServerKind::Subsonic, "https://music.example.com", "ann")
         };
         let list = ServerList { servers: vec![now.clone()], active_server_id: "a1".into() };

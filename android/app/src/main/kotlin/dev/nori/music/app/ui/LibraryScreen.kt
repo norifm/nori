@@ -70,6 +70,8 @@ import dev.nori.music.app.vm.GenresViewModel
 import dev.nori.music.app.vm.Load
 import dev.nori.music.app.vm.PlaylistsViewModel
 import dev.nori.music.app.vm.RadioViewModel
+import dev.nori.music.app.vm.SettingsViewModel
+import dev.nori.music.settings.server
 import dev.nori.music.app.vm.StarredViewModel
 
 /** The gap between the library's stacked parts: the strip of sections, the bar of a list, the list. */
@@ -330,7 +332,9 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
 @Composable
 fun LibraryScreen(actions: ActionsViewModel) {
     val rules = LocalRules.current
-    val sections = remember(rules.sections) { dev.nori.music.ffi.library.librarySectionsShown(rules.sections) }
+    val prefs by viewModel<SettingsViewModel>().effective.collectAsStateWithLifecycle()
+    val chosen = prefs.server?.librarySections
+    val sections = remember(rules.sections, chosen) { dev.nori.music.ffi.settings.librarySectionsShown(rules.sections, chosen) }
     val chips = remember(sections) { sections.filter { it.onLibraryPage() } }
     val nav = LocalNav.current
     var picked by rememberSaveable { mutableStateOf(nav.libraryAsked?.name) }

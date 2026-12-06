@@ -691,7 +691,7 @@ fn a_feed_shelf_shows_songs_and_playlists_too() {
     let songs = vec![song("s1", "Quick One", 200), song("s2", "Quick Two", 180)];
     let list = nori_core::Playlist { id: "p1".into(), name: "Mixed Bag".into(), ..Default::default() };
     let cards = vec![Item::Song(songs.clone(), 0), Item::Song(songs.clone(), 1), Item::Playlist(list)];
-    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![Some(Shelf { row: None, title: "Quick picks".into(), items: cards })]))));
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![Some(Shelf { section: None, title: "Quick picks".into(), items: cards })]))));
     let s = draw(&mut a, 160, 40);
     assert!(s.contains("Quick Two") && s.contains("Mixed Bag"), "{s}");
     key(&mut a, KeyCode::Down);
@@ -711,8 +711,8 @@ fn home_shelves() {
     a.go(View::Home);
     let shelf = |n: usize, p: &str| (0..n).map(|i| Item::Album(album(&format!("{p}-{i}"), &format!("{p} {i}")))).collect::<Vec<_>>();
     let id = |a: &App| match a.home.item() { Some(Item::Album(al)) => al.id.clone(), _ => String::new() };
-    let newest = Some(Shelf { row: Some(nori_core::settings::HomeRow::Newest), title: "Recently added".into(), items: shelf(12, "New") });
-    let frequent = Some(Shelf { row: Some(nori_core::settings::HomeRow::Frequent), title: "Most played".into(), items: shelf(3, "Top") });
+    let newest = Some(Shelf { section: Some(nori_core::settings::HomeSection::new(nori_core::settings::HomeKind::Newest)), title: "Recently added".into(), items: shelf(12, "New") });
+    let frequent = Some(Shelf { section: Some(nori_core::settings::HomeSection::new(nori_core::settings::HomeKind::Frequent)), title: "Most played".into(), items: shelf(3, "Top") });
     a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![newest, None, frequent]))));
     let s = draw(&mut a, 160, 40);
     assert!(s.contains("Recently added") && s.contains("Most played") && s.contains("New 0") && s.contains("Top 2"), "{s}");
@@ -1523,6 +1523,8 @@ fn a_row_shows_the_seal_its_source_lists() {
 #[test]
 fn a_playlists_seal_pins_it() {
     let mut a = app();
+    a.prefs.servers = ["s", "b"].map(|id| nori_core::settings::SavedServer { id: id.into(), ..Default::default() }).to_vec();
+    a.prefs.active_server_id = "s".into();
     a.open_playlist(&nori_core::Playlist { id: "pl-1".into(), ..Default::default() });
     let pl = nori_core::PlaylistDetail::new(nori_core::Playlist { id: "pl-1".into(), ..Default::default() }, vec![song("1", "One", 200)]);
     a.handle(Msg::Data(Req::Playlist("pl-1".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(pl), false))));
@@ -2449,8 +2451,8 @@ fn the_main_screens() {
         };
         let mut out = Vec::new();
         a.go(View::Home);
-        let played = Some(Shelf { row: None, title: "Recently played".into(), items: albums[..6].iter().cloned().map(Item::Album).collect() });
-        let added = Some(Shelf { row: None, title: "Recently added".into(), items: albums[6..].iter().cloned().map(Item::Album).collect() });
+        let played = Some(Shelf { section: None, title: "Recently played".into(), items: albums[..6].iter().cloned().map(Item::Album).collect() });
+        let added = Some(Shelf { section: None, title: "Recently added".into(), items: albums[6..].iter().cloned().map(Item::Album).collect() });
         a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![played, added]))));
         out.push(shot(a, "home"));
         a.go(View::Albums);
@@ -2522,7 +2524,7 @@ fn home_offers_the_queue_left_and_the_mixes() {
     a.handle(Msg::Offer(Some(offer.clone())));
     let tiles = vec![MixTile { id: "favourites".into(), name: MixName::Favourites, covers: vec![], favourites: true }, MixTile { id: "quick".into(), name: MixName::QuickPicks, covers: vec![], favourites: false }];
     a.handle(Msg::Data(Req::Home, Ok(Data::Mixes(tiles))));
-    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![Some(Shelf { row: Some(nori_core::settings::HomeRow::Newest), title: "Recently added".into(), items: vec![Item::Album(album("al-1", "One"))] })]))));
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![Some(Shelf { section: Some(nori_core::settings::HomeSection::new(nori_core::settings::HomeKind::Newest)), title: "Recently added".into(), items: vec![Item::Album(album("al-1", "One"))] })]))));
     let s = draw(&mut a, 120, 30);
     dump("home-offer", &s);
     let lines: Vec<&str> = s.lines().map(str::trim).collect();
@@ -2556,24 +2558,24 @@ fn home_offers_the_queue_left_and_the_mixes() {
     }
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
-    let row = nori_core::settings::HomeRow::Newest;
-    assert_eq!(a.cmds, [Cmd::Load(Req::Row { row, offset: 0 })]);
+    let section = nori_core::settings::HomeSection::new(nori_core::settings::HomeKind::Newest);
+    assert_eq!(a.cmds, [Cmd::Load(Req::Row { section: section.clone(), offset: 0 })]);
     let page: Vec<Item> = (0..60).map(|i| Item::Album(album(&format!("n{i}"), &format!("New {i}")))).collect();
-    a.handle(Msg::Data(Req::Row { row, offset: 0 }, Ok(Data::Row(page, false))));
+    a.handle(Msg::Data(Req::Row { section: section.clone(), offset: 0 }, Ok(Data::Row(page, false))));
     assert!(draw(&mut a, 120, 30).contains("New 0"));
     a.cmds.clear();
     key(&mut a, KeyCode::Char('G'));
-    assert_eq!(a.cmds, [Cmd::Load(Req::Row { row, offset: 60 })]);
+    assert_eq!(a.cmds, [Cmd::Load(Req::Row { section: section.clone(), offset: 60 })]);
     // A page that fails keeps what is listed, and is asked for again as the selection moves on.
-    a.handle(Msg::Data(Req::Row { row, offset: 60 }, Err("offline".into())));
+    a.handle(Msg::Data(Req::Row { section: section.clone(), offset: 60 }, Err("offline".into())));
     assert!(draw(&mut a, 120, 30).contains("New 59"));
     a.cmds.clear();
     key(&mut a, KeyCode::Up);
-    assert_eq!(a.cmds, [Cmd::Load(Req::Row { row, offset: 60 })]);
+    assert_eq!(a.cmds, [Cmd::Load(Req::Row { section: section.clone(), offset: 60 })]);
     a.cmds.clear();
     key(&mut a, KeyCode::Down);
     assert!(a.cmds.is_empty(), "one page on its way: {:?}", a.cmds);
-    a.handle(Msg::Data(Req::Row { row, offset: 60 }, Ok(Data::Row(vec![Item::Album(album("n60", "New 60"))], true))));
+    a.handle(Msg::Data(Req::Row { section: section.clone(), offset: 60 }, Ok(Data::Row(vec![Item::Album(album("n60", "New 60"))], true))));
     assert!(matches!(a.page(), Some(crate::app::Page::Row { items, pages, .. }) if items.len() == 61 && !pages.more()));
 }
 

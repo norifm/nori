@@ -392,8 +392,10 @@ pub fn tab_name(tab: Tab) -> &'static str {
         SettingsPage::Playing => tr("Playback"),
         SettingsPage::Sound => tr("Sound"),
         SettingsPage::Look => tr("Appearance"),
-        SettingsPage::HomeRows => tr("Home rows"),
+        SettingsPage::HomeSections => tr("Home sections"),
         SettingsPage::Columns => tr("Columns"),
+        SettingsPage::PlayerControls => tr("Player controls"),
+        SettingsPage::LibrarySections => tr("Library sections"),
         SettingsPage::Lyrics | SettingsPage::LyricsSources => tr("Lyrics"),
         SettingsPage::Library => tr("Library"),
         SettingsPage::Data => tr("Downloads and storage"),
@@ -423,8 +425,9 @@ fn section_title(id: SectionId) -> &'static str {
         Output => tr("Output"),
         Theme => tr("Theme"),
         Home => tr("Layout"),
-        HomeRows | Columns => tr("Hold a row to move it"),
-        HomeHidden | ColumnsHidden => tr("Not shown"),
+        HomeSections | Columns | PlayerControls | LibrarySections => tr("Hold a row to move it"),
+        HomeHidden | ColumnsHidden | PlayerControlsHidden | LibrarySectionsHidden => tr("Not shown"),
+        Player => tr("Player"),
         Screen => tr("Screen"),
         Motion => tr("Motion"),
         Display => tr("Display"),
@@ -478,6 +481,10 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "maxRate" => (tr("Highest sample rate"), ""),
         "season" => (tr("Season"), ""),
         "language" => (tr("Language"), ""),
+        "startPage" => (tr("Start page"), ""),
+        "density" => (tr("Density"), ""),
+        "gridSize" => (tr("Grid size"), ""),
+        "formatLine" => (tr("Show audio format"), ""),
         "lyricsSweep" => (tr("Fill in words as they're sung"), ""),
         "lyricsTranslation" => (tr("Show translations"), ""),
         "lyricsOnline" => (tr("Find missing lyrics online"), ""),
@@ -508,6 +515,14 @@ fn option_words(name: &str, v: &str) -> String {
         ("language", "ENGLISH") => "English".into(),
         ("language", "SPANISH") => "Español".into(),
         ("language", "POLISH") => "Polski".into(),
+        ("startPage", "HOME") => tr("Home").into(),
+        ("startPage", "LIBRARY") => tr("Library").into(),
+        ("startPage", "LAST_PAGE") => tr("Last page").into(),
+        ("density", "COMFORTABLE") => tr("Comfortable").into(),
+        ("density", "COMPACT") => tr("Compact").into(),
+        ("gridSize", "SMALL") => tr("Small").into(),
+        ("gridSize", "MEDIUM") => tr("Medium").into(),
+        ("gridSize", "LARGE") => tr("Large").into(),
         ("autoFill", "OFF") => tr("Stop").into(),
         ("autoFill", "SONGS") => tr("Add songs").into(),
         ("autoFill", "ALBUMS") => tr("Add albums").into(),
@@ -645,9 +660,10 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             ];
             info(tr("Changes not sent"), parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
         }
-        RowItem::Link { to: SettingsLink::HomeRows } => Row { kind: LINK, name: HOME_ROWS.into(), title: tr("Home rows").into(), enabled: r.enabled, ..Default::default() },
+        RowItem::Link { to: SettingsLink::HomeSections } => Row { kind: LINK, name: HOME_ROWS.into(), title: tr("Home sections").into(), enabled: r.enabled, ..Default::default() },
         RowItem::Link { to: SettingsLink::Columns } => Row { kind: LINK, name: COLUMNS.into(), title: tr("Columns").into(), enabled: r.enabled, ..Default::default() },
-        RowItem::Link { .. } | RowItem::CompressionMeter => return None,
+        // The desktop has no page for the player's controls or the Library's sections yet.
+        RowItem::Link { .. } | RowItem::CompressionMeter | RowItem::PlayerControl { .. } | RowItem::LibrarySection { .. } => return None,
         RowItem::Action { action: a } => {
             let (songs, albums, artists) = f.indexed;
             let bytes = |b: u64| numbers::bytes(b as i64, POINT);
@@ -665,6 +681,8 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::RestoreBackup => Row { kind: ACTION, name: RESTORE.into(), title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, ..Default::default() },
                 SettingsAction::CheckUpdate => Row { kind: ACTION, name: CHECK_UPDATE.into(), title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, ..Default::default() },
                 SettingsAction::ResetColumns => Row { kind: BUTTON, name: COLUMN_RESET.into(), title: tr("Use the default columns").into(), enabled: true, ..Default::default() },
+                // The desktop has no picker for the playlists, genres and decades to add yet.
+                SettingsAction::AddHomeSection => return None,
                 SettingsAction::JoinJam => return None,
             }
         }
@@ -742,11 +760,14 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let (name, _) = f.folders.get(index as usize)?;
             Row { kind: TOGGLE, name: format!("{MUSIC_FOLDERS}={tapped}"), title: name.clone(), on, enabled, ..Default::default() }
         }
-        RowItem::HomeRow { row, on: true } => {
-            let rank = p.home_rows.iter().position(|r| *r == row)? as i32;
-            Row { kind: HOME_ROW, name: row.name().into(), title: words::home_row(row).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
+        RowItem::HomeSection { section } => {
+            let rank = nori_core::settings::home_sections_in(p, &p.active_server_id).iter().position(|s| s.kind == section.kind)? as i32;
+            Row { kind: HOME_ROW, name: HomeRowAt::Shown(rank as usize).name(), title: words::home_section(&section.kind, None), on: true, enabled: r.enabled, rank, ..Default::default() }
         }
-        RowItem::HomeRow { row, on: false } => Row { kind: TOGGLE, name: format!("homeRow:{}", row.name()), title: words::home_row(row).into(), on: false, enabled: r.enabled, ..Default::default() },
+        RowItem::HomeHidden { kind } => {
+            let at = nori_core::settings::home_sections_hidden(nori_core::settings::home_sections_in(p, &p.active_server_id)).iter().position(|k| *k == kind)?;
+            Row { kind: TOGGLE, name: HomeRowAt::Hidden(at).name(), title: words::home_section(&kind, None), on: false, enabled: r.enabled, ..Default::default() }
+        }
         RowItem::SongColumn { column, on: true } => {
             let rank = p.song_columns.iter().position(|c| *c == column)? as i32;
             Row { kind: SONG_COLUMN, name: column.name().into(), title: words::song_column(column).into(), on: true, enabled: r.enabled, rank, ..Default::default() }
@@ -763,6 +784,29 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             Row { kind: RANKED, name: src.id.clone(), title: title.into(), detail: about.into(), on: src.on, enabled: r.enabled, button: button.into(), rank: index as i32, keyed: src.asks_key_on_enable, ..Default::default() }
         }
     })
+}
+
+/// A Home section's row on the Home page: its place in the list of sections shown, or of the kinds not shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeRowAt {
+    Shown(usize),
+    Hidden(usize),
+}
+
+impl HomeRowAt {
+    pub fn of(name: &str) -> Option<HomeRowAt> {
+        if let Some(n) = name.strip_prefix("home-shown:") {
+            return n.parse().ok().map(HomeRowAt::Shown);
+        }
+        name.strip_prefix("home-hidden:")?.parse().ok().map(HomeRowAt::Hidden)
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            HomeRowAt::Shown(n) => format!("home-shown:{n}"),
+            HomeRowAt::Hidden(n) => format!("home-hidden:{n}"),
+        }
+    }
 }
 
 /// A row of a profile's Edit page under its form.
@@ -1027,7 +1071,7 @@ pub fn rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts
 
 /// Home's rows' page, opened from Look.
 pub fn home_rows(model: &nori_core::beat_model::ModelFile, p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
-    self::model(groups(model, p, f, kinds, plugged, SettingsPage::HomeRows, today), p, f, today)
+    self::model(groups(model, p, f, kinds, plugged, SettingsPage::HomeSections, today), p, f, today)
 }
 
 /// The song tables' columns' page, opened from Look.
@@ -2265,19 +2309,21 @@ mod tests {
     /// Look opens Home's rows' page, where those shown are dragged in their order and those not shown
     /// switched on under them.
     #[test]
-    fn home_rows_are_a_page_look_opens() {
-        use nori_core::settings::HomeRow;
+    fn home_sections_are_a_page_look_opens() {
+        use nori_core::settings::{HomeKind, HomeSection, SavedServer};
         let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
         let tab = tabs(&facts.rules.settings).iter().position(|t| *t == Tab::Page(SettingsPage::Look)).unwrap() as i32;
-        let p = StoredPrefs { home_rows: vec![HomeRow::TopSongs, HomeRow::Recent], ..StoredPrefs::default() };
+        let server = SavedServer { id: "s".into(), home_sections: Some([HomeKind::TopSongs, HomeKind::Recent].map(HomeSection::new).to_vec()), ..SavedServer::default() };
+        let p = StoredPrefs { servers: vec![server], active_server_id: "s".into(), ..StoredPrefs::default() };
         let today = Today { month: 10, day: 19, southern: false };
         let look = rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), tab, today);
         assert!(slint::Model::iter(&look).any(|r| r.kind == LINK && Act::of(&r.name) == Some(Act::HomeRows)));
         assert!(!slint::Model::iter(&look).any(|r| r.kind == HOME_ROW), "none on Look itself");
         let rows = home_rows(&Default::default(), &p, &facts, &Kinds::builtin(), &Plugged::default(), today);
         let shown: Vec<_> = slint::Model::iter(&rows).filter(|r| r.kind == HOME_ROW).map(|r| (r.name.to_string(), r.chosen, r.on)).collect();
-        assert_eq!(shown, [("TOP_SONGS".to_string(), 0, true), ("RECENT".to_string(), 1, true)]);
-        assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == "homeRow:RANDOM" && !r.on), "a row not shown");
+        assert_eq!(shown, [("home-shown:0".to_string(), 0, true), ("home-shown:1".to_string(), 1, true)]);
+        let hidden = nori_core::settings::home_sections_hidden(nori_core::settings::home_sections_in(&p, "s")).iter().position(|k| *k == HomeKind::Random).unwrap();
+        assert!(slint::Model::iter(&rows).any(|r| r.kind == TOGGLE && r.name == HomeRowAt::Hidden(hidden).name() && !r.on), "a section not shown");
     }
 
     /// Look opens the song tables' columns' page, where those shown are dragged in their order and those

@@ -836,18 +836,21 @@ pub fn feed_shelf(f: &nori_core::FeedShelf) -> String {
     format!("{}: {}", f.title, parts.join(", "))
 }
 
-/// A Home shelf's title.
-pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
-    use nori_core::settings::HomeRow;
-    match row {
-        HomeRow::Recent => tr("Recently played"),
-        HomeRow::Newest => tr("Recently added"),
-        HomeRow::Frequent => tr("Most played albums"),
-        HomeRow::Starred => tr("Favorite albums"),
-        HomeRow::Random => tr("Random"),
-        HomeRow::Playlists => tr("Playlists"),
-        HomeRow::Pinned => tr("Favorite playlists"),
-        HomeRow::TopSongs => tr("Most played songs"),
+/// A Home section's title; a playlist's is its name where it is known (`name`), else its kind's.
+pub fn home_section(kind: &nori_core::settings::HomeKind, name: Option<&str>) -> String {
+    use nori_core::settings::HomeKind;
+    match kind {
+        HomeKind::ForYou => for_you().to_string(),
+        HomeKind::Recent => tr("Recently played").to_string(),
+        HomeKind::Newest => tr("Recently added").to_string(),
+        HomeKind::Frequent => tr("Most played albums").to_string(),
+        HomeKind::Starred => tr("Favorite albums").to_string(),
+        HomeKind::Random => tr("Random").to_string(),
+        HomeKind::Playlists => tr("Playlists").to_string(),
+        HomeKind::TopSongs => tr("Most played songs").to_string(),
+        HomeKind::Playlist { .. } => name.unwrap_or(tr("Playlist")).to_string(),
+        HomeKind::Genre { name } => name.clone(),
+        HomeKind::Decade { start } => decade(*start),
     }
 }
 

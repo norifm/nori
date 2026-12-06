@@ -188,9 +188,16 @@ class Library(
     fun artists(): Flow<List<Artist>> = cached(Read.ArtistIndex) { (it as Page.Artists).v }
     fun album(id: String, source: String?): Flow<AlbumDetail> = cachedIn(source, Read.AlbumById(id)) { (it as Page.AlbumPage).v }
 
-    /** Page [offset] of a home album shelf, read as the core says (`shelf_albums_read`). */
-    fun shelfAlbums(shelf: dev.nori.music.ffi.library.HomeShelf.Albums, offset: Int = 0): Flow<List<Album>> =
-        cached(dev.nori.music.ffi.shelfAlbumsRead(shelf.sort, shelf.size, shelf.followsStars, offset.toUInt())) { (it as Page.Albums).v }
+    /** Page [offset] of a home album, genre or decade shelf, read as the core says (`shelf_read_at`). */
+    fun shelfAlbums(shelf: dev.nori.music.ffi.library.HomeShelf, offset: Int = 0): Flow<List<Album>> =
+        cached(dev.nori.music.ffi.shelfReadAt(shelf, offset.toUInt())!!) { (it as Page.Albums).v }
+
+    /** What the server answers for [shelf] when it differs from what is kept (the core's `shelf_refreshed`); null for none. */
+    suspend fun shelfRefreshed(shelf: dev.nori.music.ffi.library.HomeShelf): dev.nori.music.ffi.ShelfItems? =
+        withContext(Dispatchers.IO) { lifted { client.shelfRefreshed(shelf) } }
+
+    /** The Home sections the profile shows, in the order kept (the core's `home_sections`). */
+    fun homeSections(): List<dev.nori.music.ffi.settings.HomeSection> = client.homeSections()
     /** Artist [id] of [source] as one artist across the profile's sources (the core's `read_artist`). */
     fun artist(id: String, source: String?): Flow<ArtistDetail> = shown { c, page -> c.readArtist(source, id, page) }.map { (it as Page.ArtistPage).v }
     fun artistInfo(id: String, source: String?): Flow<ArtistInfo> = cachedIn(source, Read.ArtistAbout(id)) { (it as Page.About).v }
@@ -322,11 +329,11 @@ class Library(
         withContext(Dispatchers.IO) { lifted { client.queueOffer(playing, shown) } }
 
     /**
-     * Home's [rows], with "For you" when [mixes], from what this device keeps (the core's `home_kept`): no
-     * request, so the page is whole at once; the shelves' own reads bring the server's after.
+     * Home's [sections], with the mixes when one is "For you", from what this device keeps (the core's
+     * `home_kept`): no request, so the page is whole at once; the shelves' own reads bring the server's after.
      */
-    suspend fun homeKept(rows: List<dev.nori.music.ffi.settings.HomeRow>, mixes: Boolean): dev.nori.music.ffi.HomeKept =
-        withContext(Dispatchers.IO) { lifted { client.homeKept(rows, mixes) } }
+    suspend fun homeKept(sections: List<dev.nori.music.ffi.settings.HomeSection>): dev.nori.music.ffi.HomeKept =
+        withContext(Dispatchers.IO) { lifted { client.homeKept(sections) } }
 
     /** [offer] was taken or turned down: the same queue is not offered again. Main thread: nothing while the profile is not open. */
     fun queueOfferDone(offer: dev.nori.music.ffi.library.QueueOffer) {

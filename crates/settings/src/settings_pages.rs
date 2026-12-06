@@ -2,7 +2,7 @@
 //! live, and how deep each sits under the one above. Every client draws these and words them; which
 //! settings a client offers and when a row applies are decided here once.
 
-use crate::settings::{GainMode, HomeRow, SongColumn, StoredPrefs};
+use crate::settings::{GainMode, HomeKind, HomeSection, LibrarySection, PlayerControl, SongColumn, StoredPrefs};
 use crate::settings_model::{value_of, SettingSpec, SettingsState};
 
 /// Which client the settings are drawn by: each offers what its platform has.
@@ -51,19 +51,23 @@ pub enum SettingsPage {
     Lyrics,
     /// Every lyrics service in rank order, and their keys (reached from Lyrics on a phone).
     LyricsSources,
-    /// Home's rows to show, hide and order (reached from Look). The phone draws its own.
-    HomeRows,
+    /// Home's sections to show, hide and order, and to add (reached from Look). The phone draws its own.
+    HomeSections,
     /// The song tables' columns to show, hide and order (reached from Look).
     Columns,
+    /// The full player's controls to show, hide and order (reached from Look).
+    PlayerControls,
+    /// The open profile's Library sections to show, hide and order (reached from Look).
+    LibrarySections,
     Library,
     Data,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 11] = {
+    pub const ALL: [SettingsPage; 13] = {
         use SettingsPage::*;
-        [Servers, Playing, Sound, Look, HomeRows, Columns, Lyrics, LyricsSources, Library, Data, About]
+        [Servers, Playing, Sound, Look, HomeSections, LibrarySections, Columns, PlayerControls, Lyrics, LyricsSources, Library, Data, About]
     };
 }
 
@@ -82,14 +86,24 @@ pub enum SectionId {
     Output,
     Theme,
     Home,
-    /// Home's rows shown, in order.
-    HomeRows,
-    /// Home's rows not shown.
+    /// Home's sections shown, in order.
+    HomeSections,
+    /// Home's sections not shown.
     HomeHidden,
+    /// The Library's sections shown, in order.
+    LibrarySections,
+    /// The Library's sections not shown.
+    LibrarySectionsHidden,
     /// The song tables' columns shown, in order.
     Columns,
     /// The song tables' columns not shown.
     ColumnsHidden,
+    /// The full player.
+    Player,
+    /// The full player's controls shown, in order.
+    PlayerControls,
+    /// The full player's controls not shown.
+    PlayerControlsHidden,
     Screen,
     Motion,
     Display,
@@ -115,8 +129,10 @@ pub enum SettingsLink {
     Equalizer,
     /// The phone's own sound effects panel.
     SystemEffects,
-    HomeRows,
+    HomeSections,
+    LibrarySections,
     Columns,
+    PlayerControls,
     LyricsSources,
     Downloads,
 }
@@ -138,6 +154,8 @@ pub enum SettingsAction {
     RestoreBackup,
     /// Puts the song tables' columns back to what a new install shows.
     ResetColumns,
+    /// Asks which section to add to Home (`HomeEdit::Add`).
+    AddHomeSection,
 }
 
 /// A line of explanation among the rows.
@@ -170,11 +188,19 @@ pub enum RowItem {
     MusicFolder { index: u32, on: bool, tapped: String },
     /// `SettingsState::lyrics_sources[index]`, switched by `lyricsService:<id>` and moved by `lyricsMove`.
     LyricsSource { index: u32 },
-    /// A Home row and whether Home shows it, switched by `homeRow:<row>` and moved by `homeMove`.
-    HomeRow { row: HomeRow, on: bool },
+    /// A section Home shows, edited by `Settings::home_edit`.
+    HomeSection { section: HomeSection },
+    /// A section Home doesn't show, shown by `HomeEdit::Add`.
+    HomeHidden { kind: HomeKind },
+    /// A section of the open profile's Library and whether the page shows it, switched by
+    /// `librarySection:<name>` and moved by `librarySectionPlace`.
+    LibrarySection { section: LibrarySection, on: bool },
     /// A song table column and whether the tables show it, switched by `column:<name>` and moved by
     /// `columnMove`.
     SongColumn { column: SongColumn, on: bool },
+    /// A full player control and whether the player shows it, switched by `playerControl:<name>` and moved
+    /// by `playerControlMove`.
+    PlayerControl { control: PlayerControl, on: bool },
     /// The compressor's gain reduction, read from the player while the page is on screen.
     CompressionMeter,
     /// Changes made here the server has not taken: queued, and dropped since the profile opened.
@@ -209,6 +235,9 @@ pub struct PageFacts {
     pub car: bool,
     /// The active server's music folders, by id.
     pub folders: Vec<String>,
+    /// The Library sections the open profile offers (`ProfileRules::sections`).
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub library_sections: Vec<LibrarySection>,
     /// Songs in the offline index.
     pub indexed_songs: u32,
     pub syncing: bool,
@@ -228,7 +257,7 @@ pub struct PageFacts {
 
 /// The pages `client` has, in the order the root lists them; those the profile opens.
 pub fn pages(client: SettingsClient, parts: &[SettingsPart]) -> Vec<SettingsPage> {
-    let offered = |p: SettingsPage| !matches!(p, SettingsPage::HomeRows | SettingsPage::Columns) && match client {
+    let offered = |p: SettingsPage| !matches!(p, SettingsPage::HomeSections | SettingsPage::LibrarySections | SettingsPage::Columns | SettingsPage::PlayerControls) && match client {
         SettingsClient::Phone => true,
         SettingsClient::Desktop | SettingsClient::Terminal => p != SettingsPage::LyricsSources,
     };
@@ -241,7 +270,7 @@ fn page_parts(page: SettingsPage) -> &'static [SettingsPart] {
         SettingsPage::Servers => &[Profiles],
         SettingsPage::Playing => &[Playback],
         SettingsPage::Sound => &[Sound],
-        SettingsPage::Look | SettingsPage::HomeRows | SettingsPage::Columns => &[Look],
+        SettingsPage::Look | SettingsPage::HomeSections | SettingsPage::LibrarySections | SettingsPage::Columns | SettingsPage::PlayerControls => &[Look],
         SettingsPage::Lyrics | SettingsPage::LyricsSources => &[Lyrics],
         SettingsPage::Library => &[Library],
         SettingsPage::Data => &[Streaming, Downloads, Storage],
@@ -308,8 +337,10 @@ impl Page<'_> {
             SettingsPage::Playing => self.playing(),
             SettingsPage::Sound => self.sound(),
             SettingsPage::Look => self.look(),
-            SettingsPage::HomeRows => self.home_rows(),
+            SettingsPage::HomeSections => self.home_sections(),
+            SettingsPage::LibrarySections => self.library_sections(),
             SettingsPage::Columns => self.columns_page(),
+            SettingsPage::PlayerControls => self.player_controls(),
             SettingsPage::Lyrics => self.lyrics(),
             SettingsPage::LyricsSources => self.lyrics_sources(),
             SettingsPage::Library => self.library(),
@@ -398,11 +429,16 @@ impl Page<'_> {
             theme.push(self.chips("theme"));
         }
         theme.push(self.setting("language"));
-        let home = vec![row(RowItem::Link { to: SettingsLink::HomeRows }), row(RowItem::Link { to: SettingsLink::Columns })];
-        if !self.phone() {
-            return vec![(SectionId::Theme, theme), (SectionId::Home, home)];
-        }
-        let mut out = vec![(SectionId::Theme, theme)];
+        let home = vec![
+            self.chips("startPage"),
+            self.chips("density"),
+            self.chips("gridSize"),
+            row(RowItem::Link { to: SettingsLink::HomeSections }),
+            row(RowItem::Link { to: SettingsLink::LibrarySections }),
+            row(RowItem::Link { to: SettingsLink::Columns }),
+        ];
+        let player = vec![self.setting("formatLine"), row(RowItem::Link { to: SettingsLink::PlayerControls })];
+        let mut out = vec![(SectionId::Theme, theme), (SectionId::Home, home), (SectionId::Player, player)];
         if self.phone() {
             use crate::settings::DimIdle;
             let mut screen = vec![
@@ -416,7 +452,7 @@ impl Page<'_> {
             if self.f.car {
                 screen.push(self.chips("controlsSide"));
             }
-            out.extend([(SectionId::Home, home), (SectionId::Screen, screen), (SectionId::Motion, vec![self.chips("motion")])]);
+            out.extend([(SectionId::Screen, screen), (SectionId::Motion, vec![self.chips("motion")])]);
         }
         out
     }
@@ -443,15 +479,26 @@ impl Page<'_> {
         out
     }
 
-    /// Home's rows shown, in their order, then those not shown.
-    fn home_rows(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        let rows = |shown: Vec<HomeRow>, on| shown.into_iter().map(|r| row(RowItem::HomeRow { row: r, on })).collect();
-        let mut out = vec![(SectionId::HomeRows, rows(self.p.home_rows.clone(), true))];
-        let hidden = crate::settings::home_rows_hidden(self.p.home_rows.clone());
+    /// The open profile's Home sections shown, in their order, with adding one, then those not shown.
+    fn home_sections(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
+        let sections = self.p.active_server().map(crate::settings::home_sections_of).unwrap_or_else(crate::settings::home_sections_fresh);
+        let mut shown: Vec<SettingsRow> = sections.iter().map(|section| row(RowItem::HomeSection { section: section.clone() })).collect();
+        shown.push(row(RowItem::Action { action: SettingsAction::AddHomeSection }).enabled(sections.len() < crate::settings::HOME_SECTIONS_MAX));
+        let hidden: Vec<SettingsRow> = crate::settings::home_sections_hidden(sections).into_iter().map(|kind| row(RowItem::HomeHidden { kind })).collect();
+        let mut out = vec![(SectionId::HomeSections, shown)];
         if !hidden.is_empty() {
-            out.push((SectionId::HomeHidden, rows(hidden, false)));
+            out.push((SectionId::HomeHidden, hidden));
         }
         out
+    }
+
+    /// The open profile's Library sections shown, in its order, then those not shown.
+    fn library_sections(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
+        let offered = &self.f.library_sections;
+        let chosen = self.p.active_server().and_then(|s| s.library_sections.as_deref());
+        let rows = |list: Vec<LibrarySection>, on| list.into_iter().map(|s| row(RowItem::LibrarySection { section: s, on })).collect();
+        let shown = crate::settings::library_sections_shown(offered.clone(), chosen.map(<[_]>::to_vec));
+        vec![(SectionId::LibrarySections, rows(shown, true)), (SectionId::LibrarySectionsHidden, rows(crate::settings::library_sections_hidden(offered, chosen), false))]
     }
 
     /// The song tables' columns shown, in their order, then those not shown, and going back to the
@@ -464,6 +511,17 @@ impl Page<'_> {
         let hidden = crate::settings::song_columns_hidden(self.p.song_columns.clone());
         if !hidden.is_empty() {
             out.push((SectionId::ColumnsHidden, rows(hidden, false)));
+        }
+        out
+    }
+
+    /// The full player's controls shown, in their order, then those not shown.
+    fn player_controls(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
+        let rows = |shown: Vec<PlayerControl>, on| shown.into_iter().map(|c| row(RowItem::PlayerControl { control: c, on })).collect();
+        let mut out = vec![(SectionId::PlayerControls, rows(self.p.player_controls.clone(), true))];
+        let hidden = crate::settings::player_controls_hidden(self.p.player_controls.clone());
+        if !hidden.is_empty() {
+            out.push((SectionId::PlayerControlsHidden, rows(hidden, false)));
         }
         out
     }
@@ -696,30 +754,39 @@ mod tests {
     }
 
     #[test]
-    fn home_rows_are_a_page_look_links_to() {
-        use HomeRow::{Newest, Pinned, Random, Recent};
-        let p = StoredPrefs { home_rows: vec![Newest, Pinned, Recent], ..StoredPrefs::default() };
+    fn home_sections_are_a_page_look_links_to() {
+        use crate::settings::{HomeKind::{Newest, Random, Recent}, HOME_SECTIONS_MAX};
+        let section = |kind| HomeSection::new(kind);
+        let server = SavedServer { id: "a".into(), home_sections: Some(vec![section(Newest), section(Recent)]), ..SavedServer::default() };
+        let p = StoredPrefs { servers: vec![server], active_server_id: "a".into(), ..StoredPrefs::default() };
         let s = state(&p, Output::default(), &model());
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
-            assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::HomeRows), "{client:?}: not a category of its own");
+            assert!(!pages(client, &ALL_PARTS).contains(&SettingsPage::HomeSections), "{client:?}: not a category of its own");
             let look = page(SettingsPage::Look, client, &p, &s, &facts());
             let links: Vec<_> = look.iter().flat_map(|s| &s.rows).filter_map(|r| match r.item {
                 RowItem::Link { to } => Some(to),
                 _ => None,
             }).collect();
-            assert_eq!(links, [SettingsLink::HomeRows, SettingsLink::Columns], "{client:?}");
-            assert!(!look.iter().flat_map(|s| &s.rows).any(|r| matches!(r.item, RowItem::HomeRow { .. })), "{client:?}: none on Look itself");
+            assert_eq!(links, [SettingsLink::HomeSections, SettingsLink::LibrarySections, SettingsLink::Columns, SettingsLink::PlayerControls], "{client:?}");
+            assert!(!look.iter().flat_map(|s| &s.rows).any(|r| matches!(r.item, RowItem::HomeSection { .. })), "{client:?}: none on Look itself");
         }
-        let rows = page(SettingsPage::HomeRows, SettingsClient::Desktop, &p, &s, &facts());
-        let rows: Vec<_> = rows.iter().flat_map(|s| s.rows.iter()).filter_map(|r| match r.item {
-            RowItem::HomeRow { row, on } => Some((row, on)),
-            _ => None,
+        let sections = page(SettingsPage::HomeSections, SettingsClient::Desktop, &p, &s, &facts());
+        let ids: Vec<_> = sections.iter().map(|s| s.id).collect();
+        assert_eq!(ids, [SectionId::HomeSections, SectionId::HomeHidden]);
+        let shown: Vec<_> = sections[0].rows.iter().map(|r| match &r.item {
+            RowItem::HomeSection { section } => section.kind.clone(),
+            RowItem::Action { action: SettingsAction::AddHomeSection } => HomeKind::ForYou,
+            other => panic!("{other:?}"),
         }).collect();
-        assert_eq!(rows[..4], [(Newest, true), (Pinned, true), (Recent, true), (Random, false)], "shown in order, then the rest");
-        assert!(rows[3..].iter().all(|(r, on)| !on && *r != Pinned));
-        let all = StoredPrefs { home_rows: HomeRow::FRESH.to_vec(), ..p.clone() };
-        let ids: Vec<_> = page(SettingsPage::HomeRows, SettingsClient::Desktop, &all, &s, &facts()).iter().map(|s| s.id).collect();
-        assert_eq!(ids, [SectionId::HomeRows], "nothing left to show");
+        assert_eq!(shown, [Newest, Recent, HomeKind::ForYou], "shown in order, then adding one");
+        let hidden: Vec<_> = sections[1].rows.iter().map(|r| match &r.item { RowItem::HomeHidden { kind } => kind.clone(), other => panic!("{other:?}") }).collect();
+        assert_eq!(hidden[..2], [HomeKind::ForYou, Random], "the rest, in the order a new Home shows them");
+        assert!(sections[0].rows.last().is_some_and(|r| r.enabled), "room to add one");
+
+        let full = SavedServer { id: "a".into(), home_sections: Some((0..HOME_SECTIONS_MAX as u32).map(|start| section(HomeKind::Decade { start })).collect()), ..SavedServer::default() };
+        let all = StoredPrefs { servers: vec![full], active_server_id: "a".into(), ..StoredPrefs::default() };
+        let page = page(SettingsPage::HomeSections, SettingsClient::Desktop, &all, &s, &facts());
+        assert!(page[0].rows.last().is_some_and(|r| !r.enabled), "no room to add one");
     }
 
     #[test]
@@ -734,7 +801,7 @@ mod tests {
                 RowItem::Link { to } => Some(to),
                 _ => None,
             }).collect();
-            assert_eq!(links, [SettingsLink::HomeRows, SettingsLink::Columns], "{client:?}");
+            assert_eq!(links, [SettingsLink::HomeSections, SettingsLink::LibrarySections, SettingsLink::Columns, SettingsLink::PlayerControls], "{client:?}");
             assert!(!look.iter().flat_map(|s| &s.rows).any(|r| matches!(r.item, RowItem::SongColumn { .. })), "{client:?}: none on Look itself");
         }
         let rows = page(SettingsPage::Columns, SettingsClient::Desktop, &p, &s, &facts());
@@ -748,6 +815,51 @@ mod tests {
         let all = StoredPrefs { song_columns: SongColumn::every().to_vec(), ..p.clone() };
         let hidden: Vec<_> = page(SettingsPage::Columns, SettingsClient::Desktop, &all, &s, &facts()).iter().map(|s| s.id).collect();
         assert_eq!(hidden, [SectionId::Columns], "nothing left to show");
+    }
+
+    #[test]
+    fn every_client_looks_pages_and_player() {
+        let p = StoredPrefs::default();
+        let s = state(&p, Output::default(), &model());
+        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal] {
+            let look = page(SettingsPage::Look, client, &p, &s, &facts());
+            let of = |id| names(&look.iter().filter(|s| s.id == id).flat_map(|s| s.rows.clone()).collect::<Vec<_>>(), true);
+            assert_eq!(of(SectionId::Home), ["startPage", "density", "gridSize"], "{client:?}");
+            assert_eq!(of(SectionId::Player), ["formatLine"], "{client:?}");
+        }
+    }
+
+    #[test]
+    fn player_controls_are_a_page_look_links_to() {
+        use PlayerControl::{Favorite, Lyrics, Queue};
+        let p = StoredPrefs { player_controls: vec![Queue, Favorite], ..StoredPrefs::default() };
+        let s = state(&p, Output::default(), &model());
+        assert!(!pages(SettingsClient::Phone, &ALL_PARTS).contains(&SettingsPage::PlayerControls), "not a category of its own");
+        let rows = page(SettingsPage::PlayerControls, SettingsClient::Terminal, &p, &s, &facts());
+        let items: Vec<_> = rows.iter().flat_map(|s| s.rows.iter()).filter_map(|r| match r.item {
+            RowItem::PlayerControl { control, on } => Some((control, on)),
+            _ => None,
+        }).collect();
+        assert_eq!(items[..3], [(Queue, true), (Favorite, true), (PlayerControl::Noise, false)], "shown in order, then the rest");
+        assert!(items[2..].iter().all(|(c, on)| !on && ![Queue, Favorite].contains(c)) && items.contains(&(Lyrics, false)));
+        let all = StoredPrefs { player_controls: PlayerControl::every().to_vec(), ..p.clone() };
+        let ids: Vec<_> = page(SettingsPage::PlayerControls, SettingsClient::Phone, &all, &s, &facts()).iter().map(|s| s.id).collect();
+        assert_eq!(ids, [SectionId::PlayerControls], "nothing left to show");
+    }
+
+    #[test]
+    fn library_sections_are_a_page_look_links_to() {
+        use LibrarySection::{Albums, Artists, Genres, History, Radio, Songs};
+        let server = SavedServer { id: "a".into(), library_sections: Some(vec![Radio, Genres, Albums]), ..SavedServer::default() };
+        let p = StoredPrefs { servers: vec![server], active_server_id: "a".into(), ..StoredPrefs::default() };
+        let s = state(&p, Output::default(), &model());
+        let f = PageFacts { library_sections: vec![Albums, Artists, Songs, Radio, History], ..facts() };
+        assert!(!pages(SettingsClient::Phone, &ALL_PARTS).contains(&SettingsPage::LibrarySections), "not a category of its own");
+        let rows: Vec<_> = page(SettingsPage::LibrarySections, SettingsClient::Desktop, &p, &s, &f)
+            .iter()
+            .map(|s| (s.id, s.rows.iter().filter_map(|r| match r.item { RowItem::LibrarySection { section, on } => Some((section, on)), _ => None }).collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(rows, [(SectionId::LibrarySections, vec![(Radio, true), (Albums, true)]), (SectionId::LibrarySectionsHidden, vec![(Artists, false), (Songs, false)])]);
     }
 
     #[test]

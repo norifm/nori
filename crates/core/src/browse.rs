@@ -8,7 +8,7 @@ use rusqlite::params;
 
 pub use nori_library::browse::*;
 
-/// The server read page `offset` of a home album shelf is ([`home_shelves`], [`home_row_page`]): the
+/// The server read page `offset` of a home album shelf is ([`home_shelves`], [`home_section_page`]): the
 /// favourites' first page is the starred albums with this session's marks laid over them, every other page
 /// the album list.
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -607,25 +607,18 @@ fn decades_sql(rows: &str) -> String {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Whether playlist `id`, kept where `at` says, is pinned on this device: the server cannot star a
-    /// playlist.
+    /// Whether playlist `id`, kept where `at` says, has a section on the Home of the profile that keeps
+    /// it: the server cannot star a playlist.
     pub fn playlist_pinned(&self, id: String, at: crate::sources::PlaylistAt) -> bool {
-        self.session.settings.prefs(|p| nori_library::browse::playlist_pinned(&p.pinned_playlists, &kept_playlist(id, at), &self.id))
+        self.session.settings.prefs(|p| nori_library::browse::playlist_pinned(p, &kept_playlist(id, at), &self.id))
     }
 
-    /// Pins playlist `id`, kept where `at` says, on this device, or lets it go; Home's shelf of pinned
-    /// playlists follows.
-    pub fn pin_playlist(&self, id: String, at: crate::sources::PlaylistAt, on: bool) {
-        let settings = &self.session.settings;
-        if let Some(mut prefs) = settings.current() {
-            prefs.pinned_playlists = pins_toggled(prefs.pinned_playlists, nori_library::browse::playlist_pin(&kept_playlist(id, at), &self.id), on);
-            settings.put(prefs);
-        }
-    }
-
-    /// The pinned playlists of `playlists`, as this profile lists them, in their order.
-    pub fn pinned_of(&self, playlists: Vec<crate::Playlist>) -> Vec<crate::Playlist> {
-        self.session.settings.prefs(|p| nori_library::browse::home_pinned(playlists, p.pinned_playlists.clone(), &self.id))
+    /// Pins playlist `id`, kept where `at` says: a section at the end of the Home of the profile that keeps
+    /// it, or taken off it. False when nothing changed: it was so already, or that Home holds the most
+    /// sections.
+    pub fn pin_playlist(&self, id: String, at: crate::sources::PlaylistAt, on: bool) -> bool {
+        let playlist = kept_playlist(id, at);
+        self.session.settings.change(|p| nori_library::browse::playlist_pin_set(p, &playlist, &self.id, on).unwrap_or_else(|| p.clone())).is_some()
     }
 
     /// Whether `playlist` belongs to another account on the source it came from.
@@ -637,6 +630,13 @@ impl Core {
     /// checking each playlist against its own source's account.
     pub fn split_playlists(&self, playlists: Vec<crate::Playlist>) -> nori_library::browse::SplitPlaylists {
         nori_library::browse::split_playlists(playlists, |p| self.playlist_is_shared(p))
+    }
+}
+
+impl Core {
+    /// The Home sections profile `profile` keeps ([`home_sections_in`]).
+    pub(crate) fn home_sections_of(&self, profile: &str) -> Vec<HomeSection> {
+        self.session.settings.prefs(|p| home_sections_in(p, profile))
     }
 }
 
@@ -653,23 +653,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::history::tests::song;
     use crate::Song;
-
-    #[test]
-    fn a_pin_lasts_until_let_go_and_is_of_the_source_that_keeps_it() {
-        let session: std::sync::Arc<nori_queue::Session> = Default::default();
-        session.settings.open("").unwrap();
-        let core = Core::new(String::new(), "a".into(), session).unwrap();
-        let p = |id: &str, source: Option<&str>| crate::Playlist { id: id.into(), source: source.map(String::from), ..Default::default() };
-        let at = |source: Option<&str>| crate::sources::PlaylistAt::Source { source: source.map(String::from) };
-        core.pin_playlist("p".into(), at(None), true);
-        core.pin_playlist("q".into(), at(Some("b")), true);
-        core.pin_playlist("p".into(), at(None), false);
-        assert!(!core.playlist_pinned("p".into(), at(None)));
-        assert!(core.playlist_pinned("q".into(), at(Some("b"))));
-        assert!(!core.playlist_pinned("q".into(), at(None)), "the profile's own playlist of the same id");
-        assert!(!core.playlist_pinned("q".into(), crate::sources::PlaylistAt::Device), "nori's own of the same id");
-        assert_eq!(core.pinned_of(vec![p("q", None), p("q", Some("b"))]), [p("q", Some("b"))]);
-    }
 
     #[test]
     fn shelf_reads() {

@@ -373,6 +373,11 @@ wholly in its client. What it shows still comes from the core.
   with its spec, its value, and whether it shows and is enabled. The client words and draws them, and
   changes a setting by name (`setting_set`). It applies the `SettingChange` that answers to the engine
   (`Session::setting` does this on `nori-host`).
+- **Home.** A profile's Home is its sections (`HomeSection`: a kind, a layout, a size), edited by
+  `Settings::home_edit` (`HomeEdit`: place, layout, size, remove, add). `Client::home_sections` gives the
+  ones to show and `home_kept` what the device keeps for them; a section's own read is `shelf_read_at`,
+  its full view `home_section_page`, and its newer answer `shelf_refreshed`. Pinning a playlist adds its
+  section (`Core::pin_playlist`).
 - **Backup.** The client picks the file and asks for the password. `backup_make` gives the sealed bytes,
   and `backup_restore` answers a `SettingChange` to apply, as a setting does. Backups need the `plugins`
   feature of `nori-core`.

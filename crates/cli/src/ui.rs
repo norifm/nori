@@ -633,7 +633,7 @@ fn sections(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
 
 /// Whether `playlist`, as the profile open lists it, is pinned.
 fn pinned(prefs: &nori_core::settings::StoredPrefs, playlist: &nori_core::Playlist) -> bool {
-    nori_core::browse::playlist_pinned(&prefs.pinned_playlists, playlist, &nori_core::settings::server_db_id(&prefs.active_server_id))
+    nori_core::browse::playlist_pinned(prefs, playlist, &nori_core::settings::server_db_id(&prefs.active_server_id))
 }
 
 fn failed(f: &mut Frame, area: Rect, t: &Theme, e: &str) {
@@ -1772,14 +1772,14 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
         return Line::from(Span::styled(fit(&format!("    {detail}"), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC)));
     }
     let value = match row {
-        settings_view::Row::Toggle { on, .. } | settings_view::Row::Ranked { on, .. } => crate::text::on_off(*on).to_string(),
+        settings_view::Row::Toggle { on, .. } | settings_view::Row::Ranked { on, .. } | settings_view::Row::HomeSection { on, .. } => crate::text::on_off(*on).to_string(),
         _ => settings_view::row_value(row),
     };
     let mut left = vec![Span::styled(format!("    {title}"), text_style)];
     if !detail.is_empty() {
         left.push(Span::styled(format!("  {detail}"), t.dim()));
     }
-    let switched = matches!(row, settings_view::Row::Toggle { on: true, .. } | settings_view::Row::Ranked { on: true, .. } | settings_view::Row::Plugin { on: true, .. });
+    let switched = matches!(row, settings_view::Row::Toggle { on: true, .. } | settings_view::Row::Ranked { on: true, .. } | settings_view::Row::HomeSection { on: true, .. } | settings_view::Row::Plugin { on: true, .. });
     let value_style = if !live { t.dim() } else if switched { Style::default().fg(t.on) } else { Style::default().fg(t.ink) };
     spread(left, Span::styled(value + " ", value_style), w)
 }

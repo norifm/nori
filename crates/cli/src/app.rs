@@ -16,7 +16,7 @@ use nori_core::providers::{AfterAdding, FirstStep};
 use nori_core::menus::{DownloadAct, PageAction, PageKind, SongDownload};
 use nori_core::mixes::board::{MixSheet, MixTile};
 use nori_core::model::HistoryEntry;
-use nori_core::settings::HomeRow;
+use nori_core::settings::{HomeKind, HomeSection};
 use nori_core::setup::{SetupAnswer, SetupStep};
 use nori_core::client::Starrable;
 use nori_core::playlist::PlaylistView;
@@ -172,6 +172,8 @@ pub enum Cmd {
     /// Pins a playlist on this device, or lets it go.
     Pin(String, nori_core::sources::PlaylistAt, bool),
     Setting(String, String),
+    /// A change to the Home sections of the profile in use.
+    Home(nori_core::settings::HomeEdit),
     Level(EqLevel, f32),
     Band(u32, SoundBand),
     /// A graphic equalizer band's gain in dB.
@@ -350,6 +352,7 @@ impl Cmd {
             Cmd::Shuffle(on) => format!("shuffle {on}"),
             Cmd::CycleRepeat => "repeat".into(),
             Cmd::Setting(k, v) => format!("setting {k}={v}"),
+            Cmd::Home(edit) => format!("home {edit:?}"),
             Cmd::Action(a) => format!("action {a:?}"),
             Cmd::Curve => "curve".into(),
             Cmd::CheckUpdate => "check update".into(),
@@ -518,7 +521,7 @@ pub enum Page {
     Decade { start: u32, songs: Load<Vec<Song>>, sel: Sel },
     /// All of a Home shelf's entries: a library row's read a page at a time from an offset, a feed's or For
     /// you's as Home has them.
-    Row { title: String, items: Vec<Item>, row: Option<HomeRow>, pages: Paged<u32>, sel: Sel },
+    Row { title: String, items: Vec<Item>, section: Option<HomeSection>, pages: Paged<u32>, sel: Sel },
 }
 
 impl Page {
@@ -532,7 +535,7 @@ impl Page {
             Page::Mix { id, .. } => Req::Mix(id.clone()),
             Page::Genre { name, .. } => Req::Genre(name.clone()),
             Page::Decade { start, .. } => Req::Decade(*start),
-            Page::Row { row, .. } => Req::Row { row: (*row)?, offset: 0 },
+            Page::Row { section, .. } => Req::Row { section: section.clone()?, offset: 0 },
         })
     }
 
@@ -659,12 +662,12 @@ pub enum Item {
     Genre(nori_core::browse::GenreTile),
 }
 
-/// One of Home's shelves: its title, its entries, and the library's row it is (none for a source's own).
+/// One of Home's shelves: its title, its entries, and the library's section it is (none for a source's own).
 #[derive(Debug, Clone)]
 pub struct Shelf {
     pub title: String,
     pub items: Vec<Item>,
-    pub row: Option<HomeRow>,
+    pub section: Option<HomeSection>,
 }
 
 /// The home page: the queue another device left, For you, then its shelves, each a heading and its first
@@ -2047,10 +2050,15 @@ impl App {
 
     // ---- going places ----
 
-    /// The library's sections in their order, of those the profile has and this client lists.
+    /// The Library sections shown: the profile's list, of those it offers.
+    fn listed(&self) -> Vec<LibrarySection> {
+        let chosen = self.prefs.active_server().and_then(|s| s.library_sections.clone());
+        nori_core::browse::library_sections_shown(self.rules.sections.clone(), chosen)
+    }
+
+    /// The library's sections in their order, of those shown and this client lists.
     pub fn sections(&self) -> Vec<View> {
-        let shown = nori_core::browse::library_sections_shown(self.rules.sections.clone());
-        shown
+        self.listed()
             .into_iter()
             .filter_map(|s| match s {
                 LibrarySection::Albums => Some(View::Albums),
@@ -2068,7 +2076,7 @@ impl App {
     /// list where it can be (an account's albums or songs).
     pub fn places(&self, view: View) -> Vec<Place> {
         let mut out = Vec::new();
-        if self.rules.sections.contains(&LibrarySection::Favourites) {
+        if self.listed().contains(&LibrarySection::Favourites) {
             out.push(Place::Favorites);
         }
         for (s, place) in [(LibrarySection::Downloads, Place::Downloads), (LibrarySection::History, Place::History)] {
@@ -2509,7 +2517,7 @@ impl App {
                     self.cmds.push(Cmd::Load(Req::Playlists));
                 }
                 // Home's playlist rows are read with Home.
-                let rows = |s: &Option<Shelf>| s.as_ref().is_some_and(|s| matches!(s.row, Some(HomeRow::Playlists | HomeRow::Pinned)));
+                let rows = |s: &Option<Shelf>| s.as_ref().is_some_and(|s| matches!(&s.section, Some(HomeSection { kind: HomeKind::Playlists, .. })));
                 if playlists && self.home.rows.iter().any(rows) {
                     self.cmds.push(Cmd::Load(Req::Home));
                 }
@@ -2873,8 +2881,8 @@ impl App {
             }
             (Req::Facts, Ok(Data::Facts(f))) => self.settings.set_facts(*f),
             (Req::Facts, Err(_)) => {}
-            (Req::Row { row, offset }, r) => {
-                let Some(Page::Row { items, pages, .. }) = self.pages.iter_mut().rev().find(|p| matches!(p, Page::Row { row: Some(at), .. } if *at == row)) else { return self.dirty = false };
+            (Req::Row { section, offset }, r) => {
+                let Some(Page::Row { items, pages, .. }) = self.pages.iter_mut().rev().find(|p| matches!(p, Page::Row { section: Some(at), .. } if *at == section)) else { return self.dirty = false };
                 match r {
                     Ok(Data::Row(v, done)) => {
                         if !pages.answered(&offset, (!done).then_some(offset + v.len() as u32)) {
@@ -4514,7 +4522,7 @@ impl App {
             return self.cmds.push(Cmd::SupportRefresh);
         }
         if let Some(p) = self.pages.last_mut() {
-            if let Page::Row { pages, row: Some(_), .. } = p {
+            if let Page::Row { pages, section: Some(_), .. } = p {
                 pages.reset();
                 pages.ask();
             }
@@ -4660,10 +4668,10 @@ impl App {
             return;
         }
         // A Home row in full, a page at a time.
-        if let Some(Page::Row { items, row: Some(row), pages, sel, .. }) = self.pages.last_mut() {
+        if let Some(Page::Row { items, section: Some(section), pages, sel, .. }) = self.pages.last_mut() {
             if sel.at + 30 >= items.len() {
-                let row = *row;
-                self.cmds.extend(pages.ask().map(|offset| Cmd::Load(Req::Row { row, offset })));
+                let section = section.clone();
+                self.cmds.extend(pages.ask().map(|offset| Cmd::Load(Req::Row { section: section.clone(), offset })));
             }
             return;
         }
@@ -5095,18 +5103,18 @@ impl App {
     /// All of Home's shelf `i`, as a page.
     fn open_shelf(&mut self, at: ShelfAt) {
         let Some((title, items)) = self.home.shelf(at) else { return };
-        let row = match at {
-            ShelfAt::Row(i) => self.home.rows.get(i).and_then(|r| r.as_ref()).and_then(|s| s.row),
+        let section = match at {
+            ShelfAt::Row(i) => self.home.rows.get(i).and_then(|r| r.as_ref()).and_then(|s| s.section.clone()),
             ShelfAt::ForYou => None,
         };
         let mut pages = Paged::new(0);
-        // A library row's first page is asked as it opens; a shelf from elsewhere has no pages.
-        if row.is_some() {
+        // A library section's first page is asked as it opens; a shelf from elsewhere has no pages.
+        if section.is_some() {
             pages.ask();
         } else {
             pages.end();
         }
-        self.open_page(Page::Row { title, items, row, pages, sel: Sel::default() });
+        self.open_page(Page::Row { title, items, section, pages, sel: Sel::default() });
     }
 
     /// A song picked from a list, per the `tap_action` setting (not offered here; default PlayList).
@@ -5329,11 +5337,13 @@ impl App {
             Some(Page::Album { detail: Load::Ready(d), .. } | Page::DownloadedAlbum { detail: Load::Ready(d), .. }) => (Starrable::Album, nori_core::Keyed::key(&d.album), d.album.starred),
             Some(Page::Artist { detail: Load::Ready(d), .. }) => (Starrable::Artist, nori_core::Keyed::key(&d.artist), d.artist.starred),
             Some(Page::Playlist { detail: Load::Ready(d), .. }) => {
-                let pin = nori_core::browse::playlist_pin(&d.playlist, &nori_core::settings::server_db_id(&self.prefs.active_server_id));
-                let on = !self.prefs.pinned_playlists.contains(&pin);
-                let cmd = Cmd::Pin(d.playlist.id.clone(), nori_core::sources::playlist_at(&d.playlist), on);
-                self.prefs.pinned_playlists = nori_core::browse::pins_toggled(std::mem::take(&mut self.prefs.pinned_playlists), pin, on);
-                self.cmds.push(cmd);
+                let playlist = d.playlist.clone();
+                let profile = nori_core::settings::server_db_id(&self.prefs.active_server_id);
+                let on = !nori_core::browse::playlist_pinned(&self.prefs, &playlist, &profile);
+                if let Some(prefs) = nori_core::browse::playlist_pin_set(&self.prefs, &playlist, &profile, on) {
+                    self.prefs = prefs;
+                    self.cmds.push(Cmd::Pin(playlist.id.clone(), nori_core::sources::playlist_at(&playlist), on));
+                }
                 return;
             }
             _ => return,
@@ -5673,7 +5683,7 @@ impl App {
     }
 
     fn plugin_page(&mut self, page: crate::settings_view::PluginPage) {
-        let plugins = page != crate::settings_view::PluginPage::HomeRows;
+        let plugins = page != crate::settings_view::PluginPage::HomeSections;
         self.settings.enter(page, &self.prefs);
         if plugins && matches!(self.settings.own.shelf, crate::settings_view::Shelf::Unasked) {
             self.cmds.push(Cmd::Plugin(PluginCmd::Look));
