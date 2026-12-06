@@ -323,6 +323,24 @@ fn edits_near_current() {
 }
 
 #[test]
+fn removing_the_song_read_ahead_plays_the_one_after() {
+    // The reader is into s2 (s1's ending made gapless into it) when s2 is taken out: s3 follows s1.
+    let s = songs(4, 12.0);
+    let mut p = Player::new(queue(&s));
+    p.play_from(1);
+    assert!(p.run_until(10_000, |p| p.app.log.iter().any(|l| l.contains("sink: s2"))), "{:?}", p.app.log);
+    p.queue.live.remove(2, 3);
+    p.queue_changed();
+    p.replan_ending();
+    assert!(p.run_to_end(60_000));
+    let heard = p.sink.heard_samples();
+    let joined: Vec<i16> = [&s[1], &s[3]].iter().flat_map(|v| v.iter().copied()).collect();
+    let (cut, blend) = (s[1].len(), frames(nori_player::pipeline::BLEND_US as f64 / 1e6) * 2);
+    assert_eq!(heard.len(), joined.len(), "{:?}", p.changes);
+    assert!(heard[..cut] == joined[..cut] && heard[cut + blend..] == joined[cut + blend..], "s1 whole, then s3");
+}
+
+#[test]
 fn shuffle_keeps_current_and_next() {
     let s = songs(6, 2.0);
     let mut p = Player::new(queue(&s));
