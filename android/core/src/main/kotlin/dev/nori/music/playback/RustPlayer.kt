@@ -17,6 +17,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.Timeline
@@ -477,6 +478,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             .setPlaylist(timeline(), Tracks.EMPTY, announcement() ?: decided())
             .setCurrentMediaItemIndex(if (items.isEmpty()) C.INDEX_UNSET else current.coerceIn(0, items.size - 1))
             .setContentPositionMs(position(loops))
+            // Controllers run the place on at this pace; the engine says the place again when it leaves theirs.
+            .setPlaybackParameters(pace.let { if (it == 1f) PlaybackParameters.DEFAULT else PlaybackParameters(it) })
         error?.let { b.setPlayerError(it) }
         when (discontinuity) {
             Discontinuity.NONE -> {}
