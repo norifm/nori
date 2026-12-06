@@ -1305,7 +1305,8 @@ class PlaybackService : MediaLibraryService() {
             if (key.action != android.view.KeyEvent.ACTION_DOWN || (key.repeatCount > 0 && !key.isLongPress)) return true
             scope.launch {
                 when (dev.nori.music.logged("media button $press") { withContext(Dispatchers.IO) { nori.session.mediaButton(press) } }) {
-                    ButtonAct.PLAY_PAUSE -> if (player.playWhenReady) player.pause() else player.play()
+                    // As media3 handles the button itself: a player stopped with its queue is prepared first.
+                    ButtonAct.PLAY_PAUSE -> androidx.media3.common.util.Util.handlePlayPauseButtonAction(player)
                     ButtonAct.NEXT -> player.seekToNext()
                     ButtonAct.PREVIOUS -> player.seekToPrevious()
                     ButtonAct.NOTHING, null -> {}
