@@ -87,7 +87,8 @@ impl FocusState {
                 self.hold = Hold::Free;
                 Step::Resume
             }
-            FocusAct::Duck => {
+            // Held by a loss, it is paused: a duck has nothing to lower, and the loss's end still plays it.
+            FocusAct::Duck if !held => {
                 self.hold = Hold::Ducked;
                 Step::Stay
             }
@@ -155,6 +156,15 @@ mod tests {
         assert_eq!(f.hold, Hold::Held, "held still");
         assert_eq!(f.changed(Focus::Gained, false, nori), Step::Resume);
         assert_eq!(f.hold, Hold::Free);
+    }
+
+    #[test]
+    fn a_duck_during_a_call_keeps_it_held() {
+        let mut f = FocusState::default();
+        f.play(|| true);
+        f.changed(Focus::LostTransient, true, nori);
+        assert_eq!(f.changed(Focus::Duck, false, nori), Step::Stay);
+        assert_eq!(f.changed(Focus::Gained, false, nori), Step::Resume);
     }
 
     #[test]
