@@ -27,10 +27,20 @@ const failures = [];
 const report = {};
 const expect = (ok, what) => ok || failures.push(what);
 
-/** A page in a fresh browser profile, signed in and on Home. */
-async function open(name) {
+/** A page in a fresh browser profile, signed in and on Home; its sound card at `rate` when given. */
+async function open(name, rate) {
   const ctx = await browser.createBrowserContext();
   const page = await ctx.newPage();
+  if (rate) {
+    await page.evaluateOnNewDocument((r) => {
+      const Card = window.AudioContext;
+      window.AudioContext = class extends Card {
+        constructor(o = {}) {
+          super({ ...o, sampleRate: r });
+        }
+      };
+    }, rate);
+  }
   await page.setViewport({ width: 1280, height: 800 });
   page.on("pageerror", (e) => logs.push(`${name} pageerror: ${e}`));
   page.on("console", (m) => m.type() === "error" && !m.text().includes("404") && logs.push(`${name} console: ${m.text()}`));
@@ -53,7 +63,8 @@ async function pane(page, name) {
 }
 
 const host = await open("host");
-const guest = await open("guest");
+// The worker guesses 48 kHz until a page has a sound card: music moved to the guest opens before its card.
+const guest = await open("guest", 44100);
 
 // The host plays an album with a click (the sound card needs it).
 const played = await album(host, "Second Wind", "Alpha Waves");
@@ -96,14 +107,18 @@ if (!only || only.includes("playon")) {
   await until(guest, async (h) => ((await window.nori.heard?.())?.seconds ?? 0) > h + 2, guestHeard, 30000).catch(() => {});
   const movedMs = Date.now() - t0;
   const onGuest = await json(guest, "now");
+  const paceT = Date.now();
+  await new Promise((r) => setTimeout(r, 3000));
+  const pace = ((await json(guest, "now")).positionMs - onGuest.positionMs) / (Date.now() - paceT);
   await until(host, async () => !!JSON.parse(await window.ask("now"))?.device, null, 15000).catch(() => {});
   const onHost = await json(host, "now");
   const shownThere = await host.$eval("#bar", (b) => b.textContent);
   const hostHeard = await heard(host);
   await new Promise((r) => setTimeout(r, 1500));
   const hostQuiet = (await heard(host)) - hostHeard;
-  report.playOn = { song, there: onGuest.song?.title, guestState: onGuest.state, guestHeardS: (await heard(guest)) - guestHeard, hostShows: onHost.device, hostHeardWhileThere: hostQuiet, movedMs };
+  report.playOn = { song, there: onGuest.song?.title, guestState: onGuest.state, guestHeardS: (await heard(guest)) - guestHeard, hostShows: onHost.device, hostHeardWhileThere: hostQuiet, movedMs, pace };
   expect(onGuest.song?.title === song && onGuest.state === "Playing" && !onGuest.device && report.playOn.guestHeardS > 2, "music moved to another browser plays there");
+  expect(Math.abs(pace - 1) < 0.04, "music moved to a browser whose sound card is 44.1 kHz plays at its own pace");
   expect(onHost.device && shownThere.includes(onHost.device) && hostQuiet < 0.2, "the browser it moved from shows it playing there and plays nothing");
   // Back here.
   const back = await heard(host);

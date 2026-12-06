@@ -323,11 +323,18 @@ impl Nori {
 /// The player.
 #[wasm_bindgen]
 impl Nori {
-    /// The AudioContext's rate and its latency to the ear, before the first Play.
+    /// The AudioContext's rate and its latency to the ear. Music opened before at another rate (played
+    /// from another device before this page had a sound card) plays on through an output opened again.
     pub fn set_card(&self, rate: u32, ear_ms: f64) {
-        let mut card = self.live.card.lock();
-        card.rate = rate;
-        card.ear_us = (ear_ms.max(0.0) * 1000.0) as u64;
+        let reopen = {
+            let mut card = self.live.card.lock();
+            card.rate = rate;
+            card.ear_us = (ear_ms.max(0.0) * 1000.0) as u64;
+            card.feed.as_ref().is_some_and(|f| f.format().rate != rate)
+        };
+        if reopen {
+            self.with(|h| h.engine.set_card(Box::new(Output(self.live.card.clone())), None, false));
+        }
     }
 
     /// Plays `songs` (JSON, as a page read them) from `start`, shuffled with `shuffle`; `kind` and `id`
