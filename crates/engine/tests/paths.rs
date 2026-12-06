@@ -353,6 +353,8 @@ struct Chip {
     requests: u64,
     /// Stalled: plays and asks for nothing.
     stalled: bool,
+    /// Plays on, its asks lost (a callback the platform missed).
+    unheard: bool,
     /// Invalidated without a word: writes fail as a dead track's do, and it never says it was torn down.
     dead: bool,
     /// Final frames held back until more is written or an end of stream is said.
@@ -467,7 +469,7 @@ impl Chip {
         if played < frames && self.ended_at != Some(self.written) {
             self.starved += frames - played;
         }
-        if self.armed && !self.stalled && self.held_bytes() < self.capacity / 2 {
+        if self.armed && !self.stalled && !self.unheard && self.held_bytes() < self.capacity / 2 {
             self.armed = false;
             self.requested = true;
             self.requests += 1;
@@ -3803,6 +3805,23 @@ fn cpu_taking_over_while_a_pause_fades_plays_again() {
         assert_eq!(rig.engine.status().state, State::Playing, "torn {torn}");
         rig.engine.stop();
     }
+}
+
+/// A track that once asked for more and then never asks again, playing on: written to all the same as it
+/// runs low, never run dry while the engine waits for an ask.
+#[test]
+fn asks_that_stop_coming_leave_no_silence() {
+    let d = dir();
+    let Some((rig, fake)) = two_on_a_small_grant(&d, 30, KB64, 0) else { return };
+    assert!(rig.time.until(Duration::from_secs(20), || fake.0.lock().requests >= 2 && fake.0.lock().head >= 3 * 44_100), "asked on the chip: {:?}", fake.notes());
+    let (head, starved) = {
+        let mut c = fake.0.lock();
+        c.unheard = true;
+        (c.head, c.starved)
+    };
+    rig.run(10_000);
+    let c = fake.0.lock();
+    assert!(c.head - head >= 9 * 44_100, "played {} ms of the ten seconds, {} ms dry", (c.head - head) * 1000 / 44_100, (c.starved - starved) * 1000 / 44_100);
 }
 
 /// A track the platform let go of while paused without saying so (it never asks or tears down; only a write

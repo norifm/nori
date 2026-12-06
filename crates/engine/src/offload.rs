@@ -1064,14 +1064,14 @@ impl Offload {
         matches!(self.t.writer, Writer::Writing(_) | Writer::Next(..)) || self.t.staged < self.stage.len()
     }
 
-    /// Whether to write without an ask: a full track only if the platform never asks (at
-    /// [`Offload::low_us`]), otherwise below [`LOW_US`].
+    /// Whether to write without an ask: a full track at [`Offload::low_us`] if the platform never asks,
+    /// else once nearly played out (the ask was missed); otherwise below [`LOW_US`].
     fn top_up_due(&self) -> bool {
         if !self.more() {
             return false;
         }
         if self.t.full {
-            !self.called_back && self.in_track_us() < self.low_us()
+            self.in_track_us() < if self.called_back { BACKSTOP_MS * 1000 } else { self.low_us() }
         } else {
             self.in_track_us() < LOW_US
         }
