@@ -202,7 +202,7 @@
       setTimeout(() => removeEventListener("click", swallow, { capture: true }));
       if (h.over) return void dropped(h.id, h.over, h.drops[h.over]);
       const p = profiles?.saved.find((s) => s.id === h.id);
-      const to = JSON.parse(await ask<string>("profile_slot", h.id, folded, h.above, h.under)) as Place | null;
+      const to = JSON.parse(await ask<string>("profile_slot", h.id, $state.snapshot(folded), h.above, h.under)) as Place | null;
       if (p && to) void place(p, to);
     };
     addEventListener("pointermove", move);

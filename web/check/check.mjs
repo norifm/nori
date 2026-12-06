@@ -373,6 +373,8 @@ if (!only || only.includes("profile")) {
   const services = await page.$$eval("#add-scrobbler [data-kind]", (b) => b.map((x) => x.dataset.kind));
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector("#add-scrobbler"));
+  // Out from under the player bar, which the page scrolls under.
+  await page.$eval("#profile-save", (e) => e.scrollIntoView({ block: "center" }));
   await page.click("#profile-save");
   await page.waitForSelector("#profiles");
   // Saved, the profile in use stays in use.
@@ -438,7 +440,7 @@ if (!only || only.includes("profile")) {
   expect(shut && reopened, "the chevron shuts a folder and opens it again");
   expect(draggedIn, "a lone profile dragged from its label onto a group's row joins it");
   expect(made.members.length === 2, "the group's row names both members");
-  expect(groupEntries.join() === "Rename,Remove", "a group's menu is Rename, Remove");
+  expect(groupEntries.join() === "Rename,Edit,Remove", "a group's menu is Rename, Edit, Remove");
   expect(groupAlbums > 0, "an open group reads its members' library");
   expect(form.url === secondAddress && form.user === "admin", "Edit's form is filled from the profile");
   expect(firstKept === true, "scrobbling switched on one profile leaves another's");
