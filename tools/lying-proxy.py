@@ -242,6 +242,12 @@ class Proxy(BaseHTTPRequestHandler):
     def do_POST(self):
         self.relay("POST")
 
+    def do_PUT(self):
+        self.relay("PUT")
+
+    def do_DELETE(self):
+        self.relay("DELETE")
+
 
 if __name__ == "__main__":
     ThreadingHTTPServer.daemon_threads = True

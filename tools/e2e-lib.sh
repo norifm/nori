@@ -136,8 +136,9 @@ local_server_up() {
   # Only the proxy answers /_hang. Another server on its port (a tunnel to another machine's) has other song
   # ids, which the app's stored pages and downloads would then mix with this one's.
   curl -s -m 2 "$URL/_hang" | grep -q '"mode"' || { echo "port $proxy_port answers but is not tools/lying-proxy.py: free it or set NORI_E2E_PROXY_PORT" >&2; exit 1; }
-  # One started from an older checkout has no /_slow. Its port is this device's, which the lease holds.
-  if ! curl -s -m 2 "$URL/_slow" | grep -q '"ids"'; then
+  # One started from an older checkout has no /_slow, or passes no PUT or DELETE (Navidrome's playlist routes
+  # use them). Its port is this device's, which the lease holds.
+  if ! curl -s -m 2 "$URL/_slow" | grep -q '"ids"' || ! curl -s -m 2 -X DELETE "$URL/_hang" | grep -q '"mode"'; then
     proxy_gone() { ! curl -sf -m 1 "$URL/ping" >/dev/null; }
     pkill -f "lying-proxy.py $proxy_port " || true
     wait_until 10 proxy_gone

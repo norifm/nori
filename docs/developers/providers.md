@@ -172,6 +172,13 @@ has `rules`; Subsonic's `readonly` can't say so, since it marks every playlist t
   API key), `SignedOut` (401 after a new login), `NotAllowed` (403), `Missing` (404) and `Rules` (422).
 - **Groups.** A member's playlists reach a group through `sources::stamped`, which drops their `smart`: a
   group has no smart playlists to change.
+- **Rules.** `nori_library::smart` types Navidrome's rules (`Rules`, `Group`, `Condition`, `Field`, `Op`).
+  Field and operator names read without regard to case, and are written in lowercase. A node nori
+  doesn't know is `Node::Kept`: shown read-only and sent back as it came, so an edit never drops a rule.
+  `smart_defaults()` gives the templates a new playlist starts from, as rules.
+- **Nothing is evaluated here.** Navidrome evaluates every smart playlist, and a client reads the result as a
+  playlist (`getPlaylist`). The old evaluator, which compiled rules into SQL over the index, and its
+  `smart_playlists` table are gone. Rules on this device's own plays and on downloads went with them.
 - **Pages.** A playlist's page kind is `playlist_page_kind(playlist)`: `PageKind::Smart { editable }`
   for a smart one, and only an editable one offers `PageAction::Edit`.
 - **Editors.** The desktop and the terminal edit through `smart_form::SmartForm`: its lines, each change,

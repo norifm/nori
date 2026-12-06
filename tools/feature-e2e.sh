@@ -8,7 +8,7 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote remote-closed jam unopened first-sign-in"
+SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou smart-playlists restored-seals group-headers dac device-sound turn sheets queue-panel search switch-queue remote remote-closed jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
@@ -162,7 +162,56 @@ wifi_validation() {
 validated_wifi() { wifi_validation; }
 unvalidated_wifi() { wifi_validation; [ $? = 1 ]; }
 
+# Navidrome's native API, which the app's smart playlist calls go through (Subsonic's `api` cannot reach it):
+# a token from the login, then each route with it. The login is rate limited, so one token serves the section.
+smart_token=""
+native() { # native <method> <path> [json body]
+  curl -s -X "$1" "$URL$2" -H "X-ND-Authorization: Bearer $smart_token" -H 'Content-Type: application/json' ${3:+-d "$3"}
+}
+# The account's playlists that have rules, as "<id>|<name>" lines.
+smart_on_server() {
+  native GET /api/playlist | python3 -c "
+import sys,json
+for p in json.load(sys.stdin):
+    if p.get('rules'): print(p['id'] + '|' + p['name'])"
+}
+smart_id() { smart_on_server | awk -F'|' -v n="$1" '$2 == n { print $1; exit }'; }
+smart_named() { [ -n "$(smart_id "$1")" ]; }
+smart_gone() { ! smart_named "$1"; }
+# Whether playlist $1's rules, as the server keeps them, say $2: a Python test of the rules `r`.
+smart_rules_are() {
+  native GET "/api/playlist/$(smart_id "$1")" | python3 -c "
+import sys,json
+r = json.load(sys.stdin).get('rules') or {}
+sys.exit(0 if ($2) else 1)"
+}
+smart_songs_on_server() { api getPlaylist "&id=$1" | json '["playlist"].get("songCount", 0)'; }
+# The text field of the screen holding $1 (the first one without it), tapped where it is.
+tap_field() {
+  local at
+  at=$(ui | python3 -c "
+import sys,re
+want = sys.argv[1] if len(sys.argv) > 1 else None
+for m in re.finditer(r'<node [^>]*class=\"android.widget.EditText\"[^>]*>', sys.stdin.read()):
+    node = m.group(0)
+    text = re.search(r'text=\"([^\"]*)\"', node)
+    if want is None or (text and text.group(1) == want):
+        x1, y1, x2, y2 = map(int, re.search(r'bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"', node).groups())
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        break" "$@")
+  [ -n "$at" ] && adb shell input tap $at
+}
+# What an interrupted run of the smart playlists section left on the account.
+smart_leftovers() {
+  [ -n "$smart_token" ] || return 0
+  local id name
+  for name in "Fresh songs" "Fresh songs, edited"; do
+    id=$(smart_id "$name"); [ -z "$id" ] || native DELETE "/api/playlist/$id" >/dev/null
+  done
+}
+
 cleanup_feature() {
+  smart_leftovers
   [ "${probes_off:-0}" = 0 ] || internet_again
   [ "${slowed:-0}" = 0 ] || curl -s "$URL/_slow?ids=" >/dev/null
   [ -z "${header_proxies:-}" ] || kill $header_proxies 2>/dev/null
@@ -1279,6 +1328,71 @@ sys.exit(0 if s.get("title")==sys.argv[1] and s.get("index")==2 and s.get("queue
     "$app" do pause >/dev/null
   else
     check "the mix has songs to play" false
+  fi
+fi
+
+if want smart-playlists; then section "smart playlists: made from a template, played, edited and deleted, as Navidrome has them"
+  # What Navidrome evaluates, and which rules and fields a smart playlist takes, are the server's and the
+  # core's, tested in Rust against recorded answers; here the screens and the account behind them.
+  if [ "$NORI_E2E_SERVER" != local ]; then
+    echo "  NOTE  needs the local server: it makes and deletes playlists on the account"
+  else
+    remember_settings autoFill
+    "$app" set autoFill off >/dev/null
+    smart_token=$(curl -s -X POST "$URL/auth/login" -H 'Content-Type: application/json' -d "{\"username\":\"$USER\",\"password\":\"$PASS\"}" |
+      python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+    check "the account signs in to Navidrome's own API" test -n "$smart_token"
+    smart_leftovers
+    "$app" open library >/dev/null
+    tapnode text Playlists
+    check "the Playlists page offers a new smart playlist" wait_until 15 on_screen 'text="New smart playlist"'
+    tapnode text "New smart playlist"
+    check "it opens the editor" wait_for route "smartEdit/{id}" 8
+    check "the editor offers the templates" wait_until 8 on_screen 'text="Recently added"'
+    tapnode text "Recently added"
+    tap_field
+    check "the name field takes the keyboard" wait_until 10 field_focused
+    fill_field "Fresh songs"
+    tapnode text Save
+    check "Navidrome has the playlist" wait_until 15 smart_named "Fresh songs"
+    check "with the template's rules" smart_rules_are "Fresh songs" "r.get('limit') == 200 and 'dateadded' in str(r).lower()"
+    check "the editor closes" wait_until 10 off_screen 'text="Start from"'
+    check "the Playlists page lists it as a smart playlist" wait_until 15 on_screen 'text="Smart'
+    sid=$(smart_id "Fresh songs")
+    n=$(smart_songs_on_server "$sid")
+    check "its songs are the ones just added ($n)" test "${n:-0}" -gt 0
+    "$app" open "playlist/$sid" >/dev/null
+    check "its page shows the count" wait_until 15 on_screen "text=\"$n songs"
+    tapnode text Play
+    check "Play starts it" sounds 20
+    check "as one queue of its songs" wait_for queue "$n" 15
+    "$app" do pause >/dev/null
+    tapnode content-desc Edit
+    check "Edit opens its rules" wait_for route "smartEdit/{id}" 8
+    check "with its name" wait_until 10 on_screen 'text="Fresh songs"'
+    tap_field
+    check "the name field takes the keyboard again" wait_until 10 field_focused
+    fill_field "Fresh songs, edited"
+    check "the limit is on screen" scrolled_to 'text="200"'
+    tap_field 200
+    check "the limit field takes the keyboard" wait_until 10 field_focused
+    fill_field 5
+    scrolled_to 'text="Save"' up >/dev/null
+    tapnode text Save
+    check "Navidrome has the new name" wait_until 15 smart_named "Fresh songs, edited"
+    check "and the new limit, the rest of the rules kept" smart_rules_are "Fresh songs, edited" "r.get('limit') == 5 and 'dateadded' in str(r).lower()"
+    check "the old name is gone" smart_gone "Fresh songs"
+    check "the page shows the edited playlist" wait_until 15 on_screen 'text="Fresh songs, edited"'
+    check "and its five songs" wait_until 15 on_screen 'text="5 songs'
+    tapnode content-desc Edit
+    check "Edit opens it again" wait_for route "smartEdit/{id}" 8
+    check "Delete is at the end of the editor" scrolled_to 'text="Delete"'
+    tapnode text Delete
+    check "Delete asks first" wait_until 8 on_screen 'be undone'
+    tapnode text Delete 2
+    check "Navidrome no longer has it" wait_until 15 smart_gone "Fresh songs, edited"
+    check "the page is left with it" wait_until 15 off_screen 'text="Fresh songs, edited"'
+    restore_settings
   fi
 fi
 

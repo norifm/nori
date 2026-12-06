@@ -291,6 +291,7 @@ Each emulator signs in as its own `nori-e2e-<serial>` account, through `tools/ly
   smaller than its estimate.
 - It sends other songs at about 4 MB/s, so you can see downloads run side by side.
 - It can make chosen songs hang, as octo-fiesta does for a provider song it cannot fetch.
+- It passes `PUT` and `DELETE` on as it does `GET` and `POST`, which Navidrome's playlist routes use.
 
 To make songs hang, set `NORI_HANG=id1,id2` and `NORI_HANG_MODE=headers|body` when the proxy starts. To
 change them while it runs, call it:
@@ -357,6 +358,7 @@ with that reason.
 | `no-internet` | A download runs on a Wi-Fi Android never validated, which reaches only the server | media3's download requirements, Android's network validation |
 | `car-art` | Four-cover mosaics through the content provider | Content-provider pipes, Bitmap, Canvas |
 | `foryou` | Favorites and mixes open, star and play | The screens |
+| `smart-playlists` | A smart playlist made from a template, played, edited and deleted on screen, and Navidrome's own API holds each step (local server) | The editor's fields and the Delete question are Compose; the rules, the native session and the evaluation are Rust's and the server's (`providers/harness.rs`, the recorded fixtures) |
 | `restored-seals` | After a force stop, the restored queue's seals show each song's favorite as its account has it now, for one account and for a group of two; a list row's seal follows a star (local server) | The rule is Rust's (`sources.rs`); here the playback service asking once it restored the queue at process start, and the player's, the notification's and a row's seals reading the core's answer through JNI |
 | `group-headers` | In a group, a member behind a proxy that asks for a header searches, reads an album, shows covers, plays, stars, says what plays and downloads through it; the other member's requests never carry that header (local server) | Which member a request is for is Rust's (`MemberHosts`); here OkHttp's clients and media3's data sources sending it through that member's client, which no JVM test runs |
 | `dac` | With a faked USB DAC, the track opens bit-perfect, without offload | The platform's output devices |

@@ -50,9 +50,9 @@ blocks.
 
 - data: `nori-model` (records, `CoreError`, the log), `nori-db` (SQLite with FTS5), `nori-settings`
 - network: `nori-net` (request signing, the `Transport` trait, stream cache keys)
-- music: `nori-library` (browse, search, mixes, page layouts, menus), `nori-queue` (the played queue,
-  autofill, scrobbling), `nori-transfers` (downloads), `nori-lyrics`, `nori-local` (the music files on
-  the device)
+- music: `nori-library` (browse, search, mixes, smart playlist rules, page layouts, menus), `nori-queue`
+  (the played queue, autofill, scrobbling), `nori-transfers` (downloads), `nori-lyrics`, `nori-local`
+  (the music files on the device)
 - sound and look: `nori-devices` (outputs, AutoEQ), `nori-automix`, `nori-covers`, `nori-look` (colors
   from covers, themes)
 - the rest: `nori-remote` (remote control and jams), `nori-plugins` (the plugin host), `nori-backup`,
@@ -66,6 +66,11 @@ blocks.
 Every client keeps its data in one SQLite file, `nori.db` (`nori-db`): the settings, every profile's
 rows, and the library index with its search. Each profile's `Core` opens it for its own rows, and so
 do the sources of a merged profile.
+
+The file holds no smart playlists. A Navidrome profile's are the server's, read and written through its
+own API ([Navidrome's own API](providers.md#navidromes-own-api)). Earlier versions kept rules of nori's
+own in a `smart_playlists` table and evaluated them over the index. The table is dropped as the file
+opens (`nori_db::open`), its rows with it: nothing converts them to Navidrome's rules.
 
 The settings open the file first (`Settings::open`), and `nori_db::repair::ready` checks it as they
 do. The check reads the schema, runs `PRAGMA quick_check` on the tables read at open (`settings`,
