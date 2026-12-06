@@ -1274,6 +1274,12 @@ fn offload_sleep_timer() {
     fake.advance(frames as u64);
     assert!(rig.wait(5, |r| r.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. }))), "{:?}", rig.events.lock());
     assert!(rig.wait(5, |r| { let s = r.engine.status(); s.state == State::Paused && s.index == Some(1) && s.position_ms == 0 }), "{:?}", rig.engine.status());
+    // Stopped by the timer, a seek in b moves the place and plays nothing.
+    rig.run(2_000);
+    rig.engine.seek(3_000);
+    rig.run(2_000);
+    let s = rig.engine.status();
+    assert!(s.state == State::Paused && s.index == Some(1) && (2_900..=3_100).contains(&s.position_ms), "{s:?}");
     rig.engine.stop();
 
     // Offload sleep timer follows its song through an edit.

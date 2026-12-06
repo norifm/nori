@@ -422,6 +422,7 @@ struct Run {
     eos_refusals: u32,
     /// Frames written when the last end of stream was taken: `presented` refers to it only then.
     eos_at: Option<u64>,
+    /// The end of what was written was reported ([`Offload::done`]).
     end_noted: bool,
     /// Paused and played since the count last moved: the platform may restart its count after standby.
     resumed: bool,
@@ -941,7 +942,7 @@ impl Offload {
         (self.t.written_frames.saturating_sub(self.t.heard_at) as i128 * 1_000_000 / self.rate() as i128) as i64
     }
 
-    /// Everything written was played and nothing more comes: what follows.
+    /// Everything written was played and nothing more comes: what follows, once for each close.
     pub(crate) fn done(&mut self) -> Option<Tail> {
         if !matches!(self.t.writer, Writer::Closed(_)) || self.t.staged < self.stage.len() {
             return None;
@@ -958,7 +959,7 @@ impl Offload {
         let Writer::Closed(tail) = &self.t.writer else { unreachable!("checked") };
         let tail = tail.clone();
         if std::mem::replace(&mut self.t.end_noted, true) {
-            return Some(tail);
+            return None;
         }
         let ms = |f: u64| f as i64 * 1000 / self.rate() as i64;
         let (id, start) = self.t.placed.front().map_or((String::new(), 0), |p| (p.id.to_string(), p.start));
@@ -1331,6 +1332,7 @@ impl Offload {
     fn close(&mut self, tail: Tail) {
         self.end_stream();
         self.t.writer = Writer::Closed(tail);
+        self.t.end_noted = false;
     }
 
     /// Tells the platform the last packet ended its song, now if playing or once it plays (Android
