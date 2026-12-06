@@ -9,8 +9,10 @@ Every build needs these tools:
 
 - Rust stable, installed with rustup.
 - sccache 0.21 or newer: `cargo install --locked sccache` (distro packages may be older, and older
-  versions cache nothing across worktrees). `.cargo/config.toml` sends every compile through it, so
-  Cargo fails without it. To build without it, set `RUSTC_WRAPPER=` (empty), as CI does.
+  versions cache nothing across worktrees). `.cargo/config.toml` sends every compile through it by way of
+  `tools/sccache.sh`, which runs the compiler directly when sccache is not on the `PATH`. Windows cannot
+  run that script: set `RUSTC_WRAPPER=sccache` there, or `RUSTC_WRAPPER=` (empty) to build without
+  sccache, as CI does.
 - FFmpeg 8 or newer on the `PATH`, for the Rust tests and the local server.
 
 Each client needs more. Install only what you build:
@@ -284,11 +286,15 @@ Each worktree builds in its own `target/` and Gradle `build/`, so builds in two 
 overwrite each other's binaries nor wait on one Cargo lock. A build and a test run take different
 queue locks, so one worktree tests while another compiles.
 
-`tools/with-resource.py` gives sccache every worktree's root (`git worktree list`) as `SCCACHE_BASEDIRS`
-and restarts a server started with another list (a new worktree, or a compile outside the queue). That
-makes the cache key independent of the worktree, so another worktree hits on workspace crates as well as
-dependencies. This needs sccache 0.21; with an older one the script leaves sccache alone and workspace
-crates miss. Tests, binaries, build scripts, proc-macros and links are never cached.
+sccache gets every worktree's root (`git worktree list`) as `SCCACHE_BASEDIRS`. That makes the cache key
+independent of the worktree, so another worktree hits on workspace crates as well as dependencies. The
+server reads the list when it starts, and any compile can start it: a queued build, rust-analyzer or a
+plain `cargo` run. So `tools/sccache.sh`, the rustc wrapper, sets the list for every compile. It reads
+it from a file beside the queue's locks, in the temporary directory, which `tools/with-resource.py`
+rewrites on each queued build; without the file, the wrapper asks git and writes it. A queued build stops
+a server running with another list, as after you add a worktree, and the next compile starts it again.
+This needs sccache 0.21; with an older one workspace crates miss. Tests, binaries, build scripts,
+proc-macros and links are never cached.
 
 `rust-analyzer.toml` keeps rust-analyzer light, since it runs outside the queue (an editor's, or an
 agent tool's): its own build directory, so it never holds the worktree's build lock; two jobs;

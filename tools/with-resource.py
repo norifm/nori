@@ -97,10 +97,11 @@ def server_listening():
 def share_sccache_across_worktrees(directory, slot):
     """Point sccache at every worktree as a basedir, so they hit each other's workspace crates.
 
-    The server reads SCCACHE_BASEDIRS when it starts, so one running with other basedirs (a new worktree, or
-    started by a compile outside the queue) is stopped; the next compile starts it again with the list in its
-    environment. Only the first slot's holder restarts it, after waiting for the other slots to be idle; a
-    build in another slot meanwhile compiles with misses.
+    The server reads SCCACHE_BASEDIRS when it starts. The list is written beside the locks, where
+    tools/sccache.sh reads it for every compile, so each start carries it. A server running with other
+    basedirs (a new worktree) is stopped; the next compile starts it again. Only the first slot's holder
+    stops it, after waiting for the other slots to be idle; a build in another slot meanwhile compiles with
+    misses.
     """
     if shutil.which("sccache") is None:
         return
@@ -111,6 +112,9 @@ def share_sccache_across_worktrees(directory, slot):
     if not supports_basedirs(version) or not roots:
         return
     os.environ["SCCACHE_BASEDIRS"] = ":".join(roots)
+    written = directory / f"sccache-basedirs.{os.getpid()}"
+    written.write_text(os.environ["SCCACHE_BASEDIRS"] + "\n")
+    written.replace(directory / "sccache-basedirs")
     if not server_listening():
         return
     stats = subprocess.run(["sccache", "--show-stats", "--stats-format", "json"], capture_output=True, text=True).stdout

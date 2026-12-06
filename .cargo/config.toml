@@ -1,9 +1,9 @@
 # Every compile goes through sccache, one compiler cache for this checkout and every agent worktree beside
 # it: a fresh worktree reuses the dependencies (symphonia, SQLite, rustls, ...) and, through
-# SCCACHE_BASEDIRS (set by tools/with-resource.py), the workspace crates. Both need sccache 0.21 or newer:
+# SCCACHE_BASEDIRS (set by tools/sccache.sh), the workspace crates. Both need sccache 0.21 or newer:
 # `cargo install --locked sccache`.
 [build]
-rustc-wrapper = "sccache"
+rustc-wrapper = "tools/sccache.sh"
 jobs = 4
 # Inside the worktree, so OUT_DIR falls under its sccache basedir; a home config's build-dir would lead out of it.
 build-dir = "{workspace-root}/target"
