@@ -654,28 +654,30 @@ impl<R: Ring> Writer<R> {
                 at(FADE_TICK_MS as u64);
             }
         }
-        if c.playing != self.playing {
-            self.playing = c.playing;
-            log(if self.playing { "plays" } else { "pauses" });
-            if self.playing {
-                self.start(now_ns);
-            } else {
-                // The engine pauses when its clock ends the fade; this thread may be a step behind. Finish
-                // the fade so the track pauses at its target, not a step short.
-                if let Some(f) = self.fade.take() {
-                    self.set_volume(f.to);
-                }
-                self.sink.pause();
-                self.clock.freeze(now_ns);
-                if let Some((frames, ns)) = self.sink.heard(false) {
-                    self.clock.anchor(frames, ns, false);
-                }
+        if self.playing && !c.playing {
+            self.playing = false;
+            log("pauses");
+            // The engine pauses when its clock ends the fade; this thread may be a step behind. Finish
+            // the fade so the track pauses at its target, not a step short.
+            if let Some(f) = self.fade.take() {
+                self.set_volume(f.to);
+            }
+            self.sink.pause();
+            self.clock.freeze(now_ns);
+            if let Some((frames, ns)) = self.sink.heard(false) {
+                self.clock.anchor(frames, ns, false);
             }
         }
-        // An empty pull surfaces a pending ring flush.
+        // An empty pull surfaces a pending ring flush, done before a play so the mixer takes none of what
+        // it drops.
         self.ring.pull(&mut []);
         if self.ring.flushed() {
             self.restart(now_ns);
+        }
+        if !self.playing && c.playing {
+            self.playing = true;
+            log("plays");
+            self.start(now_ns);
         }
         if !self.playing {
             return wake;
@@ -1345,6 +1347,8 @@ mod tests {
         defers: bool,
         pausing: bool,
         stale: u64,
+        /// Frames the mixer takes between play() and the writer's next call to the track.
+        mix_on_play: u64,
     }
 
     struct FakeSink {
@@ -1389,6 +1393,8 @@ mod tests {
             if t.ready {
                 t.filling_up = false;
             }
+            let frames = t.mix_on_play;
+            t.advance(frames);
         }
         fn pause(&mut self) {
             let mut t = self.track.lock();
@@ -2136,6 +2142,29 @@ mod tests {
         }
         let silent = (s.now() - flushed) / MS;
         assert!(silent <= 60, "heard again {silent} ms after the flush");
+    }
+
+    #[test]
+    fn resume_flushes_before_playing() {
+        let mut s = Sim::new(30, true, false);
+        {
+            let mut t = s.track.lock();
+            t.record = true;
+            t.ordered_across_flush = true;
+        }
+        s.play();
+        s.run(1_000);
+        s.control.playing = false;
+        s.wake();
+        {
+            let mut t = s.track.lock();
+            t.last_played = None;
+            t.mix_on_play = RATE as u64 / 100;
+        }
+        s.ring.lock().flush(-0.25);
+        s.control.playing = true;
+        s.wake();
+        assert_ne!(s.track.lock().last_played, Some(0.5), "the music before the flush was not played again");
     }
 
     #[test]
