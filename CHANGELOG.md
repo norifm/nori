@@ -6,7 +6,7 @@ hand. Versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
-## [1.3.1] - 2026-12-06
+## [1.3.1] - 2026-12-07
 
 ### Added
 
@@ -61,6 +61,36 @@ hand. Versions follow [semantic versioning](https://semver.org).
 - On Android 11 and older, a song you resume plays instead of staying silent until you seek (#219)
 - A profile's picture is picked and removed in its icon grid
 - The desktop stays smooth on Windows PCs Direct3D 12 can't draw on
+- Music a call paused plays again after it even if a sound ducked it
+- Play/pause while a song waits for the network pauses it
+- A seek after the sleep timer stopped an offloaded song stays paused
+- Music comes back up after a faded pause when play and a seek land together
+- A jam guest paused during a call stays paused after it
+- Offloaded music plays on when the phone misses asking for more
+- Taking out the song read ahead plays the one after it, not it
+- A seek after the stream quality changed plays the new quality
+- A web seek the server refuses fails at once instead of staying silent
+- Windows shows playback stopped when its audio stream dies
+- Linux plays on devices whose own format is 32-bit integer
+- Desktop and iPod audio never waits on the player's locks
+- Linux media controls never seek a song from a replaced queue
+- A remote command resent after a lost reply is carried out once
+- A jam admin's play/pause rejoins the jam instead of pausing it
+- The web player ends after the queue's last moments instead of hanging
+- Music moved to a browser plays at the right speed on a 44.1 kHz card
+- The iPod reopens its audio when a route change leaves it stopped
+- A song queued as the last one ends plays on without gaps
+- A track reopened after the sound server died skips no music
+- Resuming right after a seek plays no audio from before it
+- The last moments of the queue play, and pause, on every Android
+- The equalizer's low-latency playback survives a route change
+- Playback stays smooth after a day of unbroken music
+- A skip or seek that starts the music waits for the audio focus
+- Play pressed right after a pause during a call shows as playing
+- The headset button plays a stopped queue while a plugin decides
+- Unplugging headphones during a pause's fade cuts it short
+- The lock screen and car playhead keep pace at other speeds
+- A headset play with nothing saved no longer crashes Android 11 and older
 
 ### Performance
 
