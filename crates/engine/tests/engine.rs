@@ -2250,6 +2250,44 @@ fn the_audio_focus_holds_the_music_in_order() {
     assert_eq!(holds(&rig).last(), Some(&Hold::Lost));
 }
 
+/// Every press that would start the music asks for the focus first: refused, it moves the place and
+/// stays silent.
+#[test]
+fn presses_that_play_ask_for_the_focus() {
+    type Press = fn(&Rig);
+    let paused: [(&str, Press); 3] = [
+        ("play at", |r| _ = r.engine.play_at(1, 0)),
+        ("next", |r| _ = r.engine.next()),
+        ("previous", |r| _ = r.engine.previous()),
+    ];
+    let ended: [(&str, Press); 2] = [("seek", |r| r.engine.seek(1_000)), ("go to", |r| _ = r.engine.go_to(0, 0))];
+    for (after_end, presses) in [(false, &paused[..]), (true, &ended[..])] {
+        for (name, press) in presses {
+            let (a, b) = (music(3.0, 70), music(3.0, 71));
+            let rig = Rig::new(&[("a", &a), ("b", &b)], prefs_off(), Settings::default());
+            let door = FocusDoor::default();
+            door.0.lock().0 = true;
+            rig.engine.ask_focus_of(Box::new(door.clone()));
+            rig.engine.go_to(0, 0);
+            rig.engine.play();
+            if after_end {
+                assert!(rig.wait_for(20, Rig::ended), "{name}: {:?}", rig.events.lock());
+            } else {
+                assert!(rig.wait_for(10, |r| !r.heard.lock().is_empty()));
+                rig.engine.pause();
+                assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused));
+            }
+            let heard = rig.heard.lock().len();
+            door.0.lock().0 = false;
+            press(&rig);
+            rig.run(2_000);
+            assert_eq!(rig.heard.lock().len(), heard, "{name}: silent when the focus is refused");
+            assert_eq!(door.0.lock().1, 2, "{name}: the focus asked for");
+            assert_ne!(rig.engine.status().state, State::Playing, "{name}");
+        }
+    }
+}
+
 /// A call outlasting the long pause: the client stops the music it let go, and the call's end must not
 /// read as the focus back to play on (Android's player went on wanting to play, stopped).
 #[test]
