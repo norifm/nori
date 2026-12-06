@@ -1780,6 +1780,7 @@
     "The queue (and downloads, paired devices)": "The queue (and downloads, paired devices)",
     "The queue changed there. Try again.": "The queue changed there. Try again.",
     "The queue is empty": "The queue is empty",
+    "The refresh delay needs a time like 12h or 1d12h.": "The refresh delay needs a time like 12h or 1d12h.",
     "The relay sent an unexpected reply. Check the relay and try again.": "The relay sent an unexpected reply. Check the relay and try again.",
     "The report could not be written": "The report could not be written",
     "The repository denied access.": "The repository denied access.",

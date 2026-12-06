@@ -1869,6 +1869,7 @@
     "The library's section, the settings' group, the search's kind or the stats' period, before or after": "Sekcja biblioteki, grupa ustawień, rodzaj wyszukiwania lub okres statystyk, poprzedni lub następny",
     "The license text could not be read.": "Nie udało się odczytać tekstu licencji.",
     "The limit can't be negative.": "Limit nie może być ujemny.",
+    "The refresh delay needs a time like 12h or 1d12h.": "Opóźnienie odświeżania wymaga czasu takiego jak 12h lub 1d12h.",
     "The line being sung, as it’s sung.": "Aktualnie śpiewany wiersz, w rytmie śpiewu.",
     "The menu of what is selected, or of the song playing in the player": "Menu zaznaczonego elementu lub grającego utworu w odtwarzaczu",
     "The mouse: click the tabs, rows and words; click or drag the seek bar and the volume; the wheel scrolls.": "Mysz: klikaj karty, wiersze i słowa; klikaj lub przeciągaj pasek postępu i głośność; kółko przewija.",
