@@ -52,6 +52,8 @@ use crate::mixes;
 
 /// The editor's flat form of a definition.
 pub mod draft;
+/// Navidrome's rules, typed.
+pub mod rules;
 
 const MAX_DEPTH: usize = 8;
 

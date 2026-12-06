@@ -78,6 +78,8 @@ pub enum SmartProblem {
     Backwards,
     CannotSort,
     Negative,
+    /// A refresh delay that is not like "12h" or "1d12h".
+    NotDuration,
 }
 
 impl std::fmt::Display for SmartProblem {
@@ -104,6 +106,7 @@ impl std::fmt::Display for SmartProblem {
             Self::Backwards => "the range ends before it starts",
             Self::CannotSort => "this field cannot be used for sorting",
             Self::Negative => "expected a nonnegative number",
+            Self::NotDuration => "expected a duration",
         })
     }
 }

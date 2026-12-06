@@ -168,6 +168,7 @@
     <string name="smart_problem_days">Los días deben estar entre 0 y 100000.</string>
     <string name="smart_problem_backwards">Una gama corre hacia atrás: ponga el extremo inferior primero.</string>
     <string name="smart_problem_negative">El límite no puede ser negativo.</string>
+    <string name="smart_problem_not_duration">El intervalo de actualización necesita un tiempo como 12h o 1d12h.</string>
     <string name="smart_problem_not_json">La definición de la lista debe ser JSON válido.</string>
     <string name="smart_problem_not_object">La definición de la lista debe ser un objeto JSON.</string>
     <string name="smart_problem_unknown_key">La definición contiene una clave no reconocida.</string>

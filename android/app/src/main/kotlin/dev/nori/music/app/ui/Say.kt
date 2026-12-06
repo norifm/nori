@@ -1155,6 +1155,7 @@ class Say(private val r: Resources) {
             SmartProblem.BACKWARDS -> R.string.smart_problem_backwards
             SmartProblem.CANNOT_SORT -> R.string.smart_problem_cannot_sort
             SmartProblem.NEGATIVE -> R.string.smart_problem_negative
+            SmartProblem.NOT_DURATION -> R.string.smart_problem_not_duration
         },
     )
 

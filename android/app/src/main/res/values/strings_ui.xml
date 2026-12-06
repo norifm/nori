@@ -174,6 +174,7 @@
     <string name="smart_problem_days">Days must be between 0 and 100000.</string>
     <string name="smart_problem_backwards">A range runs backwards: put the lower end first.</string>
     <string name="smart_problem_negative">The limit can\'t be negative.</string>
+    <string name="smart_problem_not_duration">The refresh delay needs a time like 12h or 1d12h.</string>
     <string name="smart_problem_not_json">The playlist definition needs valid JSON.</string>
     <string name="smart_problem_not_object">The playlist definition needs a JSON object.</string>
     <string name="smart_problem_unknown_key">The definition contains an unrecognized key.</string>
