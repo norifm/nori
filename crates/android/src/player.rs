@@ -485,6 +485,10 @@ impl Sink for JavaTrack {
         self.int(|t| t.underruns).filter(|&n| n >= 0).map(|n| n as u64)
     }
 
+    fn size(&mut self) -> Option<u64> {
+        self.int(|t| t.buffer_frames).filter(|&n| n > 0).map(|n| n as u64)
+    }
+
     fn consumed(&mut self) -> Option<u64> {
         let head = self.int(|t| t.head)?;
         Some(self.head.read(head as u32))

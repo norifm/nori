@@ -92,6 +92,11 @@ pub(crate) trait Sink: Send {
     fn underruns(&mut self) -> Option<u64> {
         None
     }
+    /// `getBufferSizeInFrames`: what [`Sink::resize`] set, or the whole buffer once the platform made the
+    /// track again (a route change).
+    fn size(&mut self) -> Option<u64> {
+        None
+    }
     /// Frames the mixer took since the last flush (the play head, ahead of presentation by the output's
     /// latency).
     fn consumed(&mut self) -> Option<u64> {
@@ -443,6 +448,8 @@ pub(crate) struct Writer<R: Ring> {
     asked: u64,
     /// Frames the track was opened with; resizes stay within it.
     allocated: u64,
+    /// The size last set ([`Writer::size_to`]).
+    sized: u64,
     /// Why the track could not be reopened, for [`AudioOutput::failed`].
     failure: Arc<Mutex<Option<String>>>,
     clock: Arc<Clock>,
@@ -489,6 +496,7 @@ impl<R: Ring> Writer<R> {
             format,
             asked: reopen.frames,
             allocated: opened.frames,
+            sized: opened.frames,
             failure: reopen.failure,
             clock,
             bytes,
@@ -522,6 +530,12 @@ impl<R: Ring> Writer<R> {
         self.low = low_mark(frames, self.rate);
     }
 
+    /// Sets the track's size; returns the frames the platform gave it.
+    fn size_to(&mut self, frames: u64) -> u64 {
+        self.sized = self.sink.resize(frames);
+        self.sized
+    }
+
     /// Resizes in place to shallow ([`shallow_marks`]) or deep; buffered audio keeps playing.
     fn resize(&mut self, shallow: bool) {
         if shallow {
@@ -531,7 +545,7 @@ impl<R: Ring> Writer<R> {
             return;
         }
         self.depth = Depth::DEEP;
-        let got = self.sink.resize(self.allocated);
+        let got = self.size_to(self.allocated);
         log(&format!("deep again in place: {} ms of the {} ms opened", self.ms(got), self.ms(self.allocated)));
         self.holds(got);
     }
@@ -563,7 +577,7 @@ impl<R: Ring> Writer<R> {
     /// Resizes to the shallow marks for `needs`; `why` (for the log) is what made it grow.
     fn make_shallow(&mut self, why: Option<String>) {
         let (low, capacity) = shallow_marks(self.rate, self.needs.lag, self.needs.pull);
-        let got = self.sink.resize(capacity.min(self.allocated));
+        let got = self.size_to(capacity.min(self.allocated));
         self.capacity = got.max(1);
         self.low = low.min(got / 2 + got / 4);
         let to = self.needs.name.map_or(String::new(), |n| format!(" for {n}"));
@@ -734,10 +748,10 @@ impl<R: Ring> Writer<R> {
         self.stale += self.clock.in_track(now_ns);
         self.sink.flush();
         if self.fill == Fill::PlayedOut {
-            self.sink.resize(self.capacity);
+            self.size_to(self.capacity);
         }
         if self.starts_full && matches!(self.depth, Depth::Deep { .. }) {
-            let got = self.sink.resize(self.frames(PRIMING_US).min(self.allocated));
+            let got = self.size_to(self.frames(PRIMING_US).min(self.allocated));
             self.holds(got);
             self.depth = Depth::Priming;
         }
@@ -808,9 +822,15 @@ impl<R: Ring> Writer<R> {
             _ => {}
         }
         self.read_clock(now_ns);
+        // A route change makes the track again in the same AudioTrack, of its whole buffer: before Android
+        // 12 it then waits to hold all of it.
+        if self.sized < self.allocated && self.sink.size().is_some_and(|size| size != self.sized) {
+            log("the AudioTrack was made again at its whole size: made smaller again");
+            self.size_to(self.sized);
+        }
         if self.depth == Depth::Priming && self.playing && self.sink.heard(true).is_some_and(|(frames, _)| frames > 0) {
             // Started: back to the full size.
-            let got = self.sink.resize(self.allocated);
+            let got = self.size_to(self.allocated);
             self.holds(got);
             self.depth = Depth::DEEP;
             self.fill = Fill::Filling;
@@ -845,7 +865,7 @@ impl<R: Ring> Writer<R> {
             // start threshold, capped by its size); the mixer reads all it holds whatever the size. Made as
             // small as it goes, it plays the last of the music and pauses as ever, where a stopped track
             // plays out whatever it is told.
-            self.sink.resize(1);
+            self.size_to(1);
             self.fill = Fill::PlayedOut;
             return self.played_out_wake(now_ns);
         }
@@ -983,6 +1003,7 @@ impl<R: Ring> Writer<R> {
                 self.sink = o.sink;
                 log_if_smaller(o.frames, self.asked, self.rate);
                 self.allocated = o.frames;
+                self.sized = o.frames;
                 self.holds(o.frames);
                 // A new track: opened deep, its underruns counted afresh, unprimed.
                 let shallow = self.depth == Depth::Shallow;
@@ -1448,6 +1469,9 @@ mod tests {
         }
         fn underruns(&mut self) -> Option<u64> {
             Some(self.track.lock().underruns as u64)
+        }
+        fn size(&mut self) -> Option<u64> {
+            Some(self.track.lock().size)
         }
         fn consumed(&mut self) -> Option<u64> {
             Some(self.track.lock().played)
@@ -2425,6 +2449,31 @@ mod tests {
         let at = status.position_ms;
         assert!(wait(5, &mut || engine.status().position_ms >= at + 1_000), "and the place moves on from {at} ms: {:?}", engine.status());
         engine.stop();
+    }
+
+    #[test]
+    fn restored_track_keeps_its_size() {
+        let mut s = Sim::new(30, true, true);
+        s.control.shallow = true;
+        s.play();
+        s.run(400);
+        let (size, position) = {
+            let mut t = s.track.lock();
+            assert!(t.played > 0);
+            // AudioTrack::restoreTrack_l, after a route change: a new server track of the whole buffer,
+            // empty, the position at the frames written.
+            t.played += t.buffered;
+            t.buffered = 0;
+            let size = t.size;
+            t.size = t.capacity;
+            t.ready = false;
+            t.filling_up = true;
+            (size, t.played)
+        };
+        s.run(500);
+        let t = s.track.lock();
+        assert!(t.played > position, "the new track plays");
+        assert_eq!(t.size, size, "shallow as before");
     }
 
     #[test]
