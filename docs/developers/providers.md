@@ -133,6 +133,23 @@ opens at, and resolves the address again after a refusal. A resolver can also do
 The byte source reads a URL served as an HLS media playlist as one stream of its segments
 (`crates/engine/src/hls.rs`).
 
+### Navidrome's own API
+
+Smart playlists' rules and the account's play history are not in the Subsonic API. The core asks
+Navidrome's own API for them, with `Client::native` (`providers/subsonic/native.rs`).
+
+- The session logs in at `/auth/login` with the profile's password, over the client's `Transport`, on
+  its first request. An API-key profile has no password, so it can't log in.
+- The token stays in memory, in the `Client`. A request sends it as `X-ND-Authorization: Bearer <token>`.
+  An answer's `X-ND-Authorization`, the bare token, replaces it, on an error status too.
+- A 401 logs in once more and repeats the request. A second 401, or a failed login, is the error.
+- The server limits logins, so requests waiting on one share its result, a failure too. A request
+  refused with a token from before a failed login takes that failure. A later request logs in again.
+- An I/O failure tries the profile's other address, as a Subsonic request does.
+
+An answer naming the server `navidrome` sets `ProfileRules::smart_playlists`. It also sets
+`ProfileRules::edits_rules` where the profile signs in with a password.
+
 ## What the core does for every provider
 
 A provider only fetches and sends. The page store in `crates/core/src/cache_policy.rs` does the rest,

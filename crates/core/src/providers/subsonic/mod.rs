@@ -1,9 +1,11 @@
 //! A Subsonic server's profile (Navidrome, octo-fiesta): each read as an endpoint and its answer as a
 //! page (reads.rs, wire.rs), kept raw and read again; the server's addresses, signing, writes and their
-//! offline queue, and the library walk (server.rs); its stream and cover URLs.
+//! offline queue, and the library walk (server.rs); Navidrome's own API (native.rs); its stream and
+//! cover URLs.
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
+pub(crate) mod native;
 mod reads;
 mod server;
 pub(crate) mod wire;

@@ -498,3 +498,260 @@ fn a_subsonic_session() {
     asked(&mut t, &s);
     t.finish();
 }
+
+/// Navidrome's own API, over the requests and answers step 0 recorded.
+mod native {
+    use std::collections::VecDeque;
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
+
+    use parking_lot::Mutex;
+    use serde_json::Value;
+
+    use crate::browse::ProfileRules;
+    use crate::cache_policy::Read;
+    use crate::client::tests::{block, two_addresses, Fake, OK};
+    use crate::client::{Client, NetProfile, NetResult};
+    use crate::providers::subsonic::fixtures::{self, Fixture};
+    use crate::transport::{Exchange, FailureKind, HttpHeader, HttpMethod, NetError, Network, Transport, TransportError, TransportResponse};
+    use crate::{Core, ServerConfig};
+
+    /// Gives recorded answers in order and keeps every request. Each exchange pends once, as a real one
+    /// would.
+    #[derive(Default)]
+    struct Recorded {
+        answers: Mutex<VecDeque<TransportResponse>>,
+        sent: Mutex<Vec<Exchange>>,
+    }
+
+    impl Recorded {
+        fn answer(&self, f: &Fixture) {
+            let headers = f.response.headers.iter().map(|(name, value)| HttpHeader { name: name.clone(), value: value.clone() }).collect();
+            self.answers.lock().push_back(TransportResponse { status: f.response.status, body: serde_json::to_vec(&f.response.body).unwrap(), headers });
+        }
+
+        /// Each request since last taken, as its method, path and token.
+        fn taken(&self) -> Vec<String> {
+            std::mem::take(&mut *self.sent.lock()).iter().map(said).collect()
+        }
+    }
+
+    fn said(e: &Exchange) -> String {
+        let token = e.headers.get("x-nd-authorization").map_or("-", String::as_str);
+        format!("{} {} {token}", e.method().name(), e.url.strip_prefix("http://h").unwrap())
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for Recorded {
+        async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
+            self.send(Exchange { url, timeout_ms, ..Default::default() }).await
+        }
+        async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
+            self.sent.lock().push(request);
+            let mut pended = false;
+            std::future::poll_fn(|cx| {
+                if std::mem::replace(&mut pended, true) {
+                    return Poll::Ready(());
+                }
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            })
+            .await;
+            Ok(self.answers.lock().pop_front().expect("a request past the script"))
+        }
+        fn address_changed(&self) {}
+        fn network(&self) -> Network {
+            Network::Unmetered
+        }
+    }
+
+    /// The fixtures' listener, signed in with a password.
+    fn listener() -> ServerConfig {
+        ServerConfig { url: "http://h".into(), user: "nori-fixture".into(), password: "nori-fixture".into(), ..Default::default() }
+    }
+
+    fn client(transport: Arc<dyn Transport>, config: ServerConfig) -> Arc<Client> {
+        let core = Core::new(String::new(), "native".into(), Default::default()).unwrap();
+        let url = config.url.clone();
+        core.configure(config).unwrap();
+        let c = Client::new(core, transport, Default::default());
+        c.set_profile(NetProfile { url, ..Default::default() });
+        c
+    }
+
+    fn recorded() -> (Arc<Client>, Arc<Recorded>) {
+        let server = Arc::new(Recorded::default());
+        (client(server.clone(), listener()), server)
+    }
+
+    fn list(c: &Client) -> NetResult<Vec<u8>> {
+        block(c.native(HttpMethod::Get, "/api/playlist", None))
+    }
+
+    #[test]
+    fn the_recorded_session_logs_in_once_and_sends_each_renewed_token_next() {
+        let (c, server) = recorded();
+        server.answer(&fixtures::login());
+        for (i, f) in fixtures::session().into_iter().enumerate() {
+            server.answer(&f);
+            let method = [HttpMethod::Get, HttpMethod::Post, HttpMethod::Put, HttpMethod::Delete].into_iter().find(|m| m.name() == f.request.method).unwrap();
+            let json = (!f.request.body.is_null()).then(|| f.request.body.to_string());
+            let got = block(c.native(method, &f.request.path, json.as_deref()));
+            match f.response.status {
+                200 => assert_eq!(serde_json::from_slice::<Value>(&got.unwrap()).unwrap(), f.response.body),
+                status => assert!(matches!(got, Err(NetError::Http { status: s }) if s == status), "{got:?}"),
+            }
+            let mut sent = std::mem::take(&mut *server.sent.lock());
+            if i == 0 {
+                let login = sent.remove(0);
+                assert_eq!(said(&login), "POST /auth/login -");
+                assert_eq!(serde_json::from_str::<Value>(login.json.as_deref().unwrap()).unwrap(), fixtures::login().request.body);
+            }
+            let [request] = &sent[..] else { panic!("{sent:?}") };
+            assert_eq!(said(request), format!("{} {} {}", f.request.method, f.request.path, f.request.headers["x-nd-authorization"]));
+            assert_eq!(request.json.as_deref().map(|j| serde_json::from_str::<Value>(j).unwrap()).unwrap_or_default(), f.request.body);
+        }
+    }
+
+    #[test]
+    fn a_refused_token_logs_in_once_more() {
+        let (login, ok, refused) = (fixtures::login, fixtures::list, fixtures::unauthorized);
+        let (first, listed) = ("GET /api/playlist Bearer token-login", "GET /api/playlist Bearer token-after-list");
+        let again = "POST /auth/login -";
+        // After a first listing: what the server answers, how the second ends, and what it was sent.
+        let cases = [
+            ("the repeat is taken", vec![refused(), login(), ok()], None, vec![listed, again, first]),
+            ("refused again", vec![refused(), login(), refused()], Some(401), vec![listed, again, first]),
+            // The password changed: the login is refused too.
+            ("no new login", vec![refused(), refused()], Some(401), vec![listed, again]),
+        ];
+        for (what, answers, status, sent) in cases {
+            let (c, server) = recorded();
+            server.answer(&login());
+            server.answer(&ok());
+            list(&c).unwrap();
+            server.taken();
+            answers.iter().for_each(|f| server.answer(f));
+            match (list(&c), status) {
+                (Ok(_), None) => {}
+                (Err(NetError::Http { status }), Some(want)) => assert_eq!(status, want, "{what}"),
+                (got, _) => panic!("{what}: {got:?}"),
+            }
+            assert_eq!(server.taken(), sent, "{what}");
+        }
+    }
+
+    #[test]
+    fn requests_at_once_share_a_login() {
+        let (c, server) = recorded();
+        let both = || block(futures_util::future::join(c.native(HttpMethod::Get, "/api/playlist", None), c.native(HttpMethod::Get, "/api/playlist", None)));
+        for f in [fixtures::login(), fixtures::list(), fixtures::list()] {
+            server.answer(&f);
+        }
+        let (a, b) = both();
+        assert!(a.is_ok() && b.is_ok());
+        assert_eq!(server.taken().iter().filter(|s| s.starts_with("POST /auth/login")).count(), 1);
+        // Both refused: one of them logs in again, for both.
+        for f in [fixtures::unauthorized(), fixtures::unauthorized(), fixtures::login(), fixtures::list(), fixtures::list()] {
+            server.answer(&f);
+        }
+        let (a, b) = both();
+        assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
+        assert_eq!(server.taken().iter().filter(|s| s.starts_with("POST /auth/login")).count(), 1);
+    }
+
+    #[test]
+    fn requests_waiting_on_a_login_share_its_refusal() {
+        let (c, server) = recorded();
+        let get = || c.native(HttpMethod::Get, "/api/playlist", None);
+        let three = || block(futures_util::future::join3(get(), get(), get()));
+        let refused = |r: NetResult<Vec<u8>>| assert!(matches!(r, Err(NetError::Http { status: 401 })), "{r:?}");
+        let logins = |sent: Vec<String>| sent.iter().filter(|s| s.starts_with("POST /auth/login")).count();
+        // None logged in yet: one login for all three.
+        server.answer(&fixtures::unauthorized());
+        let (a, b, d) = three();
+        [a, b, d].into_iter().for_each(refused);
+        assert_eq!(server.taken(), ["POST /auth/login -"]);
+        // It is theirs alone: a later request logs in again.
+        server.answer(&fixtures::login());
+        server.answer(&fixtures::list());
+        list(&c).unwrap();
+        server.taken();
+        // All three refused: one new login, refused too.
+        (0..4).for_each(|_| server.answer(&fixtures::unauthorized()));
+        let (a, b, d) = three();
+        [a, b, d].into_iter().for_each(refused);
+        assert_eq!(logins(server.taken()), 1);
+        // One whose refusal comes only after that login failed shares it too.
+        server.answer(&fixtures::login());
+        server.answer(&fixtures::list());
+        list(&c).unwrap();
+        server.taken();
+        let mut late = std::pin::pin!(get());
+        assert!(late.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending(), "sent, not yet answered");
+        (0..3).for_each(|_| server.answer(&fixtures::unauthorized()));
+        refused(list(&c));
+        refused(block(late));
+        assert_eq!(logins(server.taken()), 1);
+    }
+
+    #[test]
+    fn a_profile_signed_in_anew_logs_in_anew() {
+        let (c, server) = recorded();
+        server.answer(&fixtures::login());
+        server.answer(&fixtures::list());
+        list(&c).unwrap();
+        server.taken();
+        c.core.configure(ServerConfig { user: "other".into(), ..listener() }).unwrap();
+        server.answer(&fixtures::login());
+        server.answer(&fixtures::list());
+        list(&c).unwrap();
+        let sent = server.sent.lock().clone();
+        assert!(sent[0].json.as_deref().unwrap().contains(r#""username":"other""#), "{sent:?}");
+    }
+
+    #[test]
+    fn an_api_key_profile_has_nothing_to_log_in_with() {
+        let server = Arc::new(Recorded::default());
+        let c = client(server.clone(), ServerConfig { api_key: Some("k".into()), ..listener() });
+        assert!(list(&c).is_err());
+        assert!(server.taken().is_empty());
+    }
+
+    #[test]
+    fn only_navidrome_has_smart_playlists_and_a_password_edits_them() {
+        let password = listener();
+        let key = ServerConfig { api_key: Some("k".into()), ..listener() };
+        let guest = ServerConfig { api_key: Some(nori_remote::guest_key("k")), ..listener() };
+        for (server, config, smart, edits) in [("navidrome", &password, true, true), ("navidrome", &key, true, false), ("navidrome", &guest, false, false), ("gonic", &password, false, false)] {
+            let fake = Arc::new(Fake::default());
+            let c = client(fake.clone(), config.clone());
+            let offered = |r: ProfileRules| (r.smart_playlists, r.edits_rules);
+            assert_eq!(offered(c.core.rules()), (false, false), "no answer has named the server yet");
+            fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","type":"{server}","genres":{{}}}}}}"#));
+            block(c.read_now(Read::GenreList)).unwrap();
+            assert_eq!(offered(c.core.rules()), (smart, edits), "{server} {:?}", config.api_key);
+            assert_eq!(fake.asked().len(), 1, "no login for the rules");
+        }
+    }
+
+    #[test]
+    fn the_native_api_follows_the_second_address() {
+        let fake = Arc::new(Fake::default());
+        let c = client(fake.clone(), ServerConfig { url: two_addresses().url, ..listener() });
+        c.set_profile(two_addresses());
+        fake.fail(FailureKind::Connect); // the login
+        fake.fail(FailureKind::Timeout); // the ping to the first address
+        fake.answer(r#"{"token":"t"}"#);
+        fake.answer("[]");
+        list(&c).unwrap();
+        let asked = fake.asked();
+        assert_eq!((asked[2].as_str(), asked[3].as_str()), ("https://wan.example/auth/login", "https://wan.example/api/playlist"));
+        // A create that may have arrived is not sent twice.
+        fake.fail(FailureKind::Timeout);
+        fake.answer(OK);
+        assert!(block(c.native(HttpMethod::Post, "/api/playlist", Some("{}"))).is_err());
+        assert_eq!(fake.asked().len(), 5);
+    }
+}

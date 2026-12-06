@@ -12,25 +12,25 @@ use super::wire::{self, Parser};
 use crate::cache_policy::Page;
 
 #[derive(Deserialize)]
-struct Fixture {
-    request: Request,
-    response: Answer,
+pub(crate) struct Fixture {
+    pub(crate) request: Request,
+    pub(crate) response: Answer,
 }
 
 #[derive(Deserialize)]
-struct Request {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: HashMap<String, String>,
     #[serde(default)]
-    body: Value,
+    pub(crate) body: Value,
 }
 
 #[derive(Deserialize)]
-struct Answer {
-    status: u16,
-    headers: HashMap<String, String>,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) headers: HashMap<String, String>,
+    pub(crate) body: Value,
 }
 
 impl Answer {
@@ -73,40 +73,49 @@ fn records(f: &Fixture) -> Vec<Record> {
     v
 }
 
-fn login() -> Fixture {
+pub(crate) fn login() -> Fixture {
     load(include_str!("native-login.json"))
 }
 
-fn create() -> Fixture {
+pub(crate) fn create() -> Fixture {
     load(include_str!("native-create.json"))
 }
 
-fn get() -> Fixture {
+pub(crate) fn get() -> Fixture {
     load(include_str!("native-get.json"))
 }
 
-fn list() -> Fixture {
+pub(crate) fn list() -> Fixture {
     load(include_str!("native-list.json"))
 }
 
-fn get_hidden() -> Fixture {
+pub(crate) fn get_hidden() -> Fixture {
     load(include_str!("native-get-hidden.json"))
 }
 
-fn update_partial() -> Fixture {
+pub(crate) fn update_partial() -> Fixture {
     load(include_str!("native-update-partial.json"))
 }
 
-fn update_rules() -> Fixture {
+pub(crate) fn update_rules() -> Fixture {
     load(include_str!("native-update-rules.json"))
 }
 
-fn invalid_expression() -> Fixture {
+pub(crate) fn invalid_expression() -> Fixture {
     load(include_str!("native-invalid-expression.json"))
 }
 
-fn delete() -> Fixture {
+pub(crate) fn delete() -> Fixture {
     load(include_str!("native-delete.json"))
+}
+
+pub(crate) fn unauthorized() -> Fixture {
+    load(include_str!("native-unauthorized.json"))
+}
+
+/// The recorded session's requests after its login, in order.
+pub(crate) fn session() -> [Fixture; 8] {
+    [create(), get(), list(), get_hidden(), update_partial(), update_rules(), invalid_expression(), delete()]
 }
 
 #[test]
@@ -117,8 +126,7 @@ fn each_request_carries_the_token_the_answer_before_it_renewed() {
     assert_eq!((&login.response.body["id"], &login.response.body["isAdmin"]), (&json!("user-listener"), &json!(false)));
     let mut token = login.response.body["token"].as_str().unwrap().to_string();
 
-    let session = [create(), get(), list(), get_hidden(), update_partial(), update_rules(), invalid_expression(), delete()];
-    for f in session {
+    for f in session() {
         let at = format!("{} {}", f.request.method, f.request.path);
         assert_eq!(f.request.headers["x-nd-authorization"], format!("Bearer {token}"), "{at}");
         // The answer's header is the bare token; errors renew it too.
@@ -175,7 +183,7 @@ fn the_list_hides_another_users_private_playlist_from_all_but_an_admin() {
 
 #[test]
 fn refusals_name_an_error() {
-    let unauthorized = load(include_str!("native-unauthorized.json"));
+    let unauthorized = unauthorized();
     assert_eq!((unauthorized.response.status, &unauthorized.response.body, unauthorized.response.renewed()), (401, &json!({ "error": "Not authenticated" }), None));
     let hidden = get_hidden();
     assert_eq!((hidden.response.status, hidden.response.body), (404, json!({ "error": "Playlist(id:pl-private-smart) not found" })));

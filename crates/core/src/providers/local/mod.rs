@@ -134,6 +134,8 @@ fn rules() -> ProfileRules {
         feed: false,
         mixes: true,
         shares: false,
+        smart_playlists: false,
+        edits_rules: false,
     }
 }
 

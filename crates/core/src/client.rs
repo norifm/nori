@@ -22,6 +22,8 @@ pub struct Client {
     pub(crate) profile: RwLock<NetProfile>,
     /// Requests go to the profile's second address (stream quality is capped then).
     pub(crate) second: AtomicBool,
+    /// The login to Navidrome's own API.
+    pub(crate) native: crate::providers::subsonic::native::Session,
     /// State shared between lyrics lookups (failing services, YouTube matches).
     pub(crate) lyrics: nori_lyrics::services::LyricsMemory,
     pub(crate) prefetch: parking_lot::Mutex<crate::race::Prefetch>,
@@ -113,7 +115,7 @@ impl Client {
 impl Client {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(core: Arc<Core>, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> Arc<Self> {
-        Arc::new(Client { core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), scrobbling: AtomicBool::new(false) })
+        Arc::new(Client { core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), native: Default::default(), lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), scrobbling: AtomicBool::new(false) })
     }
 
     /// Sets the profile's addresses, folder and bitrate cap.

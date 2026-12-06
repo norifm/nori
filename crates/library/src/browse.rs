@@ -580,6 +580,10 @@ pub struct ProfileRules {
     pub mixes: bool,
     /// A song can be shared by a link: a server account's share, or the address a provider names.
     pub shares: bool,
+    /// The server has smart playlists (Navidrome's), known once an answer of its named it.
+    pub smart_playlists: bool,
+    /// Their rules can be made and changed: that takes a password sign-in, not an API key.
+    pub edits_rules: bool,
 }
 
 /// An account's.
@@ -601,7 +605,7 @@ pub fn profile_rules(guest: bool) -> ProfileRules {
     let sections = if guest { vec![Albums, Artists, Songs, Genres] } else { vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders, Radio, Downloads] };
     let account_only = [SettingsPart::ServerOptions, SettingsPart::Library, SettingsPart::Downloads];
     let settings = SETTINGS_PARTS.into_iter().filter(|p| !guest || !account_only.contains(p)).collect();
-    ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest }
+    ProfileRules { asks: guest, account: !guest, playlists: !guest, downloads: !guest, radio: !guest, indexed: !guest, rescans: false, sections, settings, remote: true, measures: !guest, stars: !guest, stars_here: false, scrobbles: !guest, feed: false, mixes: !guest, shares: !guest, smart_playlists: false, edits_rules: false }
 }
 
 /// What a group offers, its members' rules `members`: whatever any of them offers, its sections and
@@ -630,6 +634,8 @@ pub fn group_rules(members: Vec<ProfileRules>) -> ProfileRules {
         feed: any(|r| r.feed),
         mixes: any(|r| r.mixes),
         shares: any(|r| r.shares),
+        smart_playlists: false,
+        edits_rules: false,
     }
 }
 

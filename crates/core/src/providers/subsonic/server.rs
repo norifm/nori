@@ -139,7 +139,7 @@ impl Core {
         let base = s.base.clone();
         *self.server.write() = s;
         self.install_kind(settings::ServerKind::Subsonic)?;
-        self.starts_transcodes.store(false, Ordering::Relaxed);
+        self.navidrome.store(false, Ordering::Relaxed);
         let key = config.api_key.unwrap_or_default();
         self.set_rules(browse::profile_rules(nori_remote::is_guest_key(&key)));
         let secret = match (key.is_empty(), nori_remote::is_guest_key(&key)) {
@@ -288,24 +288,25 @@ impl Client {
         transport::post_form(&*self.transport, url, api::form(params)).await
     }
 
-    /// One request, retried once through the other address on an I/O failure (not a metered refusal:
-    /// the other address is the same server under the same rule).
+    /// One request, retried once through the other address ([`Client::moved_for`]).
     pub(crate) async fn fetch(&self, endpoint: &str, params: Vec<(String, String)>) -> NetResult<Vec<u8>> {
         self.send(endpoint, params, true).await
     }
 
-    /// [`Client::fetch`]; one not `repeatable` is retried only when nothing of it was sent.
+    /// [`Client::fetch`] of a request that may not be `repeatable`.
     async fn send(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool) -> NetResult<Vec<u8>> {
         let p = self.scoped(endpoint, params);
         match self.get(endpoint, &p).await {
-            Err(e) if e.outcome() != Outcome::Refused && (repeatable || e.nothing_sent()) && !matches!(e, NetError::Transport { kind: FailureKind::Metered, .. }) => {
-                if !self.choose_address().await {
-                    return Err(e);
-                }
-                self.get(endpoint, &p).await
-            }
+            Err(e) if self.moved_for(&e, repeatable).await => self.get(endpoint, &p).await,
             r => r,
         }
+    }
+
+    /// Whether the request that failed with `e` is to be sent again, the address now changed: after an
+    /// I/O failure (not a metered refusal: the other address is the same server under the same rule),
+    /// and one not `repeatable` only when nothing of it was sent.
+    pub(super) async fn moved_for(&self, e: &NetError, repeatable: bool) -> bool {
+        e.outcome() != Outcome::Refused && (repeatable || e.nothing_sent()) && !matches!(e, NetError::Transport { kind: FailureKind::Metered, .. }) && self.choose_address().await
     }
 
     /// Sends one change to a Subsonic server, or queues it (reported as success) while the server is

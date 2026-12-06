@@ -1,26 +1,18 @@
 //! Play history and taste model reads over the core's database, and the server account's play history
 //! fetched from Navidrome's own API. The model is nori-library's.
 
-use std::collections::HashMap;
-
 use rusqlite::params;
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use crate::browse::{HistoryAfter, ServerHistory};
 use crate::client::{Client, NetResult};
-use crate::transport::{Exchange, Outcome, TransportResponse};
+use crate::transport::{HttpMethod, NetError, Outcome};
 use crate::{db, model::*, Core, Result};
 
 pub use nori_library::history::*;
 
 /// Server plays asked for per request.
 const SERVER_PAGE: usize = if cfg!(test) { 2 } else { 1000 };
-
-#[derive(Deserialize)]
-struct Login {
-    token: String,
-}
 
 /// One entry of Navidrome's `/api/scrobble`; `submissionTime` is in seconds.
 #[derive(Deserialize)]
@@ -31,19 +23,13 @@ struct Scrobble {
     submission_time: i64,
 }
 
-/// A successful answer's JSON; None for an error status or anything else.
-fn answer<T: DeserializeOwned>(r: &TransportResponse) -> Option<T> {
-    (200..300).contains(&r.status).then(|| serde_json::from_slice(&r.body).ok()).flatten()
-}
-
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Fetches the server account's plays submitted since the last fetch into the database, for
     /// [`Core::stats_page`]. Asks nothing without a password.
     pub async fn server_history_sync(&self) -> ServerHistory {
         match self.fetch_server_plays().await {
-            Ok(true) => ServerHistory::Current,
-            Ok(false) => ServerHistory::Unavailable,
+            Ok(()) => ServerHistory::Current,
             Err(e) if e.outcome() == Outcome::Offline => ServerHistory::Unreached,
             Err(_) => ServerHistory::Unavailable,
         }
@@ -51,24 +37,17 @@ impl Client {
 }
 
 impl Client {
-    /// Logs in to Navidrome's own API and keeps the plays with ids above the newest kept, walking the
-    /// history newest first; ids, not play times, so plays submitted late are not missed. Kept only once
-    /// all arrived, so an interrupted walk leaves no gap. False when the server has no history to give.
-    async fn fetch_server_plays(&self) -> NetResult<bool> {
-        let login = self.core.account.read().as_ref().and_then(crate::Account::login);
-        let Some((user, password)) = login else { return Ok(false) };
-        let base = self.core.server.read().base.clone();
-        let json = serde_json::json!({ "username": user, "password": password }).to_string();
-        let r = self.transport.send(Exchange { url: format!("{base}/auth/login"), json: Some(json), ..Default::default() }).await?;
-        let Some(Login { token }) = answer(&r) else { return Ok(false) };
-        let headers = HashMap::from([("x-nd-authorization".to_string(), format!("Bearer {token}"))]);
+    /// Asks Navidrome's own API and keeps the plays with ids above the newest kept, walking the history
+    /// newest first; ids, not play times, so plays submitted late are not missed. Kept only once all
+    /// arrived, so an interrupted walk leaves no gap.
+    async fn fetch_server_plays(&self) -> NetResult<()> {
         let mut newest = server_plays_newest(&self.core.db.lock())?;
         let mut replace = false;
         let mut fresh = Vec::new();
         for start in (0..).step_by(SERVER_PAGE) {
-            let url = format!("{base}/api/scrobble?_sort=id&_order=DESC&_start={start}&_end={}", start + SERVER_PAGE);
-            let r = self.transport.send(Exchange { url, headers: headers.clone(), ..Default::default() }).await?;
-            let Some(page) = answer::<Vec<Scrobble>>(&r) else { return Ok(false) };
+            let path = format!("/api/scrobble?_sort=id&_order=DESC&_start={start}&_end={}", start + SERVER_PAGE);
+            let body = self.native(HttpMethod::Get, &path, None).await?;
+            let page: Vec<Scrobble> = serde_json::from_slice(&body).map_err(|e| NetError::Parse { reason: e.to_string() })?;
             // The server's newest play is older than one kept: its database was reset.
             if start == 0 && newest > page.first().map(|s| s.id) {
                 (newest, replace) = (None, true);
@@ -81,7 +60,7 @@ impl Client {
             }
         }
         server_plays_keep(&mut self.core.db.lock(), &fresh, replace)?;
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -341,18 +320,18 @@ pub(crate) mod tests {
             assert_eq!((sent[1].json.as_deref(), sent[2].url.as_str()), (None, "http://nd:4533/api/scrobble?_sort=id&_order=DESC&_start=2&_end=4"));
             assert_eq!(server_plays(&c), 3);
 
-            // The walk stops at the first page reaching a kept play; a late submission counts once.
+            // The walk stops at the first page reaching a kept play; a late submission counts once. The
+            // session's token serves it: no second login.
             fake.sent.lock().clear();
-            assert_eq!(sync(&c, &fake, &[TOKEN, &page(&[5, 4]), &page(&[3, 2])]), ServerHistory::Current);
-            assert_eq!((fake.sent.lock().len(), server_plays(&c)), (3, 5));
+            assert_eq!(sync(&c, &fake, &[&page(&[5, 4]), &page(&[3, 2])]), ServerHistory::Current);
+            assert_eq!((fake.sent.lock().len(), server_plays(&c)), (2, 5));
 
             // An interrupted walk keeps nothing, and the next one fetches it all.
-            fake.answer(TOKEN);
             fake.answer(&page(&[7, 6]));
             fake.fail(FailureKind::Timeout);
             assert_eq!(block(c.server_history_sync()), ServerHistory::Unreached);
             assert_eq!(server_plays(&c), 5);
-            assert_eq!(sync(&c, &fake, &[TOKEN, &page(&[7, 6]), &page(&[5, 4])]), ServerHistory::Current);
+            assert_eq!(sync(&c, &fake, &[&page(&[7, 6]), &page(&[5, 4])]), ServerHistory::Current);
             assert_eq!(server_plays(&c), 7);
 
             // Another account's plays go with the library.
@@ -364,9 +343,9 @@ pub(crate) mod tests {
         fn a_reset_server_history_replaces_the_kept_plays() {
             let (c, fake) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
             assert_eq!(sync(&c, &fake, &[TOKEN, &page(&[5, 4]), &page(&[3, 2]), &page(&[1])]), ServerHistory::Current);
-            assert_eq!(sync(&c, &fake, &[TOKEN, &page(&[2, 1]), "[]"]), ServerHistory::Current);
+            assert_eq!(sync(&c, &fake, &[&page(&[2, 1]), "[]"]), ServerHistory::Current);
             assert_eq!(server_plays(&c), 2);
-            assert_eq!(sync(&c, &fake, &[TOKEN, "[]"]), ServerHistory::Current);
+            assert_eq!(sync(&c, &fake, &["[]"]), ServerHistory::Current);
             assert_eq!(server_plays(&c), 0);
         }
 

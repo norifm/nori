@@ -199,9 +199,8 @@ pub struct Core {
     kinds: RwLock<Arc<providers::Kinds>>,
     /// What the stored queue's songs were saved from (queue.rs).
     saved_queue: Mutex<Option<queue::SavedQueue>>,
-    /// The server starts a transcode at the second asked for (Navidrome's `timeOffset`), as its answers
-    /// said ([`Core::heard_from_server`]).
-    starts_transcodes: std::sync::atomic::AtomicBool,
+    /// The server is Navidrome, as its answers said ([`Core::heard_from_server`]).
+    navidrome: std::sync::atomic::AtomicBool,
     /// The lyrics shown here for this device's playback (race.rs).
     lyrics_here: race::ShownHere,
 }
@@ -231,16 +230,22 @@ struct StoredPlace {
 }
 
 impl Core {
-    /// An answer named the server: Navidrome starts a transcode where `timeOffset` asks.
+    /// An answer named the server: Navidrome has smart playlists in the account's rules, and starts a
+    /// transcode where `timeOffset` asks.
     pub(crate) fn heard_from_server(&self, kind: &str) {
-        if !kind.is_empty() {
-            self.starts_transcodes.store(kind.eq_ignore_ascii_case("navidrome"), std::sync::atomic::Ordering::Relaxed);
+        let navidrome = kind.eq_ignore_ascii_case("navidrome");
+        if kind.is_empty() || self.navidrome.swap(navidrome, std::sync::atomic::Ordering::Relaxed) == navidrome {
+            return;
         }
+        let rules = self.rules();
+        let smart_playlists = navidrome && rules.account;
+        let edits_rules = smart_playlists && self.account.read().as_ref().and_then(Account::login).is_some();
+        self.set_rules(browse::ProfileRules { smart_playlists, edits_rules, ..rules });
     }
 
     /// Whether a transcode can be asked for from a whole second on ([`Core::heard_from_server`]).
     pub fn starts_transcodes(&self) -> bool {
-        self.starts_transcodes.load(std::sync::atomic::Ordering::Relaxed)
+        self.navidrome.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The queue as saved; nothing saved, or a save that no longer parses, is an empty one.
@@ -361,7 +366,7 @@ impl Core {
             album_lists: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
-            starts_transcodes: std::sync::atomic::AtomicBool::new(false),
+            navidrome: std::sync::atomic::AtomicBool::new(false),
             lyrics_here: Default::default(),
         });
         core.session.db.set(&core.db);

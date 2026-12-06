@@ -167,6 +167,8 @@ fn rules(said: Option<w::ProfileRules>, guest: bool) -> ProfileRules {
         feed: r.feed,
         mixes: r.account && !guest,
         shares: false,
+        smart_playlists: false,
+        edits_rules: false,
     };
     if guest {
         shown.settings.retain(|p| !matches!(p, ServerOptions | Downloads));
